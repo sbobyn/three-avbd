@@ -3,7 +3,7 @@
 // .updateDual, made by this script and restored after each run; with every candidate off the prototype holds the
 // ported methods themselves, so the default path is the reference's own code (bound 6).
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-rules-probe.ts [check] [b1] [b2] [b3] [b4] [b5] [ramp] [diag]
+//   node --experimental-transform-types --no-warnings scripts/stick-rules-probe.ts [check] [b1] [b2] [b3] [b4] [b5] [ramp] [diag] [diag2] [R2] [diag3] [D]
 //
 // The reading under test (#366): anchors are taken afresh each step unless the stick bit was set, and the dual sets
 // the bit only inside the cone and only when |C_t| < STICK_THRESH (1e-5 m). So a body that moves more than 10 µm a
@@ -153,6 +153,20 @@
 //   the capsule's local point moves at least ε = 0.167 mm every step. No run, no cone, no bit: the roll again.
 // diag2 for R2 (written before it ran): R2's capsule rolls sideways at over 0.167 mm a step (over 100 mm a window),
 //   R2's kept anchors having started it as R's did; its last kept contact-step before step 600.
+// diag2 for R2 outcome (2026-12-05): held: sideways −27.0, −100.9, −101.4, −102.0 mm per window, 1.70e-4 m a step
+//   at r (ε 1.67e-4); 938 kept contact-steps, the last at step 584. Under R and R2 alike the kept anchors spin the
+//   capsule up until its point moves just over ε, and the roll then runs on (nothing resists a roll across a slope).
+//
+// D (added after R's retry, written 2026-12-05 before it ran; why: the readouts above show that keeping a round
+//   pair's anchors spins it up, while fresh anchors with step-start arms already measure the material point's slip
+//   over one step, which a pure roll leaves near zero; what fresh anchors lose is the slip that friction let through,
+//   so D carries that, not the anchors). For a round pair only, while the contact's bit is set under the rule in
+//   force (as R would require), the next step's tangential C0 is the slip so far: C0_t' = C_t + α·C0_t, the last
+//   dual's C_t and the step's C0_t (with kept anchors this is what the geometry would give: C0 + J·Δq), anchors
+//   fresh. The bit clear: C0_t' fresh (zero), as now. Boxes untouched by construction (b2, b4, b5, ramp equal the
+//   rule's own). Configurations D (the default bit) and A+D.
+//   Predictions: b1 capsule ≤ 0.05 mm per window from step 600 in both, with no sideways roll (under 0.01 mm a
+//   window); b3 within 2% of the default on 6° and on 2°.
 
 import { COLLISION_MARGIN, Rigid, STICK_THRESH } from '../src/avbd3d/ref/body.ts';
 import { Capsule, isCapsule } from '../src/avbd3d/ref/capsule.ts';
@@ -182,7 +196,7 @@ const aboutY = (a: number): Q => [0, Math.sin(a / 2), 0, Math.cos(a / 2)];
 
 // ---- the rules ----------------------------------------------------------------------------------------------------------
 
-type Rule = { dual: 'ported' | 'A' | 'B'; keep: 'stick' | 'cone'; R: boolean; eps?: number };
+type Rule = { dual: 'ported' | 'A' | 'B'; keep: 'stick' | 'cone'; R: boolean; eps?: number; carry?: boolean };
 const RULES: Record<string, Rule | null> = {
   default: null,
   R: { dual: 'ported', keep: 'stick', R: true },
@@ -194,6 +208,8 @@ const RULES: Record<string, Rule | null> = {
   'C+R': { dual: 'ported', keep: 'cone', R: true },
 };
 /** R's one retry: ε = v_rest · dt. */
+/** D: carry a round pair's tangential slip, not its anchors. */
+const D: Record<string, Rule> = { D: { dual: 'ported', keep: 'stick', R: false, carry: true }, 'A+D': { dual: 'A', keep: 'stick', R: false, carry: true } };
 const R2: Record<string, Rule> = Object.fromEntries(Object.entries(RULES).filter(([n]) => n.includes('R')).map(([n, r]) => [n.replace('R', 'R2'), { ...r!, eps: 0.01 / 60 }]));
 const WRAP_DEFAULT: Rule = { dual: 'ported', keep: 'stick', R: false };
 const INSIDE = 0.99, V_REST = 0.01, EPS = 1e-5, CONE = 0.999;
@@ -207,6 +223,8 @@ let bCheck = 0, bChecked = 0, bRan = 0;
 
 const xA = vec3(), xB = vec3(), d = vec3();
 /** diag: called for each contact matched by key in a wrapped initialize. */
+/** D: each contact's C_t from the last dual of its step. */
+const lastCt = new WeakMap<Contact, V>();
 let onMatch: ((m: Manifold, c: Contact, prev: Contact, moved: number, keep: boolean) => void) | null = null;
 function install(rule: Rule): void {
   Manifold.prototype.initialize = function (this: Manifold): boolean {
@@ -224,6 +242,11 @@ function install(rule: Rule): void {
       const moved = Math.max(isCapsule(A) ? len3(sub(c.rA, prev.rA)) : 0, isCapsule(B) ? len3(sub(c.rB, prev.rB)) : 0);
       if (rolling(this)) keep &&= rule.R && moved < (rule.eps ?? EPS);
       onMatch?.(this, c, prev, moved, keep);
+      const Ct = lastCt.get(prev);
+      if (rule.carry && rolling(this) && c.stick && Ct) {
+        c.C0[1] = Ct[0] + s.alpha * prev.C0[1];
+        c.C0[2] = Ct[1] + s.alpha * prev.C0[2];
+      }
       if (!keep) continue;
       c.rA = prev.rA;
       c.rB = prev.rB;
@@ -235,10 +258,10 @@ function install(rule: Rule): void {
     return out;
   };
   Manifold.prototype.updateDual = function (this: Manifold, alpha: number): void {
-    if (rule.dual === 'ported') return ported.updateDual.call(this, alpha);
+    if (rule.dual === 'ported' && !(rule.carry && rolling(this))) return ported.updateDual.call(this, alpha);
     const A = this.bodyA!, B = this.bodyB!, b = this.basis;
     let pre: { Ct: V; pt: V }[] = [];
-    if (rule.dual === 'B') {
+    if (rule.dual === 'B' || rule.carry) {
       const start = rolling(this) || this.solver.stepStartArms;
       const dqA = sub(A.positionLin, A.initialLin), dqB = sub(B.positionLin, B.initialLin);
       const dqAa = qsub(vec3(), A.positionAng, A.initialAng), dqBa = qsub(vec3(), B.positionAng, B.initialAng);
@@ -258,6 +281,8 @@ function install(rule: Rule): void {
     }
     ported.updateDual.call(this, alpha);
     this.contacts.forEach((c: Contact, j) => {
+      if (rule.carry) lastCt.set(c, pre[j].Ct);
+      if (rule.dual === 'ported') return;
       if (rule.dual === 'A') { c.stick = inside(c.lambda, this.friction); return; }
       const { Ct, pt } = pre[j];
       const bound = Math.abs(c.lambda[0]) * this.friction, demand = Math.hypot(pt[0], pt[1]);
@@ -571,6 +596,28 @@ if (want('diag3')) {
     c0.sort((a, b) => a - b);
     console.log(`diag3 ${n}, steps 601-2400: ${all} matched contact-steps, kept ${keptN}; not kept: local point moved ≥ ε ${ends.rolled}, last λ at ≥ 0.99 of the cone ${ends.cone}, last λ inside with the bit clear ${ends.inside}; ${runs.length} runs ended, length median ${runs[runs.length >> 1] ?? '-'}, max ${runs[runs.length - 1] ?? '-'}; kept anchors' |C0_t| median ${c0.length ? c0[c0.length >> 1].toExponential(2) : '-'} m, max ${c0.length ? c0[c0.length - 1].toExponential(2) : '-'}`);
   });
+}
+
+if (want('D')) {
+  for (const [n, rule] of Object.entries(D)) {
+    const r = under(rule, b1);
+    console.log(`D b1 ${n}: capsule downhill ${r.capsule.map((x) => f(x, 3)).join(', ')} mm per window (600-2400); box ${r.box.map((x) => f(x, 3)).join(', ')}`);
+    under(rule, () => {
+      const s = solver(10);
+      const { tilt, at } = tilted(s, 6, 0.6);
+      const capsule = new Capsule(s, 0.04, 0.15, 500, 0.6, at(0.041, -2), qmul(tilt, aboutZ(-Math.PI / 2)));
+      const y: number[] = [capsule.positionLin[1]];
+      for (let step = 1; step <= 2400; step++) { s.step(); if (step % 600 === 0) y.push(capsule.positionLin[1]); }
+      console.log(`D b1 ${n}: capsule sideways ${y.slice(1).map((v, i) => f((v - y[i]) * 1000, 3)).join(', ')} mm per window (0-2400)`);
+    });
+  }
+  for (const deg of [6, 2]) {
+    const base = under(null, () => roll(deg));
+    for (const [n, rule] of Object.entries(D)) {
+      const r = under(rule, () => roll(deg));
+      console.log(`D b3 ${deg}° ${n}: sphere ${f(r.sphere, 2)} mm (${f((r.sphere / base.sphere - 1) * 100, 3)}%), capsule ${f(r.capsule, 2)} mm (${f((r.capsule / base.capsule - 1) * 100, 3)}%); default ${f(base.sphere, 2)} / ${f(base.capsule, 2)}`);
+    }
+  }
 }
 
 if (bRan) console.log(`B's recomputation: λ_t inside the cone to ${bCheck.toExponential(2)} relative; bits the dual set otherwise than |C_t| < 1e-5 m: ${bChecked} of ${bRan}`);
