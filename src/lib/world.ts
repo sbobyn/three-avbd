@@ -5226,7 +5226,10 @@ export class World {
       if (target.rotation) fields.add('rotation');
       // patchBody reads only the selected record fields; don't derive omitted pose from CPU state.
       body.state = { ...body.state, ...patch } as Required<BodyState>;
-      this.solver.patchBody(body.index, fields, this.rigid(body), false, false);
+      // With `interpolate` the arrival is the end of the slide the step performed, not a teleport: the step-start
+      // pose this step's warm start wrote stays, so BodyMesh blends it across the step as it does what rides on it
+      // (STE-3757, 2026-12-05). Without it the record is written as it always was.
+      this.solver.patchBody(body.index, fields, this.rigid(body), false, false, !this.interpolate);
       body.written = ++this.writes;
       for (const field of fields) body.revisions[field] = body.written;
       body.target = null;
