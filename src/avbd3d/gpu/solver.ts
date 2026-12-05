@@ -15,7 +15,7 @@
 
 import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_PREV_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COLOR_WG, COUNTER_WORDS, IA_COLOR, MAX_COLORS, NO_COLOR, T_NONE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
-import { C_PREV_MANIFOLDS, HULL_VERTEX_CONTACTS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
+import { C_PREV_MANIFOLDS, HULL_VERTEX_CONTACTS, SOLID_HEIGHTFIELDS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
 import { makeTopologyWGSL, PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
@@ -759,6 +759,14 @@ export interface GpuSolverOptions {
    */
   hullVertexContacts?: boolean;
   /**
+   * Default layout.ts SOLID_HEIGHTFIELDS, on since 2026-12-04 (STE-3730, ./wgsl-solid-heightfields.ts, docs/API.md
+   * "Heightfields"): a heightfield triangle lets a box, hull or capsule (a body or a compound's part) go only once all
+   * of it can be behind the triangle's plane (its extent), instead of once its centre is past its smallest half extent
+   * (capped at 10 cm), so a part landing past that in one step is pushed back up instead of let go for good. Meshes
+   * and spheres keep the rule of before. False: every geometry module is exactly the one of before.
+   */
+  solidHeightfields?: boolean;
+  /**
    * Opt-in, absent by default (STE-3723, ./wgsl-particle-margin.ts, docs/API.md "Particle contact margin"): a contact
    * between a particle and a non-particle body takes min(params.contactMargin, fraction × the particle's radius) as
    * its margin, the overlap it rests at; every other pair keeps contactMargin. A number in (0, 1], compiled into the
@@ -1107,6 +1115,8 @@ export class GpuSolver3D {
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.hullVertexContacts. */
   readonly hullVertexContacts: boolean;
+  /** GpuSolverOptions.solidHeightfields. */
+  readonly solidHeightfields: boolean;
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
   /** GpuSolverOptions.particleCcd (false: off). */
@@ -1422,6 +1432,8 @@ export class GpuSolver3D {
     if (options.hullVertexContacts && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: hullVertexContacts needs the built-in contact shaders');
     // layout.ts HULL_VERTEX_CONTACTS' default applies to the built-in contacts modules; a custom one refuses only an explicit option
     this.hullVertexContacts = options.hullVertexContacts ?? (options.shaders?.contacts === undefined && HULL_VERTEX_CONTACTS);
+    if (options.solidHeightfields !== undefined && typeof options.solidHeightfields !== 'boolean') throw new Error('GpuSolver3D: solidHeightfields must be boolean');
+    this.solidHeightfields = options.solidHeightfields ?? SOLID_HEIGHTFIELDS;
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new Error("GpuSolver3D: particleCcd must be boolean or 'particles'");
@@ -1673,6 +1685,7 @@ export class GpuSolver3D {
       contacts: shaders.contacts,
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
+      ...(this.solidHeightfields ? { solidHeightfields: true } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `

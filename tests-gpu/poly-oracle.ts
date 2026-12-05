@@ -305,12 +305,17 @@ export const tangents = (n: Vec3): [Vec3, Vec3] => {
  * Every contact geometryContacts would stage for the shape (pose: centre c and rotation q of the shape in the mesh's
  * frame), triangles in order: the walk's candidates in the shape's padded box, at most CAP.
  */
-/** The triangles the oracle walks: a cooked mesh's, or a heightfield's in id order (solid: not a hole). */
-export type OracleMesh = Pick<CookedMesh, 'triangleCount' | 'doubleSided'> & { vertices: ArrayLike<number>; triangles: ArrayLike<number>; solid?: (t: number) => boolean };
+/**
+ * The triangles the oracle walks: a cooked mesh's, or a heightfield's in id order (solid: not a hole). `solidBelow`: a
+ * heightfield in a World with solidHeightfields (the default since 2026-12-04, STE-3730, wgsl-solid-heightfields.ts):
+ * a shape is let go only once its centre is past its half diagonal behind a triangle; absent (meshes, and heightfields
+ * with `solidHeightfields: false`), past its smallest half extent capped at THICKNESS.
+ */
+export type OracleMesh = Pick<CookedMesh, 'triangleCount' | 'doubleSided'> & { vertices: ArrayLike<number>; triangles: ArrayLike<number>; solid?: (t: number) => boolean; solidBelow?: boolean };
 
 export function oracle(mesh: OracleMesh, P: Poly, c: Vec3, q: Quat, bias: boolean) {
   const v = (i: number): Vec3 => unturn(q, sub([mesh.vertices[4 * i], mesh.vertices[4 * i + 1], mesh.vertices[4 * i + 2]], c));
-  const thickness = Math.min(P.h[0], P.h[1], P.h[2], THICKNESS);
+  const thickness = mesh.solidBelow ? Math.hypot(...P.h) : Math.min(P.h[0], P.h[1], P.h[2], THICKNESS);
   const he = add(P.h, scale([1, 1, 1], OBB_PAD * (1 + Math.max(...P.h))));
   const slots: Slot[] = [];
   let merged = false, near = false, tested = 0, truncated = false;
