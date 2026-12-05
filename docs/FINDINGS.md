@@ -2,6 +2,82 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `releaseSlidingAnchors` on the geometry path: meshes, heightfields and compounds are covered; no pull-back after a stop where the default has stale anchors (0.00 mm, against 8.7-353 mm), the pours as the default; the scratch's G1 missed in 3 of 36 cells, and the pour's release count does not fall by step 600 (STE-3764, slice 2)
+
+Source: `main` at `c74f42a` plus the `ste-3764-geometry-release` branch:
+`releaseSlidingAnchorsEmitStagedWGSL` ([`wgsl-release-sliding-anchors.ts`](../src/avbd3d/gpu/wgsl-release-sliding-anchors.ts)),
+applied in [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) `emitCode`. Bounds in
+`tests-gpu/release-sliding-anchors-geometry.gpu.test.ts` (1, 2, 3, 6, item 9) and
+`tests/release-sliding-anchors-variant.test.ts` (module texts); items 7 and 8 in
+`scripts/release-sliding-anchors-geometry.ts` (parts `count`, `deep`). Headless Dawn on the M4 Max
+(`apple · metal-3`); poses, contact records and counts, no timings. **No cost claimed, and no M1 or GTX 1080
+figures.** The reference has no geometry path; this slice is GPU only.
+
+**Where the anchors are kept.** `emitStaged` ([`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts)) writes every
+mesh, heightfield and compound contact. A matched contact (by key; failing that a lone contact follows a lone contact;
+with `matchNearest` the nearest box-local anchor) keeps `prev.rA`/`prev.rB` while its stick bit is set, as the
+narrowphase does. The compound variant also has a child-pair reuse branch (`reuse >= 0`) that copies last step's
+contacts as `copyContacts` does, anchors and all. The rewrite is the built-in one in both places: the cone test
+(`slidingAtCone(lam, geo.w)`, `geo.w` the staged friction √(μAμB)) after the stick warm start, and in the reuse
+branch the stick bit cleared and B's anchor moved under A's along the tangents. It is applied last, after the CCD and
+particle-margin rewrites. The CCD rewrite (`ccdEmitStagedWGSL`, not touched) changes the reuse branch's `lam = k.lam;`,
+so the reuse anchor is `pen = k.pen;`, present in every variant. Each anchor is found once or the rewrite throws; no
+binding (8 storage), buffer or layout is added, and without the option every module is the default's byte for byte.
+
+**Keys.** A mesh or heightfield contact's key is `(triangle << 5) | feature`, so it changes when a corner crosses a
+triangle edge. Without the option, nearest matching carries the anchor across that change, so "last step's force" is
+the same corner's and the cone test reads the right λ. Item 9 below shows it per step.
+
+**The scratch design note (before any code, a `createShaderModule` hook rewriting `emitStaged`'s text; expectations
+and bounds stated before it ran).** The box and the L pushed on three floors (heightfield, `'columns'` heightfield,
+flat mesh), dt 1/30 and 1/60, 10 and 40 iterations; the box up a 20° mesh; the pour of 2,000. **G1 ("under 1 mm in
+every cell") MISSED in 3 of 36 cells**: the L at density 500, dt 1/60, 10 iterations, on all three floors, 2.70 mm
+with and without the rewrite (the same contacts, all within the cone at the stop; no stale anchor). Cause
+unexplained. G2 (20° mesh ≤ 10 mm), G4 (the pour) and G5 (anchors once, 8 storage bindings; 62 modules) held.
+
+**Bounds** (fixed by the lead after the scratch figures were seen, committed before the first run). **Bound 1 was
+defined after those figures were seen**, by the mechanism rather than by a figure: (a) in every cell, the move after
+the stop with the option is at most the default's + 0.1 mm; (b) in every cell where the default's contacts at its stop
+step still carry a stick bit and a floor-side anchor from before the push (read from the contact buffer, stated per
+cell), the move with the option is under 1 mm. Bounds 2-6 as the lead accepted them. All held on the first run.
+
+| Bound | Result |
+|---|---|
+| 1. 36 cells (3 floors × box, L density 500, L density 1 × dt 1/30, 1/60 × 10, 40 it), 300 steps after the stop | Stale anchors at the default's stop in 4 of 4 contacts in 18 cells: box and light L at 1/30, and light L at 1/60, on every floor. There the default moves 96.69 / 352.95 mm (box, 1/30, 10 / 40 it), 72.06 / 319.45 (L, 1/30), 8.66 / 337.72 (L, 1/60); **the option 0.00 mm**. In the other 18 cells 0 of 4 are stale and the arms are within 0.01 mm (box 1/60 10 it: 0.20-0.21 against 0.21; heavy L 1/60 10 it: 2.70 and 2.70) |
+| 2. Box up a 20° mesh, dt 1/60, ≤ 10 mm after the stop | 0.02 / 0.00 mm at 10 / 40 it (default 112.90 / 221.38, stale 4 of 4) |
+| 3. The compounds page's pour of 2,000, 10 s | option: 0 lost, deepest part point 21.97 mm, 0 moving > 0.5 m/s, 18 overflowing steps, all held; default 0, 22.18 mm, 0, 18 held |
+| 4, 5. Module texts (`emitStaged` × compounds × CCD × margin; a World with every geometry kind, with and without `'columns'` and `ccd`) | anchors once, the reuse edit in the compound variant only, 8 storage bindings, off is the module itself, layouts equal |
+| 6. Still scenes, within 0.1 mm, stick bits equal on matched keys | box on the 20° mesh 0.0010 mm, 144 matched contact-reads equal; stack of 10 on the heightfield 0.0000 mm, 2400 equal; 0 under another key |
+
+- **Item 9, the L (density 1) on the mesh, dt 1/30, 10 iterations, per contact and step** (k same key, c new key with
+  its anchor carried, f fresh). Default: k 120, c 8, f 0; the key changes at steps 3, 5, 7, 9 (while sliding) and 25
+  (after the stop) carry the anchor. Option: k 122, c 0, f 6; the five changes while sliding are fresh, and none at
+  step 25. As expected before the run.
+- **Item 7, the pour of 2,000: contacts ending a step with their stick bit set and at the cone** (μ 0.6, the
+  contacts the option releases at the next step's start if matched again; the narrowphase-equivalent and reuse edits
+  together, since the contact buffer cannot tell them apart). Option: 29,857 over 600 steps, in 544 steps, peak 86 at
+  step 545; per 50 steps 0, 21, 36, 54, 54, 52, 68, 73, 78, 55, 68, 65. Default (those it would release): 37,753, in
+  549 steps, peak 103 at step 536; 0, 25, 41, 57, 60, 81, 76, 79, 93, 78, 88, 99. The expectation stated before the
+  run, tens to hundreds a step while the pour lands **falling to a few by step 600: MISSED**; the counts rise through
+  step 600. Within a factor of 2 of each other: held. Not explained; logged, not bounded.
+- **Item 8, the compounds page's pour of 10,000** (`'columns'`, `ccd` off, 300 steps; the deep count as
+  `scripts/spin-probe.ts count`). Control: 0 lost, 3,513 gainers, 119 deep (the recorded figure, reproduced), deepest
+  0.220 m. Option: 0 lost, 3,514 gainers, 119 deep, deepest 0.220 m. Logged, not bounded.
+
+**SDF, not covered; its own slice.** Scratch, default World, no rewrite: the box on a fixed box floor through
+`enableSdfCollisions()` shows the same pull-back (dt 1/30: 67.56 / 352.79 mm at 10 / 40 it; dt 1/60: 16.49 /
+369.14 mm). The bridge's `exportContacts` ([`wgsl-sdf-bridge.ts`](../src/avbd3d/gpu/wgsl-sdf-bridge.ts)) keeps
+anchors under the stick bit. The lead's ruling: its own slice, reference (`src/avbd3d/ref/sdf/`) plus GPU, after this
+one.
+
+**Open, unexplained (the lead's item 10):**
+- The heavy L (density 500) at dt 1/60, 10 iterations moves 2.70 mm along the push after its stop on every floor,
+  identically with and without the option, with no stale anchor at the stop.
+- After a stop on the geometry path the body settles along the normal 0.05 mm at dt 1/30 and 3.1-3.5 mm at 1/60
+  (3.78 mm on the 20° mesh), with and without the option.
+- With #351's item 11: the 3.7-4.6 mm normal settle after a stop on a box floor, and the 5.4 mm drift of a box resting
+  on 20° in the reference-built GPU path.
+
 ## 2026-12-05 — Where the deep events start: by the reading fixed before the run 12 of the 37 deep events left with `ccd` on start within 10 mm; by a reading added after it, at the step they entered, 19 of 37; the two disagree, so the rule as fixed does not settle the band; a design note on speculative points (STE-3760, measurement only, no solver change)
 
 Source: `main` at `d2a49ec`, `scripts/spin-probe.ts` parts `count` and `f2` (branch `ste-3760-h0-readout`). The

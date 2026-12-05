@@ -6,14 +6,22 @@
 //   - a World without the option compiles none of it; with it, the same modules with only those lines added, and no
 //     layout changes;
 //   - what the option refuses; the reference's default.
+// Since STE-3764 slice 2 (2026-12-05) the same for emitStaged (releaseSlidingAnchorsEmitStagedWGSL): both variants
+// (plain and compound) through CCD's and the particle margin's rewrites hold the matched warm start once (and the
+// compound one its reuse branch once), the variant adds only its lines and function, off returns the module itself,
+// and no storage binding is added; a World with a heightfield, a mesh and compounds makes the same modules with only
+// those lines added.
 // That a default World makes and compiles exactly what main did is held by the module pins and fingerprints this
-// change leaves as they were. GPU behaviour: tests-gpu/release-sliding-anchors.gpu.test.ts.
+// change leaves as they were. GPU behaviour: tests-gpu/release-sliding-anchors.gpu.test.ts and
+// tests-gpu/release-sliding-anchors-geometry.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { releaseSlidingAnchorsWGSL, SLIDING_CONE_FRACTION } from '../src/avbd3d/gpu/wgsl-release-sliding-anchors.ts';
+import { releaseSlidingAnchorsEmitStagedWGSL, releaseSlidingAnchorsWGSL, SLIDING_CONE_FRACTION } from '../src/avbd3d/gpu/wgsl-release-sliding-anchors.ts';
+import { makeEmitStagedWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
+import { particleMarginWGSL } from '../src/avbd3d/gpu/wgsl-particle-margin.ts';
 import { contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, sensorProofContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
-import { ccdContactsWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
+import { ccdContactsWGSL, ccdEmitStagedWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
 import { particleCcdContactsWGSL } from '../src/avbd3d/gpu/wgsl-particle-ccd.ts';
 import { hullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
@@ -41,7 +49,17 @@ fn slidingAtCone(lam: vec3f, friction: f32) -> bool {
   return t > 0.0 && t >= ${SLIDING_CONE_FRACTION} * friction * abs(lam.x);
 }
 `;
-const undo = (code: string) => (code.endsWith(FUNCTION) ? code.slice(0, -FUNCTION.length) : code).replace(NARROWPHASE_ADDED, '').replace(COPY_RELEASE, COPY_D);
+const EMIT_ADDED =
+  '      // Release sliding anchors (./wgsl-release-sliding-anchors.ts): last step\'s force was at the cone\n' +
+  '      if (slidingAtCone(prev.lam, geo.w)) { stick = 0u; }\n';
+const REUSE_ADDED =
+  '      // Release sliding anchors (./wgsl-release-sliding-anchors.ts): B\'s anchor under A\'s along the tangents\n' +
+  '      if (slidingAtCone(k.lam, geo.w)) {\n' +
+  '        stick = 0u;\n' +
+  '        let d0 = (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB);\n' +
+  '        rB = rB + qrotate(qconj(qB), basis[1] * dot(basis[1], d0) + basis[2] * dot(basis[2], d0));\n' +
+  '      }\n';
+const undo = (code: string) => (code.endsWith(FUNCTION) ? code.slice(0, -FUNCTION.length) : code).replace(NARROWPHASE_ADDED, '').replace(COPY_RELEASE, COPY_D).replace(EMIT_ADDED, '').replace(REUSE_ADDED, '');
 
 test('every contacts module holds both anchors once; the variant adds only its lines and function', () => {
   assert.equal(SLIDING_CONE_FRACTION, 0.999);
@@ -72,6 +90,31 @@ test('every contacts module holds both anchors once; the variant adds only its l
   assert.throws(() => releaseSlidingAnchorsWGSL('fn main() {}', true), /releaseSlidingAnchorsWGSL: the contacts module holds the narrowphase's stick warm start 0 times/);
 });
 
+test('emitStaged (plain and compound, through CCD and the particle margin) holds its anchors once; the variant adds only its lines and function, and no binding', () => {
+  const modules: [string, string][] = [];
+  for (const compounds of [false, true]) {
+    const base = makeEmitStagedWGSL(compounds);
+    for (const ccd of [false, true]) for (const margin of [undefined, 0.5]) {
+      const code = particleMarginWGSL(ccd ? ccdEmitStagedWGSL(base) : base, margin, 1, margin === undefined ? undefined : 0.25);
+      modules.push([`emitStaged compounds ${compounds} ccd ${ccd} margin ${margin}`, code]);
+    }
+  }
+  for (const [name, code] of modules) {
+    const compound = name.includes('compounds true');
+    assert.equal(count(code, '      stick = prev.key & STICK_BIT;\n'), 1, `${name}: the matched stick warm start`);
+    assert.equal(count(code, '      pen = k.pen;\n'), compound ? 1 : 0, `${name}: the compound reuse branch`);
+    assert.equal(releaseSlidingAnchorsEmitStagedWGSL(code, false), code, `${name}: off is the module itself`);
+    const v = releaseSlidingAnchorsEmitStagedWGSL(code, true);
+    assert.equal(count(v, EMIT_ADDED), 1, name);
+    assert.equal(count(v, REUSE_ADDED), compound ? 1 : 0, name);
+    assert.ok(v.endsWith(FUNCTION), name);
+    assert.equal(undo(v), code, `${name}: nothing else changed`);
+    assert.equal(count(v, 'var<storage'), count(code, 'var<storage'), `${name}: no binding added`);
+    assert.ok(count(v, 'var<storage') <= 8, `${name}: at most 8 storage buffers`);
+  }
+  assert.throws(() => releaseSlidingAnchorsEmitStagedWGSL('fn emitStaged() {}', true), /releaseSlidingAnchorsEmitStagedWGSL: the emitStaged holds emitStaged's stick warm start 0 times/);
+});
+
 /** A floor, a box given a slide and a capsule, two steps: what is compiled and bound. */
 async function scene(extra: Partial<WorldOptions>) {
   const f = fakeDevice(8);
@@ -94,6 +137,37 @@ test('a World without the option compiles none of it; with it, the same modules 
     const changed = on.modules.filter((code) => code.includes(NARROWPHASE_ADDED));
     assert.ok(changed.length >= 1, 'the contacts module carries it');
     assert.ok(changed.every((code) => count(code, NARROWPHASE_ADDED) === 1 && count(code, COPY_RELEASE) === 1));
+    assert.deepEqual(on.modules.map(undo), off.modules, `${JSON.stringify(extra)}: every module otherwise the default's`);
+    assert.deepEqual(on.layouts, off.layouts, 'no layout changes');
+  }
+});
+
+/** A heightfield, a static mesh, a box on each and two compounds, two steps: what is compiled and bound. */
+async function geometryScene(extra: Partial<WorldOptions>) {
+  const f = fakeDevice(8);
+  const world = await World.create({ device: f.device, maxBodies: 8, ...extra });
+  world.addHeightfield({ heights: new Float32Array(9 * 9), rows: 9, columns: 9, size: [8, 8], position: [-6, 0, 0] });
+  world.addStaticMesh({ positions: [0, 0, -4, 0, 0, 4, 8, 0, -4, 8, 0, 4], indices: [0, 1, 2, 2, 1, 3] }, { position: [2, 0, 0] });
+  world.addBox({ size: [0.3, 0.3, 0.3], position: [-6, 0.15, 0], velocity: [2, 0, 0] });
+  world.addBox({ size: [0.3, 0.3, 0.3], position: [6, 0.15, 0], velocity: [2, 0, 0] });
+  const parts = [{ shape: 'box' as const, size: [0.6, 0.2, 0.2] as [number, number, number], position: [0, 0, 0] as [number, number, number] }, { shape: 'box' as const, size: [0.2, 0.4, 0.2] as [number, number, number], position: [-0.2, 0.3, 0] as [number, number, number] }];
+  world.addCompound({ parts, position: [-5, 0.11, 2] });
+  world.addCompound({ parts, position: [-5, 0.11, 2.8] });
+  world.step();
+  world.step();
+  world.destroy();
+  return { modules: f.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7)), layouts: f.layouts };
+}
+
+test('a World with meshes, heightfields and compounds: without the option no module carries it; with it, emitStaged and the contacts modules only gain its lines', async () => {
+  for (const extra of [{}, { solidHeightfields: 'columns' as const }, { ccd: true }] as Partial<WorldOptions>[]) {
+    const off = await geometryScene(extra);
+    assert.ok(off.modules.some((code) => code.includes('fn emitStaged(')), 'the geometry path is compiled');
+    assert.ok(off.modules.every((code) => !code.includes('Release sliding anchors')), 'off: none of it');
+    const on = await geometryScene({ ...extra, releaseSlidingAnchors: true });
+    const emit = on.modules.filter((code) => code.includes('fn emitStaged('));
+    assert.ok(emit.length >= 1 && emit.every((code) => count(code, EMIT_ADDED) === 1), `${JSON.stringify(extra)}: every emitStaged carries it`);
+    assert.ok(emit.some((code) => count(code, REUSE_ADDED) === 1), `${JSON.stringify(extra)}: the compound variant's reuse branch too`);
     assert.deepEqual(on.modules.map(undo), off.modules, `${JSON.stringify(extra)}: every module otherwise the default's`);
     assert.deepEqual(on.layouts, off.layouts, 'no layout changes');
   }
