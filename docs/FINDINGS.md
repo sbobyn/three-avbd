@@ -2,6 +2,29 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `World.save` keeps the sleep stage's queue: an arrival, a removal and a replaced queue resume bit-identically; a build without the fields drops it silently (STE-3759 save option (b))
+
+Source: `main` at `bfff8df` plus the `ste-3759-save-sleep-queue` branch; `tests-gpu/snapshot-sleep-queue.gpu.test.ts`
+(bounds in its header, committed before the first run). Headless Dawn, M4 Max only.
+
+| Bound | Result |
+|---|---|
+| 1. `moveTo` platform every step, a rider, a stack asleep; saved after step 200 with the arrival's request queued | queue `[[1, 13]]` (wake, cold, probe on the platform); body records bit-identical at every step 201-300, snapshots at 300 equal |
+| 2. A shelf removed under a box asleep on it, saved | `wakeAll: true` and `[[1, 75]]`; the same equality; the box falls to 0.233 m in both |
+| 3. Nothing queued | the sleep record holds its old five fields; existing snapshot tests 15 of 15 (one assertion changed: save used to refuse a queued wake) |
+| 4. The restoring World's own queue (its build's six requests and a wake) | replaced by the saved `[[1, 13]]`; continuation as bound 1 |
+| 5. Bad queues (slot past the block slots, negative, unknown or no bits, repeated or unordered, empty, malformed, `wakeAll: false`) | 9 of 9 refused with `World.SnapshotError` |
+
+**A reader without the fields.** `checkSnapshot` checks only the header fields it names and `World.restore` reads only
+those, so a build before this change accepts the snapshot and drops the queue without a word. Bound 2's snapshot with
+`wakeAll` deleted restores and diverges from step 201: the box stays asleep at 1.844 m in the air (World A's fell to
+0.233 m). The format stays version 2, as designed; making old readers refuse it would need a version bump.
+
+**First run: two errors in the test file, no bound moved** (both recorded in its header). Bound 4 did not run
+(`solver.wake` before the World's first flush: a RangeError). Bound 2's step-300 snapshots differed in `colorCap`
+only, with the records bit-identical, because World B read its bodies before its save and World A after; a readback
+adapts the colour capacity (a scratch run gave 5 against 8 from that alone).
+
 ## 2026-12-05 — `startAtRestMovingSupport`: a rider is no longer left behind where its platform turns back (the same records as `startAtRest` off), still scenes and the 40-course ring byte-identical, 1.004× a step on the 110k ring; two of my stated measures were wrong (STE-3761, opt-in)
 
 Source: `main` at `795bb7b` plus the `ste-3761-moving-support` branch; `tests-gpu/moving-support.gpu.test.ts` (whose

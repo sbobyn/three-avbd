@@ -26,6 +26,11 @@
 //      fields added restores; and bound 2's snapshot with its wakeAll deleted (what such a reader does) restores and
 //      continues differently: the box that slept on the shelf is still asleep at its height after 100 steps, where
 //      World A's has fallen.
+//   First run (2026-12-05), two errors in this file, no bound or measure changed: bound 4 never ran (solver.wake before
+//      the World's first flush, when it has no block slots: a RangeError); bound 2's step-300 snapshots differed in
+//      solver.colorCap only (records bit-identical at every step) because World B read its bodies (world.read) before
+//      its save and World A after, and a readback adapts the colour capacity (a scratch run reproduced it: 5 against 8).
+//      Fixed: B flushes before its own request; B reads after its save, as A does.
 
 import assert from 'node:assert/strict';
 import { type Body, World, type WorldSnapshot } from '../src/lib/index.ts';
@@ -118,6 +123,8 @@ gpuTest('sleep queue: bound 4, a restoring World\'s own queued request is replac
     const ra = await steps(a.world, 201, 100, a.drive);
     const b = await arrival(device);
     try {
+      // Its bodies reach the solver at the World's flush (restore flushes first too)
+      (b.world as unknown as { flush(): void }).flush();
       b.world.solver.wake([(b.stack[1] as unknown as { index: number }).index]);
       const own = queueOf(b.world);
       await b.world.restore(structuredClone(saved));
@@ -210,7 +217,6 @@ gpuTest('sleep queue: bound 2 and the addition, a queued wake of every island; w
       b.board.remove(); // the same commands, in order
       await b.world.restore(snapshot);
       const rb = await steps(b.world, 201, 100, () => {});
-      await b.world.read();
       return { b, rb };
     };
     // Bound 2
@@ -235,6 +241,7 @@ gpuTest('sleep queue: bound 2 and the addition, a queued wake of every island; w
     delete dropped.header.solver.sleep!.wakeAll;
     const d = await restored(dropped);
     try {
+      await d.b.world.read();
       const boxD = d.b.box.position[1];
       console.log(`  without wakeAll: records ${firstDiffering(ra, d.rb) ? `differ from step ${200 + firstDiffering(ra, d.rb)}` : 'the same'}; the box at ${boxD.toFixed(3)} m (World A's ${boxA.toFixed(3)} m)`);
       assert.ok(boxD > 1.8 && boxA < 0.5, `box ${boxD} m, World A's ${boxA} m`);

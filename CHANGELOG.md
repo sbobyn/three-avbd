@@ -4,6 +4,7 @@
 
 ### Added
 
+- `World.save` keeps a wake or `allowSleep` change queued for the next step (a `moveTo` arrival, a removal or `wake` in a sleeping World), which it refused before, and `restore` puts it back; a snapshot with nothing queued is written as before. A build before this one restores such a snapshot without the queue, silently (STE-3759).
 - `World.create({ startAtRestMovingSupport: true })` (opt-in; `GpuSolverOptions.startAtRestMovingSupport`): a body touching a fixed body that moves this step (`moveTo`, a conveyor, a turntable) is not started at rest, so a rider is no longer left behind where its platform turns back. It does nothing with `startAtRest` off; defaults and still scenes are unchanged byte for byte (STE-3761).
 - `World.create({ interpolate: true })` and `world.alpha` (opt-in): `BodyMesh` draws each body between its pose at the start of the last step and its pose now, at the share of a step `update` carried over, for a World stepped below the display rate. Up to one step of display latency; queries and CPU-read poses stay the steps' poses; rigid bodies only (STE-3757).
 - `three-avbd/advanced` exports `B_INITIAL_POS` and `B_INITIAL_ROT`, the record's step-start pose, with its contract stated in `layout.ts` and docs/API.md "The step-start pose" (STE-3757).
