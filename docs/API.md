@@ -6027,6 +6027,15 @@ the step's warm start wrote, so the body is drawn blended across that step, as W
   and in one with `'compensated'` precision (a cloth with bending).
 - **Signature:** three positional booleans now follow `body`; an options form is proposed as a follow-up, and the
   existing parameters are unchanged.
+- **Options form (2026-12-05, STE-3757; `tests-gpu/patch-options.gpu.test.ts`).** The fourth argument may instead
+  be `{ mass, freshContacts, writeStart }` (`PatchBodyOptions`): the positional `fixed`, `marker` and `writeStart`
+  by name, with the same defaults (`mass` false, the others true). `mass`: the mass or fixedness changed, so mass and
+  moments are written and radii and colour refreshed. `freshContacts`: the dirty lifecycle flag is set, so the next
+  collision keeps no contact history for the body. `{}` and an undefined fourth argument are today's defaults; any
+  other fourth argument that is neither an object nor a boolean (null, a number) throws a TypeError naming the
+  method and writes nothing. The positional form is unchanged. Tested byte for byte against the positional form
+  for all 8 flag combinations with the fields {position, rotation}, {velocity} and {}, after the patch and after a
+  step. World's `moveTo` arrival uses it; the flush's patch and every other caller stay positional.
 
 ## Decisions made (historical)
 
