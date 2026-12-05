@@ -1218,6 +1218,9 @@ preparation API also include the reference utilities they depend on.
 - **`three-avbd/advanced`**: the escape hatch. It exports `GpuSolver3D` (with the reference
   `Solver`, `Rigid` and `sphere` it's seeded from), the body and joint buffer layout, the contact and manifold record layout and the counters, hull shapes (`hull`, `convexHull`, `hullFromTriangles`), a decoder for a joint read back (`decodeJoint`), and the device and buffers of a `World`, for people writing their own compute
   passes over the bodies (the voxel city's blast shader). No stability promise in 0.x.
+  **Sails (unreleased, 2026-12-04, STE-3750; additive):** `sail(body)` marks a thin reference box as a sail, which the
+  solver's wind (`params.windSpeed`, `windAngle`, `windGust`) pushes on its local z faces, and `SHAPE_SAIL` (2) is
+  that body's `angVel.w` tag in the body record.
   **Buffer descriptor (added after 0.4.0, 2026-12-03, STE-3648; additive, no existing name
   changed):** `SOLVER_BUFFERS_3D` (one row per solver buffer: GPU label, record fields, size
   formula, usage, ping-pong, replaced-on-growth, stage access, `stable` or `internal`), the record
@@ -1512,7 +1515,7 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   `capacity`; manifolds are capped at the pairs). It is a starting size only: `adapt` still grows storage past it, and
   absent, the World allocates and runs exactly as before. `perBody.staged` (2026-12-04, STE-3702) does the same for the
   geometry staging buffer (manifolds staged a step by static meshes, heightfields and compounds; default 1,024, or 1.5 a
-  body in use). A run in which no step overflows holds none, and is then the same every time on a device: a held
+  body in use). A run in which no step overflows holds none, and is then the same every time on a device (except where `particleCcd`'s cap drops pairs: "Particle CCD", Repeatability, since STE-3751): a held
   step keeps the contact records that fitted, which depend on thread timing (FINDINGS 2026-12-04 "Two chaotic tests
   made deterministic"). The scale showcase page uses `{ manifolds: 4, contacts: 6 }`
   (its `STORAGE`): no step held at 10,000 or 100,000 in any of the three loops, and no reallocation. Cost against
@@ -4622,6 +4625,12 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
 - **Counts.** The counter block is 18 words with the option (two more than `COUNTER_WORDS`). `readCounters()`
   returns `particleCcdReachCapped` (probes whose sweep was cut short) and `particleCcdCapped` (padded pairs dropped
   past the cap), cumulative since creation, not carried by snapshots.
+- **Repeatability (2026-12-04, STE-3751; source `main` at `c6978c8`).** A step in which the cap drops a pair is not
+  the same from run to run. The pairs kept are the first `PCCD_CAP` a probe walks over, and the order of particles
+  within a grid cell depends on thread timing. So a run with the option can differ between runs on one device even
+  when no step overflows. The 4-sheet cloth pile at 60 Hz differs from step 14 on; with it off, the same pile is
+  bit-identical. Steps that drop nothing are unaffected. Measured in [FINDINGS](FINDINGS.md) 2026-12-04 "The 60 Hz
+  cloth pile does not repeat".
 - **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean or `'particles'` (below;
   `TypeError` otherwise); on only
   with `maxParticles` (`Error` otherwise) and the built-in contacts module. A step with it throws `RangeError` when
