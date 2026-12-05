@@ -2,6 +2,55 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — An empty spare colour costs about 3 µs a dispatch: skipping them (ranked change 2) would save under 1% of the collapse building's step on the M4 Max; no-go here, the M1 Pro to measure (STE-3757, measurement only)
+
+Source: branch `ste-3757-spare-colours` from `main` at `120f7ef`. `scripts/spare-colours.ts` (new; no solver change). The
+go/no-go is in its header, written before the first run.
+- **Method.** Three solvers of three-destruction's collapse building (read in place, standing, 7 iterations,
+  `bodyCapacity` 16384, `spatialSort: false`), each after a 60-step lead-in with adapt() every 10. Their colour caps
+  were then raised by 0, 3 and 6 and held. The colouring takes the lowest free colour, so a raised cap adds only empty
+  colours: one empty indirect primal dispatch an iteration each. They were timed interleaved (30 rounds of 10 steps)
+  and profiled (15 steps each).
+- **Check.** All three ended with 11 colours in use, 0 clashes, 0 overflows and the same state hash (bodies and joints),
+  so the added dispatches changed nothing but the time.
+
+Two runs on a quiet GPU (load 11-13, no other GPU jobs), and one discarded (another session's GPU tests ran
+throughout: steps 5× slower):
+
+| Cap | dispatches a step (primal, empty) | pipelined ms/step, run 2 / run 3 | GPU solve, total (ms) |
+|---|---|---|---|
+| 11 (+0) | 125 (77, 21) | 4.735 / 4.760 | 2.359, 4.588 |
+| 14 (+3) | 146 (98, 42) | 4.800 / 4.815 | 2.425, 4.588 |
+| 17 (+6) | 167 (119, 63) | 4.864 / 4.880 | 2.490, 4.653 |
+
+- **One empty dispatch: 2.9-3.1 µs** of the pipelined step (+0 to +6, 42 added a step); +6 was slower than +0 in 30
+  of 30 paired rounds in both runs. GPU solve: 3.1 µs (two ticks of the timer, 65.5 µs each, over 42 dispatches).
+  This is the empty-dispatch floor measured alone (`dispatch-floor.ts`, 3.3 µs GPU).
+- **Change 2's projection.** At +0, 3 empty colours an iteration; running the spares as one dispatch saves 2 an
+  iteration, 14 a step. That is 40-43 µs of the pipelined step (**0.8-0.9%**) and 22 µs of GPU time (0.5%).
+  **Verdict on the M4 Max: NO-GO** (threshold 3%).
+- **The M1 Pro.** At 0.8 ms an iteration there, with 12 dispatches an iteration in the collapse (11 colours and the
+  dual; 21 of 77 primal dispatches empty), empty dispatches could explain at most 3 of 12 dispatches' share, if an empty one costs no more than
+  a populated one. Even if it cost as much as the average (about 67 µs), skipping two of them would save 0.13 ms an iteration, about
+  0.9 ms of the 9.8 ms step (9.5%). That is the upper bound. On the M4 an empty dispatch costs about 11% of an average
+  solve dispatch (3 against 28 µs); at that ratio on the M1 the saving is about 1% of the step. Only the M1 run
+  settles it: `node --experimental-transform-types --no-warnings scripts/spare-colours.ts --collapse <path>`.
+
+**Whether the serial tail is bit-identical to per-colour dispatches** (what change 2 would rest on), from the tests:
+- Populated tail colours: `sparse-colors.gpu.test.ts` (fixed colourings with joints, 64 colours and a multi-chunk
+  colour, 30 steps) and `sparse-colors-contacts.gpu.test.ts` (contacts in tail colours, one body per colour and one
+  colour of several chunks, 90 steps): bit-identical. Both use proper colourings.
+- Clashing colours: `pending-colors.gpu.test.ts` ("clashing colour chunks repeat exactly"): a chain left pending after
+  4 rounds and a 65-body clique exhausting 64 colours, the clash at the cap's last colour (a tail colour), the fused
+  tail against per-colour dispatches: bodies, joints and colours bit-identical. One step, joints only, no contacts.
+- Not covered by the gate: a clash over many steps with contacts, and a tail starting below colour 16 (change 2's new
+  start). `tests-gpu/sparse-colors-clash.diag.ts` (not gated), run now: identical for 30 steps for a proper colouring
+  and a clash within one chunk; **different from step 0** for a fixed colouring that clashes across chunks (all 40
+  jointed bodies in colour 20). That colouring is improper and unmarked: fixed colours skip the colouring, so the
+  per-colour path runs the clashing colour's chunks side by side and the tail runs them in order. Colourings the solver
+  makes mark their clashes, and both paths then run the chunks in order (the pending-colors case). So "bit-identical
+  with the option on" holds for the solver's own colourings; with an improper user `fixedColors`, it does not.
+
 ## 2026-12-05 — Grid levels from the median moving radius: the collapse building's collision 0.50× and its step 0.82×, with the default's pairs, contacts and bodies to the bit at every step (STE-3757, opt-in `gridLevels: 'median'`)
 
 Source: branch `ste-3757-grid-levels` from `main` at `6631fce`. Ranked change 1 of the entry below, built as stated in
