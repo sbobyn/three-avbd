@@ -305,8 +305,11 @@ flowchart TD
   particle-CCD, hull-vertex and particle-margin rewrites), through `releaseSlidingAnchorsWGSL`
   ([`wgsl-release-sliding-anchors.ts`](../src/avbd3d/gpu/wgsl-release-sliding-anchors.ts)): two lines after the
   narrowphase's stick warm start, `copyContacts`' C(x-) made a `var` with a release block, and `slidingAtCone`
-  appended. Each anchor is found once or the rewrite throws. `geometryContacts`, `emitStaged` and the SDF backend are
-  not rewritten. No binding, layout, buffer, Params word or solve module changes; without it every module is the
+  appended. Each anchor is found once or the rewrite throws. Since STE-3764 slice 2 (2026-12-05, source `main` at
+  `c74f42a` plus the `ste-3764-geometry-release` branch) `emitCode` passes `emitStaged` (meshes, heightfields,
+  compounds) last, after the CCD and particle-margin rewrites, through `releaseSlidingAnchorsEmitStagedWGSL`: two lines
+  after its stick warm start and, in the compound variant, a release block in its reuse branch (`reuse >= 0`) after
+  `pen = k.pen;`. `geometryContacts` only stages this step's points (no warm start) and is not rewritten; the SDF backend is not. No binding, layout, buffer, Params word or solve module changes; without it every module is the
   default's byte for byte (`tests/release-sliding-anchors-variant.test.ts`;
   [Release sliding anchors](#release-sliding-anchors-opt-in--2026-12-05-ste-3764)).
   Since STE-3653 (2026-12-04, source branch `ste-3653-split-iterations` from `main` at `bfee84a`) opt-in
@@ -1215,7 +1218,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
-| `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module; not the geometry path or SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts` and `tests-gpu/release-sliding-anchors.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` |
+| `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -2618,15 +2621,12 @@ const world = await World.create({ device, maxBodies, releaseSlidingAnchors: tru
 solver.releaseSlidingAnchors = true; // the CPU reference
 ```
 
-- **Covers the built-in collision code only.** The option acts on contacts from the built-in box, sphere, hull,
-  capsule and particle collision code (the contacts module). Contacts from meshes, heightfields and compounds
-  (`geometryContacts`, `emitStaged`) and from an SDF backend keep their anchors as without it, so a box that slides on
-  a mesh or a heightfield is still drawn back after it stops. Covering the geometry path would take the same two edits
-  in `emitStaged` ([`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts)): the release test before a matched
-  contact keeps `prev.rA`/`prev.rB`, and in its compound reuse branch (`reuse >= 0`, a copy as `copyContacts` makes)
-  the stick bit cleared and B's anchor moved, through its CCD, particle-margin and heightfield variants with each
-  anchor found once. The SDF bridge ([`wgsl-sdf-bridge.ts`](../src/avbd3d/gpu/wgsl-sdf-bridge.ts)) keeps anchors on
-  its own stick test and would need the same test there, checked on the GPU alone (SDF contacts have no reference).
+- **Covers every contact except SDF ones.** The option acts on contacts from the built-in box, sphere, hull,
+  capsule and particle collision code and, since 2026-12-05 (STE-3764 slice 2), on mesh, heightfield and compound
+  contacts (`emitStaged`). Contacts from an SDF backend keep their anchors as without it, so a box that slides on an
+  SDF body is still drawn back after it stops (measured: up to 369 mm). The SDF bridge
+  ([`wgsl-sdf-bridge.ts`](../src/avbd3d/gpu/wgsl-sdf-bridge.ts) `exportContacts`) keeps anchors on its own stick
+  test; covering it is a later slice.
 
 Source: `main` at `a6600de` plus the `ste-3764-release-sliding-anchors` branch, merged with `main` at `2cb5adf`:
 [`wgsl-release-sliding-anchors.ts`](../src/avbd3d/gpu/wgsl-release-sliding-anchors.ts) (`releaseSlidingAnchorsWGSL`),
@@ -2635,7 +2635,10 @@ Source: `main` at `a6600de` plus the `ste-3764-release-sliding-anchors` branch, 
 `WorldOptions.releaseSlidingAnchors` ([`world.ts`](../src/lib/world.ts)), the reference's `Solver.releaseSlidingAnchors`
 ([`solver.ts`](../src/avbd3d/ref/solver.ts), [`manifold.ts`](../src/avbd3d/ref/manifold.ts) `initialize`) and
 `SLIDING_CONE_FRACTION` ([`body.ts`](../src/avbd3d/ref/body.ts)). Measured on an M4 Max only
-([FINDINGS](FINDINGS.md) 2026-12-05 "`releaseSlidingAnchors`"); no cost claimed.
+([FINDINGS](FINDINGS.md) 2026-12-05 "`releaseSlidingAnchors`"); no cost claimed. The geometry path (slice 2):
+`main` at `c74f42a` plus the `ste-3764-geometry-release` branch, `releaseSlidingAnchorsEmitStagedWGSL` in the same
+file, applied in `collision-stage.ts` `emitCode`, bounds in `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`
+([FINDINGS](FINDINGS.md) 2026-12-05 "`releaseSlidingAnchors` on the geometry path").
 
 - **Why.** A contact keeps its anchors while its stick bit is set, and the dual updates that bit only while the row's
   force is inside the cone. A contact that slides clamped at the cone from its first iteration (a light box pushed from
@@ -2663,6 +2666,10 @@ Source: `main` at `a6600de` plus the `ste-3764-release-sliding-anchors` branch, 
   within 0.013 mm of the default, stick bits equal on matching contacts. That 0.013 mm is the rewritten module's
   float arithmetic, not a release: the option with its test made inert gives the same poses bit for bit. A seeded
   step agrees with the reference within 3.3e-7.
+- **Measured on the geometry path.** On a heightfield (either `solidHeightfields` mode) or a mesh, where the
+  default's contacts still hold their rest anchors at the stop, the option moves 0.00 mm after it (the default
+  8.7–353 mm); up a 20° mesh 0.02 mm (default 221 mm). The compounds page's pours of 2,000 and 10,000 lose none and
+  land as the default (deepest 21.97 against 22.18 mm; 119 deep landings in both).
 - **Limits.**
   - Turning the option on can change a resting scene by about 0.01 mm even where no contact is released: the rewritten
     contacts module compiles to slightly different float arithmetic.
@@ -2672,6 +2679,9 @@ Source: `main` at `a6600de` plus the `ste-3764-release-sliding-anchors` branch, 
   - In a 3 × 3 × 3 pile, two side-by-side pairs of boxes carry their contacts on the other box's face for a while
     (a near-tie between parallel faces tipped by that float arithmetic), with poses within 0.003 mm.
   - After a stop the box still settles 3.7–4.6 mm along the normal, as without the option; unexplained.
+  - On a mesh or heightfield, the measured cells without stale anchors move after their stop as without the option
+    (the compounds page's L-block at density 500, dt 1/60 and 10 iterations: 2.70 mm, unexplained), and a body settles 0.05 mm (dt
+    1/30) to 3.1–3.8 mm (1/60) along the normal after a stop, as without it.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
