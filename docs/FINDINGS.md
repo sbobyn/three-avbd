@@ -141,6 +141,177 @@ not serialise a whole colour for one body, would act on both kinds. No rule or f
 - `startup-profile`, the bench and results pages, and the compare pages: measurements, not scenes;
 - the playground's Custom in kinds other than 0, and showcase-scale's `?sleep` mode (off by default).
 
+## 2026-12-05 — Why the pour's tables creep: it is the terrain, not the neighbours; 94% of the tables lie tipped, and a tipped table moving more than 10 µm a step never gets the stick bit, so its anchors are taken afresh each step; where a round part's anchors are dropped (STE-3767, measurement only, no solver change)
+
+Source: `main` at `9cb646e`; `src/` and `tests/` unchanged.
+
+The record is `scripts/table-creep-probe.ts`, parts `pick` (it runs with every other part), `alone`, `trace`,
+`census` and `lock`. Each part's candidates and predictions are in its header, committed before its first run.
+`census` and `lock` were added after `alone` and `trace`, with dated notes.
+- `situ` and `thin` were written with predictions but **not run**: `alone` ruled out the neighbours.
+
+Headless Dawn on the M4 Max (`apple · metal-3`): poses and contact records, no timings. **No M1 or GTX 1080
+figures.** Every figure below is a measurement, not a bound.
+
+The pours are stepped with `await World.read()` every 10 steps, and each part prints the overflow guard's held steps:
+8 by step 1,200 in the pour, 0 in every World built here.
+
+**1. Reduction (`pick`, `alone`): the terrain moves them.**
+- The pour to step 1,200 has 153 tables moving more than 10 mm over 600–1,200. For 66 of them, the only upward
+  support at step 600 is the terrain, and no other compound touches them with more than 1 N.
+- Eight of those tables were picked, at least 3 m apart, on slopes of 6.9–16.9°. Each was placed alone on the same
+  heightfield at its step-600 pose (centre of mass and principal frame), at rest, with nothing else in the World.
+- Four controls were also placed alone: tables supported by the terrain alone that moved under 1 mm in the pour.
+
+| Table | Pour, 600–1,200 | Alone, 0–600 | 600–1,200 | 1,200–1,800 | 1,800–2,400 |
+|---|---|---|---|---|---|
+| 260 | 225.2 mm | 214.8 | 22.0 | 6.0 | 5.2 |
+| 1754 | 185.7 | 303.5 | 18.9 | 16.2 | 15.2 |
+| 530 | 103.3 | 100.3 | 50.8 | 12.4 | 11.3 |
+| 1112 | 72.4 | 87.5 | 10.1 | 9.6 | 10.3 |
+| 998 | 56.8 | 91.8 | 30.0 | 25.5 | 24.0 |
+| 224 | 53.0 | 94.4 | 26.9 | 31.7 | 22.6 |
+| 1166 | 50.3 | 60.7 | 59.9 | 48.5 | 28.7 |
+| 1244 | 48.5 | 80.1 | 22.4 | 7.4 | 6.1 |
+| control 2 | 0.28 | 15.8 | 5.4 | 4.9 | 4.9 |
+| control 338 | 0.24 | 6.1 | 0.02 | 0.01 | 0.00 |
+| control 506 | 0.15 | 5.9 | 0.06 | 0.02 | 0.01 |
+| control 548 | 0.12 | 6.8 | 3.5 | 3.4 | 3.3 |
+
+- In the same span of time (alone 0–600 against the pour's 600–1,200), every picked table moves 0.95–1.78× its pour
+  move. So the terrain alone reproduces their motion, and the neighbours are not needed.
+- All eight keep moving 5–48 mm a window to step 2,400.
+- Two controls that were still in the pour creep alone, at 3.3–5.4 mm a window. Neighbours can hold a table as well.
+
+**2. What they rest on (`census`).** Tipped means the top carries terrain load, or the top is more than 20° from
+level.
+- In the pour at step 600, 313 of the 333 tables are tipped: 151 of the 153 movers and 3 of the 6 still ones.
+- All eight picked tables lie tipped alone as well: on their side (tilt 77–91°, the top carrying 80–100% of the load)
+  or upside down (167–169°, the top 100%).
+- The one upright table in the sample is control 506, which stands on its legs and holds.
+- So **the pour's "box-legged tables" are, almost all of them, slabs lying on the hilly terrain.** Their creep is a
+  box part's, not a leg's.
+
+**3. Why a tipped table keeps moving (`lock`).** The census counted every point, unloaded ones too, so `lock`
+weights each share by |λ_n|. Over steps 1,201–1,320, for the eight picked tables:
+
+| | Picked tables | Controls that hold (338, 506) |
+|---|---|---|
+| Load with the stick bit set | 0–28% | 100% |
+| Load at the cone (\|λ_t\| ≥ 0.99 μ\|λ_n\|) | 0–19% | 0% |
+| Load on re-anchored contacts (\|C0_t\| < 1e-6 m) | 19–91% | 0% |
+| Load on fresh keys | 0–14% | 0% |
+| Steps with body \|d\| under 1e-5 m | 0–26 of 120 | 120 of 120 |
+
+- At friction 1.0 on the terrain and the tables (against 0.6), none of the picked tables stops.
+  - Over 1,800–2,400 they move 0.57–2.01× as much as at 0.6 (4.6–37.2 mm).
+  - Earlier windows vary more: 0.26–3.5× (tables 530 and 1754).
+  - More friction capacity does not stop them.
+- The code:
+  - The dual update sets the stick bit only inside the cone and only when |C_t| < STICK_THRESH = 1e-5 m
+    (`wgsl-solve.ts:1273`; reference `manifold.ts:272`, `:282`).
+  - Anchors are kept only for stuck contacts.
+- So a table that moves more than 10 µm in a step does not get the stick bit. Its contacts are then re-anchored the
+  next step, and it keeps moving. This is a **stick lock-out**: the body never slows below the threshold, because
+  friction without anchors holds it only through the decaying warm start. It is the round parts' mechanism (#364),
+  entered through the stick threshold instead of the rolling bit.
+- Two things this does not explain:
+  - Control 2 creeps 8 µm a step (4.9 mm a window) with 96% of its load stuck and every step under 1e-5 m. Something
+    else moves it under kept anchors. Not measured.
+  - Why a tipped table first moves faster than 10 µm a step. All of them do over the first 600 steps alone (61–304
+    mm), from rest at a pose taken out of a moving pour.
+- The reset discriminator failed. Resetting every table to zero velocity at step 1,320 (`Body.reset` with velocities
+  only) made all of them jump 0.13–0.76 mm in the first step and 1–2.5 mm a step after that. That includes the two
+  fully stuck controls, which then moved 6.5 and 9.3 mm over 600 steps. The reset disturbs the bodies (its cold
+  lifecycle), so it cannot test whether a stopped table re-sticks.
+
+**4. The trace (`trace`) and the planar reference.**
+- The table that moved most alone over 600–1,200 was 1166, lying on its top (child 0) and two legs. The trace labels
+  every child "leg", including the top; that is a readout mislabel.
+- Over steps 601–720 it moves 0.013–0.39 mm a step (median 0.060). Ten steps are over 5× the median.
+- 24 of 1,309 contact-steps are fresh. The top's heaviest point (λ_n about −250 N) switches between two triangles,
+  and its normal changes by 2e-2 rad at those steps only. 550 contact-steps are re-anchored. The stick bit is set on
+  46 of the top's 595 contact-steps and on none of the legs'.
+- The trace's per-child |λ_t|/μ|λ_n| medians include 0/0 (unloaded points) and are not readable; `lock`'s
+  load-weighted figures supersede them.
+- The planar reference, a table standing on its legs on #364's 6° heightfield, answers the Lead's question on what
+  keeps box anchors without reuse:
+  - Every key persists (0 fresh in 1,904 contact-steps), and every manifold is made in its own step (no reuse).
+  - Every contact has its stick bit set, normals are unchanged, and |C0_t| holds at 0.40 mm on each leg.
+  - The body moves 0.1 µm a step.
+  - So the anchors are kept by emitStaged's key match plus the stick bit (`wgsl-geometry.ts:849`). Reuse is not
+    involved.
+
+**5. From the code, no run: where a round part's anchors are dropped.**
+
+One bit, SDF_ROLLING_BIT (bit 29), marks a contact as rolling. Its value is set where the key is made:
+- capsule against a triangle: `wgsl-geometry.ts:192`;
+- sphere against a triangle: `wgsl-geometry.ts:589`;
+- a compound's sphere part against a mesh: `wgsl-compound.ts:208`;
+- a compound's part pair against a body: `wgsl-compound.ts:499` (`rolling = A.kind != PIECE_BOX || B.kind !=
+  PIECE_BOX`) and `:139` (with hulls);
+- a compound's mesh key carries the raw key's bit: `compound-keys.ts:180` (TypeScript) and `:192` (WGSL);
+- the built-in capsule features carry it: `wgsl-capsule.ts:47`.
+
+The anchors are dropped in four places:
+- **GPU geometry path** (meshes and heightfields, and compound part pairs through staging): `wgsl-geometry.ts:849`,
+  `if (stick != 0u && (key & SDF_ROLLING_BIT) == 0u) { rA = prev.rA; rB = prev.rB; }`. The CCD variant rewrites it at
+  `wgsl-ccd.ts:726–727`.
+  - One exception: the reuse branch for a compound part pair against a body (`wgsl-geometry.ts:801`) copies the
+    previous points and anchors whatever the bit says. That is what holds the chair on the box plane (#364).
+- **GPU contacts module** (body against body): `wgsl-collision.ts:925`, `anySphere = sphereA || sphereB ||
+  isCapsule(a) || isCapsule(b)`, used at `:969`, `if (stick != 0u && !anySphere …)`. The CCD variant is at
+  `wgsl-ccd.ts:346`.
+- **CPU reference:** `manifold.ts:128` (`rolling`), `:130` (`keep = !this.rolling`), `:142–143`.
+- **The same bit also chooses step-start lever arms** in the solve (`wgsl-solve.ts:202`). An opt-in would have to
+  separate the two uses.
+
+**What would distinguish a rolling round part from one that is not:**
+- emitStaged already holds what it needs at the matched previous contact `j`: the new point on the round part in its
+  own body frame (`rA`, or `rB` when the round part is B) and the previous one (`prev.rA`).
+- A rolling part's material contact point moves over its surface, by about |ω_t|·r·dt a step. A part that is held or
+  sliding keeps the same body-local point (up to f32), while the other side's point moves by the slip.
+- So the condition is "the round side's body-local point moved less than ε since last step" (ε below STICK_THRESH,
+  1e-5 m). That would mean not rolling: keep the anchors.
+- A body-level equivalent is |ω × n|·r under a rest speed.
+- The per-contact test needs no shape knowledge. It covers compounds' legs and a capsule lying along the fall line,
+  and it lets a part that starts rolling drop its anchors at once.
+- This is from the code only, not measured, and not built.
+
+**Results against the predictions written before the runs (2026-12-05):**
+- Held:
+  - `alone` (T), the terrain, my guess: alone on the terrain they move as in the pour. As written, though, the
+    prediction missed (see below).
+  - `alone` (N), the neighbours, missed as a whole: alone they do not hold.
+  - `trace`, the planar reference: every prediction.
+  - `census` (P): every picked table is tipped, and the one upright table holds.
+  - `lock` (K), the stick lock-out, my guess:
+    - under 50% of the load stuck (0–28%);
+    - under 20% at the cone (0–19%);
+    - μ 1.0 within 2× over the last window, except 530 at 2.01×.
+- Missed:
+  - `alone` (T) as written, "at least half creep alone within 2× of their pour rate (600–1,200 against 600–1,200);
+    the controls hold": 4 of 8 creep by the criterion, and only 2 of those within 2×. Two of the four controls creep.
+  - `trace` (T1), keys change: 1.8% fresh.
+  - `trace` (T2), normals switch: the median change is 0, and changes occur only at fresh steps.
+  - `trace` (T3), the cone, and (T4), point sets: the point counts are constant.
+  - My `trace` guess, (T1).
+  - `census` (S), sliding at the cone: 0–38% of |λ_t| at the cone, and motion jerky (max over 5× the median) for
+    only 2 of 8.
+  - `census` (A), anchored creep: stick 0–23%.
+  - `census` (P), in the pour: movers 151/153 tipped against still 3/6. That is 1.97×, under the 2× I wrote, and only
+    6 tables are still.
+  - `lock` (K), "|d| above 1e-5 m in over 90% of steps": 78–100%.
+  - `lock` (K), "after the reset most hold": none held. The test is void, as above.
+  - `lock` (K), "μ 1.0 within 2×": missed over 600–1,200 (0.26–3.5×) and narrowly over 1,800–2,400 (530 at 2.01×).
+  - `lock` (S), friction 1.0 stops them: it does not.
+  - `lock` (R), fresh load over 20%: 0–14%.
+
+**Side note on #364's frozen pour:** its overflow value 8 is OVERFLOW_GEOMETRY (`layout.ts:198`), the full staging
+buffer.
+
+No fix was designed.
+
 ## 2026-12-05 — The colour cap's protection side: a dense landing clashes under the shipped rule too (85 bodies a step at the cap), and a clashing step costs about 8 times a normal one; the shipped growth and +2 recover at the next readback, one spare colour clashes for 4-5 readbacks (its landing batches 12-14 times shipped's); with sleep on the cap stays where it was when bodies began to sleep, at no cost while all sleep and 2% of the step with a few awake (STE-3766, measurement only, no solver change)
 
 Source: branch `ste-3766-clash-scene` from `main` at `3b599b7`: `scripts/colour-clash.ts` only. As in the entry below,
