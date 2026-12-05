@@ -61,6 +61,7 @@ flowchart TD
   Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   Solve -. "ccd on, 2026-12-04 STE-3732 (branch ste-3732-ccd-impulse): the CCD touching pass adds speculative pushes to pending sets (eighth storage binding), carried until the begin takes them" .-> Events
+  Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / Three.js zero-copy drawing]
@@ -644,6 +645,8 @@ flowchart TD
     Cs --> Sv3
     G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
     Cd --> Sv3
+    G3 -->|"ccdMinSpeed > 0"| Ct[CcdTurnStage3D, ccd-turn.ts:<br/>ccdTurnCheck after the solve,<br/>makeCcdTurnWGSL in wgsl-ccd.ts]
+    Sv3 -->|"after updateVelocities"| Ct
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
     G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets, moveTargetAnchors]
@@ -664,6 +667,8 @@ flowchart TD
   at `e377947` plus the `ste-3343-wc13-ccd-geometry` branch (STE-3343 WC-13 slice 2), 2026-12-04. Its
   relative pads and the fast fixed bodies' reach (`gridCount` → `findPairs` through `C_STAGED` bits 27-30; no new
   module, binding or pass): `main` at `749b37a` plus the `ste-3734-ccd-moving-fixed` branch (STE-3734), 2026-12-04.
+  The `CcdTurnStage3D` node (its own module, layout and pass, made with CCD's variants): `main` at `1300009` plus the
+  `ste-3746-ccd-turn-check` branch (STE-3746), 2026-12-04.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -1134,6 +1139,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
+| `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference only (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched. No GPU element, World API or record yet (docs/SOFT_BODY_DESIGN.md §5); validated by `tests/tet-reference.test.ts` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
@@ -1779,6 +1785,30 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   every hinge there within 6.8° over 30 s (runs 0–11); 0.5 and 1 overrun worse than the default
   (FINDINGS 2026-12-04 "A hinge limit gives under its ragdoll's weight";
   `tests-gpu/hinge-limit-floor.gpu.test.ts`). Hinge modules only; it changes no other row.
+- **`alignHinges`** boolean (2026-12-04, STE-3745; source `main` at `fcccd86` plus the
+  `ste-3745-align-hinges` branch). A hinge's two off-axis rows, L·(nA·u, nA·v), are 0 when its axes
+  are opposite as well as aligned, so a hinge bent past 90° at a landing is held flipped. There its
+  angle is ill-conditioned and its limit launches it (FINDINGS 2026-12-04 "The elbow that jumps
+  past its limit is a flipped hinge").
+  - With the option, while the hinge is past 90° (now or at the step start) the rows are
+    dir·L·√(1 − nA·nB), with Jacobians along the gradient of 1 − nA·nB, so a flipped hinge is turned
+    back, about 1% of its error a step.
+  - Within 90° the default lines run unchanged in their own branch, bit for bit.
+  - The reference has the same rows: `solver.alignHinges = true` (`src/avbd3d/ref/hinge.ts`).
+  - No record field, binding or buffer is added; the option only compiles different code into the
+    hinge modules, and a module without hinges is unchanged.
+  - Tests: `tests/align-hinges.test.ts` and `tests-gpu/align-hinges.gpu.test.ts`; seeded parity
+    3.7e-7.
+  - Measured on the stairs (FINDINGS 2026-12-04 "Aligned hinges"):
+    - 0 hinges flipped and 0 guard breaks in 48 runs, against 11 and 17 runs breaking a guard without the
+      option (default, `exactSpin`).
+    - With `exactSpin`, the 200 ragdolls on stairs pass their test.
+  - **Settling:** the stairs settle bound (2% of bodies moving) is missed in 12 of 24 runs with `exactSpin`
+    and the option, against 8 of 24 without the option, and 14 of 24 in the default mode with or without
+    it. The follow-up measurement found no difference between the modes: the mean share moving is
+    1.95-2.15% in all four, the bound sits at the median, and 8 against 12 is within the count's spread.
+    (Reworded by the lead 2026-12-04; the first wording, "settle less often", was not supported.)
+  - The settle bound set for it was missed, and it ships as an opt-in by lead decision.
 
 - **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
   compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both
@@ -4353,7 +4383,9 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - hull against hull (a hull body against a fixed hull, and a compound's hull part against a fixed hull part);
     - two dynamic bodies;
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
-    - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface).
+    - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
+      boxes and hulls against fixed bodies they have contacts with, since the turn check (STE-3746, below). Since
+      STE-3746 step 1 a body whose turn alone brings it over `minSpeed` gets that pad (turning movers, below).
   - Fast bodies still collide with each other as before, discretely.
 - **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
   in [`tests-gpu/ccd-moving-fixed.gpu.test.ts`](../tests-gpu/ccd-moving-fixed.gpu.test.ts)). A fixed body moved by
@@ -4397,6 +4429,34 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     at 100 m/s still leave the wall at 7.6-7.8 m/s; the impact step itself spins them (FINDINGS).
   - Unchanged: no pair sweeps in a resting stack, so nothing is marked; 10 boxes for 2 s are bit for bit the same with
     `ccd` on and off. With `ccd` off no module changes.
+- **Turn check** (STE-3746, 2026-12-04; branch `ste-3746-ccd-turn-check` from `main` at `1300009`; `makeCcdTurnWGSL`
+  in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts), `CcdTurnStage3D` in
+  [`ccd-turn.ts`](../src/avbd3d/gpu/ccd-turn.ts); tests in [`tests-gpu/ccd.gpu.test.ts`](../tests-gpu/ccd.gpu.test.ts)).
+  A pad holds a body's turn at its last angular velocity; a turn the step itself makes (a tilted box's stopping
+  step, a box spun up in a pile) can take its corners through a thin wall.
+  - One pass after the solve, while CCD is on: a dynamic box or hull whose turn this step moved its farthest point
+    more than the CCD speed times dt (the turn times its bounding radius; the centre's move is the sweep's, which the
+    pads cover) is checked against each fixed body it has contacts with this step.
+  - The plane is the pair's normal out of the fixed body, through its outermost contact point. Corners (a hull's
+    vertices) that started the step no deeper than the contact margin and end it deeper than twice it are pushed
+    back out along the normal to the margin, and the body's velocity into the plane is removed.
+  - Its spin is not changed and no λ is, so contact events and their impulses are as before.
+  - Its own layout and bind groups (six storage buffers); with `ccd` off nothing is made or dispatched.
+  - Measured on the M4 Max (FINDINGS 2026-12-04 "CCD turn check"): with `exactSpin`, the 24 tilted bullets no longer
+    cross the wall and the pour loses 1 0 0 (20.33 a run on average without the check).
+- **Turning movers** (STE-3746 step 1, 2026-12-04; branch `ste-3746-ccd-mover-turn` from `main` at `c6978c8`;
+  `ccdMoverTo` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); test in
+  [`tests-gpu/ccd-geometry.gpu.test.ts`](../tests-gpu/ccd-geometry.gpu.test.ts)). Against a fixed body, a body is
+  padded when its relative speed plus its farthest point's turn, `|v| + (|ω_i| + |ω_j|)·r_i`, is over `minSpeed`.
+  Before, only the fixed body's spin was counted, so a thin part turned into a surface at less than `minSpeed` (the
+  compounds page's table 5607, STE-3747) got no pad although the pad itself holds the turn.
+  - Every pad site uses it (broadphase and contacts pads, triangle pads, compound pairs). The swept cell walk
+    (`ccdMover`) still follows the sweep only.
+  - With `ccd` off no module changes. With `ccd` on, the CCD variants differ at that line only.
+  - Measured on the M4 Max (FINDINGS 2026-12-04 "CCD movers count their own turn"): the table turning a leg into a
+    heightfield, a mesh or a box at 2.9 m/s and 5.9 rad/s now stops 12.5-14.0 mm in at the impact step (41.2-75.3
+    mm before). Later landings below `minSpeed` are not covered.
+  - A settled pile gets no new movers, and its drift is unchanged bit for bit.
 - **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
   at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
   [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in

@@ -73,6 +73,7 @@ import { OverflowGuard3D, type OverflowGuardMode } from './overflow-guard.ts';
 import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type TargetOffset } from './targets.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 import { IslandStage3D, ISLAND_NONE } from './islands.ts';
+import { CcdTurnStage3D } from './ccd-turn.ts';
 import { checkSleepParams, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type SleepDirect, type GpuSleepParams } from './sleeping.ts';
 export type { GpuSleep3D, GpuSleepParams } from './sleeping.ts';
 import type { SleepParams } from '../ref/sleep.ts';
@@ -717,7 +718,9 @@ export interface GpuSolverOptions {
    * Opt-in joint tuning (STE-3697, ./wgsl-joint-tuning.ts): `alpha`, the stabilization of joint and
    * hinge rows apart from the step's α (contacts, springs and distance elements keep that);
    * `loadPenalty`, a warm-start penalty floor of s·|λ|/(|g| dt²) on hard joint and hinge rows;
-   * `limitFloor` (2026-12-04, STE-3702), a warm-start floor of s·m/dt² on hinge limit rows, m the lighter end's mass. Absent
+   * `limitFloor` (2026-12-04, STE-3702), a warm-start floor of s·m/dt² on hinge limit rows, m the lighter end's mass;
+   * `alignHinges` (2026-12-04, STE-3745), hinge off-axis rows that are 0 only with the axes aligned, so a
+   * flipped hinge is turned back (the reference's Solver.alignHinges). Absent
    * (or changing nothing), the solve modules are exactly the default's. Not with a custom solve
    * module. Measured on an M4 Max only (docs/FINDINGS.md, 2026-12-03, STE-3697).
    */
@@ -1421,6 +1424,8 @@ export class GpuSolver3D {
   private solve!: SolveStage3D;
   /** The island passes (./islands.ts), only with GpuSolverOptions.islands. */
   private islands: IslandStage3D | null = null;
+  /** CCD's turn check after the solve (./ccd-turn.ts, STE-3746), made with CCD's variants. */
+  private ccdTurn: CcdTurnStage3D | null = null;
   /** The step the island labels were last made at, and the block slots they cover. */
   private islandStep = 0;
   private islandSlots = 0;
@@ -1808,6 +1813,7 @@ ${particleArgs}    ` }),
     this.targets?.bind();
     this.guard?.bind(this.storage.counterBuffer, this.bodyBuffer, this.storage.jointBuffer, this.guard.rewinds ? { colors: this.storage.colorBuffer, bodySlots: this.bodyCapacity, contacts: [c0, c1], manifolds: [m0, m1] } : undefined);
     this.islands?.bind();
+    this.ccdTurn?.bind();
     this.sleepStage?.bind();
   }
 
@@ -3624,6 +3630,10 @@ ${particleArgs}    ` }),
     // c0 = (gap + margin) / (1 − α) for an open contact (wgsl-ccd.ts)
     if (!(this.params.alpha <= 0.999)) throw new RangeError(`ccdMinSpeed needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     this.collision.useCcd();
+    if (!this.ccdTurn) {
+      this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls);
+      this.ccdTurn.bind();
+    }
     return v;
   }
 
@@ -4386,6 +4396,8 @@ ${particleArgs}    ` }),
     input.dualWorkgroups = this.directDual ? this.dualWorkgroups : null;
     input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
+    // CCD (STE-3746): corners a step's turn took through a fixed body's contact plane, pushed back out
+    if (this.ccdSpeed > 0) this.ccdTurn!.encode(pass, cur, B);
     if (hold) this.guard!.encodeRestore(pass, B, J, cur);
     // Island labels from this step's constraints (opt-in diagnostic): after the solve, in its pass
     if (this.islands) {
