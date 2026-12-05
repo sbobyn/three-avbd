@@ -748,6 +748,15 @@ export interface GpuSolverOptions {
    */
   exactSpin?: boolean;
   /**
+   * Opt-in, default false (STE-3748, docs/API.md "Colour compaction"): colour compaction's test of whether a body
+   * beats all its neighbours uses a priority re-hashed with the step number (makeTopologyWGSL rotatingCompaction), so
+   * every body passes it now and then and drops to its lowest free colour. With the fixed priority a resting scene
+   * keeps the colours it had while it moved (a jointed pile 30 where colouring afresh finds 10). Depends only on the
+   * step number, so a run is the same every time. Absent or false, the topology module is exactly the default's. No
+   * effect with fixed colours, which skip compaction.
+   */
+  rotatingCompaction?: boolean;
+  /**
    * Opt-in, default false, with `bodyFrameInertia` only (STE-3696 follow-on, ./wgsl-gyroscopic-midpoint.ts, docs/API.md
    * "Gyroscopic midpoint"): the gyroscopic term predicts the angular velocity by the implicit midpoint rule (three
    * Newton steps) instead of one Newton step of implicit Euler, so a spin off a principal axis keeps |L| and its
@@ -1145,6 +1154,8 @@ export class GpuSolver3D {
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.exactSpin. */
   readonly exactSpin: boolean;
+  /** GpuSolverOptions.rotatingCompaction. */
+  readonly rotatingCompaction: boolean;
   /** GpuSolverOptions.gyroscopicMidpoint. */
   readonly gyroscopicMidpoint: boolean;
   /** GpuSolverOptions.hullVertexContacts. */
@@ -1465,6 +1476,8 @@ export class GpuSolver3D {
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new Error('GpuSolver3D: exactSpin must be boolean');
     if (options.exactSpin && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: exactSpin needs the built-in solve shaders');
     this.exactSpin = options.exactSpin ?? false;
+    if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new Error('GpuSolver3D: rotatingCompaction must be boolean');
+    this.rotatingCompaction = options.rotatingCompaction ?? false;
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new Error('GpuSolver3D: gyroscopicMidpoint must be boolean');
     if (options.gyroscopicMidpoint && !this.bodyFrameInertia) throw new Error('GpuSolver3D: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
     if (options.gyroscopicMidpoint && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: gyroscopicMidpoint needs the built-in solve shaders');
@@ -1747,7 +1760,7 @@ export class GpuSolver3D {
       }
 ${particleArgs}    ` }),
     });
-    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart, this.uncolouredApart);
+    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart, this.uncolouredApart, this.rotatingCompaction);
     this.topology = new TopologyStage(d, this.storage, {
       label: 'topology 3d',
       code: this.topologyCode(this.bending, this.aero),

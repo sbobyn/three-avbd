@@ -193,6 +193,14 @@ export interface WorldOptions {
    */
   exactSpin?: boolean;
   /**
+   * Opt-in, default false (STE-3748; absent or false: the World compiles exactly what it did). Colour compaction then
+   * tests each body against its neighbours with a priority re-hashed every step, so a resting scene drops to about as
+   * few colours as colouring it afresh would find, a little at a time and with no extra pass. Without it a resting
+   * scene keeps the colours it had while it moved (a jointed pile 30 against 10, its steps about 25% slower). The
+   * same every run. Measured on an M4 Max only; docs/API.md "Colour compaction".
+   */
+  rotatingCompaction?: boolean;
+  /**
    * Opt-in, default false, with `bodyFrameInertia` only (STE-3696 follow-on; absent or false: the World compiles
    * exactly what it did). The gyroscopic term then predicts each turned body's spin by the implicit midpoint rule
    * instead of one step of implicit Euler, which damps a spin off a principal axis (a 1 x 2 x 3 box at 3 rad/s keeps
@@ -1754,6 +1762,7 @@ export class World {
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.exactSpin ? { exactSpin: true } : {}),
+      ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
@@ -1890,6 +1899,7 @@ export class World {
     if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
+    if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new TypeError(`World.create: gyroscopicMidpoint must be true or false, not ${String(options.gyroscopicMidpoint)}`);
     if (options.gyroscopicMidpoint && !options.bodyFrameInertia) throw new Error('World.create: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
