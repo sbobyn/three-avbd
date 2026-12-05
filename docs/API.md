@@ -2469,6 +2469,19 @@ wake, and since 2026-12-04 spinners up to 0.5 rad/s, below); `SleepParams` of yo
 compiles, writes and dispatches exactly what it did (`tests/sleeping-gpu-host.test.ts`: the World
 fingerprint pinned before S3, with `sleep` absent, undefined or false).
 
+**Resting depth (2026-12-05, STE-3759).** A body that lands deep recovers 1% of its depth past the contact margin
+a step, and `sleep: true` lets it fall asleep up to 1 cm past the margin, where it then stays: a 0.3 m box dropped
+1 m at 30 Hz sleeps 8.5 mm past it, 18.5 mm into the floor ([FINDINGS](FINDINGS.md) 2026-12-05). A smaller `depth`
+in your own `SleepParams` lets it sleep only closer to the margin, later. `defaultSleep()` is not exported, so write
+the whole rule:
+
+```ts
+World.create({ device, maxBodies, sleep: { linear: 0.05, angular: 0.05, time: 0.5, smooth: 16, depth: 0.002, quorum: 0.05, warm: true, spinners: 0.5 } });
+// the dropped box sleeps 1.7 mm past the margin (14.5 s after landing, against 9.1 s); a 2,000-box pile is 99% asleep at 23 s (15 s by default)
+```
+
+`depth: 0` keeps a pile awake (6 of 2,000 asleep after 120 s). Measured on an M4 Max only (`scripts/rest-depth.ts`).
+
 - **New:** `WorldOptions.sleep` (`boolean | SleepParams`), `Body.sleeping`, `Body.wake()`,
   `Body.allowSleep`, `World.readSleep()` and `World.sleepStats` (type `SleepStats`: the solver's
   `GpuSleep3D` counts), `capabilities.nativeSleeping` (now `boolean`: true for a World made with

@@ -1292,7 +1292,9 @@ export class GpuSolver3D {
   colorCap = 12;
   /**
    * Validation: when set, bodies take these colours (primal passes run in colour order) and
-   * the colouring kernels are skipped. See `sequentialColors`.
+   * the colouring kernels are skipped. See `sequentialColors`. A colouring here that gives two
+   * connected bodies one colour is not marked as clashing, so with `fuseSparseColors` its result
+   * can differ from the per-colour dispatches' (docs/FINDINGS.md 2026-12-05, STE-3757).
    */
   fixedColors: Uint32Array<ArrayBuffer> | null = null;
   /**
