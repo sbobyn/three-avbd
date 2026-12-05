@@ -14,6 +14,10 @@
 // World envelopes at 20 iterations (slice 1's), every readback awaited each step (they land before the next):
 // (b) A single tet and the cube at rest, gravity 0, 100 steps: no particle moves more than 1e-6 m (slice 1's
 //     1e-10 is f64; f32 positions under 1 m have an ulp under 1.2e-7).
+//     First run: the single tet missed (8.0e-6 m; 1.13e-5 m in a probe), the cube met it (6.3e-8 m in a probe).
+//     The lone tet drifts as a whole at a steady ~2.6e-5 m/s² (docs/FINDINGS.md, docs/API.md "Tet elements").
+//     Lead's ruling (2026-12-04): recorded as missed, logged with its drift acceleration, not asserted; the cube
+//     at rest asserted at 1e-6 m (added after the single-tet miss).
 // (c) The cube stretched to 1.3 along x, and compressed to 0.8 in every direction (its rest shape given as
 //     `rest`), released at rest, gravity 0: total volume within 1% of rest at 2 s and within 2% over the last
 //     0.5 s.
@@ -23,6 +27,13 @@
 //     every particle finite at every step; the fastest particle under 1e-2 m/s over the last 0.25 s; volume
 //     loss at most 3%; every tet's J > 0 at the end; no particle more than 1 mm into the box (its centre's
 //     height less its radius ≥ −1 mm); no contact overflow, and steps held by adaptive storage printed.
+//     First run: every bound met but the depth: 9.94 mm, the deepest over all steps. That bound was written from
+//     slice 1's ParticlePlane and does not describe the real contact path: a particle rests at its radius less
+//     the 1 cm contact margin (docs/API.md, World particles), here 1.7 mm of centre below the box top, and the
+//     landing at 1 m/s travels 8.3 mm a step, about one radius, with no particle CCD. Lead's ruling
+//     (2026-12-04): recorded as missed and logged, not asserted; the 5 cm drop and the default margin kept.
+//     Added then, stated before its first run: over the last 0.5 s, the lowest particle centre no deeper below
+//     the box top than (contact margin − radius) + 1 mm, and no particle faster than 1e-2 m/s.
 // (f) Handles: disabled (setEnabled(false)) the stretched cube, released at rest in zero gravity, does not move
 //     (no particle more than 1e-6 m in 0.5 s); enabled again it recovers as (c) does (volume within 1% of rest
 //     1.5 s later). A second stretched cube, its tets removed one step after they were placed: it stops acting
@@ -210,10 +221,18 @@ gpuTest('tet: a single tet and the lattice cube at rest stay at rest (World)', a
     const now = body.set.positions;
     let moved = 0;
     for (let i = 0; i < now.length; i++) moved = Math.max(moved, Math.abs(now[i] - start[i]));
+    // The centroid's drift as a steady acceleration, 2d/t² (a lone tet's, recorded: docs/FINDINGS.md)
+    let drift = 0;
+    for (let a = 0; a < 3; a++) {
+      let d = 0;
+      for (let i = a; i < now.length; i += 3) d += (now[i] - start[i]) / (now.length / 3);
+      drift += d * d;
+    }
+    const acceleration = (2 * Math.sqrt(drift)) / (100 / HZ) ** 2;
     const held = world.contactStorage.heldSteps;
     world.destroy();
-    console.log(`tet rest (${which}, World): largest move over 100 steps ${moved.toExponential(2)} m; ${held ?? 0} steps held`);
-    assert.ok(moved <= 1e-6, `${which}: moved ${moved}`);
+    console.log(`tet rest (${which}, World): largest move over 100 steps ${moved.toExponential(2)} m, centroid drift as an acceleration ${acceleration.toExponential(2)} m/s²; ${held ?? 0} steps held${which === 'tet' ? ' (bound 1e-6 m missed and recorded: logged, not asserted)' : ''}`);
+    if (which === 'cube') assert.ok(moved <= 1e-6, `${which}: moved ${moved}`);
   }
 });
 
@@ -267,13 +286,21 @@ gpuTest('tet: a cube dropped on a fixed box settles, keeping its volume (World, 
   let finite = true;
   let tailSpeed = 0;
   let deepest = -Infinity;
+  let restingDepth = -Infinity;
+  let restingSpeed = 0;
   await steps(world, n, (k) => {
     const p = body.set.positions;
     const v = body.set.velocities;
     finite &&= p.every(Number.isFinite) && v.every(Number.isFinite);
     for (let i = 1; i < p.length; i += 3) deepest = Math.max(deepest, RADIUS - p[i]);
     if (k > n - HZ / 4) for (let i = 0; i < v.length; i += 3) tailSpeed = Math.max(tailSpeed, Math.hypot(v[i], v[i + 1], v[i + 2]));
+    if (k > n - HZ / 2) {
+      for (let i = 1; i < p.length; i += 3) restingDepth = Math.max(restingDepth, -p[i]);
+      for (let i = 0; i < v.length; i += 3) restingSpeed = Math.max(restingSpeed, Math.hypot(v[i], v[i + 1], v[i + 2]));
+    }
   });
+  const margin = world.solver.params.contactMargin;
+  const restingBound = margin - RADIUS + 1e-3;
   const p = body.set.positions;
   const loss = 1 - volume(p, body.tets) / body.restVolume;
   let minJ = Infinity;
@@ -292,12 +319,13 @@ gpuTest('tet: a cube dropped on a fixed box settles, keeping its volume (World, 
   const counters = await world.solver.readCounters();
   const held = world.contactStorage.heldSteps;
   world.destroy();
-  console.log(`tet cube drop (World, fixed box): fastest particle over the last 0.25 s ${tailSpeed.toExponential(2)} m/s, volume loss ${(100 * loss).toFixed(3)}%, smallest J ${minJ.toFixed(4)}, deepest into the box ${(1e3 * deepest).toFixed(3)} mm, sag ${(1e3 * sag).toFixed(3)} mm against ρgh²/(2E) ${((1e3 * RHO * 10 * SIDE * SIDE) / (2 * E)).toFixed(3)} mm; overflow ${counters.overflow}, ${held ?? 0} steps held`);
+  console.log(`tet cube drop (World, fixed box): fastest particle over the last 0.25 s ${tailSpeed.toExponential(2)} m/s, volume loss ${(100 * loss).toFixed(3)}%, smallest J ${minJ.toFixed(4)}, deepest into the box over all steps ${(1e3 * deepest).toFixed(3)} mm (bound 1 mm missed and recorded: logged, not asserted; one radius of travel a step at landing, no particle CCD), lowest centre over the last 0.5 s ${(1e3 * restingDepth).toFixed(3)} mm below the box top (bound ${(1e3 * restingBound).toFixed(3)} mm, margin ${(1e3 * margin).toFixed(1)} mm), fastest over the last 0.5 s ${restingSpeed.toExponential(2)} m/s, sag ${(1e3 * sag).toFixed(3)} mm against ρgh²/(2E) ${((1e3 * RHO * 10 * SIDE * SIDE) / (2 * E)).toFixed(3)} mm; overflow ${counters.overflow}, ${held ?? 0} steps held`);
   assert.ok(finite, 'finite');
   assert.ok(tailSpeed < 1e-2, `speed ${tailSpeed}`);
   assert.ok(loss <= 0.03, `volume loss ${loss}`);
   assert.ok(minJ > 0, `smallest J ${minJ}`);
-  assert.ok(deepest <= 1e-3, `${deepest} m into the box`);
+  assert.ok(restingDepth <= restingBound, `lowest centre ${restingDepth} m below the box top over the last 0.5 s`);
+  assert.ok(restingSpeed < 1e-2, `speed ${restingSpeed} over the last 0.5 s`);
   assert.equal(counters.overflow, 0, 'no contact overflow');
 });
 
