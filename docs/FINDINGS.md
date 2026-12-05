@@ -2,6 +2,99 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — The chunk fallback, second build: one call site and no workgroup lists still cost Box Pile 32k 2.4-2.6% with nothing pending, so bound 5 is MISSED again; a host-side or per-colour kernel switch was considered and not built, because the counters are read only every 10 steps (STE-3768)
+
+Source: branch `ste-3768-clash-chunks` at `99ac87f`; the predictions were committed at `9f4eed3` before any run, in the
+header of `scripts/clash-chunks.ts`. Scratch scripts (not committed) are described below. Headless Dawn, **M4 Max
+only**; nothing here says anything about an M1 or a GTX 1080. This is the one further attempt the lead allowed after
+the first build missed bound 5 (the entry below). It ends here: the option stays a draft, and the cost question goes to
+Steven with both builds' figures.
+
+**Considered and not built: choosing the kernel per colour or per step.** The aim was to let ordinary colours run the
+default primal and launch the chunk kernel only for a clashing colour. Primal dispatches a step: Box Pile 32k 80
+(10 iterations × colour cap 8), Brick Walls 27k 24 (3 × 8), Brick Ring 110k 32 (4 × 8). These were read on the M4 Max
+after 100 steps.
+- **A. On the GPU, per colour.** Each colour would get two indirect launches: the default kernel, with no workgroups
+  when the colour clashes, and the chunk kernel, with none when it doesn't. That is 80 more empty indirect
+  dispatches a step on Box Pile 32k. At 2.9-3.1 µs each (the STE-3757 entry below), they cost about 0.24 ms of a
+  5.1 ms step, so the prediction was on/off ≈ 1.04-1.05: a worse miss than the first build. A direct-dispatch form
+  would still cost about 80 × 1.3 µs ≈ 2-2.5%.
+- **B. On the host, from the counters readback.** There would be no extra launches. But the playground sim and the
+  World read counters every 10 steps, and the clashing bits are reset every step. So this needs one sticky "clashed
+  since the last readback" word, and the chunk kernel then runs only in the 10 steps after a readback that saw a clash.
+  Simulated on the first build's pending-step lists (a step is caught when the window before it held a clash):
+
+| Scene | Pending steps | Caught |
+|---|---|---|
+| Brick Ring 28k | 10, 231 | 0 |
+| Brick Ring 110k | 38 | 11 (311-340); the bursts at 14-20, 263-270, 301-309 and 387-390 missed |
+| Ragdolls on Cloth | 101-110 (7) | 0 |
+| Dense landing | 69, 70 | 0 |
+| Mass ratio | 1-10 | 0 |
+
+  B would meet bound 5 but remove few of the stalls: they are short and scattered, and a 10-step-old signal arrives
+  after they are over. **Neither was built** (lead ruling).
+
+**Diagnosis of the first build's cost.**
+- **Method.** Scratch pipeline swaps into an off solver on Box Pile 32k, with nothing pending. Each line below is the
+  variant's median over off's (steps 11-400). The predictions were written before the run.
+- **Runs.** Run 1's A/A was 1.0131, so it does not count. Run 2's A/A was 1.0028 and run 3's 1.0006 (load 5-6, other
+  GPU jobs 0).
+- **Results:**
+  - V1, the shipped variant: 1.0236 and 1.0104 (predicted 1.020-1.035).
+  - V2, only its workgroup lists (516 B on top of 5,640 B): 1.0093 and 1.0066 (predicted 1.000-1.008: **missed**,
+    above).
+  - V3, a bitmap load reachable but never taken: 0.9963 and 0.9992 (predicted 1.000-1.005; met).
+  - V4, only a third inlined `primalColor` call site: 1.0226 and 1.0156 (predicted 1.015-1.035; met).
+
+**The design built.**
+- The dirty-chunk path calls `primalColor` (`particleColor`) from one site in one loop, as the default's serial loop
+  does. Its chunk count and per-chunk flag live in the default's own `serialThreads` and `serialColor`, so it adds no
+  workgroup memory.
+- Workgroup 0 walks every chunk of a clashing colour and runs the dirty ones in order. Workgroup w ≥ 1 runs its one
+  chunk when it is clean.
+- **Bounds 1-4, 6-9, 11 and the atomics check were rerun on it:** 24 GPU tests, the clash-fallback CPU tests and the
+  full gate. Bound 4 is still strict bit-identity.
+- **Mutation check:** making the clean workgroups also run the dirty chunks failed 6 tests.
+
+**Bound 5 (run 1 at load 6.4-7.9, run 2 at 6.7-7.4, other GPU jobs 0):**
+
+| Scene | Run 1: A/A, on/off | Run 2: A/A, on/off | Predicted | Bound 5 |
+|---|---|---|---|---|
+| Box Pile 32k | 1.0041, 1.0235 | 1.0016, 1.0256 | 0.995-1.007 | **MISSED** in both |
+| Brick Walls 27k | 0.9703 (does not count) | 0.9980, 1.0055 | 0.995-1.007 | met (run 2) |
+| compounds 2,000 | 1.0016, 1.0089 | 0.9970, 0.9990 | 0.995-1.007 | met in both: settled |
+| cape crowd | 0.9987, 0.9973 | 1.0012, 0.9985 | 0.995-1.007 | met in both |
+
+- **Whole-run on/off** (predicted at most 1.01: **missed**): Ragdolls on Cloth 1.0245, mass ratio 1.0596
+  (A/A 1.0095), dense landing 1.0315.
+- **Where the cost sits now.** A scratch attribution repeated the first build's swap: on 1.0295 and 1.0300; on with
+  the default primal 1.0115 and 1.0126; on with the default topology 1.0320 and 1.0391. The A/A was 1.0153 and 1.0126,
+  so this is indicative only. With the default primal the cost tracks the A/A, so it is still in the primal kernel,
+  although that kernel now has the default's two call sites and no added workgroup memory. Which part of it costs
+  was not found; the diagnosis's V4 explained the first build's cost but not this one's.
+
+**Bound 10 (gains), the same steps.** On/off ratios are a step over its solver's median step.
+
+| Pending steps | Off | On | Gain | First build's gain | Prediction (on-ratio at most, gain at least 0.8×) |
+|---|---|---|---|---|---|
+| Brick Ring 28k, step 231 | 6.59× | 1.52× | 4.23 | 4.66 | 1.7×: met |
+| Brick Ring 110k, steps 263-482 | median 18.51× | median 1.20× (1.04-2.64) | median 15.04 | 18.02 | 1.35×: met |
+| Brick Ring 110k, steps 14-20 | median 19.81× | median 2.71× | median 6.34 | 6.95 | 2.9×: met |
+| Ragdolls on Cloth, steps 101-110 | median 11.67× | median 1.28× | median 8.46 | 10.68 | 1.35×: met; gain 8.46 < 8.54: **missed** |
+| Dense landing, steps 69-70 | 6.08-11.15× | 2.63-2.85× | 2.24-3.80 | 2.40-2.89 (did not count) | 2.6×: **missed** (2.85×) |
+| Mass ratio, steps 1-10 | 3.92-13.61× | 3.87-7.25× | median 1.86 | 1.88 | — |
+
+Brick Walls' six single pending steps (101-198) had gains of 4.8-6.9.
+
+**Pending steps slower with the option than without, beyond that step's A/A spread.**
+- Brick Ring 110k step 17: 26.07 ms against 25.14 ms (gain 0.96), with one pending body.
+- The cape crowd steps 3, 7 and 8 (gain 0.89-0.99), with one small clashing colour.
+- The cape crowd's step 1, which is pipeline compilation (gain 0.50).
+
+The first build had the same kind of steps (see the correction in its entry). Under the lead's ruling such steps
+would block a merge. The option does not go forward on this build either way, because bound 5 missed.
+
 ## 2026-12-05 — The chunk fallback (`clashFallback: 'chunks'`) is bit-identical and turns the stalled steps from 7-43× into 1.0-2.3× a median step, but it costs 2.5-2.9% on Box Pile 32k with nothing pending: bound 5 MISSED, all of it in the rewritten primal kernel (STE-3768)
 
 Source: branch `ste-3768-clash-chunks` from `main` at `738c3a9`, at `2d55f2b`: `scripts/clash-chunks.ts` (predictions
@@ -28,6 +121,13 @@ tests were rerun and the run restarted. The first run's figures are not used.
 
 No pending step was slower with the option than without beyond that step's A/A spread, in any scene: the merge
 condition in the lead's ruling holds.
+
+*Correction (2026-12-05, added after the second build's run, which showed the same kind of steps): the sentence above
+read only the focus steps.* The script's check over every pending step found some slower in two of the cost scenes, all
+small: compounds 2,000 steps 44, 49 and 50 (gain 0.92-0.98) in run 2 and 45, 46 and 50 (0.97-0.99) in the repeat,
+whose pending bodies are uncoloured (no clashing colour, so this is the general cost); the cape crowd steps 4 and 8
+(0.99, 0.89) in run 2 and 6, 8 and 10 (0.86-0.98) in the repeat, where one small colour clashes; and the cape crowd's
+step 1 (pipeline compilation, gain 0.32-0.36).
 
 **Bound 5 (cost when nothing is pending; on within the 1% A/A of off).**
 

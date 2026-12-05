@@ -53,6 +53,11 @@
 //   Bound 10: each focus summary's on-ratio within +0.3 of the first build's (Brick Ring 28k step 231 at most 1.7x;
 //   Brick Ring 110k steps 263-482 median at most 1.35x, steps 14-20 median at most 2.9x; Ragdolls on Cloth median at
 //   most 1.35x; the dense landing at most 2.6x), so gains at least 0.8 of the first build's; no pending step slower.
+//
+// Second build's results (2026-12-05, added after the runs; docs/FINDINGS.md 'The chunk fallback, second build'): bound
+// 5 MISSED on Box Pile 32k again (1.0235 with A/A 1.0041, 1.0256 with A/A 1.0016); Brick Walls, compounds (settled) and
+// the cape crowd met. Whole-run at most 1.01: missed. Bound 10: on-ratios within the predictions except the dense
+// landing (2.85x); Ragdolls on Cloth's gain 8.46 just under 0.8 of 10.68 (missed).
 
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
 import { buildCrowd, COUNTS as CAPE_COUNTS, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';

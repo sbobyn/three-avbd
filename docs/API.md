@@ -2190,8 +2190,10 @@ another: a chunk is dirty when it holds a pending body or a pending body's neigh
   (`colorMark` marks the lower-priority end of a same-colour edge; a round settles a pending body only in a colour its
   settled neighbours leave free). So a body in a clean chunk has no neighbour in its colour: its solve reads only
   other colours' poses, which nothing in the dispatch writes. A dirty body's same-colour neighbours are dirty too.
-  Workgroup 0 runs the dirty chunks in the present fallback's order, a `storageBarrier` after each; workgroup w ≥ 1
-  runs chunk w − 1 when it is clean (with no `storageBarrier` between its reads and writes, as an ordinary colour).
+  Workgroup 0 walks the colour's chunks and runs the dirty ones in the present fallback's order, a `storageBarrier`
+  after each; workgroup w ≥ 1 runs chunk w − 1 when it is clean (one loop and one call site, with the chunk count and
+  flag in the default's own `serialThreads` and `serialColor`: no workgroup memory of its own, since 2026-12-05's
+  second build) (with no `storageBarrier` between its reads and writes, as an ordinary colour).
   The results are the option absent's to the bit; only the time differs.
 - **What changes.** No new module, binding, layout, pass or dispatch; no pipeline over 8 storage buffers. The
   topology module (applied last, after the bending, aero and tet rewrites): `colorCount` clears the dirty-chunk bitmap,
@@ -2219,7 +2221,8 @@ another: a chunk is dirty when it holds a pending body or a pending body's neigh
   direct primal by default, so pass `dispatch: { directPrimal: false }`). The fused sparse tail (`fuseSparseColors`,
   `primalSparse`) is unchanged. Stays opt-in; making it the default is Steven's call.
 - **Measured** on the M4 Max only: see docs/FINDINGS.md 2026-12-05 "The chunk fallback"; with nothing pending it costs
-  2.5-2.9% on Box Pile 32k (bound 5 missed), all in the rewritten primal kernel. Nothing measured or claimed
+  2.5-2.9% on Box Pile 32k (bound 5 missed), all in the rewritten primal kernel; the second build (one call site, no
+  workgroup lists) still costs 2.4-2.6% there ("The chunk fallback, second build"). Nothing measured or claimed
   for an M1 or a GTX 1080.
 
 ### Grid levels (opt-in) — 2026-12-05, STE-3757
