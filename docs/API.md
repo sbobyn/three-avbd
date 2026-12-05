@@ -5592,9 +5592,22 @@ flowchart LR
   claimed (no `exact: false` mode yet).
 - **Refused, by name** (save and restore throw): particles, cloth and targets (`maxParticles`,
   `maxTargets`), static meshes, heightfields and compounds, SDF collisions, contact reporting, native
-  sensors, body pools, forces or impulses set, a `moveTo` in progress, a queued wake or `allowSleep`
-  change (step once first), and a save or restore already running (`step` throws meanwhile).
-  Commands queued since the last step are flushed by `save`, as that step would.
+  sensors, body pools, forces or impulses set, a `moveTo` in progress, and a save or restore already
+  running (`step` throws meanwhile). Commands queued since the last step are flushed by `save`, as that
+  step would. A queued wake or `allowSleep` change is saved since 2026-12-05 (STE-3759, below).
+- **The sleep stage's queue** (2026-12-05, STE-3759, source `main` at `bfff8df` plus the
+  `ste-3759-save-sleep-queue` branch; `tests-gpu/snapshot-sleep-queue.gpu.test.ts`): what the next step would
+  apply, [slot, request bits] and a wake of every island, is in the header as `solver.sleep.requests` and
+  `solver.sleep.wakeAll`, each left out when empty, so a snapshot with nothing queued is written as before and
+  one saved before this change reads as an empty queue (save refused a non-empty one then). `restore` checks it
+  (block slots, ascending and distinct, known non-zero bits, `wakeAll` true or absent: `World.SnapshotError`)
+  and puts it in place of whatever the restoring World has queued. A `moveTo` arrival, a removal and `wake` in a
+  sleeping World resume bit-identically over 100 steps. The format stays version 2, so a build before this change
+  reads such a snapshot without complaint and drops the queue silently: its reader ignores header fields it does
+  not name. Restored there, a box asleep on a removed shelf stays in the air (the test shows it).
+  In a sleeping World the colour cap's adaptation (every 10 steps) waits for the sleep read issued with it
+  (2026-12-05, same branch): the two readbacks raced, and the cap a restored World reached could differ from the
+  saved World's run by run (docs/FINDINGS.md, same entry).
 - **Not done (out of scope):** rollback networking, partial or delta snapshots, migration from another
   version (any other version throws), `World.load` without the build code, other devices.
 - **Size and time** (`tools/snapshot-measure.ts`, M4 Max, other agents' jobs on the machine, 60 steps
@@ -5741,7 +5754,8 @@ contact watch's buffers already had `COPY_SRC`). The format stays version 2 (hea
     per-pair warm-start buffers and its event buffers, and the fields by reference with a hash (as
     the geometry is). A bridge still preparing would have to be refused.
   - A queued wake or `allowSleep` change, including a removal in a sleeping World: step once first.
-    The sleep stage's request list is not saved.
+    The sleep stage's request list is not saved. (Saved since 2026-12-05, STE-3759: "The sleep stage's queue"
+    above; the refusal is gone.)
     (2026-12-05, STE-3757, an existing limit found by `tests-gpu/arrival-blend.gpu.test.ts`: with sleep on, a
     `moveTo` arrival queues one too, since its patch wakes the platform's island. A World whose platform moves with
     `moveTo` every frame cannot save between steps; save after a step in which no slide ends.)

@@ -285,7 +285,7 @@ for (const pooled of [true, false]) gpuTest(`World snapshot: forces, impulses, m
   await run(a.world, N);
   // Queued at the save: an impulse (with the standing force) and a moveTo; and a reporting body
   // removed since the last readback (its end event comes after the save, named by its kept identity;
-  // with sleep a removal queues a wake, which save refuses: step once first)
+  // with sleep a removal queues a wake, which save keeps since STE-3759)
   if (pooled) a.boxes[2].remove();
   a.boxes[6].applyImpulse([0.5, 1, 0]);
   a.platform.moveTo([-3, 1.3, 0]);
@@ -398,7 +398,8 @@ gpuTest('World snapshot: a World built differently is refused, and what is not c
   await assert.rejects(c.world.restore(snapshot), (e: Error) => e instanceof World.SnapshotError && /structure fingerprint differs/.test(e.message));
   c.world.destroy();
   const d = await World.create({ device, maxBodies: 8, sleep: true });
+  // A queued wake was refused until STE-3759 (2026-12-05); it is saved now (tests-gpu/snapshot-sleep-queue.gpu.test.ts)
   d.addBox({ size: [1, 1, 1], position: [0, 0.5, 0] })!.wake();
-  await assert.rejects(d.save(), /a wake or allowSleep change is queued/);
+  assert.equal((await d.save()).header.solver.sleep?.requests?.length, 1);
   d.destroy();
 });
