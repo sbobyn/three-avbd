@@ -44,6 +44,13 @@
 //     without it: with it, the closest non-excluded pair ≥ r − m_pp − 1 mm = 21.5 mm at every step, and from 5 s
 //     ≥ 2r − m_pp − 2 mm = 45.5 mm; at rest the closest pair with it at least 5 mm farther than without (expected
 //     7.5 mm: 47.5 against 40 mm, less sag).
+//     First run: the every-step bound missed, 19.07 mm at step 17 (0.28 s) against 21.5 mm; the rest met (45.81 mm,
+//     7.02 mm farther). A probe gave 19.07 mm at step 17 without the option too: the landing closes about 29 mm a step
+//     at 60 Hz, more than a radius, before any contact exists, so the margin cannot change it (D3-7's once-a-step
+//     detection limit); sampled every 15 steps, 22.60 mm with it and 21.68 mm without. Lead's ruling (2026-12-05):
+//     recorded as missed, logged, not asserted; asserted instead, for both arms, D3-7's bound for this case carried
+//     over as D3-7 measured it: the closest non-excluded pair, sampled every 15 steps, ≥ r − contactMargin − 1 mm =
+//     14 mm. The control arm (option absent) runs and both are logged.
 // Each test is run 5 times for repeatability (state hashes printed); expected bit-identical (no particleCcd).
 
 import assert from 'node:assert/strict';
@@ -465,6 +472,7 @@ gpuTest('tet contact (r): the pair margin applies to cloth: crosswise sheets res
     const r = sheets[0].set.radius;
     const mpp = pair !== undefined ? Math.min(M_PR, pair * r) : M_PR;
     let worst = Infinity;
+    let sampled = Infinity;
     let atRest = Infinity;
     let ok = true;
     const n = 6 * 60;
@@ -474,18 +482,17 @@ gpuTest('tet contact (r): the pair margin applies to cloth: crosswise sheets res
       ok &&= sheets.every((s) => s.set.positions.every(Number.isFinite));
       const d = closestCloth(sheets);
       worst = Math.min(worst, d);
+      if (k % 15 === 0) sampled = Math.min(sampled, d);
       if (k > 5 * 60) atRest = Math.min(atRest, d);
     }
     const state = hash(...sheets.map((s) => s.set.positions));
     const line = await storage(world);
     world.destroy();
     rest.push(atRest);
-    console.log(`tet contact (r) crosswise sheets, particlePairMarginFraction ${pair ?? 'absent'}: closest non-excluded pair ${(1e3 * worst).toFixed(2)} mm at worst${pair !== undefined ? ` (bound ${(1e3 * (r - mpp - 1e-3)).toFixed(2)} mm)` : ''}, ${(1e3 * atRest).toFixed(2)} mm from 5 s${pair !== undefined ? ` (bound ${(1e3 * (2 * r - mpp - 2e-3)).toFixed(2)} mm)` : ''} (r ${(1e3 * r).toFixed(1)} mm); ${line}; state ${state}`);
+    console.log(`tet contact (r) crosswise sheets, particlePairMarginFraction ${pair ?? 'absent'}: closest non-excluded pair ${(1e3 * worst).toFixed(2)} mm at worst over every step${pair !== undefined ? ` (bound ${(1e3 * (r - mpp - 1e-3)).toFixed(2)} mm missed and recorded: logged, not asserted)` : ''}, ${(1e3 * sampled).toFixed(2)} mm sampled every 15 steps (D3-7's bound ${(1e3 * (r - M_PR - 1e-3)).toFixed(2)} mm), ${(1e3 * atRest).toFixed(2)} mm from 5 s${pair !== undefined ? ` (bound ${(1e3 * (2 * r - mpp - 2e-3)).toFixed(2)} mm)` : ''} (r ${(1e3 * r).toFixed(1)} mm); ${line}; state ${state}`);
     assert.ok(ok, 'finite');
-    if (pair !== undefined) {
-      assert.ok(worst >= r - mpp - 1e-3, `worst ${worst}`);
-      assert.ok(atRest >= 2 * r - mpp - 2e-3, `at rest ${atRest}`);
-    }
+    assert.ok(sampled >= r - M_PR - 1e-3, `sampled every 15 steps ${sampled}`);
+    if (pair !== undefined) assert.ok(atRest >= 2 * r - mpp - 2e-3, `at rest ${atRest}`);
   }
   console.log(`tet contact (r): at rest ${(1e3 * (rest[0] - rest[1])).toFixed(2)} mm farther apart with the pair margin (bound 5 mm)`);
   assert.ok(rest[0] - rest[1] >= 5e-3, `with ${rest[0]}, without ${rest[1]}`);
