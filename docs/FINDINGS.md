@@ -68,6 +68,26 @@ stairs numbers are in the entry "The elbow that jumps past its limit is a flippe
 - CPU suite: 1332 of 1336 pass. The 4 failures are origin/main byte-identity checks of the default shader.
 - Its stairs settle counts (5 of 8 default, 4 of 8 `exactSpin`) miss bound (b) in the same way.
 
+**The replacement bound (b'), 2026-12-04 (lead).** (b) on 8 runs cannot discriminate: rounding alone moves the count by
+two runs. The lead replaced it, before it was run, with (b'): stairs runs 1-24 in each mode, with and without the
+option; settle misses with it at most 3 more than without in each mode; and (a) over all 48 runs with it. Measured on
+`3bab3c6` (`main` at `fcccd86` plus this branch):
+
+| Mode | Option | Settle missed | Runs breaking a guard | Hinges flipped (runs) | Worst past a limit | Runs outside any bound |
+|---|---|---|---|---|---|---|
+| Default | none | 14 of 24 | 11 (every even run, 66.24-66.31°) | 0 | 66.31° | 14 |
+| Default | `alignHinges` | 14 of 24 | 0 | 0 | 19.85° | 14 |
+| `exactSpin` | none | 8 of 24 | 17 (to 956.5 mm, 225.83°) | 24 | 225.83° | 20 |
+| `exactSpin` | `alignHinges` | 12 of 24 (moving 2.18-3.23%; run 4 fastest 10.88) | 0 | 0 | 20.35° | 12 |
+
+- (a) holds over all 48 runs.
+- **(b') misses by one run with `exactSpin`: 12 against a limit of 11.** By default the counts are equal.
+- Most `exactSpin` runs without the option break a guard (17 of 24), and many of those still meet the settle bound:
+  bodies thrown far and come to rest count as settled. So the settle count alone favours the runs that blew up.
+- The test's own run (gravity unperturbed) passes with `exactSpin` and the option: 68.15 mm, 17.66° past, 1.59%
+  moving, fastest 1.94. With `exactSpin` alone it fails at 131.97 mm and 219.67°.
+- Not delivered (no PR); the lead decides.
+
 **Verdict.** The rows do what they are for: no flips and no guard breaks in 16 runs, the restored state calm, the
 capsule ragdolls unchanged. Bound (b) misses by one `exactSpin` run, so the option is not delivered; the lead decides.
 
