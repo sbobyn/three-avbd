@@ -6,11 +6,13 @@
 // and reports the step time; pour again puts every compound back where it started. The page itself has not been seen
 // in a browser.
 //
-// Thin parts landing fast pass through the ground (one-sided by the part's centre, within its smallest half extent;
+// Thin parts landing fast passed through the ground (one-sided by the part's centre, within its smallest half extent;
 // no continuous collision yet, WC-13): the bound is at most 1 in 1,000 lost (docs/FINDINGS.md, WC-10 slice 4).
-// Since WC-13 slice 2 (2026-12-04) `ccd` covers compounds against terrain, but the page leaves it off: the pour's
-// losses, read every 5 steps, are compounds sinking at under 4.2 m/s under the pile, below CCD's threshold, with or
-// without it (docs/FINDINGS.md, "Continuous collision, second slice").
+// Since WC-13 slice 2 (2026-12-04) `ccd` covers compounds against terrain, but the page leaves it off (it did not
+// remove these losses). Since STE-3730 (2026-12-04) a heightfield keeps a part until all of it can be behind the
+// triangle (solid heightfields, the default): three runs lose 0 of 2,000 and 2 of 10,000 (1 and 5 with
+// `solidHeightfields: false`); the 2 are kept but land 0.2 m deep and come back slowly, so the bound stays
+// (docs/FINDINGS.md, "Compounds sink through terrain").
 //
 // The loop waits for the GPU only every AWAIT steps (as tests-gpu/terrain.gpu.test.ts), so the World's own counter
 // readback (every 10 steps) lands and contact storage grows.

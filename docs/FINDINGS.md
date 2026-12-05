@@ -59,6 +59,116 @@ fixed body moves faster than `minSpeed` in these scenes, so nothing is marked. T
 two velocity loads at each padded pair and one counter load a probe. An earlier run of the branch overlapped another
 agent's GPU work (1.9 ms a step on the platform, off and on alike) and was discarded.
 
+## 2026-12-04 — Compounds sink through terrain: one part let go by the one-sided thickness; heightfields now keep a part until all of it can be behind the triangle (default, `solidHeightfields: false` restores the rule of before) (STE-3730)
+
+Source: branch `ste-3730-compound-sinking` from `main` at `ea61d28`. Measured on Dawn (`apple · metal-3`), M4 Max;
+nothing here is for the M1 or the GTX 1080. Code:
+[`wgsl-solid-heightfields.ts`](../src/avbd3d/gpu/wgsl-solid-heightfields.ts); API: [API.md](API.md) "Solid
+heightfields". Default behaviour changes for boxes, hulls and capsules (bodies and compound parts) on heightfields;
+lead-authorised, 2026-12-04.
+
+**The cause.** A triangle is one-sided: it lets a shape go once the shape's centre is more than `thickness` behind its
+plane (so a body that passed through is not pushed back out of the wrong face). `thickness` is the shape's smallest
+half extent capped at 10 cm, a capsule's radius: 4-5 cm for a chair's leg or a table's top. A part landing at
+3-7.5 m/s (5-12 cm a step at 1/60) can put its centre past that in one step. The triangle lets it go, for good, and its
+body then tips about its other parts and carries it slowly through the ground. Traced step by step (a scratch
+diagnostic reading every compound every step, on `main` before `ea61d28`), every compound the page's pour lost went
+this way, with or without CCD:
+
+- held steps are not it: with contact storage pre-sized (no overflow, nothing held) or with the rewinding guard, the
+  same compounds are lost (2,000: body 1227 in all three; 10,000: the default's 5 are among the 8 lost pre-sized);
+- CCD is not it: its threshold is the centre's speed (4.8 m/s at 1/60, `CCD_SWEEP` 0.08 / dt) and it does not see a
+  part swung down by its body's turn. The pour's 2,000 lose none with CCD at 1 m/s, but 10,000 still lose 1-3 with
+  `ccd: true`;
+- the 0.1-4.2 m/s at which "Continuous collision, second slice" read them sinking (every 5 steps) is the body tipping
+  afterwards, not the landing. That entry's "deep-contact recovery, not tunnelling" is corrected there.
+
+**The change.** Against heightfield records only, `thickness` is the shape's own extent: a box's or hull's half
+diagonal (of its box), a capsule's half length plus radius. A heightfield has no back to approach (it is the ground),
+so the only shapes this keeps that the old rule let go are ones still crossing the surface. Meshes keep the old rule
+(they have backs; a body inside a closed mesh must stay free), and so do spheres and particles (their radius is their
+extent). A part wholly under the surface meets no triangle under either rule and still falls. The geometry module
+gains one `select` on the record's kind in each box, hull and capsule routine; every module without heightfields, and
+every module with `solidHeightfields: false`, is byte for byte as before (`tests/solid-heightfields-variant.test.ts`,
+pins of before and of the default in `tests/heightfield.test.ts`, `tests/compound-variant.test.ts` and the new test).
+
+Bounds stated before running: the existing heightfield tests keep their bounds; the new scenarios' bounds are in the
+header of `tests-gpu/solid-heightfields.gpu.test.ts` and below. One was changed after the first run (marked).
+
+**The oracles** (`tests-gpu/poly-oracle.ts`, the capsule test's own) follow the new rule, with the old one selectable;
+case 2 of each runs both, the World with and without `solidHeightfields: false`:
+
+| | default | `solidHeightfields: false` |
+|---|---|---|
+| boxes and hulls on a bumpy field with holes: touching agrees with the f64 oracle | 2,404 of 2,404 | 2,404 of 2,404 |
+| capsules: touching agrees with the f64 oracle | 2,939 touching, 0 differ | 2,844 touching, 0 differ (and as a static mesh) |
+
+**Where a larger thickness could push a body wrongly** (`tests-gpu/solid-heightfields.gpu.test.ts`; box, capsule and
+hull each, both rules):
+
+- holes: dropped over a hole, all three fall through (y −19.28 after 2 s); resting across a hole's rim with the centre
+  5 cm on the solid side, they move 2.2e-7 to 2.3e-5 m in 2 s (bound 5 mm); with the centre over the hole they tip in,
+  never rising (0 m/s; bound 0.2) and no faster than free fall from where they started plus 0.5 m/s. Bit for bit the
+  same under both rules.
+- cliffs of 1 m and 0.3 m over one 0.5 m cell: at the foot against the cliff and on the top by the edge, all move under
+  2.3e-6 m in 2 s (bound 5 mm), at rest (bound 1 cm/s), and end 0 m from where the old rule leaves them (bound 1 mm).
+- a 4 m slab dropped on rolling hills: fastest 2.453 m/s under both (bound: at most 0.1 m/s above the old rule's); final
+  poses 0 m and 1.8e-17 rad apart (bounds 2 cm, 0.02 rad).
+- what changes: a thin plate, capsule and hull tilted 20° across a flat field's surface with their centres 5 cm under
+  it. Default: pushed back up (rising at most 0.041 m/s; bound 1 m/s), centres −0.6, −1.1 and −0.6 mm after 2 s.
+  `solidHeightfields: false`: let go, −19.83 m. The first bound, centre above the surface after 2 s, failed at −0.6 mm:
+  the slow push-out of a deep contact (below), which this does not touch; now at most 1 cm under.
+
+**The scale tests** (513² field, 524,288 triangles; bounds unchanged), the default against the module of before (the
+default constant flipped, one run each, `main` at `ea61d28`):
+
+| | default | before |
+|---|---|---|
+| 4,096 boxes and hulls: lost; deepest corner; 99th / 99.9th percentile | 0; 9.17e-3 m; 0.37 / 0.58 cm | 0; 9.17e-3 m; 0.37 / 0.58 cm |
+| 4,096 capsules: lost; deepest; 99th / 99.9th | 0; 4.73e-2 m; 1.32 / 3.17 cm | 0; 4.73e-2 m; 1.32 / 3.17 cm |
+| 4,096 spheres: lost; deepest | 0; 9.16e-3 m | (module not rewritten: identical) |
+
+Manifold and contact counts are equal too, so no drop put a centre past the old thickness (they land at under
+6.3 m/s, on shapes 10-50 cm across). Step times are in Cost below (single runs here: 3.562 against 3.261 ms for boxes
+and hulls, 1.495 against 1.515 ms for capsules, other GPU jobs not excluded).
+
+**The compounds page** (`tests-gpu/compounds-page.gpu.test.ts`, CCD off, three runs each on `main` at `ea61d28`):
+
+| pour | default | `solidHeightfields: false` |
+|---|---|---|
+| 2,000 for 10 s | 0, 0, 0 lost; deepest part point 22.2 mm | 1, 1, 1 lost; deepest 22.2 mm |
+| 10,000 for 3 s | 2, 2, 2 lost; deepest 194 mm | 5, 5, 5 lost; deepest 94.6 mm |
+
+- The runs are the same to the bit each time since the rewinding guard (`main` at `ea61d28`).
+- The deepest kept part point at 10,000 doubles (94.6 to 194 mm): parts the old rule let go, and counted lost, are
+  now kept, some of them deep.
+- The 2 lost at 10,000 are a different mechanism: kept, but too deep. Chair 9394, traced: falling at 9 m/s and
+  turning at 14.6 rad/s, two legs' centres go from 9-11 cm above the ground to 3-8 cm under it in one step. Under the
+  old rule (a leg's radius, 4 cm) the deeper one would be let go; now (0.23 m) it is kept, but the leg's lowest point
+  is 203 mm in, and it comes back out at about 1.5 mm a step (187 mm after 13 steps). The test counts a part 0.2 m
+  under the ground as lost at any read. That is the slow push-out of a deep contact, a follow-up below.
+- So the page's bound stays at 1 in 1,000 (the lead's condition: tightened to 0 only if three runs at each count gave
+  0).
+
+**Cost** (`scripts/solid-heightfields-cost.ts compounds,bodies,capsules 5 300 2000`: the default and the opt-out in
+turns, 5 rounds, 60 untimed then 300 timed steps waiting for the GPU every 10; every run waited until no other GPU job
+was running and none started during any of them):
+
+| scene | default | before | |
+|---|---|---|---|
+| compounds page pour, 2,000 | 4.101 ms | 4.114 ms | −0.3% |
+| 4,096 boxes and hulls on the 513² field | 2.183 ms | 2.154 ms | +1.3% (slower in all 5 rounds) |
+| 4,096 capsules on the 513² field | 1.102 ms | 1.103 ms | −0.1% |
+
+Medians of 5. The boxes' and hulls' +1.3% (0.02-0.04 ms a step) is the `select` and the record read in the poly routine.
+
+**Follow-ups, not in this change:**
+
+- the slow push-out of a deep contact: a part kept 10-20 cm in comes back at about 1.5 mm a step; parts of the pour
+  resting 26 mm in at 2,000 and 89 mm at 10,000 (read before this change). This is what the 2 lost at 10,000 are now.
+- table 5607 at 10,000, lost only with `ccd: true` (on `main` before `ea61d28`): its top sinks 50 mm a step from step
+  56 at 1.4-3 m/s; not yet traced.
+
 ## 2026-12-04 — Speculative contacts for moving particle pairs (`particleCcd`): the 60 Hz cloth pile meets its bounds at 32 and 64 sheets, the fold at 60 Hz keeps apart, standing ragdolls through drop from 22 of 100 to 3; the tablecloth's fast pull loses more props (STE-3728)
 
 Source: branch `ste-3728-particle-ccd` from `main` at `e358da4`. M4 Max, Dawn (`apple · metal-3`) only; nothing here is
@@ -1046,6 +1156,10 @@ two runs at `e377947`, the third after merging `main` at `43bcb63`, with the upd
 - **CCD does not remove these losses.** Read every 5 steps, every lost compound, with or without CCD, was sinking at
   0.1-4.2 m/s when it went under: below the 4.8 m/s threshold, and pressed by the pile. They are deep-contact
   recovery (STE-3702), not tunnelling.
+  *Corrected 2026-12-04 (STE-3730): they are tunnelling of one part, read late. Traced step by step, each lost
+  compound's thin part had its centre put past its one-sided thickness (4-5 cm) by one step of a 3-7.5 m/s landing;
+  the triangle let it go for good, and the 0.1-4.2 m/s was its body tipping about its other parts afterwards. See
+  "Compounds sink through terrain" (2026-12-04).*
 - The counts move by one or two between runs of the same pour, which is chaotic.
 - So `ccd` stays off in the page's scene (`examples/compounds-scene.ts`), and its bound of 1 in 1,000 stays. It
   would cost 2-6% a step (below).

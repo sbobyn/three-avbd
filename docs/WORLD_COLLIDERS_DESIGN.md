@@ -242,6 +242,14 @@ through is let go rather than pushed back through the wrong face. Closed level g
 walls with backs) is the target. `doubleSided: true` makes every triangle collide from the side the
 reference point is on, for open geometry (single-quad walls, foliage cards, ramps without undersides).
 
+*Heightfields, since 2026-12-04 (STE-3730, lead-authorised default; `solidHeightfields: false` restores
+the rule above):* a heightfield has no back to approach, so against its triangles a box or hull keeps
+colliding until its centre is past its half diagonal and a capsule until past its half length plus
+radius (spheres and particles keep their radius). A thin part that a landing put past its smallest half
+extent in one step was let go for good and carried through the ground by its tipping body (the compounds
+page's losses: docs/FINDINGS.md 2026-12-04 "Compounds sink through terrain"). A part wholly under the
+surface meets no triangle and still falls. Meshes are unchanged (`wgsl-solid-heightfields.ts`).
+
 **Manifold reduction** (inside `geometryContacts`, per geometry pair):
 1. Each tested triangle gives up to 8 points and one normal (the face normal, or a feature normal on
    an active feature).
