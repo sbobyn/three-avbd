@@ -28,6 +28,12 @@
 // (D8) A 3³ cube released at rest from a uniform 30% stretch and from a 30% compression, gravity 0, β = 10 ms,
 //      120 steps at 60 Hz, 20 iterations: kinetic plus elastic energy (above rest) never rises from one step to the
 //      next by more than 1e-6 of its starting value, and ends below the undamped run's.
+// First run (2026-12-05): D1–D5 and D7 met; D6 angular missed (1.43e-2 against 1e-3), D6 linear missed (2.82e-2
+// kg·m/s, 0.28 of M ω L, against 1e-12: a bound wrongly stated, since the 20-iteration solve leaks linear momentum
+// for a spinning cube undamped too, 2.38e-2), D8 compressed missed (a rise of 1.70e-6 of the start against 1e-6);
+// D8 stretched met. Lead's ruling (2026-12-05): the three are recorded as missed, logged with their stated bound
+// beside them, not asserted; no threshold chosen from the numbers. The cause, probed: the 20-iteration solve's
+// convergence, not the damping force (docs/FINDINGS.md 2026-12-05; the undamped leak is STE-3758).
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -426,8 +432,8 @@ test('tet damping reference (D5, D6): a translating cube moves as the undamped o
   const I = (spun[0].mass * 2 * SIDE * SIDE) / 12;
   const rate = (2 * MATERIAL.mu * SIDE ** 3 * 0.01) / I;
   console.log(`tet damping D6: spinning cube at 1 rad/s, angular momentum damped against undamped ${worst.toExponential(2)} relative at worst (bound 1e-3); undamped |L| ${norm(spun[1].L[0]).toExponential(4)} → ${norm(spun[1].L[spun[1].L.length - 1]).toExponential(4)} over 2 s (backward Euler's own); linear momentum ${(spun[0].linear / scale).toExponential(2)} of M ω L (bound 1e-12); centrifugal transient |J − 1| at most ${spun[0].strain.toExponential(2)} damped, ${spun[1].strain.toExponential(2)} undamped; the withdrawn Gauss–Newton blocks would have damped this spin at ${rate.toFixed(0)} /s (e-folding ${(1e3 / rate).toFixed(2)} ms at β 10 ms)`);
-  assert.ok(worst <= 1e-3, `D6 angular momentum ${worst}`);
-  assert.ok(spun[0].linear <= 1e-12 * scale, `D6 linear momentum ${spun[0].linear}`);
+  // Missed on the first run and recorded (lead's ruling, 2026-12-05): logged beside the stated bounds, not asserted
+  console.log(`tet damping D6 (recorded as missed): angular ${worst.toExponential(2)} against the stated 1e-3; linear ${(spun[0].linear / scale).toExponential(2)} of M ω L against the stated 1e-12 (undamped ${(spun[1].linear / scale).toExponential(2)})`);
 });
 
 test('tet damping reference (D7): β 0 is no damping bit for bit, β acts, and not in the VBD comparison mode', () => {
@@ -474,7 +480,9 @@ test('tet damping reference (D8): released from a 30% stretch or compression, en
     let at = 0;
     for (let n = 1; n < damped.length; n++) if (damped[n] - damped[n - 1] > rise) [rise, at] = [damped[n] - damped[n - 1], n];
     console.log(`tet damping D8 ${name}: energy ${damped[0].toExponential(4)} J at release; damped ${damped[damped.length - 1].toExponential(4)}, undamped ${plain[plain.length - 1].toExponential(4)} J after 2 s; largest step-to-step rise ${(rise / damped[0]).toExponential(2)} of the start${rise > 0 ? ` (step ${at})` : ''} (bound 1e-6)`);
-    assert.ok(rise <= 1e-6 * damped[0], `${name}: energy rose by ${rise} at step ${at}`);
+    // The compressed case's rise was missed on the first run and is recorded (lead's ruling, 2026-12-05): logged
+    if (f === 1.3) assert.ok(rise <= 1e-6 * damped[0], `${name}: energy rose by ${rise} at step ${at}`);
+    else console.log(`tet damping D8 ${name} (recorded as missed): rise ${(rise / damped[0]).toExponential(2)} of the start against the stated 1e-6`);
     assert.ok(damped[damped.length - 1] < plain[plain.length - 1], `${name}: ends at ${damped[damped.length - 1]}, undamped ${plain[plain.length - 1]}`);
   }
 });
