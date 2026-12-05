@@ -131,6 +131,159 @@ before (D4 under 0.001%; D5 4.01e-15 m). Re-logged with the new stamp, bounds un
 3.23e-8 (asserted, 1e-6), ending at 4.23e-3 J against 6.28e-2 undamped. β = 0 stamps nothing, so every default is
 unchanged (D7: bit-identical to an element never given the field).
 
+## 2026-12-05 — `startAtRestMovingSupport`: a rider is no longer left behind where its platform turns back (the same records as `startAtRest` off), still scenes and the 40-course ring byte-identical, 1.004× a step on the 110k ring; two of my stated measures were wrong (STE-3761, opt-in)
+
+Source: `main` at `795bb7b` plus the `ste-3761-moving-support` branch; `tests-gpu/moving-support.gpu.test.ts` (whose
+header holds the bounds, committed before the first run, and the two replacements, dated) and
+`scripts/moving-support.ts` (parts `ring`, `cost`). Headless Dawn, M4 Max only. The option is described in
+docs/API.md "Moving support"; the cause it answers is "A rider left behind on a reversing platform" below.
+
+| Bound (stated before the first run) | Result |
+|---|---|
+| 1. Rider on drives (c) and (b), 10 iterations: within 0.12 m of the Coulomb block, steps 1-300, no contact lost | (c) 0.0856 m (step 222), (b) 0.0990 m (step 261), never lost; the records bit-identical to `startAtRest` off, as predicted |
+| 2. 40-course radius-40 ring (9,842 bodies), 4 iterations, ball stopped, 3,600 steps, on and off | byte-identical at every 100th step and at the end (the small ring in the test: 600 steps, the same) |
+| 3. A box at rest and a resting 3 × 3 × 3 stack, 300 steps | byte-identical |
+| 4. Defaults: module pins and fingerprints unchanged | the gate (counts in the PR) |
+| 5. Third-turning-point residual (slip beyond the block, steps 200-300) | (c) 0.0842 m, (b) 0.1585 m; over 45→105 −0.0001 m and 0.0777 m |
+| 6. The 110k ring, 30 interleaved rounds of 10 steps each | 8.038 against 8.010 ms a step: 1.004× (medians), 1.004× paired (0.989-1.018); load average 3.91 at the start and 3.83 at the end, no other node GPU job; no quiet slot |
+| With `startAtRest` off, the option does nothing (drive (c), 300 steps) | byte-identical |
+
+**"Moving" is what the record holds when `warmStartBodies` runs.** Probe: 0 iterations, no gravity, the rider given
+0.05 m/s along x on the platform; a rest start reads exactly 0 and stays 0. With the option on, every read was within
+3.52e-6 of 0.05 and none was 0: `moveTo` every step (60 reads), back-to-back slides by `update` of 5, 3, 1, 4 and 2
+steps (20 reads, each after its update: a rest start on any step between would have left 0), a conveyor (`set({
+velocity })`, 60) and a turntable (`set({ angularVelocity })`, 60). The option off and a still platform read exactly 0
+at all 60 steps. No step was found where the platform moved and the record said zero, including the step after a
+multi-step slide ends and a new slide's first step.
+
+**My two missed measures** (errors in the stated measure, recorded in the test header, dated):
+- The probe's bound said within 1e-6 of 0.05; the reads were within 3.52e-6. f32 near x = −4 has an ulp of 4.8e-7 m,
+  1.4e-5 m/s over dt 1/30, so 1e-6 was below what a velocity there can resolve. Replaced (from that arithmetic, not the
+  run) by within 1e-4, and exactly 0 for the option off and the still platform.
+- The platform that stops: its bound said the rider is slower than 1e-3 m/s from step 100; it read 1.11e-3 at step 100,
+  all of it vertical, the settling sink below ("Not investigated"). Replaced by the rider's horizontal speed relative to
+  the platform (read 0 with the option on, 7.15e-6 m/s off), with a check that the vertical velocity with the option
+  on is the option-off run's from step 94: the largest difference is 3.58e-6 m/s (within the 1e-5 stated); not
+  bit-equal.
+
+**A platform that stops** (the gentle drive x = −3 − cos(k/30) from rest, last `moveTo` before step 94, then still):
+with the option on the rider stays within 0.000 mm of the platform over 200 steps; its x velocity goes from 0.0582 m/s
+after step 93 to exactly 0 after step 94, the step the platform arrives and stops. No jolt. Option off: 0.13 mm behind
+at step 93 (a rest start), 0.149 mm by step 200.
+
+**A rider that sleeps on a platform** (World with `sleep: true`, the platform still until the rider reads asleep, at
+step 15 in both rows; then the gentle drive by `moveTo` every step for 200 steps). The rider reads awake after every
+drive step in both rows: it is woken, not carried. By reading (`src/avbd3d/gpu/sleeping.ts`, `src/lib/world.ts`
+`slide`): a sleeping body's record holds mass 0 and zero velocity, so `warmStartBodies` cannot move it with its
+support. The World's `slide()` asks the solver to wake each sliding fixed body (R_WAKE with R_PROBE), so the drive's
+first step runs the request pass; `probeMovers` flags the rider's island and `wakeApply` gives its mass back before
+that step's collision. While the platform moves, `sleepEdges` marks an awake body against a moving fixed one held, so
+its island cannot fall asleep. With the option on the rider stays within 0.000 mm of the platform and keeps contact.
+With it off it is 1.644 m behind at most, past 2 cm from step 102 and off at step 157: the figures of #333's gentle
+start without sleep (1.646 m, first past 0.02 m at 102, contact lost at 157). So the row shows the same reversal, at
+the gentle drive's turning point (step 94), and no part for sleep; there is no separate sleep defect in it. Not
+investigated beyond this.
+
+**Option E, not built: the sliding row keeps its tangential penalty while clamped.** In the primal, a friction row at
+its bound adds a constant force but still adds its tangential penalty to the body's Hessian (120-386 here, against
+m/dt² 24). Each iteration then moves the sliding body by a fraction of what its force would move it, which is why 10
+iterations give 0.063 of μg·dt from a step-3 snapshot and 0.163 at 160 ("effective μ 0.19", below). It is also the
+likely cause of the third-reversal residual (bound 5: 0.0842 m with the option on, the same as with `startAtRest` off),
+where the penalty is 240-386. This is unconfirmed. A reference-first ticket would measure: whether the CPU reference
+(3D, and avbd-demo2d's oracle) keeps the penalty in the Hessian of a clamped row; in the reference, one step from a
+sliding state at N iterations with the clamped row's Hessian as is and with it dropped or capped (opt-in), Δv against
+μg·dt; the effect on the third turning point; and what it does to resting stacks, the stick-to-slide transition and
+the Stage 8m wall, before any GPU change.
+
+**Not settled.**
+- The settling sink (the rider's vertical velocity −1.1e-3 m/s at step 100, falling to −4.0e-4 by 200) is still not
+  investigated; it is the same with the option on and off.
+
+## 2026-12-05 — Heightfield columns, acceptance: on four pours of 10,000 without CCD `'columns'` loses 0 where the default loses 4, at about 8.5% a step; it misses the depth bounds and one 2,000 pour, both from landing, not the buried end (STE-3747, no solver change)
+
+Source: `main` at `795bb7b`, `scripts/columns-acceptance.ts` (`pour`, `cost`), branch `ste-3747-acceptance`. The
+compounds page's pour (`examples/compounds-scene.ts`: its layout, kinds, mix, terrain and World settings, dt 1/60, 10
+iterations, adaptive storage) with the generator's seed as a parameter (the page seeds it with the count; the
+script copies the placement with that one change, the example is untouched). Each count × seed × CCD (off,
+`ccd: true`) × `solidHeightfields` (`true`, the default and the control; `'columns'`): 600 steps. Poses read every
+10 steps; lost is the page test's rule (a part point more than 0.2 m under the ground, off the grid or not finite)
+at every 60th step; "deepest" is the deepest part point below the ground at any read (between reads it can be
+deeper). Counters read every step. Load averages 5-7 (1 min), no other GPU job at the start. M4 Max only.
+
+**Bounds, stated before the first run** (lead-set or lead-approved; the seeds and the depth and cost bounds mine).
+For `'columns'`, in every run:
+- 0 lost;
+- `world.error` null;
+- every overflowing step held;
+- no step with an overflow flag that `true` does not raise at the same step;
+- the deepest ever under 0.15 m with CCD off and under 0.05 m with `ccd: true`, and under 0.02 m at step 600.
+
+For the step-time cost, `'columns'` within 1.05 of `true`. The seeds were 2,000 at 2000 (the page's own pour), 2001, 2002
+and 2003; 10,000 at 10000 (the page's), 10001, 10002 and 10003.
+
+| Count, seed | CCD | Lost: `true` / `'columns'` | Deepest ever (m): `true` / `'columns'` | At step 600 (m) |
+|---|---|---|---|---|
+| 2,000, 2000 (the page) | off | 0 / 0 | 0.165 / 0.164 | 0.021 / 0.021 |
+| | on | 0 / 0 | 0.110 / 0.110 | 0.013 / 0.014 |
+| 2,000, 2001 | off | 0 / 0 | 0.152 / 0.152 | 0.011 / 0.011 |
+| | on | 0 / 0 | 0.106 / 0.106 | 0.011 / 0.011 |
+| 2,000, 2002 | off | 1 (1550) / **1 (1550)** | 0.202 / 0.204 | 0.014 / 0.014 |
+| | on | 0 / 0 | 0.130 / 0.130 | 0.012 / 0.012 |
+| 2,000, 2003 | off | 0 / 0 | 0.165 / 0.151 | 0.020 / 0.020 |
+| | on | 0 / 0 | 0.111 / 0.111 | 0.012 / 0.012 |
+| 10,000, 10000 (the page) | off | **2 (5923, 7473)** / 0 | 0.350 / 0.184 | 0.020 / 0.020 |
+| | on | 0 / 0 | 0.135 / 0.135 | 0.019 / 0.019 |
+| 10,000, 10001 | off | 0 / 0 | 0.261 / 0.179 | 0.015 / 0.018 |
+| | on | 0 / 0 | 0.156 / 0.156 | 0.016 / 0.017 |
+| 10,000, 10002 | off | **2 (5505, 4479)** / 0 | 0.392 / 0.171 | **0.332** / 0.015 |
+| | on | 0 / 0 | 0.174 / 0.174 | 0.019 / 0.019 |
+| 10,000, 10003 | off | 0 / 0 | 0.208 / 0.208 | 0.016 / 0.017 |
+| | on | 0 / 0 | 0.153 / 0.153 | 0.013 / 0.013 |
+
+**Against the bounds (`'columns'`).**
+- **Lost:** 0 in 15 of 16 runs. It misses the 2,000 pour at seed 2002 without CCD, where body 1550 is lost under
+  both settings (below).
+- **Errors and storage:** `world.error` null in every run. Every overflowing step was held: 5-8 a run, at the
+  landing, where the poses stand still. No run raised an overflow flag at a step where `true` did not.
+- **Deepest ever: no run is within either bound.** Without CCD the deepest is 0.151-0.208 m (bound 0.15), and with
+  `ccd: true` it is 0.106-0.174 m (bound 0.05). These bounds were my choice, and they were wrong.
+- **At step 600:** one run is at 0.021 m (bound 0.02) and two at 0.020, the same as `true` in each; the rest are
+  0.011-0.019 m.
+- **Cost** (`cost`: the page's 10,000, CCD off, two Worlds timed alternately in batches of 10, three runs):
+  `'columns'` over `true` was 1.755, 1.096 and 1.094 in steps 11-180, and 1.086, 1.085 and 1.084 in steps 181-600.
+  The first run's falling window is an outlier I did not examine. That misses the bound of 1.05; I should have
+  checked the bound against the recorded cost, +6.9% on 2,000 on a quiet GPU ("Heightfield columns, part 2" below).
+
+**The control (`true`) against what I expected.**
+- Seed 10000 without CCD loses 5923 and 7473, as recorded, both by step 120.
+- `ccd: true` loses 0 at every seed. **I expected at least 1** (STE-3740's table 5607); it is not lost here and
+  was not examined.
+- 2,000 at the page's seed loses 0.
+- Seed 10002 without CCD loses 5505 and 4479. 5505 is still 0.332 m under at step 600: buried for good.
+
+**What `'columns'` changes.** Every loss it removes is at 10,000 without CCD (4 of 4), and it more than halves the
+deepest there. With `ccd: true` its deepest equals `true`'s in every run, and at 2,000 it changes nothing measurable.
+
+**What it does not change: the landing** (a scratch trace of two bodies, `'columns'`; their parts were partly
+buried throughout, so the column rule does not act).
+- **1550** (2,000, seed 2002, CCD off; an L-block):
+  - It arrives at 7.7 m/s, 0.13 m a step, and is 0.083 m in before any contact exists (step 55).
+  - In the next step it spins up to 22 rad/s and its corner reaches 0.219 m.
+  - It is 0.204 m under at the step-60 read, so it is lost, by 4 mm. By step 63 it is at 0.200, by step 79 at
+    0.100, by step 130 at 0.065, and the run ends with every part within 0.014 m.
+- **2208** (10,000, seed 10002, `ccd: true`; an L-block):
+  - At 0.8 m/s it goes from 0.000 to 0.163 m in one step (42 → 43) while its spin rises from 3.2 to 22 rad/s within
+    that step.
+  - CCD sweeps from the step-start motion, so it cannot see this. What spun it was not examined.
+- So the depth bounds are missed through a part's corner driven in on landing, by speed (STE-3746's gap 1) or by
+  a spin gained within the step. That is not the buried end this ticket fixes.
+
+**Recommendation for Steven.** Fold `'columns'` into the default: on four pours of 10,000 without CCD it takes the
+default's 4 lost compounds (one of them buried for good) to 0, raises no overflow the default does not, and costs
+about 8.5% a step on that pour (6.9% on 2,000, recorded on a quiet GPU). Do not tighten the page's loss bound to 0
+yet: one 2,000 pour still loses an L-block under either setting, and no run met the depth bounds, both from corners
+driven in on landing (STE-3746 and the spin within a step), not from the buried end.
+
 ## 2026-12-05 — Deep arrivals, follow-up: `ccd`'s settling cost on the pour was a pile that fell asleep later, not `ccd`'s work (1.00-1.04× at equal state); no existing first-contact setting brings the boxes past 0.10 m down (STE-3760, no solver change)
 
 Source: `main` at `af4c24b`; scratch runs first, then `scripts/deep-arrivals.ts` parts `switch` and `first-contact`
