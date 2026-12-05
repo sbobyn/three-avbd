@@ -2,6 +2,75 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A free spin decays in upstream AVBD too: the velocity update is not the inverse of the rotation step; an opt-in exact read-back keeps the rate (STE-3698)
+
+Source: branch `ste-3698-free-spin` from `main` at `fabd74a`. M4 Max only (Dawn/Metal for the GPU, Node for the
+reference, Apple clang `-O2` f32 build of upstream avbd-demo3d for the C++); nothing measured on the M1 or GTX 1080.
+Question: a free body spinning with no contacts and no damping loses angular speed. By how much at 60 and 120 Hz
+and 1 to 20 iterations, on the GPU and in the CPU reference, and is it upstream's or ours?
+
+**Upstream's, inherited exactly.** Upstream steps a rotation by `quat + float3`, `normalize(q + ½ (ωh, 0) q)`
+(`maths.h`; `solver.cpp` lines 171 and 186), and reads the angular velocity back by `quat - quat`,
+`2 vec(q q⁻⁻¹) / h` (line 239). The reference (`qaddv`, `qsub`) and the GPU (`qadd`, `qsub` in `layout.ts`) are the
+same functions. The step turns by `Δq ∝ (½ωh, 1)`, so the read-back is `ω / √(1 + (ωh)²/4)`: after `n` steps
+`1/ω² − 1/ω0² = n h²/4`, a loss of `|ω|` and `|L|` of about `ω² h / 8` a second relative, and of energy `ω² h / 4`.
+The iteration count does not enter (the primal leaves a free body at its inertial target).
+
+Rig: a 1 m cube of density 1, spinning at ω0 along (1, 2, 3); no contacts. The C++ build is in free fall from
+z = 100 (`reference/` is the upstream checkout, gitignored); the reference and the GPU have no gravity. `|ω|/ω0`
+(∝ `|L|`; the energy is its square):
+
+| Rate, ω0 | Upstream C++ 1 s / 10 s | Reference 1 s / 10 s | GPU 1 s / 10 s | Analytic 1 s / 10 s |
+|---|---|---|---|---|
+| 60 Hz, 2 rad/s | 0.99176 / 0.92580–0.92584 | 0.991769 / 0.925820 | 0.99179 / 0.92585 | 0.991769 / 0.925820 |
+| 60 Hz, 10 rad/s | 0.84017 / 0.43994 | 0.840168 / 0.439941 | 0.84017 / 0.43995 | 0.840168 / 0.439941 |
+| 120 Hz, 2 rad/s | 0.99582–0.99585 / 0.96065–0.96073 | 0.995859 / 0.960769 | 0.99586 / 0.96076 | 0.995859 / 0.960769 |
+| 120 Hz, 10 rad/s | 0.90972 / 0.56949 | 0.909718 / 0.569495 | 0.90972 / 0.56951 | 0.909718 / 0.569495 |
+
+1, 4, 10 and 20 iterations: the C++ within the ranges shown; the reference identical to 8 digits; the GPU within
+2e-6 (the full sweep measured once, 115 s; the gate sweeps 60 Hz, 10 rad/s). ω's direction stays put in all three
+(1e-13 in the reference). The energy after 10 s at 60 Hz: 0.857 at 2 rad/s, 0.194 at 10 rad/s.
+
+Bounds were stated in the tests before measuring: the reference within 1e-9 of the analytic value, the GPU within
+2e-3 of it, and with the option within 1e-9 (reference) and 1e-3 (GPU) of 1. All held.
+
+**Fix: opt-in `exactSpin` (World, GpuSolver3D, reference Solver).** The read-back becomes the step's exact inverse,
+`2 vec(Δq) / (Δq.w h)` with `Δq = q q⁻⁻¹`, taken with `Δq.w ≥ 0` and `Δq.w` floored at ½. The floor is a turn of
+120° in a step, 208 rad/s at 60 Hz; it bounds the read-back at `4/h` and avoids a division by zero. With it the free
+cube keeps `|ω|/ω0` at 1 to 1e-9 in the reference and to 3e-5 on the GPU (f32) at every rate, ω0 and iteration count
+above. Seeded single steps against the reference with the option (a tumbling plank, turned planks dropped on the
+ground, a hinge pendulum, a ball-joint pair): ≤ 5.8e-6; the default module from the same seeds is up to 1.3e-3 away.
+
+- The body still turns `2 atan(ωh/2)` per step, not `ωh`: a constant phase lag of about `(ωh)²/12` (0.23 % at 10 rad/s,
+  60 Hz), not a decay.
+- Alternative not taken: an exponential map in the step and the read-back (exact turn `ωh`). It removes the lag too,
+  but changes the inertial target, the warm start and the read-back (three sites in both solvers instead of one).
+- Default unchanged: every module, write and dispatch is the same without the option (fake-device logs; the pinned
+  fingerprints of `tests/body-frame-inertia-variant.test.ts` hold); the oracle and its fixtures are untouched.
+
+World (y up, g 9.81, 60 Hz, 10 iterations): a thrown cube at 6 rad/s, 10 s of flight: 6.0001 rad/s with the option;
+3.7949 without (analytic 3.7947). A sphere (r 0.2, friction 0.8) down 10° for 2 s: 1.2269 m/s² with the option
+(+0.83 %, ω r / v 1.005), 1.2064 without (−0.85 %; its spin is read back slower each step), 5/7 g sin θ = 1.2168. A
+six-box stack after 5 s: identical with and without the option.
+
+Two bounds I stated before measuring failed and were restated after; both are recorded in the test.
+- "Within 1 % of the default's acceleration": 1.7 %, because the default is itself 0.85 % under the analytic value.
+  Now both are held to within 2 % of the analytic value.
+- "Every box within 1 cm of its start": 5.9 cm, with and without the option alike. Each layer settles about 1 cm (the
+  0.01 m contact margin). Now: horizontal drift under 1 cm, and within 1e-4 m of the default.
+
+**Adjacent, not changed (STE-3696).** With `bodyFrameInertia` and its gyroscopic term, a 1 × 2 × 3 box spinning at
+3 rad/s off a principal axis loses `|L|` and energy even with `exactSpin`, in the reference:
+
+| `exactSpin` | 60 Hz `|L|` / energy after 10 s | 120 Hz `|L|` / energy after 10 s |
+|---|---|---|
+| on | 0.898 / 0.856 | 0.946 / 0.922 |
+| off | 0.782 / 0.643 | 0.874 / 0.784 |
+
+- Without the gyroscopic term (`gyroscopic = false`), or about a principal axis, `exactSpin` keeps both to 1e-5.
+  What remains is implicit Euler's dissipation in the gyroscopic step.
+- The body-frame inertia default (world axes) is unchanged.
+
 ## 2026-12-04 — Continuous collision against moving fixed bodies: mesh, box and hull walls push a resting box at 40 and 100 m/s; no measurable cost when nothing fixed moves fast (STE-3734)
 
 Source: branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`, merged with `main` at `fabd74a`. M4 Max, Dawn
