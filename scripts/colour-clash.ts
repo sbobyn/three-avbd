@@ -66,6 +66,15 @@
 //          sleep off. Box pour 39: 8 → 12 at step 60, staying 12 to the end, against 11 off. In both, the cap above
 //          what a shrink would leave (used + 3) for over 80% of the steps after the growth.
 //
+// First run (2026-12-05, load averages 3.4-7.5 until the cloth scene, then another session's work: 38 at its end; GPU
+// jobs 0, then 16 during the cloth count pass): pour and hub done (hub's timings dropped, the A/A off twice: its
+// first batch is 0.6 ms a step); the cloth time pass stopped it, every World holding 7 of 330 steps (the boxes'
+// particle contacts outgrow storage between the 30-step batches); sleep not run. Changes after it, no rule or
+// prediction changed: the cloth World starts with per-slot storage (pairs 4, manifolds 4, contacts 8; a scene change
+// only); the lost are split into those under the floor's extent (through it) and those off its edge; the least C0 at
+// step 330 and the contacts under -0.05 m then are reported too (the pour's deepest contact stayed under -0.05 m from
+// the landing to the end in every rule, so the run's least says little on its own).
+//
 //   node --experimental-transform-types --no-warnings scripts/colour-clash.ts [parts]
 // `parts`: a comma list of pour, hub, cloth (each a count and a time pass), pourCount, pourTime (and so on), sleep
 // (default all).
@@ -111,7 +120,7 @@ const turned = (rand: () => number, most: number) => axisAngle([rand() - 0.5, ra
 
 /** Per-body contact storage from the start, so no timed step is held waiting for it to grow. */
 const BOX_STORAGE = { growth: 'adaptive', perBody: { pairs: 8, manifolds: 6, contacts: 24 } } as const;
-interface Scene { world: World; floorY: number }
+interface Scene { world: World; floorY: number; floorHalf: number }
 
 /** A resting block of 1,024 boxes and 2,304 more falling onto it together. */
 async function pour(): Promise<Scene> {
@@ -125,7 +134,7 @@ async function pour(): Promise<Scene> {
     const s = () => 0.25 * (0.9 + 0.2 * rand());
     world.addBox({ size: [s(), s(), s()], position: [(i - 5.5) * 0.4, 7.4 + l * 0.4, (j - 5.5) * 0.4], rotation: turned(rand, 0.3), friction: 0.5 });
   }
-  return { world, floorY: 0 };
+  return { world, floorY: 0, floorHalf: 15 };
 }
 /** A dynamic plate on a floor and 1,200 cubes falling onto it together. */
 async function hub(): Promise<Scene> {
@@ -137,18 +146,18 @@ async function hub(): Promise<Scene> {
     const s = () => 0.2 * (0.95 + 0.1 * rand());
     world.addBox({ size: [s(), s(), s()], position: [(i - 9.5) * 0.25, 5.7 + l * 0.3, (j - 9.5) * 0.25], rotation: turned(rand, 0.15), friction: 0.5 });
   }
-  return { world, floorY: 0 };
+  return { world, floorY: 0, floorHalf: 15 };
 }
 /** The cloth pile page's start (8 sheets) and 128 boxes falling onto it. */
 async function cloth(): Promise<Scene> {
-  const world = await World.create({ device: gpu, ...clothOptions(CLOTH_START), maxBodies: 3 + 128 });
+  const world = await World.create({ device: gpu, ...clothOptions(CLOTH_START), maxBodies: 3 + 128, storage: { growth: 'adaptive', perBody: { pairs: 4, manifolds: 4, contacts: 8 } } });
   buildClothPile(world, CLOTH_START);
   const rand = random(3768);
   for (let l = 0; l < 2; l++) for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) {
     const s = () => 0.12 * (0.9 + 0.2 * rand());
     world.addBox({ size: [s(), s(), s()], position: [(i - 3.5) * 0.18, 3 + l * 0.2, (j - 3.5) * 0.18], rotation: turned(rand, 0.3), friction: 0.5 });
   }
-  return { world, floorY: 0 };
+  return { world, floorY: 0, floorHalf: 2 };
 }
 
 // The sleep scenes: colour-cap.ts' compounds pour and box pour, with `sleep` as given
@@ -267,36 +276,45 @@ const capPath = (wt: Watch) => {
 
 interface Internals { read(b: GPUBuffer, size: number, offset?: number): Promise<ArrayBuffer>; storage: { parity: number; manifoldBuffers: GPUBuffer[]; contactBuffers: GPUBuffer[] }; manifoldCapacity: number; contactCapacity: number }
 /** The least C0 (normal) over the last step's contacts: the deepest penetration at that step's start (m). */
-async function leastC0(w: World, counters: GpuCounters3D): Promise<number> {
+async function leastC0(w: World, counters: GpuCounters3D): Promise<{ least: number; deep: number }> {
   const s = w.solver as unknown as Internals;
   const pairs = Math.min(counters.manifolds, s.manifoldCapacity);
   const points = Math.min(counters.contacts, s.contactCapacity);
-  if (!pairs || !points) return 0;
+  if (!pairs || !points) return { least: 0, deep: 0 };
   const last = 1 - s.storage.parity;
   const [mw, cw] = await Promise.all([s.read(s.storage.manifoldBuffers[last], pairs * MANIFOLD_WORDS * 4), s.read(s.storage.contactBuffers[last], points * CONTACT_WORDS * 4)]);
   const mu = new Uint32Array(mw), cf = new Float32Array(cw);
-  let least = Infinity;
+  let least = Infinity, deep = 0;
   for (let m = 0; m < pairs; m++) {
     const o = m * MANIFOLD_WORDS;
-    for (let c = mu[o + 2]; c < mu[o + 2] + (mu[o + 3] & 15) && c < points; c++) least = Math.min(least, cf[c * CONTACT_WORDS + K_RB + 3]);
+    for (let c = mu[o + 2]; c < mu[o + 2] + (mu[o + 3] & 15) && c < points; c++) {
+      const c0 = cf[c * CONTACT_WORDS + K_RB + 3];
+      least = Math.min(least, c0);
+      if (c0 < -0.05) deep++;
+    }
   }
-  return least === Infinity ? 0 : least;
+  return { least: least === Infinity ? 0 : least, deep };
 }
-/** Energy (J): ½mv² + ½Σ Iω² (as GpuSim's kineticEnergy) + m g y, over rigid bodies and particles; and the lost. */
-async function energy(w: World, floorY: number): Promise<{ e: number; lost: number }> {
+/** Energy (J): ½mv² + ½Σ Iω² (as GpuSim's kineticEnergy) + m g y, over rigid bodies and particles; and the lost
+ * (more than 1 m under the floor, or not finite): `through` those within the floor's extent, `off` the rest. */
+async function energy(w: World, floorY: number, floorHalf = Infinity): Promise<{ e: number; lost: number; through: number; off: number }> {
   const sets = [await w.solver.readBodies()];
   if (w.solver.particleCount > 0) sets.push(await w.solver.readParticles());
-  let e = 0, lost = 0;
+  let e = 0, lost = 0, through = 0, off = 0;
   for (const b of sets) for (let i = 0; i < b.length / BODY_FLOATS; i++) {
     const o = i * BODY_FLOATS, m = b[o + B_SIZE + 3];
     if (!(m > 0)) continue;
     const y = b[o + B_POS + 1];
-    if (!Number.isFinite(y) || y < floorY - 1) { lost++; continue; }
+    if (!Number.isFinite(y) || y < floorY - 1) {
+      lost++;
+      if (Number.isFinite(y) && Math.max(Math.abs(b[o + B_POS]), Math.abs(b[o + B_POS + 2])) > floorHalf) off++; else through++;
+      continue;
+    }
     let k = 0, r = 0;
     for (let a = 0; a < 3; a++) { k += b[o + B_VEL + a] ** 2; r += b[o + B_MOMENT + a] * b[o + B_ANGVEL + a] ** 2; }
     e += 0.5 * m * k + 0.5 * r + m * G * y;
   }
-  return { e, lost };
+  return { e, lost, through, off };
 }
 
 const load = () => { try { return execSync('uptime').toString().trim().replace(/.*load/, 'load'); } catch { return 'load averages unavailable'; } };
@@ -320,7 +338,7 @@ async function count(label: string, make: () => Promise<Scene>): Promise<void> {
   for (let k = 0; k < COUNT_ORDER.length; k++) scenes.push(await make());
   const worlds = scenes.map((s) => s.world);
   const watches = worlds.map((w, k) => watch(w, RULES[COUNT_ORDER[k]]));
-  const stats = worlds.map(() => ({ steps: 0, atCap: 0, bodies: 0, most: 0, mostAt: 0, first: 0, last: 0, maxUsed: 0, least: Infinity, leastAt: 0, deep: 0, energies: [] as string[], at: [] as string[] }));
+  const stats = worlds.map(() => ({ steps: 0, atCap: 0, bodies: 0, most: 0, mostAt: 0, first: 0, last: 0, maxUsed: 0, least: Infinity, leastAt: 0, deep: 0, energies: [] as string[], at: [] as string[], endLeast: 0, endDeep: 0 }));
   for (let st = 1; st <= STEPS; st++) {
     for (const w of worlds) w.step();
     for (const [k, w] of worlds.entries()) {
@@ -337,8 +355,9 @@ async function count(label: string, make: () => Promise<Scene>): Promise<void> {
         if (x.at.length < 12) x.at.push(`${st}:${c.clashes}${c.colors >= cap ? '*' : ''}(${c.colors}/${cap},r${watches[k].roundsAt[st]})`);
       }
       const d = await leastC0(w, c);
-      if (d < x.least) { x.least = d; x.leastAt = st; }
-      if (d < -0.05) x.deep++;
+      if (d.least < x.least) { x.least = d.least; x.leastAt = st; }
+      if (d.least < -0.05) x.deep++;
+      if (st === STEPS) { x.endLeast = d.least; x.endDeep = d.deep; }
       if (st % 30 === 0) x.energies.push((await energy(w, scenes[k].floorY)).e.toFixed(0));
     }
   }
@@ -346,16 +365,16 @@ async function count(label: string, make: () => Promise<Scene>): Promise<void> {
   const held: string[] = [];
   for (const [k, w] of worlds.entries()) await assertFewHeld(w, { label: `${label} ${COUNT_ORDER[k]}` }).catch((e: Error) => held.push(e.message));
   await control(label, worlds[0], worlds[1], watches[0], watches[1]);
-  const ends = await Promise.all(scenes.map((s) => energy(s.world, s.floorY)));
+  const ends = await Promise.all(scenes.map((s) => energy(s.world, s.floorY, s.floorHalf)));
   const contacts = await Promise.all(worlds.map((w) => w.solver.readCounters().then((c) => c.contacts)));
   for (const w of worlds) w.destroy();
   if (held.length) throw new Error(held.join('; '));
   console.log(`\n### ${label}, count pass (counters read every step; ${load()}, other GPU jobs ${gpuJobs()})`);
-  console.log('| rule | steps with clashes (at the cap) | bodies counted, most in a step | first, last | clash steps: step:bodies (* at the cap) (colours/cap, rounds) | growth branch: step used/clashes cap rounds | shrink branch | most colours | least C0 (step), steps under -0.05 m | energy every 30 steps (J) | lost | contacts at 330 |');
-  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|');
+  console.log('| rule | steps with clashes (at the cap) | bodies counted, most in a step | first, last | clash steps: step:bodies (* at the cap) (colours/cap, rounds) | growth branch: step used/clashes cap rounds | shrink branch | most colours | least C0 (step), steps under -0.05 m | least C0 at 330, contacts under -0.05 m | energy every 30 steps (J) | lost (through, off the edge) | contacts at 330 |');
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const [k, name] of COUNT_ORDER.entries()) {
     const x = stats[k], p = capPath(watches[k]);
-    console.log(`| ${name} | ${x.steps} (${x.atCap}) | ${x.bodies}, ${x.most} at ${x.mostAt || '-'} | ${x.first || '-'}, ${x.last || '-'} | ${x.at.join(' ') || '-'}${x.steps > x.at.length ? ' …' : ''} | ${p.grows} | ${p.shrinks} | ${x.maxUsed} | ${x.least.toFixed(4)} (${x.leastAt}), ${x.deep} | ${x.energies.join(' ')} | ${ends[k].lost} | ${contacts[k]} |`);
+    console.log(`| ${name} | ${x.steps} (${x.atCap}) | ${x.bodies}, ${x.most} at ${x.mostAt || '-'} | ${x.first || '-'}, ${x.last || '-'} | ${x.at.join(' ') || '-'}${x.steps > x.at.length ? ' …' : ''} | ${p.grows} | ${p.shrinks} | ${x.maxUsed} | ${x.least.toFixed(4)} (${x.leastAt}), ${x.deep} | ${x.endLeast.toFixed(4)}, ${x.endDeep} | ${x.energies.join(' ')} | ${ends[k].lost} (${ends[k].through}, ${ends[k].off}) | ${contacts[k]} |`);
   }
 }
 
@@ -389,7 +408,7 @@ async function timeOnce(label: string, make: () => Promise<Scene>): Promise<bool
   const held: string[] = [];
   for (const [k, w] of worlds.entries()) await assertFewHeld(w, { label: `${label} ${TIME_ORDER[k]}` }).catch((e: Error) => held.push(e.message));
   await control(label, worlds[0], worlds[1], watches[0], watches[1]);
-  const ends = await Promise.all(scenes.map((s) => energy(s.world, s.floorY)));
+  const ends = await Promise.all(scenes.map((s) => energy(s.world, s.floorY, s.floorHalf)));
   for (const w of worlds) w.destroy();
   if (held.length) throw new Error(held.join('; '));
   const base = [median(early.ms[0]), median(late.ms[0])];
@@ -397,12 +416,12 @@ async function timeOnce(label: string, make: () => Promise<Scene>): Promise<bool
   const aaOff = Math.max(Math.abs(median(early.ms[aa]) / base[0] - 1), Math.abs(median(late.ms[aa]) / base[1] - 1));
   console.log(`\n### ${label}, time pass (${load()}, other GPU jobs ${gpuJobs()})${aaOff > 0.01 ? ' — A/A off by more than 1%: timings do not count (clash counts and cap paths do)' : ''}`);
   console.log(`early batches start at steps ${early.from.join(', ')}; shipped's early batches ${early.ms[0].map(f3).join(' ')} ms/step`);
-  console.log('| rule | early | late | early batches ÷ shipped\'s | readbacks with clashes: step:bodies (colours/cap) | growth branch | shrink branch | lost at 330 |');
+  console.log('| rule | early | late | early batches ÷ shipped\'s | readbacks with clashes: step:bodies (colours/cap) | growth branch | shrink branch | lost at 330 (through, off the edge) |');
   console.log('|---|---|---|---|---|---|---|---|');
   for (const [k, name] of TIME_ORDER.entries()) {
     const wt = watches[k], p = capPath(wt);
     const clashing = wt.reads.filter((r) => r.clashes > 0).map((r) => `${r.step}:${r.clashes}(${r.used}/${r.cap[0]})`);
-    console.log(`| ${name} | ${f3(median(early.ms[k]) / base[0])} | ${f3(median(late.ms[k]) / base[1])} | ${early.ms[k].map((m, r) => f3(m / early.ms[0][r])).join(' ')} | ${clashing.join(' ') || '-'} | ${p.grows} | ${p.shrinks} | ${ends[k].lost} |`);
+    console.log(`| ${name} | ${f3(median(early.ms[k]) / base[0])} | ${f3(median(late.ms[k]) / base[1])} | ${early.ms[k].map((m, r) => f3(m / early.ms[0][r])).join(' ')} | ${clashing.join(' ') || '-'} | ${p.grows} | ${p.shrinks} | ${ends[k].lost} (${ends[k].through}, ${ends[k].off}) |`);
   }
   return aaOff <= 0.01;
 }
