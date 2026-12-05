@@ -3,7 +3,7 @@
 // mainly on the terrain, while one table alone on a planar 6° heightfield holds). Measurement only: no solver change.
 // Headless Dawn on the M4 Max only; poses and contact records, no timings.
 //
-//   node --experimental-transform-types --no-warnings scripts/table-creep-probe.ts [alone] [trace] [situ] [thin]
+//   node --experimental-transform-types --no-warnings scripts/table-creep-probe.ts [alone] [trace] [situ] [thin] [census]
 //
 // Each part's candidates and predictions were written in this header before the part first ran (the commit that adds
 // a part precedes its run); results and misses are in docs/FINDINGS.md 2026-12-05 "Why the pour's tables creep".
@@ -72,6 +72,23 @@
 //   > 10 mm) over 600-1,200 and 1,800-2,400.
 //   Predictions: under (T) the tables move as in the full pour (> 10 mm counts within 2×); under (N1), pushes from
 //   round-part neighbours, the table movers fall by more than half; under (N2), load or other neighbours, as (T).
+//
+// Added 2026-12-05 after alone and trace, which found (T), and a traced table (1166, the largest alone mover over
+// 600-1,200) lying on its top and two legs, sliding at the cone with its stick bits clear:
+//
+// census (stated before the run): the same alone World (picked tables and controls), steps 1,201-1,320 every step,
+//   per table: which parts touch the terrain (top 0, legs 1-4) and their |λ_n| shares, its posture (the top's up axis
+//   against world up), contact-steps, the share with the stick bit set, at the cone (|λ_t| ≥ 0.99 μ|λ_n|, λ_n ≠ 0),
+//   fresh, re-anchored (|C0_t| < 1e-6 m), the |λ_t| share carried by contacts at the cone, and the body's |d| per step
+//   (median, max / median). Also pick's tables at step 600 in the pour: movers (> 10 mm over 600-1,200) and still ones
+//   (< 1 mm) by posture (upright: legs only on the terrain; else tipped).
+//   Candidates:
+//     (S) sliding at the cone: the creeping tables carry over half their |λ_t| in contacts at the cone, their stick
+//       share under 50%; their motion jerky (max / median over 5).
+//     (A) anchored creep through fresh keys: stick share over 90%, fresh over 5%, motion steady (max / median under 3).
+//     (P) posture: the creeping tables are tipped (the top or a leg's side on the terrain) and those that hold stand
+//       upright; in the pour, movers tipped more often than still tables (by at least 2×).
+//   My guess: (S) with (P), from the one trace.
 
 import { buildCompounds, COUNTS, groundHeight, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
@@ -115,7 +132,22 @@ function downhillAt(x: number, z: number): V {
   const l = len(t);
   return l > 1e-9 ? t.map((c) => c / l) : [0, 0, 0];
 }
+/** The angle between a table's top normal (its parts frame's y) and world up (over 90°: upside down). TOP_Y is that normal in the body's principal frame. */
+let TOP_Y: V = [0, 1, 0];
+const angleOf = (q: ArrayLike<number>) => Math.acos(Math.max(-1, Math.min(1, rotv(q, TOP_Y)[1])));
+function rotv(q: ArrayLike<number>, v: ArrayLike<number>): V {
+  const [x, y, z, w] = [q[0], q[1], q[2], q[3]], tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+}
 const slopeAt = (x: number, z: number) => { const h = 1e-3; return (Math.atan(Math.hypot((groundHeight(x + h, z) - groundHeight(x - h, z)) / (2 * h), (groundHeight(x, z + h) - groundHeight(x, z - h)) / (2 * h))) * 180) / Math.PI; };
+
+{
+  // A table added unturned: its principal frame's turn q0, so the parts' y is q0⁻¹ y in that frame
+  const w = await World.create({ device: gpu, maxBodies: 2 });
+  const q0 = Array.from(w.addCompound({ parts: [...KINDS.table], ...PILE })!.rotation);
+  TOP_Y = rotv([-q0[0], -q0[1], -q0[2], q0[3]], [0, 1, 0]);
+  w.destroy();
+}
 
 // ---- buffers ----------------------------------------------------------------------------------------------------------
 
@@ -175,7 +207,7 @@ type Pick = { i: number; slot: number; p: V; q: V; pourMove: number; pourDown: n
 let picked: Pick[] = [], controls: Pick[] = [];
 let pickedPour: { mover: Pick } | null = null;
 
-if (want('alone') || want('trace') || want('situ')) {
+if (want('alone') || want('trace') || want('situ') || want('census')) {
   const { w, pile, kinds, terrain } = await pour();
   const indexOf = new Map(pile.map((b, i) => [b.index, i]));
   try {
@@ -190,6 +222,7 @@ if (want('alone') || want('trace') || want('situ')) {
     const at1200 = positions(pile);
     console.log(`pick, the pour to step 1,200 (${await held(w)}):`);
     const up = new Map<number, { terrain: number; total: number; others: number }>();
+    const topDown = new Set<number>();
     for (const m of ms) for (const [self, other, sign] of [[m.a, m.b, 1], [m.b, m.a, -1]] as const) {
       const i = indexOf.get(self);
       if (i === undefined || kinds[i] !== 'table') continue;
@@ -197,7 +230,7 @@ if (want('alone') || want('trace') || want('situ')) {
       const r = up.get(i) ?? up.set(i, { terrain: 0, total: 0, others: 0 }).get(i)!;
       const weight = Math.max(0, sign * m.n[1]) * lam;
       r.total += weight;
-      if (other === terrain.index) r.terrain += weight;
+      if (other === terrain.index) { r.terrain += weight; if (m.points.some((pt) => pt.child === 0 && Math.abs(pt.lam[0]) > 0)) topDown.add(i); }
       else r.others = Math.max(r.others, lam);
     }
     const rows = pile.map((_, i) => i).filter((i) => kinds[i] === 'table').map((i) => {
@@ -208,6 +241,10 @@ if (want('alone') || want('trace') || want('situ')) {
     });
     const movers = rows.filter((r) => r.pourMove > 0.01), still = rows.filter((r) => r.pourMove < 0.001);
     console.log(`  tables ${rows.length}: moving > 10 mm ${movers.length} (on the terrain alone ${movers.filter((r) => r.alone).length}); under 1 mm ${still.length} (on the terrain alone ${still.filter((r) => r.alone).length})`);
+    if (want('census')) {
+      const tipped = (list: typeof rows) => list.filter((r) => topDown.has(r.i) || angleOf(r.q) > 0.35).length;
+      console.log(`  posture at step 600 (tipped: the top carrying terrain load, or the top more than 20° from level): movers ${tipped(movers)} of ${movers.length} tipped, still ${tipped(still)} of ${still.length}, all tables ${tipped(rows)} of ${rows.length}`);
+    }
     const spaced = (list: typeof rows, n: number, taken: Pick[]) => {
       const out: Pick[] = [];
       for (const r of list) {
@@ -259,6 +296,61 @@ if (want('alone') && picked.length) {
       const creeps = tail.every((x) => x.all >= 0.0005) && tail[2].all / tail[0].all >= 0.5 && tail[2].all / tail[0].all <= 2;
       if (k < picked.length && tail[0].all > best) { best = tail[0].all; aloneMover = r; }
       console.log(`  ${k < picked.length ? 'picked' : 'control'} table ${r.i}: |d| ${win.map((x) => mm(x.all)).join(', ')} mm (0-600, 600-1,200, 1,200-1,800, 1,800-2,400), downhill ${win.map((x) => mm(x.down)).join(', ')} mm; pour 600-1,200 ${mm(r.pourMove, 2)} mm; ${creeps ? 'CREEPS' : 'no creep'}`);
+    });
+  } finally {
+    w.destroy();
+  }
+}
+
+// ---- census ------------------------------------------------------------------------------------------------------------
+
+if (want('census') && picked.length) {
+  const list = [...picked, ...controls];
+  const { w, terrain, bodies } = await terrainWith(list);
+  type Row = { steps: number; stick: number; cone: number; fresh: number; reanchored: number; t: number; tCone: number; byChild: Map<number, number>; n: number; moves: number[] };
+  const stats: Row[] = list.map(() => ({ steps: 0, stick: 0, cone: 0, fresh: 0, reanchored: 0, t: 0, tCone: 0, byChild: new Map(), n: 0, moves: [] }));
+  try {
+    await run(w, 1, 1200);
+    const slots = bodies.map((b) => b.index);
+    let prevKeys = new Map<number, Set<number>>();
+    let before = positions(bodies);
+    for (let step = 1201; step <= 1320; step++) {
+      w.step();
+      if (step % 10 === 0) await w.read();
+      const ms = await readManifolds(w, (a, b) => a === terrain.index || b === terrain.index);
+      const now = (await w.solver.readBodies());
+      const after = slots.map((sl) => pose(now, sl).p);
+      const keys = new Map<number, Set<number>>();
+      for (const m of ms) {
+        const body = m.a === terrain.index ? m.b : m.a;
+        const k = slots.indexOf(body);
+        if (k < 0) continue;
+        const r = stats[k];
+        for (const pt of m.points) {
+          const id = body * 64 + pt.child;
+          const isFresh = step > 1201 && !(prevKeys.get(id)?.has(pt.key) ?? false);
+          (keys.get(id) ?? keys.set(id, new Set()).get(id)!).add(pt.key);
+          const lt = Math.hypot(pt.lam[1], pt.lam[2]), ln = Math.abs(pt.lam[0]);
+          const atCone = ln > 0 && lt >= 0.99 * m.mu * ln;
+          r.steps++; r.stick += pt.stick ? 1 : 0; r.cone += atCone ? 1 : 0; r.fresh += isFresh ? 1 : 0;
+          r.reanchored += Math.hypot(pt.c0[1], pt.c0[2]) < 1e-6 ? 1 : 0;
+          r.t += lt; r.tCone += atCone ? lt : 0; r.n += ln;
+          r.byChild.set(pt.child, (r.byChild.get(pt.child) ?? 0) + ln);
+        }
+      }
+      after.forEach((p, k) => stats[k].moves.push(len(sub(p, before[k]))));
+      before = after;
+      prevKeys = keys;
+    }
+    console.log(`census, the alone tables, steps 1,201-1,320 (${await held(w)}):`);
+    const rot = bodies.map((b) => Array.from(b.rotation));
+    list.forEach((r, k) => {
+      const s = stats[k];
+      const pc = (x: number) => `${f((100 * x) / Math.max(1, s.steps), 0)}%`;
+      const shares = [...s.byChild].sort((a, b) => a[0] - b[0]).map(([c, x]) => `${c ? `leg ${c}` : 'top'} ${f((100 * x) / s.n, 0)}%`).join(', ');
+      const tilt = (angleOf(rot[k]) * 180) / Math.PI;
+      const med = median(s.moves);
+      console.log(`  ${k < picked.length ? 'picked' : 'control'} table ${r.i}: tilt ${f(tilt, 1)}°; touching: ${shares || 'nothing'}; ${s.steps} contact-steps, stick ${pc(s.stick)}, at the cone ${pc(s.cone)}, fresh ${pc(s.fresh)}, re-anchored ${pc(s.reanchored)}; |λ_t| at the cone ${f((100 * s.tCone) / Math.max(1e-12, s.t), 0)}%; |d| per step median ${mm(med, 4)} mm, max/median ${f(Math.max(...s.moves) / med, 1)}, over the window ${mm(s.moves.reduce((a, b) => a + b, 0), 3)} mm`);
     });
   } finally {
     w.destroy();
