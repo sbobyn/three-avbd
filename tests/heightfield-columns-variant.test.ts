@@ -1,9 +1,9 @@
 // Heightfield columns (STE-3747, ../src/avbd3d/gpu/wgsl-heightfield-columns.ts; opt-in `solidHeightfields: 'columns'`),
 // as text (no GPU):
 //   - over every geometry module variant with heightfields (with and without CCD's and hull vertex contacts'
-//     rewrites, after solid heightfields as geometryCode applies it): each box, hull and capsule routine is rewritten
-//     once (the walk raised, the column after the triangle test), CCD's filter and capsule test are kept as they are,
-//     a module with neither (spheres only) is unchanged, and `false` changes nothing;
+//     rewrites, after solid heightfields as geometryCode applies it): each box, hull, capsule and sphere routine is
+//     rewritten once (the walk raised, the column after the triangle test; a sphere's, 2026-12-04 PR 2, not for
+//     particles), CCD's filter and triangle tests are kept as they are, and `false` changes nothing;
 //   - a World with `solidHeightfields: 'columns'` compiles that text; `true` and `false` compile what they did (their
 //     pins: tests/solid-heightfields-variant.test.ts, tests/heightfield.test.ts MAIN);
 //   - the columns modules pinned (recorded 2026-12-04, when the opt-in was added);
@@ -42,22 +42,25 @@ test('heightfield columns rewrite each box, hull and capsule routine of geometry
       const out = heightfieldColumnsWGSL(code, true);
       const polys = routines(code, /^fn (child)?polyContacts\(/gim);
       const capsules = routines(code, /^fn (child)?capsuleContacts\(/gim);
-      if (polys + capsules === 0) {
-        assert.equal(out, code, `variant ${k}: spheres only, unchanged`);
+      const spheres = count(code, ' hit = sphereTriangle(');
+      if (polys + capsules + spheres === 0) {
+        assert.equal(out, code, `variant ${k}: no routine, unchanged`);
         continue;
       }
-      assert.equal(count(out, RAISE), polys + capsules, `variant ${k}: one raised walk a routine`);
+      assert.equal(count(out, RAISE), polys + capsules + spheres, `variant ${k}: one raised walk a routine`);
       assert.equal(count(out, '    let mark = S.points;\n'), polys, `variant ${k}: one mark a box or hull routine`);
       assert.equal(count(out, 'polyColumn(P, a, b, c, qrotate(qs, vec3f(0.0, 1.0, 0.0)), t, &S);'), polys, `variant ${k}: one box or hull column`);
       assert.equal(count(out, 'column = capsuleColumn(p0, d, r, ta, tb, tc);'), capsules, `variant ${k}: one capsule column`);
       assert.equal(count(out, '    if (hit.count == 0u) { hit = column; }\n'), capsules, `variant ${k}: the capsule test falls back to it`);
+      assert.equal(count(out, '{ hit = sphereColumn('), spheres, `variant ${k}: one sphere column a sphere routine`);
+      assert.equal(count(out, 'if (!hit.hit && walk.hf.on && !particle) { hit = sphereColumn('), spheres > 0 ? 1 : 0, `variant ${k}: not for particles`);
       // CCD's lines kept as they are (its filter and capsule test inside the new lines)
-      for (const line of code.split('\n').filter((l) => /ccd/i.test(l))) assert.ok(out.includes(line.replace(/^ {4}if \(!obbTouches\((.*)\)\) \{ continue; \}$/, '    if (!obbTouches($1)').replace(/^ {4}let hit = capsuleTriangle/, '    var hit = capsuleTriangle')), `variant ${k}${ccd ? ', CCD' : ''}: ${line}`);
+      for (const line of code.split('\n').filter((l) => /ccd/i.test(l))) assert.ok(out.includes(line.replace(/^ {4}if \(!obbTouches\((.*)\)\) \{ continue; \}$/, '    if (!obbTouches($1)').replace(/^ {4}let hit = (capsule|sphere)Triangle/, '    var hit = $1Triangle')), `variant ${k}${ccd ? ', CCD' : ''}: ${line}`);
       // The rewrite only adds: every line of before is still there, in order
       const lines = out.split('\n');
       let at = 0;
       for (const line of code.split('\n')) {
-        const want = line.replace(/^ {4}if \(!obbTouches\((.*)\)\) \{ continue; \}$/, '    if (!obbTouches($1)').replace(/^ {4}let hit = capsuleTriangle/, '    var hit = capsuleTriangle');
+        const want = line.replace(/^ {4}if \(!obbTouches\((.*)\)\) \{ continue; \}$/, '    if (!obbTouches($1)').replace(/^ {4}let hit = (capsule|sphere)Triangle/, '    var hit = $1Triangle');
         while (at < lines.length && !lines[at].startsWith(want)) at++;
         assert.ok(at < lines.length, `variant ${k}${ccd ? ', CCD' : ''}: lost "${line}"`);
         at++;
@@ -100,16 +103,21 @@ test('the heightfield columns modules, pinned', () => {
   // SHA-256 of heightfieldColumnsWGSL(solidHeightfieldsWGSL(makeGeometryContactsWGSL(...), true), true), recorded
   // 2026-12-04 (STE-3747) when the opt-in was added
   const PINS: [Parameters<typeof makeGeometryContactsWGSL>, boolean, string][] = [
-      [[true, true], false, '248386500289fd6655d38d4636fe153c534b1cc9dbc09370837c27b610c065e9'],
-      [[false, true, true, false], false, '5c787dd61321712aa1900147aee86865cb5b686504f8523834b092679cd9ecef'],
-      // Retaken 2026-12-04 when main's CCD text changed (STE-3746 step 1, ccdMoverTo counts the body's own turn); was
-      // '5169b131bb83853cf8fd8a0c687b88c7a35cd76b628f1fae9ab444c50a2c06ad'
-      [[false, true, true, false], true, '339d1ddf105e9d20b79adf500a3d161410e38a96a3bc715bbb58f9f518876cfd'],
-      [[true, true, true, true], false, '369ba709d32466f255619f0fc55d5f36d6629f63c641fec1619ba13b5ee071e4'],
-      [[false, true, false, false, true, true, false], false, '11d0bcb5dd5f992ec98bb3f8082d61080f7e2afd1a3263eae8e95348247ed6f9'],
-      [[true, true, true, true, true, true, true], false, 'b6366dee6b30994b9a4b3afb44f981eabea0dace4713d44b447c547979590a46'],
-      // Retaken 2026-12-04 with the one above; was 'ce61f9587abfd152d053189adb601e7f59d4287a8a5740188ef2d7528f58e964'
-      [[true, true, true, true, true, true, true], true, '8ff3c4a3c1960857ccf082f1ef2e28245c4352535d22e26ea358995ca4cbfc00'],
+      // Retaken 2026-12-04 (STE-3747 PR 2: the sphere column, and a column point only behind the plane), every one; were,
+      // in order:
+      //   '248386500289fd6655d38d4636fe153c534b1cc9dbc09370837c27b610c065e9', '5c787dd61321712aa1900147aee86865cb5b686504f8523834b092679cd9ecef'
+      //   '339d1ddf105e9d20b79adf500a3d161410e38a96a3bc715bbb58f9f518876cfd', '369ba709d32466f255619f0fc55d5f36d6629f63c641fec1619ba13b5ee071e4'
+      //   '11d0bcb5dd5f992ec98bb3f8082d61080f7e2afd1a3263eae8e95348247ed6f9', 'b6366dee6b30994b9a4b3afb44f981eabea0dace4713d44b447c547979590a46'
+      //   '8ff3c4a3c1960857ccf082f1ef2e28245c4352535d22e26ea358995ca4cbfc00'
+      // (the two CCD ones retaken before, the same day, when main's CCD text changed, STE-3746 step 1, from
+      // '5169b131bb83853cf8fd8a0c687b88c7a35cd76b628f1fae9ab444c50a2c06ad' and 'ce61f9587abfd152d053189adb601e7f59d4287a8a5740188ef2d7528f58e964')
+      [[true, true], false, 'a51ad8f8ac8bc2c67a5dd74df9fb6a2fbca1bffb3a63971c287566cc22233408'],
+      [[false, true, true, false], false, 'cebd5760a8c5cf541fa81351d95d7e9cfa8658a6ca93619fb0671927cb8b4e20'],
+      [[false, true, true, false], true, 'a04d95c1a4d9ff92189834c632e2af2647936b71e4578d09d8f04984ab202646'],
+      [[true, true, true, true], false, 'ff45b32a16c12dc64bf469a0d4e22a5629343ff907ee428aedf839032a7d0889'],
+      [[false, true, false, false, true, true, false], false, '66d70a6d74f86354d1c3aa77d4509d50561529c193f1b92367c524e0309e6379'],
+      [[true, true, true, true, true, true, true], false, 'b727bf1cea4d4b84dd07da2deeccf49e8ba3ff0e8ccd5bfded288ef8e9b392ee'],
+      [[true, true, true, true, true, true, true], true, '48ae8ec685db782fccbdf2200cfda0d8c3281b4b03319352f5d38ff83be1a48a'],
   ];
   for (const [choices, ccd, pin] of PINS) {
     const base = makeGeometryContactsWGSL(...choices);

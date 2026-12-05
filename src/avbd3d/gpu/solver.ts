@@ -738,7 +738,9 @@ export interface GpuSolverOptions {
    * `loadPenalty`, a warm-start penalty floor of s·|λ|/(|g| dt²) on hard joint and hinge rows;
    * `limitFloor` (2026-12-04, STE-3702), a warm-start floor of s·m/dt² on hinge limit rows, m the lighter end's mass;
    * `alignHinges` (2026-12-04, STE-3745), hinge off-axis rows that are 0 only with the axes aligned, so a
-   * flipped hinge is turned back (the reference's Solver.alignHinges). Absent
+   * flipped hinge is turned back (the reference's Solver.alignHinges); `holdYield` (2026-12-04, STE-3753), a plastic
+   * fixed joint that has yielded in a step does not unload in it, so one with a large torque arm no longer gains energy
+   * under a sustained overload (the reference's Solver.holdYield; the flag is layout.ts J_YIELDED_THIS_STEP). Absent
    * (or changing nothing), the solve modules are exactly the default's. Not with a custom solve
    * module. Measured on an M4 Max only (docs/FINDINGS.md, 2026-12-03, STE-3697).
    */
@@ -823,9 +825,11 @@ export interface GpuSolverOptions {
    * of it can be behind the triangle's plane (its extent), instead of once its centre is past its smallest half extent
    * (capped at 10 cm), so a part landing past that in one step is pushed back up instead of let go for good. Meshes
    * and spheres keep the rule of before. False: every geometry module is exactly the one of before.
-   * 'columns' (opt-in, STE-3747, ./wgsl-heightfield-columns.ts, docs/API.md "Heightfields"): true, and a box's or
-   * hull's vertices under a heightfield triangle (in its column, behind its plane) that made no point take its face,
-   * so a part partly or wholly under the ground has a contact pushing it up. True and false compile what they did.
+   * 'columns' (opt-in, STE-3747, ./wgsl-heightfield-columns.ts, docs/API.md "Heightfield columns"): true, and a box's
+   * or hull's vertices, a capsule's segment ends and a sphere's centre (bodies and compound parts, not particles)
+   * under a heightfield triangle (in its column, behind its plane) that made no point take its face, so a part partly
+   * or wholly under the ground has a contact pushing it up (World.addHeightfield deepens the heightfield's box so a
+   * body wholly under is paired). True and false compile what they did.
    */
   solidHeightfields?: boolean | 'columns';
   /**
