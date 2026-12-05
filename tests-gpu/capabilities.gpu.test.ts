@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { create } from 'webgpu';
 import { World, deviceCapabilities, convexHull } from '../src/lib/index.ts';
-import { gpuTest } from './device.ts';
+import { createGpu, gpuTest } from './device.ts';
 import { B_ANGVEL, BODY_FLOATS, SHAPE_BOX, SHAPE_HULL } from '../src/avbd3d/gpu/layout.ts';
 
 const shape = convexHull([-1,-1,-1, 1,-1,-1, 0,1,-1, 0,0,1])!;
@@ -36,8 +35,7 @@ gpuTest('capabilities: caller device native hull encoding and SDF snapshot trans
 });
 
 gpuTest('capabilities: real eight-buffer device rejects strict creation without allocations and retains legacy fallback', async () => {
-  const gpu = create([]);
-  const adapter = await gpu.requestAdapter();
+  const adapter = await createGpu().requestAdapter();
   assert.ok(adapter);
   // Explicitly negotiate eight even when this adapter supports more.
   const device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: 8 } });
