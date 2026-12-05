@@ -80,9 +80,44 @@
 //     half at 1 m), rising with finer, none on the two-triangle mesh, and the box plane still at rest with reuse off.
 //     (E) none with 'f32' or on either mesh. (B) without (E): changed by the diagonal. 'columns' changes only how deep
 //     the field reaches: no change under any candidate.
+//
+// Added 2026-12-05 after reduce, trace and disc, which found (C): round parts' contacts are re-anchored every step on
+// the heightfield and on the box plane alike, and the box plane holds only because reuseContacts keeps the manifold.
+//
+// hold17 (stated before the run): the chair alone on the heightfield tilted 17°, as #362's `small`, which found it hold
+//   (0.14, 0.08, 0.03 mm a window). Readout at steps 600, 1,200, 1,800 and 2,400: the downhill move per window, the
+//   chair's tilt (its y against the surface's up), and its ground contacts by child (seat 0, back 1, legs 2-5), each
+//   child's |λ_n| share, whether its key has the rolling bit, its stick bit and |λ_t| / μ|λ_n|.
+//   Predictions: under (C) round parts cannot hold the chair still, so at 17° a box part (seat or back) carries some of
+//   the load by step 600 (the chair tipped backwards onto the back's edge), its contact not rolling and stuck, holding
+//   the anchors; the legs' share falls below 100%. Alternative: all of the load on the legs (a box part carries none),
+//   which (C) cannot explain.
+//
+// pile (stated before the run): the pour of 2,000 (default World, as #362's `drift`), steps 1-2,400; contacts at step
+//   1,800, moves over 1,800-2,400. For each table (box parts only): movers (> 10 mm) and still ones (< 1 mm); the support
+//   of a manifold is Σ|λ_n| times the up component of its normal onto the table (0 if negative). Per table: the share of
+//   support from manifolds with a rolling key (a capsule or sphere part on the other side), whether its support is the
+//   terrain alone, and its main supporter (largest support) and whether that supporter moved more than 10 mm.
+//   Predictions: (i) the Lead's guess, which (C) explains: at least 80% of the moving tables take at least 20% of their
+//   support through round parts, against at most 30% of the still ones. (ii) carried: the moving tables' main supporter
+//   is itself a mover (> 10 mm) for at least 70% of them, through box parts (rolling share under 20%). (iii) neither:
+//   the moving tables stand on the terrain alone. (i) and (ii) can both hold. My guess: (i).
+//
+// ref (stated before the run): the CPU reference (src/avbd3d/ref) has capsules and compounds but no heightfield or mesh,
+//   and no contact reuse (each step's manifold is collided afresh; anchors kept only while stuck and not rolling,
+//   manifold.ts `keep = !this.rolling`). So its capsule on a fixed tilted box is the analogue of the GPU's heightfield
+//   path (and of its box plane with reuseContacts off). The scene: z up, gravity −10 (the reference's default), dt 1/60,
+//   10 iterations, a 40 × 40 × 1 fixed box turned 6° about y; a capsule (r 0.04, half length 0.15, density 500, μ 0.6)
+//   lying along the fall line, and a 0.3 m box (density 500) as the control, 1 mm above it; downhill per window as above.
+//   Predictions: (C) the reference's capsule creeps, within 2× of the GPU's 0.70-0.75 mm a window (gravity −10 against
+//   −9.81 is under 2%), and its box does not (under 0.1 mm a window). Alternative: the reference's capsule holds, which
+//   would make the creep a GPU-only effect (the staged path or f32) rather than the anchors.
 
-import { KINDS } from '../examples/compounds-scene.ts';
-import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
+import { buildCompounds, COUNTS, groundHeights, KINDS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
+import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
+import { Rigid } from '../src/avbd3d/ref/body.ts';
+import { Capsule } from '../src/avbd3d/ref/capsule.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
 import type { CompoundPart } from '../src/lib/compound.ts';
 import { World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
@@ -113,6 +148,7 @@ const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] *
 const sub = (a: ArrayLike<number>, b: ArrayLike<number>) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a: ArrayLike<number>, b: ArrayLike<number>) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : NaN; };
+const len3 = (a: ArrayLike<number>) => Math.hypot(a[0], a[1], a[2]);
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
 const f = (x: number, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => (Number.isFinite(x) ? x.toExponential(1) : String(x));
@@ -162,11 +198,11 @@ type Surface =
   | { kind: 'box plane' }
   | { kind: 'heightfield'; n?: number; precision?: 'u16' | 'f32'; columns?: boolean }
   | { kind: 'mesh'; cells: number };
-type Variant = { name: string; surface: Surface; g?: [number, number]; reuse?: boolean };
+type Variant = { name: string; surface: Surface; g?: [number, number]; reuse?: boolean; deg?: number };
 
 /** A World holding the surface and the bodies, each turned with the surface (x along the fall line), 1 mm above it. */
 async function scene(v: Variant, specs: Spec[]) {
-  const th = (DEG * Math.PI) / 180;
+  const th = ((v.deg ?? DEG) * Math.PI) / 180;
   const gl = Math.hypot(...(v.g ?? [1, 0])), g = (v.g ?? [1, 0]).map((x) => x / gl);
   const up = [Math.sin(th) * g[0], Math.cos(th), Math.sin(th) * g[1]], down = [Math.cos(th) * g[0], -Math.sin(th), Math.cos(th) * g[1]];
   const across = [-g[1], 0, g[0]];
@@ -247,7 +283,9 @@ interface Internals { read(b: GPUBuffer, size: number, offset?: number): Promise
 type Point = { key: number; child: number; rA: V; rB: V; c0: V; lam: V; stick: boolean };
 type Manifold = { a: number; b: number; n: V; mu: number; made: number; points: Point[] };
 /** The last step's manifolds between slots i and j: as spin-probe's contactsOf, with anchors, C0 and the generating step. */
-async function manifolds(world: World, i: number, j: number): Promise<Manifold[]> {
+const manifolds = (world: World, i: number, j: number) => readManifolds(world, (a, b) => (a === i && b === j) || (a === j && b === i));
+/** The last step's manifolds whose pair passes `keep`. */
+async function readManifolds(world: World, keep: (a: number, b: number) => boolean): Promise<Manifold[]> {
   const s = world.solver as unknown as Internals;
   const c = await world.solver.readCounters();
   const pairs = Math.min(c.manifolds, s.manifoldCapacity), count = Math.min(c.contacts, s.contactCapacity);
@@ -257,7 +295,7 @@ async function manifolds(world: World, i: number, j: number): Promise<Manifold[]
   const out: Manifold[] = [];
   for (let m = 0; m < pairs; m++) {
     const o = m * MANIFOLD_WORDS;
-    if (!((mu[o] === i && mu[o + 1] === j) || (mu[o] === j && mu[o + 1] === i))) continue;
+    if (!keep(mu[o], mu[o + 1])) continue;
     const points: Point[] = [];
     for (let k = mu[o + 2]; k < mu[o + 2] + (mu[o + 3] & 15) && k < count; k++) {
       const wd = k * CONTACT_WORDS, key = cu[wd + K_RA + 3];
@@ -373,6 +411,126 @@ if (want('disc')) {
     console.log(`disc, ${v.name}, ${DEG}°:`);
     showWindows(await windows(v, specs));
   }
+}
+
+// ---- hold17 -------------------------------------------------------------------------------------------------------------
+
+if (want('hold17')) {
+  const v: Variant = { name: 'heightfield', surface: { kind: 'heightfield' }, deg: 17 };
+  const { w, bodies, surface, up, down } = await scene(v, [specOf('chair')]);
+  const body = bodies[0].index;
+  const names = ['seat', 'back', 'leg', 'leg', 'leg', 'leg'];
+  try {
+    console.log('hold17, heightfield, 17°, chair:');
+    let last: V | null = null;
+    for (let step = 1; step <= 2400; step++) {
+      w.step();
+      if (step % 600) continue;
+      const p = pose(await w.solver.readBodies(), body);
+      const tilt = Math.acos(Math.min(1, dot(qrot(p.q, [0, 1, 0]), up)));
+      const ms = await manifolds(w, body, surface.index);
+      const byChild = new Map<number, { lam: number; rolling: boolean; stick: number; n: number; ratio: number[] }>();
+      let total = 0;
+      for (const m of ms) for (const pt of m.points) {
+        const r = byChild.get(pt.child) ?? byChild.set(pt.child, { lam: 0, rolling: false, stick: 0, n: 0, ratio: [] }).get(pt.child)!;
+        r.lam += Math.abs(pt.lam[0]); r.n++; r.stick += pt.stick ? 1 : 0; r.rolling ||= (pt.key & SDF_ROLLING_BIT) !== 0;
+        r.ratio.push(Math.hypot(pt.lam[1], pt.lam[2]) / (m.mu * Math.abs(pt.lam[0])));
+        total += Math.abs(pt.lam[0]);
+      }
+      const moved = last ? `${f(dot(sub(p.p, last), down) * 1000, 3)} mm downhill since step ${step - 600}` : 'first read';
+      console.log(`  step ${step}: ${moved}; tilt ${f((tilt * 180) / Math.PI, 2)}°; Σ|λ_n| ${f(total, 1)}`);
+      for (const [child, r] of [...byChild].sort((a, b) => a[0] - b[0])) {
+        console.log(`    child ${child} (${names[child] ?? '?'}): ${r.n} points, |λ_n| share ${f((100 * r.lam) / total, 1)}%, ${r.rolling ? 'rolling' : 'not rolling'}, stick ${r.stick}/${r.n}, |λ_t|/μ|λ_n| ${r.ratio.map((x) => f(x, 3)).join(', ')}`);
+      }
+      last = p.p;
+    }
+  } finally {
+    w.destroy();
+  }
+}
+
+// ---- pile ---------------------------------------------------------------------------------------------------------------
+
+if (want('pile')) {
+  const T = 1800, END = 2400;
+  const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)) });
+  const built = buildCompounds(w, COUNTS.start, groundHeights());
+  built.fill();
+  const { pile, kinds } = built;
+  const indexOf = new Map(pile.map((b, i) => [b.index, i]));
+  try {
+    let ms: Manifold[] = [];
+    let at: Float32Array | null = null;
+    for (let step = 1; step <= END; step++) {
+      w.step();
+      if (step === T) {
+        ms = await readManifolds(w, (a, b) => indexOf.has(a) || indexOf.has(b));
+        await w.read();
+        at = new Float32Array(pile.flatMap((b) => Array.from(b.position)));
+      }
+    }
+    await w.read();
+    const move = pile.map((b, i) => len3(sub(Array.from(b.position), at!.subarray(3 * i, 3 * i + 3))) * 1000);
+    type Support = { total: number; rolling: number; terrain: number; by: Map<number, number> };
+    const support = new Map<number, Support>();
+    for (const m of ms) for (const [self, other, sign] of [[m.a, m.b, 1], [m.b, m.a, -1]] as const) {
+      const i = indexOf.get(self);
+      if (i === undefined || kinds[i] !== 'table') continue;
+      // The manifold's normal points from b onto a
+      const weight = Math.max(0, sign * m.n[1]) * m.points.reduce((a, pt) => a + Math.abs(pt.lam[0]), 0);
+      if (weight <= 0) continue;
+      const s = support.get(i) ?? support.set(i, { total: 0, rolling: 0, terrain: 0, by: new Map() }).get(i)!;
+      s.total += weight;
+      if (m.points.some((pt) => (pt.key & SDF_ROLLING_BIT) !== 0)) s.rolling += weight;
+      if (!indexOf.has(other)) s.terrain += weight;
+      s.by.set(other, (s.by.get(other) ?? 0) + weight);
+    }
+    console.log(`pile, the pour of ${pile.length}, contacts at step ${T}, moves ${T}-${END}:`);
+    for (const [label, pick] of [['moving tables (> 10 mm)', (x: number) => x > 10], ['still tables (< 1 mm)', (x: number) => x < 1]] as const) {
+      const tables = pile.map((_, i) => i).filter((i) => kinds[i] === 'table' && pick(move[i]));
+      const rows = tables.map((i) => {
+        const s = support.get(i);
+        if (!s) return { none: true, rollingShare: 0, terrainOnly: false, mainMoves: false, mainTerrain: false };
+        const main = [...s.by].sort((a, b) => b[1] - a[1])[0][0];
+        const mi = indexOf.get(main);
+        return { none: false, rollingShare: s.rolling / s.total, terrainOnly: s.terrain >= 0.999 * s.total, mainMoves: mi !== undefined && move[mi] > 10, mainTerrain: mi === undefined };
+      });
+      const n = rows.length, pc = (k: number) => `${k} (${n ? ((100 * k) / n).toFixed(0) : '-'}%)`;
+      console.log(`  ${label}: ${n}; no upward support ${pc(rows.filter((r) => r.none).length)}; rolling share ≥ 20% ${pc(rows.filter((r) => r.rollingShare >= 0.2).length)}, median rolling share ${f(median(rows.map((r) => r.rollingShare)), 3)}; terrain alone ${pc(rows.filter((r) => r.terrainOnly).length)}; main supporter the terrain ${pc(rows.filter((r) => r.mainTerrain).length)}, a mover (> 10 mm) ${pc(rows.filter((r) => r.mainMoves).length)}`);
+      console.log(`    carried by a mover with a rolling share under 20%: ${pc(rows.filter((r) => r.mainMoves && r.rollingShare < 0.2).length)}`);
+    }
+  } finally {
+    w.destroy();
+  }
+}
+
+// ---- ref ----------------------------------------------------------------------------------------------------------------
+
+if (want('ref')) {
+  const th = (DEG * Math.PI) / 180;
+  const s = new Solver();
+  s.dt = 1 / 60;
+  s.iterations = 10;
+  // z up; the box turned θ about y: up (sin θ, 0, cos θ), downhill (cos θ, 0, −sin θ)
+  const tilt: Q = [0, Math.sin(th / 2), 0, Math.cos(th / 2)];
+  const up = [Math.sin(th), 0, Math.cos(th)], down = [Math.cos(th), 0, -Math.sin(th)];
+  const ground = new Rigid(s, [40, 40, 1], 0, MU, up.map((u) => -0.5 * u));
+  ground.positionAng.set(tilt);
+  // The capsule's y turned onto x (about z by −90°), then tilted: its axis along the fall line; 4 m apart across (y)
+  const capsule = new Capsule(s, 0.04, 0.15, 500, MU, [0, 1, 2].map((i) => up[i] * 0.041 - (i === 1 ? 2 : 0)), qmul(tilt, aboutZ(-Math.PI / 2)));
+  const box = new Rigid(s, [0.3, 0.3, 0.3], 500, MU, [0, 1, 2].map((i) => up[i] * 0.151 + (i === 1 ? 2 : 0)));
+  box.positionAng.set(tilt);
+  const bodies: [string, Rigid][] = [['capsule', capsule], ['box', box]];
+  const at = new Map<number, V[]>();
+  for (let step = 1; step <= 2400; step++) {
+    s.step();
+    if (step % 600 === 0) at.set(step, bodies.map(([, b]) => Array.from(b.positionLin)));
+  }
+  console.log(`ref, the CPU reference, a fixed box turned ${DEG}° about y (z up, gravity ${s.gravity}):`);
+  bodies.forEach(([name], k) => {
+    const win = [600, 1200, 1800].map((w0) => { const d = sub(at.get(w0 + 600)![k], at.get(w0)![k]); return { down: dot(d, down) * 1000, normal: dot(d, up) * 1000 }; });
+    console.log(`  ${name}: downhill ${win.map((x) => f(x.down, 3)).join(', ')} mm; normal ${win.map((x) => f(x.normal, 3)).join(', ')} mm`);
+  });
 }
 
 process.exit(0);
