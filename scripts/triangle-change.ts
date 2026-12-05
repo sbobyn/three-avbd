@@ -2,7 +2,7 @@
 // triangle (found tracing table 1166 for STE-3767, #372). Measurement only: no solver change; default World (no
 // stickByForce). Headless Dawn on the M4 Max only; poses and contact records, no timings.
 //
-//   node --experimental-transform-types --no-warnings scripts/triangle-change.ts [match] [census]
+//   node --experimental-transform-types --no-warnings scripts/triangle-change.ts [match] [census] [rock margin|beta|plane] [slab]
 //
 // Each part's readouts and predictions were written in this header before the part first ran (the commit that adds a
 // part precedes its run); results and misses are in docs/FINDINGS.md 2026-12-05 "Friction state lost at a heightfield
@@ -100,6 +100,40 @@
 //     nearest world predecessor was also soft does not show as restarted, so that count mixes the two. Now the 2 × 2
 //     tally (recomputed match: matched or not) × (penalty: restarted or not), and for 1166's restarted points the
 //     largest share of the table's load the point (its key) reaches while it persists.
+//
+// Added 2026-12-05 after match's rerun, stated before rock and slab first ran:
+//   What match showed (default): 1166 rocks on an exact 10-step cycle of loaded points (4 3 3 3 8 6 6 6 4 5), landing
+//   on 8 every 10-11 steps; at each landing two clipped points of the top on triangles 47350 and 46836 (polyTriFace,
+//   the terrain's face the reference) appear with fresh keys and restarted penalties, 186-316 mm from any previous
+//   point against the 30 mm threshold.
+// rock (item 3): why 1166 rocks. #366's alone World again (the same 12 tables, steps 1-1,800), one change per run, in
+//   this order (each is one setting or one terrain edit, so the cost is the same; the order is the lead's list), and
+//   stop after the first that explains it:
+//     margin (#357's margin approach): World contact margin 0.005 m instead of 0.01 (solver.params.contactMargin);
+//     beta (the heaviest point's friction restart letting it slip): solver.params.betaLin 1e5 instead of 1e4, so a
+//       restarted friction row stiffens 10× faster within its first step (normal rows too);
+//     plane (a flat slab across a crease): the heightfield samples within 1.5 m (across) of 1166's step-600 centre
+//       replaced by their least-squares plane, so no crease under it.
+//   Per run for 1166: landings (a step with at least 6 loaded points after one with at most 4) per 600-step window and
+//   the median interval; |d| per window; fresh loaded points (over 10% of its load) with the penalty restarted (under
+//   a fifth of the nearest previous same-child point's) per window. Base (match): landings 52, 57, 60 over 0-1,800,
+//   interval 10-11; |d| 60.7, 59.9, 48.5 mm.
+//   It explains the rocking if 1166's landings fall under 5 in each window over 600-1,800, or (margin only) the
+//   median interval changes by at least 2×.
+//   Predictions: margin does not explain it (landings at least 40 a window, interval 9-13: a margin approach is a
+//   1%-a-step settle, about 100 steps, not 10); beta does not stop the rocking (at least 40 a window) but the restarted
+//   rows stiffen (|d| per window at most half the base's); plane explains it (under 5 landings a window).
+// slab (item 4): one box slab (1 × 0.1 × 0.6 m, 1166's top; density 500, friction 0.6) on a 3 × 3-sample heightfield
+//   (2 m cells, friction 0.6) tilted 6° (heights −tan 6° z); in cell (0, 0) sample (0, 1) moved by δ so that the
+//   cell's two triangles meet at 1.13° (1166's normal turn) along its diagonal: lowered, a ridge (convex); raised, a
+//   valley (concave); and δ = 0 (coplanar, the control). The slab lies in the base plane's tilt, its centre over the
+//   cell's centre (on the diagonal), turned 20° about the normal, its lowest corner 1 mm above the surface; 1,800 steps.
+//   Per run: landings (a step whose loaded-point count rises by at least 2) per 600-step window; |d| per window; fresh
+//   loaded points with the penalty restarted per window; the loaded points over steps 1,000-1,030.
+//   It reproduces the rocking if it lands at least 20 times a window over 600-1,800, and the slide if it moves at
+//   least 1 mm a window there (1166 alone: 28-60 mm).
+//   Predictions: the ridge reproduces both, with restarts; the valley and the coplanar control hold (no landings, under
+//   0.1 mm a window, no restarts after 600).
 
 import { buildCompounds, COUNTS, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
@@ -338,7 +372,7 @@ async function pour(census: boolean) {
   }
 }
 
-if (want('match') || want('census')) await pour(want('census'));
+if (want('match') || want('census') || want('rock')) await pour(want('census'));
 
 // ---- match (item 1) -------------------------------------------------------------------------------------------------------
 
@@ -463,6 +497,140 @@ if (want('match') && picked.length) {
     }
   } finally {
     w.destroy();
+  }
+}
+
+// ---- rock (item 3) and slab (item 4) -------------------------------------------------------------------------------------
+
+type Track = { counts: number[]; restarts: number[]; at: V[] };
+/** Per step for one body against the terrain: loaded points, and fresh loaded points (over 10%) whose penalty restarted. */
+function tracker() {
+  let prevMs: Mf[] = [], prevBuf: Float32Array | null = null;
+  const t: Track = { counts: [], restarts: [], at: [] };
+  return {
+    t,
+    see(buf: Float32Array, ms: Mf[], slot: number, T: number) {
+      const mine = ms.filter((m) => (m.a === slot && m.b === T) || (m.b === slot && m.a === T));
+      const total = mine.reduce((a, m) => a + m.points.reduce((x, pt) => x + Math.abs(pt.lam[0]), 0), 0);
+      t.counts.push(mine.reduce((a, m) => a + m.points.filter((pt) => Math.abs(pt.lam[0]) > 0).length, 0));
+      const pose = poseOf(buf, slot);
+      t.at.push(pose.p);
+      let r = 0;
+      if (prevBuf) {
+        const oldPose = poseOf(prevBuf, slot), tp = poseOf(buf, T), otp = poseOf(prevBuf, T);
+        for (const m of mine) for (const pt of m.points) {
+          if (!(Math.abs(pt.lam[0]) > 0.1 * total)) continue;
+          const child = childOf(pt.key);
+          const prevSame = prevMs.flatMap((pm) => pm.points.filter((x) => childOf(x.key) === child).map((x) => ({ x, pm })));
+          if (!prevSame.length || prevSame.some(({ x }) => x.key === pt.key)) continue;
+          const here = toWorld(m.a === slot ? pose : tp, m.a === slot ? pt.rA : pt.rB);
+          let near: Pt | null = null, nd = Infinity;
+          for (const { x, pm } of prevSame) { const d = len(sub(toWorld(pm.a === slot ? oldPose : otp, pm.a === slot ? x.rA : x.rB), here)); if (d < nd) { nd = d; near = x; } }
+          if (near && penT(pt) < penT(near) / 5) r++;
+        }
+      }
+      t.restarts.push(r);
+      prevMs = mine;
+      prevBuf = buf;
+    },
+  };
+}
+function summary(t: Track, from: number, to: number, landing: (c: number[], s: number) => boolean) {
+  const out: string[] = [];
+  for (let w0 = from; w0 < to; w0 += 600) {
+    const land: number[] = [];
+    for (let s = Math.max(1, w0); s < w0 + 600; s++) if (landing(t.counts, s)) land.push(s);
+    const gaps = land.slice(1).map((x, j) => x - land[j]);
+    const d = len(sub(t.at[w0 + 599], t.at[Math.max(0, w0 - 1)]));
+    const rs = t.restarts.slice(w0, w0 + 600).reduce((a, b) => a + b, 0);
+    out.push(`${w0}-${w0 + 600}: landings ${land.length} (interval median ${gaps.length ? median(gaps) : '-'}), |d| ${mm(d, 2)} mm, restarts ${rs}`);
+  }
+  return out.join('; ');
+}
+
+if (want('rock') && picked.length) {
+  const variant = parts.find((p) => ['margin', 'beta', 'plane'].includes(p)) ?? 'margin';
+  const list = [...picked, ...controls];
+  const k = list.findIndex((r) => r.i === 1166);
+  let heights = HEIGHTS;
+  if (variant === 'plane') {
+    // Least-squares plane h = a x + b z + c through the samples within 1.5 m (across) of 1166's step-600 centre
+    const c = list[k].p, idx: number[] = [];
+    for (let i = 0; i < NS; i++) for (let j = 0; j < NS; j++) { const q = sample(i, j); if (Math.hypot(q[0] - c[0], q[2] - c[2]) <= 1.5) idx.push(i * NS + j); }
+    const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], B = [0, 0, 0];
+    for (const id of idx) { const q = sample(Math.floor(id / NS), id % NS), r = [q[0], q[2], 1]; for (let a = 0; a < 3; a++) { B[a] += r[a] * q[1]; for (let b = 0; b < 3; b++) A[a][b] += r[a] * r[b]; } }
+    const det = (m: number[][]) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    const D = det(A), sol = [0, 1, 2].map((col) => det(A.map((row, r) => row.map((v, cc) => (cc === col ? B[r] : v)))) / D);
+    heights = HEIGHTS.slice();
+    let worst = 0;
+    for (const id of idx) { const q = sample(Math.floor(id / NS), id % NS), h = sol[0] * q[0] + sol[1] * q[2] + sol[2]; worst = Math.max(worst, Math.abs(h - q[1])); heights[id] = h; }
+    console.log(`plane: ${idx.length} samples replaced by h = ${f(sol[0], 4)} x + ${f(sol[1], 4)} z + ${f(sol[2], 3)} (slope ${f((Math.atan(Math.hypot(sol[0], sol[1])) * 180) / Math.PI, 2)}°), largest change ${mm(worst, 1)} mm`);
+  }
+  const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)), maxBodies: list.length + 1 });
+  const terrain = w.addHeightfield({ heights, rows: NS, columns: NS, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction })!;
+  const bodies = list.map((r, j) => {
+    const b = w.addCompound({ parts: [...KINDS.table], position: [0, 40 + 3 * j, 0], ...PILE })!;
+    b.reset({ position: r.p as [number, number, number], rotation: r.q as Quat, velocity: [0, 0, 0], angularVelocity: [0, 0, 0] });
+    return b;
+  });
+  if (variant === 'margin') w.solver.params.contactMargin = 0.005;
+  if (variant === 'beta') w.solver.params.betaLin = 1e5;
+  const tr = tracker();
+  try {
+    for (let step = 1; step <= 1800; step++) {
+      w.step();
+      if (step % 10 === 0) await w.read();
+      const [buf, ms] = await Promise.all([w.solver.readBodies(), readFull(w)]);
+      tr.see(buf, ms, bodies[k].index, terrain.index);
+    }
+    console.log(`rock, ${variant} (${await held(w)}): 1166 ${summary(tr.t, 0, 1800, (c, s) => c[s] >= 6 && c[s - 1] <= 4)}`);
+    console.log(`  1166, loaded points per step 1,150-1,185: ${tr.t.counts.slice(1149, 1185).join(' ')}`);
+  } finally {
+    w.destroy();
+  }
+}
+
+if (want('slab')) {
+  const tilt = Math.tan((6 * Math.PI) / 180), cell = 2, n = 3, size = cell * (n - 1), lo = -size / 2;
+  const turn = (1.13 * Math.PI) / 180, delta = (cell / Math.SQRT2) * Math.tan(turn);
+  for (const [name, d] of [['coplanar (control)', 0], ['ridge (sample lowered)', -delta], ['valley (sample raised)', delta]] as const) {
+    const heights = new Float32Array(n * n);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) heights[i * n + j] = -tilt * (lo + i * cell);
+    heights[0 * n + 1] += d;
+    const h = (x: number, z: number) => {
+      // The surface under (x, z) in cell (0, 0) or elsewhere, as the two triangles of its cell
+      const fj = (x - lo) / cell, fi = (z - lo) / cell, j = Math.min(n - 2, Math.max(0, Math.floor(fj))), i = Math.min(n - 2, Math.max(0, Math.floor(fi)));
+      const u = fj - j, v = fi - i, H = (a: number, b: number) => heights[a * n + b];
+      return u >= v ? H(i, j) + u * (H(i, j + 1) - H(i, j)) + v * (H(i + 1, j + 1) - H(i, j + 1)) : H(i, j) + v * (H(i + 1, j) - H(i, j)) + u * (H(i + 1, j + 1) - H(i + 1, j));
+    };
+    const w = await World.create({ device: gpu, maxBodies: 4, dt: 1 / 60, iterations: 10 });
+    const terrain = w.addHeightfield({ heights, rows: n, columns: n, size: [size, size], friction: 0.6 })!;
+    // Base plane's tilt: about x by atan(tilt) (z downhill), then 20° about the normal
+    const ax = Math.atan(tilt), qTilt: V = [Math.sin(ax / 2), 0, 0, Math.cos(ax / 2)];
+    const nrm = qrot(qTilt, [0, 1, 0]), qYaw: V = [nrm[0] * Math.sin(Math.PI / 18), nrm[1] * Math.sin(Math.PI / 18), nrm[2] * Math.sin(Math.PI / 18), Math.cos(Math.PI / 18)];
+    const qm = (a: V, b: V): V => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+    const q = qm(qYaw, qTilt);
+    const centre = [lo + cell / 2, 0, lo + cell / 2];
+    // Lowest corner 1 mm above the surface: the largest lift needed over the bottom face's corners and centre
+    let lift = -Infinity;
+    for (const [sx, sz] of [[-0.5, -0.3], [0.5, -0.3], [-0.5, 0.3], [0.5, 0.3], [0, 0]]) { const c = qrot(q, [sx, -0.05, sz]); lift = Math.max(lift, h(centre[0] + c[0], centre[2] + c[2]) - c[1]); }
+    const slab = w.addBox({ size: [1, 0.1, 0.6], position: [centre[0], lift + 0.001, centre[2]], rotation: q as Quat, density: 500, friction: 0.6 })!;
+    const tr = tracker();
+    try {
+      const keys: string[] = [];
+      for (let step = 1; step <= 1800; step++) {
+        w.step();
+        if (step % 10 === 0) await w.read();
+        const [buf, ms] = await Promise.all([w.solver.readBodies(), readFull(w)]);
+        tr.see(buf, ms, slab.index, terrain.index);
+        if (step >= 1000 && step <= 1005) keys.push(`${step}: ${ms.filter((m) => m.a === slab.index || m.b === slab.index).flatMap((m) => m.points.filter((pt) => Math.abs(pt.lam[0]) > 0).map((pt) => `${triOf(pt.key)}/${featureOf(pt.key)} ${f(Math.abs(pt.lam[0]), 0)} N pen ${e(penT(pt))}`)).join(', ')}`);
+      }
+      console.log(`slab, ${name} (δ ${mm(d, 1)} mm; ${await held(w)}): ${summary(tr.t, 0, 1800, (c, s) => c[s] >= c[s - 1] + 2)}`);
+      console.log(`  loaded points per step 1,000-1,030: ${tr.t.counts.slice(999, 1030).join(' ')}`);
+      for (const x of keys) console.log(`  ${x}`);
+    } finally {
+      w.destroy();
+    }
   }
 }
 
