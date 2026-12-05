@@ -102,6 +102,8 @@
 // Prediction, before its run: the World set to used + 3 0.90-0.98 of the World at 7 (one or two colour dispatches
 // fewer an iteration on a step whose work is the few awake bodies and the per-step passes), the A/A within 1%.
 //
+// Fourth run (2026-12-05, load averages 3.3-3.4, GPU jobs 0): 0.980, A/A 0.998: right, at its edge.
+//
 //   node --experimental-transform-types --no-warnings scripts/colour-clash.ts [parts]
 // `parts`: a comma list of pour, hub, cloth (each a count and a time pass), pourCount, pourTime (and so on), sleep
 // (default all).
