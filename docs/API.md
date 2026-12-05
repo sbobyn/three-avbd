@@ -2129,8 +2129,10 @@ radius or a mass changes (`uploadStatics`, [`radii.ts`](../src/avbd3d/gpu/radii.
   though the pair buffers are written in another order (`scripts/grid-levels.ts`; `tests-gpu/grid-levels-median.gpu.test.ts`
   for 120 steps of a smaller pour).
 - **Measured** on the M4 Max only, at load 23-34 in two runs (`scripts/step-fixed-cost.ts grid`, interleaved, ratios; the same in both): the
-  collapse's collision GPU time 0.50× the default's and its step 0.82×; the three box piles 1.00× (no split). Not
-  measured on the M1, M1 Pro or GTX 1080. Opt-in.
+  collapse's collision GPU time 0.50× the default's and its step 0.82×; the three box piles 1.00× (no split). On an
+  M1 Pro (three-destruction's run of `scripts/step-fixed-cost.ts` at `43791e3`, their committed collapse, one run, load
+  4.1-5.0; [FINDINGS](FINDINGS.md) 2026-12-05): collision 0.55×, the step 0.85× pipelined. Not measured on the M1 or
+  GTX 1080. Opt-in.
 
 ### Gyroscopic midpoint (opt-in) — 2026-12-04, STE-3696 follow-on
 
@@ -2469,6 +2471,19 @@ the bit, until something wakes it. `sleep: true` is `defaultSleep()` (S2's 0.05 
 wake, and since 2026-12-04 spinners up to 0.5 rad/s, below); `SleepParams` of your own are checked as the solver checks them. Absent or false, the World
 compiles, writes and dispatches exactly what it did (`tests/sleeping-gpu-host.test.ts`: the World
 fingerprint pinned before S3, with `sleep` absent, undefined or false).
+
+**Resting depth (2026-12-05, STE-3759).** A body that lands deep recovers 1% of its depth past the contact margin
+a step, and `sleep: true` lets it fall asleep up to 1 cm past the margin, where it then stays: a 0.3 m box dropped
+1 m at 30 Hz sleeps 8.5 mm past it, 18.5 mm into the floor ([FINDINGS](FINDINGS.md) 2026-12-05). A smaller `depth`
+in your own `SleepParams` lets it sleep only closer to the margin, later. `defaultSleep()` is not exported, so write
+the whole rule:
+
+```ts
+World.create({ device, maxBodies, sleep: { linear: 0.05, angular: 0.05, time: 0.5, smooth: 16, depth: 0.002, quorum: 0.05, warm: true, spinners: 0.5 } });
+// the dropped box sleeps 1.7 mm past the margin (14.5 s after landing, against 9.1 s); a 2,000-box pile is 99% asleep at 23 s (15 s by default)
+```
+
+`depth: 0` keeps a pile awake (6 of 2,000 asleep after 120 s). Measured on an M4 Max only (`scripts/rest-depth.ts`).
 
 - **New:** `WorldOptions.sleep` (`boolean | SleepParams`), `Body.sleeping`, `Body.wake()`,
   `Body.allowSleep`, `World.readSleep()` and `World.sleepStats` (type `SleepStats`: the solver's

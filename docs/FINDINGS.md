@@ -2,6 +2,87 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — A box dropped 1 m at 30 Hz sleeps 8.5 mm past the margin, for good: 1% a step recovery meets a 10 mm sleep allowance; the facts for a default change (STE-3759 item 1, no solver change)
+
+Source: branch `ste-3759-rest-depth` from `main` at `120f7ef` (main `43791e3` merged in), `scripts/rest-depth.ts`
+(headless Dawn, World, Y up, a 40 × 1 × 40 m fixed floor, a 0.3 m box, 10 iterations). Bounds were stated in the
+script header before each part's first run. M4 Max only, one run each.
+
+**Plainly: with sleep on, a 0.3 m box dropped 1 m at 30 Hz stays 8.5 mm past the contact margin for good** (centre
+0.1315; 0.140 rests at the 10 mm margin, so 18.5 mm into the floor). Nothing wakes it, so it never recovers the rest.
+Next to a moving fixed body it is woken and creeps up about 1 mm a wake (case F, and the arrival-blend scene, A).
+
+**The reproduction** (part `cases`; dt 1/30 unless said; "excess" is mm past the margin):
+
+| Case | What | Result |
+|---|---|---|
+| A | the arrival-blend scene (`tests-gpu/arrival-blend.gpu.test.ts` without `interpolate`), 600 steps | lowest 0.0455 (step 124); first asleep at step 367 at 0.1328; then 16 wakes, 14 steps awake each; height at successive sleeps 0.1328, 0.1338, 0.1346, 0.1354, 0.1360, 0.1366, 0.1371, 0.1375 |
+| A2 | the platform and the rider alone | identical to A: the other bodies play no part |
+| B | dropped 1 m, sleep on | lowest 0.0055 (step 14); asleep at step 288 at 0.1315 (excess 8.5), never woken |
+| C | B with sleep off | recovers exactly 1% of the excess a step (56.3, 34.1, 20.6 mm at steps 100, 150, 200); 0.1396 at step 600 |
+| D | B at 60 Hz | lowest 0.1199; asleep at 0.1328 (excess 7.2) |
+| E | B with `deepContacts: { alpha: 0 }` | asleep at step 102 at 0.1368. **Bound missed**: it said no different from B; the landing is 124 mm past the margin, well past the option's 10 mm `depth`, so the option does act |
+| E2 | B with `deepContacts: { alpha: 0, depth: 0 }` | asleep at step 110 at 0.1438 |
+| I4, I20 | B at 4 and 20 iterations | the same as B (0.1315, 0.1314) |
+| F | B beside a fixed platform moved by `moveTo` that never touches it, 600 steps | 13 sleeps and 12 wakes, 14 steps awake each, rising 0.7-1.2 mm a wake (0.1315 → 0.1370 over 8 sleeps) |
+
+**Fall height** (sleep on, 30 Hz; the height it sleeps at, for good): placed resting 0.1486; dropped 0.3 m 0.1427;
+1 m 0.1315; 2 m 0.1314. Only a fall that lands deeper than the allowance leaves it deep.
+
+**By reading:**
+- **What lets it sleep 17 mm deep.** The sleep rule's depth allowance. `sleepEdges` marks a body S_DEEP only when a
+  contact's C0 < −depth (`src/avbd3d/gpu/sleeping.ts:305-307`); `sleepTally` makes it still when slow and not S_DEEP
+  (`sleeping.ts:602`; still time and keep at 604-611, the decision `sleepDecide` at 618). `depth` defaults to 0.01
+  (`defaultSleep()`, `src/avbd3d/ref/sleep.ts:105`). The box is slow long before it is within 10 mm.
+- **What wakes it every 15 steps.** A fixed body moved by `moveTo` is a mover: `mover()` (`sleeping.ts:211-214`)
+  and `probeMovers` (`sleeping.ts:746-772`) wake a sleeper whose sphere overlaps the mover's grown sphere (`reach()`
+  at 731, `touches()` at 734; radii 1.42 m and 0.26 m here). It falls asleep again after the sleep time, 0.5 s = 15
+  steps at 30 Hz.
+- **Why about 1 mm a wake.** A contact corrects (1 − α) of its step-start depth past the margin each step, α 0.99
+  (`src/avbd3d/ref/solver.ts:60`; `let keep = 1.0 - alpha;` in `evalContact`, `src/avbd3d/gpu/wgsl-solve.ts:215`).
+  From 8 mm past the margin, 14-15 steps awake recover 8 × (1 − 0.99¹⁵) ≈ 1.1 mm.
+- **Sleeping is opt-in.** `WorldOptions.sleep?: boolean | SleepParams` (`src/lib/world.ts`, the `sleep` option),
+  absent by default: the World does not sleep unless asked.
+- **`depth` is a public setting.** `SleepParams` is exported (`src/lib/index.ts:7`) and `sleep` takes one, so a user
+  can set `depth` today. `defaultSleep()` is not exported, so they write the whole rule. docs/API.md "Island
+  sleeping" now says how (the "Resting depth" paragraph).
+
+**The options a user has today** (part `options`; one run each; the drop as B at 30 and 60 Hz for 60 s, seconds from
+landing to asleep; the pile is 2,000 boxes of 0.5-1.2 m, 10 × 10 × 20, at 30 Hz for 120 s, asleep counted every
+10 s):
+
+| Setting | Drop 30 Hz: asleep after, excess | Drop 60 Hz: asleep after, excess | Pile: first asleep, 90%, 99% | Pile asleep at 120 s |
+|---|---|---|---|---|
+| sleep `depth` 0.01 (the default) | 9.13 s, 8.5 mm | 1.47 s, 7.2 mm | 5 s, 14 s, 15 s | 1,981 |
+| `depth` 0.005 | 11.40 s, 4.3 mm | 2.58 s, 3.7 mm | 5 s, 17 s, 18 s | 1,981 |
+| `depth` 0.002 | 14.47 s, 1.7 mm | 4.12 s, 1.5 mm | 4 s, 23 s, 23 s | 1,981 |
+| `depth` 0 | 58.77 s, 0.0 mm | not asleep in 60 s (0.0 mm) | 6 s, never, never | 6 |
+| `deepContacts` `{ alpha: 0.9, depth: 0.05, speed: 1 }`, `depth` 0.01 | 6.77 s, 8.5 mm | 1.47 s, 7.2 mm | 6 s, 11 s, never | 1,967 |
+| the same, `depth` 0.002 | 12.10 s, 1.7 mm | 4.12 s, 1.5 mm | 6 s, 17 s, never | 1,967 |
+
+- **Bounds met.** Each `depth` rests within its allowance (8.5 ≤ 10, 4.3 ≤ 5, 1.7 ≤ 2 mm), later the smaller it is;
+  0 may not sleep (it took 59 s at 30 Hz and did not at 60 Hz). `deepContacts` sleeps sooner at the same height at
+  30 Hz; at 60 Hz it changes nothing, the landing being under its 5 cm.
+- **The pile.** With `depth` 0.002 it still gets to 99%, 8 s later; with 0 it stays awake (4-6 asleep throughout),
+  costing more than it fixes. The documented `deepContacts` keeps 33 bodies awake against 19, so it never reaches
+  99%. Why those 19 (and 33) never sleep was not examined.
+- Not measured: the M1, the GTX 1080, other shapes or sizes, the sleep pins under another default.
+
+## 2026-12-05 — The M1 Pro's first figures for `gridLevels` and the spare colours (three-destruction's run): collision 0.55× and step 0.85× with `'median'`; an empty spare colour 3.1-3.8 µs, 0.7% of the step, so change 2 is closed (STE-3757)
+
+Measured by the three-destruction lead on their M1 Pro, not here: `scripts/step-fixed-cost.ts grid` and
+`scripts/spare-colours.ts`, unchanged at `main` `43791e3`, on three-destruction's committed collapse building, one
+run each, load 4.1-5.0, adapter apple / metal-3, no other GPU jobs. The first M1-class figures for either change.
+- **`gridLevels: 'median'`, the collapse standing, 7 iterations.** Step 7.592 → 6.464 ms pipelined (0.85×); GPU
+  collision 2.163 → 1.180 ms (0.55×); GPU solve 4.522 / 4.456 ms; GPU total 7.471 → 6.488 ms (0.87×). Cells
+  5.663 / 5.663 m against 1.336 / 5.663 m, as on the M4 Max. Counts equal in 30 of 30 steps (step 70: pairs 1,620,
+  manifolds 1,556, contacts 4,865). The M4 Max had collision 0.50× and step 0.82× (the grid-levels entry below).
+- **Spare colours, the cap +0 / +3 / +6.** 125 / 146 / 167 dispatches; 7.609 / 7.691 / 7.769 ms pipelined; GPU total
+  7.471 / 7.537 / 7.602 ms. One empty dispatch costs 3.82 µs pipelined and 3.12 µs on the GPU; skipping the 14 a step
+  would save 53 µs, 0.7% of the step. +6 was slower in 30 of 30 rounds. **NO-GO on both machines** at the 3% rule:
+  ranked change 2 is closed, not built.
+- `GpuSolverOptions`/`WorldOptions.gridLevels` and docs/API.md "Grid levels" now cite this figure.
+
 ## 2026-12-05 — An empty spare colour costs about 3 µs a dispatch: skipping them (ranked change 2) would save under 1% of the collapse building's step on the M4 Max; no-go here, the M1 Pro to measure (STE-3757, measurement only)
 
 Source: branch `ste-3757-spare-colours` from `main` at `120f7ef`. `scripts/spare-colours.ts` (new; no solver change). The

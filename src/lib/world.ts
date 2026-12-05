@@ -297,7 +297,8 @@ export interface WorldOptions {
    * pieces in slab-sized cells (a building's collapse: collision 0.50× the default's GPU time, the step 0.82×). The
    * same pairs, contacts and bodies; only the grid's cells change, every module is the default's. Particles count in
    * the median, fixed bodies do not. Does nothing when there is no useful split (one size, or a few small bodies among
-   * many large ones). Measured on an M4 Max only; docs/API.md "Grid levels".
+   * many large ones). Measured on an M4 Max, and on an M1 Pro by three-destruction (collision 0.55×, the step 0.85×;
+   * docs/FINDINGS.md 2026-12-05, STE-3759); docs/API.md "Grid levels".
    */
   gridLevels?: 'largest' | 'median';
   /**
