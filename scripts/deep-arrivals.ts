@@ -28,6 +28,17 @@
 //             settling (251-600), and each World's asleep count at each window's end. Three runs in one process. Each
 //             World follows its own pour, so the landing and settling windows compare two different piles. Wall time
 //             on whatever GPU load there is: stated, not arranged; ratios only.
+//   switch    (added 2026-12-05) whether cost's settling ratio is ccd's work or a different pile: four Worlds of the
+//             pour, escaped boxes (centre below y = −1) removed at step 250 and after, switched at step 250: A off
+//             throughout, B off then ccd: true (A's pile at 250), C ccd: true throughout, D ccd then off (C's pile).
+//             Steps 251-260 untimed (B's variants compile), comparing A's poses with B's and D's with C's every step;
+//             261-900 in batches of 10, the four timed in a rotating order with the queue drained; asleep counts every
+//             10 steps; the GPU phases of one profiled step a batch over 261-400.
+//   first-contact  (added 2026-12-05) low's `column` pour, ccd off, one setting at a time among those that reach a
+//             new contact's starting penalty, its ramp or its recovery (solver params set after World.create, before
+//             the first step; massPenalty is already on by default, so its row turns it off): boxes ever > 0.25 m and
+//             > 0.10 m deep, the deepest, and the asleep count of the boxes on the floor at steps 1,000, 1,100, 1,200
+//             (the last layer is released at step 856).
 //
 // Expectations, stated before each part's first run (2026-12-05):
 //   trace: box 1804 lands and is pressed in over several steps by boxes above, its floor contacts' C0 growing
@@ -49,10 +60,27 @@
 //     Stated before the rerun with asleep counts: the settling window's ratio comes from the ccd pile being less
 //     asleep than the off one, not from the pass. (Wrong as measured: 1,981 against 1,977 asleep at its end.) Stated
 //     before leaving steps 1-10 untimed: the falling ratio drops to within 5% of off. (Wrong: 1.23-1.24, steadier.)
+//     Stated before a scratch run of the settling window (2026-12-05): the extra time is in the collision phase and
+//     comes from the escaped boxes, which ccd sweeps every step; with them removed, or a floor wide enough that none
+//     leaves, settling is within 1.1 of off. (Wrong: 2.65 as is, 2.68 removed, 1.73 on a 400 m floor; the ccd pile
+//     was 180 asleep at step 400 against 1,977.)
+//   switch: B falls asleep within 10 steps of A and costs at most 1.1 of A while both settle; C and D fall asleep late
+//     alike and cost alike. Then the settling ratio is ccd's pour leaving a pile that sleeps later, and ccd's work is
+//     B / A. (Right but for D: it fell asleep at 430, C at 560.) That run switched B and D only, and the switch woke
+//     every island of theirs (a solver parameter changed): B's 64 sleepers and D's 154 were the only poses differing
+//     at step 251. Stated before waking A and C at the same step: A and B, and C and D, bit-identical through step
+//     260, the sleep steps as before, B / A 1.0-1.1. (A and B first differ within the batch from 261; C and D are
+//     identical to the batch from 381; C now falls asleep at 430 with D: see FINDINGS.)
+//   first-contact: a box arriving at 4.9 m/s is 0.16 m in before its contact exists, so no setting brings the
+//     > 0.10 m count near 0 (right); a stiffer first contact brings the > 0.25 m count down: massPenalty off is worse
+//     than 5 (wrong: 3), betaLin ×10 and ×100 bring it to 0-2 (met, but ×100 does not settle); a faster recovery
+//     (alpha 0.9, 0.5, deepContacts) changes either count little, the deepest being reached before it acts (right);
+//     alpha 0.5 may keep the pile from sleeping by step 1,200 (wrong).
 //
-//   node --experimental-transform-types --no-warnings scripts/deep-arrivals.ts [trace,variants,low,cost] [variant names]
+//   node --experimental-transform-types --no-warnings scripts/deep-arrivals.ts [trace,variants,low,cost,switch,first-contact]
+//     [variant names, or first-contact row prefixes]
 import { B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
-import type { GpuCounters3D } from '../src/avbd3d/gpu/solver.ts';
+import type { GpuCounters3D, GpuSolver3D, StepProfile } from '../src/avbd3d/gpu/solver.ts';
 import { type Body, type Quat, World, type WorldOptions } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
@@ -61,7 +89,7 @@ if (!device) {
   process.exit(0);
 }
 const gpu: GPUDevice = device;
-const parts = (process.argv[2] ?? 'trace,variants,low,cost').split(',');
+const parts = (process.argv[2] ?? 'trace,variants,low,cost,switch,first-contact').split(',');
 const onlyVariants = process.argv[3]?.split(',');
 const info = gpu.adapterInfo;
 console.log(`adapter: ${[info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown'}`);
@@ -284,6 +312,156 @@ if (parts.includes('cost')) {
     } finally {
       off.world.destroy();
       on.world.destroy();
+    }
+  }
+}
+
+/** Remove the boxes whose centre is below y = −1 (through the floor, or off its edge); how many. */
+async function prune(world: World, alive: Set<Body>): Promise<number> {
+  const b = await world.solver.readBodies();
+  let n = 0;
+  for (const box of [...alive]) {
+    if (b[box.index * BODY_FLOATS + B_POS + 1] < -1) {
+      box.remove();
+      alive.delete(box);
+      n++;
+    }
+  }
+  return n;
+}
+const median = (a: number[]) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)] ?? NaN;
+
+if (parts.includes('switch')) {
+  console.log('\n== switch: four Worlds of the all-at-once pour, ccd switched at step 250 (escaped boxes removed at 250 and after)');
+  const names = ['A', 'B', 'C', 'D'] as const;
+  const runs = Object.fromEntries(await Promise.all(names.map(async (n) => {
+    const { world, boxes } = await pour(n === 'C' || n === 'D' ? { ccd: true } : {});
+    return [n, { world, alive: new Set(boxes) }];
+  }))) as Record<(typeof names)[number], { world: World; alive: Set<Body> }>;
+  try {
+    for (let s = 1; s <= 250; s++) {
+      for (const n of names) {
+        runs[n].world.step();
+        if (s % 10 === 0) await runs[n].world.readSleep();
+      }
+    }
+    const removed = await Promise.all(names.map((n) => prune(runs[n].world, runs[n].alive)));
+    // Changing a solver parameter (ccdMinSpeed) wakes every island (GpuSolver3D.step), so A and C are woken at the
+    // same step: the four differ from their twins by ccd alone
+    runs.B.world.ccd = true;
+    runs.D.world.ccd = null;
+    runs.A.world.solver.wakeAll();
+    runs.C.world.solver.wakeAll();
+    // A against B and D against C: the first step (251-260) or batch end (to 900) at which a box's pose differs (the
+    // four step alike: each batch's profiled step is one more step for each)
+    const firstDiff: Record<string, string> = {};
+    const compare = async (at: string) => {
+      for (const [x, y] of [['A', 'B'], ['D', 'C']] as const) {
+        if (firstDiff[x + y]) continue;
+        const [bx, by] = [await runs[x].world.solver.readBodies(), await runs[y].world.solver.readBodies()];
+        let count = 0, most = 0, fastest = 0;
+        for (const box of runs[x].alive) {
+          const o = box.index * BODY_FLOATS;
+          let d = 0;
+          for (const k of [0, 1, 2, 4, 5, 6, 7]) d = Math.max(d, Math.abs(bx[o + B_POS + k] - by[o + B_POS + k]));
+          if (d === 0) continue;
+          count++;
+          most = Math.max(most, d);
+          fastest = Math.max(fastest, Math.hypot(bx[o + B_VEL], bx[o + B_VEL + 1], bx[o + B_VEL + 2]));
+        }
+        if (count) firstDiff[x + y] = `first differs at ${at}: ${count} boxes' poses, by up to ${most.toExponential(1)}; the fastest of them ${fastest.toExponential(1)} m/s`;
+      }
+    };
+    // Steps 251-260 untimed (B's variants compile)
+    for (let s = 251; s <= 260; s++) {
+      for (const n of names) runs[n].world.step();
+      await compare(`step ${s}`);
+    }
+    for (const n of names) await runs[n].world.readSleep();
+    const asleep: Record<string, number[]> = Object.fromEntries(names.map((n) => [n, []]));
+    const windows = ['261-400', '401-600', '601-900'];
+    const ms: Record<string, Record<string, number[]>> = Object.fromEntries(names.map((n) => [n, Object.fromEntries(windows.map((w) => [w, []]))]));
+    const prof: Record<string, StepProfile[]> = Object.fromEntries(names.map((n) => [n, []]));
+    for (let s0 = 261, k = 0; s0 <= 900; s0 += 10, k++) {
+      const w = s0 <= 400 ? windows[0] : s0 <= 600 ? windows[1] : windows[2];
+      for (const n of names.map((_, i) => names[(i + k) % names.length])) {
+        const world = runs[n].world;
+        const t0 = performance.now();
+        for (let s = 0; s < 10; s++) world.step();
+        await gpu.queue.onSubmittedWorkDone();
+        ms[n][w].push((performance.now() - t0) / 10);
+        asleep[n].push((await world.readSleep()).sleeping);
+        if (s0 <= 400) {
+          // One profiled step a batch, after the timed ten
+          const got = new Promise<StepProfile | null>((done) => world.solver.profileNextStep(done));
+          world.step();
+          const p = await Promise.race([got, new Promise<null>((done) => setTimeout(() => done(null), 2000))]);
+          if (p) prof[n].push(p);
+        }
+        await prune(world, runs[n].alive);
+      }
+      await compare(`the end of the batch from ${s0}`);
+    }
+    const allAt = (n: string) => {
+      const i = asleep[n].findIndex((a) => a >= runs[n as 'A'].alive.size);
+      return i < 0 ? 'never' : `${270 + 10 * i}`;
+    };
+    console.log(`  removed at 250: ${names.map((n, i) => `${n} ${removed[i]}`).join(', ')}; A vs B (the same pile): ${firstDiff.AB ?? 'identical to 900'}; D vs C: ${firstDiff.DC ?? 'identical to 900'}`);
+    for (const n of names) {
+      const phases = ['collision', 'coloring', 'solve', 'total'].map((p) => `${p} ${f(median(prof[n].map((q) => q[p as keyof StepProfile] as number)))}`).join(', ');
+      console.log(`  ${n}: asleep at 270 ${asleep[n][0]}, 400 ${asleep[n][13]}, 600 ${asleep[n][33]}; all asleep at step ${allAt(n)}; ms/step median ${windows.map((w) => `${w} ${f(median(ms[n][w]))}`).join(', ')}; GPU 261-400 (median of ${prof[n].length}) ${phases}`);
+    }
+    for (const [x, y] of [['B', 'A'], ['C', 'A'], ['C', 'D']] as const) {
+      console.log(`  ${x}/${y}: ${windows.map((w) => `${w} ${f(median(ms[x][w]) / median(ms[y][w]))}`).join(', ')}`);
+    }
+  } finally {
+    for (const n of names) runs[n].world.destroy();
+  }
+}
+
+if (parts.includes('first-contact')) {
+  console.log('\n== first-contact: the low pour (`column`), ccd off, one first-contact or recovery setting at a time; 1,200 steps');
+  const rows: [string, Partial<WorldOptions>, Partial<GpuSolver3D['params']>][] = [
+    ['none (massPenalty on, betaLin 10,000, alpha 0.99)', {}, {}],
+    ['massPenalty off', {}, { massPenalty: false }],
+    ['betaLin 100,000', {}, { betaLin: 1e5 }],
+    ['betaLin 1,000,000', {}, { betaLin: 1e6 }],
+    ['alpha 0.9 (every row, joints too)', {}, { alpha: 0.9 }],
+    ['alpha 0.5', {}, { alpha: 0.5 }],
+    ['deepContacts { alpha: 0.9, depth: 0.05, speed: 1 }', { deepContacts: { alpha: 0.9, depth: 0.05, speed: 1 } }, {}],
+    ['deepContacts { alpha: 0.5, depth: 0.01 }', { deepContacts: { alpha: 0.5, depth: 0.01 } }, {}],
+  ];
+  for (const [label, options, params] of rows) {
+    if (onlyVariants && !onlyVariants.some((o) => label.startsWith(o))) continue;
+    const world = await makeWorld(options);
+    Object.assign(world.solver.params, params);
+    const specs = boxSpecs();
+    const slots: number[] = [];
+    const deepest = new Map<number, number>();
+    const asleepAt: string[] = [];
+    let b = await world.solver.readBodies();
+    try {
+      for (let s = 1; s <= 1200; s++) {
+        if ((s - 1) % 45 === 0 && slots.length < specs.length) {
+          for (const spec of specs.slice(slots.length, slots.length + 100)) {
+            let local = 0;
+            for (const i of slots) {
+              const o = i * BODY_FLOATS;
+              if (overFloor(b, i) && Math.abs(b[o + B_POS] - spec.x) < 0.9 && Math.abs(b[o + B_POS + 2] - spec.z) < 0.9) local = Math.max(local, b[o + B_POS + 1] + 0.6);
+            }
+            slots.push(world.addBox({ size: spec.size, position: [spec.x, local + 1.6, spec.z], rotation: spec.rotation })!.index);
+          }
+        }
+        world.step();
+        const st = s % 10 === 0 ? await world.readSleep() : null;
+        b = await world.solver.readBodies();
+        track(deepest, b, slots);
+        if (st && s >= 1000 && s % 100 === 0) asleepAt.push(`${s} ${st.sleeping} / ${slots.filter((i) => overFloor(b, i)).length}`);
+      }
+      const c = await world.solver.readCounters();
+      console.log(`  ${label}: ${counts(deepest)}; asleep / on the floor at ${asleepAt.join(', ')}; held steps ${c.heldSteps ?? '-'}`);
+    } finally {
+      world.destroy();
     }
   }
 }

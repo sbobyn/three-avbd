@@ -2,6 +2,98 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Deep arrivals, follow-up: `ccd`'s settling cost on the pour was a pile that fell asleep later, not `ccd`'s work (1.00-1.04× at equal state); no existing first-contact setting brings the boxes past 0.10 m down (STE-3760, no solver change)
+
+Source: `main` at `af4c24b`; scratch runs first, then `scripts/deep-arrivals.ts` parts `switch` and `first-contact`
+(branch `ste-3760-switch-first-contact`), which reproduced the scratch sleep steps and every `first-contact` count
+exactly. The pour and the `low` pour are those of "Deep arrivals" below. Expectations were stated before each run
+(the script's header); the wrong ones are marked there and here. Wall-clock ratios only, under load averages 3.8-5.1
+(1 min); one other GPU script was counted at the start of the second `switch` run. M4 Max only.
+
+**Where the settling window's time went** (scratch, not committed: the settling window, steps 251-600, with one
+profiled step in every batch, so these medians read higher than the `cost` part's).
+
+| Scene | `ccd` / off, steps 251-600 | Asleep at step 400, off / `ccd` |
+|---|---|---|
+| as is (48 m floor) | 2.65 | 1,977 / 180 |
+| escaped boxes (centre below y = −1) removed at step 250 | 2.68 | 1,977 / 180 |
+| a 400 m floor: none leaves over the edge | 1.73 | 1,993 / 202 |
+
+- Stated before the run: the time is in the collision phase and comes from the escaped boxes, which `ccd` sweeps every
+  step (they are the only bodies over 2.4 m/s after step 250: 19 off, 23 with `ccd`); removed, settling within 1.1 of
+  off. **Wrong:** with them removed no body is over 2.4 m/s and the ratio is the same.
+- What differs is when each pile falls asleep. At step 400 the `ccd` pile's awake boxes are one island of about
+  1,800, held awake by a few boxes slipping or toppling in turn, all slow (under 2.1 m/s; no box turns more than
+  0.08 m a step, so the turn check pushes none).
+
+**The same pile with `ccd` switched** (part `switch`): four Worlds of the pour, escaped boxes removed at step 250 and
+after. A is off throughout, B is A's pile with `ccd: true` from step 250, C is `ccd: true` throughout and D is C's pile
+with `ccd` off from step 250.
+
+| Run | All asleep at step: A, B, C, D | B / A, steps 261-400 | C / D, steps 261-400 |
+|---|---|---|---|
+| scratch: B and D switched | 440, 440, 560, 430 | 1.043 | 0.991 |
+| `switch`: B and D switched | 440, 440, 560, 430 | 1.030 | 1.005 |
+| `switch`: B and D switched, A and C woken at the same step | 440, 440, **430**, 430 | 1.025 | 1.002 |
+
+- **Changing `world.ccd` wakes every island** (any solver parameter change does: `GpuSolver3D.step`,
+  `src/avbd3d/gpu/solver.ts:4450-4453`). In the first two runs only B and D were woken at step 250: at step 251 the
+  only poses that differed between A and B were B's 64 woken sleepers (A had 64 asleep), and between C and D, D's 154
+  (scratch `ccd-sleepers`, then the committed comparison). The third run wakes A and C at the same step.
+- **`ccd`'s own work on a slow, awake pile, from the same pile:** 1.025-1.043 of off on A's pile and 0.991-1.005 on
+  C's. On A's pile the GPU profile's collision phase is 0.524 ms against 0.459; the profile's phase times come in
+  steps of about 0.066 ms here, so that is one step of its resolution. Once every box is asleep, all four skip their
+  steps (about 0.016 ms each; ratios 0.96-1.03).
+- **The late sleep is the pile's path, not `ccd`:** C, `ccd` throughout, fell asleep at step 560 when it was not
+  woken at step 250 and at 430, with D, when it was. A woken pile of the same pour and settings fell asleep 130 steps
+  sooner.
+- **So for the default question:** `ccd: true` costs about 1.23× while the pour falls (every box over 2.4 m/s sweeps)
+  and about 1.2× while it lands ("Deep arrivals", part `cost`), and 1.00-1.04× on a slow pile at equal state. The
+  1.54-1.68 settling figure in "Deep arrivals" was one `ccd` pile falling asleep later in that pour.
+- **`ccd` is not bit-inert on slow bodies, though nothing is fast.** Woken alike, A and B were bit-identical for steps
+  251-260 and differed by the end of the next batch (11 steps): 1,745 boxes' poses, by up to 7.9e-5 m; the fastest of
+  them moved at 2.0 m/s, below `minSpeed` (2.4 m/s). C and D were identical until the batch from step 381, then 1,782
+  boxes differed by up to 0.074 m. Cause not examined. **This corrects my earlier report** (scratch `ccd-bits`, not
+  committed) that slow boxes under 0.002 m/s differ by 2-7e-4 m within 10 steps of switching `ccd` on: that run woke
+  B's sleepers and not A's, so the difference was at least partly the wake. My guess at the cause, pair or contact
+  order in the CCD variant modules, is a guess, and these runs fit it poorly: A (plain modules) and B (the variants)
+  stayed bit-identical for 10 steps.
+
+**The soft first contact** (part `first-contact`): the `low` pour with the `column` release (median arrival 4.91 m/s),
+`ccd` off, one setting at a time, set on `world.solver.params` (or the World option `deepContacts`) before the first
+step. **`massPenalty` is already on by default** (`gpuParams3D`, `src/avbd3d/gpu/solver.ts:591`: a new contact's
+penalty starts at the lighter body's m/dt², not PENALTY_MIN), so the default row has it and one row turns it off.
+The last layer is released at step 856.
+
+| Change | > 0.25 m | > 0.10 m | Deepest (m) | Asleep / on the floor at steps 1,100 → 1,200 |
+|---|---|---|---|---|
+| none (`massPenalty` on, `betaLin` 10,000, `alpha` 0.99) | 5 | 160 | 0.405 | 40 → 1,996 of 2,000 |
+| `massPenalty` off | 3 | 163 | 0.271 | 43 → 1,999 of 2,000 |
+| `betaLin` 100,000 | 0 | 187 | 0.234 | 66 → 1,990 of 1,994 (6 left the floor) |
+| `betaLin` 1,000,000 | 1 | 182 | 0.281 | 69 → **72** of 1,966 (34 left the floor) |
+| `alpha` 0.9 (every row, joints too) | 3 | 153 | 0.360 | 1,996 → 2,000 of 2,000 |
+| `alpha` 0.5 | 3 | 164 | 0.401 | 62 → 2,000 of 2,000 |
+| `deepContacts` `{ alpha: 0.9, depth: 0.05, speed: 1 }` | 8 | 152 | 0.391 | 1,988 → 1,996 of 2,000 |
+| `deepContacts` `{ alpha: 0.5, depth: 0.01 }` | 1 | 181 | 0.492 | 89 → 2,000 of 2,000 |
+
+- **No existing setting brings the > 0.10 m count down** (152-187 in every row): at 4.9 m/s a box moves 0.16 m in
+  its contact-free step, past 0.10 m before any contact exists.
+- The > 0.25 m count moves between 0 and 8 and the deepest between 0.23 and 0.49 m, about as much as any reroute of
+  the pour moves them. `betaLin` 100,000 is the one row at 0, and 6 of its boxes left the floor.
+- **`betaLin` 1,000,000 destabilises the pile:** 34 boxes left the floor and 72 of the rest were asleep at step 1,200.
+- So a stiffer or faster-recovering first contact is not a cheaper remedy than `ccd` for ordinary speeds.
+- Expectations, stated before the run: no setting brings the > 0.10 m count near 0 (right); `massPenalty` off is
+  worse than 5 (**wrong**: 3, deepest 0.27 m against 0.41); `betaLin` ×10 and ×100 bring the > 0.25 m count to 0-2
+  (met, but ×100 does not settle); a faster recovery changes either count little (right); `alpha` 0.5 may keep the
+  pile awake by step 1,200 (**wrong**: all asleep).
+
+**Not examined.**
+1. Whether the 5 boxes past 0.25 m in the default row sank after their contact existed or were the fastest arrivals.
+   The fastest arrival in its first second was 8.5 m/s (0.28 m a step), enough to pass 0.25 m before any contact
+   exists, so "more than half the depth comes after the contact exists" may not hold for those 5.
+2. What makes `ccd` change slow bodies' poses (A and B from the batch after step 260; C and D from the batch from
+   step 381).
+
 ## 2026-12-05 — Deep arrivals: a box at 17 m/s goes through a 1 m floor with `ccd` off (one contact-free step, a soft new contact, then the normal turns over); 39 boxes of the pour go deeper than 0.25 m, 5 even at 5 m/s; `ccd: true` removes them all and costs 21-24% a step on this pour under load (STE-3760, no solver change)
 
 Source: branch `ste-3760-deep-arrivals` from `main` at `f145de0`, `scripts/deep-arrivals.ts` (parts `trace`, `variants`,
@@ -88,6 +180,9 @@ so landing and settling compare two different piles.
 | landing (51-250) | 1.70 | 2.06-2.12 | 1.216, 1.214, 1.243 | 64 / 154 |
 | settling (251-600) | 1.06-1.13 | 1.75-1.78 | 1.544, 1.662, 1.677 | 1,981 / 1,977 |
 
+(2026-12-05, follow-up above: the settling row is one `ccd` pile falling asleep later in this pour, not `ccd`'s work a
+step. From the same pile, `ccd` costs 1.00-1.04× of off on a slow pile; the falling and landing rows stand.)
+
 - Two earlier runs, with steps 1-10 timed (where the pipelines compile), gave falling 1.02-1.18, landing 1.21-1.24 and
   settling 1.56-1.78 (load 8-15, 1 min).
 - **Against what FINDINGS already record** (2026-12-05 "CCD cost on a quiet GPU", arm C, today's CCD path,
@@ -95,9 +190,10 @@ so landing and settling compare two different piles.
   1.027 settled; the mesh pour 1.009 falling, 0.97 settled (from
   `docs/measurements/quiet-slot-ccd-2026-12-05-invocation1-4-rounds-aborted-in-round-4.json`). This pour pays about
   five times that while falling and landing, under load, at dt 1/30 (twice the sweep a step).
-- **The settling window is not explained.** I expected the `ccd` pile to be less asleep; at the window's end it is
-  not (1,977 against 1,981). Both piles have bodies that left the floor and fall for good, which `ccd` sweeps every
-  step; whether that is the cost was not examined.
+- **The settling window is not explained.** (Explained 2026-12-05, follow-up above: not the escaped boxes; the `ccd`
+  pile fell asleep later, and from the same pile `ccd` costs 1.00-1.04×.) I expected the `ccd` pile to be less
+  asleep; at the window's end it is not (1,977 against 1,981). Both piles have bodies that left the floor and fall
+  for good, which `ccd` sweeps every step; whether that is the cost was not examined.
 
 **Expectations I got wrong.** The trace: I expected the box to be pressed in slowly by boxes above, maybe with a held
 or overflowing step; it was one contact-free step at arrival speed and a soft new contact, nothing overflowed.
