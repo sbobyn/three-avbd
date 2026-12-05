@@ -2,6 +2,138 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Heightfield columns: a part under the ground gets the contact of the triangle over it (opt-in `solidHeightfields: 'columns'`); the pour of 10,000 without CCD loses 0, against 2 (STE-3747)
+
+Source: branch `ste-3747-columns` from `main` at `f6d8fd5`, `main` at `70b4083` merged in. Measured on Dawn
+(`apple · metal-3`), M4 Max; nothing here is for the M1 or the GTX 1080. Scripts: `scripts/heightfield-gaps.ts`
+(`fall`, `pose`, `pour`), `scripts/solid-heightfields-cost.ts --columns`. Code: the opt-in
+([`wgsl-heightfield-columns.ts`](../src/avbd3d/gpu/wgsl-heightfield-columns.ts), docs/API.md "Heightfield columns");
+no default, pin or fixture changed; `true` and `false` compile the text they did.
+
+**Why a part under the ground had no contact (gap 2).** A box's or hull's contacts against a triangle come from the
+triangle's separating-axis test (`polyTriangle`), which finds the triangle only where the shape's surface crosses
+it. Three separating tests drop a triangle the part is under but does not cross: `obbTouches` (the shape's box
+axes), the shape-face test and the edge-pair test. On the pose grid (`pose`: a table's box leg, 0.08 × 0.47 × 0.08,
+at rest with no gravity on a flat heightfield of 0.5 m cells, tilted 0-85°, its foot 30-400 mm under, 2 yaws × 7 × 7
+places in a cell; 2,450 poses, one step) that left 59 partly buried feet without a point. Taking out the face and
+edge tests left 628 legs without one (from 647), taking out `obbTouches` as well left 588; those 588 are the wholly
+buried legs, which the walk culls (it visits only triangles whose box meets the part's). The slot merge, the face
+choice and the compound part cap were not involved (truncation flags 0; a table's leg the same as the lone leg).
+
+**The rule (`'columns'`).** Each heightfield triangle owns the column of ground under it: its corners' plan along
+the heightfield's up. A triangle that gave a box, hull or capsule no point (for any reason) gives its face contact to
+the shape's vertices in its column and behind its plane, along its normal; a capsule's vertices are its segment's two
+ends, within its radius of the plane. The walk also visits the triangles above the part. The columns are vertical,
+not a prism along the triangle's normal: vertical columns split the ground in plan, so a point is under at most one
+triangle (two on a shared edge), and only when it is under the surface; a steep triangle's normal prism reaches
+through a thin ridge into the air past it.
+
+**The grid** (`pose`; feet without a point, partly buried legs of 1,862 / wholly buried of 588):
+
+| leg | `true` (the default) | `'columns'` |
+|---|---|---|
+| box alone, faceBias on / off | 59 / 588 | **0** / 588 |
+| box as a table's part 2, faceBias on / off | 59 / 588 | **0** / 196 |
+| capsule alone (r 4 cm, same length) | 106 / 588 | **0** / 588 |
+| capsule as a chair's part 3 (r 4 cm, half length 0.19) | 95 / 588 | **0** / **0** |
+| sphere alone (r 4 cm; partly of 882, wholly of 1,568) | 0 / 1,470 | 0 / 1,470 |
+
+- The wholly buried that remain are bodies wholly under the surface: they are never paired with the heightfield
+  (its broadphase box is its heights' range, about 1e-6 m tall on a flat field). Every lone wholly buried leg is one;
+  of the table, the 196 at 85° with the foot 250 and 400 mm under (the whole table under). With one far corner
+  sample at −1 m (the heightfield's box reaching 1 m down; a diagnostic, not kept), `'columns'` gives 0 / 0 for the
+  lone box leg, the table, the lone capsule and the chair. Spheres have no column point yet. Both are left for a later
+  change (STE-3747 PR 2: the pairing with a deeper box, and a sphere's point).
+- A capsule's column point is the point `capsuleTriangle` gives an end over the face: q the end, w = q − n s, the
+  same key (`GEOMETRY_FACE`, `GEOMETRY_SECOND_END` for t = 1), depth r − s. A triangle gives one or the other, never
+  both. Checked on the grid: each end point's c0 against the end's height less the radius (flat ground) is 10.000 to
+  10.348 mm (the 1 cm margin) under both rules, alone (1,711 points with `true`, 1,865 with `'columns'`) and in the
+  chair (1,714 and 2,456, 10.000-10.560 mm under both), and no manifold holds a key twice.
+
+**The pour of 10,000 without CCD** (`pour`: the compounds page's scene and loss criteria, 180 steps, a read every
+60; poses read every step for the traces):
+
+| | lost | steps with an overflow flag | with a truncation flag |
+|---|---|---|---|
+| `true` | 2 (5923, 7473) | 5 (steps 46-50, geometry staging) | 144 (flag 2, a fifth normal merged) |
+| `'columns'` | **0** | the same 5 | the same 144 |
+
+No step where `'columns'` raises a flag that `true` does not (compared step by step).
+
+- 7473, a table: partly buried at steps 68-70; at step 71 its box leg (part 1) was wholly under, 169 mm, and with
+  `true` went on to 366 mm by step 78. The rest of the table stayed over the surface, so the pair held; the raised
+  walk found the triangles over the leg and the column gave it a point.
+- 5923, a chair: its box seat and back partly buried, 108-121 mm, at steps 51-58; from step 59 its capsule leg
+  (part 3) was wholly under and sank from 109 to 313 mm by step 75 (wholly under until step 93, then recovering
+  about 2 mm a step). With boxes and hulls only in the rule (the first build), its trace was the same under both
+  rules; with the capsule ends it is kept.
+- Triangle visits per part walk (a CPU estimate: the triangles of the cells under the part's world box, 5 mm pad, whose
+  box meets it; raised: up to the heightfield's top), steps 55-95, 120 and 180, `'columns'` run: every part, 2,149,957
+  walks, 2.492 mean either way, max 32; the 397 walks of wholly buried parts, 3.194 mean and 4.171 raised, max 8.
+  (The `true` run: 2.490 / 2.491; 394 wholly buried walks, 3.053 / 3.924.)
+
+**Every heightfield and compound GPU test with `'columns'` forced on** (a local edit of `solver.ts` making every World
+except `solidHeightfields: false` compile `'columns'`, not committed; 27 test files): 143 of 145 pass. The two that
+failed are the f64 oracle comparisons, which had no column rule: case 2 of `heightfield-box-hull` (a matched point's
+normal 1.44 rad from the oracle's) and of `heightfield-capsule` (capsule 997: GPU contacts where the oracle has
+none). With the rule added to both oracles (`columnHit` in `tests-gpu/poly-oracle.ts`, `capsuleColumn` in the capsule
+test), both cases now also run `'columns'` against them, within their unchanged bounds:
+
+| case 2 against the oracle | touching / compared | normal (rad) | depth (m) | feature mismatches |
+|---|---|---|---|---|
+| box and hull, `true` / `'columns'` | 2,404 / 2,230; 2,404 / 2,226 | 8.4e-6 both | 1.8e-6; 1.5e-6 | 13 of 12,625; 13 of 12,641 |
+| capsule, `true` / `'columns'` | 2,939; 2,944 | 2.9e-5 both | 4.8e-5 both | 42; 41 |
+
+**Cost** (`scripts/solid-heightfields-cost.ts compounds,bodies,capsules 5 300 2000 --columns`):
+
+On the 513² heightfield, `'columns'` against `true` (the default), alternated each round, 5 rounds, quiet GPU (no
+other GPU job during any run, 0 retakes), 0 centres 0.2 m under in every run:
+
+| scene | `true` (ms/step, median) | `'columns'` | |
+|---|---|---|---|
+| compounds (2,000 tables, chairs, hulls) | 4.119 | 4.393 | +6.6 %, every round (4.386-4.415 against 4.113-4.122) |
+| bodies (boxes and hulls) | 2.193 | 2.223 | +1.4 %, every round |
+| capsules | 1.113 | 1.133 | +1.8 % (one round 1.202) |
+
+The raised walk visits the same triangles where nothing is buried (the visits above), so the compound cost is
+likely the column test after a triangle that made no point and the point count, in every part's loop (not measured
+apart). A lazier text (skipping
+the column's side planes unless a vertex is behind the triangle's plane; a capsule's column only when its box test or
+triangle test came up empty) gave the same contacts on the grid, the pour and the oracles, and measured the same in
+another quiet window (compounds +6.7 %, capsules +3.3 %, bodies −0.1 %), so it was not kept.
+
+**Gap 1, for STE-3746: a falling part is found up to v·dt deep, on a heightfield as on a box.** There are no
+speculative contacts on any floor below the CCD threshold, so a part's first contact is found once it is already in
+the ground, up to a step's travel deep. A table's leg upright, falling at a constant speed with no gravity, its foot
+0.37 of a step's travel above 0.1 m at the start (`fall`; per case: the step whose detection first finds a contact,
+the foot's height when that step starts, that contact's c0, and the deepest the foot gets in 30 steps):
+
+| speed, CCD | heightfield | fixed box floor |
+|---|---|---|
+| 1 m/s, off | step 8, foot −10.5 mm, c0 −0.5 mm; deepest 10.5 mm | identical |
+| 3 m/s, off | step 4, −31.5 mm, c0 −21.5 mm; 31.5 mm | identical |
+| 4.5 m/s, off | step 3, −22.3 mm, c0 −12.3 mm; 22.3 mm | identical |
+| 6 m/s, off | step 3, −63.0 mm, c0 −53.0 mm; 63.0 mm | identical |
+| 6 m/s, on | step 2, +37.0 mm, c0 4,700 mm; 10.0 mm | identical |
+| 9 m/s, on | step 2, +5.5 mm, c0 1,550 mm; 10.0 mm | identical |
+
+Under CCD the sweep finds it a step early. The CCD mover rule decides by the centre's speed and ignores the part's
+own spin (STE-3746), which is how the pour's 5607 entered the ground under CCD.
+
+**Folding `'columns'` into the default (not done; a recommendation).** Fold it in, once, after the pairing change
+(PR 2) has landed, so the default is retaken one time and covers wholly buried bodies as well. Behind it: the pour of
+10,000 loses 0 against 2 with no new flag; every heightfield and compound GPU test passed with it forced on except the
+two oracle comparisons, whose oracles now have the rule and agree within their bounds; the cost above. What would be
+retaken:
+
+- `tests/solid-heightfields-variant.test.ts`: `SOLID_HEIGHTFIELDS` (true) and the default's column of its module
+  pins, for the five variants with box, hull or capsule routines (the spheres-only one stays);
+- the World compile expectations built from `solidHeightfieldsWGSL` alone (not pins): `tests/heightfield.test.ts`
+  (the box and hull, and capsule, tests' `expected`) and `tests/compound-variant.test.ts` (the heightfield one);
+- case 2 of `tests-gpu/heightfield-box-hull.gpu.test.ts` and `tests-gpu/heightfield-capsule.gpu.test.ts`: the
+  default's run against the oracle with the column rule (the `'columns'` runs there already);
+- `tests/heightfield-columns-variant.test.ts`'s pins would then be the default's.
+
 ## 2026-12-04 — A pile that never sleeps also uses 7 colours: keeping colours through sleep preserves the awake colouring, and a wake coloured afresh gets 5 as a side benefit (STE-3738)
 
 Source: `main` at `c0107e3` (#284 merged); measured on the #284 branch before it merged. M4 Max, Dawn/Metal only;

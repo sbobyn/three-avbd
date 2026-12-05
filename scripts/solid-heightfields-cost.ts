@@ -51,7 +51,7 @@ function otherGpuJobs(): number {
   const lines = execSync('ps -axo pid=,comm=,args=', { encoding: 'utf8' }).split('\n');
   return lines.filter((l) => {
     const [pid, comm] = l.trim().split(/\s+/);
-    return Number(pid) !== process.pid && /(^|\/)node$/.test(comm ?? '') && /tests-gpu\/|bench3d|bench2d|_bench\.ts|scripts\/[a-z0-9-]+\.ts/.test(l);
+    return Number(pid) !== process.pid && /(^|\/)node$/.test(comm ?? '') && /tests-gpu\/|bench3d|bench2d|_bench\.ts|scripts\/[a-z0-9_-]+\.ts/.test(l);
   }).length;
 }
 const quiet = async () => {
