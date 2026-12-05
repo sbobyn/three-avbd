@@ -2430,6 +2430,21 @@ with it against 0 of 10 without (FINDINGS lists both). `scripts/chaotic-bounds.t
 its single-trajectory test; the ragdoll stairs' counts are in the script only (a gate's budget; both scenes in
 `tests-gpu/chaotic-counts.ts`, 2026-12-04).
 
+### Friction rescale (CPU reference only, opt-in) — 2026-12-05, STE-3763
+
+```ts
+// in the CPU reference only: solver.frictionRescale = true
+```
+
+Source: branch `ste-3763-clamped-rescale` (from `main` at `4d318fa`, merged with `2851d17`). `Solver.frictionRescale`
+(`src/avbd3d/ref/solver.ts`, false by default) changes one stamp in `Manifold.updatePrimal`
+(`src/avbd3d/ref/manifold.ts`): a box contact's tangential row the cone clamped stamps |F − λ| / |C| (Eq. 14) instead of
+its penalty, capped at the penalty (a deviation from the 2D oracle's `stiffnessRescale`, stated there). Force, dual
+and normal row unchanged; off, the ported code (`tests/avbd3d-ref.test.ts`). `Solver.frictionRescaleProbe`
+(`@internal`) reports each tangential stamp to `tests/friction-rescale-ref.test.ts` and `scripts/friction-rescale.ts`.
+No GPU or World counterpart. Measured: it does not stop the reference rider slipping (FINDINGS 2026-12-05
+"`frictionRescale`").
+
 ### Deep contacts (opt-in) — 2026-12-04, STE-3739
 
 ```ts
