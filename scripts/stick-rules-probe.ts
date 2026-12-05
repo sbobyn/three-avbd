@@ -3,7 +3,7 @@
 // .updateDual, made by this script and restored after each run; with every candidate off the prototype holds the
 // ported methods themselves, so the default path is the reference's own code (bound 6).
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-rules-probe.ts [check] [b1] [b2] [b3] [b4] [b5] [ramp] [diag] [diag2] [R2] [diag3] [D]
+//   node --experimental-transform-types --no-warnings scripts/stick-rules-probe.ts [check] [b1] [b2] [b3] [b4] [b5] [ramp] [diag] [diag2] [R2] [diag3] [D] [D2]
 //
 // The reading under test (#366): anchors are taken afresh each step unless the stick bit was set, and the dual sets
 // the bit only inside the cone and only when |C_t| < STICK_THRESH (1e-5 m). So a body that moves more than 10 µm a
@@ -167,6 +167,17 @@
 //   rule's own). Configurations D (the default bit) and A+D.
 //   Predictions: b1 capsule ≤ 0.05 mm per window from step 600 in both, with no sideways roll (under 0.01 mm a
 //   window); b3 within 2% of the default on 6° and on 2°.
+// D outcome (2026-12-05): held. b1 capsule −0.014, −0.004, −0.001 mm per window (D), −0.016, −0.004, −0.001 (A+D),
+//   sideways 0.000 in every window; b3 within 0.011% of the default on 6° and 0.010% on 2°.
+//
+// D2 (written 2026-12-05 before it ran): bounds 2 and 4 say nothing about D on boxes, so they are also read on a
+//   capsule (r 0.04, half length 0.15, density 500, μ 0.5, g 9.81) lying along the motion, so it slides and does not
+//   roll, on #351's ramp: down 35° from rest (acceleration from steps 60-120), and pushed 2 m/s along its axis on the
+//   flat after resting 60 steps (the stop, then the largest move over 300 steps, release off and on). And D's box
+//   scenes against the rule's own (default for D, A for A+D), bit for bit.
+//   Predictions: box scenes equal bit for bit. Capsule: incline and flat stop within 2% of the default's in both.
+//   After the stop: A+D ≤ 0.22 mm off and on; D over 0.22 mm off (its bit, kept at the cone as now, carries the slip
+//   through the slide and draws it back after, STE-3764's mechanism) and ≤ 0.22 mm on (the release clears it).
 
 import { COLLISION_MARGIN, Rigid, STICK_THRESH } from '../src/avbd3d/ref/body.ts';
 import { Capsule, isCapsule } from '../src/avbd3d/ref/capsule.ts';
@@ -361,20 +372,22 @@ function nudge(speed: number): { first: number; second: number; secondAlong: num
 
 const G = 9.81, MU = 0.5, SIDE = 0.3;
 /** A fixed 30 × 4 × 1 box turned `deg` (#351): up-slope dir (cos, 0, sin), normal (−sin, 0, cos). */
-function ramp(s: Solver, deg: number) {
-  const th = (deg * Math.PI) / 180, q = [0, -Math.sin(th / 2), 0, Math.cos(th / 2)];
+function ramp(s: Solver, deg: number, capsule = false) {
+  const th = (deg * Math.PI) / 180, q = [0, -Math.sin(th / 2), 0, Math.cos(th / 2)] as Q;
   const dir = [Math.cos(th), 0, Math.sin(th)], normal = [-Math.sin(th), 0, Math.cos(th)];
   const floor = new Rigid(s, [30, 4, 1], 0, MU, [0, 0, 0]);
   floor.positionAng.set(q);
-  const box = new Rigid(s, [SIDE, SIDE, SIDE], 1, MU, [0, 1, 2].map((i) => 0 * dir[i] + (0.5 + SIDE / 2) * normal[i]));
-  box.positionAng.set(q);
-  return { box, dir, th, place: (along: number) => box.positionLin.set([0, 1, 2].map((i) => along * dir[i] + (0.5 + SIDE / 2) * normal[i])) };
+  const h = capsule ? 0.04 : SIDE / 2;
+  // D2's capsule: its y turned onto x (about z by −90°), then tilted with the ramp: its axis along the motion
+  const box = capsule ? new Capsule(s, 0.04, 0.15, 500, MU, [0, 0, 0.5 + h], qmul(q, aboutZ(-Math.PI / 2))) : new Rigid(s, [SIDE, SIDE, SIDE], 1, MU, [0, 0, 0.5 + h]);
+  if (!capsule) box.positionAng.set(q);
+  return { box, dir, th, place: (along: number) => box.positionLin.set([0, 1, 2].map((i) => along * dir[i] + (0.5 + h) * normal[i])) };
 }
 
 /** b2's incline: acceleration down 35° (m/s²) from the velocity at steps 60 and 120. */
-function incline(): number {
+function incline(capsule = false): number {
   const s = solver(G);
-  const { box, dir, place } = ramp(s, 35);
+  const { box, dir, place } = ramp(s, 35, capsule);
   place(10);
   let v60 = 0;
   for (let k = 1; k <= 120; k++) {
@@ -385,9 +398,9 @@ function incline(): number {
 }
 
 /** b2/b4/ramp: rested 60 steps, 2 m/s up the slope (flat when deg 0), the stop and the largest move along it over the next 300 steps. */
-function push(deg: number, release: boolean, stopBelow = 0): { stop: number; dist: number; after: number; lo: number; hi: number; end: number } {
+function push(deg: number, release: boolean, stopBelow = 0, capsule = false): { stop: number; dist: number; after: number; lo: number; hi: number; end: number } {
   const s = solver(G, release);
-  const { box, dir, place } = ramp(s, deg);
+  const { box, dir, place } = ramp(s, deg, capsule);
   place(-5);
   for (let k = 0; k < 60; k++) s.step();
   const p0 = dot(box.positionLin, dir);
@@ -617,6 +630,18 @@ if (want('D')) {
       const r = under(rule, () => roll(deg));
       console.log(`D b3 ${deg}° ${n}: sphere ${f(r.sphere, 2)} mm (${f((r.sphere / base.sphere - 1) * 100, 3)}%), capsule ${f(r.capsule, 2)} mm (${f((r.capsule / base.capsule - 1) * 100, 3)}%); default ${f(base.sphere, 2)} / ${f(base.capsule, 2)}`);
     }
+  }
+}
+
+if (want('D2')) {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const scenes: [string, () => unknown][] = [['b1', b1], ['nudge 0.003', () => nudge(0.003)], ['incline', incline], ['flat', () => push(0, false)], ['flat release', () => push(0, true)], ['ramp', () => push(20, false, 1e-3)], ...STILL.map(([n, b]): [string, () => unknown] => [n, () => still(b)])];
+  for (const [n, own] of [['D', null], ['A+D', RULES.A]] as const) console.log(`D2 ${n} against ${own ? 'A' : 'the default'}: ${scenes.map(([sn, run]) => `${sn} ${same(under(D[n], run), under(own, run)) ? 'equal' : 'DIFFER'}`).join(', ')}`);
+  const base = { a: under(null, () => incline(true)), flat: [false, true].map((r) => under(null, () => push(0, r, 0, true))) };
+  for (const [n, rule] of [['default', null], ['D', D.D], ['A+D', D['A+D']]] as const) {
+    const a = under(rule, () => incline(true));
+    const flat = [false, true].map((r) => under(rule, () => push(0, r, 0, true)));
+    console.log(`D2 capsule ${n}: incline ${f(a, 4)} m/s² (${f((a / base.a - 1) * 100, 2)}% from the default); flat ${flat.map((x, i) => `${i ? 'on' : 'off'} stop at step ${x.stop}, ${f(x.dist, 1)} mm (${f((x.dist / base.flat[i].dist - 1) * 100, 2)}%), then ${f(x.after, 3)} mm (min ${f(x.lo, 3)}, max ${f(x.hi, 3)})`).join('; ')}`);
   }
 }
 
