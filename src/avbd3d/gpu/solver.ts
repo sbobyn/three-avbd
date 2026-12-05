@@ -828,8 +828,9 @@ export interface GpuSolverOptions {
    * it drops its stick bit and takes this step's points as anchors (the narrowphase), or has its tangential C(x-)
    * zeroed (copyContacts, the reuse path). Without it such a contact keeps the anchors of where it rested, and once it
    * stops it is drawn back toward them at 0.01 × C0 / dt. A contact inside the cone keeps its anchors as before. The
-   * built-in narrowphase's contacts only (not the geometry path or an SDF backend). Absent or false, the contacts
-   * modules are exactly the default's. Not with a custom contacts module.
+   * built-in narrowphase's contacts and, since STE-3764 slice 2 (2026-12-05), the geometry path's (emitStaged: meshes,
+   * heightfields, compounds); not an SDF backend's. Absent or false, the contacts modules and emitStaged are exactly
+   * the default's. Not with a custom contacts module.
    */
   releaseSlidingAnchors?: boolean;
   /**
