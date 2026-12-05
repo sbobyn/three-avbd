@@ -2,6 +2,51 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A pile that never sleeps also uses 7 colours: keeping colours through sleep preserves the awake colouring, and a wake coloured afresh gets 5 as a side benefit (STE-3738)
+
+Source: `main` at `c0107e3` (#284 merged); measured on the #284 branch before it merged. M4 Max, Dawn/Metal only;
+nothing measured on the M1 or GTX 1080. Script: `scripts/sleep-wake-colours.ts`. This answers the two questions the
+entry below left open: what a pile that never slept uses, and how long the extra cost after a wake lasts.
+
+**Baseline: the same seeded pile of 10,000 boxes, never asleep.** Colours in use, cap and the median of the 10
+steps up to each point, from step 3,400 (where the wake runs' saved state is taken) to 200 steps later. No other GPU
+test process was running at either end.
+
+| World | colours in use | cap | ms a step |
+|---|---|---|---|
+| sleep, `allowSleep` off for every body (#284's modules; 10,000 awake) | 7 throughout | 12 | 2.35-2.40 |
+| no sleep | 7 throughout | 12 | 3.12-3.17 |
+
+- The kept-colours World after a wake matches the first row: 7 colours, about 2.4-2.5 ms. So keeping colours
+  preserves the awake colouring. The 5 colours of a wake coloured afresh are a side benefit of colouring from none,
+  not something keeping colours loses.
+- The World without sleep has the same 7 colours. Its step time is not comparable: no body in it ever freezes, so
+  it follows another trajectory. I did not look into why it is slower.
+
+**After a wake: kept against coloured afresh.** The method is the like-for-like one in the entry below: one saved
+asleep pile, restored into both Worlds each round, and the afresh World's colour words set to none. 5 rounds, steps
+alternated, quiet GPU. Colours in use (all rounds) and kept ÷ afresh (median over rounds of the 10-step medians):
+
+| steps after the wake | 20 | 50 | 100 | 200 | 500 |
+|---|---|---|---|---|---|
+| sleep allowed: colours, kept / afresh | 7 / 5 | 7 / 5 | asleep | asleep | asleep |
+| sleep allowed: awake bodies | 10,000 | 9,584 | 0 | 0 | 0 |
+| sleep allowed: kept ÷ afresh | 1.09 | 0.98 | about 1 (0.02 ms) | about 1 | about 1 |
+| `allowSleep` off: colours, kept / afresh | 7 / 5 | 7 / 5 | 7 / 5 | 7 / 5 | 7 / 6 |
+| `allowSleep` off: kept ÷ afresh | 1.08 | 1.16 | 1.18 | 1.17 | 1.13 |
+
+- **With sleep allowed,** the woken pile is asleep again by step 100, so the extra cost lasts under 100 steps.
+- **With sleep off,** it lasts the 500 steps: 2.38-2.47 ms kept against 2.03-2.31 ms afresh. The kept World never
+  compacts toward 5 on its own. That is the never-slept pile's cost too.
+- The committed script reproduces these colour counts on `main` without the scratch toggle the measurement used:
+  the afresh World there is a kept-colours World with its colour words set to none, which is equivalent for the
+  woken bodies (an awake body ignores a sleeping neighbour's colour either way).
+- Colouring a settled pile from none finds fewer colours than the step-by-step colouring keeps. That is STE-3748,
+  measured on its own.
+
+Limits: one machine, one seeded pile. Typecheck only for this docs change; the script ran once on `main` with 2
+other GPU test processes at its start, so only its colour counts are quoted from that run.
+
 ## 2026-12-04 — A hinge limit under contact pressure: the limit row swings within the step when its own ragdoll's contacts pinch the forearm; `limitFloor` 0.25 holds the stairs' guards in 16 of 16 runs but not the pinch, and a hold band holds the pinch but breaks the stairs (STE-3745, cause only, no fix)
 
 Source: `main` at `96e3217`; the restored-state runs (`iters`, `swap`) repeated on `1300009` with the same numbers.
