@@ -2,6 +2,376 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Colour compaction with a re-hashed priority: a resting scene drops to about the colours colouring afresh finds (jointed drop 30 to 10, its steps 0.73 of the time); with 8 Jones-Plassmann rounds it never clashes more often than the default (STE-3748, opt-in `rotatingCompaction`)
+
+Source: `main` at `fcccd86` plus the `ste-3748-rotating-compaction` branch. M4 Max, Dawn only, with other sessions' GPU
+tests running throughout (2 to 42 processes at a scene's start or end): colour and pending counts are exact; times are
+paired and interleaved but indicative only, and no scene met the quiet bound, so there is no timing verdict.
+Not measured on the M1, M1 Pro or GTX 1080.
+
+**Why step-by-step colouring keeps more colours.** Each step starts from the last step's colours. `colorCompact` lets
+a body drop to its lowest free colour only when it beats every neighbour under a fixed hash priority. In a resting
+scene the graph is fixed, so the same bodies pass every step and the others keep the colours they had while the scene
+moved. On top of that, a body that finds no free colour below the cap in Jones-Plassmann takes the cap's last colour
+(pending); when the cap then grows, it stays there. The 34k jointed drop ends with 21 bodies at colour 29 and colours
+13 to 28 empty: 30 colours where colouring afresh finds 10.
+
+**Candidates** (all measured by `scripts/recolour-scenes.ts`, run 4 below):
+
+| Copy | What | Gain | Worst step | Same every run | Pins touched as a default |
+|---|---|---|---|---|---|
+| B | colour afresh (colour words to none, 32 rounds that step) | colours as found afresh | the recolour step 0.7 to 1.5 times A's | yes | needs a trigger (when to recolour); host writes |
+| C | host resets the top colour every 10 readbacks | partial (jointed 30 to 12, ragdolls 12 to 8–10, box piles 8 to 7 or 8) | small | depends on readback timing in a World | host writes |
+| D | `rotatingCompaction`: compaction's priority re-hashed by `params.step` | about B's, a few bodies a step, no extra pass | see (c) | yes | topology module text |
+
+D was built. The pending-neighbour rule (a body may also compact when its only stronger neighbours are pending) did
+not help (b) and is dropped; its diff is kept as a local patch outside the repository.
+
+**What the option is.** `makeTopologyWGSL`'s eighth argument adds `compactionBeats` (the priority hashed with the step)
+and uses it in `colorCompact` only; Jones-Plassmann's order and the pending test keep the fixed priority. With the
+option the host adaptation keeps at least 8 Jones-Plassmann rounds instead of 4. Absent or false, every module, write
+and dispatch is the default's, and the adaptation gives the default's cap and rounds after every readback
+(`tests/rotating-compaction.test.ts` pins the sequence from the code before the change). 2D is untouched.
+
+**Bounds** (stated before each run, amended by the lead before the runs they govern):
+(a) every round of every scene, colours in use D ≤ B + 1; (b) every scene, settle and windows together, steps with
+pending bodies D ≤ A and the largest pending count in a step D ≤ A's (hard); (c) D's worst step ≤ 1.10 × A's on a quiet
+GPU, and for the mixed scene 5 interleaved traces counting spikes over 3× the median; (d) brick ring 28k accepted as
+noise (D ÷ A median 1.005 over 10 rounds); (e) the sleep tests pass with the option forced on (24 of 24).
+
+**The rounds floor.** The first build (4 rounds kept) missed (b) on three scenes: ragdolls on cloth 14 steps (most 4)
+against 8 (most 3), jointed drop 21 against 2, box pile 32k 1 against 0. The pending steps came at a tight cap (in use
++ 3 to 5) with 4 rounds, after the adaptation shrank. Measured on those three, 1,500 settle steps plus 300, pending read
+every step (pending steps, most in a step; settled time ÷ A, paired):
+
+| Scene | A default | D, 4 rounds | cap ≥ in use + 6 | rounds ≥ 8 | both |
+|---|---|---|---|---|---|
+| box pile 32k | 0 | 0, 0.972 | 1 (most 1), 1.089 | 0, 0.996 | 0, 0.996 |
+| ragdolls on cloth 24k | 7 (most 3) | 11 (most 3), 0.966 | 9 (most 3), 0.988 | 1 (most 1), 0.951 | 0, 0.987 |
+| jointed drop 34k | 2 (most 37) | 11 (most 37), 0.785 | 12 (most 37), 0.889 | 1 (most 37), 0.773 | 1 (most 37), 0.795 |
+
+The jointed drop's 37 is step 1 colouring 34k bodies from none, in every build. Rounds ≥ 8 alone is the smallest change
+that meets (b); the cap floor alone misses it on all three and costs time. "Clearly under the default" for the
+jointed drop turned out to be 0.73 to 0.77 (run 4 and this run), against 0.95 to 1.05 for paired noise elsewhere.
+
+**Run 4** (the chosen setting; `scripts/recolour-scenes.ts`, 1,500 settle steps then 3 rounds of 100 interleaved steps;
+colours in use per round A / B / C / D; settled time ÷ A, median of the rounds):
+
+| Scene | Bodies | Colours (rounds 0, 1, 2) | Pending steps A / D (most) | B | C | D |
+|---|---|---|---|---|---|---|
+| box pile 10k | 10,001 | 8/6/7/6 ×3 | 0 / 0 | 0.961 | 0.926 | 1.008 |
+| box pile 32k | 32,001 | 8/6/8/7 ×3 | 0 / 0 | 0.957 | 1.022 | 0.993 |
+| ragdolls on cloth 24k | 23,617 | 12/8/8/7, 12/10/10/9, 12/9/9/7 | 8 (3) / 1 (1) | 0.884 | 0.951 | 0.920 |
+| jointed drop 34k | 34,097 | 30/10/12/9, 30/10/12/10, 30/10/12/9 | 2 (37) / 1 (37) | 0.748 | 0.752 | 0.730 |
+| brick ring 28k | 28,114 | 5/5/5/5 ×3 | 0 / 0 | 0.995 | 0.999 | 1.022 |
+| brick ring 110k | 110,442 | 7/6/7/6 ×3 | 0 / 0 | 0.991 | 1.001 | 0.992 |
+| mixed shapes 10k | 10,005 | 8/6/8/7 ×3 | 0 / 0 | 0.989 | 0.983 | 0.977 |
+| compounds pour 10k | 10,005 | 9/8/9/7 ×3 | 0 / 0 | 0.993 | 1.027 | 0.965 |
+
+(a) holds in every round (D ≤ B + 1; D below B in two scenes). (b) holds in every scene. (c): not quiet anywhere. Per-step
+traces (time, colours, cap, rounds, bodies that changed colour, pending) found no worst step on a cap or rounds change
+in either build on box pile 10k and brick ring 110k (lead: accepted). Box pile 32k's worst step in run 4 (D 205 ms
+against A 33) came with 42 other GPU processes and no colour, cap or pending change. Mixed shapes, 5 interleaved
+300-step traces after a 1,500-step settle (spikes over 3× the run's median, A / D): 0 / 1, 0 / 1, 2 / 1, 3 / 4, 2 / 2;
+runs with a spike A 3 of 5, D 5 of 5; spikes A 7, D 9. With the earlier trace, A 3 of 6 and D 6 of 6. None came with
+a colour, cap or rounds change or a pending body (D's rounds stayed 8 and its cap fixed); D's spikes in the two runs
+without an A spike were 3.3 and 3.4 times the median. Recorded as unexplained, with the counts.
+
+**GPU test.** `tests-gpu/rotating-compaction.gpu.test.ts`: `jointedDrop(3, 2, 16)` (1,157 bodies), 300 steps with the
+adaptation awaited every 10: 19 colours by default, 8 with the option, nothing pending at the end, never more pending at
+a readback than the default, and two runs with the option bit-identical in bodies and colour words.
+
+**Recommendation on a default.** Not yet. The option uses fewer colours than the default in seven of eight scenes
+(equal on brick ring 28k), never clashes more often, and costs a quarter less time on the jointed drop, but every
+timing here was taken on a shared GPU, the mixed scene's spike counts lean against it without a cause found, and the
+target hardware (M1, GTX 1080) is unmeasured. Measure those quiet and on the target first. A default change would
+re-record: the topology module text and its fingerprints in `tests/islands.test.ts`, `tests/break-torque.test.ts`,
+`tests/body-frame-inertia-variant.test.ts`, `tests/box-witness-variant.test.ts`, `tests/sensor-preparation.test.ts`,
+`tests/world-anchors.test.ts`; `tests-gpu/kinematic-mesh`, `overflow-rewind`, `update-guard` and `step-allocations`;
+the GPU metric envelopes; and the composition rewrites in `tests/sleeping-gpu-host.test.ts`. The cap−1 straggler on its
+own (the default's 21 bodies at colour 29) is a smaller, separate fix: with the option it does not occur.
+
+Limits: one machine, a shared GPU, seeded scenes. Gate below in the PR.
+
+## 2026-12-04 — CCD movers count their own turn: a thin part turned into a surface under `minSpeed` is padded (STE-3746 step 1)
+
+Source: branch `ste-3746-ccd-mover-turn` from `main` at `c6978c8`. M4 Max, Dawn (`apple · metal-3`) only. Test: the
+last one in `tests-gpu/ccd-geometry.gpu.test.ts` (bounds in its header, one corrected after the first run, below).
+
+**Why.** `ccdMoverTo` decides whether a body is padded against a fixed body. It counted the body's speed relative to
+the fixed body's surface and the fixed body's spin across it, but not the body's own spin, although the pad it grants
+holds that turn (`ccdTurnTo`). The compounds page's table 5607 (STE-3747) brought a leg's foot down at about 6 m/s
+while the table itself moved at 2.9 m/s, turning at 5.9 rad/s: under `ccd: true`'s 4.8 m/s, so no pad, and the foot went
+101-110 mm into the heightfield in one step.
+
+**What.** In `ccdMoverTo` the turn term is `(|ω_i| + |ω_j|)·r_i` (was `|ω_j|·r_i`): the body is padded when
+`|v_rel| + (|ω_i| + |ω_j|)·r_i > minSpeed`. Every pad site uses it (broadphase and contacts pads, triangle pads,
+compound pairs); the swept cell walk (`ccdMover`) still follows the sweep only. With `ccd` off no module changes. The
+CCD text pin is retaken (old value kept in its comment): each of the 59 CCD texts differs at that line and its doc
+comment only, checked by putting both back and getting the old hash.
+
+**Bounds, stated before the first run, and results.** A scratch harness swapped the new line back in the WGSL as it
+was compiled, so "old" and "new" below are the same build.
+
+| Bound | Result |
+|---|---|
+| (a) every existing CCD GPU test passes, bounds unchanged | 41 of 41 pass (42 with the new test); printed values that moved are below |
+| (b) begin impulse and rebound within their bounds | unchanged to the printed digit: m·v 1.000 at 50-100 m/s, 0.912-0.915 at 200, 1.005 for the dense hull; rebound at most 0.051 m/s |
+| (c) the table turned into the floor is caught | the impact step is caught; the stated 60-step bound missed in 6 of 12 (corrected, below) |
+| (d) the compounds page's pour of 10,000 for 3 s with `ccd: true` loses 0 | 0 lost (old: 0); deepest kept part point 54 mm (old 73) |
+| (e) cost, paired with an A/A control | unresolved under load (below) |
+| (f) a settled pile gets no new movers | 0 over 120 steps; drift identical bit for bit (below) |
+
+**(c), the table.** `KINDS.table`, falling at 2.9 m/s and turning at 5.9 rad/s about z, tilted 0.35 and 0.6 rad (and
+0.09 about x), its lowest foot 2 and 20 mm over a flat heightfield, a static mesh and a fixed box; deepest part point
+under the floor:
+
+| | without CCD | `ccd: true`, old | `ccd: true`, new | `minSpeed` 2, old | `minSpeed` 2, new |
+|---|---|---|---|---|---|
+| step 1 (the impact) | 41.2-75.3 mm | 41.2-75.3 mm (bit for bit CCD off) | 12.5-14.0 mm | 12.5-14.0 mm | 12.5-14.0 mm |
+| over 60 steps | same | same | 12.5-42.5 mm; over 20 in 6 of 12 | 12.6-36.5 mm; over 20 in 5 of 12 | 12.5-14.0 mm |
+
+The bound stated before the first run was 20 mm over 60 steps with `ccd: true`; it missed. Traced: the impact is
+caught, then a later landing below 4.8 m/s goes deep. Either the second foot on the same side lands at step 2 (the
+step before it left |v| + |ω|·r at 4.75 m/s), or the table pivots on the caught leg until the opposite leg lands at
+steps 13-16 (3.1-3.3 m/s). Neither is a mover, so CCD does not act on them. With `minSpeed` 2 those landings are movers
+too, and the new test holds them all (the old test does not). The test's bound is now: with `ccd: true` at most 20 mm
+at step 1; with `minSpeed` 2 at most 20 mm over 60 steps; without CCD at least 40 mm at step 1.
+
+**(a), printed values that moved** (all within their unchanged bounds):
+- compounds page's chairs and tables dropped onto its terrain: deepest part 66.4 → 23.6 mm at 10 m/s, 63.3 → 25.6 at 20
+  (57.2 at 40, unchanged; bound 100 mm). Tumbling legs are now padded.
+- bullets onto the hilly heightfield: four capsules' lowest centres moved (50/0.1 37.2 → 45.1 mm over the ground,
+  100/0.1 39.6 → 44.5, 100/0.9 46.0 → 43.8, 200/0.1 40.6 → 43.1); 17 of 36 end heights moved, by at most 7.9 mm
+  (capsule 200/0.9 51.0 → 43.1); the worst cases, spheres at 200 m/s (-19.8 and -37.8 mm), unchanged.
+- 2 cm wall bullets: capsule 50/0.5's floor gap -18.2 → -10.0 mm; everything else unchanged.
+- compounds into the walls: dumbbell 10 m/s 124.6 → 124.5 mm, boxes 30 m/s (mesh) 72.5 → 72.6 mm.
+- a hull part at rest with vertex contacts: 288 → 272 vertex contacts over 2 s, centre y 0.0132 → 0.0149.
+- overflow rewind: the CCD pour's contact capacity 71,672 → 72,376; the growth-withheld pour's penalties (hold 4.44e4
+  → 4.04e4, rewind 1.74e3 → 1.93e3) and the hold runs' differing-word counts (22,923 → 22,795 and similar) moved;
+  held counts (12, 44, 3) and every rewind-agreement check unchanged.
+- unchanged: the CCD pours (0 0 0 lost, with and without `exactSpin`), the events, the impulses and the rebounds.
+
+**(f), resting scenes.** `scripts/sleep-world.ts`'s 10,000-box pile (as `scripts/ccd-cost.ts` builds it, `minSpeed` 2)
+is a tall stack that keeps shedding boxes at up to 12 m/s until about step 3,000; at step 3,600 every body is under
+5 cm/s. Saved there from a World with the old test and restored into one of each: over 120 steps 0 movers by either
+test and 0 new; after 600 steps the two Worlds' body records are bit for bit the same (drift mean 0.21 mm, max 270 mm,
+the same in both: a box still settling at the edge). The mesh and box pours settled (steps 900-960): 0 new movers, at
+2 and 4.8 m/s. The CCD rebound test's resting stack is still bit for bit the same with `ccd` on and off.
+
+While falling, more bodies are movers (share of dynamic bodies, `minSpeed` 2, per step): the pile 50.0 → 50.4% (median
+of steps 31-60), the mesh pour 50.4 → 60.2%, the box pour 50.5 → 60.8%; over steps 2-150, medians 1.1 → 1.8%, 0.3 →
+1.6%, 0.5 → 2.2%.
+
+**(e), cost.** Three Worlds per scene in lockstep (old, old again as the A/A control, new), timed in alternating
+batches of 5 steps, both orders, 20 rounds; ratio median (interquartile; min-max); other GPU processes running:
+
+| Scene (steps) | ms/step old / old / new | new over old | old over old (A/A) | processes |
+|---|---|---|---|---|
+| pile, collapsing (600-700) | 15.66 / 15.87 / 16.25 | 1.059 (0.958-1.149; 0.826-1.395) | 1.073 (0.927-1.122; 0.576-1.158) | 26 |
+| pile, settled (3,600-3,700) | 8.82 / 8.60 / 8.78 | 0.987 (0.922-1.131; 0.814-1.392) | 1.022 (0.806-1.209; 0.774-1.821) | 12 |
+| mesh pour, falling (30-130) | 15.38 / 14.90 / 15.28 | 1.007 (0.892-1.078; 0.715-2.224) | 0.994 (0.899-1.150; 0.803-1.777) | 14 |
+| mesh pour, settled (900-1,000) | 9.68 / 9.60 / 9.57 | 1.007 (0.944-1.082; 0.730-1.194) | 0.998 (0.929-1.075; 0.875-1.088) | 9 |
+| box pour, falling (30-130) | 5.46 / 5.35 / 5.70 | 1.003 (0.948-1.108; 0.657-1.957) | 1.002 (0.910-1.091; 0.806-1.230) | 8 |
+| box pour, settled (900-1,000) | 4.46 / 4.43 / 4.59 | 1.019 (0.985-1.081; 0.845-1.129) | 1.015 (0.973-1.042; 0.872-1.162) | 8 |
+
+Every new-over-old median is inside the A/A control's spread, and the A/A medians themselves reach 1.073: under this
+load the cost is not resolved, neither shown nor ruled out.
+
+**`scripts/ccd-cost.ts` times held steps.** Its lead-in steps never wait for the GPU, so the World's counter readback
+(which grows contact storage) does not land: a check of its pile found 543 of 600 steps held without waiting and 23 when
+waiting every 10 steps. Its "pile 10k settled" is therefore a pile mostly held mid-fall, and the earlier entries that
+used it (the turn check's settled pile, below) timed that. This entry's harness waits every 10 steps (4 held). The
+script itself is not changed here.
+
+## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs; the settle bound is missed with `exactSpin` (12 of 24 runs against a limit of 11), and the option ships as an opt-in by lead decision with that limit stated (STE-3745)
+
+Source: `main` at `f6d8fd5` for the 8-run measurements, `fcccd86` for the 24-run bound; branch `ste-3745-align-hinges`.
+M4 Max, Dawn (`apple · metal-3`) only. Measured with `scripts/hinge-limit-contact.ts` and the test suites. The
+global toggles and the off-axis floor ×4 below were scratch edits, reverted.
+
+Question (lead): build the root fix from the entry "The elbow that jumps past its limit is a flipped hinge" as an
+opt-in. Bounds first; if (a) or (b) misses, do not ship, and measure the off-axis floor ×4 as the fallback.
+
+**Bounds** (stated before measuring, none restated):
+- (a) Stairs, gravity runs 1-8, default and `exactSpin`, with the option: 0 hinges flipped (swing past 90° at any 30th
+  step) and 0 guard breaks (anchor separation < 0.1 m, no hinge 30° past).
+- (b) Settle misses per mode no more than without the option on the same base, measured in the same session.
+- (c) The restored step-1495 state: report only.
+- (d) The capsule-ragdoll test's bounds with the option on; the reference comparisons with it made global.
+- (e) A hinge started flipped at 175° and 178° on a fixed parent returns within 5° of aligned by step 300, on CPU and
+  GPU; the default stays past 170°.
+
+**The rows** (`joints.alignHinges`, `Solver.alignHinges`):
+- While nA·nB < 0, the two off-axis rows are dir·L·√(1 − nA·nB) instead of L·(nA·u, nA·v), where dir is the unit
+  direction of (nA·u, nA·v). Their Jacobians are dir times the gradient of L·√(1 − nA·nB), which turns the axes back
+  together.
+- The value is continuous at 90°, where it equals the default rows. Exactly flipped (|nA × nB| < 1e-4) it pushes
+  about u.
+- Two continuous rows that are 0 only when aligned cannot exist, so a single point (the exact flip) is a tie-break.
+- Past 90° the step-start error is taken by its size, not its direction. With the vector form, dir turns fast near
+  the flip, and the first build snapped through 180° in one or two steps at 120-240 rad/s.
+- Within 90°, now and at the step start, the default lines run unchanged in their own branch.
+  - The first build merged the two paths into one value. It was not bit-identical on the GPU: in the 200 capsule
+    ragdolls, which have no hinge past 11.7° of swing, settle went from 0.91% to 3.36% moving.
+  - With the branch the capsule numbers are the default's exactly.
+- No record field, binding or buffer is added.
+
+**Results** (the final build):
+
+| Bound | Result |
+|---|---|
+| (a) flips, guards | 0 flipped and 0 guard breaks in all 16 runs. Worst past a limit 19.85° default, 20.34° `exactSpin` (66.31° and 225.83° without). Worst separation 72.6 mm and 68.1 mm |
+| (b) settle | Default: missed in 5 of 8 (k1 fastest 12.66; k2 2.18%, k4 2.77%, k6 3.82%, k8 2.77% moving), as without the option (5). `exactSpin`: 4 of 8 (k1 2.82%, k4 fastest 10.88, k5 2.55%, k7 3.23%), against 3 without (k4, k5, k7). **Misses by one run** |
+| (c) restored state | Default 51.01° past and 100.8 rad/s without the option; `exactSpin` 295.50° and 238.5 rad/s. With it, in both modes, never past the limit and at most 8.3 rad/s; the elbow unfolds from −137° to −34° over 120 steps |
+| (d) capsule ragdolls | Passes: 0.91% moving, fastest 2.16, identical to the default |
+| (d) global, GPU | 792 of 801 pass. 7 fail because a tuning refuses custom solve modules (a toggle artifact). The aligned-hinges test fails because its default arm is no longer the default. The limit-floor test, which pins the 66.3° defect, sees 0.18° |
+| (d) global, CPU | 1311 of 1336 pass. All 25 failures are byte-identity, fingerprint or refusal checks of the default modules. The upstream oracles pass with the reference's option on |
+| (e) flipped rod | CPU and GPU: 175° → 4.06° and 178° → 4.08° at step 300, falling steadily; the default 179.6-179.9°. Seeded GPU step against the reference 3.7e-7 |
+
+- **Settle depends on rounding as much as on the option.** The first build differed from the final one only in
+  rounding within 90°. It missed settle in 3 of 8 runs by default and 2 of 8 with `exactSpin`, with the same 0 flips
+  and 0 guard breaks. So the settle count moves by two runs from rounding alone. Bound (b) was stated on the counts,
+  though, and it misses.
+- **The option also closes STE-3702's 66° elbow.** In the hinge-limit-floor test (stairs run 2, steps 1-60), ragdoll
+  131's elbow is 0.2° past instead of 66.3°. That elbow also flips, between the 30-step census samples.
+- **Side effects.** A flipped hinge comes back at about 1% of its error a step (the rows' α 0.99), like any joint
+  error: 300 steps from 178° to 4°. On the way, the flipped forearm swings freely about its own axis until its limit
+  catches it (13-28 rad/s in the flipped-arm scene). Unflipping from exactly 180° in the reference shifts the
+  unwrapped hinge angle by 2π (−5.141 against 1.141).
+
+**The fallback, off-axis floor ×4** (scratch: `hingeAngFloor` ×4, the mass floor only, every hinge, not opt-in; the
+stairs numbers are in the entry "The elbow that jumps past its limit is a flipped hinge"):
+- Capsule ragdolls: separation 59.73 mm; hinges at most 15.02° past and swing-twist limits 9.83°; 1.41% moving, the
+  fastest 6.73. Default: 0.91% and 2.16.
+- Box ragdolls (default gravity): separation 85.41 mm (72.58 by default), 0.95% moving (1.45%).
+- GPU suite: 800 of 801 pass. The limit-floor test fails because the default elbow now stays 0.07° past instead of
+  66.3°.
+- CPU suite: 1332 of 1336 pass. The 4 failures are origin/main byte-identity checks of the default shader.
+- Its stairs settle counts (5 of 8 default, 4 of 8 `exactSpin`) miss bound (b) in the same way.
+
+**The replacement bound (b'), 2026-12-04 (lead).** (b) on 8 runs cannot discriminate: rounding alone moves the count by
+two runs. The lead replaced it, before it was run, with (b'): stairs runs 1-24 in each mode, with and without the
+option; settle misses with it at most 3 more than without in each mode; and (a) over all 48 runs with it. Measured on
+`3bab3c6` (`main` at `fcccd86` plus this branch):
+
+| Mode | Option | Settle missed | Runs breaking a guard | Hinges flipped (runs) | Worst past a limit | Runs outside any bound |
+|---|---|---|---|---|---|---|
+| Default | none | 14 of 24 | 11 (every even run, 66.24-66.31°) | 0 | 66.31° | 14 |
+| Default | `alignHinges` | 14 of 24 | 0 | 0 | 19.85° | 14 |
+| `exactSpin` | none | 8 of 24 | 17 (to 956.5 mm, 225.83°) | 24 | 225.83° | 20 |
+| `exactSpin` | `alignHinges` | 12 of 24 (moving 2.18-3.23%; run 4 fastest 10.88) | 0 | 0 | 20.35° | 12 |
+
+- (a) holds over all 48 runs.
+- **(b') misses by one run with `exactSpin`: 12 against a limit of 11.** By default the counts are equal.
+- Most `exactSpin` runs without the option break a guard (17 of 24), and many of those still meet the settle bound:
+  bodies thrown far and come to rest count as settled. So the settle count alone favours the runs that blew up.
+- The test's own run (gravity unperturbed) passes with `exactSpin` and the option: 68.15 mm, 17.66° past, 1.59%
+  moving, fastest 1.94. With `exactSpin` alone it fails at 131.97 mm and 219.67°.
+- The real test's run was made through a scratch options hook in `tests-gpu/hinges-scene.gpu.test.ts`, reverted.
+
+**Lead decision, 2026-12-04.** (b') is recorded as missed (12 against a limit of 11, `exactSpin` with the option) and is
+not replaced a second time. `alignHinges` ships as an opt-in anyway, as a lead decision with the miss stated:
+- Defaults, oracles and default shaders are untouched. Within 90° the option changes nothing: in the default mode
+  settle is missed in 14 of 24 runs with it and without it, and the capsule ragdolls are identical.
+- In the default mode it removes every guard break (11 runs to 0) and leaves the settle count unchanged.
+- With `exactSpin` it removes every flip (24 runs to 0) and every guard break (17 to 0); runs outside any bound go
+  from 20 to 12.
+- The settle-only count rises from 8 to 12 because the baseline counts as settled runs that had already thrown bodies
+  past a guard. The 12 misses are narrow: 2.18-3.23% of bodies moving against the 2% bound.
+- **Known limit**, documented in `docs/API.md` and the option's doc comment: with `exactSpin`, ragdoll piles settle
+  less often within the 2% moving bound (12 of 24 runs missed, against 8 of 24 without the option). The cause is not
+  established.
+
+**Why settle is missed with `exactSpin` and the option, 2026-12-04 (follow-up; measurement only, no change).** Lead's
+question: which bodies are still moving, and is it an unflip still recovering at the census or the free swing until a
+limit catches? Measured on the four `exactSpin` runs with the option that miss (1, 7, 13, 22), against the default World
+with and without the option (scratch script, every hinge's swing read every second step):
+- **Neither.**
+  - No hinge is past 90° of swing at any sample in those runs, and none is past 30° after step 1500.
+  - At step 1800, one hinge is past 5° (147's right elbow, 5.1°).
+  - Without the option, ragdoll 124's left elbow reaches 90° at step 44 in every run, in both modes. With the option
+    that event is gone, and the pile diverges from there.
+- **The moving bodies are ordinary residual motion.** They are 60-71 bodies spread over 16-18 ragdolls and every part,
+  mostly under 1 m/s or rad/s; the fastest are 1.7-3.7.
+- **No mode has a higher moving fraction than another** (stairs runs 1-24, the last second's worst sample):
+
+| Mode | Option | Moving, mean | Median | Worst | Settle missed |
+|---|---|---|---|---|---|
+| Default | none | 2.02% | 2.05% | 2.91% | 14 |
+| Default | `alignHinges` | 2.15% | 2.05% | 3.82% | 14 |
+| `exactSpin` | none | 1.98% | 1.68% | 5.59% | 8 |
+| `exactSpin` | `alignHinges` | 1.95% | 1.77% | 3.23% | 12 |
+
+- **The 2% bound sits at the median of every mode**, so about half the runs miss it whatever the options:
+  - The count is a coin toss per run. For 24 runs at p ≈ 0.5, the spread is about ±2.5 runs.
+  - The difference between two such counts spreads about ±3.5, so 8 against 12 is within it.
+  - `exactSpin` with the option settles as the default World does (12 and 14 of 24 missed). It does not settle less
+    than the default.
+- So the known limit as written ("settle less often within the 2% moving bound") reads more into the count than the
+  distributions show. The lead decides whether to reword it.
+- Lead, 2026-12-04: reworded in `docs/API.md` and the option's doc comment at merge. The option does not make piles
+  settle less often; the 2% stairs bound sits at the median in every mode and cannot tell them apart.
+
+**Verdict.** The rows do what they are for:
+- no flips and no guard breaks in 48 runs;
+- the restored state calm;
+- the capsule ragdolls unchanged;
+- `exactSpin` passing the real stairs test.
+
+Both settle bounds missed by one `exactSpin` run: (b) on 8 runs and (b') on 24. The option ships as an opt-in with
+that limit stated. The option-2 floor ×4 is not built.
+
+## 2026-12-04 — Stable Neo-Hookean tets in the CPU reference: the per-vertex Hessian is exact and PSD as derived, a cube recovers and settles; free-flight linear momentum misses its 1% bound at 20 iterations (Gauss–Seidel, not the element) (STE-3658, D5 slice 1)
+
+Source: `main` at `fcccd86`. Branch `ste-soft-body-cpu-tet`. CPU only (`node --test`); no GPU, World, default or pin
+changed. `src/avbd3d/ref/tet.ts` is new and opt-in. No solver file changed, so a scene without tets steps as before,
+and every existing fixture and test passes unchanged.
+
+**What was built.**
+- **`TetElement`**: Smith, de Goes and Kim 2018, Eqn. 11, without the log term, as VBD uses it (both papers read for
+  this; docs/SOFT_BODY_DESIGN.md §1.2 corrected).
+  - It stamps each particle's gradient `V₀ P g_i` and its own block `V₀(μ|g_i|² I + λ d dᵀ)` into the particle solve.
+  - It has no dual and no damping.
+- **`snhParameters(E, ν)`**: `μ = μ_Lamé`, `λ = λ_Lamé + μ_Lamé` (the paper's §3.4 for Eqn. 13).
+- **`latticeTets`**: 5 tets a cell, the split alternating by cell parity.
+- **`ParticlePlane`**: a test-only frictionless ground row.
+
+**Bounds, stated before the first run** (`tests/tet-reference.test.ts` header). The material is E = 1e5 Pa, ν = 0.3,
+ρ = 1000. The cube is 0.1 m with 3³ cells (64 particles, 135 tets). The solver runs at 120 Hz with 20 iterations.
+
+| Bound | Stated | Read |
+|---|---|---|
+| (a) FD gradient / Hessian, PSD (400 tets: random, inverted, flat, line, point) | ≤ 1e-6 / ≤ 1e-5; min eigenvalue ≥ −1e-12‖H‖ | 1.2e-11 / 4.5e-12; min eigenvalue +5.7e-2‖H‖ |
+| (b) tet and cube at rest, 100 steps | ≤ 1e-10 m | 6.1e-16 m / 4.8e-18 m |
+| (c) cube stretched 1.3 in x, compressed 0.8 all round | volume within 1% at 2 s, 2% over last 0.5 s | 4.9e-6% and 8.2e-6% (the same at 2 s and over the last 0.5 s) |
+| (d) tet inverted (J = −1), flattened (J = 0) | J > 0, \|J − 1\| ≤ 0.05 at 2 s | 1.00000, 1.00006 |
+| (e) cube dropped 5 cm on a plane, 3 s | finite; < 1e-2 m/s over last 0.25 s; volume loss ≤ 3%; J > 0; ≤ 1 mm in | finite; 2.3e-3 m/s; 0.20%; J ≥ 0.996; 0.195 mm |
+| (f) free flight 1 s: translating | linear momentum ≤ 1e-12 | 9.1e-15 |
+| (f) spinning 1 rad/s at 0.5 m/s, stretched 1.1 | linear ≤ 1%, angular ≤ 5% | **linear 1.16% (missed)**, angular 1.59% |
+
+- **Also measured** (not bounded):
+  - the stress near rest matches Hooke's law with the Lamé values;
+  - the lattice is conforming;
+  - the dropped cube's sag is 0.485 mm against the uniaxial estimate `ρgh²/(2E)` = 0.500 mm.
+- **The Hessian.** It is PSD as derived; nothing was clamped or projected. Each block's `μ|g_i|² I` makes it
+  strictly positive definite, even crushed to a point.
+- **The miss.** It is recorded, not moved: the test logs the linear figure and does not assert it.
+  - Implicit Euler conserves momentum only once the step's system has converged.
+  - A scratch run of the same cube measured the worst |Δp| over the second: 11.5% at 10 iterations, 4.8% at 20,
+    0.33% at 50 and 0.0000% at 200.
+  - Nearly all of it comes from releasing the stretch; spinning alone gives 0.60% at 20 iterations.
+  - Rest-shape translation keeps momentum to 9e-15.
+- **A defect in the new ground row, found and fixed before the gate.**
+  - The first version scaled a positive gap by `1 − α`, as the manifold's rows do. The manifold makes rows only
+    within `COLLISION_MARGIN`, so the scaling is harmless there.
+  - For an always-on row it lets a particle close only 1% of its gap a step, and the cube came to rest 1.3 mm above
+    the plane.
+  - The row's C is linear in x. It now keeps a positive gap whole and stabilises only penetration. Bound (e) held
+    both ways.
+- **The point-collapse basin** (Smith §3.3). A tet crushed to exactly a point has no force at ν < 0.45 and stays
+  crushed. It is not tested, and not exercised by these scenes.
+
 ## 2026-12-04 — CCD turn check: corners a step's turn takes through a fixed body are pushed back out (STE-3746)
 
 Source: branch `ste-3746-ccd-turn-check` from `main` at `1300009`. M4 Max, Dawn (`apple · metal-3`) only. Tests:

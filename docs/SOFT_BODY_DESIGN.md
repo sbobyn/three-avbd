@@ -2,6 +2,8 @@
 
 **Status: draft for the lead's review.** No library, shader, solver, test or fixture is changed by this note.
 
+**Corrected 2026-12-04 (STE-3658, slice 1)** against both papers, read in full: the energy's form and equation numbers, the Lamé reparameterisation, `g_i`, and the degenerate states (§1.2, §1.3, §5, §6). Sources: Smith, de Goes and Kim 2018, through the Wayback Machine's copy of Pixar's PDF (`web.archive.org/web/2023id_/https://graphics.pixar.com/library/StableElasticity/paper.pdf`); Chen et al., "Vertex Block Descent", arXiv 2403.06321. Neither paper is in the repository.
+
 **Sources**
 - Code inspected at `main` `70b4083`; every `file:line` below is at that commit.
 - Designs it builds on:
@@ -12,7 +14,7 @@
   - "AVBD - Augmented Vertex Block Descent (2025)".
 
 **Not checked**
-- Neither paper was reread for this note.
+- Neither paper was reread for this note. (2026-12-04: both now are; see the correction above.)
 - Where a statement comes from memory rather than from the notes or the code, it says so.
 - Nothing was run and no timing is claimed.
 
@@ -80,9 +82,11 @@ A stays possible today with no new code (a mass-spring jelly through `addDistanc
 
 - **Choice.** The simplified Stable Neo-Hookean form, without the log term, with `α = 1 + μ/λ` so the rest state has no stress.
   - Source: Smith, de Goes and Kim, "Stable Neo-Hookean Flesh Simulation", ACM TOG 2018. **From memory, unverified:** the equation numbers and whether the paper's preferred form keeps the `log(I_C + 1)` term.
+  - **Checked 2026-12-04.** This form is the paper's Eqn. 11, which Eqn. 13 restates as `μ/2 (I_C − 3) − μ(J − 1) + λ/2 (J − 1)²` (the same up to a constant). The paper's *final* energy, Eqn. 14, does keep a term, `−μ/2 log(I_C + 1)`, as an origin barrier, and with it `α = 1 + μ/λ − μ/(4λ)`. We use Eqn. 11, as VBD does: its §5 uses "Neo-Hookean [Smith et al. 2018] materials (without the logarithmic term)".
   - DEFORMABLES §3.4 names Stable Neo-Hookean for the tet row. The owner's VBD note does not name the paper's tet energy.
 - **Lamé parameters** from Young's modulus `E` and Poisson ratio `ν`: `μ = E / (2(1 + ν))`, `λ = Eν / ((1 + ν)(1 − 2ν))`. Clamp `ν` below 0.49 in option B (§1.1, D for more).
-- **Per vertex `i` of a tet**, with `g_i` the `i`-th row of `D_m⁻ᵀ` (and `g_0 = −g_1 − g_2 − g_3`):
+  - **Corrected 2026-12-04.** The energy's `μ, λ` are not the Lamé values. For Eqn. 11/13 to linearise to Hooke's law, the paper's §3.4 sets `μ = μ_Lamé` and `λ = λ_Lamé + μ_Lamé`. For Eqn. 14 it sets `μ = 4/3 μ_Lamé` and `λ = λ_Lamé + 5/6 μ_Lamé`. Slice 1's `snhParameters(E, ν)` applies the first, and a test checks that the stress near rest is Hooke's.
+- **Per vertex `i` of a tet**, with `g_i` the `i`-th row of `D_m⁻ᵀ` (and `g_0 = −g_1 − g_2 − g_3`). **Corrected 2026-12-04:** `g_i` is row `i` of `D_m⁻¹` (column `i` of `D_m⁻ᵀ`, for `i` = 1..3), since `F = Σ_l (x_l − x_0) g_lᵀ`:
   - `P(F) = μF + λ(J − α) cof(F)`, with `cof(F) = ∂J/∂F` (the cofactor matrix);
   - force `f_i = −V₀ P(F) g_i`;
   - Hessian `H_ii = V₀ (μ |g_i|² I + λ d_i d_iᵀ)`, with `d_i = cof(F) g_i = ∂J/∂x_i`.
@@ -93,8 +97,9 @@ A stays possible today with no new code (a mass-spring jelly through `addDistanc
   - So the indefinite term of the full 9 × 9 Neo-Hookean Hessian, `λ(J − α) ∂²J/∂F²`, contributes nothing to a vertex's own 3 × 3 block.
   - `I_C = |F|²` is quadratic in `x_i`, with Hessian `2|g_i|² I`.
 - **Result.** `H_ii` is exactly `V₀(μ|g_i|² I + λ d_i d_iᵀ)`. This is positive semi-definite for `μ, λ ≥ 0`, inverted or not, so it needs no eigen-projection and no skip of near-singular vertices.
-  - This is my derivation, to be checked by the slice 1 finite-difference test (§5).
+  - This is my derivation, to be checked by the slice 1 finite-difference test (§5). **Checked 2026-12-04** (`tests/tet-reference.test.ts`): over 400 random tets, with 80 each random, inverted, flat, crushed to a line and crushed to a point, the gradient and `H_ii` match central differences to 1.2e-11 and 4.5e-12 (relative). Every block's smallest eigenvalue is above 0: its `μ|g_i|² I` part is strictly positive. No clamp or projection was applied.
   - With the log term kept, `H_ii` gains `−μ/(I_C + 1) |g_i|² I` plus a rank-one term, and loses this property. Another reason to drop it.
+- **Degenerate states (added 2026-12-04, Smith et al. §3.3).** Eqn. 11 is stable when crushed to a plane and meta-stable when crushed to a line (the full Hessian is negative definite there; each vertex's own block is still positive definite). Crushed to a point (`F = 0`) it has zero force and a stable basin. The paper calls that basin "vanishingly small" for `ν ≥ 0.45`; it is why Eqn. 14 adds the log term. With `ν` below 0.45 (the first demo's 0.3, say), a tet crushed to a point stays crushed. In slice 1, inverted and flattened tets recover, but that case is not tested.
 - **What VBD does** (owner's VBD note): it skips a vertex when `H` is nearly singular. The existing particle primal's relative pivot floor (`wgsl-particles.ts:141`) covers a vertex whose inertia and tets are all tiny.
 
 ### 1.4 The record
@@ -223,6 +228,9 @@ Smallest first; each is its own PR; defaults byte-identical throughout.
      - a 4 × 4 × 4 cube settles on a ground plane, with its sag within a stated band of the small-strain estimate `ρgh²/(2E)`;
      - a crushed cube recovers (no inverted tet after 2 s).
    - No public API.
+   - **As built (2026-12-04, STE-3658).** The tests are the lead's bounds (a)–(f), stated before the first run: finite differences and PSD; rest; return to rest volume after stretch and compression; inverted and flattened tets recovering; a 3 × 3 × 3-cell cube dropped on a frictionless plane (`ParticlePlane`, test-only) settling with bounded volume loss; momentum in free flight.
+     - The patch test became a check that the stress near rest is Hooke's law. The drop logs its sag against `ρgh²/(2E)` but does not bound it.
+     - The free-flight linear-momentum bound was missed: Gauss–Seidel not converging at 20 iterations. Recorded in docs/FINDINGS.md.
 2. **GPU element.**
    - `T_TET`'s record, and the particle-primal, topology and damping variants (§1.5). A low-level `World.addTets(set, tets, { youngs, poisson, damping })`.
    - Single-step diffs against slice 1's reference on Dawn, and a metric envelope over 2 s.
@@ -243,8 +251,8 @@ Smallest first; each is its own PR; defaults byte-identical throughout.
 - **Record size.** 160 B a tet uses 16 of 40 words. DEFORMABLES Decision 5 defers a packed arena until a tet benchmark exists; slice 4 is that benchmark.
 - **Particle–particle pair counts** between many small bodies, and the broadphase cost of the between-sets mode: unmeasured.
 - **Not checked:**
-  - the VBD paper's own tet energy and its Hessian handling;
-  - the Stable Neo-Hookean paper's exact form (§1.2);
+  - the VBD paper's own tet energy and its Hessian handling (checked 2026-12-04: Eqn. 11 without the log term; no PSD projection, a vertex skipped when `|det H_i| ≤ ε`, §1.2–§1.3);
+  - the Stable Neo-Hookean paper's exact form (§1.2) (checked 2026-12-04, §1.2);
   - whether the AVBD paper shows tet soft bodies (the owner's note says deformables are "only lightly shown", with mass-spring cloth).
 
 ## 7. Decisions for the lead

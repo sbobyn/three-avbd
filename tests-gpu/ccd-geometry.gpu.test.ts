@@ -34,6 +34,20 @@
 //   same 32 dropped from 1.2 m with no speed (landing at about 4.9 m/s) reach 97 mm, the same with `ccd: true` and
 //   without it. The bound is now 10 cm, about that pour's depth, and none lost. Without CCD a scratch run reached
 //   186 mm at 10 m/s (none lost) and lost 6 and 10 of 32 at 20 and 40 m/s, so the check without CCD is at 20 and 40.
+// - A turn into the ground (STE-3746 step 1, 2026-12-04; STE-3747's table 5607): the compounds page's table falling at
+//   2.9 m/s, less than `ccd: true`'s 4.8, and turning at 5.9 rad/s about z, so a leg's foot comes down at about 5.5
+//   m/s; tilted 0.35 and 0.6 rad (and 0.09 about x, one foot lowest), that foot 2 and 20 mm over a flat heightfield, a
+//   static mesh and a fixed box. Stated before the first run: with `ccd: true` no part point is more than 20 mm under
+//   the floor over 60 steps; without CCD at least 40 mm in every case. Before the change (the mover test without its
+//   own turn) CCD on was bit for bit CCD off: 41.2-75.3 mm, at step 1. Corrected after the first run (the stated
+//   bound missed): with `ccd: true` the turn's impact holds (12.5-14.0 mm at step 1), but in 6 of the 12 a later
+//   landing is 21.1-42.5 mm deep: the second foot on the same side at step 2 (tilt 0.6, gap 2 mm; the step before
+//   it left |v| + |ω|·r at 4.75 m/s on the heightfield), or the table pivoting on the caught leg until the opposite
+//   one lands at steps 13-16 (3.1-3.3 m/s the step before). Under 4.8 neither is a mover, so CCD does not act on
+//   them: those landings are the discrete step's below the threshold. The bound is
+//   now: with `ccd: true` no part point more than 20 mm under at step 1; with `ccd: { minSpeed: 2 }` (where the later
+//   landings are movers too) none over all 60 steps (12.5-14.0 mm; the old mover test there, a scratch run swapping
+//   its line back: 21.1-36.5 mm in 5 of the 12); without CCD at least 40 mm at step 1.
 
 import assert from 'node:assert/strict';
 import { groundHeights, KINDS, TERRAIN } from '../examples/compounds-scene.ts';
@@ -344,4 +358,55 @@ gpuTest('ccd: the compounds page\'s chairs and tables dropped at 10-40 m/s keep 
       }
     }
   }
+});
+
+/** A turn of `a` about the unit `axis`. */
+const about = (axis: Vec3, a: number): Quat => [axis[0] * Math.sin(a / 2), axis[1] * Math.sin(a / 2), axis[2] * Math.sin(a / 2), Math.cos(a / 2)];
+const qmul = (a: Quat, b: Quat): Quat => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+  a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+  a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+];
+
+gpuTest('ccd: the compounds page\'s table turning a leg into the floor at 2.9 m/s and 5.9 rad/s is caught by its turn (STE-3746)', async (device) => {
+  type Floor = 'heightfield' | 'mesh' | 'box';
+  const settings = [['off', undefined], ['ccd: true', true], ['minSpeed 2', { minSpeed: 2 }]] as const;
+  const rows: string[] = [];
+  for (const floor of ['heightfield', 'mesh', 'box'] as Floor[]) {
+    for (const tilt of [0.35, 0.6]) {
+      for (const gap of [0.002, 0.02]) {
+        const depths: Record<string, number[]> = {};
+        for (const [name, ccd] of settings) {
+          const world = await World.create({ device, maxBodies: 4, ...(ccd ? { ccd } : {}) });
+          try {
+            if (floor === 'heightfield') world.addHeightfield({ heights: new Float32Array(17 * 17), rows: 17, columns: 17, size: [16, 16], friction: 0.6 });
+            else if (floor === 'mesh') world.addStaticMesh(gridMesh(16, 16, 1));
+            else world.addBox({ size: [16, 1, 16], position: [0, -0.5, 0], fixed: true, friction: 0.6 });
+            const b = world.addCompound({ parts: [...KINDS.table], position: [0, 2, 0], rotation: qmul(about([1, 0, 0], 0.09), about([0, 0, 1], -tilt)), density: 500, friction: 0.6 })!;
+            await world.read();
+            const low = Math.min(...partPoints(b).map((p) => p[1]));
+            b.reset({ position: [b.position[0], b.position[1] - low + gap, b.position[2]], rotation: [...b.rotation] as Quat, velocity: [0, -2.9, 0], angularVelocity: [0, 0, -5.9] });
+            // The deepest part point under the floor (y = 0) after each step
+            depths[name] = [];
+            for (let s = 0; s < 60; s++) {
+              world.step();
+              await world.read();
+              depths[name].push(Math.max(...partPoints(b).map((p) => (p.every(Number.isFinite) ? -p[1] : Infinity))));
+            }
+          } finally {
+            world.destroy();
+          }
+        }
+        const mm = (v: number) => (1000 * v).toFixed(1);
+        const [off, on, two] = [depths.off, depths['ccd: true'], depths['minSpeed 2']];
+        rows.push(`${floor} ${tilt} rad ${gap * 1000} mm: off ${mm(off[0])}; ccd: true ${mm(on[0])} (${mm(Math.max(...on))} over 60); minSpeed 2 ${mm(Math.max(...two))}`);
+        const what = `${floor}, tilt ${tilt}, gap ${gap}`;
+        assert.ok(off[0] >= 0.04, `${what}: without CCD ${off[0]} m at step 1`);
+        assert.ok(on[0] <= 0.02, `${what}: with ccd: true ${on[0]} m at step 1`);
+        assert.ok(Math.max(...two) <= 0.02, `${what}: with minSpeed 2 ${Math.max(...two)} m in 60 steps`);
+      }
+    }
+  }
+  console.log(`ccd table turned into the floor, deepest part point under it (mm): ${rows.join('; ')}`);
 });

@@ -41,6 +41,10 @@
 // against each fixed body it has contacts with; corners that crossed that contact's plane this step are pushed back
 // out. (The centre's move is the sweep's, which the pads already cover.)
 //
+// Turning movers (STE-3746 step 1): against a fixed body (ccdMoverTo: every pad site; the swept cell walk, ccdMover,
+// follows the sweep only), a body sweeps when its speed and its farthest point's turn, |v| + |ω|·r, pass the
+// threshold, as its pad holds both: a thin part turned into a surface at less than the speed is padded too.
+//
 // Not covered: two dynamic bodies, hull against hull, and the turn of spheres, capsules, sails and compounds (the
 // sweep is the centre's; the turn check is for boxes and hulls).
 
@@ -113,12 +117,16 @@ fn ccdTurnTo(i: u32, j: u32) -> f32 {
   return ccdTurn(i) + length(bodies[j].angVel.xyz) * bodies[i].moment.w * params.dt;
 }
 
-/** Whether body i sweeps against fixed body j: as ccdMover, at its speed relative to j's surface (and j's spin across it). */
+/**
+ * Whether body i sweeps against fixed body j: as ccdMover, at its speed relative to j's surface, and its farthest
+ * point's turn (its own spin and j's across it, at its bounding radius; its own since STE-3746: a thin part turned into
+ * the surface at less than the speed).
+ */
 fn ccdMoverTo(i: u32, j: u32) -> bool {
   let v = bodies[i].vel.xyz - ccdSurface(i, j);
   let shape = bodies[i].angVel.w;
   let t = params.fineGrid.w;
-  let spin = length(bodies[j].angVel.xyz) * bodies[i].moment.w;
+  let spin = (length(bodies[i].angVel.xyz) + length(bodies[j].angVel.xyz)) * bodies[i].moment.w;
   return t > 0.0 && bodies[i].size.w > 0.0 && (shape == ${SHAPE_CAPSULE}.0 || shape > -0.5 || shape < ${SHAPE_GEOMETRY + 0.5}) && (dot(v, v) > t * t || (spin > 0.0 && length(v) + spin > t));
 }
 `;

@@ -93,6 +93,8 @@ const BASE: [string, Extra][] = [
   ['exactSpin', { exactSpin: true }],
   ['default, limitFloor 0.25', { joints: { limitFloor: 0.25 } }],
   ['exactSpin, limitFloor 0.25', { exactSpin: true, joints: { limitFloor: 0.25 } }],
+  ['default, alignHinges', { joints: { alignHinges: true } }],
+  ['exactSpin, alignHinges', { exactSpin: true, joints: { alignHinges: true } }],
 ];
 const MORE: [string, Extra][] = [
   ['iterations 20', { iterations: 20 }],
@@ -539,6 +541,10 @@ async function flipped(): Promise<void> {
         swingMax = Math.max(swingMax, sw);
         const past = Math.max(elbow.limits![0] - elbow.angle, elbow.angle - elbow.limits![1]);
         if (first < 0 && (past > (5 * Math.PI) / 180 || norm(fore.angularVelocity) >= 10)) first = s;
+        if (TRACE && (s <= 12 || s % 50 === 0)) {
+          const o = elbow.slot * JOINT_FLOATS;
+          console.log(`  ${s}: swing ${deg(sw).toFixed(1)}°, angle ${deg(elbow.angle).toFixed(1)}°, off-axis λ ${jr[o + 12].toFixed(2)} ${jr[o + 13].toFixed(2)} k ${jr[o + 4].toExponential(2)} ${jr[o + 5].toExponential(2)} (stiffness ${jr[o + 7].toExponential(1)}), L ${jr[o + 15].toFixed(3)}, limit λ ${jr[o + 14].toFixed(2)}, |ω| ${norm(fore.angularVelocity).toFixed(2)}`);
+        }
         worst = Math.max(worst, past);
         peak = Math.max(peak, norm(fore.angularVelocity));
       }

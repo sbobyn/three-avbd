@@ -94,6 +94,12 @@ const u = vec3();
 const w = vec3();
 const ja = vec3();
 const axisB = vec3();
+// Solver.alignHinges: B's axis (world), the gradient of L·√(1 − nA·nB) on A, the rows' direction, and whether the last
+// evaluateOff was past 90°
+const nB = vec3();
+const gAlign = vec3();
+const dirAlign = [1, 0];
+let aligning = false;
 const qd = quat();
 const qc = quat();
 
@@ -239,6 +245,25 @@ export class Hinge extends Force {
     orthonormal(basis, this.axisInB(axisB));
     rotate(u, this.bodyB.positionAng, basis.subarray(3, 6));
     rotate(w, this.bodyB.positionAng, basis.subarray(6, 9));
+    aligning = false;
+    if (this.solver.alignHinges) {
+      // Past 90° the rows are dir·L·√(1 − nA·nB), 0 only when aligned (Solver.alignHinges)
+      const c = dot(n, rotate(nB, this.bodyB.positionAng, basis.subarray(0, 3)));
+      if (c < 0) {
+        const m = Math.sqrt(1 - c);
+        const L = this.torqueArm;
+        cross(gAlign, n, nB);
+        const flat = Math.sqrt(lengthSq(gAlign)) < 1e-4;
+        const pu = dot(n, u), pw = dot(n, w);
+        const len = Math.hypot(pu, pw);
+        dirAlign[0] = flat ? 1 : pu / len;
+        dirAlign[1] = flat ? 0 : pw / len;
+        if (flat) gAlign.set(u);
+        scale3(gAlign, gAlign, -L / (2 * m));
+        aligning = true;
+        return set3(out, dirAlign[0] * m * L, dirAlign[1] * m * L, 0);
+      }
+    }
     return set3(out, dot(n, u) * this.torqueArm, dot(n, w) * this.torqueArm, 0);
   }
 
@@ -395,11 +420,14 @@ export class Hinge extends Force {
     if (this.penaltyAng[0] > 0 || this.penaltyAng[1] > 0) {
       this.evaluateOff(C);
       const hard = this.stiffnessAng === Infinity;
+      // Past 90° (Solver.alignHinges) the step-start error is taken by its size: its direction turns fast near the flip
+      const shrink = aligning ? (Math.hypot(C[0], C[1]) - (hard ? alpha * Math.hypot(this.C0Ang[0], this.C0Ang[1]) : 0)) / Math.max(Math.hypot(C[0], C[1]), 1e-30) : 0;
       for (let i = 0; i < 2; i++) {
         const k = this.penaltyAng[i];
-        const c = C[i] - (hard ? alpha * this.C0Ang[i] : 0);
+        const c = aligning ? C[i] * shrink : C[i] - (hard ? alpha * this.C0Ang[i] : 0);
         const f = k * c + this.lambdaAng[i];
-        scale3(ja, cross(ja, n, i === 0 ? u : w), sg * L);
+        if (aligning) scale3(ja, gAlign, sg * dirAlign[i]);
+        else scale3(ja, cross(ja, n, i === 0 ? u : w), sg * L);
         stampAngular(sys, ja, k, f);
       }
     }
@@ -466,8 +494,9 @@ export class Hinge extends Force {
     if (this.penaltyAng[0] > 0 || this.penaltyAng[1] > 0) {
       this.evaluateOff(C);
       const hard = this.stiffnessAng === Infinity;
+      const shrink = aligning ? (Math.hypot(C[0], C[1]) - (hard ? alpha * Math.hypot(this.C0Ang[0], this.C0Ang[1]) : 0)) / Math.max(Math.hypot(C[0], C[1]), 1e-30) : 0;
       for (let i = 0; i < 2; i++) {
-        const c = C[i] - (hard ? alpha * this.C0Ang[i] : 0);
+        const c = aligning ? C[i] * shrink : C[i] - (hard ? alpha * this.C0Ang[i] : 0);
         if (hard) this.lambdaAng[i] = this.penaltyAng[i] * c + this.lambdaAng[i];
         this.penaltyAng[i] = min(this.penaltyAng[i] + Math.abs(c) * solver.betaAng, min(this.stiffnessAng, PENALTY_MAX));
       }
