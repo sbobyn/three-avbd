@@ -233,12 +233,12 @@ async function pileWorld(device: GPUDevice, n = 4, layers = 4): Promise<{ world:
   return { world, boxes };
 }
 
-// STE-3738 (open; this records today's behaviour, which a fix changes): the colour cap adapts to counters
-// readbacks, and a readback taken while the pile sleeps whole finds no body coloured, so three of them shrink the
-// cap to its spare (3). A wake then colours the pile under that cap until the next readback (10 steps) raises it:
-// on the 10,000-box pile 22 ms a step against 3 ms after (docs/FINDINGS.md 2026-12-04). Whether those readbacks
-// land depends on whether the host yields while the pile sleeps, so the trajectory after the wake does too.
-gpuTest('World sleep (STE-3738, open): readbacks landing while a pile sleeps shrink its colour cap, so its trajectory after a wake depends on whether the host yielded', async (device) => {
+// STE-3738: the colour cap adapts to counters readbacks, and a readback taken while the pile sleeps whole finds no
+// body coloured. Three of them shrank the cap to its spare (3), and a wake then coloured the pile under that cap
+// until the next readback (10 steps) raised it: on the 10,000-box pile 22 ms a step against 3 ms after
+// (docs/FINDINGS.md 2026-12-04). Whether those readbacks landed depended on whether the host yielded while the pile
+// slept, so the trajectory after the wake did too. A sleep World now ignores a readback with no body coloured.
+gpuTest('World sleep (STE-3738): readbacks landing while a pile sleeps leave its colour cap, so its trajectory after a wake does not depend on whether the host yielded', async (device) => {
   const run = async (yieldAsleep: boolean) => {
     const { world, boxes } = await pileWorld(device);
     const at = await settle(world);
@@ -261,8 +261,13 @@ gpuTest('World sleep (STE-3738, open): readbacks landing while a pile sleeps shr
   assert.ok(burst.at > 0 && burst.at === yielded.at, `asleep whole at step ${burst.at} and ${yielded.at}`);
   assert.ok(burst.asleep > 3 && burst.asleep === yielded.asleep, `cap ${burst.asleep} as the pile fell asleep`);
   assert.equal(burst.atWake, burst.asleep, 'no readback landed while it slept: the cap it fell asleep with');
-  assert.equal(yielded.atWake, 3, 'readbacks landed while it slept: the cap shrank to its spare');
-  assert.notDeepEqual(yielded.poses, burst.poses, 'so the two trajectories after the wake differ');
+  // 2026-12-04, lead-authorised (STE-3738 fixed): these two asserted the open issue, that the cap at the wake was
+  // 3 after yielding ('readbacks landed while it slept: the cap shrank to its spare') and that the two runs' poses
+  // differed 30 steps after the wake ('so the two trajectories after the wake differ'); the title read "(STE-3738,
+  // open): readbacks landing while a pile sleeps shrink its colour cap, so its trajectory after a wake depends on
+  // whether the host yielded"
+  assert.equal(yielded.atWake, burst.atWake, 'readbacks landed while it slept: the cap it fell asleep with');
+  assert.deepEqual(yielded.poses, burst.poses, 'so the two trajectories after the wake agree to the bit');
 });
 
 // --- Static meshes -----------------------------------------------------------------------------

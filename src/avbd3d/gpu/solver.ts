@@ -1388,6 +1388,8 @@ export class GpuSolver3D {
   private islandSlots = 0;
   /** The sleep passes (./sleeping.ts), only with GpuSolverOptions.sleep. */
   private sleepStage: SleepStage3D | null = null;
+  /** With sleep, the topology counts a body not yet coloured apart (makeTopologyWGSL uncolouredApart, STE-3738). */
+  private readonly uncolouredApart: boolean;
   /** Host changes since the solver was made that sleeping must see (wakes, writes, structure, targets). */
   private sleepEpoch = 0;
   /** The epoch and parameters of the last encoded step, and steps skipped while quiescent. */
@@ -1492,6 +1494,7 @@ export class GpuSolver3D {
     if (options.islands !== undefined && typeof options.islands !== 'boolean') throw new TypeError(`GpuSolver3D: islands is true or false, not ${String(options.islands)}`);
     if (options.islands && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no island labels: islands need adaptive storage');
     const sleep = options.sleep === undefined ? null : checkSleepParams(options.sleep, 'GpuSolver3D');
+    this.uncolouredApart = sleep !== null;
     if (sleep) {
       if (options.fixed) throw new Error('GpuSolver3D: sleep is refused with fixed storage (it budgets no sleep state, and its colours are the host\'s)');
       if (options.shaders !== undefined) throw new Error('GpuSolver3D: sleep needs the built-in shaders (a custom module may not treat a sleeping body as fixed)');
@@ -1712,7 +1715,7 @@ export class GpuSolver3D {
       }
 ${particleArgs}    ` }),
     });
-    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles);
+    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart);
     this.topology = new TopologyStage(d, this.storage, {
       label: 'topology 3d',
       code: this.topologyCode(this.bending, this.aero),
@@ -4917,6 +4920,9 @@ ${particleArgs}    ` }),
     // Only a scheduling hint. A stale readback can cost time, never omit a colour or body.
     this.tailBodies = counters.tailBodies ?? Infinity;
     if (this.fixedColors) return;
+    // A sleep World whose pile is asleep whole colours no body: such a readback says nothing of the colours a wake
+    // needs, and three of them shrank the cap to its spare, so the woken pile was coloured under 3 (STE-3738)
+    if (this.sleepStage && counters.colors === 0) return;
     // Colour cap: colours in use + COLOR_SPARE. Each colour below the cap costs a dispatch per
     // iteration. Pending bodies share a colour, whose chunks must then run serially. Grow
     // at once when a spare runs out or the colouring clashes to restore parallelism; shrink
