@@ -1,0 +1,299 @@
+// stickByForce on the GPU (STE-3767, src/avbd3d/gpu/wgsl-stick-by-force.ts, World `stickByForce`): bounds 6-8 of the
+// lead's list (2026-12-05), the ones that need the pour. Bounds 1-5: tests-gpu/stick-by-force.gpu.test.ts. Headless
+// Dawn on the M4 Max only: no M1 or GTX 1080 figures, and every timing is the M4 Max's and labelled so.
+//
+//   node --experimental-transform-types --no-warnings scripts/gpu-stick-by-force.ts [tables] [pour] [cost] [runs]
+//
+// The bounds, expectations and readouts below were written before the script first ran (the commit that adds it
+// precedes its run); results and misses are in docs/FINDINGS.md 2026-12-05 "`stickByForce` on the GPU".
+//
+// The pour: the compounds page's 2,000 (examples/compounds-scene.ts: its World options, dt 1/60, 10 iterations, sleep
+// off), all added before the first step, stepped with `await World.read()` every 10 steps (#364).
+//
+// tables (bound 6): #366's pick (scripts/table-creep-probe.ts `pick`, the same code): the default pour to step 1,200;
+//   at step 600 its tables moving more than 10 mm over 600-1,200 whose upward support is the terrain's alone and that
+//   no other compound touches with more than 1 N, the 8 moving most at least 3 m apart, and 4 controls (so supported,
+//   under 1 mm). Then #366's `alone` World: those 12 tables alone on the pour's terrain at their step-600 poses, at
+//   rest, 2,400 steps, once without the option and once with it. Per table the move |d| per 600-step window.
+//   Bound 6 (the lead's): with the option, at least 6 of the 8 picked tables move ≤ 1 mm in each window after step
+//   600 (600-1,200, 1,200-1,800, 1,800-2,400); by default they move 5-48 mm a window (#366).
+//   Check: the default run reproduces #366's alone table (to 0.1 mm), or the difference is reported.
+//   Expected: 8 of 8 at most 0.5 mm in each window after 600 (a tipped table's contacts are inside the cone but never
+//   stuck by default, #366's lock; with the bit set by force their anchors are kept by key, as a box's on a plane);
+//   over 0-600, the settle, under the default's 61-304 mm; the controls at most 0.5 mm a window after 600 (the two that
+//   creep by default, 2 and 548, held too).
+//
+// pour (bound 7, logged except lost bodies): the pour to step 3,000, without and with the option. Per 600-step window
+//   from 600 to 3,000 (as #362): compounds moving more than 1 mm, 10 mm and 100 mm from the window's start to its end
+//   (and the largest); the total kinetic energy (linear and rotational, summed over the compounds) sampled every 10th
+//   step: its median and largest per window; at the end of each window the contacts read from the step's buffers whose
+//   stored C0_n (the normal gap plus the collision margin, 0.01 m) is under −0.05 m and under −0.10 m, and the
+//   smallest C0_n (deep counts); and at step 3,000 the compounds lost: off the terrain (|x| or |z| over 64 m, or the
+//   centre more than 1 m under the ground) or not finite. The overflow guard's held steps are printed.
+//   Bound 7 (the lead's): lost 0 with the option. The rest is logged.
+//   Check: the default run reproduces #362's > 1 mm and > 10 mm counts (1,823 and 584 over 600-1,200; 516 > 10 mm
+//   over 1,800-2,400), or the difference is reported.
+//   Expected with the option: lost 0; the > 10 mm movers per window under a fifth of the default's (about 500) and the
+//   > 1 mm under half (about 1,860): the drift is creep of contacts inside the cone (#362: 0% of the movers' contacts
+//   at the cone), which the option stops; the > 100 mm events (7-11 a window) about as many (slides and tumbles are
+//   at the cone, where the option clears the bit as the default leaves it); the kinetic energy median per window
+//   under the default's; the deep counts within 2× of the default's.
+//
+// cost (bound 8): three Worlds of the falling 2,000 pour, in this order: without the option, with it, and without it
+//   again (the A/A control), as scripts/ccd-cost.ts turn2k: advanced in lockstep to step 30, then timed in interleaved
+//   batches of 30 steps with the queue drained, 5 rounds; per World the median ms a step; contact storage as ccd-cost's
+//   compounds (perBody pairs 6, manifolds 4, contacts 16, staged 4), more than 1% of a World's steps held fails the
+//   run. `runs` (default 3) such runs.
+//   Bound 8 (the lead's): with / without within the A/A. Read as: in a run that counts (the A/A, again / without,
+//   within 1%), with / without within 1%; a run whose A/A is off by more than 1% does not count. M4 Max only.
+//   Expected: 0.99-1.01 in every counted run (four ALU lines in the dual, a branch in copyContacts, the compound reuse
+//   branch; no binding), unless the changed trajectory changes the colouring as ccdTurnCompounds' did (#356); a
+//   different colour cap at the same readbacks is printed when it happens.
+
+import { buildCompounds, COUNTS, groundHeight, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
+import { CONTACT_WORDS, K_LAM, K_RA, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
+import { type Body, type Quat, World } from '../src/lib/index.ts';
+import { device, skip } from '../tests-gpu/device.ts';
+import { advance, assertFewHeld } from './held-guard.ts';
+
+const parts = process.argv.slice(2).filter((p) => !/^\d+$/.test(p));
+const runs = Number(process.argv.slice(2).find((p) => /^\d+$/.test(p)) ?? 3);
+const want = (p: string) => parts.length === 0 || parts.includes(p);
+if (!device) {
+  console.log(`skipped: ${skip}`);
+  process.exit(0);
+}
+const gpu = device;
+{
+  const info = gpu.adapterInfo;
+  const adapter = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown';
+  console.log(`adapter: ${adapter}`);
+  if (/swiftshader|llvmpipe|softpipe|software|cpu/i.test(adapter)) {
+    console.log('STOP: a software adapter');
+    process.exit(1);
+  }
+}
+
+type V = number[];
+const WIN = 600, HALF = 64;
+const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a: ArrayLike<number>, b: ArrayLike<number>) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const len = (a: ArrayLike<number>) => Math.hypot(a[0], a[1], a[2]);
+const median = (xs: ArrayLike<number>) => { const s = Array.from(xs).sort((a, b) => a - b); return s.length ? s[s.length >> 1] : NaN; };
+const f = (x: number, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
+const mm = (x: number, d = 2) => f(x * 1000, d);
+const label = (on: boolean) => (on ? 'stickByForce' : 'default');
+const option = (on: boolean) => (on ? { stickByForce: true } : {});
+
+const held = async (w: World) => { const s = await w.readContactStorage(); return `held steps ${s.heldSteps ?? '-'} of ${s.step}`; };
+/** Steps from..to, reading every 10 steps (yielding: the overflow guard's storage grows from those readbacks). */
+async function run(w: World, from: number, to: number, each?: (step: number) => Promise<void>) {
+  for (let step = from; step <= to; step++) {
+    w.step();
+    if (step % 10 === 0) await w.read();
+    if (each) await each(step);
+  }
+}
+const positions = (pile: Body[]) => pile.map((b) => Array.from(b.position));
+
+// ---- buffers (as scripts/table-creep-probe.ts) ---------------------------------------------------------------------------
+
+interface Internals { read(b: GPUBuffer, size: number, offset?: number): Promise<ArrayBuffer>; storage: { parity: number; manifoldBuffers: GPUBuffer[]; contactBuffers: GPUBuffer[] }; manifoldCapacity: number; contactCapacity: number }
+type Pair = { a: number; b: number; n: V; lamN: number; points: { child: number; lamN: number; c0n: number }[] };
+/** The last step's manifolds: pair, normal, each point's child, |λ_n| and stored C0_n. */
+async function readPairs(world: World): Promise<Pair[]> {
+  const s = world.solver as unknown as Internals;
+  const c = await world.solver.readCounters();
+  const pairs = Math.min(c.manifolds, s.manifoldCapacity), count = Math.min(c.contacts, s.contactCapacity);
+  const last = 1 - s.storage.parity;
+  const [mw, cw] = await Promise.all([s.read(s.storage.manifoldBuffers[last], Math.max(1, pairs) * MANIFOLD_WORDS * 4), s.read(s.storage.contactBuffers[last], Math.max(1, count) * CONTACT_WORDS * 4)]);
+  const mu = new Uint32Array(mw), mf = new Float32Array(mw), cf = new Float32Array(cw), cu = new Uint32Array(cw);
+  const out: Pair[] = [];
+  for (let m = 0; m < pairs; m++) {
+    const o = m * MANIFOLD_WORDS;
+    const points = [];
+    for (let k = mu[o + 2]; k < mu[o + 2] + (mu[o + 3] & 15) && k < count; k++) {
+      const wd = k * CONTACT_WORDS;
+      // K_LAM's first word is λ_n; K_RA's fourth the key (the child in bits 22-25)
+      points.push({ child: (cu[wd + K_RA + 3] >>> 22) & 15, lamN: Math.abs(cf[wd + K_LAM]), c0n: cf[wd + K_RB + 3] });
+    }
+    out.push({ a: mu[o], b: mu[o + 1], n: Array.from(mf.subarray(o + M_GEO, o + M_GEO + 3)), lamN: points.reduce((x, p) => x + p.lamN, 0), points });
+  }
+  return out;
+}
+
+// ---- tables (bound 6) ---------------------------------------------------------------------------------------------------
+
+type Pick = { i: number; p: V; q: V; pourMove: number };
+async function pick(): Promise<{ picked: Pick[]; controls: Pick[] }> {
+  const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)) });
+  const built = buildCompounds(w, COUNTS.start, groundHeights());
+  built.fill();
+  const { pile, kinds, terrain } = built;
+  const indexOf = new Map(pile.map((b, i) => [b.index, i]));
+  try {
+    let at600: V[] = [], rot600: V[] = [], ms: Pair[] = [];
+    await run(w, 1, 1200, async (step) => {
+      if (step === 600) {
+        ms = (await readPairs(w)).filter((m) => indexOf.has(m.a) || indexOf.has(m.b));
+        at600 = positions(pile);
+        rot600 = pile.map((b) => Array.from(b.rotation));
+      }
+    });
+    const at1200 = positions(pile);
+    const up = new Map<number, { terrain: number; total: number; others: number }>();
+    for (const m of ms) for (const [self, other, sign] of [[m.a, m.b, 1], [m.b, m.a, -1]] as const) {
+      const i = indexOf.get(self);
+      if (i === undefined || kinds[i] !== 'table') continue;
+      const r = up.get(i) ?? up.set(i, { terrain: 0, total: 0, others: 0 }).get(i)!;
+      const weight = Math.max(0, sign * m.n[1]) * m.lamN;
+      r.total += weight;
+      if (other === terrain.index) r.terrain += weight;
+      else r.others = Math.max(r.others, m.lamN);
+    }
+    const rows = pile.map((_, i) => i).filter((i) => kinds[i] === 'table').map((i) => {
+      const s = up.get(i);
+      return { i, p: at600[i], q: rot600[i], pourMove: len(sub(at1200[i], at600[i])), alone: !!s && s.total > 0 && s.terrain >= 0.999 * s.total && s.others <= 1 };
+    });
+    const spaced = (list: typeof rows, n: number, taken: Pick[]) => {
+      const out: Pick[] = [];
+      for (const r of list) {
+        if (out.length >= n) break;
+        if ([...taken, ...out].every((o) => Math.hypot(o.p[0] - r.p[0], o.p[2] - r.p[2]) >= 3)) out.push(r);
+      }
+      return out;
+    };
+    const picked = spaced(rows.filter((r) => r.alone && r.pourMove > 0.01).sort((a, b) => b.pourMove - a.pourMove), 8, []);
+    const controls = spaced(rows.filter((r) => r.alone && r.pourMove < 0.001), 4, picked);
+    console.log(`pick, the default pour to step 1,200 (${await held(w)}): picked ${picked.map((r) => `${r.i} (${mm(r.pourMove, 1)} mm)`).join(', ')}; controls ${controls.map((r) => r.i).join(', ')}`);
+    return { picked, controls };
+  } finally {
+    w.destroy();
+  }
+}
+
+/** #366's alone World: the pour's terrain and the tables at the given poses, at rest; per table |d| per 600-step window to 2,400. */
+async function alone(list: Pick[], on: boolean): Promise<number[][]> {
+  const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)), maxBodies: list.length + 1, ...option(on) });
+  try {
+    const n = TERRAIN.samples;
+    w.addHeightfield({ heights: groundHeights(), rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction });
+    const bodies = list.map((r, k) => {
+      const b = w.addCompound({ parts: [...KINDS.table], position: [0, 40 + 3 * k, 0], ...PILE })!;
+      b.reset({ position: r.p as [number, number, number], rotation: r.q as Quat, velocity: [0, 0, 0], angularVelocity: [0, 0, 0] });
+      return b;
+    });
+    const at = new Map<number, V[]>([[0, positions(bodies)]]);
+    await run(w, 1, 2400, async (step) => { if (step % WIN === 0) at.set(step, positions(bodies)); });
+    console.log(`  (${label(on)}: ${await held(w)})`);
+    return list.map((_, k) => [0, 600, 1200, 1800].map((w0) => len(sub(at.get(w0 + WIN)![k], at.get(w0)![k]))));
+  } finally {
+    w.destroy();
+  }
+}
+
+if (want('tables')) {
+  const { picked, controls } = await pick();
+  const list = [...picked, ...controls];
+  const off = await alone(list, false), on = await alone(list, true);
+  console.log('tables alone on the pour\'s terrain from their step-600 poses, |d| per window (mm: 0-600, 600-1,200, 1,200-1,800, 1,800-2,400):');
+  let holds = 0;
+  list.forEach((r, k) => {
+    const ok = on[k].slice(1).every((x) => x <= 0.001);
+    if (k < picked.length && ok) holds++;
+    console.log(`  ${k < picked.length ? 'picked' : 'control'} table ${r.i}: default ${off[k].map((x) => mm(x)).join(', ')}; stickByForce ${on[k].map((x) => mm(x)).join(', ')}${k < picked.length ? (ok ? ' (≤ 1 mm a window after 600)' : ' (OVER 1 mm in a window after 600)') : ''}`);
+  });
+  console.log(`bound 6: ${holds} of ${picked.length} picked tables at most 1 mm in each window after 600 with the option (bound: at least 6 of 8): ${holds >= 6 && picked.length === 8 ? 'held' : 'MISSED'}`);
+}
+
+// ---- pour (bound 7) -----------------------------------------------------------------------------------------------------
+
+/** Linear and rotational kinetic energy of every compound (J). */
+function kinetic(pile: Body[]): number {
+  let e = 0;
+  for (const b of pile) {
+    const c = b.compound!, v = b.velocity, w = b.angularVelocity, q = b.rotation;
+    // ω in the body's principal frame (q⁻¹ ω q)
+    const [x, y, z, s] = [-q[0], -q[1], -q[2], q[3]], tx = 2 * (y * w[2] - z * w[1]), ty = 2 * (z * w[0] - x * w[2]), tz = 2 * (x * w[1] - y * w[0]);
+    const wb = [w[0] + s * tx + (y * tz - z * ty), w[1] + s * ty + (z * tx - x * tz), w[2] + s * tz + (x * ty - y * tx)];
+    e += 0.5 * c.mass * dot(v, v) + 0.5 * (c.moments[0] * wb[0] * wb[0] + c.moments[1] * wb[1] * wb[1] + c.moments[2] * wb[2] * wb[2]);
+  }
+  return e;
+}
+
+async function pour(on: boolean) {
+  const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)), ...option(on) });
+  const built = buildCompounds(w, COUNTS.start, groundHeights());
+  built.fill();
+  const pile = built.pile;
+  try {
+    const at = new Map<number, V[]>();
+    const ke: number[] = [];
+    const deep: string[] = [];
+    await run(w, 1, 3000, async (step) => {
+      if (step % 10 === 0 && step > 600) ke.push(kinetic(pile));
+      if (step % WIN === 0) {
+        at.set(step, positions(pile));
+        const c0 = (await readPairs(w)).flatMap((m) => m.points.map((p) => p.c0n));
+        deep.push(`step ${step}: C0_n < −0.05 m ${c0.filter((x) => x < -0.05).length}, < −0.10 m ${c0.filter((x) => x < -0.1).length}, smallest ${mm(Math.min(...c0), 1)} mm`);
+      }
+    });
+    const end = at.get(3000)!;
+    const lost = end.filter((p) => !p.every(Number.isFinite) || Math.abs(p[0]) > HALF || Math.abs(p[2]) > HALF || p[1] < groundHeight(p[0], p[2]) - 1).length;
+    console.log(`${label(on)} (${await held(w)}):`);
+    console.log('  | Window | > 1 mm | > 10 mm | > 100 mm (largest) | KE per sample: median, largest |');
+    console.log('  |---|---|---|---|---|');
+    for (let w0 = 600; w0 < 3000; w0 += WIN) {
+      const d = at.get(w0 + WIN)!.map((p, i) => len(sub(p, at.get(w0)![i])));
+      const k = ke.slice(((w0 - 600) / 10), ((w0 + WIN - 600) / 10));
+      console.log(`  | ${w0}–${w0 + WIN} | ${d.filter((x) => x > 0.001).length} | ${d.filter((x) => x > 0.01).length} | ${d.filter((x) => x > 0.1).length} (${mm(Math.max(...d), 1)} mm) | ${median(k).toExponential(2)} J, ${Math.max(...k).toExponential(2)} J |`);
+    }
+    console.log(`  deep counts: ${deep.join('; ')}`);
+    console.log(`  lost at step 3,000: ${lost}`);
+    return lost;
+  } finally {
+    w.destroy();
+  }
+}
+
+if (want('pour')) {
+  await pour(false);
+  const lost = await pour(true);
+  console.log(`bound 7: lost ${lost} with the option (bound: 0): ${lost === 0 ? 'held' : 'MISSED'}`);
+}
+
+// ---- cost (bound 8) -----------------------------------------------------------------------------------------------------
+
+const COMPOUND_STORAGE = { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 16, staged: 4 } } as const;
+async function falling(on: boolean): Promise<World> {
+  const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)), storage: COMPOUND_STORAGE, ...option(on) });
+  buildCompounds(w, COUNTS.start, groundHeights()).fill();
+  return w;
+}
+
+if (want('cost')) {
+  const per = 30, rounds = 5;
+  console.log(`cost, M4 Max only: the falling 2,000 pour from step 30, ${rounds} rounds of ${per} steps per World, queue drained around each batch`);
+  for (let r = 1; r <= runs; r++) {
+    const worlds: [string, World][] = [['without', await falling(false)], ['with', await falling(true)], ['without again (A/A)', await falling(false)]];
+    try {
+      await advance(worlds.map(([, w]) => w), 30);
+      const samples: number[][] = worlds.map(() => []);
+      for (let k = 0; k < rounds; k++) for (const [j, [, w]] of worlds.entries()) {
+        await gpu.queue.onSubmittedWorkDone();
+        const t = performance.now();
+        for (let i = 0; i < per; i++) w.step();
+        await gpu.queue.onSubmittedWorkDone();
+        samples[j].push((performance.now() - t) / per);
+      }
+      const ms = samples.map((s) => median(s));
+      const counters = await Promise.all(worlds.map(([, w]) => w.solver.readCounters()));
+      for (const [name, w] of worlds) await assertFewHeld(w, { share: 0.01, label: name });
+      const aa = ms[2] / ms[0], ratio = ms[1] / ms[0];
+      const counts = Math.abs(aa - 1) <= 0.01;
+      console.log(`  run ${r}: without ${f(ms[0], 3)} ms/step, with ${f(ms[1], 3)}, again ${f(ms[2], 3)}; with / without ${f(ratio, 3)}, A/A ${f(aa, 3)}; contacts ${counters.map((c) => c.contacts).join(' / ')}; ${counts ? (Math.abs(ratio - 1) <= 0.01 ? 'counts, within' : 'counts, OUTSIDE') : 'does not count (A/A off by more than 1%)'}`);
+    } finally {
+      for (const [, w] of worlds) w.destroy();
+    }
+  }
+}

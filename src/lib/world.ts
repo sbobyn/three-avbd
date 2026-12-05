@@ -231,6 +231,16 @@ export interface WorldOptions {
    */
   releaseSlidingAnchors?: boolean;
   /**
+   * Opt-in, default false (STE-3767, 2026-12-05; absent or false: the World compiles exactly what it did). A contact is
+   * stuck while its friction force is under 0.99 of its limit, however far it moved in the step
+   * (GpuSolverOptions.stickByForce; the CPU reference's Solver.stickByForce). Without it a contact counts as stuck only
+   * while it moved under 10 µm in the step, so a body that creeps faster than that is re-anchored every step and keeps
+   * creeping (tipped tables on a heightfield). Contacts whose bit is clear also give up their anchors on the reuse path.
+   * Every contact type the dual updates; SDF contacts (enableSdfCollisions) follow the bit through the SDF bridge's own
+   * stick test. Measured on an M4 Max only; docs/API.md "Stick by force".
+   */
+  stickByForce?: boolean;
+  /**
    * Opt-in, default false (STE-3761, 2026-12-05; absent or false: the World compiles exactly what it did). A body
    * touching a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a
    * turntable) is then never started at rest (GpuSolverOptions.startAtRestMovingSupport). Without it a body riding a
@@ -1879,6 +1889,7 @@ export class World {
       ...(options.exactSpin ? { exactSpin: true } : {}),
       ...(options.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}),
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
+      ...(options.stickByForce ? { stickByForce: true } : {}),
       ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
@@ -2024,6 +2035,7 @@ export class World {
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
     if (options.frictionPenaltyReset !== undefined && typeof options.frictionPenaltyReset !== 'boolean') throw new TypeError(`World.create: frictionPenaltyReset must be true or false, not ${String(options.frictionPenaltyReset)}`);
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new TypeError(`World.create: releaseSlidingAnchors must be true or false, not ${String(options.releaseSlidingAnchors)}`);
+    if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new TypeError(`World.create: stickByForce must be true or false, not ${String(options.stickByForce)}`);
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
