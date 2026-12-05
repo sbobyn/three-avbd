@@ -1857,6 +1857,11 @@ as the owner's lead approved it:
 A wall moving into a resting 0.5 m box pushes it up to 20 m/s and passes over it at 40 m/s (0.67 m a step). Mesh,
 thin box and thick box walls behave the same, with CCD or without it.
 
+Since STE-3734 (2026-12-04, branch `ste-3734-ccd-moving-fixed`), pads against a fixed body use the sweep relative to
+that body's surface, and a fast fixed body in the grid widens findPairs' walk. With `ccd: true`, mesh, box and hull
+walls push the box at 40 and 100 m/s. API.md, "Moving fixed bodies", has the details, and FINDINGS 2026-12-04
+"Continuous collision against moving fixed bodies" the figures.
+
 **Acceptance.**
 
 | Acceptance | Result |

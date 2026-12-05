@@ -2,6 +2,318 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Body-frame inertia's gyroscopic step damps every spin off a principal axis; the implicit midpoint rule keeps |L| and energy, at no measurable cost (STE-3696 follow-on)
+
+Source: branch `ste-3696-gyro-damping` from `main` at `e427901`. M4 Max only (Dawn/Metal for the GPU, Node for the
+reference); nothing measured on the M1 or GTX 1080.
+
+Question (lead): how much |L| and energy do off-axis spins lose with `bodyFrameInertia`, across aspect ratios, at 60
+and 120 Hz, with and without `exactSpin`? Does a T-handle flip at the right period? Which integrator options remove the
+loss, and at what cost?
+
+**Rig.**
+- Free boxes of density 1 spin along (1, 2, 3) in the body frame, with no gravity and no contacts.
+- A scratch harness reproduces the solver's free-body step exactly (predict the spin, turn by `qaddv`, read back): it
+  matched `Solver` to 8 digits. It compares the candidate rules in f64.
+- The chosen rule was then built in the reference and on the GPU and measured there.
+- Bounds were stated in each test before measuring.
+
+**Implicit Euler's loss, not under-solving.** `|L|` / energy after 10 s, f64, `exactSpin` on:
+
+| Box | 3 rad/s, 60 Hz | 3 rad/s, 120 Hz | 10 rad/s, 60 Hz | 10 rad/s, 120 Hz |
+|---|---|---|---|---|
+| 1 × 2 × 3 | 0.898 / 0.856 | 0.946 / 0.922 | 0.565 / 0.497 | 0.648 / 0.572 |
+| plank 0.2 × 0.5 × 1 | 0.783 / 0.712 | 0.882 / 0.835 | 0.352 / 0.351 | 0.398 / 0.378 |
+| long 1 × 1 × 3 | 0.755 / 0.662 | 0.867 / 0.805 | 0.261 / 0.266 | 0.312 / 0.289 |
+| flat 1 × 3 × 3 | 0.973 / 0.942 | 0.986 / 0.970 | 0.757 / 0.532 | 0.864 / 0.722 |
+
+- Without `exactSpin` the read-back decay comes on top: for example 0.782 / 0.643 for the 1 × 2 × 3 box at 3 rad/s,
+  60 Hz.
+- A needle (0.05 × 0.05 × 1) at 30 rad/s keeps 0.7 % of `|L|`.
+- Solving implicit Euler to convergence (8 Newton steps) changes these in the 4th digit.
+
+**Candidate rules** (the same cases, f64, `exactSpin` on):
+
+| Rule | Result | Cost |
+|---|---|---|
+| Implicit Euler, 1 Newton step (default) | Loses `|L|` and energy (table above) | — |
+| Implicit Euler, converged | The same loss | ×8 the step's cost |
+| Explicit (`ω − h I⁻¹ ω × I ω`) | Gains: ×1.03 to ×1.34 in `|L|` at 3 rad/s, 60 Hz; up to ×33 at 10 rad/s | Cheapest |
+| Implicit Euler, then `|L|` rescaled | Keeps `|L|`; energy drifts ×0.89 to ×3.9 | One more length |
+| Implicit midpoint, `I (ω' − ω) + h m × I m = 0`, `m = (ω + ω')/2` | Keeps both: they are quadratic in `ω`, which the rule conserves | Newton steps (below) |
+
+Newton steps for the midpoint rule:
+- 1 step: within 2e-4.
+- 2 steps: within 1e-5 at 3 and 10 rad/s, but past about 1 rad a step they gain energy (plank at 120 rad/s, 60 Hz: ×4.8).
+- 3 steps: within 1e-5 up to 2 rad a step (120 rad/s at 60 Hz).
+- Keeping the existing never-grow-`|L|` clamp after 3 steps changes nothing measurable.
+
+A symplectic splitting of the free-rigid-body flow (exact rotations about each principal axis in turn) would also
+conserve both. It was not measured and not taken: it replaces the predictor's interface (it also turns the body), and the midpoint rule
+already conserves both inside the existing call.
+
+**Chosen: opt-in `gyroscopicMidpoint`** (World, GpuSolver3D, reference Solver; needs `bodyFrameInertia`).
+- Implicit midpoint, 3 Newton steps, the same safeguards as before.
+- Default shaders are byte-identical and the oracle is untouched: fake-device logs are identical with the option
+  false; equal moments are bit-identical on and off.
+- GPU, f32, 10 s, `exactSpin`: `|L|` and energy within 5e-5 of 1 for 1 × 2 × 3 and the plank at 3 and 10 rad/s, 60
+  and 120 Hz (bound 2e-3). The default under the same conditions: 0.35 to 0.95.
+- Seeded single steps against the reference, `exactSpin` on and off: ≤ 4.9e-6.
+- It composes with `exactSpin` and needs it to conserve. Without it the midpoint rule still damps through the
+  read-back: 0.851 against 0.782 (1 × 2 × 3, 3 rad/s, 60 Hz).
+- `L`'s world direction still drifts (first-order rotation splitting): 0.1° to 4.2° in 10 s, against 0.1° to 4.6° for
+  implicit Euler.
+
+**T-handle.**
+- Shape: a 0.1 × 0.6 × 0.1 handle with a 0.6 × 0.1 × 0.1 crossbar at y = 0.35, so I = (5.63, 1.95, 7.38) × 10⁻⁴.
+  It spins at 10 rad/s about the intermediate axis, with a perturbation about the next axis, for 20 s.
+- RK4 at 1e-5 s is the truth.
+- **0.05 rad/s perturbation** (as the reference test). RK4: first flip 0.994 s, period 3.977 s.
+  - Reference with midpoint: 1.000 s (+0.58 %, one frame) and 3.974 s (−0.07 %) at 60 Hz; 3.976 s (−0.02 %) at
+    120 Hz.
+  - Reference with implicit Euler: the period stays within 0.1 % because the flip times survive the decay, but `|L|`
+    ends at 0.47 (60 Hz).
+  - Without `exactSpin` half the flips are lost.
+- **The same start on the GPU** failed one stated bound: 120 Hz gave +11.4 % (bound 2 %); 60 Hz gave −2.3 % (bound
+  5 %, held). That start lies 5.7e-6 (relative, `E·I_mid − |L|²`) from the separatrix, below the f32 drift of the
+  invariants over the run (3e-5). The period goes with the log of that distance (RK4: 4.110 s at 0.04 rad/s, 3.868 s
+  at 0.06), so f32 cannot resolve it.
+- **The GPU and World tests now use 0.5 rad/s** (5.7e-4 away), with the same bounds. RK4: first 0.650 s, period
+  2.598 s, 15 sign changes.
+  - Midpoint on the GPU: 0.650 s, and 2.600 s at 60 Hz / 2.595 s at 120 Hz.
+  - A World compound at 60 Hz: 0.650 s and 2.600 s.
+  - Implicit Euler: period 2.595 s, but the spin is down to 3.4 rad/s by the last cycle (`|L|` 0.33).
+
+**Cost.** Two more Newton steps (about 100 flops) once per body per step, in `warmStartBodies`. Measured with the
+scratch copy of `scripts/body-frame-inertia-bench.ts` (bodyFrameInertia both sides, the midpoint against implicit
+Euler, interleaved), while another session's process was running on this machine:
+- Brick ring 110k (110,440 boxes with unequal moments), 4 iterations: 8.753 → 8.662 ms a step (GPU 8.585 → 8.520).
+- Jointed drop 6k (900 such boxes), three runs: implicit 3.168 / 3.127 / 3.098 ms, midpoint 4.233 / 3.082 / 3.211 ms.
+  The first midpoint run is an outlier; GPU time was lower in all three.
+- No measurable cost.
+
+**Should `exactSpin` be the World default? Not yet.** Measured by a trial: the World's default flipped to `exactSpin` in
+the working tree only, never committed, and both suites run.
+
+| Suite | Tests | Pass | Fail | Skipped |
+|---|---|---|---|---|
+| CPU | 1,322 | 1,296 | 26 | 0 |
+| GPU | 787 | 778 | 9 | 0 |
+
+- CPU: all 26 failures are fake-device fingerprints or module-text comparisons of the default World, in 18 files:
+  `aero`, `bending`, `body-frame-inertia-variant`, `capsule-variant`, `cloth-strain-limit`, `cloth-tethers`,
+  `exact-spin`, `heightfield`, `hinge-servo`, `mesh-variant`, `rayleigh-damping`, `self-collision`,
+  `sleeping-gpu-host`, `speculative-variant`, `strain-limit`, `world-hinge`, `world-particles` and `world-swing-twist`.
+  These would be re-recorded.
+- GPU, the old default pinned by design (three tests):
+  - `body-frame-inertia` torque-free spin, which expects the ×0.9258 decay.
+  - `exact-spin`, the World's default decay.
+  - `hinge limit floor`, which expects the default to open the elbow 66° past its limit; with `exactSpin` it opens 0°.
+- GPU, a 1-ulp difference in a stepped rotation on `describe → World.load → describe`. Not investigated.
+- GPU, five bounds broken, behaviour that got worse:
+
+| Test | Bound | With `exactSpin` |
+|---|---|---|
+| CCD pour of 4,096 boxes at 60 Hz | Mean ≤ 5 lost a run | 27 |
+| CCD tilted bullet, 50 m/s at 30°, tilt 0.7 | Does not cross the wall | Crosses |
+| 2,304 hulls on a heightfield | Deepest within 2 cm | 7.8 cm |
+| One-part compound sphere landing on a slab at 3 m/s | Follows the native sphere (spread 1.6e-5 m) | 1.4 cm away |
+| 200 ragdolls on stairs, with `bodyFrameInertia` | Anchor separation < 0.1 m | 0.132 m |
+
+The read-back decay is `ω² h / 8` of `|ω|` a second, a damping that grows with spin (a free
+body at 30 rad/s and 60 Hz is down to 14 rad/s after 1 s). These contact scenes have been relying on it. Before the default changes they need their own fix or an
+explicit angular damping. The ×0.9258 and ×0.44 decays it removes are the measured cost of keeping it.
+
+
+## 2026-12-04 — CCD bullets: the begin's impulse misses the stopping step, the rebound is the impact's warm start, and dense bullets at 100-200 m/s can pass (STE-3732, causes only)
+
+Source: `main` at `0e94c60`, branch `ste-3732-ccd-bullet-events`. M4 Max, Dawn (`apple · metal-3`) only. Measured with
+`scripts/ccd-bullets.ts` and scratch variants of it. Nothing in the library changed; the fixes are proposals (below).
+
+**Scene.** A 10 cm box, a 5 cm sphere and a 10 cm hull cube, reporting contacts, are shot at 50, 100 and 200 m/s and
+density 1 and 1000 into a 2 cm fixed box wall and a static mesh wall. The World uses `ccd: true` and its gravity.
+
+**Expected before the runs:**
+- every shot that hits has exactly one begin;
+- the begin plus the pair's earlier speculative pushes make up m·v within 10%;
+- a dense box rebounds about 1.8 m/s at 50 m/s.
+
+**Hits and events.** All 31 shots that hit have exactly one begin, at the step after the stop. The other 5 shots
+passed the wall (below). Events are not lost; the impulse is short.
+
+**Cause 1: the begin's impulse is only its own step's.** The begin comes at the first step with a closed contact.
+Its impulse is that step's final Σ|λ|·dt. The speculative steps before it did part of the stopping, and none of that
+is reported.
+- Stopping push plus begin, of m·v (density 1, every shape, both walls):
+
+  | Speed | Begin | Before it | Sum |
+  |---|---|---|---|
+  | 50 m/s | 0.84-0.85 | 0.15-0.16 | 1.000 |
+  | 100 m/s | 0.67-0.68 | 0.32-0.33 | 1.000 |
+  | 200 m/s | 0 | 0.912-0.915 | 0.912-0.915 |
+
+- At 200 m/s the begin step does absorb the last 17 m/s, but its final λ is 0: the body ends just clear of the
+  margin, and the last dual update sets λ to 0. So 0.085 of m·v is in no final λ.
+
+**Cause 2: the rebound is the impact step's warm start.** The step that absorbs the impact ends with a normal λ of
+about m·v/dt. The next step warm-starts it at α·γ = 0.98 through contact reuse (`copyContacts`), since the stopped
+body has barely moved. With nothing left to stop, that force pushes the body back out.
+- Zeroing λ's warm start in both the narrowphase and `copyContacts` removed the rebound entirely (scratch edit,
+  reverted). A 1 kg box at 50 m/s went from 1.036 m/s to 0.000, gravity off.
+- Zeroing it in the narrowphase alone changed nothing: the reuse path carried it.
+- Not specific to CCD. Without CCD a 1 kg box hitting the wall at 1-4 m/s rebounds at 2.7-3.1% of its speed, and a
+  1 g box at 0.8-2.2%.
+  - At 4 m/s the rebound falls with iterations: 0.475 m/s at 1, 0.340 at 5, 0.126 at 10, 0.022 at 20.
+  - CCD makes 50-200 m/s impacts reachable, so the same few percent becomes 1.4-7.7 m/s.
+  - With gravity, dense bullets at 50 m/s rebound 1.37-1.82 m/s, and dense boxes and hulls at 100 m/s 7.55-7.75.
+
+**Cause 3 (new): dense bullets at 100-200 m/s can pass.** At density 1000 (1 kg boxes and hulls), 5 of 12 box and
+hull shots at 100-200 m/s passed: box and hull at 200 m/s into both walls, and the hull at 100 m/s into the box wall.
+No sphere passed.
+- In the stopping step the speculative contacts' constraint error is the whole overshoot (up to 3 m). The penalty
+  ramps by β|C|, and λ grows to 5.4 times m·v/dt.
+- The four points' λ differ by about 20% (−14.8 to −17.9 kN). The torque spins the box at about 100 rad/s, and it
+  slips past at 35 m/s.
+- At density 1 the same step converges evenly (−3 N at each point). A sphere has one point, so no torque.
+- More iterations do not fix it reliably. At 20, the 200 m/s shots hold but boxes at 120 and 150 m/s pass. At 40, the
+  hull at 100 m/s passes. One begin reported 274 N·s for an m·v of 120.
+
+**Proposed fixes** (none built):
+1. **Events, CCD only.** Add a pair's speculative pushes since its last closed step to its begin's impulse, kept per
+   pair in a pending set beside the event sets. The event contract would change under CCD only. Expected from the
+   sums above: 1.000 at 50 and 100 m/s, and 0.912-0.915 at 200.
+2. **Rebound, CCD only.** Mark a padded pair's closed contacts in the impact step, and warm-start them with λ 0 in the
+   next step. A general change instead (warm-start only the holding part of λ) would alter default behaviour.
+3. **Dense passes, CCD only.** Collapse a speculative (open) manifold to one point on the line through the body's
+   centre, as a sphere's is, so the stopping push makes no torque. The next step's closed contacts keep the full
+   manifold.
+
+## 2026-12-04 — A free spin decays in upstream AVBD too: the velocity update is not the inverse of the rotation step; an opt-in exact read-back keeps the rate (STE-3698)
+
+Source: branch `ste-3698-free-spin` from `main` at `fabd74a`. M4 Max only (Dawn/Metal for the GPU, Node for the
+reference, Apple clang `-O2` f32 build of upstream avbd-demo3d for the C++); nothing measured on the M1 or GTX 1080.
+Question: a free body spinning with no contacts and no damping loses angular speed. By how much at 60 and 120 Hz
+and 1 to 20 iterations, on the GPU and in the CPU reference, and is it upstream's or ours?
+
+**Upstream's, inherited exactly.** Upstream steps a rotation by `quat + float3`, `normalize(q + ½ (ωh, 0) q)`
+(`maths.h`; `solver.cpp` lines 171 and 186), and reads the angular velocity back by `quat - quat`,
+`2 vec(q q⁻⁻¹) / h` (line 239). The reference (`qaddv`, `qsub`) and the GPU (`qadd`, `qsub` in `layout.ts`) are the
+same functions. The step turns by `Δq ∝ (½ωh, 1)`, so the read-back is `ω / √(1 + (ωh)²/4)`: after `n` steps
+`1/ω² − 1/ω0² = n h²/4`, a loss of `|ω|` and `|L|` of about `ω² h / 8` a second relative, and of energy `ω² h / 4`.
+The iteration count does not enter (the primal leaves a free body at its inertial target).
+
+Rig: a 1 m cube of density 1, spinning at ω0 along (1, 2, 3); no contacts. The C++ build is in free fall from
+z = 100 (`reference/` is the upstream checkout, gitignored); the reference and the GPU have no gravity. `|ω|/ω0`
+(∝ `|L|`; the energy is its square):
+
+| Rate, ω0 | Upstream C++ 1 s / 10 s | Reference 1 s / 10 s | GPU 1 s / 10 s | Analytic 1 s / 10 s |
+|---|---|---|---|---|
+| 60 Hz, 2 rad/s | 0.99176 / 0.92580–0.92584 | 0.991769 / 0.925820 | 0.99179 / 0.92585 | 0.991769 / 0.925820 |
+| 60 Hz, 10 rad/s | 0.84017 / 0.43994 | 0.840168 / 0.439941 | 0.84017 / 0.43995 | 0.840168 / 0.439941 |
+| 120 Hz, 2 rad/s | 0.99582–0.99585 / 0.96065–0.96073 | 0.995859 / 0.960769 | 0.99586 / 0.96076 | 0.995859 / 0.960769 |
+| 120 Hz, 10 rad/s | 0.90972 / 0.56949 | 0.909718 / 0.569495 | 0.90972 / 0.56951 | 0.909718 / 0.569495 |
+
+1, 4, 10 and 20 iterations: the C++ within the ranges shown; the reference identical to 8 digits; the GPU within
+2e-6 (the full sweep measured once, 115 s; the gate sweeps 60 Hz, 10 rad/s). ω's direction stays put in all three
+(1e-13 in the reference). The energy after 10 s at 60 Hz: 0.857 at 2 rad/s, 0.194 at 10 rad/s.
+
+Bounds were stated in the tests before measuring: the reference within 1e-9 of the analytic value, the GPU within
+2e-3 of it, and with the option within 1e-9 (reference) and 1e-3 (GPU) of 1. All held.
+
+**Fix: opt-in `exactSpin` (World, GpuSolver3D, reference Solver).** The read-back becomes the step's exact inverse,
+`2 vec(Δq) / (Δq.w h)` with `Δq = q q⁻⁻¹`, taken with `Δq.w ≥ 0` and `Δq.w` floored at ½. The floor is a turn of
+120° in a step, 208 rad/s at 60 Hz; it bounds the read-back at `4/h` and avoids a division by zero. With it the free
+cube keeps `|ω|/ω0` at 1 to 1e-9 in the reference and to 3e-5 on the GPU (f32) at every rate, ω0 and iteration count
+above. Seeded single steps against the reference with the option (a tumbling plank, turned planks dropped on the
+ground, a hinge pendulum, a ball-joint pair): ≤ 5.8e-6; the default module from the same seeds is up to 1.3e-3 away.
+
+- The body still turns `2 atan(ωh/2)` per step, not `ωh`: a constant phase lag of about `(ωh)²/12` (0.23 % at 10 rad/s,
+  60 Hz), not a decay.
+- Alternative not taken: an exponential map in the step and the read-back (exact turn `ωh`). It removes the lag too,
+  but changes the inertial target, the warm start and the read-back (three sites in both solvers instead of one).
+- Default unchanged: every module, write and dispatch is the same without the option (fake-device logs; the pinned
+  fingerprints of `tests/body-frame-inertia-variant.test.ts` hold); the oracle and its fixtures are untouched.
+
+World (y up, g 9.81, 60 Hz, 10 iterations): a thrown cube at 6 rad/s, 10 s of flight: 6.0001 rad/s with the option;
+3.7949 without (analytic 3.7947). A sphere (r 0.2, friction 0.8) down 10° for 2 s: 1.2269 m/s² with the option
+(+0.83 %, ω r / v 1.005), 1.2064 without (−0.85 %; its spin is read back slower each step), 5/7 g sin θ = 1.2168. A
+six-box stack after 5 s: identical with and without the option.
+
+Two bounds I stated before measuring failed and were restated after; both are recorded in the test.
+- "Within 1 % of the default's acceleration": 1.7 %, because the default is itself 0.85 % under the analytic value.
+  Now both are held to within 2 % of the analytic value.
+- "Every box within 1 cm of its start": 5.9 cm, with and without the option alike. Each layer settles about 1 cm (the
+  0.01 m contact margin). Now: horizontal drift under 1 cm, and within 1e-4 m of the default.
+
+**Adjacent, not changed (STE-3696).** With `bodyFrameInertia` and its gyroscopic term, a 1 × 2 × 3 box spinning at
+3 rad/s off a principal axis loses `|L|` and energy even with `exactSpin`, in the reference:
+
+| `exactSpin` | 60 Hz `|L|` / energy after 10 s | 120 Hz `|L|` / energy after 10 s |
+|---|---|---|
+| on | 0.898 / 0.856 | 0.946 / 0.922 |
+| off | 0.782 / 0.643 | 0.874 / 0.784 |
+
+- Without the gyroscopic term (`gyroscopic = false`), or about a principal axis, `exactSpin` keeps both to 1e-5.
+  What remains is implicit Euler's dissipation in the gyroscopic step.
+- The body-frame inertia default (world axes) is unchanged.
+
+## 2026-12-04 — Continuous collision against moving fixed bodies: mesh, box and hull walls push a resting box at 40 and 100 m/s; no measurable cost when nothing fixed moves fast (STE-3734)
+
+Source: branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`, merged with `main` at `fabd74a`. M4 Max, Dawn
+(`apple · metal-3`) only; nothing here is for the M1 or the GTX 1080. Part of `ccd`, still off by default (docs/API.md
+"Moving fixed bodies"). Tests: `tests-gpu/ccd-moving-fixed.gpu.test.ts`, whose header states the bounds.
+
+**What was built.** Every CCD pad against a fixed body now uses the other body's motion relative to that body's
+surface: velocity less `v_j + ω_j × (p_i − p_j)`, and a turn term for the fixed body's spin across it. A moving fixed
+body is not a mover. A fast fixed body in the grid marks the cells it crosses (`C_STAGED` bits 27-30, at most 2 a
+level), and `findPairs` widens its walk at that level by the mark. With no fixed body moving, every pad is the same
+number as before. The pour's manifold and contact counts below are identical with and without the change.
+
+**Before.** With `ccd: true` a wall moving into a resting 0.5 m box pushed it up to 20 m/s and passed over it at
+40 m/s (0.67 m a step), the same as without CCD (WC-11).
+
+**Bounds and results** (dt 1/60, 10 iterations; worst is the box's hindmost corner less the wall's front over the steps):
+
+| Case | Bound | Measured with `ccd: true` | Without |
+|---|---|---|---|
+| Mesh, 2 cm box, 1 m box, 2 cm hull walls standing on the ground, 40 and 100 m/s, 6 m of travel | worst ≥ −20 mm; centre ≥ 0.2 m ahead at the end; turn < 5°; height within 2 cm | −10.0 mm all; 0.246 m (40), 0.278 m (100); 0.0°; 0.247 m | passed: centre 3.0-3.7 m behind |
+| The same walls with their lower edge 2 cm up, 40 m/s | as above | −10.0 to −12.1 mm; 0.246-0.258 m; 0-2.1° | — |
+| Head-on: box at 40 m/s into the wall at 40 m/s (1.33 m a step relative) | worst ≥ −20 mm; ≥ 0.2 m ahead; turn < 30° | −10.5 to −15.4 mm; 0.302-0.322 m; 8.2-14.6° | — |
+| 0.2 m fixed cube at 40 m/s in the grid, 40 starting distances 0.2-1.2 m | worst ≥ −20 mm | −11.6 mm | (marks taken out: 26 of 40 passed) |
+| Fixed arm spun at 10 rad/s (13 m/s at a 0.3 m box, 1.34 m out) | centre stays ahead of the arm's line | 0.042 rad ahead at the least | 0.424 rad behind |
+
+**Limits, measured in scratch runs, not asserted.**
+- A wall whose lower edge is above the ground trips the box at high speed. The ground's static friction holds the
+  base while the wall pushes higher up.
+  - With the edge 2 cm up the box turned 20-25° at 60-70 m/s and 5.5° at 80 m/s.
+  - At 100 m/s with the edge 10-20 cm up it turned over and was pressed into the ground, its centre ending 0.5-0.7 m
+    behind the wall's front: it passed under.
+  - With ground friction 0 none tripped (0.1°), and with the edge on the ground none at any speed.
+  - The 2 cm box wall tripped less than the mesh and hull walls (2.6° at 100 m/s with the edge 10-20 cm up). In its
+    box-box pair the grown body is the fixed one, so the contacts are at the mover's own corners, down to its base.
+- A spun fixed body pushes deep into what it meets before moving it, with or without CCD.
+  - At 5 rad/s without CCD the arm's line came within 6 cm of the box's centre (touching is 17.5 cm).
+  - At 20 and 30 rad/s with CCD the box fell 0.07 and 0.31 rad behind the arm's line, and was thrown outward.
+  - This looks like the solver's response to a rotating kinematic pusher rather than a missed pair, and is not
+    studied here.
+- Not measured: a body asleep in a fast fixed body's path (sleep wakes islands a moving fixed body probes; whether
+  that comes in time at 40 m/s is untested).
+
+**Cost** (`scripts/ccd-cost.ts 4.8 5 mesh,platform10k`, the new `platform10k` scene being scripts/kinematic-mesh-scale.ts'
+10,000-box moving mesh platform, moved by `moveTo` at up to 1.6 m/s). Off and on stepped interleaved in one process;
+the median ms a step of 15 batches of 30. Each run was alone on the GPU (no other node test, script or bench).
+
+| Scene | `main` at `749b37a`: off / ccd | This branch: off / ccd |
+|---|---|---|
+| WC-6 mesh pour, falling | 5.712 / 5.721 (1.001) | 5.699 / 5.750 (1.009) |
+| WC-6 mesh pour, settled | 5.533 / 5.414 (0.978) | 5.525 / 5.432 (0.983) |
+| 10,000 boxes on the moving mesh platform | 1.306 / 1.326 (1.015) | 1.302 / 1.313 (1.008) |
+
+The change costs nothing measurable here: the on-to-off ratios moved by under 1%, within the batches' spread. No
+fixed body moves faster than `minSpeed` in these scenes, so nothing is marked. The only extra work is a fixed body's
+two velocity loads at each padded pair and one counter load a probe. An earlier run of the branch overlapped another
+agent's GPU work (1.9 ms a step on the platform, off and on alike) and was discarded.
+
 ## 2026-12-04 — Compounds sink through terrain: one part let go by the one-sided thickness; heightfields now keep a part until all of it can be behind the triangle (default, `solidHeightfields: false` restores the rule of before) (STE-3730)
 
 Source: branch `ste-3730-compound-sinking` from `main` at `ea61d28`. Measured on Dawn (`apple · metal-3`), M4 Max;
@@ -111,6 +423,61 @@ Medians of 5. The boxes' and hulls' +1.3% (0.02-0.04 ms a step) is the `select` 
   resting 26 mm in at 2,000 and 89 mm at 10,000 (read before this change). This is what the 2 lost at 10,000 are now.
 - table 5607 at 10,000, lost only with `ccd: true` (on `main` before `ea61d28`): its top sinks 50 mm a step from step
   56 at 1.4-3 m/s; not yet traced.
+
+## 2026-12-04 — A sleeping pile's colour cap shrinks to its spare, so a wake runs 7 times slower for 10 steps and depends on readback timing (STE-3738, open)
+
+Source: branch `ste-3738-second-wake` from `main` at `fabd74a`. M4 Max, Dawn/Metal only; nothing measured on the M1 or
+GTX 1080. No behaviour changes on this branch: it adds a test that reproduces the issue, and this entry. It explains
+the paragraph "Not the guard: repeated wakes depend on which World runs first" in the STE-3729 entry below.
+
+**Cause.** `adaptColors` sets the colour cap from counters readbacks: colours in use plus a spare of 3 (`COLOR_SPARE`),
+shrinking after three readbacks with room to spare. A sleeping body is not coloured, so a readback taken while the
+pile is asleep whole finds 0 colours in use, and three of them shrink the cap to 3. A World keeps reading counters
+every 10 steps while it sleeps, including the steps the quiet skip does not encode. After a wake, the pile is coloured
+under that cap until the next readback, up to 10 steps later, raises it. Bodies the cap does not fit stay pending in
+its last colour, and that colour's chunks run one after another.
+
+**The cost**: `_wake2.ts`, a scratch script (not committed). The pile is `scripts/sleep-world.ts`'s pile, 10,000 boxes,
+with room for 6 pairs, 4 manifolds and 12 contacts a body. It is stepped until asleep whole, then woken with
+`solver.wakeAll`. Between wakes it is left to re-sleep, then stepped 30 more times with the event loop yielded. Each
+step is timed to the queue's completion. Ranges are over 4 runs, each started with no other GPU test process running.
+
+| | colour cap at the wake | wake step | steps 2-10 | steps 11-20 (cap after the readback) |
+|---|---|---|---|---|
+| first wake (no readback landed while asleep) | 17 | 11-29 ms | 3.6-11.9 ms | 4.3-5.2 ms (22) |
+| later wakes (4 runs, 3 wakes each) | 3 | 24-39 ms | 21.7-25.5 ms (one step a wake at 35-43) | 2.6-5.3 ms, mostly 2.8-3.3 (8) |
+
+So the 5-8 times slower World of the STE-3729 bench was the one whose readbacks had landed while it slept.
+
+**Readback timing decides it.** Readbacks land only when the host yields. A World stepped while asleep in a burst never
+lands them, and wakes with the cap it fell asleep with. Two Worlds stepped alternately land them at different steps,
+and colour the woken pile differently. Gauss-Seidel order then differs, and the chaotic pile diverges. In a paired run
+with no stepping while asleep (the wake right after the re-sleep is seen), the two Worlds stayed identical to the bit
+through 4 wakes, at the same cap and speed. The new test reproduces this on 64 boxes (`tests-gpu/world-sleeping.gpu.test.ts`,
+"STE-3738, open"):
+- The same pile is stepped 40 steps asleep, in a burst or awaiting `readSleep` after each step.
+- Cap 8 when it fell asleep. At the wake, 8 after the burst and 3 after yielding.
+- 433 of 448 pose words differ 30 steps after the wake.
+- Each run repeats to the bit. That colour adaptation depends on readback timing is not new (`sim.ts`'s `deterministic`
+  skips `adapt`). Sleep makes the change large.
+
+**Two candidate fixes, measured as uncommitted patches** (the test above with the patch, and `_wake2.ts` on the 10,000-box pile):
+1. **No shrink vote while the last sleep read found bodies asleep.** The test's two runs agree to the bit. Later wakes
+   (2 runs): wake step 11.7-24.2 ms, the next 8.6-11.6 ms, then 3.6-5.2 ms, as on the first wake.
+2. **A sleep World ignores a readback with no body coloured (asleep whole).** Narrower: a partly asleep pile still
+   shrinks. The test's two runs agree to the bit. Later wakes: wake step 12.7-16.6 ms, the next 9.5-10.8 ms, then
+   3.6-4.5 ms (one run; a second was disturbed by load).
+
+Settling, mean ms a step over 2,760 steps: `main` 5.41 and 5.31, candidate 1 5.28 and 5.45, candidate 2 3.08 (5.98
+in its loaded run). No cost seen, within run-to-run noise that large.
+
+**Both expose a second effect, which predates this.** After every wake, the first readback found colours in use equal
+to the cap: `colorCount` counts a body left uncoloured in the cap's last colour (`src/core/wgsl-topology.ts`). So the
+cap grows by 5 each wake (17, 22, 27, 32, 37). With waking every 20 steps it never gets three readbacks with room to
+spare. At cap 37 a step took 6.0-7.4 ms, against mostly 2.8-3.3 ms at cap 8. On `main` this shows on the first wake (17 to
+22) and is otherwise hidden by the shrink to 3. A fix should take both into account.
+
+Limits: one machine. One seeded pile per size. The probe's step times are single samples.
 
 ## 2026-12-04 — Speculative contacts for moving particle pairs (`particleCcd`): the 60 Hz cloth pile meets its bounds at 32 and 64 sheets, the fold at 60 Hz keeps apart, standing ragdolls through drop from 22 of 100 to 3; the tablecloth's fast pull loses more props (STE-3728)
 
