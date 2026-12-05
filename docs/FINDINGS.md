@@ -2,6 +2,155 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — What a 3D step costs whatever the scene holds: not body capacity; at 0 iterations the collapse building's step is its broadphase walking slab-sized cells, and at 7 the colour chain (STE-3757)
+
+Source: branch `ste-3757-fixed-cost` from `main` at `fa8b99e`. `scripts/step-fixed-cost.ts` (new),
+`scripts/dispatch-floor.ts` (existing). Solver level (`GpuSolver3D`, `spatialSort: false`, no overflow guard, dt 1/60), as
+three-destruction's engine makes it. Scenes:
+- the pile: 2,000 boxes (`boxPile` 10 × 10 × 20), and 500 and 8,000;
+- three-destruction's `bench/collapse-building.json`, read in place and standing (no impulses): 1,909 bodies (1,854 boxes,
+  54 hulls, the ground) and 3,954 breakable ball joints, the scene of their M1 Pro numbers.
+
+M4 Max, Dawn/Metal, Node, **under load**: other sessions' test suites ran throughout, load average 9 to 105, recorded beside
+every part. So the solvers of each comparison are built together and timed interleaved (rounds of 10 steps of each in
+turn, medians of 30), and only ratios within a part are read. "Run 1" to "run 4" below are four runs in 15 minutes:
+1 and 2 timed each solver on its own, one after another; 3 and 4 interleaved, as committed. Run 4 measured iterations on
+one live solver a scene (lead-in at 7 iterations, the count switched every 10 steps). Timestamps arrive in steps of
+13.1 µs per dispatch (65.5 µs for the phase profile). Nothing here is a claim about the M1 or the GTX 1080; no browser was used.
+
+**What one default step encodes** (by reading `solver.ts` step, `collision-stage.ts`, `topology-stage.ts`,
+`solve-stage.ts`, and counted with `src/avbd3d/dispatch-count.ts`). It is one command encoder, three clears, then **one
+compute pass**, one submit. B is the live body slots (`bodyCount`, fixed bodies included); J the joint slots; cap
+`bodyCapacity`; T = pow2(2 · cap), the grid's hash table; C the colour cap (colours in use + spares, adapted at
+readbacks); R the Jones-Plassmann rounds (4 to 32, adapted); I the iterations.
+
+| Pass | Dispatch size | Work scales with |
+|---|---|---|
+| clear grid heads | (2T + 1) words | **capacity** (skipped with `reuseManifolds`) |
+| clear manifold hash | pow2(2 · manifold capacity) words | **manifold storage** (≥ cap: its floor is max(4096, cap)) |
+| clear adjacency heads | (2 · cap + 1) words | **capacity** |
+| beginFrame, argsPrev, argsPairs, argsContacts | 1 workgroup each | fixed |
+| updateRefs, gridCount, gridScatter | ⌈B / 64⌉ | live bodies |
+| grid scan | T + 1 elements (3 dispatches) | **capacity** (a fixed-size table) |
+| hashInsert | indirect: last step's manifolds | actual manifolds |
+| findPairs | ⌈B / 64⌉; each thread walks 27 cells of its level, then every large body | live bodies × bodies per cell (+ large bodies) |
+| findFixedLarge | ⌈B / 64⌉, only with a dynamic coarse or large body | live bodies |
+| narrowphase | indirect: pairs | actual pairs |
+| degreeJoints, fillJoints, warmStartJoints | ⌈J / 64⌉ | joint slots (broken ones until released) |
+| degreeContacts, fillContacts | indirect: contacts | actual contacts |
+| adjacency scan | bodies when the adjacency was made + 1 (3 dispatches) | live bodies (every slot with fixed storage) |
+| sortAdjacency | ⌈B / 64⌉, insertion sort a body | live bodies × degree² |
+| colorCompact, colorMark, R rounds | ⌈B / 64⌉ each | live bodies |
+| colorCount, colorScatter | cap / 256 workgroups | **capacity** (threads past B return) |
+| colour histogram scan | 64 · cap / 256 + 1 elements (3 dispatches) | **capacity** |
+| colorStarts, argsColors | 1 | fixed |
+| warmStartBodies, updateVelocities | ⌈B / 64⌉ | live bodies |
+| primal, per iteration | **C dispatches**, one per colour (indirect: that colour's bodies) | dispatches: iterations × colour cap; work: actual bodies |
+| dual, per iteration | 1, indirect: joints + manifolds | actual constraints |
+| readCounters, readBodies, readJoints | a staging buffer made per call, a copy and a submit | counters; B · 160 B; J · JOINT_FLOATS · 4 B |
+| adapt() | CPU; reallocates only to grow | – |
+
+Nothing in a default step scales with *awake* bodies: there is no sleep unless `sleep` is set. The counted dispatches
+match 13 (collision) + 6 (adjacency; 8 with joints) + 9 + R (colouring) + 1 (pre-passes; 2 with joints) + I · (C + 1) + 1:
+- the pile at 7 iterations: 112 (C 9, R 12), 35 of them empty;
+- the collapse at 7 iterations: 125 (C 11, R 8), 21 empty; at 0 iterations: 41; at 14: 209.
+
+**Capacity changes no dispatch count and no measured time.** From 2048 to 65536, the counts, passes and clears stay the
+same; only the workgroups of the capacity-sized dispatches change (scans 33 → 591, colorCount and colorScatter 8 → 256).
+Interleaved (load 9 to 28):
+
+| Scene | 2048 | 4096 | 16384 | 65536 |
+|---|---|---|---|---|
+| collapse, 0 iterations (ms a step) | 1.922 | 1.916 | 1.922 | 1.889 |
+| collapse, 7 iterations | 5.082 | 5.053 | 5.070 | 5.123 |
+| pile, 0 iterations | 0.305 | 0.277 | 0.271 | 0.278 |
+
+The GPU phase times agreed across capacities within one step of the timer (65.5 µs). This agrees with three-destruction's M1 Pro
+result (4096 against 16384, no difference).
+
+**At 0 iterations the collapse building's step is its broadphase.**
+- 41 dispatches, 4 of them indirect. At the measured floors (`dispatch-floor.ts`, 100 in one pass: direct 1.1 µs host and
+  0.7–1.3 µs GPU each, indirect 7.5 µs host and 3.3 µs GPU) that is under 0.1 ms of host and GPU time.
+- The step is 2.8 ms (run on a live solver, the count switched every 10 steps), of which collision is 1.97 ms GPU.
+- Timed alone, `findPairs` is 1.69 ms of the 7-iteration step's 3.93 ms of kernel time.
+- The cause: `largestSmall` (`radii.ts`) takes the median radius (0.43 m: crates and wall blocks). More than 64 bodies are
+  above twice it (MAX_LARGE), so the 72 roof slabs (radius 2.83 m) stay "small" and size the cells: 5.66 m. Only the
+  ground is large. The fine level is not split either, because the largest moving body is a slab.
+- So all 1,908 bodies sit in 64 cells, about 30 to a cell, and each walks 27 cells: about 1.5 million candidate visits a
+  step (a CPU count from the start poses).
+- A per-dispatch floor would need 90–150 µs a dispatch to make 3.7–6.0 ms of 41 dispatches. The numbers do not support
+  it. They do support the broadphase: the 0-iteration step is 46% of the 7-iteration one here (2.83 against 6.18 ms), as
+  theirs is 38–61%.
+
+**At 7 iterations the rest is the colour chain.**
+- Each iteration adds C + 1 dispatches that wait on each other: 0.48 ms an iteration in the collapse (0 → 7 → 14
+  iterations: 2.83, 6.18, 9.55 ms; GPU solve 0, 2.95, 6.75). In the pile, 0.10 ms of GPU solve an iteration (1.44 ms
+  at 14) and 0.22 ms of the pipelined step (0.84 → 2.47 → 3.87 ms).
+- The spare colours run empty: 3 a iteration in the collapse (21 of 77 primal dispatches) and 5 in the pile (35 of 63).
+- **4× the bodies, in the pile:** 2,000 → 8,000 at 7 iterations, GPU +31% (run 1, load 33) and +32% (run 4, load 47),
+  with the same 112 dispatches. That is three-destruction's +32%: a large part of the step does not grow with bodies, the
+  chain of iterations × (C + 1) dependent dispatches and collision's fixed passes. It is not the empty-dispatch floor
+  alone: a pile solve dispatch averages about 10 µs (GPU solve 0.72 ms for 70 dispatches), against 1–3 µs empty.
+
+**Readbacks.**
+- A readback (counters, bodies and joints) and adapt() after every step cost **+0.15 to +0.59 ms** a step over the same
+  steps waited for without it (collapse, 7 iterations: the four capacities in run 3, the three option sets in run 4).
+- Waiting for each step at all costs more: 6.37 against 5.07 ms pipelined (run 3), the round trip with no overlap.
+- three-destruction's engine adds, a step: a second submit with two or three compute passes, whose `accumulate` and
+  `record` dispatches run over `manifoldCapacity` (not the manifold count); and a staging buffer made for each read.
+  The solver's own `read` also makes one per call.
+
+**What a user can set today** (M4 numbers, ratios only):
+- Read back and adapt every 10 steps instead of every step: −0.15 to −0.59 ms a step.
+- Fewer iterations: about 0.48 ms an iteration in the collapse (the building needs about 11 to stand; entries below).
+- `bodyCapacity`: no effect. Nothing to gain by lowering it.
+- `directPrimal` (and `directDual`): inconclusive here.
+  - Run 4 (load 54): pipelined 1.23× slower, GPU solve 2.88 → 4.52 ms; each step waited, 6.18 → 5.60 ms.
+  - Run 1 (load 31): pipelined 1.06× slower.
+  - It cuts host encoding (77 indirect primal dispatches become direct: about 0.5 ms of host time at Dawn's floors),
+    which matters most in a browser. Measure it on the M1 in the browser before using it.
+- Nothing settable changes the broadphase levels: `LARGE_FACTOR` and `MAX_LARGE` are constants.
+
+**A fine level from the median moving radius (measurement only, set from outside the solver).**
+- `fineFromMedian` puts the bodies up to 2 × the median moving radius (1,212 of them) in 1.336 m cells, and the rest in
+  the 5.66 m level. It uses uploadStatics' own formulas, written into the fields the params carry each step.
+- The pairs, manifolds and contacts are equal to the default's in **30 of 30 steps** in both scenes (from the same start,
+  in each of four runs).
+- Collapse: collision GPU 1.70 → 0.85 and 2.10 → 0.98 ms; the step 0.81–0.83× (three runs).
+- Pile: unchanged (one size class, no split).
+
+**Solver changes that would make the step follow live bodies, ranked** (guesses at size and risk; none made):
+1. **Broadphase levels for mixed sizes:** the fine level from the median moving radius, or a level per size class.
+   - Gain: measured above, −50% collision and −17 to −19% of the step on the collapse.
+   - Size: small (the target rule in uploadStatics, plus a pair-set test against the default on mixed sizes).
+   - Risk: low to medium. The two-level path already exists; pair order changes, so mixed-size trajectories (and any GPU
+     test pinned on one) move.
+2. **Stop the chain at the colours in use:** do not encode the spare colours' empty dispatches.
+   - Gain: up to 3–5 of every C + 1 dispatches an iteration.
+   - Size: medium.
+   - Risk: medium, since a contact formed between readbacks needs a spare colour. It needs a GPU-side bound, for
+     example the direct sizes' clamp.
+3. **Direct encoding by default** (`directPrimal`, `directDual`; bit-identical by construction): host time only.
+   - Size: small.
+   - Risk: low, but unmeasured where it matters (browser, M1), and slower here in one run.
+4. **Reuse readback staging buffers** in `GpuSolver3D.read`, and on three-destruction's side its read and peak passes.
+   - Size: small. Risk: low. Gain in a browser: unmeasured.
+5. **Size the capacity-sized passes by live bodies** (grid table and scan, colour count, scatter and scan, the three
+   clears).
+   - Measured: no gain up to 65536 here. It matters only for a large capacity with few bodies.
+6. **Compact per-slot passes to awake bodies** (with `sleep`): per the 2026-12-04 entry, this shows only from about
+   100,000 bodies.
+
+**Per-step GPU timing (their request 3).**
+- `GpuSolver3D.profileNextStep(callback)` already reports the four phases and the total from timestamp queries, and
+  three-destruction's demo uses it.
+- A profiled step is encoded as four passes, one a phase, instead of one.
+- Without `timestamp-query` the solver has no query set, and the callback is never called (their demo guards with a 500 ms
+  timeout).
+- A fallback without the feature can only be wall time to `onSubmittedWorkDone()`, an upper bound that includes queue
+  latency. Saying so (a `null` profile, or a returned `false`) would be an interface change; not made.
+- Per-dispatch timing exists only as a script tool (`scripts/dispatch-timer.ts`).
+
 ## 2026-12-05 — Hardening: a plastic joint's yield grows with its bend, yield·(1 + h·bend); at h = 2 the overload stops at 0.24 rad and a hit bends 0.234-0.238 on the reference and the GPU, and the portal frame holds twice the push it tore at (STE-3664, opt-in `hardening`)
 
 Source: the `ste-3664-hardening` branch, stacked on `ste-3753-portal-frame` (#318) and `ste-3753-hold-yield` (#314).
@@ -1247,6 +1396,9 @@ retaken:
 
 - `tests/solid-heightfields-variant.test.ts`: `SOLID_HEIGHTFIELDS` (true) and the default's column of its module
   pins, for the five variants with box, hull or capsule routines (the spheres-only one stays);
+  - Correction (2026-12-05, STE-3757): with part 2 (#313: a sphere's centre takes its column) the spheres-only
+    variant `[false, true]` is rewritten too (checked on the CPU: `heightfieldColumnsWGSL` changes its text), so its pin
+    would be retaken as well: all six variants, not five.
 - the World compile expectations built from `solidHeightfieldsWGSL` alone (not pins): `tests/heightfield.test.ts`
   (the box and hull, and capsule, tests' `expected`) and `tests/compound-variant.test.ts` (the heightfield one);
 - case 2 of `tests-gpu/heightfield-box-hull.gpu.test.ts` and `tests-gpu/heightfield-capsule.gpu.test.ts`: the
