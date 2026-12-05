@@ -66,6 +66,28 @@
 //   at dt 1/30 (a step's fall g·dt² is 10.9 mm) than at 1/60 (2.7 mm): at 1/30 the stop depth within 0.1 mm of 10 mm
 //   and a settle under 0.1 mm (#354: 0.05); at 1/60 a stop depth of 6.3-6.7 mm and a settle of 3.1-3.5 mm, (10 − d_stop)
 //   × 0.951 within 0.25 mm in every cell.
+//
+// heavy (item 2): the compounds page's L (examples/compounds-scene.ts KINDS.lBlock) at density 500, μ 0.6, on a floor of
+//   μ 0.5, dt 1/60, 10 iterations, placed 1 mm above it, rested 60 steps, pushed 2 m/s along +x with its history kept,
+//   moves 2.70 mm along the push after its stop (the first velocity along +x ≤ 0) on all three floors, with fresh
+//   contacts (#354). Scenes: World on the flat heightfield (as #354) and on a flat box floor; the CPU reference on a
+//   box floor with the same compound (World's shape, mass and moments; its pose turned +90° about x for z up); and the
+//   L at density 1 on the heightfield for contrast (#354: stale anchors, 8.66 mm). Readout per step from 2 before the
+//   stop to 30 after, then at +45, +60, +90, +120, +200, +300: the move along +x from the stop pose, the velocity along
+//   +x, the angular velocity, the angle turned since the stop, the contacts and how many lack a stick bit, and each
+//   contact's |λ_t|/(μ|λ_n|) (μ = √(0.6 × 0.5)).
+//   Candidates (stated before the run):
+//     rock: the stop is reached while the L is pitched by the braking friction at its base, and the pitch relaxes after
+//       it, carrying the centre forward or back: predicts angular velocity about z after the stop, a turn since the stop
+//       of order 2.70 mm / (the centre's height, about 0.13 m) ≈ 1.2°, and most of the 2.70 mm within about 30 steps.
+//     slide-on: the first velocity ≤ 0 is a sign flip in a rocking or bouncing motion, not the end of the slide:
+//       predicts contacts without stick bits at the cone (ratio ≈ 1) after the stop and the velocity changing sign
+//       again within a few steps.
+//     creep: a slow steady slide: predicts a steady velocity through +300 with contacts at the cone.
+//     margin: the L sinks toward the 10 mm margin depth at 1% a step (item 1) and its uneven footprint (the upright on
+//       one end) turns that sinking into motion along +x: predicts the move along +x accumulating as 1 − 0.99^k
+//       (about 26% by +30, 70% by +120, 95% by +300), with stick bits set and ratios inside the cone.
+//   My guess: rock. The CPU reference: the same, if the GPU follows its rules (upstream).
 
 import type { GpuContact } from '../src/avbd3d/gpu/solver.ts';
 import { BODY_FLOATS, B_POS, B_VEL } from '../src/avbd3d/gpu/layout.ts';
@@ -324,6 +346,87 @@ if (want('settle')) {
 if (want('gap')) {
   for (const [dt, it] of [[1 / 30, 10], [1 / 30, 40], [1 / 60, 10], [1 / 60, 40]]) {
     for (const floor of ['box floor', 'heightfield', 'mesh'] as Floor[]) console.log(showSettle(`gap, World ${floor} 1 mm above, dt 1/${Math.round(1 / dt)}, ${it} it`, await settleWorld(floor, dt, it, 0.001)));
+  }
+}
+
+// ---- heavy (item 2) ---------------------------------------------------------------------------------------------------
+
+/** One sample after a step: position, velocity, angular velocity, rotation, and the body's contacts. */
+type LSample = { p: V; v: V; w: V; q: V; contacts: { stick: boolean; ratio: number; n: number }[] };
+const qAngle = (a: V, b: V) => (2 * Math.acos(Math.min(1, Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]))) * 180) / Math.PI;
+const MU_L = Math.sqrt(0.6 * MU);
+
+function showL(name: string, run: LSample[], stop: number, along: V) {
+  const s0 = run[stop - 1];
+  const row = (k: number) => {
+    const s = run[k - 1];
+    const clear = s.contacts.filter((c) => !c.stick).length;
+    return `  ${k - stop >= 0 ? '+' : ''}${k - stop}: along ${mm(dot(sub(s.p, s0.p), along))} mm, v ${(dot(s.v, along) * 1000).toFixed(2)} mm/s, ω (${s.w.map((x) => x.toFixed(4)).join(', ')}), turned ${qAngle(s.q, s0.q).toFixed(4)}° from the stop, contacts ${s.contacts.length} (${clear} without stick), |λ_t|/(μ|λ_n|) ${s.contacts.map((c) => c.ratio.toFixed(2)).join(' ')}`;
+  };
+  const ks = [...Array.from({ length: 33 }, (_, i) => stop - 2 + i), stop + 45, stop + 60, stop + 90, stop + 120, stop + 200, stop + 300].filter((k) => k >= 1 && k <= run.length);
+  console.log(`${name} (stop at step ${stop} of the push):\n${ks.map(row).join('\n')}`);
+}
+
+async function heavyWorld(floor: 'heightfield' | 'box floor', density: number) {
+  const w = await World.create({ device: gpu, maxBodies: 8, sleep: false, dt: 1 / 60, iterations: 10, gravity: [0, -G, 0] });
+  try {
+    let top = 0;
+    if (floor === 'box floor') { w.addBox({ size: [30, 1, 4], position: [0, -0.5, 0], fixed: true, friction: MU }); top = 0; }
+    else w.addHeightfield({ heights: new Float32Array(129 * 129), rows: 129, columns: 129, size: [64, 64], friction: MU });
+    const { KINDS } = await import('../examples/compounds-scene.ts');
+    const L = w.addCompound({ parts: [...KINDS.lBlock], position: [-5, top + 0.101, 0.13], density, friction: 0.6 })!;
+    const slot = (L as unknown as { index: number }).index;
+    const shape = { shape: L.compound!.shape, mass: (L as unknown as { compound: { mass: number; moments: V } }).compound.mass, moments: (L as unknown as { compound: { mass: number; moments: V } }).compound.moments, p: [...(L as unknown as { state: { position: V } }).state.position], q: [...(L as unknown as { state: { rotation: V } }).state.rotation] };
+    for (let k = 0; k < 60; k++) w.step();
+    await w.read();
+    const raw = L as unknown as { index: number; state: { velocity: number[] } };
+    raw.state = { ...raw.state, velocity: [2, 0, 0] };
+    const rigid = (w as unknown as { rigid(b: Body): Rigid }).rigid(L);
+    w.solver.patchBody(raw.index, new Set(['velocity']) as never, rigid, { freshContacts: false });
+    const run: LSample[] = [];
+    let stop = 0;
+    for (let k = 1; k <= 400 && !(stop && k > stop + 300); k++) {
+      w.step();
+      await w.read();
+      const cs = (await w.solver.readContactList()).filter((c) => c.a === slot || c.b === slot);
+      run.push({ p: [...L.position], v: [...L.velocity], w: [...L.angularVelocity], q: [...L.rotation], contacts: cs.map((c) => ({ stick: c.stick, ratio: Math.hypot(c.lam[1], c.lam[2]) / (MU_L * Math.abs(c.lam[0]) || 1), n: c.lam[0] })) });
+      if (!stop && L.velocity[0] <= 0) stop = k;
+    }
+    return { run, stop, shape };
+  } finally {
+    w.destroy();
+  }
+}
+
+/** The same L in the CPU reference, z up, on a [100, 100, 1] box floor (top at z 0.5): World's pose turned +90° about x. */
+async function heavyRef(shape: Awaited<ReturnType<typeof heavyWorld>>['shape']) {
+  const { Compound } = await import('../src/avbd3d/ref/compound.ts');
+  const s = refSolver();
+  new Rigid(s, [100, 100, 1], 0, MU, [0, 0, 0]);
+  const h = Math.SQRT1_2, qx = [h, 0, 0, h];
+  const mul = (a: V, b: V) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+  const L = new Compound(s, shape.shape, shape.mass, shape.moments, 0.6, [shape.p[0], -shape.p[2], shape.p[1] + 0.5], mul(qx, shape.q));
+  for (let k = 0; k < 60; k++) s.step();
+  L.velocityLin.set([2, 0, 0]);
+  const run: LSample[] = [];
+  let stop = 0;
+  for (let k = 1; k <= 400 && !(stop && k > stop + 300); k++) {
+    s.step();
+    const ms = s.forces.filter((f): f is Manifold => f instanceof Manifold && (f.bodyA === L || f.bodyB === L));
+    run.push({ p: [...L.positionLin], v: [...L.velocityLin], w: [...L.velocityAng], q: [...L.positionAng], contacts: ms.flatMap((m) => m.contacts.map((c) => ({ stick: c.stick, ratio: Math.hypot(c.lambda[1], c.lambda[2]) / (MU_L * Math.abs(c.lambda[0]) || 1), n: c.lambda[0] }))) });
+    if (!stop && L.velocityLin[0] <= 0) stop = k;
+  }
+  return { run, stop };
+}
+
+if (want('heavy')) {
+  for (const [floor, density] of [['heightfield', 500], ['box floor', 500], ['heightfield', 1]] as const) {
+    const r = await heavyWorld(floor, density);
+    showL(`heavy, World ${floor}, L density ${density}`, r.run, r.stop, [1, 0, 0]);
+    if (floor === 'box floor') {
+      const c = await heavyRef(r.shape);
+      showL(`heavy, CPU reference box floor, L density ${density}`, c.run, c.stop, [1, 0, 0]);
+    }
   }
 }
 
