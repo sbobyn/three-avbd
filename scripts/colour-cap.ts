@@ -72,7 +72,19 @@
 // (contact storage grew between readbacks that a 30-step batch does not let land). The box pour and the pile now start
 // with per-body storage (pairs 8, manifolds 6, contacts 24), a scene change only; run again for those and the cloth.
 //
-//   node --experimental-transform-types --no-warnings scripts/colour-cap.ts [scenes]
+// Third run (2026-12-05, load averages 25-41: another session's work, not a quiet slot): no readback in any World of
+// any scene counted a clash; every growth was the spare test's. So the side of the trade the cap protects (bodies
+// deferred to the serial colour) was not seen. Added after it: a rule meant to clash, to measure that side, on the
+// scenes where the shipped cap overshot (compounds seed 2002, box pour seed 39, the cloth pile):
+//   tight     growth max(used + 1, cap + 1), shrink to used + 1 (one spare colour instead of three; the shipped tests).
+// Predictions, before its run: readbacks with clashes in the falling pours and the cloth (tens of bodies each), the
+// rounds doubling with them; its contacts differ from shipped (the colouring changes, so the order); time: fewer
+// colours save about 0.08-0.2 ms a step (the host cost per colour measured), the serial clashing colour costs more,
+// so the early windows 5-20% slower than shipped where it clashes, the same or faster where it does not.
+//
+//   node --experimental-transform-types --no-warnings scripts/colour-cap.ts [scenes] [rules]
+// `rules`: a comma list from shipped, copy, g2lit, g2, g1, fs, tight (default all but tight); shipped, copy and the A/A
+// are always run. `scenes` may also name compounds2002, boxes39.
 // `scenes`: a comma list of compounds, compoundsCcd, boxes, pile, cloth (default all).
 
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
@@ -182,7 +194,7 @@ async function cloth(): Promise<World> {
 
 // --- Rules -------------------------------------------------------------------------------------
 
-interface Rule { grow: (used: number, cap: number) => number; votes: number }
+interface Rule { grow: (used: number, cap: number) => number; votes: number; spare?: number }
 const RULES: Record<string, Rule | null> = {
   shipped: null,
   copy: { grow: (used, cap) => Math.max(used + COLOR_SPARE + 2, cap + 4), votes: 3 },
@@ -190,8 +202,10 @@ const RULES: Record<string, Rule | null> = {
   g2: { grow: (used, cap) => Math.max(used + COLOR_SPARE, cap + 2), votes: 3 },
   g1: { grow: (used, cap) => Math.max(used + COLOR_SPARE, cap + 1), votes: 3 },
   fs: { grow: (used, cap) => Math.max(used + COLOR_SPARE + 2, cap + 4), votes: 1 },
+  tight: { grow: (used, cap) => Math.max(used + 1, cap + 1), votes: 3, spare: 1 },
 };
-const ORDER = ['shipped', 'copy', 'g2lit', 'g2', 'g1', 'fs', 'A/A'];
+const chosen = (process.argv[3] ?? 'g2lit,g2,g1,fs').split(',').filter((r) => r in RULES && r !== 'shipped' && r !== 'copy');
+const ORDER = ['shipped', 'copy', ...chosen, 'A/A'];
 
 /** The solver's private fields the copy reads and writes (the same names; GpuSolver3D.adaptColors). */
 type Inner = {
@@ -213,7 +227,7 @@ function adaptWith(s: Inner, rule: Rule, counters: GpuCounters3D): void {
     s.shrinkVotes = 0;
   } else if (used + COLOR_SPARE + 2 < s.colorCap || s.colorRounds > minRounds) {
     if (++s.shrinkVotes >= rule.votes) {
-      s.colorCap = Math.min(MAX_COLORS, used + COLOR_SPARE);
+      s.colorCap = Math.min(MAX_COLORS, used + (rule.spare ?? COLOR_SPARE));
       s.colorRounds = Math.max(minRounds, s.colorRounds - 4);
       s.shrinkVotes = 0;
     }
@@ -314,7 +328,7 @@ async function run(label: string, make: () => Promise<World>): Promise<boolean> 
   }
   // Host ms inside step() by cap, and the shipped World's batches above its settled cap against those at it
   const host = (k: number) => [...watches[k].hostByCap.entries()].sort((a, b) => a[0] - b[0]).map(([cap, h]) => `${cap}: ${f3(h.ms / h.n)} (${h.n})`).join(', ');
-  console.log(`host ms per step() by cap (steps from 31): shipped ${host(0)}; g2 ${host(ORDER.indexOf('g2'))}; fs ${host(ORDER.indexOf('fs'))}`);
+  console.log(`host ms per step() by cap (steps from 31): ${['shipped', 'g2', 'fs', 'tight'].filter((r) => ORDER.includes(r)).map((r) => `${r} ${host(ORDER.indexOf(r))}`).join('; ')}`);
   const settled0 = watches[0].capAt[watches[0].capAt.length - 1];
   const hi: number[] = [], at: number[] = [];
   for (const t of [early, late]) t.from.forEach((s0, r) => {
@@ -337,3 +351,5 @@ if (scenes.includes('compoundsCcd')) for (const seed of [2000, 2002]) await scen
 if (scenes.includes('boxes')) for (const seed of [37, 38, 39]) await scene(`box pour 4,096, seed ${seed}`, () => boxes(seed));
 if (scenes.includes('pile')) for (const seed of [1, 2]) await scene(`pile 10,000, state ${seed}`, () => pile(seed));
 if (scenes.includes('cloth')) await scene('cloth pile, 8 sheets', cloth);
+if (scenes.includes('compounds2002')) await scene('compounds 2,000, seed 2002', () => compounds(2002, false));
+if (scenes.includes('boxes39')) await scene('box pour 4,096, seed 39', () => boxes(39));
