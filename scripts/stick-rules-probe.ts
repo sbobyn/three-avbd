@@ -138,6 +138,17 @@
 //        roll, if any, is now held too); b3 within 2% of the default (a sphere's first step down 6° is 2.1e-4 m, a
 //        capsule's 1.9e-4, both over ε, so neither is held), but marginal. Extra, not a bound: a sphere on 2° (first
 //        step 6.9e-5 m, under ε) is held at rest by R2: under 1 mm in 300 steps against over 1 m by default.
+// diag2 and R2 outcomes (2026-12-05):
+//   diag2  held: under R the capsule rolls sideways −1.9, −6.1, −6.3, −6.4 mm per window, spinning 0.0163 rad/s
+//        (1.09e-5 m a step at r); R kept 884 contact-steps, the last at step 557. Default: 0.000 sideways, no spin.
+//   R2   b1 MISSED: the capsule still creeps 0.751-0.753, 0.717, 0.708 mm per window in all four combinations.
+//        b3 held: within 0.013% (6°) of the default. The 2° sphere MISSED: not held, 2,587 mm against the default's
+//        2,587 (within 0.03%).
+//
+// diag3 (written 2026-12-05 before it ran): b1's capsule under R2 and A+R2, steps 601-2400: the anchors are kept in
+//   runs, and each run ends when the stick bit clears (R2: |C_t| reaches 1e-5 m, the lock-out again; A+R2: the rows
+//   reach the cone), not because the local point moved ε; the kept anchors' tangential C0 stays under 0.1 mm, so the
+//   creep is re-anchoring between runs.
 
 import { COLLISION_MARGIN, Rigid, STICK_THRESH } from '../src/avbd3d/ref/body.ts';
 import { Capsule, isCapsule } from '../src/avbd3d/ref/capsule.ts';
@@ -523,6 +534,39 @@ if (want('R2')) {
       console.log(`R2 b3 ${deg}° ${n}: sphere ${f(r.sphere, 2)} mm (${f((r.sphere / base.sphere - 1) * 100, 3)}%), capsule ${f(r.capsule, 2)} mm (${f((r.capsule / base.capsule - 1) * 100, 3)}%); default ${f(base.sphere, 2)} / ${f(base.capsule, 2)}`);
     }
   }
+}
+
+if (want('diag3')) {
+  for (const n of ['R2', 'A+R2']) under(R2[n], () => {
+    const s = solver(10);
+    const { tilt, at } = tilted(s, 6, 0.6);
+    new Capsule(s, 0.04, 0.15, 500, 0.6, at(0.041, -2), qmul(tilt, aboutZ(-Math.PI / 2)));
+    const kept = new WeakSet<Contact>();
+    const ends = { rolled: 0, cone: 0, inside: 0 };
+    let all = 0, keptN = 0, step = 0;
+    const runs: number[] = [], run = new Map<number, number>(), c0: number[] = [];
+    let mu = 0;
+    onMatch = (m, c, prev, moved, keep) => {
+      if (step <= 600) return;
+      mu = m.friction;
+      all++;
+      if (keep) { keptN++; kept.add(c); run.set(c.feature, (run.get(c.feature) ?? 0) + 1); return; }
+      if (run.has(c.feature)) { runs.push(run.get(c.feature)!); run.delete(c.feature); }
+      if (moved >= R2[n].eps!) ends.rolled++;
+      else if (Math.hypot(prev.lambda[1], prev.lambda[2]) >= INSIDE * mu * Math.abs(prev.lambda[0])) ends.cone++;
+      else ends.inside++;
+    };
+    for (step = 1; step <= 2400; step++) {
+      s.step();
+      if (step <= 600) continue;
+      const m = s.forces.find((x) => x instanceof Manifold) as Manifold;
+      for (const c of m.contacts) if (kept.has(c)) c0.push(Math.hypot(c.C0[1], c.C0[2]));
+    }
+    onMatch = null;
+    runs.sort((a, b) => a - b);
+    c0.sort((a, b) => a - b);
+    console.log(`diag3 ${n}, steps 601-2400: ${all} matched contact-steps, kept ${keptN}; not kept: local point moved ≥ ε ${ends.rolled}, last λ at ≥ 0.99 of the cone ${ends.cone}, last λ inside with the bit clear ${ends.inside}; ${runs.length} runs ended, length median ${runs[runs.length >> 1] ?? '-'}, max ${runs[runs.length - 1] ?? '-'}; kept anchors' |C0_t| median ${c0.length ? c0[c0.length >> 1].toExponential(2) : '-'} m, max ${c0.length ? c0[c0.length - 1].toExponential(2) : '-'}`);
+  });
 }
 
 if (bRan) console.log(`B's recomputation: λ_t inside the cone to ${bCheck.toExponential(2)} relative; bits the dual set otherwise than |C_t| < 1e-5 m: ${bChecked} of ${bRan}`);
