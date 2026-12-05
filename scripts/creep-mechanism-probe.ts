@@ -105,6 +105,9 @@
 //   Added 2026-12-05 after the first run, which found no table moving more than 10 mm where #362's drift found 155 in
 //   the same window: the movers by kind (> 1 mm, > 10 mm), and the same pour again reading every 10 steps (`await
 //   World.read()`, as #362's drift did) besides the default (no read but at steps 1,800 and 2,400). No prediction.
+//   Added after the second run, which found nothing moving in the first pass: the counters at step 1,800 (the
+//   overflow guard's held steps: storage grows only from a counters readback landing between steps,
+//   overflow-guard.ts). No prediction.
 //
 // ref (stated before the run): the CPU reference (src/avbd3d/ref) has capsules and compounds but no heightfield or mesh,
 //   and no contact reuse (each step's manifold is collided afresh; anchors kept only while stuck and not rolling,
@@ -464,11 +467,14 @@ for (const every of want('pile') ? [0, 10] : []) {
   try {
     let ms: Manifold[] = [];
     let at: Float32Array | null = null;
+    let counters = '';
     for (let step = 1; step <= END; step++) {
       w.step();
       if (every && step % every === 0 && step !== T) await w.read();
       if (step === T) {
         ms = await readManifolds(w, (a, b) => indexOf.has(a) || indexOf.has(b));
+        const c = await w.solver.readCounters(), sv = w.solver as unknown as Internals;
+        counters = `manifolds ${c.manifolds} of ${sv.manifoldCapacity}, contacts ${c.contacts} of ${sv.contactCapacity}, overflow ${c.overflow}, overflowing steps ${c.overflowSteps ?? '-'}, held steps ${c.heldSteps ?? '-'}`;
         await w.read();
         at = new Float32Array(pile.flatMap((b) => Array.from(b.position)));
       }
@@ -490,6 +496,7 @@ for (const every of want('pile') ? [0, 10] : []) {
       s.by.set(other, (s.by.get(other) ?? 0) + weight);
     }
     console.log(`pile, the pour of ${pile.length}, ${every ? `read every ${every} steps` : 'read at steps 1,800 and 2,400 only'}, contacts at step ${T}, moves ${T}-${END}:`);
+    console.log(`  counters at step ${T}: ${counters}`);
     for (const kind of [...new Set(kinds)]) {
       const own = pile.map((_, i) => i).filter((i) => kinds[i] === kind);
       console.log(`  ${kind}: ${own.length}; > 1 mm ${own.filter((i) => move[i] > 1).length}, > 10 mm ${own.filter((i) => move[i] > 10).length}, median ${f(median(own.map((i) => move[i])), 3)} mm`);
