@@ -70,6 +70,13 @@ function rng(seed: number) {
   };
 }
 
+/** FNV-1a of float bits: a run's state, printed so repeated runs can be compared bit for bit. */
+function hash(...arrays: Float32Array[]): string {
+  let h = 0x811c9dc5;
+  for (const a of arrays) for (const x of new Uint32Array(a.buffer, a.byteOffset, a.length)) h = Math.imul(h ^ x, 16777619) >>> 0;
+  return h.toString(16).padStart(8, '0');
+}
+
 /** Masses ρV₀/4 from each tet a corner of, at rest positions `rest`. */
 function masses(rest: ArrayLike<number>, tets: ArrayLike<number>): Float64Array {
   const m = new Float64Array(rest.length / 3);
@@ -128,8 +135,11 @@ function seeded(device: GPUDevice, ref: Solver): GpuSolver3D {
   return gpu;
 }
 
+const parityStates: string[] = [];
+
 async function particleDiff(gpu: GpuSolver3D, ref: Solver): Promise<number> {
   const particles = await gpu.readParticles();
+  parityStates.push(hash(particles));
   let d = 0;
   ref.bodies.forEach((b, i) => {
     const o = (gpu.gpuIndex(i) - gpu.particleBase) * BODY_FLOATS + B_POS;
@@ -167,7 +177,7 @@ gpuTest('tet: seeded single steps of a deformed cube, one tet inverted, match th
     worst = Math.max(worst, pose);
     gpu.destroy();
   }
-  console.log(`tet parity: pose ≤ ${worstOne.toExponential(2)} m after one step, ≤ ${worst.toExponential(2)} m over two; corner tet J ${corner.volumeRatio().toFixed(4)} at frame ${frame}`);
+  console.log(`tet parity: pose ≤ ${worstOne.toExponential(2)} m after one step, ≤ ${worst.toExponential(2)} m over two; corner tet J ${corner.volumeRatio().toFixed(4)} at frame ${frame}; state ${hash(Float32Array.from(parityStates, (h) => parseInt(h, 16)))}`);
 });
 
 // World envelopes ---------------------------------------------------------------------------------
@@ -219,6 +229,7 @@ gpuTest('tet: a single tet and the lattice cube at rest stay at rest (World)', a
     const start = body.set.positions;
     await steps(world, 100);
     const now = body.set.positions;
+    const state = hash(now, body.set.velocities);
     let moved = 0;
     for (let i = 0; i < now.length; i++) moved = Math.max(moved, Math.abs(now[i] - start[i]));
     // The centroid's drift as a steady acceleration, 2d/t² (a lone tet's, recorded: docs/FINDINGS.md)
@@ -231,7 +242,7 @@ gpuTest('tet: a single tet and the lattice cube at rest stay at rest (World)', a
     const acceleration = (2 * Math.sqrt(drift)) / (100 / HZ) ** 2;
     const held = world.contactStorage.heldSteps;
     world.destroy();
-    console.log(`tet rest (${which}, World): largest move over 100 steps ${moved.toExponential(2)} m, centroid drift as an acceleration ${acceleration.toExponential(2)} m/s²; ${held ?? 0} steps held${which === 'tet' ? ' (bound 1e-6 m missed and recorded: logged, not asserted)' : ''}`);
+    console.log(`tet rest (${which}, World): largest move over 100 steps ${moved.toExponential(2)} m, centroid drift as an acceleration ${acceleration.toExponential(2)} m/s²; ${held ?? 0} steps held${which === 'tet' ? ' (bound 1e-6 m missed and recorded: logged, not asserted)' : ''}; state ${state}`);
     if (which === 'cube') assert.ok(moved <= 1e-6, `${which}: moved ${moved}`);
   }
 });
@@ -253,9 +264,10 @@ gpuTest('tet: a stretched and a compressed cube return to rest volume (World)', 
       if (k > n - HZ / 2) tail = Math.max(tail, Math.abs(volume(body.set.positions, body.tets) / body.restVolume - 1));
     });
     const end = Math.abs(volume(body.set.positions, body.tets) / body.restVolume - 1);
+    const state = hash(body.set.positions, body.set.velocities);
     const held = world.contactStorage.heldSteps;
     world.destroy();
-    console.log(`tet cube ${name} (World): volume ${start.toFixed(3)} of rest at release, off by ${(100 * end).toExponential(2)}% at 2 s, at most ${(100 * tail).toExponential(2)}% over the last 0.5 s; ${held ?? 0} steps held`);
+    console.log(`tet cube ${name} (World): volume ${start.toFixed(3)} of rest at release, off by ${(100 * end).toExponential(2)}% at 2 s, at most ${(100 * tail).toExponential(2)}% over the last 0.5 s; ${held ?? 0} steps held; state ${state}`);
     assert.ok(end <= 0.01, `${name}: ${end} at 2 s`);
     assert.ok(tail <= 0.02, `${name}: ${tail} over the last 0.5 s`);
   }
@@ -271,8 +283,9 @@ gpuTest('tet: an inverted and a flattened tet recover (World)', async (device) =
     const start = ratio();
     await steps(world, 2 * HZ);
     const j = ratio();
+    const state = hash(body.set.positions, body.set.velocities);
     world.destroy();
-    console.log(`tet ${name} (World): J ${start.toFixed(5)} at release, ${j.toFixed(5)} after 2 s`);
+    console.log(`tet ${name} (World): J ${start.toFixed(5)} at release, ${j.toFixed(5)} after 2 s; state ${state}`);
     assert.ok(j > 0 && Math.abs(j - 1) <= 0.05, `${name}: J ${j}`);
   }
 });
@@ -318,8 +331,9 @@ gpuTest('tet: a cube dropped on a fixed box settles, keeping its volume (World, 
   const sag = SIDE - (meanY(CELLS) - meanY(0));
   const counters = await world.solver.readCounters();
   const held = world.contactStorage.heldSteps;
+  const state = hash(p, body.set.velocities);
   world.destroy();
-  console.log(`tet cube drop (World, fixed box): fastest particle over the last 0.25 s ${tailSpeed.toExponential(2)} m/s, volume loss ${(100 * loss).toFixed(3)}%, smallest J ${minJ.toFixed(4)}, deepest into the box over all steps ${(1e3 * deepest).toFixed(3)} mm (bound 1 mm missed and recorded: logged, not asserted; one radius of travel a step at landing, no particle CCD), lowest centre over the last 0.5 s ${(1e3 * restingDepth).toFixed(3)} mm below the box top (bound ${(1e3 * restingBound).toFixed(3)} mm, margin ${(1e3 * margin).toFixed(1)} mm), fastest over the last 0.5 s ${restingSpeed.toExponential(2)} m/s, sag ${(1e3 * sag).toFixed(3)} mm against ρgh²/(2E) ${((1e3 * RHO * 10 * SIDE * SIDE) / (2 * E)).toFixed(3)} mm; overflow ${counters.overflow}, ${held ?? 0} steps held`);
+  console.log(`tet cube drop (World, fixed box): fastest particle over the last 0.25 s ${tailSpeed.toExponential(2)} m/s, volume loss ${(100 * loss).toFixed(3)}%, smallest J ${minJ.toFixed(4)}, deepest into the box over all steps ${(1e3 * deepest).toFixed(3)} mm (bound 1 mm missed and recorded: logged, not asserted; one radius of travel a step at landing, no particle CCD), lowest centre over the last 0.5 s ${(1e3 * restingDepth).toFixed(3)} mm below the box top (bound ${(1e3 * restingBound).toFixed(3)} mm, margin ${(1e3 * margin).toFixed(1)} mm), fastest over the last 0.5 s ${restingSpeed.toExponential(2)} m/s, sag ${(1e3 * sag).toFixed(3)} mm against ρgh²/(2E) ${((1e3 * RHO * 10 * SIDE * SIDE) / (2 * E)).toFixed(3)} mm; overflow ${counters.overflow}, ${held ?? 0} steps held; state ${state}`);
   assert.ok(finite, 'finite');
   assert.ok(tailSpeed < 1e-2, `speed ${tailSpeed}`);
   assert.ok(loss <= 0.03, `volume loss ${loss}`);
@@ -353,8 +367,9 @@ gpuTest('tet: TetElements disabled, enabled again and removed (World)', async (d
   start = other.set.velocities;
   await steps(world, HZ / 2);
   const removed = largestMove(other.set.velocities, start);
+  const state = hash(body.set.positions, other.set.positions, other.set.velocities);
   world.destroy();
-  console.log(`tet handles (World): disabled, moved ${disabled.toExponential(2)} m in 0.5 s; enabled again, volume off rest by ${(100 * recovered).toExponential(2)}% 1.5 s later; removed, velocity changed by ${removed.toExponential(2)} m/s in 0.5 s`);
+  console.log(`tet handles (World): disabled, moved ${disabled.toExponential(2)} m in 0.5 s; enabled again, volume off rest by ${(100 * recovered).toExponential(2)}% 1.5 s later; removed, velocity changed by ${removed.toExponential(2)} m/s in 0.5 s; state ${state}`);
   assert.ok(disabled <= 1e-6, `disabled: moved ${disabled}`);
   assert.ok(recovered <= 0.01, `enabled again: ${recovered}`);
   assert.ok(removed <= 1e-6, `removed: velocity changed by ${removed}`);
