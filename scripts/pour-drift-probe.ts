@@ -2,7 +2,7 @@
 // (docs/FINDINGS.md 2026-12-05 "What keeps the pour moving"). Measurement only: no solver change. Headless Dawn on the
 // M4 Max only; poses, velocities, contact records and energies, no timings.
 //
-//   node --experimental-transform-types --no-warnings scripts/pour-drift-probe.ts [drift] [jack]
+//   node --experimental-transform-types --no-warnings scripts/pour-drift-probe.ts [drift] [jack] [small]
 //
 // Each part's candidates and predictions were written in this header before the part first ran (the commit that adds
 // a part precedes its run); results and misses are in docs/FINDINGS.md 2026-12-05 "The pour's surface drift".
@@ -57,6 +57,20 @@
 //     something else: the pair's energy rising with none of the above.
 //   My guess: a speculative point (ccd changes the pour only through its CCD contacts and the jack's jump appeared
 //   only with ccd on), the pair gaining energy over the step.
+//
+// small (question 1's smallest scene, added 2026-12-05 after drift's run, which found steady downhill creep, (c)): single
+//   bodies, far apart, on a fixed 40 × 1 × 40 box plane turned θ about z, and on a flat 64 m heightfield (129² samples)
+//   tilted θ by its heights; θ 6°, 12° (the movers' median path, d_y/|d| = −0.21) and 17°; each surface μ 0.6. Bodies,
+//   each placed 1 mm above the surface turned with it: a plain 0.3 m box (density 500), a compound of that one box,
+//   and the pour's table, chair, L-block and jack (density 500, μ 0.6, as the pour). World defaults, dt 1/60, 10
+//   iterations, sleep off. Readout per body: the move downhill and along the normal over steps 600-1,200, 1,200-1,800
+//   and 1,800-2,400 (mm), and over 1,800-2,400 against 600-1,200.
+//   Creep: downhill at least 1 mm in each window and the last against the first 0.5-2.
+//   Predictions (stated before the run): #357's box on a 20° box plane moved 0.01 mm along it, so the plain box on the
+//   box plane does not creep (under 0.1 mm a window) at any θ. My guess: the creep is the heightfield's (the
+//   geometry path's contacts), not the compounds': every body creeps on the heightfield at 12°, 5-20 mm a window
+//   (the pour's movers: median 12.4-13.6 mm), more at 17° than at 6°, and none on the box plane. The alternative,
+//   compound-specific: the compounds creep on both surfaces and the plain box on neither.
 
 import { buildCompounds, COUNTS, groundHeight, groundHeights, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_RA, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
@@ -289,6 +303,63 @@ async function jackRun(name: string, extra: Record<string, unknown>) {
 
 if (want('jack')) {
   if (await jackRun('jack, ccd: true', { ccd: true })) await jackRun('jack, ccd: true and ccdTurnCompounds: true (comparison)', { ccd: true, ccdTurnCompounds: true });
+}
+
+// ---- small ------------------------------------------------------------------------------------------------------------
+
+if (want('small')) {
+  const { KINDS } = await import('../examples/compounds-scene.ts');
+  type Spec = { name: string; lowest: number; add: (w: World, position: [number, number, number], rotation: [number, number, number, number]) => { position: ArrayLike<number> } | null };
+  const box = { shape: 'box' as const, size: [0.3, 0.3, 0.3] as [number, number, number] };
+  const specs: Spec[] = [
+    { name: 'plain box', lowest: 0.15, add: (w, position, rotation) => w.addBox({ size: [0.3, 0.3, 0.3], position, rotation, density: 500, friction: MU }) },
+    { name: 'one-box compound', lowest: 0.15, add: (w, position, rotation) => w.addCompound({ parts: [box], position, rotation, density: 500, friction: MU }) },
+    { name: 'table', lowest: 0, add: (w, position, rotation) => w.addCompound({ parts: [...KINDS.table], position, rotation, density: 500, friction: MU }) },
+    { name: 'chair', lowest: 0, add: (w, position, rotation) => w.addCompound({ parts: [...KINDS.chair], position, rotation, density: 500, friction: MU }) },
+    { name: 'L-block', lowest: 0.1, add: (w, position, rotation) => w.addCompound({ parts: [...KINDS.lBlock], position, rotation, density: 500, friction: MU }) },
+    { name: 'jack', lowest: 0.245, add: (w, position, rotation) => w.addCompound({ parts: [...KINDS.jack], position, rotation, density: 500, friction: MU }) },
+  ];
+  for (const surface of ['box plane', 'heightfield'] as const) {
+    for (const deg of [6, 12, 17]) {
+      const th = (deg * Math.PI) / 180;
+      const w = await World.create({ device: gpu, maxBodies: 16, sleep: false, dt: 1 / 60, iterations: 10, gravity: [0, -G, 0] });
+      try {
+        // Box plane turned +θ about z: up (−sin, cos, 0), downhill (−cos, −sin, 0). Heightfield y = −x tan θ: up (sin, cos, 0), downhill (cos, −sin, 0).
+        const s = surface === 'box plane' ? -1 : 1;
+        const up = [s * Math.sin(th), Math.cos(th), 0], down = [s * Math.cos(th), -Math.sin(th), 0];
+        const rot: [number, number, number, number] = [0, 0, Math.sin((-s * th) / 2), Math.cos((-s * th) / 2)];
+        let top: (x: number) => number;
+        if (surface === 'box plane') {
+          w.addBox({ size: [40, 1, 40], position: [0, 0, 0], rotation: [0, 0, Math.sin(th / 2), Math.cos(th / 2)], fixed: true, friction: MU });
+          top = () => 0.5;
+        } else {
+          const n = 129, size = 64, heights = new Float32Array(n * n);
+          for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) heights[i * n + j] = -((j / (n - 1) - 0.5) * size) * Math.tan(th);
+          w.addHeightfield({ heights, rows: n, columns: n, size: [size, size], friction: MU });
+          top = (x) => -x * Math.tan(th) * Math.cos(th);
+        }
+        const bodies = specs.map((sp, k) => {
+          const z = (k - 2.5) * 4;
+          // A point on the surface (the plane through the origin along `up`, offset `top` along it), then lowest + 1 mm out
+          const base = surface === 'box plane' ? up.map((u) => u * top(0)) : [0, 0, 0];
+          const p = [0, 1, 2].map((i) => base[i] + up[i] * (sp.lowest + 0.001) + (i === 2 ? z : 0)) as [number, number, number];
+          return sp.add(w, p, rot);
+        });
+        const at = new Map<number, V[]>();
+        for (let step = 1; step <= 2400; step++) {
+          w.step();
+          if (step % 600 === 0) { await w.read(); at.set(step, bodies.map((b) => Array.from(b!.position))); }
+        }
+        console.log(`small, ${surface}, ${deg}°:`);
+        specs.forEach((sp, k) => {
+          const win = [600, 1200, 1800].map((w0) => { const d = [0, 1, 2].map((i) => at.get(w0 + 600)![k][i] - at.get(w0)![k][i]); return { down: dot(d, down) * 1000, normal: dot(d, up) * 1000 }; });
+          console.log(`  ${sp.name}: downhill ${win.map((x) => f(x.down, 3)).join(', ')} mm, along the normal ${win.map((x) => f(x.normal, 3)).join(', ')} mm (600-1,200, 1,200-1,800, 1,800-2,400); last against first ${f(win[2].down / win[0].down)}`);
+        });
+      } finally {
+        w.destroy();
+      }
+    }
+  }
 }
 
 process.exit(0);
