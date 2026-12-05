@@ -2,6 +2,89 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — CCD cost on a quiet GPU: the turn check (#293) costs 2.0% a step while the box pour falls and 0.8% on the mesh pour; the mover turn (#296) adds 0.3 points falling (within the A/A control), and its settled rows differ because each arm settles its own pile (STE-3746)
+
+Source: the quiet-slot runner (`scripts/quiet-slot.ts`) on `main` at `fa8b99e`, invocation 1 of 3. The JSON is
+`docs/measurements/quiet-slot-ccd-2026-12-05-invocation1-4-rounds-aborted-in-round-4.json`. In it, `<scratch>`
+stands for the session's scratch directory and `~` for the home directory. M4 Max, Dawn (`apple · metal-3`) only;
+nothing here is a claim for an M1 or a GTX 1080.
+
+**What was run.** `scripts/ccd-cost.ts` from `8c2af4d` (#306) was run against three arms, each a detached checkout
+holding an untracked copy of the script:
+
+| Arm | Commit | What it is |
+|---|---|---|
+| A | `fcccd86` | before the turn check |
+| B | `c6978c8` | #293, the turn check |
+| C | `9ec6da7` | #296, the mover turn |
+
+- **Script arguments:** `2 5 box,mesh`, that is `minSpeed` 2 and 5 rounds of 3 batches of 30 steps per World.
+- **What each run times:** its own off and CCD Worlds in lockstep:
+  - falling, from step 30;
+  - settled, once every body is under 5 cm/s.
+- **Order:** each round runs A, B and C (rotated), then A′, which is A again as the A/A control.
+- **Rows:** a run's two Worlds share a row per phase. "of off" in the script's table is the CCD World over the off
+  World in the same process.
+
+**Conditions.**
+- **GPU:** at start, peak and end of every complete run, 0 other GPU processes (polled every second).
+- **Held steps:** 0 in every row, lead-in and timed.
+- **CPU load:** another worker's CPU tests had been paused. Load averages (1, 5 and 15 min) were 4.70 / 13.91 /
+  29.10 at the start and 5.51 / 6.91 / 18.32 at the end, decaying from the earlier gates.
+
+**Results.** Four complete rounds, plus round 4's A and B (B/A takes 5 rounds, the rest 4).
+- The CCD World's ms per step is the median over rounds.
+- Each arm's ratio is to A in the same round: the median, with the range over rounds in brackets.
+- The off Worlds match across arms within 0.4%: B/A 0.997-1.003, C/A 1.000-1.002 and A′/A 0.998-1.001 (medians).
+
+| Scene, phase | CCD ms/step A / B / C / A′ | B/A (#293) | C/A | C/B (#296) | A′/A |
+|---|---|---|---|---|---|
+| box pour, falling | 2.953 / 3.009 / 3.018 / 2.962 | **1.020** [1.018-1.021] | 1.024 [1.018-1.025] | **1.003** [1.000-1.007] | 1.003 [0.999-1.009] |
+| box pour, settled | 2.590 / 2.650 / 2.693 / 2.591 | 1.023 [1.022-1.027] | 1.039 [1.035-1.042] | 1.016 [1.012-1.019] | 1.000 [0.997-1.003] |
+| mesh pour, falling | 5.716 / 5.762 / 5.799 / 5.718 | **1.008** [1.008-1.010] | 1.015 [1.010-1.020] | **1.007** [1.002-1.010] | 1.001 [0.998-1.006] |
+| mesh pour, settled | 5.482 / 5.497 / 5.389 / 5.480 | 1.002 [1.002-1.003] | 0.982 [0.981-0.985] | 0.981 [0.979-0.983] | 1.000 [0.998-1.001] |
+
+- **The turn check (#293) while the pours fall:** +2.0% a step on the box pour (+0.056 ms) and +0.8% on the mesh pour
+  (+0.046 ms). Both are outside the A/A control in every round.
+  - This is the paired ratio that the loaded runs could not resolve against 2%. The box pour meets 2% at its median
+    (1.0197), with rounds from 1.0175 to 1.0210.
+- **The mover turn (#296) while the pours fall, against B:**
+  - box pour: +0.3% (1.000-1.007), inside the A/A control's range (−0.001 to +0.009), so too small to resolve here;
+  - mesh pour: +0.7% (0.002-0.010).
+  - It does not reproduce the loaded run's 1.027 against 1.006. That run timed the settled box pour, not the falling one.
+- **Settled rows compare different piles.** Each arm's CCD World follows its own trajectory, the same in every round.
+  - The settled states differ: B's box pour comes to rest by step 1,500, A's and C's by 900.
+  - Contacts in the timed window differ by up to 1.6%: box pour 27,410 / 27,587 / 27,412; mesh pour 27,366 / 27,805 /
+    27,629.
+  - So B's +2.3% and C's +3.9% settled on the box pour, and C's −1.8% on the mesh pour, are the cost of each arm's
+    own pile at rest, not of the pass alone.
+  - The pass alone, timed on one World in one state, was measured earlier: within 0.5% of 1 for the turn check
+    ("CCD turn check", the correction's table).
+- **C against B is #296 alone on the default CCD path.** `c6978c8..9ec6da7` also holds `ff42a74` and `d82fb52`.
+  - `ff42a74` (#294) touches only the CPU reference (`src/avbd3d/ref/tet.ts`), a CPU test and docs.
+  - `d82fb52` (#295, `joints.alignHinges`) changes `wgsl-joint-tuning.ts` only under the option: a solver without
+    tuning compiles the module it did, byte for byte. In `solver.ts` and `world.ts` it changes a doc comment and an
+    options type.
+  - `src/avbd3d/gpu/wgsl-ccd.ts` changes only in #296.
+  - Neither pour has a joint.
+
+**Not measured.**
+- **Invocation 2** (the box pour, 15 more rounds): dropped by lead decision, because the spread above (each arm's
+  falling CCD row within about 0.02 ms over the rounds) makes more rounds unnecessary.
+- **Invocation 3** (`scripts/tet-measure.ts scale`, 5 runs, the soft-body cubes within 16 ms on `fa8b99e`): owed. The
+  slot ended before it ran.
+
+**Lesson from the three attempts.**
+- The runner aborts on any process whose command names `node` or `pnpm` with `--test`, `tests-gpu`, a bench or a
+  script. That includes CPU tests, and a `ps | grep` quiet check that spells those words. So a slot needs every
+  session on the machine silent, including the launcher's own other shell commands.
+- The three stops were:
+  - a CPU test run (`tests/joints.test.ts`, then the CPU suite);
+  - an agent shell whose command could not be read;
+  - another project's `pnpm check`.
+- **Follow-up, not done:** record 400 characters of each command instead of 160. In the second stop the first 160
+  were all the shell wrapper, so a quiet check could not be told from real work.
+
 ## 2026-12-04 — The tet stress from the displacement gradient: a lone tet at rest moves 0 m under every position precision; forming P first had fixed only f32; one-step parity and three precision cells missed bounds pinned to slice 2's own figures (STE-3658, slice 3 item 1)
 
 Source: branch `ste-3658-tet-slice3` from `main` at `e4edc36`, merged with `main` at `487f6db`. M4 Max, Dawn/Metal
@@ -1005,6 +1088,14 @@ Every new-over-old median is still inside its A/A spread, so the settled cost is
 against an A/A median of 1.006, is the row to repeat on a quiet GPU. `scripts/ccd-cost.ts` is now fixed: the entry "Step
 loops that never let a readback land".
 
+**Resolved (2026-12-05, STE-3746 quiet slot).** On a quiet GPU, paired with an A/A control (0 other GPU processes,
+held 0), the mover turn against the turn check (`9ec6da7` over `c6978c8`) costs:
+- **falling:** +0.3% a step on the box pour, within the control's −0.1 to +0.9%, and +0.7% on the mesh pour;
+- **settled:** +1.6% on the box pour and −1.9% on the mesh pour, on each arm's own pile at rest (the piles differ).
+
+This replaces the unresolved (e) table and the re-measured table above, including the box pour's 1.027 against 1.006
+(entry "CCD cost on a quiet GPU").
+
 ## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs; the settle bound is missed with `exactSpin` (12 of 24 runs against a limit of 11), and the option ships as an opt-in by lead decision with that limit stated (STE-3745)
 
 Source: `main` at `f6d8fd5` for the 8-run measurements, `fcccd86` for the 24-run bound; branch `ste-3745-align-hinges`.
@@ -1289,6 +1380,14 @@ which was measured at `58b0634`, before #281 and #283.
   that qualify (turn × bounding radius above 2 m/s × dt, read from the body buffer each step, steps 31-150): a median
   of 0.12% of the 4,096 boxes and hulls a step in the mesh pour and 0.07% in the box pour, at most 13.45% and 13.21%;
   in steps 31-60, medians of 10.57% and 9.94%. Under the first form every falling body qualified.
+
+  **Resolved (2026-12-05, STE-3746 quiet slot).** On a quiet GPU, paired with an A/A control (0 other GPU processes,
+  held 0), the turn-only form's falling-phase cost is +2.0% a step on the box pour (1.018-1.021 over 5 rounds; A/A
+  0.999-1.009) and +0.8% on the mesh pour (1.008-1.010; A/A 0.998-1.006). Against 2%, the box pour's median is
+  1.0197, with rounds from 1.0175 to 1.0210. These figures are `c6978c8` over `fcccd86`, the two arms' CCD Worlds.
+  - They replace the loaded paired table above (0.919-1.081, "the bound is not confirmed").
+  - The first form's 1.1-2.9% and the settled rows (within 0.5%) stand.
+  - Entry "CCD cost on a quiet GPU".
 
 **Not covered:** spheres, capsules, sails and compounds (no corners: they keep the centre's sweep), two dynamic
 bodies, and a corner that ends the step past the plane after starting deeper than the margin. A push can leave a body
