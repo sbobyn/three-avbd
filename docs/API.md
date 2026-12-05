@@ -1214,6 +1214,9 @@ preparation API also include the reference utilities they depend on.
 - **`three-avbd/advanced`**: the escape hatch. It exports `GpuSolver3D` (with the reference
   `Solver`, `Rigid` and `sphere` it's seeded from), the body and joint buffer layout, the contact and manifold record layout and the counters, hull shapes (`hull`, `convexHull`, `hullFromTriangles`), a decoder for a joint read back (`decodeJoint`), and the device and buffers of a `World`, for people writing their own compute
   passes over the bodies (the voxel city's blast shader). No stability promise in 0.x.
+  **Sails (unreleased, 2026-12-04, STE-3750; additive):** `sail(body)` marks a thin reference box as a sail, which the
+  solver's wind (`params.windSpeed`, `windAngle`, `windGust`) pushes on its local z faces, and `SHAPE_SAIL` (2) is
+  that body's `angVel.w` tag in the body record.
   **Buffer descriptor (added after 0.4.0, 2026-12-03, STE-3648; additive, no existing name
   changed):** `SOLVER_BUFFERS_3D` (one row per solver buffer: GPU label, record fields, size
   formula, usage, ping-pong, replaced-on-growth, stage access, `stable` or `internal`), the record

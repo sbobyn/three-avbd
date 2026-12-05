@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `three-avbd/advanced` exports `sail(body)` and `SHAPE_SAIL`: mark a reference box as a sail the solver's wind pushes, and read its body-record tag (STE-3750).
+
 ## 0.4.0-rc.1 (2026-12-04, pre-release)
 
 This pre-release adds capsules, compounds, static meshes, heightfields, particles and cloth, hinges and joint limits, island sleeping, save/restore, scene loading and opt-in continuous collision to the 0.3.0 rigid-body solver. Several defaults changed, so a 0.3.0 scene can give different results without code changes; read "Changed defaults" and "Breaking changes" before upgrading. It is built from `main`, about 300 commits after 0.3.0. `latest` stays at 0.3.0 until 0.4.0 is released.
