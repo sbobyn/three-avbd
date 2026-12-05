@@ -186,8 +186,10 @@ export class Manifold extends Force {
     const bodyA = this.bodyA!;
     const bodyB = this.bodyB;
     const basis = this.basis;
-    rotate(rAWorld, this.rolling ? bodyA.initialAng : bodyA.positionAng, c.rA);
-    rotate(rBWorld, this.rolling ? bodyB.initialAng : bodyB.positionAng, c.rB);
+    // Opt-in (Solver.stepStartArms): every contact's arms at the step-start rotation, as a rolling pair's
+    const start = this.rolling || this.solver.stepStartArms;
+    rotate(rAWorld, start ? bodyA.initialAng : bodyA.positionAng, c.rA);
+    rotate(rBWorld, start ? bodyB.initialAng : bodyB.positionAng, c.rB);
 
     // Taylor series approximation of C(x) (Sec. 4)
     negm(jBLin, basis);

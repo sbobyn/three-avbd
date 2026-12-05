@@ -1,7 +1,8 @@
 // A controlled landing (STE-3762; docs/FINDINGS.md 2026-12-05 "A landing on an edge keeps too much energy"): one body
 // landing on a flat fixed floor, away from any pour, against the no-bounce rigid-body answer. The CPU reference
-// (src/avbd3d/ref, z up) builds the scene and the GPU is seeded from it (part `world`: World, y up). M4 Max only. No
-// solver change: the two overrides below exist in this script only.
+// (src/avbd3d/ref, z up) builds the scene and the GPU is seeded from it (part `world`: World, y up). M4 Max only.
+// Step-start arms are the reference's opt-in Solver.stepStartArms (since 2026-12-05; this script used an override of
+// its own before, and prints the same figures with the option); the penalty start below is still an override.
 //
 // Bodies: a box 0.6 × 0.2 × 0.2 and the L compound of tests/helpers/compounds.ts (a 0.6 × 0.2 × 0.2 bar and a
 // 0.2 × 0.2 × 0.4 post), density 500, friction 0.6 (the floor's too: the pair's √(0.6 · 0.6) = 0.6). Gravity 0, so a
@@ -25,12 +26,11 @@
 //   flat:         0                                   (a face under the centre of mass takes any torque)
 //   after: v' = v0 + J/m, ω' = I_w⁻¹ (r × J), kept = (½ m v'² + ½ ω'ᵀ I_w ω') / (½ m v²).
 //
-// Script-only overrides of the reference contact row (src/avbd3d/ref/manifold.ts), NOT solver behaviour (the solver
-// has neither option):
-//   arms start:  after Manifold.initialize, `rolling` is set, so evaluate() takes every contact's lever arms at the
-//                step-start rotation (bodyA.initialAng), as it already does for capsule and sphere contacts; the stick
-//                anchors were already chosen with the real value. The default takes a box's arms at the current one.
-//   penalty m/dt²: after Manifold.initialize, a new contact (λ 0 and penalty at PENALTY_MIN after the warm start)
+// The two settings of the reference contact row (src/avbd3d/ref/manifold.ts) the parts compare:
+//   arms start:  Solver.stepStartArms (opt-in): evaluate() takes every contact's lever arms at the step-start
+//                rotation (bodyA.initialAng), as it already does for capsule and sphere contacts; the stick anchors
+//                are kept as without it. The default takes a box's arms at the current one.
+//   penalty m/dt²: a script-only override, NOT solver behaviour: after Manifold.initialize, a new contact (λ 0 and penalty at PENALTY_MIN after the warm start)
 //                starts every row at the lighter body's m/dt², as the GPU's massPenalty does.
 //
 //   landing [out.jsonl]   the controlled case: box and L × flat, edge, corner × v 2, 5, 8 × dt 1/30, 1/60 × late,
@@ -163,8 +163,7 @@ type ContactState = { lambda: Float64Array; penalty: Float64Array };
 const initialize = Manifold.prototype.initialize;
 Manifold.prototype.initialize = function (this: Manifold): boolean {
   const found = initialize.call(this);
-  const self = this as unknown as { rolling: boolean; contacts: ContactState[]; bodyA: Rigid | null; bodyB: Rigid; solver: Solver };
-  if (OVERRIDE.armsAtStart) self.rolling = true;
+  const self = this as unknown as { contacts: ContactState[]; bodyA: Rigid | null; bodyB: Rigid; solver: Solver };
   if (OVERRIDE.massPenalty) {
     const m = Math.min(...[self.bodyA, self.bodyB].filter((b): b is Rigid => !!b && b.mass > 0).map((b) => b.mass));
     for (const c of self.contacts) if (c.lambda.every((x) => x === 0) && c.penalty.every((x) => x === PENALTY_MIN)) c.penalty.fill(m / (self.solver.dt * self.solver.dt));
@@ -192,6 +191,7 @@ function build(shape: string, pose: string, v: number, dt: number, it: number, e
   s.dt = dt;
   s.iterations = it;
   s.bodyFrameInertia = bfi;
+  s.stepStartArms = OVERRIDE.armsAtStart;
   new Rigid(s, [10, 10, 1], 0, MU, [0, 0, -0.5]);
   const q = POSES[pose];
   let body: Shaped;
