@@ -2,6 +2,98 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `static-mesh` case 4 times its two rooms alternately: timed one after the other, the gate ran other test files beside one room and not the other (STE-3756)
+
+Source: branch `ste-3756-case4-interleaved` from `main` at `fa8b99e`. M4 Max, Dawn/Metal only. Only
+`tests-gpu/static-mesh.gpu.test.ts` changed. No library code changed. No bound, pin or fixture changed.
+
+**The failure.** Case 4 asserts `mesh.ms < 3 * box.ms + 0.5`: the mesh room's step time at most 3 times the box walls'.
+Each room was poured and then timed for 200 steps on the wall clock, the mesh room first and the box walls after.
+`node --test` runs the gate's test files side by side, so the two rooms were timed under whatever other files were
+running at the time. The readings (lead):
+
+| Run | Mesh room (ms a step) | Box walls (ms a step) | Mesh ÷ box | Bound (3 × box + 0.5) |
+|---|---|---|---|---|
+| Gate for #313 + #314, first | 8.666 | 2.706 | 3.20 | 8.618: failed |
+| Gate for #313 + #314, second | 8.585 | 2.493 | 3.44 | 7.979: failed |
+| Earlier gate | 6.8 | 6.2 | 1.10 | passed |
+| Earlier gate | 10.4 | 9.7 | 1.07 | passed |
+| Earlier gate | 9.5 | 10.6 | 0.90 | passed |
+| The test file alone, same tree | 1.256 | 1.139 | 1.10 | passed |
+| The test file alone, same tree | 1.259 | 1.135 | 1.11 | passed |
+
+The two failures are 7 times the time alone for the mesh room and about 2 times for the box walls. In the earlier gates
+both rooms were slowed alike. The new test files in #313 and #314 changed which files run beside each room. This is a
+fault in the measurement, not a change in cost.
+
+**The change.**
+- Both rooms are poured as before, one after the other, and then held at once.
+- **Wall clock.** Their step times are measured alternately: 20 blocks of 10 steps each, mesh room, box walls, mesh
+  room, …, each block timed to `onSubmittedWorkDone`. The figure is the median block's ms a step. That is 200 steps a
+  room, as before.
+- **The counters and contact storage** are read after those 200 steps, as before.
+- **GPU time.** Where the device has timestamp queries, 20 single steps of each room follow, alternating. The figure is
+  the median GPU time a step, measured as in the box-and-hull pour (`tests-gpu/box-hull-mesh.gpu.test.ts`,
+  2026-12-04). It is printed, not asserted.
+- **The bound.** `mesh.ms < 3 * box.ms + 0.5` is unchanged. It reads the interleaved wall clock on every device (lead:
+  the bound was written for wall-clock step time, and pointing it at GPU time would change what it measures).
+- **Every physical assertion is unchanged.** These are lost, deepest past the resting line, overflow and truncated.
+- **The printout.** Each room's line keeps its ms figure, the wall clock's. A third line prints both measures for both
+  rooms.
+
+**Bounds** (lead, stated 2026-12-05 before any run). Both ratios are the interleaved wall clock's, mesh ÷ box; the
+GPU-time ratio is reported beside each.
+- **Alone,** the ratio is within 10% of today's alone figure, 1.10.
+- **Under deliberate load** (the whole `tests-gpu` suite, 3 times), the test passes 3 of 3, and the ratio stays within
+  25% of the alone figure.
+- **The assert** passes in every run.
+- **The physics.** Holding two Worlds at once leaves the mesh room's asserted physical values bit-identical to today's:
+  lost, deepest and the counters, compared at full precision, with a hash of the body records at step 900 and after the
+  timed steps (a scratch print, not committed). If not, stop.
+- **The box walls** have no physical assertion. Their values may move if held steps fell in the old timed run, which
+  never waited. If they do, old and new are reported with the held steps split by phase.
+- If any of these fails, stop and report.
+
+**Results** (2026-12-05, M4 Max). "Others" is the number of other `node` processes running GPU tests or scripts, at a
+run's start and end; none of them was mine.
+
+*The physics.* Case 4 alone, 3 runs of today's file (`main` at `fa8b99e`) and 3 of the new one, alternating, 0 others.
+Each run printed its values at full precision from a scratch copy, deleted since. All six runs gave the same values in
+both rooms, to the bit:
+
+| Room | Lost | Crossed | Crossing (m) | Deepest (m) | Counters | Held (by step 900; of 1,100) | Hash at 900; at 1,100 |
+|---|---|---|---|---|---|---|---|
+| Mesh room | 0 | 6 | 0.0181732177734375 | 1.3741493225127854e-4 | pairs 10,407, manifolds and contacts 12,199, geometry pairs 4,096, staged 1,792, overflow 0, truncated 0 | 0; 0 | `4b3bf31b`; `69e6f1a0` |
+| Box walls | 0 | 18 | 0.06031608581542969 | 1.5386581420928636e-4 | pairs, manifolds and contacts 12,293, overflow 0 | 37; 37 | `6e14ae46`; `414f7198` |
+
+- **The box walls did not move.** All 37 of their held steps come before step 900: none fell in the old timed run.
+- **The old timing, alone.** In the same three runs of today's file, its one-after-the-other ratio read 1.090, 0.587
+  and 1.084, with no other process running. The 0.587 is box walls 3.607 ms against the mesh room's 2.117.
+
+*Step time.* The bound reads the wall-clock ratio, mesh room ÷ box walls; GPU time is printed beside it.
+
+| Run | Others | Wall clock: mesh, box (ms a step) | Ratio | GPU time: mesh, box (ms) | Ratio | Assert |
+|---|---|---|---|---|---|---|
+| Case 4 alone, the physics runs (new file) | 0, 0 | 1.387, 1.279 / 1.395, 1.340 / 1.388, 1.324 | 1.084 / 1.041 / 1.048 | 1.245, 1.114 (all three) | 1.118 | passed |
+| The file alone, 3 runs (9 of 9 tests) | 0, 0 | 1.393, 1.286 / 1.381, 1.310 / 1.388, 1.316 | 1.083 / 1.054 / 1.055 | 1.245, 1.114 (all three) | 1.118 | passed |
+| `pnpm test:gpu`, first (821 of 821) | 0, 1 | 2.809, 2.619 | 1.073 | 1.901, 1.769 | 1.075 | passed |
+| `pnpm test:gpu`, second (821 of 821) | 1, 0 | 4.548, 4.386 | 1.037 | 3.670, 2.884 | 1.273 | passed |
+| `pnpm test:gpu`, third (821 of 821) | 0, 0 | 9.728, 9.304 | 1.046 | 5.636, 5.964 | 0.945 | passed |
+| `pnpm check` (the gate below) | 1 (another worker's `tet-contact`), not recorded | 14.786, 12.883 | 1.148 | 8.126, 7.537 | 1.078 | passed |
+
+- **Alone, within 10% of 1.10** (0.99-1.21): met. The ratios are 1.041-1.084. The alone figure is the median of the
+  file's three runs alone, 1.055.
+- **Under load, within 25% of 1.055** (0.791-1.319): met, at 1.037, 1.046 and 1.073. The wall times rose up to 7 times
+  over alone, and both rooms rose alike.
+- **The assert** passed in all 13 runs. The nearest to its bound was the third suite run: 9.728 ms against 28.41, 0.34 of it.
+- **The ratio sits below the old 1.10.** Each 10-step block now includes the wait for the GPU to finish, about 0.1-0.17
+  ms a step on both rooms alike, and a common addition narrows a ratio. That is an inference from the two figures, not
+  measured separately.
+- **GPU time under load spread more than the wall clock** (0.945-1.273 against 1.037-1.073): it is 20 single steps, not
+  20 blocks of 10. It is printed only (lead).
+
+Gate: `pnpm check` on this branch: typecheck; CPU 1,356 of 1,356; GPU 821 of 821, 0 skipped; both builds.
+
 ## 2026-12-05 — Preloaded joints: the static prediction is exact at step 1, but no variant meets the table: alone it drains through the warm start, kept through it a cut-back prediction slams the lightest body, and with the load floor a plastic joint stops yielding (STE-3755, reference only; parked, nothing ships)
 
 Source: the local hold branch `ste-3755-preload-joints`, on `main` at `f978350` plus #314 (`holdYield`, not yet on
