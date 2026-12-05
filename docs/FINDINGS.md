@@ -769,6 +769,99 @@ complete variants give 0.295 to 0.297 and 0.292 to 0.295 rad in the hit at 6 sub
    - Joints without a yield, and the default shaders, are byte-identical.
    - The oracle fixtures are untouched.
 
+## 2026-12-04 — Heightfield columns, part 2: a body wholly under the surface is paired (the heightfield's box reaches 2 m deeper) and a sphere's centre takes its column; every wholly buried pose on the grid has a contact (STE-3747)
+
+Source: branch `ste-3747-pairing` from `main` at `635dd11` (#303, part 1, "Heightfield columns" below). Measured on
+Dawn (`apple · metal-3`), M4 Max; nothing here is for the M1 or the GTX 1080. Scripts: `scripts/heightfield-gaps.ts`
+(`pose`, `pour`), `scripts/solid-heightfields-cost.ts --columns` and `--pairs`, `scripts/heightfield-pairs.ts`. Code:
+`World.addHeightfield` and `heightfieldColumnsDepth` ([`heightfield.ts`](../src/lib/heightfield.ts)), the sphere column
+in [`wgsl-heightfield-columns.ts`](../src/avbd3d/gpu/wgsl-heightfield-columns.ts); docs/API.md "Heightfield columns".
+`true` and `false` compile and pair what they did.
+
+**The pairing.** A heightfield body's broadphase box was its heights' range (1e-6 m tall on a flat field), so a body
+wholly under the surface was never paired. With `'columns'`, `addHeightfield` gives it a box reaching
+`heightfieldColumnsDepth` below the lowest sample: 4 (`HEIGHTFIELD_COLUMNS_DEPTH_CELLS`) times the larger cell spacing,
+at most 2 m (`HEIGHTFIELD_COLUMNS_DEPTH_CAP`, a fixed constant: 5 times the deepest sink seen, 366 mm, more than any
+body here is across, and the same whatever order bodies are added in). Every scene measured here has 0.5 m cells, so
+the depth is 2 m and the cap does not bind. Cell spacing is not the scale of a sink (that is a step's travel and the
+body's size); the cap bounds it. The box is symmetric about the body, so it reaches as far above the highest sample.
+A body whose top is deeper than the depth is still lost.
+
+**A sphere's centre is its vertex.** A centre in a triangle's column and behind its plane that `sphereTriangle` gave
+nothing takes the face contact `sphereTriangle` gives a centre over the face: normal n, on the triangle p − n s, depth
+R − s, key `GEOMETRY_FACE`. Bodies and compound parts; not particles (they share the sphere body path).
+
+**Behind the plane, not within the radius (changed from the convention stated before the run).** The column point
+was stated for a centre within R of the plane or behind it, as part 1's capsule ends had it. The sphere oracle with
+that rule touched sphere 1237 (0.25 mm) where the GPU did not: its centre was in a steep triangle's column, in front of
+the plane within R, but its foot along the normal was off the triangle, so it touched the triangle nowhere (it was in
+the air over it, and the GPU's walk never reached it). Where the foot is on the face, `sphereTriangle` (and
+`capsuleTriangle` for an end) gives that very contact already, so the column is needed, and right, only behind the
+plane: both rules now take it there, as boxes' and hulls' vertices always did. The depth convention is unchanged. Part
+1's capsule case 2 against its oracle under `'columns'`: 2,943 touching, 1 fewer than with the old rule (that capsule's
+end was in the air over a steep triangle).
+
+**The grid** (`pose`, 2,450 poses; feet without a point, partly buried / wholly buried):
+
+| leg | `true` | `'columns'` part 1 | `'columns'` part 2 |
+|---|---|---|---|
+| box alone (faceBias on, off) | 59 / 588 | 0 / 588 | **0 / 0** |
+| box as a table's part 2 (on, off) | 59 / 588 | 0 / 196 | **0 / 0** |
+| capsule alone | 106 / 588 | 0 / 588 | **0 / 0** |
+| capsule as a chair's part 3 | 95 / 588 | 0 / 0 | **0 / 0** |
+| sphere alone (partly of 882, wholly of 1,568) | 0 / 1,470 | 0 / 1,470 | **0 / 0** |
+
+- A sphere's points against its centre's height less the radius (flat ground): c0 − (y − r) is 10.000 mm, the 1 cm
+  margin, for every point under both rules (2,450 points with `'columns'`, 980 with `true`); no manifold holds a key
+  twice. Capsules as in part 1 (2,453 foot end points alone, 10.000-10.348 mm; 2,456 in the chair, 10.000-10.560 mm).
+- `tests-gpu/heightfield-columns.gpu.test.ts` (the grid cut down, now with wholly buried legs, tables and chairs wholly
+  under, and spheres) run 5 times: every grid's contacts (each manifold's bodies and normal, its contacts' anchors,
+  keys and c0, sorted) the same, bit for bit, in all 5. (The buffers' raw order is not: slots are taken by atomics.)
+
+**The pour of 10,000 without CCD** (`pour`, 180 steps): `true` loses 2 (5923, 7473), `'columns'` 0. Overflow at steps
+46-50 under both, truncation flags in 144 steps under both; no step where `'columns'` raises a flag `true` does not.
+
+**The pairs the deeper box adds** (a CPU estimate, `scripts/heightfield-pairs.ts`: over an unturned heightfield whose
+plan covers the scene only the up axis separates a body's box from its box; per step, the bodies within the deep box
+but not the shallow one, and of them those with a manifold against the heightfield that step):
+
+| scene (steps) | below the shallow box, a step | of them with a contact | above it, a step | of them with a contact | most in a step |
+|---|---|---|---|---|---|
+| the pour of 10,000 (180) | 0 | - | 0 | - | 0 |
+| compounds, 2,000 on the 257² terrain (360) | 0 | - | 0 | - | 0 |
+| bodies, 4,096 on the 513² field (360) | 0 | - | 36.8 | 0 of 13,232 | 738 |
+| capsules, 4,096 on the 513² field (360) | 0 | - | 33.6 | 0 of 12,091 | 678 |
+
+The compounds terrain's relief (its 8 m rim) already makes its box 12.8 m tall, so the deeper one adds nothing there.
+On the 513² field (heights within ±2.3 m) the added pairs are bodies falling within 2 m over its highest sample: they
+find nothing (their raised walk meets no triangle), and none was under the surface past the heights' range.
+
+**Every heightfield and compound GPU test with `'columns'` forced on** (the local edit of part 1, not committed; 27
+files): 145 of 148 pass. The 3 that fail are the default's runs against the f64 oracles without the rule, as in part 1
+(box and hull case 2, capsule case 2) and now the sphere oracle (`tests-gpu/heightfield.gpu.test.ts`, sphere 13: the
+column point of the triangle over its centre, 0.35 m deep, where the oracle has an edge of the next one). That oracle
+now has the rule too, and the test also runs `'columns'` against it (not against the mesh, which has no columns), within
+its unchanged bounds: 1,949 touching, 5,745 contacts, all matched, 0 feature mismatches, depth 8.3e-7 m.
+
+**Cost** (`scripts/solid-heightfields-cost.ts compounds,bodies,capsules 5 300 2000 --columns`, the same scenes and
+rounds as part 1; `'columns'` against `true`, so this is the whole cost of the opt-in):
+
+Quiet GPU (no other GPU job during any run, 0 retakes), medians of 5 alternated rounds, 0 centres 0.2 m under in
+every run:
+
+| scene | `true` (ms/step) | `'columns'` | | part 1 (#303, another window) |
+|---|---|---|---|---|
+| compounds (2,000 on the 257² terrain) | 4.164 | 4.452 | +6.9 %, every round (4.438-4.580 against 4.150-4.275) | +6.6 % |
+| bodies (4,096 boxes and hulls, 513²) | 2.269 | 2.294 | +1.1 %, every round | +1.4 % |
+| capsules (4,096, 513²) | 1.152 | 1.159 | +0.6 %, every round (by 0.005-0.018) | +1.8 % |
+
+So the pairing and the sphere column add nothing measurable to part 1: the 34-37 pairs a step over the 513² field
+cost no more than the windows differ by. The opt-in's whole cost is about 7 % on compounds and 1 % on the others.
+
+**Folding `'columns'` into the default** (part 1's recommendation, unchanged): what would be retaken is part 1's list,
+plus `tests-gpu/heightfield.gpu.test.ts`'s sphere oracle run (the default's run with the rule), and a heightfield body's
+`size` (its box) in a default World, which `describe()` writes.
+
 ## 2026-12-04 — Heightfield columns: a part under the ground gets the contact of the triangle over it (opt-in `solidHeightfields: 'columns'`); the pour of 10,000 without CCD loses 0, against 2 (STE-3747)
 
 Source: branch `ste-3747-columns` from `main` at `f6d8fd5`, `main` at `70b4083` merged in (measured there; `main` at

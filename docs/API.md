@@ -90,7 +90,7 @@ flowchart TD
   GeoBuf --> HfWalk["wgsl-heightfield.ts cell walk, on-the-fly edges (heightfields variant of the walk)"]
   HfWalk -- "spheres, particles; capsules (capsule + heightfield variant, WC-8 2026-12-04); boxes, hulls (box/hull + heightfield variants, WC-8 2026-12-04, PR 2)" --> GeoContacts
   HfWalk --> MeshRays
-  Columns["wgsl-heightfield-columns.ts: a shape's vertices under a triangle that made no point take its face (opt-in solidHeightfields 'columns', 2026-12-04 STE-3747, branch ste-3747-columns)"] -.-> GeoContacts
+  Columns["wgsl-heightfield-columns.ts: a shape's vertices under a triangle that made no point take its face; addHeightfield deepens the heightfield's box (opt-in solidHeightfields 'columns', 2026-12-04 STE-3747, #303 and branch ste-3747-pairing)"] -.-> GeoContacts
   HfPrep -. "first snapshot: query mesh" .-> Snapshot
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
@@ -4089,11 +4089,13 @@ World.create({ solidHeightfields: false }); // default true since 2026-12-04: th
 
 ### Heightfield columns (opt-in, 2026-12-04, STE-3747)
 
-Source: branch `ste-3747-columns` from `main` at `f6d8fd5`, `main` at `70b4083` and `ca297b3` merged in:
+Source: branch `ste-3747-columns` from `main` at `f6d8fd5`, `main` at `70b4083` and `ca297b3` merged in (#303); the
+pairing and the sphere column (PR 2) on branch `ste-3747-pairing` from `main` at `635dd11`:
 [`wgsl-heightfield-columns.ts`](../src/avbd3d/gpu/wgsl-heightfield-columns.ts) (`heightfieldColumnsWGSL`),
-[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`geometryCode`), [`solver.ts`](../src/avbd3d/gpu/solver.ts)
-and [`world.ts`](../src/lib/world.ts) (`solidHeightfields: 'columns'`). Measured on the M4 Max only
-([FINDINGS](FINDINGS.md) 2026-12-04 "Heightfield columns").
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`geometryCode`), [`solver.ts`](../src/avbd3d/gpu/solver.ts),
+[`world.ts`](../src/lib/world.ts) (`solidHeightfields: 'columns'`, `addHeightfield`) and
+[`heightfield.ts`](../src/lib/heightfield.ts) (`heightfieldColumnsDepth`). Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Heightfield columns" and "Heightfield columns, part 2").
 
 ```ts
 World.create({ solidHeightfields: 'columns' }); // opt-in; true (the default) and false compile what they did
@@ -4102,9 +4104,17 @@ World.create({ solidHeightfields: 'columns' }); // opt-in; true (the default) an
 - **What it does.** Solid heightfields (above), and: each heightfield triangle owns the column of ground under it
   (its corners' plan along the heightfield's up). A triangle that gave a box, hull or capsule no point, for any reason
   (its box missed the part's, the separating-axis test separated, the part was past its thickness), gives its face's
-  contact to the shape's vertices in its column and behind its plane (a capsule's segment ends within its radius of
-  the plane), pushed out along the triangle's normal; and the walk also visits the triangles above the part (its box
-  raised to the heightfield's top). Bodies and compound parts alike.
+  contact to the shape's vertices in its column and behind its plane (a capsule's segment ends; a sphere's centre,
+  PR 2; until PR 2 a capsule's ends took it within its radius of the plane, which on a steep triangle gave an end in
+  the air over it a contact), pushed out along the triangle's normal; and the walk also
+  visits the triangles above the part (its box raised to the heightfield's top). Bodies and compound parts alike;
+  not particles (which share the sphere body path).
+- **Pairing (PR 2).** `addHeightfield` in a `'columns'` World gives the heightfield body a box that reaches
+  `heightfieldColumnsDepth` below its lowest sample: `HEIGHTFIELD_COLUMNS_DEPTH_CELLS` (4) times the larger cell
+  spacing, at most `HEIGHTFIELD_COLUMNS_DEPTH_CAP` (2 m). A body's box is symmetric about its centre, so it reaches as
+  far above the highest sample too: those pairs find nothing (their raised walk meets no triangle). `Body.size` (and
+  `describe()`'s `size` and `radius`) of such a heightfield is that box; a load does not read it (it builds the box
+  again from the grid, in the loading World's own mode).
 - **Why.** Before, a box's contacts came only from triangles its surface crosses: a foot partly buried under
   triangles it does not cross had no point there (59 of 1,862 partly buried legs on the pose grid; capsules 106), and
   a part wholly under the surface had none at all. The compounds page's pour of 10,000 without CCD lost two bodies
@@ -4113,16 +4123,19 @@ World.create({ solidHeightfields: 'columns' }); // opt-in; true (the default) an
   rewrites, in modules with heightfields only: `PolySlots` counts its points; in `polyContacts` and
   `childPolyContacts` the walk is raised and the loop's `continuing` block calls `polyColumn` when the triangle made
   none; in `capsuleContacts` and `childCapsuleContacts` the walk is raised, the box filter passes a triangle with a
-  `capsuleColumn` point and the capsule test falls back to it. The column point is the one `capsuleTriangle` gives an
-  end over the face (same key, depth `r - s`), and a triangle gives one or the other, never both. It reads CCD's lines
+  `capsuleColumn` point and the capsule test falls back to it; in the sphere path of `geometryContacts` (not for
+  particles) and `childSphereContacts` the walk is raised and a miss falls back to `sphereColumn`. The column point is
+  the one `capsuleTriangle` gives an end over the face (same key, depth `r - s`), `sphereTriangle` a centre over the
+  face (`GEOMETRY_FACE`, depth `R - s`), and a triangle gives one or the other, never both. It reads CCD's lines
   whatever their arguments and does not edit [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts). No binding, buffer or
   layout is added. Only the run-time branch on `walk.hf.on` separates heightfield records from mesh records.
-- **Not covered.** A body wholly under the surface: the heightfield's broadphase box is its heights' range, so the
-  body is never paired (on a flat field, every lone leg wholly buried; a table wholly under at 85°). Spheres (no
-  column point yet). Static meshes are unchanged.
+- **Not covered.** A body whose top is deeper than `heightfieldColumnsDepth` under the lowest sample: never paired,
+  lost as before. (Until PR 2, 2026-12-04: any body wholly under the surface, the heightfield's box being its heights'
+  range, and spheres.) Particles and static meshes are unchanged.
 - **Checked.** `tests/heightfield-columns-variant.test.ts` (every module variant with and without CCD and hull vertex
   contacts; `true`/`false` unchanged; pins), `tests-gpu/heightfield-columns.gpu.test.ts` (the pose grid: no partly
-  buried foot without a point, boxes, capsules, tables and chairs), and case 2 of
+  buried foot without a point, boxes, capsules, tables and chairs; with PR 2 wholly buried ones and spheres too, each
+  grid's contacts logged as a digest), and case 2 of
   `tests-gpu/heightfield-box-hull.gpu.test.ts` and `tests-gpu/heightfield-capsule.gpu.test.ts`, which also run
   `'columns'` against their f64 oracles with the rule (`columnHit` in `tests-gpu/poly-oracle.ts`, `capsuleColumn`).
 
