@@ -2,6 +2,94 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — The tet stress from the displacement gradient: a lone tet at rest moves 0 m under every position precision; forming P first had fixed only f32; one-step parity and three precision cells missed bounds pinned to slice 2's own figures (STE-3658, slice 3 item 1)
+
+Source: branch `ste-3658-tet-slice3` from `main` at `e4edc36`, merged with `main` at `487f6db`. M4 Max, Dawn/Metal
+only; other GPU processes beside each figure; no M1 or GTX 1080 claim. Tests: `tests-gpu/tet.gpu.test.ts` (bounds (g),
+(h), (i) and the (P) note stated in its header before the first run); scripts: `scripts/tet-rest-drift.ts`,
+`scripts/tet-measure.ts`. Material and cube as in slice 2's entry below.
+
+**The form.** `wgsl-tet.ts` now forms H = F − I from each edge's change since rest, x_l − x_0 − E_l, with the rest
+edges E_l in the record (`J_TET_E1..E3`: `lamLin.xyz`, `lamAng.xyz`, `c0Lin.xyz`, words only typed joints' kernels
+touch; the record stays at 40 words), and P = μ(H + Hᵀ − tr(H) I − cof(H)) + λ(J − 1) cof(F) with
+J − 1 = tr H + ½(tr²H − tr H²) + det H. That is P(F) term for term (μF − μ cof F = μ(H + Hᵀ − tr(H) I − cof(H)),
+α = 1 + μ/λ), but every term is 0 at rest to the bit and rounds relative to |H|. `World.addTets` writes E_l as the f32
+rounding of the exact difference of the f32 rest positions (`rest` when given), so at rest x_l − x_0 − E_l is 0; the
+`'compensated'` variant takes it from the hi difference and adds lo's. A World without tets compiles what it did.
+
+**Why P formed first was not enough** (it was slice 2's proposed fix, held locally as `438760d`, never merged):
+- On the GPU, a lone tet at rest over 100 steps moved 1.22e-7 m with `'f32'` positions (bound 1e-6 m, met) but
+  2.73e-6 m under `'compensated'`, the default with tets (4.11e-6 m in a probe; 1.99e-6 m under `'displacement'`).
+- Cause: compensated positions keep the parts below an ulp, so the corners' Gauss–Seidel turns see configurations that
+  differ below an ulp and F's rounding is no longer one shared value: forming P once per corner shares nothing. The
+  emulation (`scripts/tet-rest-drift.ts`, 100 steps, 20 iterations) gives the centroid's drift:
+
+| Form | f32 positions | positions kept in f64 (`--precise-positions`, as `'compensated'`) |
+|---|---|---|
+| Slice 2: μ(F g_i) + λ(J − α)(cof F g_i) per corner | 9.76e-6 m | 4.03e-6 m |
+| P formed first (`--shared-p`) | 1.37e-8 m | 5.62e-6 m |
+| Displacement gradient (`--displacement-gradient`) | 0 m | 0 m |
+
+  Slice 2's entry said "F − I from displacements is not needed: the fix is the order of evaluation"; that held for f32
+  positions only.
+
+**Results** (9 tests, each run 5 times beside 2, 0, 18, 18 and 18 other GPU processes; every state hash identical in all
+5; 0 steps held; longest test 8.3 s):
+- (g) A single tet at rest, 100 steps: 0 m under `'compensated'`, `'f32'` and `'displacement'` (bound 1e-6 m; slice 2's
+  form 8.0e-6 m). (b)'s single tet is now asserted at 1e-6 m (lead's ruling), its 8.0e-6 m kept in the header.
+- (h) A single tet inverted (J = −1) and flattened (J = 0), seeded from the reference, 10 iterations: 3.12e-8 m and
+  2.25e-8 m after one step (bound 1e-6 m), at most 3.69e-7 m and 4.23e-8 m over 10 steps (bound 1e-5 m).
+- (i) `rest`: all 135 records of a cube placed stretched hold the rest positions' edges bit for bit (162 of their 1,215
+  words differ from the placed positions' edges).
+- (c)–(f), unchanged and passing (slice 2's figure in brackets): stretched 4.70e-6 % (6.11e-6 %), compressed 1.23e-5 %
+  (6.70e-6 %) off rest volume at 2 s; inverted J 1.00000 (1.00000), flattened 1.00006 (1.00007) after 2 s; the drop's
+  loss 0.250 %, smallest J 0.9935, resting depth 1.602 mm, fastest over the last 0.5 s 1.43e-4 m/s and sag 0.448 mm
+  (all as before); handles 0 m, 4.50e-6 % (4.95e-6 %), 2.38e-7 m/s (2.38e-7 m/s).
+- State hashes (slice 2's in brackets): parity `383581c4` (`a0f74695`), rest tet `63282f87` (`2fd36a25`), rest cube
+  `11ef4015` (`7e0fdd6d`), stretched `be65e77a` (`1a6e59e2`), compressed `5e8cb02c` (`c27dc3ee`), inverted `983b50cd`
+  (`9f2ab7a8`), flattened `22861e96` (`9732ced1`), drop `c6623c53` (`0d1ba484`), handles `800f8113` (`65366dfc`); new:
+  (g) `63282f87` under all three precisions (nothing moves), (h) `86e83e80` and `35d2493f`.
+
+**Bound missed: (P), one-step parity no worse than slice 2's 3.61e-8 m.** Measured 7.08e-8 m (the test's 1e-6 m
+assertion passes). Lead's ruling: recorded as missed, the form ships. Per seed frame (a scratch probe of the test's cube;
+"rounded" seeds the reference from the rest lattice rounded to f32, so E_l is exact):
+
+| Seed frame | Slice 2 (F form) | P formed first | Displacement gradient | F form, rounded | Displacement, rounded |
+|---|---|---|---|---|---|
+| 0 | 7.82e-9 m | 5.85e-9 m | 8.49e-9 m | 5.33e-9 m | 4.80e-9 m |
+| 3 | 7.05e-9 m | 7.40e-9 m | 7.49e-9 m | 6.73e-9 m | 4.53e-9 m |
+| 15 | 4.58e-9 m | 5.65e-9 m | 7.13e-9 m | 6.06e-9 m | 4.57e-9 m |
+| 45 | 3.61e-8 m | 3.45e-8 m | 7.08e-8 m | 3.12e-8 m | 6.25e-8 m |
+
+The worst is frame 45 in every form: the reference cube has fallen about 0.7 m, where one f32 position ulp is
+5.96e-8 m; slice 2's figure is 0.6 of it, this form's 1.2. Near the origin (frames 0–15) both are under 1e-8 m, within
+2.6e-9 m of each other. Rounding E_l away does not close it (6.25e-8 m), so it is the arithmetic's rounding, not the stored edges.
+Lead's reading: the bound was pinned to the F form's own figure, below one position ulp, leaving no room for a form that
+rounds differently by half an ulp. Added after the miss (dated in the header): at every seed frame, the one-step pose
+within 2 f32 position ulps of the frame's largest coordinate; measured at most 1.19.
+
+**Bound missed: precision at 1, 10 and 100 m no worse than slice 2's figures** (`scripts/tet-measure.ts precision`; a
+cube stretched 1.3 released at rest, volume off rest at 2 s; and the cube dropped on a box, its fastest particle over
+the last 0.5 s; 14 to 22 other GPU processes; slice 2's figures in brackets; missed cells in bold):
+
+| Precision | 0 m | 1 m | 10 m | 100 m |
+|---|---|---|---|---|
+| `'compensated'`, volume | **4.91e-6 % (1.19e-6 %)** | **4.39e-6 % (3.88e-7 %)** | 1.93e-5 % (1.02e-4 %) | 1.34e-3 % (2.48e-3 %) |
+| `'compensated'`, drop | 1.43e-4 m/s (same) | 1.43e-4 m/s (same) | 1.43e-4 m/s (same) | 1.43e-4 m/s (same) |
+| `'f32'`, volume | 1.64e-5 % (1.64e-5 %) | **8.41e-5 % (5.97e-5 %)** | 3.58e-4 % (4.44e-4 %) | 7.75e-4 % (3.53e-3 %) |
+| `'f32'`, drop | 1.43e-4 m/s (same) | 1.43e-4 m/s (same) | 3.06e-4 m/s (3.18e-4) | **9.21e-4 m/s (9.20e-4)** |
+
+The bound named 1, 10 and 100 m; the 0 m `'compensated'` cell is outside it but also worse, so it is listed. The 100 m
+drop is recorded as equal to the printed precision (slice 2's run is not repeated for more digits). At rest every cell
+moves 0 m; sag 0.448–0.451 mm, smallest J 0.9929–0.9935. At 10 and 100 m the volume error is 1.2 to 5 times smaller.
+Reading (not a measurement): the 1 m figures are under one f32 epsilon of relative volume (`'compensated'` 4.4e-8,
+0.37 ε) or under the f32 position floor at 1 m (an ulp of 1.19e-7 m on 0.033 m cells resolves volume to about 1e-5
+relative; `'f32'` 8.4e-7), and slice 2's 3.9e-9 relative was itself below the rounding floor; the lead's ruling
+records the bound as missed and its pinning as the bound's fault. No forward guard: the precision measurement is not an
+asserted test, so it stays a documented measurement.
+
+**Cubes in 16 ms**: owed, to be measured in the quiet slot (`scripts/quiet-slot.ts` section `tet`); not run here.
+
 ## 2026-12-04 — Held steps, guarded: a shared script helper, a held-steps line after every GPU test, and two tests that now wait every 10 steps with their bounds unchanged (STE-3746)
 
 Source: branch `ste-3746-held-guard` from `main` at `8c2af4d`. M4 Max, Dawn/Metal only. Other sessions' GPU suites

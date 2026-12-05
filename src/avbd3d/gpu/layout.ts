@@ -348,6 +348,7 @@ export const J_AERO_ENDS = J_REST_START;
  *   l = 1..3 and g_0 = −(the three)
  * - J_TET_VOLUME (rA.w): V₀; J_TET_MU (rB.w) and J_TET_LAMBDA (rest.w): the energy's μ and λ (Pa)
  * - J_TET_ON (penLin.w): 1 acting, 0 disabled (as a stiffness, so jointActive reads it)
+ * - J_TET_E1, J_TET_E2, J_TET_E3 (lamLin.xyz, lamAng.xyz, c0Lin.xyz): the rest edges X_l − X_0, as f32
  * Every other word is 0. An energy element: no λ, no penalty, no warm start or dual (the solve module skips
  * any type it does not name). Only particles: the element is in the particle primal alone. A solver holding
  * one compiles the four-endpoint (bending) variants and the tet rows.
@@ -361,6 +362,14 @@ export const J_TET_B2 = J_REST;
 export const J_TET_VOLUME = J_RA + 3;
 export const J_TET_MU = J_RB + 3;
 export const J_TET_LAMBDA = J_REST + 3;
+/**
+ * The rest edges E_l = X_l − X_0 (l = 1..3; since 2026-12-04, slice 3): lamLin.xyz, lamAng.xyz, c0Lin.xyz, which
+ * only typed joints' kernels touch. The shader forms H = F − I from x_l − x_0 − E_l, so the stress is 0 at rest to
+ * the bit and its rounding is relative to H (./wgsl-tet.ts).
+ */
+export const J_TET_E1 = J_LAM_LIN;
+export const J_TET_E2 = J_LAM_ANG;
+export const J_TET_E3 = J_C0_LIN;
 
 /**
  * Kinematic targets (docs/DEFORMABLES_DESIGN.md §4, D1-6): one 16-float record per target, written
