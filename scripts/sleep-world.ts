@@ -57,6 +57,9 @@ let fell = -1;
 for (let i = 1; i <= lead; i++) {
   for (const w of [off, noSleep, asleep]) w.step();
   if (i % 30 === 0 && fell < 0 && (await asleep.readSleep()).awake === 0) fell = i;
+  // Wait for the GPU every 10 steps, so the Worlds' counters readbacks land (storage grows, no step stays held) after
+  // the pile is asleep too (STE-3746, 2026-12-04: until then only the sleep check above waited)
+  else if (i % 10 === 0) await gpu.queue.onSubmittedWorkDone();
 }
 await gpu.queue.onSubmittedWorkDone();
 console.log(`${count} boxes, ${lead} steps (${((performance.now() - t0) / 1000).toFixed(1)} s): the pile asleep at step ${fell}`);

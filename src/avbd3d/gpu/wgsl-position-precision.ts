@@ -99,6 +99,15 @@ function evalAtHiLo(code: string): string {
     'bendS',
     -1,
   );
+  // A tet's edges likewise (./wgsl-tet.ts, STE-3658; absent from a module without tets)
+  s = rewrite(
+    s,
+    '  let x0 = bodies[e.x].pos.xyz;\n  return mat3x3f(bodies[e.y].pos.xyz - x0, bodies[e.z].pos.xyz - x0, bodies[e.w].pos.xyz - x0);\n',
+    '  let x0 = bodies[e.x].pos.xyz;\n  let l0 = loOf(i32(e.x));\n' +
+      '  return mat3x3f(opaque3(bodies[e.y].pos.xyz - x0) + (loOf(i32(e.y)) - l0), opaque3(bodies[e.z].pos.xyz - x0) + (loOf(i32(e.z)) - l0), opaque3(bodies[e.w].pos.xyz - x0) + (loOf(i32(e.w)) - l0));\n',
+    'tetEdges',
+    -1,
+  );
   return s;
 }
 

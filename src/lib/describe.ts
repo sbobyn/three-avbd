@@ -27,7 +27,7 @@
 // joints a step makes), with `worldAnchorPolicy` for 'inertial-hard'. Bending and aero elements follow the
 // distance elements and attachments, each kind in the order placed (a step places each kind together).
 
-import { Target, type AeroElements, type Attachment, type BendingElements, type DistanceConstraints, type ParticleSet, type PlacedEnd } from './particles.ts';
+import { Target, type TetElements, type AeroElements, type Attachment, type BendingElements, type DistanceConstraints, type ParticleSet, type PlacedEnd } from './particles.ts';
 import type { Body, Joint, Vec3, WorldJoint } from './world.ts';
 import { QuadraticBending } from '../avbd3d/ref/bending.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
@@ -73,6 +73,7 @@ export interface DescribeParts {
   distances: readonly DistanceConstraints[];
   bends: readonly BendingElements[];
   aeros: readonly AeroElements[];
+  tets: readonly TetElements[];
   wind: { velocity: Vec3; gust: number; pressure: number; up: Vec3 };
   /** Self-colliding sets (setSelfCollision). */
   selfColliding: readonly ParticleSet[];
@@ -496,6 +497,8 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
       elements.push({ type: 'aero', particles: Array.from(a.triangles.subarray(3 * t, 3 * t + 3), (i) => first + i) as [number, number, number], ...(a.drag !== 1 ? { drag: a.drag } : {}) });
     }
   }
+  // Tet elements (STE-3658 slice 2) have no scene spec element yet
+  for (const t of parts.tets) if (t.holding) gap(`tet elements (${t.count} on particles[${base.get(t.set)}..])`, 'have no scene spec element yet');
   const aero = elements.some((e) => e.type === 'aero');
   let wind: WindSpec | undefined;
   if (aero) {
