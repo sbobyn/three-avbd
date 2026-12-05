@@ -81,6 +81,12 @@
 // rounds doubling with them; its contacts differ from shipped (the colouring changes, so the order); time: fewer
 // colours save about 0.08-0.2 ms a step (the host cost per colour measured), the serial clashing colour costs more,
 // so the early windows 5-20% slower than shipped where it clashes, the same or faster where it does not.
+// Fourth run (2026-12-05, tight only, load averages 7-15: not a quiet slot): the tight rule counted no clash of its own
+// in any scene (missed: tens predicted); its contacts at 330 equal shipped's (missed: predicted to differ); faster
+// where it did not clash (right): compounds 2002 0.966 / 0.971, box pour 39 0.975 / 0.990. The cloth pile dropped
+// (the A/A's late window 0.983 and 0.980); in its first attempt the shipped, copy and tight Worlds made no change at
+// step 30 and at step 60 counted 5 clashes with the cap still at its start value 8 (8 in use): the only clashes seen
+// in any run, before any growth, shared by the rule meant to clash and the shipped one.
 //
 //   node --experimental-transform-types --no-warnings scripts/colour-cap.ts [scenes] [rules]
 // `rules`: a comma list from shipped, copy, g2lit, g2, g1, fs, tight (default all but tight); shipped, copy and the A/A

@@ -2,6 +2,118 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — The colour cap's overshoot: its `used + 5` term sets it 2 colours above where the next shrink leaves it, for 90 steps after each growth; growth in 1 of 6 compound pour seeds, 3 of 3 box pours, 1 of 2 piles and the cloth pile; costs 1.5-2% a step per extra colour in the pours and about 12% in the cloth pile; no readback counted a clash under any rule, a one-spare rule included (STE-3766, measurement only, no solver change)
+
+Source: branch `ste-3766-colour-cap-measure` from `main` at `4202dbc`: `scripts/colour-cap.ts` only. The solver's
+`GpuSolver3D.adaptColors` (public; World calls it through `adapt` on its counters readbacks) is replaced per World
+instance from the script; a verbatim copy of it ran alongside as a control and matched the shipped World bit for bit
+(every cap and rounds change at the same step, the body buffer identical) in every scene. Predictions were committed in
+the script header before each run; misses are marked below. Headless Dawn, **M4 Max only**; nothing here says
+anything about an M1 or a GTX 1080. **Not quiet slots:** load averages 4-59 (run 2: another session's work, a spike
+to 49-59 in its middle), 25-41 (run 3), 7-15 (run 4). Scenes whose A/A was off by more than 1% in either window were
+run again once, then dropped; their cap paths (counts, not timings) are still reported where they matter.
+
+- **The rule as shipped.** On a readback (every 10 steps): on clashes, or fewer than 2 spare colours, the cap grows to
+  max(used + 5, cap + 4); after 3 quiet readbacks (used + 5 < cap, or rounds above 4) it shrinks to used + 3 and the
+  rounds by 4. **The `used + 5` term alone makes the overshoot:** at cap 5 with 4 in use both terms give 9, and a
+  later shrink leaves used + 3 = 7. "+2" read literally (max(used + 5, cap + 2), `g2lit`) changes nothing: identical
+  to shipped in every scene.
+- **How it ends, and when it does not.** A cap at used + 5 never shrinks on colours (the test is used + 5 < cap). In
+  every shipped growth seen, the rounds were still above 4, and their decay voted the shrink 3 readbacks later. A
+  growth with the rounds already at 4 stays 2 colours high until `used` changes: the `fs` rule (one vote) reached the
+  rounds' floor sooner and showed it (compounds 2002 at 9 to step 330, late 1.012; pile state 1 at 11, late 1.028
+  and 1.031, a dropped scene). Not seen in a shipped World within 330 steps; a long-running shipped scene that grows
+  after its rounds have decayed would do the same. From the code, not measured: with sleep on, every shrink waits
+  while any body sleeps, so an overshoot would also last as long as something sleeps.
+- **#339 / STE-3759 is not involved.** Sleep is off in every scene (the World default; the script checks
+  `solver.sleeping`), so the wait on the sleep read in flight never engaged. The overshoot is arithmetic. Readback
+  timing does move which readback acts: the A/A World of pile state 1 never grew where shipped did; the cloth pile's
+  first run-4 attempt made no change at step 30 (below).
+
+**Frequency, the shipped rule (steps 1-330; every growth was the spare test's, never clashes).**
+
+| Scene | Growths | Overshoot | Settled cap (used) |
+|---|---|---|---|
+| compounds 2,000, seeds 2000, 2001, 2003, 2004, 2005 | none | - | 6-7 (3-4) |
+| compounds 2,000, seed 2002 | 5 → 9 at step 90 (used 4) | 2 colours, steps 91-180 | 7 (4) |
+| compounds 2,000 with `ccd`, seed 2000 | none | - | 6 (3) |
+| compounds 2,000 with `ccd`, seed 2002 | 5 → 9 at step 90 (used 4) | 3 colours, steps 91-180 | 6 (3) |
+| box pour 4,096, seeds 37, 38 | 8 → 12 at step 60 (used 7) | none: used rose to 9 | 12 (9) |
+| box pour 4,096, seed 39 | 8 → 12 at step 60 (used 7) | 1 colour, steps 61-150 | 11 (8) |
+| pile 10,000, state 1 (dropped) | 7 → 11 at step 120 (used 6) | 2 colours, steps 121-210 | 9 (6) |
+| pile 10,000, state 2 | none | - | 9 (6) |
+| cloth pile, 8 sheets | 8 → 13 at step 30 (used 8) | 1 colour, steps 31-120 | 12 (9) |
+
+Seed 2003 was dropped twice (A/A 1.026, then the load spike) and seed 2004 counted on its second attempt; neither grew
+in any attempt. Where it overshoots, it is above the settled cap for 90 of 330 steps (27%) every time: three
+readbacks. The table's "steps above it" in the script also counts the start cap (8) before the first shrink.
+
+**Cost.** The cleaner reading is a rule's batch time over shipped at the same steps (median of 5 interleaved rounds of
+30 steps; early window steps 31-180, late 181-330). `g2` (growth max(used + 3, cap + 2)) and `g1` (max(used + 3,
+cap + 1)) took identical cap paths in every scene (used + 3 decides) and never overshot:
+
+| Scene | g2 early | g1 early | fs early | Colours saved while high |
+|---|---|---|---|---|
+| compounds 2002 | 0.982 | 0.988 | 0.989 | 2, for 90 of the 150 steps |
+| compounds 2002 with `ccd` | 0.978 | 0.985 | 0.978 | 2 (to 7, not 6), for 90 |
+| box pour 37 | 0.973 | 0.978 | 0.991 | 2, then 0 (they grew again to 12 at 150) |
+| box pour 38 | 0.997 | 0.996 | 0.993 | 2, for 30 |
+| box pour 39 | 0.979 | 0.970 | 0.975 | 2, then 0 (settled 11 at 150) |
+| cloth pile | 0.853 | 0.852 | 0.908 | 2, for 90 |
+
+Late windows within ±0.7% of shipped for `g2` and `g1` everywhere. Scenes without a growth: all rules within the
+A/A's spread. So, while high: about 1.5% a step per extra colour in the compounds pour, about 1.7% in the box pour,
+and about 12% in the cloth pile. Host ms inside `step()` by cap (a colour is a dispatch per iteration): about 0.08-0.10
+ms per colour in the compounds pour (6: 0.79, 7: 0.87-0.90, 9: 1.05-1.08, of a 4.0-4.1 ms step), the box pour (10:
+1.14, 11: 1.22-1.24, 12: 1.32-1.33, of 1.8-1.9 ms) and the pile (7: 0.86, 9: 1.04-1.06, 11: 1.23-1.24); about 0.2 ms in
+the cloth pile (11: 2.07, 12: 2.22-2.32, 13: 2.42-2.46, of a 2.3-2.5 ms step, 10 iterations at 1/120). The cloth pile's
+step is almost all host encoding on this machine, so each colour costs it a large share; the compounds pour's is
+mostly GPU. The shipped World's own batches above its settled cap against at it (same World, different phases: rough)
+ran 0.90-1.007 (compounds), 1.035-1.037 (box 39), 1.06 (pile 1), 1.056-1.096 (cloth).
+
+**What the cap protects against: not seen in these scenes.** No readback counted a clash under shipped, `g2lit`, `g2`,
+`g1` or `fs` in any scene of runs 2 and 3. `used` rose by at most 1 between readbacks. Added after that, to measure the
+other side, a rule meant to clash, `tight` (growth max(used + 1, cap + 1), shrink to used + 1: one spare colour):
+
+- No clash of its own in any scene. **Missed:** I predicted tens of bodies in the falling pours and the cloth pile.
+- Contacts at step 330 equal to shipped's in every scene. **Missed:** I predicted they would differ.
+- Faster where it did not clash, **right:** compounds 2002 0.966 early, 0.971 late (cap 4-5 against 7-9); box pour 39
+  0.975 and 0.990 (9-10 against 11-12). It sits 1-2 above `used`, growing by 1 each time a readback finds 1 spare.
+- The cloth pile was dropped twice (the A/A's late window 0.983, 0.980); uncounted, `tight` ran 0.861-0.864 early and
+  0.900-0.931 late.
+- **The only clashes in any run:** that cloth pile's first attempt, where the shipped, copy and tight Worlds made no
+  change at step 30 and at step 60 counted 5 clashes with the cap still at its start value 8 (8 in use). The rounds
+  doubled to 32, and contacts at 330 were 9308 against 9343 (the colouring changed). Their cost cannot be separated
+  from that dropped attempt. This is the start cap, not a growth step: the same in the shipped rule and the one-spare
+  rule.
+
+So in these scenes, at these readback intervals (every 10 steps in the lead-in, about every 30 in the timed windows),
+the 3 spare colours and the growth's `used + 5` protected against nothing that was counted. Faster-changing scenes,
+and pages that read back every frame, are not covered.
+
+**Predictions against the results.**
+
+- P1, every growth overshoots and the overshoot is as common as growth: **partly missed.** It overshot in 5 of 7
+  growths (box pours 37 and 38 grew into their cap). Growth came in 2 of 8 compounds Worlds, not half. It ended through
+  the rounds' decay, and persists when the rounds are already at their floor.
+- P2, about 1.3% a step per colour, less in the box pour and pile, host about 0.03 ms per colour: **missed.** Compounds
+  about 1.5%, box pour about 1.7%, cloth about 12%; host 0.08-0.2 ms per colour.
+- P3, `g2lit` the same as shipped: **right.**
+- P4, `g2` = `g1`, no overshoot, faster where shipped overshoots: **right.** Some clashes in the falling pours:
+  **missed** (none). Within ±2% of shipped: **missed** in the cloth pile (0.853).
+- P5, `fs`'s overshoot lasts one readback: **missed** where its rounds were at their floor (it never shrank). More
+  clashes: **missed** (none). Within ±2%: **missed** (cloth 0.908; pile state 1 late 1.028-1.031, a dropped scene).
+- What the cap protects, clashes in the tens of bodies: **missed** (none of the rule's own).
+- `tight`: as above (two misses, one right, the clash cost not tested).
+
+**Runs stopped or changed.** Run 1 was stopped after two seeds for two reporting faults, with no rule or scene
+changed. It listed a shrink that raises the cap (used + 3 above the cap when the rounds voted) as growth, and its host
+times included the first step's pipeline compilation. Run 2 was stopped by the box pour, every World holding 42 of 330
+steps (contact storage growing between readbacks a 30-step batch does not let land). The box pour and the pile then
+started with per-body storage (pairs 8, manifolds 6, contacts 24), a scene change only.
+
+No rule is proposed for merge here. These are comparisons on 330 steps of each scene, not bounds.
+
 ## 2026-12-05 — CCD turn check for compounds (`ccdTurnCompounds`, opt-in): the 10,000 pours' deep events with `ccd` fall from 23 and 14 to 2 and 1, and 2208 ends 1 mm above the ground; the cost bound (≤ 2% a step) is missed twice on the one pour seed (2.6-4.8%: the pushed World's colouring, not the check's code) and met over six seeds (median 0.998) under a protocol the lead set afterwards; the push ignores dynamic neighbours and drives 2208 0.198 m into #5808 (STE-3746)
 
 Source: branch `ste-3746-compound-turn` from `main` at `c74f42a`: `makeCcdTurnWGSL(hulls, compounds)` in
