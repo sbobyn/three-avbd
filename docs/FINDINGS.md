@@ -2,6 +2,88 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Where the GPU's slow sliding friction lives: a fresh or history-dropped slide and the 30° incline are Coulomb's; a slide pushed from a kept contact ramps its tangential penalty to 3.3× m/dt² in its first step and runs 1.25× long at 10 iterations; the rider's row starts at 10× m/dt²; and kept stick anchors pull a stopped box back (STE-3763, GPU measurement only, no solver change)
+
+Source: `main` at `077713c`, `scripts/gpu-sliding-friction.ts` (parts `flat`, `incline`, `rider`; `trace` added after
+the first run), branch `ste-3763-gpu-friction`. The header, with every expectation and the stop rules (the lead's
+plan with its additions), was committed before the first run (`21082d9`). Headless Dawn on the M4 Max (adapter
+`apple · metal-3`); World level, Y up, GPU defaults otherwise. Poses and contact records, no timings. No stop rule
+fired: no lost contact, no fresh cell outside 15%.
+
+Box: a 0.3 m cube of density 1 (0.027 kg, the rider's; m/dt² 97 N/m at dt 1/60, 24 at 1/30), contact μ 0.5,
+g 9.81. "pen_t": the largest tangential penalty over the pair's contacts (`readContactList`); "cone": Σ|λ_t| / (μΣ|λ_n|).
+`massPenalty` floors only the normal row, so it is a control here.
+
+**(i) Flat floor, 2 m/s** (Coulomb 0.4077 m; massPenalty on, off agreeing within 0.6% in every cell):
+
+| dt, iterations | fresh | settled (history kept) | dropped (history dropped, `Body.set`) |
+|---|---|---|---|
+| 1/60, 10 | 0.96×, μ_eff 0.496, pen_t 1.00 | **1.25×**, μ_eff 0.402; pen_t 1.00 before the push, **320 at slide step 1**, 314 at 20 | 0.96×, μ_eff 0.498, pen_t 1.00 |
+| 1/60, 40 | 0.96×, 0.496 | 0.96×, 0.497; pen_t 320 at step 1 | 0.96×, 0.498 |
+| 1/30, 10 | 0.92×, 0.499 | 0.68× (see the pull-back), 0.500; pen_t 1.00 to step 10, 43 at 20 | 0.92×, 0.500 |
+| 1/30, 40 | 0.92×, 0.499 | 0.01× (see the pull-back), 0.500 | 0.92×, 0.500 |
+
+(μ_eff over the slide's first 5 steps.) Every fresh and dropped cell is within 15% of Coulomb (0.92-0.96×), with the
+tangential penalty at `PENALTY_MIN` throughout.
+
+**The settled push.** A box resting on a flat floor has no tangential C, so its tangential penalty does not ramp while
+it sticks: 1.00 just before the push in every settled cell. All 4 contacts carry the stick bit then, so the
+narrowphase keeps their old anchors (`wgsl-collision.ts`), and the dual updates the stick bit only for a row inside
+the cone (`wgsl-solve.ts`). From there (`trace`):
+- dt 1/60: in the push step the rows are inside the cone for part of the iterations with a large C, ramp to 320
+  (3.3× m/dt²) and clear 2 of the 4 stick bits; then they stay clamped and the 320 only decays, by γ a step (314 at
+  step 20). The slide loses 0.062 m/s a step at 10 iterations against Coulomb's 0.0818 (μ_eff 0.38-0.40) and runs
+  1.25× long; at 40 iterations it loses 0.0817 a step and is Coulomb's.
+- dt 1/30: no ramp (pen_t 1.00) and a Coulomb slide: the box stops at 0.3752 m at step 12, as fresh. All 4 stick bits
+  stay set through the slide (the rows are clamped from the first iteration), so the anchors stay where the box
+  rested. **Once it stops, they pull it back**: −0.113 m/s at step 13, −0.109 at step 16, the penalty ramping to 43;
+  at 40 iterations it ended 0.0032 m from where it was pushed, after 486 steps. The committed "distance to stopping"
+  measures this pull-back in those two cells, not slow friction. Not investigated beyond the trace.
+- The dropped cell (the same settle, history dropped) is within 0.0005 m of fresh in every cell, pen_t 1.00. So what a kept
+  contact carries into the slide is its anchors and stick bit, not a ramped penalty; the penalty is ramped in the
+  slide's first step, from those anchors.
+
+**(ii) 30° incline** (dt 1/60; Coulomb a 0.657 m/s²): 0.657, 0.656, 0.657, 0.657 m/s² (10 and 40 iterations,
+massPenalty on and off), μ_eff 0.500 in all four. The release ramps pen_t to 30 in step 1 (0.31× m/dt²), decaying to
+26 by step 150, clamped throughout (cone 1.00).
+
+**(iii) Rider** (drive (c), `startAtRest` off, dt 1/30):
+
+| Iterations, massPenalty | μ_eff 1-20 (slipping steps) | Slip beyond the block 200→300 | pen_t at steps 1, 20, 100, 300 |
+|---|---|---|---|
+| 10, on | 0.235 (12) | 0.0842 m | 243 (10× m/dt²), 256, 343, 386 |
+| 10, off | 0.197 (14) | 0.0928 m | 278, 286, 371, 400 |
+| 40, on | 0.443 (6) | 0.0000 m | 243, 263, 339, 430 |
+| 40, off | 0.410 (7) | 0.0000 m | 278, 294, 364, 447 |
+
+The slip ties to STE-3761's 0.0842 m exactly. The rider's row is ramped to 243 in step 1, where the platform jumps
+from rest to 1 m/s.
+
+**Expectations** (stated before the run):
+- Fresh within 15% in every cell: held (0.92-0.96×).
+- Settled weak, at least 2× at dt 1/30 and 10 iterations, about 1.2× at 40: **missed**. dt 1/30 slid as Coulomb (the
+  shortfall is the pull-back); dt 1/60 was 1.25× at 10 iterations and 0.96× at 40.
+- Settled: tangential penalty well above `PENALTY_MIN` before the push: **missed** (1.00 in every cell); "then not
+  ramping while clamped": held (it ramps in the push step, then only decays).
+- Dropped as fresh: held.
+- massPenalty off within 10% of on: held for (i) and (ii); **missed** for the rider at 10 iterations (μ_eff 0.197
+  against 0.235, −16%; slip 0.0928 against 0.0842, +10.2%); held at 40 (−7.4%).
+- Incline within 10% of 0.657 in every cell: held.
+- Rider at 10 iterations μ_eff 0.19 ± 0.02: **missed** (0.235); slip 0.0842 ± 0.005: held. At 40, μ_eff about 0.4
+  (0.443) and slip under 0.01 m (0.0000): held.
+
+**What it says.** Under the lead's rule: fresh slides and the incline are Coulomb's; the weak cells are the ones where
+a step's iterations met the friction row inside the cone with a large C and ramped its penalty above the body's m/dt²
+before the slide clamped it: the rider's first step (10× m/dt², μ_eff 0.235 at 10 iterations) and a slide pushed from
+a kept, sticking contact at dt 1/60 (3.3×, 1.25× long). The incline's 0.31× had no measurable effect. So the clamped
+row's stiffness is back in play on the GPU, on a still floor as well as on a moving support, and the moving support
+is not what makes it weak: the rider's first step is where its penalty is made. That the shortfall follows
+pen_t / (m/dt²) is a reading of these cells, not a fitted law. A GPU variant is the lead's decision.
+
+Separately, not part of the question: **kept stick anchors pull a stopped box back** after a slide whose friction
+rows were clamped from the first iteration (dt 1/30 above: back at about 0.11 m/s for at least 4 steps, and to within
+3.2 mm of the push point by step 486 at 40 iterations).
+
 ## 2026-12-05 — `frictionRescale`: Eq. 14 on the cone-clamped friction rows does not stop the reference rider slipping; under the fixed thresholds it refutes the clamped row as the cause there, but the reference rider also slips at 40 iterations, where Coulomb has it stick (STE-3763, reference, a script-only override; no solver change)
 
 Source: branch `ste-3763-clamped-rescale` (from `main` at `4d318fa`, `origin/main` `2851d17` merged in, the figures the

@@ -3,7 +3,8 @@
 // side is docs/FINDINGS.md 2026-12-05 "frictionRescale" (scripts/friction-rescale.ts); the GPU's rider figures are
 // "A rider left behind on a reversing platform" (scripts/rider-reversal.ts).
 //
-//   node --experimental-transform-types --no-warnings scripts/gpu-sliding-friction.ts [flat] [incline] [rider]
+//   node --experimental-transform-types --no-warnings scripts/gpu-sliding-friction.ts [flat] [incline] [rider] [trace]
+//   (`trace`, added after the first run, runs only when named.)
 //
 // Box: a 0.3 m cube of density 1 (0.027 kg, the rider's), friction 0.5 on it and on its support (contact μ 0.5),
 // gravity 9.81. Every run prints the adapter first and stops if it is a software one. A cell is a run; `massPenalty`
@@ -296,6 +297,40 @@ if (want('rider')) {
       const r = await rider(iterations, massPenalty);
       console.log(`  ${iterations} it, massPenalty ${massPenalty ? 'on' : 'off'}: μ_eff 1-20 ${f(r.mu, 3)} (${r.slipping} slipping steps); slip beyond the block 200→300 ${f(r.slip)} m`);
       console.log(`    ${r.reads.join(' | ')}`);
+    }
+  }
+}
+
+// ---- trace: added 2026-12-05 after the first run (not one of the stated measures) -----------------------------------
+// The settled cells at dt 1/30 stopped short of Coulomb (0.68×, and 0.01× at 40 iterations). This prints, for the
+// settled start at both dt and both iteration counts (massPenalty on), slide steps 1-16: the distance from the push,
+// v_x, how many of the pair's contacts carry the stick bit, and the largest tangential penalty.
+
+if (parts.includes('trace')) {
+  for (const dt of [1 / 30, 1 / 60]) {
+    for (const iterations of [10, 40]) {
+      const world = await make(dt, iterations, true);
+      try {
+        const floor = world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true, friction: MU })!;
+        const box = world.addBox({ size: [SIDE, SIDE, SIDE], position: [-10, SIDE / 2, 0], friction: MU })!;
+        for (let s = 0; s < 60; s++) world.step();
+        await world.read();
+        const x0 = box.position[0];
+        const [a, b] = [raw(box).index, raw(floor).index];
+        const sticks = async () => (await world.solver.readContactList()).filter((c) => c.a === a && c.b === b);
+        const pre = await sticks();
+        pushKeep(world, box, [2, 0, 0]);
+        const out: string[] = [];
+        for (let k = 1; k <= 16; k++) {
+          world.step();
+          await world.read();
+          const cs = await sticks();
+          out.push(`${k}: ${f(box.position[0] - x0)} m, v ${f(box.velocity[0], 3)}, stick ${cs.filter((c) => c.stick).length}/${cs.length}, pen_t ${Math.max(...cs.map((c) => Math.max(c.pen[1], c.pen[2]))).toPrecision(3)}`);
+        }
+        console.log(`trace dt 1/${Math.round(1 / dt)}, ${iterations} it, settled (before the push: stick ${pre.filter((c) => c.stick).length}/${pre.length})\n  ${out.join('\n  ')}`);
+      } finally {
+        world.destroy();
+      }
     }
   }
 }
