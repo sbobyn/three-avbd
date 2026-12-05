@@ -4424,7 +4424,7 @@ export class World {
    * async; don't step until it resolves (step throws meanwhile). Rigid bodies, joints and sleep
    * only so far: it throws for a World holding particles, targets, static meshes, heightfields,
    * compounds, SDF collisions, contact reporting, sensors, body pools, forces or impulses, or a
-   * moveTo in progress, and for a queued wake or allowSleep change (step once first).
+   * moveTo in progress. A wake or allowSleep change queued for the next step is saved with it (STE-3759).
    */
   async save(): Promise<WorldSnapshot> {
     this.assertLive('save');
@@ -4437,7 +4437,6 @@ export class World {
       this.assertSnapshotable('save');
       // Commands queued since the last step go to the GPU now, as the next step would send them
       this.flush();
-      if (this.solver.sleepRequestsPending) throw new Error('World.save: a wake or allowSleep change is queued for the next step; step once, then save');
       this.solver.prepareSave();
       const world: WorldSnapshotState = {
         steps: this.steps, owed: this.owed, dropped: this.dropped, maxSubsteps: this.substeps, readbackEvery: this.readbackEvery,
@@ -4521,6 +4520,8 @@ export class World {
       const savedCcd = Number(w.params.ccdMinSpeed ?? 0) > 0, hereCcd = this.solver.params.ccdMinSpeed > 0;
       if (savedCcd !== hereCcd) throw new WorldSnapshotError(`World.restore: the snapshot was saved with ccd ${savedCcd ? 'on' : 'off'} and this World has it ${hereCcd ? 'on' : 'off'}; set world.ccd as the saved World had it, then restore`);
       if (this.solver.bodyCount !== header.solver.bodyCount || this.solver.jointCount !== header.solver.jointCount) throw mismatch('solver counts differ');
+      const queue = this.solver.checkSleepQueue(header.solver);
+      if (queue) throw new WorldSnapshotError(`World.restore: ${queue}`);
       // Hulls, static meshes, heightfields and compounds: this World's own upload, by hash (only the host writes them)
       const geometry = geometryDigest(await this.solver.readGeometry());
       this.assertLive('restore');
