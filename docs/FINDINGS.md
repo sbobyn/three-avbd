@@ -452,6 +452,123 @@ retaken:
   default's run against the oracle with the column rule (the `'columns'` runs there already);
 - `tests/heightfield-columns-variant.test.ts`'s pins would then be the default's.
 
+## 2026-12-04 — Step loops that never let a readback land: three scripts timed or measured held steps, now fixed; four tests hold 5-32% of a World's steps in blocks without a wait (listed, not changed); `scripts/ccd-cost.ts` settles to rest and fails on held steps (STE-3746)
+
+Source: branch `ste-3746-script-hygiene` from `main` at `15f4c2e`. M4 Max, Dawn/Metal only. Other sessions' GPU suites
+ran during most runs. That load changes wall times, not held counts. No library code, test, bound, pin or fixture
+changed.
+
+Question (lead): which scripts under `scripts/` and tests under `tests-gpu/` step in loops that never let a readback land,
+while relying on adaptive contact storage, the colour cap or rounds? For each, how many steps are held, and does its
+conclusion or bound depend on them?
+
+**What a loop needs.** `World.step` starts a counters readback every 10 steps. The readback resolves only when the event
+loop turns, so the loop must await something (`gpu.queue.onSubmittedWorkDone()`, `world.read()`). Only a landed readback
+grows contact storage, `solver.adapt`, or the colour cap and rounds (`adaptColors`). Until one lands, a step that
+overflows storage is held (`contactOverflowGuard: 'rewind'`): the bodies stay as they were, but the step is counted and
+timed.
+- A stale colour cap or round count only costs time. `adaptColors` never omits a colour or a body.
+- So the failure that matters is held steps:
+  - A held step freezes the scene while the loop counts it as simulated time.
+  - A timing that includes held steps times a frozen scene.
+- Lag alone (readbacks that land late, nothing held) changes only timing and round-off.
+
+**How it was measured.** A preload (scratch, not committed) wrapped `World.step` for each process.
+- It recorded:
+  - each World's call site and steps;
+  - the longest run of steps with a readback outstanding;
+  - the World's `heldSteps` and `overflowSteps` at destroy.
+- An exact pass awaited `readContactStorage()` before each destroy.
+- It ran:
+  - every GPU test file;
+  - the 15 scripts whose loops a static scan flagged and that build a World. The scan looked for `.step(` in a loop
+    with no `await`, and flagged 395 loops.
+- The remaining flagged scripts were read instead of run:
+  - CPU-reference scripts (`sleep-reference`, `sleep-s2b`, `sleep-payoff`, `cloth-pull`, `cloth-ramp-ref`, the 2D
+    benches) have no adaptive storage.
+  - `GpuSolver` scripts (`dispatch-isolation`, `hull-vertices`, `world-colliders-measure`, `position-precision-bench`,
+    `body-frame-inertia-bench`, `direct-primal-bench`, `sleep-gpu`) bypass `World.step`. They do not adapt or hold.
+    Their own overflow, if any, was not checked here.
+  - World scripts that wait at least every 10 steps (`deep-contacts`, `compound-gallery`, `compound-native-hulls`,
+    `sleep-cost`, `hinge-limit-contact`) were read, not run.
+
+**Scripts.**
+
+| Script (scene) | Held before | Held after the fix | Does its conclusion depend on it? | Fixed here |
+|---|---|---|---|---|
+| `ccd-cost.ts` pile 10k | 573 of 690 per World (the 600-step lead-in never waited) | 3 and 23 of 3,900 | yes: the "settled" rows timed a pile frozen mid-fall | yes |
+| `ccd-cost.ts` mesh and box pours | 0 of 990 | 0 | the mesh "settled" rows (from step 900) were not at rest: the pour comes to rest between steps 901 and 1,200 | yes (now settles to rest) |
+| `ccd-cost.ts` compounds 2,000 and 10,000 (at 4.8 m/s) | 555-558 of 690 per World | 0 | yes: every compounds row, falling and settled | yes (also sized storage: below) |
+| `ccd-cost.ts` platform10k | 0 of 210 | 0 | no | (waits now) |
+| `cloth-self-collision.ts pile` | 213, 326 and 313 of 600 (16, 32, 64 sheets) | 33, 56 and 43 | the "10 s" pile was 6.5, 4.6 and 4.8 s simulated; the verdicts held either way | yes |
+| `sleep-world.ts` | 33 of 4,061 per World (no wait once the pile slept) | 3, 3 and 23 | no (held while falling, under 1%) | yes |
+| `cloth-pile.ts` | 0-5 of 1,200 | — | no (it already waits each frame, STE-3728) | not needed |
+| `kinematic-mesh-scale`, `f32-origin`, `exact-spin-contacts`, `bench-speculative`, `bench-skeleton`, `cloth-strain-limit`, `particle-margin`, `split-iterations` | 0 | — | no | not needed |
+| `cloth-stretch`, `cloth-colours`, `world-dispatch-bench` | no World stepped by the preload | — | — | — |
+
+**`ccd-cost.ts`, the fix.** The command line is unchanged: `[minSpeed] [rounds] [scenes]`.
+- **Untimed steps wait for the GPU every 10 steps.**
+- **"Settled" now means at rest.**
+  - Every dynamic body is under 5 cm/s, checked every 300 steps, from step 600 for the pile and the compounds and from
+    step 900 for the pours.
+  - The compounds allow 0.5% of bodies at or over that speed. From step 600 to at least 6,000, the 10,000 keep 10-37
+    compounds rocking on the terrain at up to 3.7 m/s.
+  - A scene not at rest by step 6,000 fails the run.
+  - A line `(…: at rest by step N: …)` precedes each settled table pair.
+- **Each row ends with a column `held (lead/timed)`.** A World with more than 1% of its steps held fails the run.
+- **The compounds Worlds start their storage at `storage.perBody { pairs: 6, manifolds: 4, contacts: 16, staged: 4 }`.**
+  - The demand is at most 3.1 manifolds and 7.8 contacts a slot.
+  - Grown on demand instead, the falling window's timed batches (30 steps, no wait inside) held 18 and 19 of their 90
+    steps.
+- **Run time.** It reaches rest at step 3,900 or so for the pile, 1,200 for the mesh pour, 900 for the box pour and 600
+  for the compounds. One round of the pile and the two pours took 1 min 52 s under load.
+
+**Tests** (exact held counts; none changed here; proposals need the lead's go-ahead).
+
+| Test (line of the stepping loop) | Held | Loop | Does its conclusion or bound depend on it? | Proposal |
+|---|---|---|---|---|
+| `static-mesh` case 4, the sphere pour (`steps()`, :39) | 51 of 1,100 (mesh room; the test prints it), 347 of 1,100 (box walls) | blocks of 100 without a wait | the mesh room's bounds barely: "deepest at 15 s" is 14.2 s simulated. The box walls are the step-time bound's yardstick and their printed loss and depth; 347 held is 5.8 s of their 18 s | wait every 10 in `steps()`, or start storage at `perBody` as `ccd.gpu.test.ts`' pour does; then re-measure the step-time ratio |
+| `compound-mesh` #216 L-blocks on terrain (:420) | 167 of 600 per World (heightfield, mesh) | blocks of 100 | "rest within its bounds" at 10 s is about 7.2 s simulated | the same |
+| `update-guard` pour of tetrahedra (:60) | 50 of 240 in each of 3 runs | blocks of 20 | it asserts finiteness only; holding is benign for that | a held-steps print; no change needed |
+| `launch` (:85), the update-guard mesh room pour | 59 of 900 | blocks of 100 | "stay in" (0 lost) is read at every read and at the end; held steps shorten the run by 7% | print; wait every 10 if the lead wants the stated time exact |
+| `launch` (:51) | 12 and 14 of 120 | blocks of 10 or fewer | growth latency only | none |
+| `small-fast-bodies` (:53) | 18 of 600 | waits every 20 | growth latency (3%) | none |
+| `stability-precision` (:95) | 4 of 120 | waits every 10 | growth latency | none |
+| `showcase-scale` (:60) | 27, 27 and 26 | waits every 10 | growth latency, the page's own pattern | none |
+| `compounds-page` (:89) | 18 and 15 | waits every 10 | growth latency, the page's own pattern | none |
+| `cloth-pile` (:45, :75, :102) | 62 of 1,200, 105 of 600, 12 of 390 | — | the cloth worker's (STE-3751) | listed only |
+| `world-read` (:50), `contact-growth` (:53), `overflow-rewind` (:68, :148), `held-steps` | 1,121, 164, 32 and 88, 0 | — | intentional: these tests are about held steps | none |
+| `box-hull-mesh` :124, `capsule-mesh` :256, `static-mesh` :135, the three heightfield tests (1 held of 2 each) | 1 of 2 | — | a deliberate first-step overflow check | none |
+
+The other GPU tests hold 0 steps. Some still run up to 1,190 steps between readbacks (for example `capsules`,
+`body-frame-inertia-stability`, `aero`, `world-particles`). That affects only timing and round-off.
+
+**Entries corrected** (dated notes beneath each; the entries are not rewritten):
+- "CCD movers count their own turn" (#296): the mesh pour's settled rows.
+- "CCD turn check" (#293): the settled pile and mesh pour rows.
+- "Continuous collision, first slice" (WC-12): the settled pile and mesh pour rows.
+- "Continuous collision, second slice" (WC-13): the settled mesh pour row and every compounds row.
+- "Continuous collision against moving fixed bodies" (STE-3734): the settled mesh pour row.
+- "Cloth self-collision C1": the pile at the design's scale.
+- "Why piles do not sleep, and spinners" (sleep payoff): `sleep-world.ts`'s readbacks.
+
+Three entries measured `sleep-world.ts`'s pile through scratch scripts that are not in the repository: "A sleep World holds
+its colour cap", "A sleeping pile's colour cap shrinks" and "The rewinding overflow guard by default for sleep Worlds
+too". They cannot be audited here.
+
+**Proposal: a shared guard (not built).** A module `scripts/held-guard.ts`, imported by any script that steps a World:
+- `advance(worlds, n, every = 10)` steps the Worlds in lockstep and awaits `gpu.queue.onSubmittedWorkDone()` every
+  `every` steps. This is `ccd-cost.ts`' `advance`, moved out.
+- `assertFewHeld(world, { share = 0.01, label })` awaits `world.readContactStorage()`. It throws when `heldSteps >
+  share × step`, naming the label, the held count and the step. It returns the count so that a script can print it in
+  its rows.
+- `atRest(worlds, { speed = 0.05, share = 0, least, most = 6000 })` is `ccd-cost.ts`' `settle`, moved out.
+- A test-side version: `gpuTest` could print each World's `heldSteps` at destroy. The test is not failed: some tests hold
+  steps on purpose. This would make the share visible in every gate log.
+
+A library getter for an outstanding readback (`world.pendingReadback`) would let a loop assert it yields. That is a
+proposal only.
+
 ## 2026-12-04 — The 60 Hz cloth pile does not repeat: particleCcd's cap keeps pairs in thread-timing order; sized storage removes its held steps and narrows the spread under the unchanged bound (STE-3751)
 
 Source: branch `ste-3751-cloth-pile-repeatable` from `main` at `c6978c8`. M4 Max, Dawn/Metal only. The runs used
@@ -701,6 +818,30 @@ waiting every 10 steps. Its "pile 10k settled" is therefore a pile mostly held m
 used it (the turn check's settled pile, below) timed that. This entry's harness waits every 10 steps (4 held). The
 script itself is not changed here.
 
+**Correction (2026-12-04, STE-3746 script hygiene).** Not every settled row above was at rest.
+- **Pile, steps 3,600-3,700.** At rest.
+- **Mesh pour, steps 900-1,000.** Not at rest: it comes to rest between steps 901 and 1,200.
+- **Box pour.** In the three-World rerun below it too reached rest only by step 1,200.
+- **(f).** Its pours "settled (steps 900-960)" were the same pours still moving. Its 0 new movers stands as measured,
+  on pours not yet at rest.
+
+Re-measured on scenes at rest:
+- the same harness, Worlds old, old and new;
+- yielding every 10 steps, stepped until every body in all three was under 5 cm/s (checked every 300 steps);
+- alternating batches of 5 steps, both orders, 20 rounds;
+- ratio median (interquartile; min-max);
+- processes counted as in the table above.
+
+| Scene (at rest by step) | new over old | old over old (A/A) | held before / while timed | processes |
+|---|---|---|---|---|
+| pile (3,600) | 0.997 (0.941-1.134; 0.681-1.770) | 0.982 (0.959-1.073; 0.725-1.563) | 3, 3, 3 / 0 | 5 |
+| mesh pour (1,200) | 1.013 (0.957-1.060; 0.865-1.465) | 0.992 (0.923-1.018; 0.840-1.066) | 0 / 0 | 7-8 |
+| box pour (1,200) | 1.027 (0.996-1.056; 0.897-1.204) | 1.006 (0.990-1.025; 0.871-1.129) | 0 / 0 | 4 |
+
+Every new-over-old median is still inside its A/A spread, so the settled cost is not resolved. The box pour's 1.027,
+against an A/A median of 1.006, is the row to repeat on a quiet GPU. `scripts/ccd-cost.ts` is now fixed: the entry "Step
+loops that never let a readback land".
+
 ## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs; the settle bound is missed with `exactSpin` (12 of 24 runs against a limit of 11), and the option ships as an opt-in by lead decision with that limit stated (STE-3745)
 
 Source: `main` at `f6d8fd5` for the 8-run measurements, `fcccd86` for the 24-run bound; branch `ste-3745-align-hinges`.
@@ -945,6 +1086,28 @@ which was measured at `58b0634`, before #281 and #283.
   While the pours fell, the first form (centre's move plus turn) let every falling body qualify; those figures also
   include the two trajectories parting during the timed batches. The settled rows hold for the turn-only form too (no
   settled body qualifies under either).
+
+  **Correction (2026-12-04, STE-3746 script hygiene).** Two settled rows did not time a scene at rest.
+  - **Pile.** The script's lead-in never waited for the GPU, so 573 of each World's 690 steps were held: "pile 10k,
+    settled" timed a pile frozen mid-fall.
+  - **Mesh pour.** At step 900 it was still moving; it comes to rest between steps 901 and 1,200.
+  - **Box pour.** Its row stands: 0 held, at rest by step 900.
+
+  Re-measured on scenes at rest with the turn-only form:
+  - one World, yielding every 10 steps, stepped until every body was under 5 cm/s (checked every 300 steps);
+  - the check's encode switched off in alternate batches of 5 steps, both orders, 20 rounds;
+  - an on/on A/A control;
+  - ratio median (interquartile; min-max);
+  - 8-9 matching node processes during the runs, the harness's own included (a looser count than the "other
+    processes" above).
+
+  | Scene (at rest by step) | on / off | A/A | held before / while timed |
+  |---|---|---|---|
+  | pile 10k (3,600) | 1.003 (0.958-1.030; 0.904-1.174) | 1.016 (0.977-1.038; 0.943-1.143) | 4 / 0 |
+  | mesh pour (1,200) | 1.005 (0.988-1.011; 0.650-1.093) | 0.992 (0.965-1.003; 0.891-1.019) | 0 / 0 |
+  | box pour (900) | 1.005 (0.979-1.027; 0.957-1.143) | 0.997 (0.977-1.018; 0.634-1.281) | 0 / 0 |
+
+  Each on/off median is within 0.5% of 1 and inside its A/A spread. As before, no settled cost is resolved.
 
   The turn-only form while the pours fall, paired (no quiet GPU was available): one World per run, from step 30, batches
   of 5 steps with the check on and off alternating, both orders; ratio on / off per pair, the median and the range,
@@ -2292,6 +2455,14 @@ the median ms a step of 15 batches of 30. Each run was alone on the GPU (no othe
 | WC-6 mesh pour, settled | 5.533 / 5.414 (0.978) | 5.525 / 5.432 (0.983) |
 | 10,000 boxes on the moving mesh platform | 1.306 / 1.326 (1.015) | 1.302 / 1.313 (1.008) |
 
+**Correction (2026-12-04, STE-3746 script hygiene).** Rerun with these arguments on `main` at `15f4c2e`, the script as it
+was held:
+- 0 steps on the platform: its row stands.
+- 0 steps in the mesh pour, but at step 900 that pour was still moving (at rest between steps 901 and 1,200). Its
+  settled rows timed a pour still settling.
+
+The before and after comparison holds, since both sides were timed alike.
+
 The change costs nothing measurable here: the on-to-off ratios moved by under 1%, within the batches' spread. No
 fixed body moves faster than `minSpeed` in these scenes, so nothing is marked. The only extra work is a fixed body's
 two velocity loads at each padded pair and one counter load a probe. An earlier run of the branch overlapped another
@@ -3566,6 +3737,16 @@ from start to end, checked every 3 s; six earlier attempts overlapped other sess
 | compounds page, 10,000, falling | 5.165 (4.335–5.776) | 5.477 (4.588–5.878) | 1.060 |
 | compounds page, 10,000, settled | 6.317 (6.286–6.388) | 6.515 (6.477–6.556) | 1.031 |
 
+**Correction (2026-12-04, STE-3746 script hygiene).** The script's lead-in did not wait for the GPU. The script as it
+was, rerun with these arguments on `main` at `15f4c2e`, held:
+- 555-558 of each compounds World's 690 steps, so every compounds row above, falling and settled, timed mostly held
+  steps;
+- 0 steps in the mesh pour, though at step 900 it was still moving (at rest between steps 901 and 1,200).
+
+The 2-6% for the compounds is void. The script now settles to rest. It starts the compounds' storage at
+`storage.perBody`, because grown on demand, its 30-step falling batches still held 18 of 90. It fails on held steps.
+These rows are owed a quiet-GPU run.
+
 - The mesh pour now goes through the rewritten `geometryContacts`. It costs within 1% falling. Settled with CCD
   it is 2% faster, because it settled differently: 2% fewer manifolds.
 - The compounds page pays 2-6%. Manifold counts are within 1% of off and no sweep capped its reach.
@@ -4510,6 +4691,17 @@ median ms per step and min–max of the batch means):
 | the same, the earlier run | 1.775 (1.352–1.816) | 1.872 (1.650–1.947) | 1.055 |
 | mesh pour, falling (from step 30) | 5.696 (5.247–5.711) | 5.765 (5.626–5.882) | 1.012 |
 | mesh pour, settled (after 900 steps) | 5.408 (5.394–5.649) | 5.502 (5.473–5.686) | 1.017 |
+
+**Correction (2026-12-04, STE-3746 script hygiene).** The script's lead-in did not wait for the GPU, so contact
+storage grew only between timed batches.
+- **The pile.** On `main` at `15f4c2e`, with the script as it was, the pile held 573 of each World's 690 steps. Both
+  pile rows timed a pile frozen mid-fall, so the 5-8% for a settled pile is void.
+- **The mesh pour.** At step 900 it was still moving; it comes to rest between steps 901 and 1,200. Its 1.017 timed a
+  pour still settling.
+- **What is not known.** The code here differed, and how many steps it held then is not known. The script had the same
+  loop.
+- **Now.** The script settles to rest and fails on held steps (the entry "Step loops that never let a readback land").
+  These rows are owed a quiet-GPU run.
 
 - **Where the cost is.** Manifold and contact counts are within 0.5% of off, and no sweep capped its reach. With no
   fast body in the settled pile, the 5-8% is the variant's per-pair speed test and the larger kernels.
@@ -7051,6 +7243,13 @@ two opposite vertices, sampled every 0.25 s; r is the particle radius, margin th
   contacts, 18, 19 and 22 colours. None settled at 10 s (KE 1.2e-5 to 4.4e-5 J/kg); the top at 922,
   1060 and 1477 mm against a stacked thickness of 356, 712 and 1425 mm (the sphere props the small
   piles up). Wall time with a readback every 0.25 s: 43, 85 and 185 ms a step.
+  **Correction (2026-12-04, STE-3746 script hygiene).** The pile loop of `scripts/cloth-self-collision.ts`
+  let few readbacks land. On `main` at `15f4c2e`, with the script as it was, 213, 326 and 313 of the 600 steps were
+  held (16, 32 and 64 sheets). The "10 s" pile was 6.5, 4.6 and 4.8 s simulated, and the wall times include the held
+  steps. That run gave closest pairs of 16.0, 14.4 and 13.1 mm. The script now waits every 10 steps and prints its
+  held steps: 33, 56 and 43 held. It now gives 17.9, 16.7 and 16.3 mm, 25k, 91k and 208k contacts, 19, 25 and 24
+  colours, and tops at 922, 1,076 and 1,529 mm. Every verdict holds either way. The figures above are from the code
+  of the time; the exact counts held then are not known.
 - **Cost against the same sheet without it** (10 iterations, interleaved, median; GPU time from
   timestamps): a hanging sheet (no self-contacts) 1.00×, 1.01× and 1.03× wall (1.07×, 1.06×, 1.14× GPU)
   at 2.5k, 10k and 40k particles; the same sheet crumpled on a floor 1.44×, 1.77× and 1.95× wall
@@ -7721,6 +7920,13 @@ The asleep Worlds encoded none of their 450 timed steps: what is left is `World.
 and its readbacks every 10 steps. With nothing asleep the stage costs 5–6 % (15 dispatches a step).
 Part 1's "asleep but encoded" case (one body awake elsewhere: 0.27–0.31× at 10k) is what a World
 pays while anything at all is awake or changing.
+
+**Correction (2026-12-04, STE-3746 script hygiene).** "With their own readbacks every 10 steps" held only while the pile
+fell. The lead-in waited for the GPU only in its sleep check, and stopped once the pile slept. After that no readback
+landed until the timed batches. Measured on `main` at `15f4c2e` with the script as it was: 33 of each World's 4,061 steps
+were held, under 1%, so the table stands. The script now waits every 10 steps. Then 3, 3 and 23 were held, and the
+rerun gives 0.996 for "on, nothing asleep" and 0.004 for "all asleep" at 10,000, under load (the 10,000 asleep at step
+2,520).
 
 ## 2026-12-03 — Capsules against static meshes: oracle agreement, no ghost bumps, a 4,096-capsule pour (STE-3343 WC-5)
 
