@@ -9,6 +9,11 @@
 // sheets up, the settled pile at 60 Hz kept pairs closer than a radius and at 64 sheets sank to 0.73 of its stacked
 // height, where dt 1/120 and 10 iterations (the same iterations a second) held every bound at every count
 // (docs/FINDINGS.md, "The cloth pile").
+//
+// Since STE-3737 (2026-12-04) the page also offers 60 Hz with 20 iterations and particleCcd 'particles' (STE-3728:
+// speculative contacts for moving particle pairs, between particles only), which held the 60 Hz pile's bounds at 32
+// and 64 sheets (docs/FINDINGS.md, "The particle-pair scope"); and it turns self-collision off and on mid-run through
+// the public World.setSelfCollision (setPileSelfCollision).
 
 import * as THREE from 'three/webgpu';
 import type { Body, Cloth, World } from '../src/lib/index.ts';
@@ -23,14 +28,28 @@ export const FLOOR = { size: 4, friction: 0.5 } as const;
 /** The first sheet's height, the height between sheets (m) and the turn between sheets (rad). */
 export const DROP = { first: 0.75, step: 0.07, turn: 0.65, jitter: 0.05 } as const;
 export const WORLD = { dt: 1 / 120, iterations: 10 } as const;
+/**
+ * The rates the page offers: 'hz120' (WORLD, the default) and 'hz60', at half the steps a second with twice the
+ * iterations and particleCcd 'particles' (pads only particle pairs: the sheets against each other and themselves).
+ */
+export const RATES = {
+  hz120: { label: '120 Hz', ...WORLD },
+  hz60: { label: '60 Hz + particleCcd', dt: 1 / 60, iterations: 20, particleCcd: 'particles' },
+} as const;
+export type Rate = keyof typeof RATES;
 /** The World's contact margin (default; particle pairs rest this far past touching). */
 export const MARGIN = 0.01;
 /** The counts the page offers and starts at. */
 export const COUNTS = [4, 8, 16, 32, 64] as const;
 export const START = 8;
 
-/** World options for `sheets` sheets. */
-export const worldOptions = (sheets: number) => ({ maxBodies: 8, maxParticles: sheets * SHEET_PARTICLES, ...WORLD }) as const;
+/** World options for `sheets` sheets at `rate` (default 'hz120': WORLD). */
+export function worldOptions(sheets: number, rate: Rate = 'hz120') {
+  const base = { maxBodies: 8, maxParticles: sheets * SHEET_PARTICLES };
+  if (rate === 'hz120') return { ...base, ...WORLD };
+  const { dt, iterations, particleCcd } = RATES[rate];
+  return { ...base, dt, iterations, particleCcd };
+}
 
 /** Sheet k's placement: flat, turned DROP.turn·k about y, DROP.step·k above the first, nudged by the jitter. */
 export function sheetMatrix(k: number): THREE.Matrix4 {
@@ -65,6 +84,16 @@ export function buildClothPile(world: World, count: number): ClothPile {
     sheets.push(cloth);
   }
   return { sheets, geometry, floor, sphere, box, radius: sheets[0].set.radius, counts: { sheets: count, particles: count * SHEET_PARTICLES, bodies: 3 } };
+}
+
+/**
+ * Turn every sheet's self-collision off or on from the next step, through the public World.setSelfCollision (STE-3737).
+ * The pairs addCloth keeps apart (edges; a hinge's opposite vertices while its edge holds) stay registered, so turning
+ * it back on keeps them apart again. Returns whether the sheets now self-collide (World.isSelfColliding).
+ */
+export function setPileSelfCollision(world: World, pile: ClothPile, on: boolean): boolean {
+  for (const sheet of pile.sheets) world.setSelfCollision(sheet.set, on);
+  return pile.sheets.every((sheet) => world.isSelfColliding(sheet.set));
 }
 
 /**

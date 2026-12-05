@@ -2,6 +2,164 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A pile that never sleeps also uses 7 colours: keeping colours through sleep preserves the awake colouring, and a wake coloured afresh gets 5 as a side benefit (STE-3738)
+
+Source: `main` at `c0107e3` (#284 merged); measured on the #284 branch before it merged. M4 Max, Dawn/Metal only;
+nothing measured on the M1 or GTX 1080. Script: `scripts/sleep-wake-colours.ts`. This answers the two questions the
+entry below left open: what a pile that never slept uses, and how long the extra cost after a wake lasts.
+
+**Baseline: the same seeded pile of 10,000 boxes, never asleep.** Colours in use, cap and the median of the 10
+steps up to each point, from step 3,400 (where the wake runs' saved state is taken) to 200 steps later. No other GPU
+test process was running at either end.
+
+| World | colours in use | cap | ms a step |
+|---|---|---|---|
+| sleep, `allowSleep` off for every body (#284's modules; 10,000 awake) | 7 throughout | 12 | 2.35-2.40 |
+| no sleep | 7 throughout | 12 | 3.12-3.17 |
+
+- The kept-colours World after a wake matches the first row: 7 colours, about 2.4-2.5 ms. So keeping colours
+  preserves the awake colouring. The 5 colours of a wake coloured afresh are a side benefit of colouring from none,
+  not something keeping colours loses.
+- The World without sleep has the same 7 colours. Its step time is not comparable: no body in it ever freezes, so
+  it follows another trajectory. I did not look into why it is slower.
+
+**After a wake: kept against coloured afresh.** The method is the like-for-like one in the entry below: one saved
+asleep pile, restored into both Worlds each round, and the afresh World's colour words set to none. 5 rounds, steps
+alternated, quiet GPU. Colours in use (all rounds) and kept ÷ afresh (median over rounds of the 10-step medians):
+
+| steps after the wake | 20 | 50 | 100 | 200 | 500 |
+|---|---|---|---|---|---|
+| sleep allowed: colours, kept / afresh | 7 / 5 | 7 / 5 | asleep | asleep | asleep |
+| sleep allowed: awake bodies | 10,000 | 9,584 | 0 | 0 | 0 |
+| sleep allowed: kept ÷ afresh | 1.09 | 0.98 | about 1 (0.02 ms) | about 1 | about 1 |
+| `allowSleep` off: colours, kept / afresh | 7 / 5 | 7 / 5 | 7 / 5 | 7 / 5 | 7 / 6 |
+| `allowSleep` off: kept ÷ afresh | 1.08 | 1.16 | 1.18 | 1.17 | 1.13 |
+
+- **With sleep allowed,** the woken pile is asleep again by step 100, so the extra cost lasts under 100 steps.
+- **With sleep off,** it lasts the 500 steps: 2.38-2.47 ms kept against 2.03-2.31 ms afresh. The kept World never
+  compacts toward 5 on its own. That is the never-slept pile's cost too.
+- The committed script reproduces these colour counts on `main` without the scratch toggle the measurement used:
+  the afresh World there is a kept-colours World with its colour words set to none, which is equivalent for the
+  woken bodies (an awake body ignores a sleeping neighbour's colour either way).
+- Colouring a settled pile from none finds fewer colours than the step-by-step colouring keeps. That is STE-3748,
+  measured on its own.
+
+Limits: one machine, one seeded pile. Typecheck only for this docs change; the script ran once on `main` with 2
+other GPU test processes at its start, so only its colour counts are quoted from that run.
+
+## 2026-12-04 — The elbow that jumps past its limit is a flipped hinge: its off-axis rows gave at the landing and now hold it with its axis reversed, where the limit's angle is ill-conditioned; holding the limit row does not help, and a stiffer off-axis floor stopped every flip (STE-3745, cause; no fix in code)
+
+Source: `main` at `ca95d6c`, branch `ste-3745-limit-hold`. M4 Max, Dawn (`apple · metal-3`) only. Measured with
+`scripts/hinge-limit-contact.ts`. Nothing in the library, no default, no shader and no pin changed. The limit hold,
+the off-axis floor and the hold band below were scratch edits, all reverted; none is in the PR.
+
+Question (lead): build the closed-loop small scene; then, as an opt-in, keep a hinge limit row stamped for the rest
+of the step once it engages; bounds first; trace why the 0.1 rad hold band made the stairs worse.
+
+**Bounds** (stated before measuring, none restated):
+- The reproduction: the elbow within 5° past its limit and the forearm under 10 rad/s, default World and `exactSpin`.
+- Stairs, 8 perturbed gravity runs × 2 modes: both guards (anchor separation < 0.1 m, no hinge 30° past).
+- The stairs and capsule-ragdoll settle bounds no worse than today's default over the same runs.
+- No existing test changes.
+
+**The limit hold, built and measured: it fails.** The opt-in kept the limit row's stiffness for the rest of the step
+once its λ was not 0, with the flag in the sign of the limit's penalty and the reference given the same opt-in.
+- On the saved state, ragdoll 124's elbow still goes 30.23° past with the forearm at 44.7 rad/s in a default World,
+  and 81.66° and 204.0 rad/s with `exactSpin`.
+- At step 1503 the iterations still diverge (default: −143.17° at n 1, −180.23° at n 7, −28.02° at n 8).
+- On the stairs with `exactSpin`, runs 1 and 2 both break a guard (116.06° past in run 1).
+- So it is not delivered, and the earlier entry's cause was wrong (correction beneath it).
+
+**The cause: a flipped hinge.**
+- **The elbow is flipped.** Ragdoll 124's left elbow has a swing of 173.75-179.37° through the blow-up step. Swing is
+  how far the forearm's hinge axis is turned off the upper arm's; 180° means the two axes point opposite ways.
+- **Flipped is a state the joint holds.** The two off-axis rows measure nA·u and nA·v (u, v across B's axis), and both
+  are 0 when the axes are opposite as well as when they are aligned. So a flipped hinge stays flipped.
+- **Its angle is then ill-conditioned.** The hinge angle is the twist, 2·atan2(d·axis, d.w). Both terms scale with
+  cos(swing/2), so a small wobble of the swing axis moves the angle by about 1/cos(swing/2) as much: 57× at 178°.
+  At step 1503 the reported angle moves 7° in one iteration while both arm bodies turn under 0.2 rad/s.
+- **The limit then acts on a meaningless angle.**
+  - Without the limit row (its lower bound removed in the restored state, a scratch write), the same state is calm:
+    the elbow folds 0.11° a step and ends 6.77° past the old bound after 120 steps, with the forearm at 0.1 rad/s.
+  - With the limit, it launches the forearm whatever its penalty, floor, iterations or hold.
+  - So the limit triggers the blow-up, and the contacts alone do not.
+- **When it flipped: at the landing, about 24 s before the blow-up.** `exactSpin` stairs run read every step:
+
+| Step | Swing | Elbow angle | Limit λ, penalty | Off-axis penalties | Forearm, upper arm \|ω\| |
+|---|---|---|---|---|---|
+| 30 | 0.0° | −8.9° | 0, 245 | 4.0e2, 4.0e2 | 0.3, 1.1 |
+| 38 | 34.9° | +6.6° (past the 0 bound) | 332, 358 | 4.5e2, 4.3e2 | 29.2, 12.8 |
+| 39 | 127.1° | −102.3° | 0, 495 | 6.0e2, 5.0e2 | 87.7, 81.9 |
+| 80 | 140.9° | −115.0° | 0, 555 | 7.0e2, 5.6e2 | 4.6, 3.5 |
+
+  - At the landing the elbow hyperextends against its upper bound (0) with the limit carrying 332.
+  - The off-axis rows, at their default floor (the larger end moment over (dt L)², about 4e2), give: the swing goes
+    from 35° to 127° in one step.
+  - Past 90° the rows pull towards the flipped state; the swing creeps to 178° by step 1495.
+  - With `exactSpin` and `limitFloor` 0.25 the landing differs, and the swing peaks at 2.6°. In a default World this
+    elbow never reaches its limit (entry "Exact spin in contact scenes").
+- **How common.** Hinges seen flipped (swing past 90°, every 30th step) over gravity runs 1 and 2:
+  - `exactSpin`: ragdoll 124's elbow, by step 60, in both runs.
+  - Default, `limitFloor` 0.25, and the default with the hold: none.
+  - With the 0.1 rad hold band: ragdoll 82's right elbow and joint 543 (run 1).
+
+**Small scenes: none reproduces it.**
+- The closed loops, built from ragdoll 124's own parts at their saved poses: the whole ragdoll; or it with the pelvis
+  fixed; or the pelvis and thigh fixed with the torso, upper arm and forearm free, with or without the head and shin.
+  All blow up within 2-10 steps under `exactSpin`, with diverging iteration sweeps, even with `limitFloor` 0.25. They
+  inherit the flipped elbow and start without warm start, so they are not a clean test.
+- A flipped elbow alone: a fixed upper arm and its forearm turned 175°, 178° or 180° about its length, folded 120° or
+  135°, with or without a 1 rad/s spin (`flipped`). It is calm in every variant: at most 0.54° past and 4.0 rad/s, the
+  same as the unflipped control. The swing settles at 180°, which confirms the flipped state holds.
+- So the blow-up needs the flip, the limit and the ragdoll's free loop (ball shoulder, torso, the two pinching
+  contacts). The fixture-free test the lead allowed would rerun the stairs to step 1495 with `exactSpin`. It is not
+  added: with no fix to pin, it would only pin the defect, at the cost of 1,495 steps of the 200-ragdoll scene.
+
+**Why the 0.1 rad hold band made the stairs worse.**
+- The ragdolls start straight, and angle 0 is the elbow's upper bound and the knee's lower bound. So the band stamped
+  the limit's stiffness on every elbow and knee from the first step.
+- In run 1, ragdoll 82's right elbow (joint 825) then lands on its upper bound: 12.8° past, limit λ 371.
+- Its off-axis rows (4.8e2, 4.5e2) give: the swing goes from 36.9° to 168.9° in one step. The joint thrashes for the
+  next 15 steps: limit λ up to 8,870, both arm parts above 100 rad/s, swing between 53° and 137°.
+- It ends 153.38° past, with separation 399.3 mm.
+- Without the band the same elbow lands at −33° with at most 15.1° of swing.
+- So it is the same failure, a hinge flipped at a landing, which the band reached on another ragdoll.
+
+**A stiffer off-axis floor stopped every flip** (scratch: warmStartHinge's off-axis floor ×4 and ×10, all hinges, not
+opt-in; stairs, 8 gravity runs):
+
+| Off-axis floor | Mode | Runs breaking a guard | Worst past a limit | Hinges flipped | Settle missed |
+|---|---|---|---|---|---|
+| Today's | Default | 4 of 8 | 66.31° | 0 in runs 1-2 | 5 of 8 |
+| Today's | `exactSpin` | 7 of 8 | 225.83° | 1 in runs 1-2 | 3 of 8 |
+| ×4 (about 1.6e3) | Default | 0 of 8 | 16.72° | 0 | 5 of 8 (moving 2.09-3.05%, fastest 12.58) |
+| ×4 | `exactSpin` | 0 of 8 | 16.80° | 0 | 4 of 8 (moving 2.45-3.23%) |
+| ×10 (about 4e3) | Default | 0 of 8 | 13.38° | 0 | 8 of 8 (moving 2.05-3.95%) |
+| ×10 | `exactSpin` | 0 of 8 | 18.14° | 0 | 7 of 8 (moving 2.05-4.50%) |
+
+- ×4 keeps both guards in all 16 runs. Settle is missed in 5 of 8 runs (the default's count) and 4 of 8.
+- ×10 also keeps the guards, but settle gets worse.
+- The capsule ragdolls and the reference comparisons were not run, so ×4's cost is not known.
+
+**Verdict.** STE-3745 is a hinge that flips at a landing:
+- the off-axis rows give under a limit loaded by the impact;
+- the rows' error also has its zero at the flipped state, so the joint stays flipped;
+- the angle the limit uses is ill-conditioned there.
+
+It is not the limit row's activation, its penalty start or the contact rows: those only decide where the flipped
+elbow blows up. The limit hold is not delivered. `limitFloor` 0.25 keeps the guards because it changes the landings;
+no flips were seen with it.
+
+**Proposals** (none built; each opt-in, defaults and the oracle unchanged):
+1. **Off-axis rows that only vanish when aligned.** Past 90° of swing, drive the axes back together, not apart: for
+   example, rows on the swing part of the relative rotation. This is the root fix; a flipped hinge could not hold.
+2. **An off-axis floor**, as `limitFloor` is for the limit: ×4 the current floor, or a mass floor s·m/dt². It stopped
+   every flip in 16 runs. Measure the capsule ragdolls, the box ragdolls and the reference comparisons first.
+3. **A guard on the limit**: no limit row while the swing is past 90°, where its angle means nothing. It stops the
+   launch but leaves the elbow flipped.
+
+The ticket's title ("hinge limit jumps past its angle under contact pressure") describes the symptom.
+
 ## 2026-12-04 — A hinge limit under contact pressure: the limit row swings within the step when its own ragdoll's contacts pinch the forearm; `limitFloor` 0.25 holds the stairs' guards in 16 of 16 runs but not the pinch, and a hold band holds the pinch but breaks the stairs (STE-3745, cause only, no fix)
 
 Source: `main` at `96e3217`; the restored-state runs (`iters`, `swap`) repeated on `1300009` with the same numbers.
@@ -120,6 +278,11 @@ contact rows pinch the same body, inside a loop through the ragdoll's own joints
 existing opt-in fixes it. `limitFloor` 0.25 keeps this test's guards (16 of 16 runs), at the settle cost above. No fix
 is proposed in code.
 
+Correction (2026-12-04, STE-3745): the cause above is wrong. The elbow is a flipped hinge, with swing 174-179°. Its
+off-axis rows gave at the landing (step 39) and now hold its axis reversed, where the limit's angle is
+ill-conditioned. Keeping the limit stamped (proposal 1) was built and fails (entry "The elbow that jumps past its
+limit is a flipped hinge", above).
+
 **Proposals** (none built or measured):
 1. **Keep the limit stamped for the rest of the step once it engages** (per-step hysteresis) instead of a distance
    band. It targets the swing without stiffening a free joint. It needs one flag per joint for the step; the joint
@@ -197,6 +360,117 @@ more exact hunks in the no-sleep topology module. The lead authorised it, and a 
 three cases applied `UNCOLOURED_APART` alone before.
 
 Limits: one machine, one seeded pile. Steps 11-20 stand in for "settled".
+
+## 2026-12-04 — `deepContacts` as a default: what the six tests measure; one launch from stored force, the rest chaos or round-off; the opt-in now steps bit for bit as the default where it does not act (STE-3739)
+
+Source: branch `ste-3739-evidence` from `main` at `1300009` (the new row, the round-off table, the six tests with the
+new row, the pours marked so). The old-row runs and the traces were on `ste-3739-trace` (`main` at `45c3260` plus
+#279's change; before the CCD changes #281 and #283). Measured on Dawn (`apple · metal-3`), M4 Max; nothing here
+is for the M1 or the GTX 1080. Scripts: `scripts/deep-contacts.ts` (`pour` and `isolation` with `--deep '{json}'`,
+`roundoff`), `scripts/compound-trace.ts` (`pour` with `--body`, `pose`). Code changed: the opt-in's row
+([`wgsl-deep-contacts.ts`](../src/avbd3d/gpu/wgsl-deep-contacts.ts)) and a step-time α check; no default, pin or
+fixture changed. Follows "A deep contact recovers 1% a step" below, whose trial default broke six GPU bounds.
+
+**The six tests against the default's own spread.** Each test was run on the default with gravity scaled by
+1 ± k·1e-6 (k = 1, 3, 5 up, 2, 4 down: five perturbed trajectories, the physics unchanged) and on the unperturbed
+run. A forced-on result inside that spread is chaos; outside it, a change.
+
+| test (bound) | default, unperturbed | default, 5 perturbed: failed | forced on `{0.9, 0.05, 1}` (old row) |
+|---|---|---|---|
+| `compound-mesh`: no deeper on mesh/heightfield than on the box | box 169 mm landing | 0 of 5 (box 168.6-169.5) | box 111 mm: fails; a launch (below) |
+| `compounds`: 1,000 in a bin, three runs, no overflow | passes | 0 of 5 | run 2 overflowed storage |
+| `heightfield-box-hull`: 2,304 hulls, within 2 cm of the margin | 1.12 cm | **3 of 5** (8.04, 8.04 cm; mesh 10.5 cm) | 7.81 cm |
+| `heightfield`: 4,096 spheres, heightfield within the mesh's + 1 mm | 9.2 / 14.6 mm | **1 of 5** (25.3 / 12.4 mm) | 24.2 / 14.1 mm |
+| `sdf-released`: chair pile, kinetic energy below 0.01 J | 2.1e-4 J | 0 of 5 | 0.0107 J |
+| `showcase-scale`: the fired ball keeps every body within 6.5 m | 6.30 m | **5 of 5** (7.5-12.4 m) | 9.66 m |
+
+Three of these tests pass only on their exact trajectory: the hulls on smooth terrain fail 3 of 5 perturbed default
+runs, the spheres 1 of 5, the showcase ball 5 of 5. Their failures under any option say nothing about the option.
+The tests are unchanged (the lead decides).
+
+**Round-off, not the option: the chair pile.** Every forced-on setting failed the chair pile with the same kinetic
+energy, 0.010742217678908357 J, including `{ speed: 1000 }`, which never acts. With the old row a setting that never
+acts did not step as the default (`deep-contacts.ts roundoff`, body records bit for bit):
+
+| setting that never acts | box 4 cm in, 60 steps | released chair pile, 360 frames | pour of 1,000, 180 steps |
+|---|---|---|---|
+| old row (`c0n = k.c0x * keep`, then `if`/`max`, then `c0n + dot(...)`) | 23 of 80 floats differ (1.5e-8) | 753 of 1,120 differ; 0.0107 J | 6,448 of 40,040 differ |
+| the same row as `c0 * kp + dot(...)` with `if` blocks | as above | as above | as above |
+| default text, override of `e.C.x` in an `if` after it | as above | as above | 15,799 differ |
+| no branch: `var c0 = k.c0x; c0 * keep + dot(...)` (constants only) | 0 | 0 | 0 |
+| explicit `fma(c0, kp, dot(...))` | 0 | 755 differ | 4,181 differ |
+| **now:** `c0 = k.c0x`, then `c0 + min(c0 + D, 0) · K` and `max(c0, −S·dt / keep)`, then `c0 * keep + dot(...)` | **0** | **0** | **0** |
+
+The same for `{ speed: 1000 }`, `{ alpha: 0.9, depth: 10 }` and both. Our reading (not confirmed from the compiled
+code): the Metal compiler fuses the default's
+`k.c0x * keep + dot(n, A.dLin)` into a multiply-add at some call sites and not at others (an explicit `fma` matches the
+box but not the pile). A branch or select over the row's term lets it hoist the shared sum out of the select, and the
+product is then rounded on its own at every site, so every contact's round-off moves although none is changed. The row
+now keeps the default's form with `c0` passed through a `min` and a `max` that return `k.c0x` exactly where the option
+does not act: `c0 · keep` is `−D·keep + (k.c0x + D)(1 − alpha)` past `D` and at most `S·dt` in size, as before up to
+round-off (the seeded step against the reference: 3.4e-8, 4.6e-8, 2.2e-8; first-step corrections 14.49-14.51 mm, the
+cap 1.0000 m/s, unchanged). The division by `keep` needs α at most 0.999, now checked at each step (like
+`particleCcd`'s). Held by `tests-gpu/deep-contacts.gpu.test.ts`: the 4 cm control bit for bit (was within 1e-6), and
+the released chair pile with `{ alpha: 0.9, depth: 10, speed: 1000 }` bit for bit over 360 frames (0 of 1,120
+floats). This bound is the Metal compiler's on this machine: another backend may round the default differently.
+
+**The six tests again with the new row** (forced on as every solver's default, local only):
+
+| setting | passes | fails |
+|---|---|---|
+| `{ speed: 1000 }` (never acts) | 6 of 6, every number the default's | — |
+| S1 `{0.9, 0.05, 1}` | 2 of 6 | compound-mesh (box 98.5 mm, fastest 5.34 m/s: the launch), hulls 7.78 cm, spheres 23.1 / 15.7 mm, showcase 10.25 m |
+| S2 `{0.9, 0.1, 0.5}` | 5 of 6 | showcase 9.90 m (chaos: the default fails 5 of 5) |
+
+With the old row (each failing the chair pile by round-off as well): S1 0 of 6, S2 4 of 6, S3 `{0.9, 0.15, 0.25}` 4
+of 6, S4 `{0.9, 0.05, 0.5}` 1 of 6; S5 and S6 (S1 and S2 with the deep term only against a fixed body, a local
+variant, not kept) 1 and 3 of 6.
+
+**The pour of 10,000 for 180 steps** (`deep-contacts.ts pour`, a read every 60 steps):
+
+| setting | lost, without CCD | lost, `ccd: true` |
+|---|---|---|
+| default, `main` at `1300009` | 2 (5923, 7473); deepest kept 72 mm | 0; 73 mm |
+| `{ speed: 1000 }` (never acts), new row | the default's, every number | the default's |
+| S1 `{0.9, 0.05, 1}`, new row | 0; 48 mm | 0; 81 mm |
+| S2 `{0.9, 0.1, 0.5}`, new row | 1 (5923); 72 mm | 0; 61 mm |
+| old base: default / S1 / S2 / S3 (old row) | 2 (5923, 7473) / 0 / 1 (5923) / 2 (5923, 7473) | 1 (5607) / 0 / 0 / 1 (5607) |
+
+Table 5607 is not lost under CCD on `1300009` (the default keeps it). #281 and #283 changed the CCD trajectory, and
+STE-3740's scene no longer shows in the pour. Its gaps do not depend on CCD (below).
+
+**The launch: force stored between opposed manifolds** (`compound-mesh`, the box floor, S1, old row; traced with the
+manifold reads `compound-trace.ts` now makes). Chair 53 and dumbbell 253 land interlocked: two manifolds of the one
+pair with opposed normals, each about 65 mm deep. Neither row's target can be met while the other holds, so λ
+grows every step with the unmet correction: about 5.3 kN every 10 steps, to 128 kN by step 358. The default asks
+0.65 mm a step of a 65 mm contact, S1 2.0 mm (0.05 m at 1%, 15 mm at 10%), and the default's λ reaches 27 kN by
+step 360. At step 358 the pair lets go: the chair leaves at
+114 rad/s, 111 mm deep, 6.3 m/s. With `depth: 0.1` the 65 mm interlock is inside `depth` and is asked what the default
+asks; the box pour's fastest body is 0.036 m/s (old row; 0.040 new). `speed: 0.5` does not help (S4: 5.4 m/s): the
+asked 2 mm a step is under the 8.3 mm cap. The new row's S1 still launches (5.34 m/s).
+
+**Correction to the entry below: only 9394 was slow recovery.** Its chair recovered at 0.9937 a step under the pile.
+The other two lost by the default are not slow recovery; they go the wrong way:
+
+- chair 5923 (no CCD), traced every step: its deepest point was 108-114 mm at steps 50-57, recovering about 1 mm a
+  step. From step 58, in contact with body 9523 (λ up to 4 kN), it turned at 2.5-4 rad/s and the end of leg part 3
+  went from 131 to 313 mm by step 72. Every heightfield point the chair had in those steps sat 60-100 mm deep with
+  λ 0-0.2 kN; none was at the leg's far end.
+- table 5607 (lost only with CCD; STE-3740), traced every step: its deepest point was 6 mm at step 55 (part 1); at step 56
+  part 2 (a box leg) was 110 mm under the ground, falling at 2.9 m/s and turning at 5.9 rad/s, with no contact found in between
+  (gap 1: the box-triangle test returns while the box is still above the triangle's plane, `triSep > 0`). It then sank
+  to 284 mm by step 69 while turning at 4-5 rad/s, its far end without a point (gap 2). Turning CCD off at step 56
+  changes nothing, so it is not CCD code. With every other body disabled after step 56, the end is clipped for steps
+  57-59 and found at step 60 (166 mm deep); a fresh World at the step-55 pose finds it at once. So gap 2 depends on
+  state that a fresh World does not have. Truncation flag 2 (a fifth normal merged into the four slots) is set every
+  step of the pour.
+- 7473 was not traced.
+
+Both gaps are on the default heightfield path: STE-3747.
+
+**Decision.** No default for `deepContacts` (lead). The narrower S2 `{0.9, 0.1, 0.5}` passes every non-chaotic test with
+the new row; whether it is worth a default is open, as is the stored-force mechanism (any depth below the interlock
+asks more of opposed rows than the default does).
 
 ## 2026-12-04 — Exact spin in contact scenes: what the five broken bounds need; angular damping is not the fix, and three of the five are defects the decay was hiding (STE-3698, measurement only)
 
