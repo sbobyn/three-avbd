@@ -22,7 +22,7 @@ import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type Joint
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkDeepContacts, type DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
-import { checkParticleMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
+import { checkParticleMarginFraction, checkParticlePairMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
@@ -278,6 +278,16 @@ export interface WorldOptions {
    * docs/API.md "Particle contact margin".
    */
   particleMarginFraction?: number;
+  /**
+   * Opt-in, absent by default (2026-12-04, STE-3658 D5 slice 3; absent: the World compiles exactly what it did). A
+   * contact between two particles rests at most this fraction of the smaller radius deep, instead of the World's
+   * contact margin (0.01 m): every particle–particle pair in the World, colliding tet bodies' and self-colliding
+   * cloth's alike. Tet bodies need it (`addTets({ collide })` does not set it): with particles of half a cell, two
+   * bodies' particles rest 2r − margin apart, and a margin of 1 cm on 3.3 cm cells leaves that under a face's
+   * centre-to-corner distance (cell/√2), so a particle can be pressed through the other body's face. A number in
+   * (0, 1]. Needs `maxParticles`. Measured on an M4 Max only; docs/API.md "Tet contact".
+   */
+  particlePairMarginFraction?: number;
   /**
    * Opt-in, absent by default (2026-12-04, STE-3653; absent, or equal to `iterations`: the World compiles and
    * encodes exactly what it did). Iterations of the particle (cloth) solve a step, apart from `iterations`, which
@@ -1783,6 +1793,7 @@ export class World {
       ...(options.solidHeightfields !== undefined ? { solidHeightfields: options.solidHeightfields } : {}),
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
+      ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
       ...(sleep ? { sleep } : {}),
     });
@@ -1922,6 +1933,7 @@ export class World {
     checkStability(options.stability, 'World.create');
     checkDeepContacts(options.deepContacts, 'World.create');
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
+    if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);
     if (options.particleCcd && !(options.maxParticles! > 0)) throw new Error('World.create: particleCcd needs maxParticles');
     if (options.particleIterations !== undefined) {
@@ -3600,7 +3612,7 @@ export class World {
       else throw new TypeError(`${what}: tets are particle indices, [i, j, k, l] each or flat`);
     }
     if (!flat.length || flat.length % 4) throw new RangeError(`${what}: at least one tet, four indices each`);
-    if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { youngs, poisson, rest? }`);
+    if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { youngs, poisson, rest?, collide? }`);
     const { youngs, poisson } = options;
     if (typeof youngs !== 'number' || !(youngs > 0) || !Number.isFinite(youngs)) throw new RangeError(`${what}: youngs is finite and above 0 (Pa), not ${String(youngs)}`);
     if (typeof poisson !== 'number' || !(poisson >= 0 && poisson < 0.5)) throw new RangeError(`${what}: poisson is in [0, 0.5), not ${String(poisson)}`);
@@ -3637,7 +3649,12 @@ export class World {
     }
     // The variant now, so a World that cannot hold it says so at the call
     this.solver.enableTets();
-    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, edges, volume, { youngs, poisson }, material);
+    const collide = options.collide ?? false;
+    if (typeof collide !== 'boolean') throw new TypeError(`${what}: collide is a boolean, not ${String(collide)}`);
+    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, edges, volume, { youngs, poisson, collide }, material);
+    // Colliding: the set self-colliding from the next step (refused with sleep, and by the solver with islands or
+    // fixed storage, before anything is placed); the pairs sharing a tet are kept apart when the tets are placed
+    if (collide) this.setSelfCollision(set, true);
     this.pendingTets.push(elements);
     return elements;
   }
@@ -3656,6 +3673,8 @@ export class World {
     tets.markRemoved();
     this.pendingTets = this.pendingTets.filter((e) => e !== tets);
     if (this.tetSets.delete(tets)) this.solver.releaseJoints(tets.slots);
+    // Its pairs' exclusions went with its slots; without another colliding tet body on the set, so does its self-collision
+    if (tets.collide && this.liveSets.has(tets.set) && ![...this.tetSets, ...this.pendingTets].some((t) => t.collide && t.set === tets.set)) this.setSelfCollision(tets.set, false);
   }
 
   /** @internal AeroElements.setEnabled. */
@@ -4253,6 +4272,7 @@ export class World {
         }));
         t.slots = this.solver.appendTets(specs);
         this.tetSets.add(t);
+        if (t.collide) this.solver.excludeParticlePairs(tetExclusions(t.tets, t.slots).map(({ a, b, slot: k }) => ({ a: t.set.offset + a, b: t.set.offset + b, slot: k })));
       }
     }
     if (this.exclusions.some((e) => !e.placed)) {
@@ -4663,7 +4683,7 @@ export class World {
       f.add(`aero ${a.set.offset} ${a.drag} ${a.enabled}`).addWords(bits(a.slots)).addWords(bits(a.triangles));
     }
     for (const t of [...this.tetSets].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
-      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.edges)).addWords(bits(t.volume));
+      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}${t.collide ? ' collide' : ''}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.edges)).addWords(bits(t.volume));
     }
     for (const a of [...this.attachments].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
       const to = a.to instanceof Target ? `target ${a.to.index}` : a.to ? `body ${a.to.index}` : a.skin ? `skin ${a.skin.targets.map((t) => t.index).join(',')}` : 'world';
@@ -5503,4 +5523,27 @@ export class World {
     this.solver.destroy();
     for (const release of this.storageReleases) release();
   }
+}
+
+/**
+ * The pairs of particles (indices in the set) that share a tet of `tets` (four a tet), each once, with the slot of a
+ * tet holding both, to keep apart while it acts (TetOptions.collide): all but each tet's first two, x0–x1, which the
+ * solver keeps apart already (a record's two info endpoints).
+ */
+export function tetExclusions(tets: ArrayLike<number>, slots: readonly number[]): { a: number; b: number; slot: number }[] {
+  const key = (a: number, b: number) => Math.min(a, b) * 2 ** 26 + Math.max(a, b);
+  const seen = new Set<number>();
+  for (let t = 0; t < tets.length; t += 4) seen.add(key(tets[t], tets[t + 1]));
+  const out: { a: number; b: number; slot: number }[] = [];
+  for (let t = 0; t < tets.length; t += 4) {
+    for (let i = 0; i < 4; i++) {
+      for (let j = i + 1; j < 4; j++) {
+        const k = key(tets[t + i], tets[t + j]);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ a: tets[t + i], b: tets[t + j], slot: slots[t / 4] });
+      }
+    }
+  }
+  return out;
 }
