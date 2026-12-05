@@ -51,8 +51,8 @@
 // (P) unchanged and no worse than the F form's 3.61e-8 m after one step.
 //     First run: missed, 7.08e-8 m (recorded; lead's ruling 2026-12-04: the form ships). Per seed frame the worst
 //     is frame 45, the cube 0.7 m from the origin where a position ulp is 5.96e-8 m: the F form's 3.61e-8 m was
-//     0.6 ulp, this form's 7.08e-8 m is 1.2 ulp; at frames 0, 3, 15 (near the origin) the forms agree within
-//     1e-9 m of each other (docs/FINDINGS.md). Added then (2026-12-04, after the miss): at every seed frame, the
+//     0.6 ulp, this form's 7.08e-8 m is 1.2 ulp; at frames 0, 3, 15 (near the origin) both are under 1e-8 m,
+//     within 2.6e-9 m of each other (docs/FINDINGS.md). Added then (2026-12-04, after the miss): at every seed frame, the
 //     one-step pose within 2 f32 position ulps of the frame's largest coordinate. The 1e-6 m assertion stays.
 // (h) Parity at large deformation, over several steps: a single tet inverted (one vertex reflected, J = −1) and one
 //     flattened (J = 0), seeded from the reference with fixed sequential colours, 10 iterations, no gravity: within

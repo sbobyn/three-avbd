@@ -440,12 +440,15 @@ flowchart TD
   Since STE-3658 D5 slice 2 (2026-12-04, source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`) a record may
   be a **Stable Neo-Hookean tetrahedron** (`T_TET`, [`layout.ts`](../src/avbd3d/gpu/layout.ts)): four particles in
   `T_BEND`'s layout (info's two, then `restStart.x/.y`), D_m⁻¹'s rows in `rA.xyz`, `rB.xyz`, `rest.xyz`, V₀, μ, λ
-  in their `.w`, and an on flag in `penLin.w` (so `jointActive` and the colouring drop a disabled tet). It is an
+  in their `.w`, and an on flag in `penLin.w` (so `jointActive` and the colouring drop a disabled tet); since slice 3
+  (2026-12-04, source: branch `ste-3658-tet-slice3` from `main` at `e4edc36`) also the rest edges X_l − X_0 in
+  `lamLin.xyz`, `lamAng.xyz`, `c0Lin.xyz` (`J_TET_E1..E3`, words only typed joints' kernels touch). It is an
   energy, not a constraint: no λ, no penalty; warm start and dual skip it. A solver whose reference holds a
   `TetElement`, or at its first `appendTets` (`enableTets`), compiles the bending variants (for the four-endpoint
   topology) and two more rewrites of named lines from [`wgsl-tet.ts`](../src/avbd3d/gpu/wgsl-tet.ts): the particle
-  primal (the element's gradient V₀ P g_i and exact block V₀(μ|g_i|² I + λ d dᵀ), from edge vectors, after aero
-  and before position precision, whose `evalAtHiLo` rewrites the tet's edges too) and the topology's `endpoints4`
+  primal (the element's gradient V₀ P g_i and exact block V₀(μ|g_i|² I + λ d dᵀ), after aero and before position
+  precision, whose `evalAtHiLo` rewrites the tet's edge displacements too; since slice 3 P is formed from the
+  displacement gradient H = F − I, H from x_l − x_0 − E_l, so it is 0 at rest to the bit) and the topology's `endpoints4`
   (a `T_TET` record's four particles). No new buffer, binding or dispatch; solve and topology bind groups stay at 8
   storage buffers. With no tet every module and buffer is byte-identical (the existing fingerprints and pins are
   unedited and pass). World side: `World.addTets` ([Tet elements](#tet-elements-d5-slice-2-2026-12-04-ste-3658)).
@@ -1153,7 +1156,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package |
-| `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift in `scripts/tet-rest-drift.ts` |
+| `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
@@ -3408,14 +3411,12 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
 - `latticeTets(nx, ny, nz, cell) → { positions, tets }` meshes a box (5 tets a cell, alternating, conforming);
   any other mesh is `{ positions, tets }` of your own (no tetrahedraliser).
 - Validated against the CPU reference's `TetElement` on Dawn: single steps of a deformed cube with one tet
-  inverted agree to 3.6e-8 m (bound 1e-6 m); a stretched or compressed cube returns to rest volume within
+  inverted agree to 7.1e-8 m, 1.2 f32 position ulps (bounds 1e-6 m and 2 ulps; 3.6e-8 m under slice 2's form); a stretched or compressed cube returns to rest volume within
   1e-5 %, a cube dropped 5 cm on a fixed box settles losing 0.25 % of its volume (`tests-gpu/tet.gpu.test.ts`).
 - Limits (M4 Max, 2026-12-04):
-  - **A lone or very small body drifts at rest.** A single tet at rest accelerates as a whole at about
-    2.5e-5 m/s² (8 µm in 100 steps), scaling as ε μ/(ρ L) (f32 ε 6e-8, cell size L): each corner computes its
-    force as two large terms, μ F g_i and λ(J − α) cof(F) g_i, that cancel near rest, and their f32 rounding does
-    not cancel across the four corners. A 64-particle cube does not drift measurably (6e-8 m in 100 steps,
-    1.8e-7 m/s²). Not fixed yet ([FINDINGS](FINDINGS.md)).
+  - A lone or very small body at rest no longer drifts (slice 3, 2026-12-04): a single tet moved 8 µm in 100 steps
+    under slice 2's form; the stress is now formed from the displacement gradient, so it is 0 at rest to the bit
+    and the tet moves 0 m under every position precision ([FINDINGS](FINDINGS.md)).
   - **Ground contact is the particle path's**: particles rest at their radius less the 1 cm contact margin
     (`particleMarginFraction` changes that), and a body landing faster than about one radius a step sinks in on
     impact (no particle CCD): a 5 cm drop of 8.3 mm particles reaches 9.9 mm into a box before settling.
@@ -3423,7 +3424,8 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   - Cost (indicative, not yet measured on a quiet GPU): in a 60 Hz frame of two 120 Hz steps, about 1,000 cubes of
     64 particles at 10 iterations and 128 to 256 at 20 fit in 16 ms on an M4 Max ([FINDINGS](FINDINGS.md); no M1 or
     GTX 1080 figure).
-- Solver level: `GpuSolver3D.appendTets([{ x, inverse, volume, mu, lambda, on? }])`, `setTetsEnabled`,
+- Solver level: `GpuSolver3D.appendTets([{ x, inverse, edges, volume, mu, lambda, on? }])` (`edges`: the rest
+  edges X_l − X_0, l = 1..3, 9 numbers; required since slice 3), `setTetsEnabled`,
   `enableTets`, `tetCode`; a reference holding `TetElement`s compiles them at construction.
 
 #### Rayleigh damping (D3-6, 2026-12-04, STE-3653)

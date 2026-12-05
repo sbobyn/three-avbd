@@ -4,9 +4,10 @@
 //   Σf      the four corners' elastic forces evaluated at one configuration (as if all corners shared P),
 //   Σm·Δx   the momentum change the iteration's four Newton steps make (each corner at its own turn).
 // and, per step, the momentum and the centroid's drift. With `--f64` the same in f64. With `--shared-p` each
-// corner forms P = μF + λ(J − α) cof(F) first and then P g_i (wgsl-tet.ts sums μ(F g_i) and λ(J − α)(cof(F) g_i),
-// two large terms that cancel, rounded per corner). `--precise-positions` keeps positions in f64 (as 'compensated'
-// does below an ulp); `--displacement-gradient` forms P from F − I (see below).
+// corner forms P = μF + λ(J − α) cof(F) first and then P g_i (slice 2's wgsl-tet.ts summed μ(F g_i) and
+// λ(J − α)(cof(F) g_i), two large terms that cancel, rounded per corner; that is the default here). `--precise-positions`
+// keeps positions in f64 (as 'compensated' does below an ulp); `--displacement-gradient` forms P from F − I (see
+// below), as wgsl-tet.ts does since slice 3 (2026-12-04).
 //
 //   node --experimental-transform-types scripts/tet-rest-drift.ts [--f64] [--shared-p] [--precise-positions] [--displacement-gradient] [steps] [iterations]
 import { snhParameters } from '../src/avbd3d/ref/tet.ts';
