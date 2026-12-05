@@ -1,7 +1,7 @@
 // Opt-in joint tuning (STE-3697, docs/FINDINGS.md "Joint error: the α bias, the load and the
 // limits"): a variant of the built-in solve module, made by rewriting the lines below in its text.
-// A solver without tuning compiles the module it did, byte for byte; the reference (../ref) has no
-// such option. Each rewrite names the exact line it replaces and fails loudly if a later edit of
+// A solver without tuning compiles the module it did, byte for byte; the reference (../ref) has none
+// of these options but `alignHinges` (Solver.alignHinges). Each rewrite names the exact line it replaces and fails loudly if a later edit of
 // ./wgsl-solve.ts moved it, so a remedy is never dropped silently.
 //
 // - `alpha`: the stabilization (Eq. 18) and the warm start's λ decay (Eq. 19, λ ← αγλ) of joint
@@ -19,6 +19,17 @@
 //   end's moment about the axis over (dt L)²) is far softer, and a limit carrying more than its ends gives on impact
 //   (a ragdoll landing on a forearm hyperextends the elbow 66°: docs/FINDINGS.md 2026-12-04 "A hinge limit gives
 //   under its ragdoll's weight"). Hinge limits only: the motor, swing-twist limits and the dual keep theirs.
+// - `alignHinges` (2026-12-04, STE-3745): a hinge's two off-axis rows, L (nA·u, nA·v) with u, v across B's axis nB, are 0
+//   when the axes are opposite as well as when they are aligned, so a hinge whose swing passes 90° (a landing that
+//   bends it off its axis) is pulled on to the flipped state and held there, where its angle is ill-conditioned and
+//   its limit launches it (docs/FINDINGS.md 2026-12-04 "The elbow that jumps past its limit is a flipped hinge").
+//   With it, while nA·nB < 0 the rows are dir·L·√(1 − nA·nB) instead (dir the unit direction of (nA·u, nA·v), equal to
+//   the default rows at 90°, √2·L flipped) with Jacobians dir·∇m, m = L·√(1 − nA·nB): the gradient of 1 − nA·nB,
+//   which pushes the axes back together; exactly flipped (|nA × nB| < 1e-4) it pushes about u. Two rows that are
+//   continuous and 0 only when aligned cannot exist; these are continuous except at the exact flip. The primal and the
+//   dual take them, with the step-start error c0, whenever the hinge is past 90° now or at the step start; otherwise
+//   the default lines run as they are, in their own branch, so a hinge within 90° steps bit for bit as without the
+//   option (200 capsule ragdolls: the default's numbers exactly). Same as ../ref Solver.alignHinges. Hinges only.
 
 /** Opt-in joint tuning of the built-in solve module (GpuSolverOptions.joints, WorldOptions.joints). */
 export interface JointTuning {
@@ -28,6 +39,8 @@ export interface JointTuning {
   loadPenalty?: number;
   /** Hinge limit floor scale s >= 0: s times the lighter end's mass over dt² (default 0: none). */
   limitFloor?: number;
+  /** Hinge off-axis rows that are 0 only when the axes are aligned (default false). */
+  alignHinges?: boolean;
 }
 
 /** Throws unless `t` is a JointTuning this solver takes (naming `what`); returns a frozen copy, or null when it changes nothing. */
@@ -51,7 +64,11 @@ export function checkJointTuning(t: JointTuning | undefined | null, what: string
     }
     if (t.limitFloor > 0) out.limitFloor = t.limitFloor;
   }
-  return out.alpha === undefined && out.loadPenalty === undefined && out.limitFloor === undefined ? null : Object.freeze(out);
+  if (t.alignHinges !== undefined) {
+    if (typeof t.alignHinges !== 'boolean') throw new Error(`${what}: joints.alignHinges must be a boolean, not ${String(t.alignHinges)}`);
+    if (t.alignHinges) out.alignHinges = true;
+  }
+  return out.alpha === undefined && out.loadPenalty === undefined && out.limitFloor === undefined && out.alignHinges === undefined ? null : Object.freeze(out);
 }
 
 /** An f32 literal of x (finite). */
@@ -120,7 +137,84 @@ fn hingeLimitMassFloor(a: i32, b: i32) -> f32 {
       'joints[j].penAng = vec4f(vec2f(min(offFloor, k.penAng.w)), max(floor, hingeLimitMassFloor(a, b)), k.penAng.w);', "warmStartHinge's cold limit penalty");
     s = rewrite(s, 'max(max(k.penAng.z * params.gamma, PENALTY_MIN), floor)', 'max(max(k.penAng.z * params.gamma, PENALTY_MIN), max(floor, hingeLimitMassFloor(a, b)))', "warmStartHinge's limit penalty");
   }
-  // limitFloor alone on a module without hinges changes nothing
+  if (t.alignHinges && hinge) {
+    header.push('const JOINT_ALIGN_HINGES: bool = true;');
+    // The default lines stay as they are, in their own branch, so a hinge within 90° steps bit for bit as without the
+    // option (a merged value between them would let the compiler round them differently)
+    header.push(`/** alignHinges: whether a hinge's axes (A's, B's) point more than 90° apart at the poses qa, qb. */
+fn hingeFlipped(k: Joint, qa: vec4f, qb: vec4f) -> bool {
+  return dot(qrotate(qa, k.restStart.xyz), qrotate(qb, hingeAxisB(k))) < 0.0;
+}
+
+/** alignHinges: the unit direction of (n.u, n.v), (1, 0) exactly flipped (|n x nb| < 1e-4). */
+fn hingeAlignedDir(n: vec3f, nb: vec3f, u: vec3f, v: vec3f) -> vec2f {
+  let p = vec2f(dot(n, u), dot(n, v));
+  return select(p / max(length(p), 1e-30), vec2f(1.0, 0.0), length(cross(n, nb)) < 1e-4);
+}
+
+/** alignHinges: hingeOff's off-axis error, past 90° dir L sqrt(1 - nA.nB) (0 only when aligned). */
+fn hingeOffAligned(k: Joint, qa: vec4f, qb: vec4f) -> vec2f {
+  let n = qrotate(qa, k.restStart.xyz);
+  let basis = orthonormal(hingeAxisB(k));
+  let u = qrotate(qb, basis[1]);
+  let v = qrotate(qb, basis[2]);
+  let nb = qrotate(qb, basis[0]);
+  let c = dot(n, nb);
+  if (c < 0.0) { return hingeAlignedDir(n, nb, u, v) * (sqrt(1.0 - c) * k.lamAng.w); }
+  return vec2f(dot(n, u) * k.lamAng.w, dot(n, v) * k.lamAng.w);
+}
+
+/** alignHinges: dualHinge's stabilized off-axis error; past 90° the step-start error is taken by its size. */
+fn hingeAlignedError(k: Joint, qa: vec4f, qb: vec4f, qa0: vec4f, qb0: vec4f, alpha: f32, hard: bool) -> vec2f {
+  let Cnow = hingeOffAligned(k, qa, qb);
+  let c0 = select(vec2f(0.0), hingeOffAligned(k, qa0, qb0) * alpha, hard);
+  return select(Cnow - c0, Cnow * ((length(Cnow) - length(c0)) / max(length(Cnow), 1e-30)), hingeFlipped(k, qa, qb));
+}
+
+/** alignHinges: addHingeRows' off-axis rows when the hinge is past 90° now or at the step start (c0: the aligned step-start error). */
+fn addAlignedHingeRows(acc: ptr<function, Acc>, k: Joint, n: vec3f, nb: vec3f, u: vec3f, v: vec3f, c0: vec2f, sg: f32, L: f32) {
+  let cAlign = dot(n, nb);
+  var Coff = vec2f(dot(n, u) * L, dot(n, v) * L);
+  var ju = cross(n, u) * (sg * L);
+  var jv = cross(n, v) * (sg * L);
+  if (cAlign < 0.0) {
+    // dir times the gradient of m = L sqrt(1 - nA.nB); exactly flipped, about u
+    let dir = hingeAlignedDir(n, nb, u, v);
+    let m = sqrt(1.0 - cAlign);
+    Coff = dir * (m * L);
+    let x = cross(n, nb);
+    let g = select(x, u, length(x) < 1e-4) * (-sg * L / (2.0 * m));
+    ju = g * dir.x;
+    jv = g * dir.y;
+  }
+  // Past 90° the step-start error is taken by its size: its direction turns fast near the flip
+  let C = select(Coff - c0, Coff * ((length(Coff) - length(c0)) / max(length(Coff), 1e-30)), cAlign < 0.0);
+  let F = k.penAng.xy * C + k.lamAng.xy;
+  addRow(acc, vec3f(0.0), ju, k.penAng.x, F.x);
+  addRow(acc, vec3f(0.0), jv, k.penAng.y, F.y);
+}`);
+    // dualHinge's off-axis error
+    const dual = '    let C = hingeOff(k, rotA(a), bodies[b].rot) - select(vec2f(0.0), hingeOff(k, rotA0(a), bodies[b].initialRot) * alpha, hard);\n';
+    s = rewrite(s, dual, `    var C: vec2f;
+    if (hingeFlipped(k, rotA(a), bodies[b].rot) || hingeFlipped(k, rotA0(a), bodies[b].initialRot)) {
+      C = hingeAlignedError(k, rotA(a), bodies[b].rot, rotA0(a), bodies[b].initialRot, alpha, hard);
+    } else {
+  ${dual.replace('    let C = ', '    C = ')}    }
+`, "dualHinge's off-axis error");
+    // addHingeRows' off-axis rows
+    const rows = `    let C = vec2f(dot(n, u) * L, dot(n, v) * L) - c0;
+    let F = k.penAng.xy * C + k.lamAng.xy;
+    addRow(acc, vec3f(0.0), cross(n, u) * (sg * L), k.penAng.x, F.x);
+    addRow(acc, vec3f(0.0), cross(n, v) * (sg * L), k.penAng.y, F.y);
+`;
+    s = rewrite(s, rows, `    if (hingeFlipped(k, rotA(a), qb) || hingeFlipped(k, rotA0(a), bodies[b].initialRot)) {
+      let c0a = select(vec2f(0.0), hingeOffAligned(k, rotA0(a), bodies[b].initialRot) * alpha, k.penAng.w >= HARD);
+      addAlignedHingeRows(acc, k, n, qrotate(qb, basis[0]), u, v, c0a, sg, L);
+    } else {
+${rows}    }
+`, "addHingeRows' off-axis rows");
+  }
+  // limitFloor or alignHinges alone on a module without hinges changes nothing
   if (!header.length) return code;
   return `// Joint tuning (wgsl-joint-tuning.ts)\n${header.join('\n')}\n${s}`;
 }
