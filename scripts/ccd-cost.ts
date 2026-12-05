@@ -9,18 +9,21 @@
 //   box pour      the same in a room of six fixed boxes (where this slice's speculative contacts act)
 //   compounds     the compounds page's pour (examples/compounds-scene.ts) of 2,000 or 10,000 on its terrain, timed
 //                 while falling (from step 30) and settled (after 600 steps; WC-13 slice 2, compounds as movers)
+//   platform10k   scripts/kinematic-mesh-scale.ts' moving platform: 10,000 boxes in columns of four on a 42 m mesh
+//                 platform moved by moveTo along x(t) = 2 (1 - cos 2πt/8), timed moving after 120 steps of settling
+//                 (STE-3734: fixed bodies' velocities enter every pad against them)
 //
 // Wall time on a shared GPU: run alone (pgrep -fl "bench3d|bench2d|tests-gpu" first).
 //
 //   node --experimental-transform-types --no-warnings scripts/ccd-cost.ts [minSpeed] [rounds] [scenes]
 //
-// `scenes` is a comma list of pile, mesh, box, compounds2k and compounds10k (default: pile, mesh, box).
+// `scenes` is a comma list of pile, mesh, box, compounds2k, compounds10k and platform10k (default: pile, mesh, box).
 
 import { buildCompounds, groundHeights, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { type Body, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 import { addHullAt, hullOf, hullPoints } from '../tests-gpu/poly-oracle.ts';
-import { random, roomMesh } from '../tests/helpers/meshes.ts';
+import { gridMesh, random, roomMesh } from '../tests/helpers/meshes.ts';
 
 if (skip || !device) {
   console.log(`skipped: ${skip}`);
@@ -87,6 +90,27 @@ async function compounds(count: number, ccd: boolean): Promise<World> {
   return world;
 }
 
+/** The moving platform: 10,000 boxes on a mesh platform that moveTo drives each step (the World's own step count). */
+async function platform(ccd: boolean): Promise<World> {
+  const count = 10_000, layers = 4, box = 0.5, gap = 0.75, top = 1;
+  const n = Math.ceil(Math.sqrt(count / layers));
+  const half = Math.ceil((n * gap) / 2) + 2;
+  const world = await World.create({ device: gpu, maxBodies: count + 2, ...(ccd ? { ccd: { minSpeed } } : {}) });
+  const p = world.addStaticMesh(gridMesh(2 * half, 2 * half, 1), { position: [0, top, 0] })!;
+  for (let k = 0; k < count; k++) {
+    const l = k % layers, c = Math.floor(k / layers), i = c % n, j = Math.floor(c / n);
+    world.addBox({ size: [box, box, box], position: [(i - (n - 1) / 2) * gap, top + box / 2 + 0.005 + l * (box + 0.01), (j - (n - 1) / 2) * gap] });
+  }
+  const step = world.step.bind(world);
+  let steps = 0;
+  world.step = (...args: Parameters<World['step']>) => {
+    steps++;
+    if (steps > 120) p.moveTo([2 * (1 - Math.cos((2 * Math.PI * (steps - 120)) / 60 / 8)), top, 0]);
+    return step(...args);
+  };
+  return world;
+}
+
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
 
 /** Lockstep to `lead`, then interleaved timed batches; returns [median, min, max] per World. */
@@ -129,6 +153,11 @@ for (const walls of (['mesh', 'box'] as const).filter((w) => scenes.includes(w))
   const settled: [string, World][] = falling.map(([name, w]) => [name.replace('falling', 'settled'), w]);
   await time(settled, 900 - 30 - keep * per);
   for (const [, w] of falling) w.destroy();
+}
+if (scenes.includes('platform10k')) {
+  const worlds: [string, World][] = [['platform 10k moving, off', await platform(false)], ['platform 10k moving, ccd', await platform(true)]];
+  await time(worlds, 120);
+  for (const [, w] of worlds) w.destroy();
 }
 for (const count of [2000, 10000].filter((n) => scenes.includes(`compounds${n / 1000}k`))) {
   const falling: [string, World][] = [[`compounds ${count} falling, off`, await compounds(count, false)], [`compounds ${count} falling, ccd`, await compounds(count, true)]];

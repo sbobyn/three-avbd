@@ -127,9 +127,13 @@ test('a rewrite whose anchor is missing throws instead of compiling the default 
  * fallback), taken at 868fa77, before main's particleMarginFraction (STE-3723) was merged in: the CCD text alone is
  * what it was. Retaken on 2026-12-04 (WC-13 slice 2) for one change, checked by diffing the two texts: ccdMover, shared
  * by these modules, counts dynamic compounds as sweeping (`|| shape < -15.5`, and its doc comment says so), which only
- * the broadphase can meet (a compound's pairs never reach the contacts module).
+ * the broadphase can meet (a compound's pairs never reach the contacts module). Retaken on 2026-12-04 (STE-3734) for
+ * one change, checked by diffing the two texts: pads against a fixed body that moves are its relative sweep
+ * (ccdSurface, ccdSweepTo, ccdTurnTo and ccdMoverTo in place of ccdSweep, ccdTurn and ccdMover at each pair; each the
+ * same number when the fixed body is still), and a fast fixed body in the grid marks its reach in C_STAGED bits 27-30
+ * (gridCount's ccdMarkFixed, beginFrame's clear, ccdReach's and findFixedLarge's wider walk).
  */
-const CCD_TEXT = ['8272ab3549f44df159d195e3cbbc9cd569ce0d458e0440c3ca93792a0a5eadff', 59];
+const CCD_TEXT = ['502ffe89eca9f69add47b0b8dcaa2ac150d5b11f42e43819dcc37ea113dfe720', 59];
 
 test('the CCD variants alone are the text they were before particleMarginFraction was merged (but for ccdMover\'s compounds)', () => {
   const texts = [...broadphases().map(([, code]) => ccdBroadphaseWGSL(code)), ...contacts().map(([, code]) => ccdContactsWGSL(code)), hullVertexContactsWGSL(ccdContactsWGSL(contactsHullWGSL), true)];

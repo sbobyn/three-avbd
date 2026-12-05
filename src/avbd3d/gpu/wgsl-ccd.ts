@@ -36,12 +36,19 @@
 //
 // Not covered: two dynamic bodies, hull against hull, and rotation (the sweep is the centre's).
 
-import { C_STAGED, SHAPE_CAPSULE, SHAPE_GEOMETRY } from './layout.ts';
+import { C_STAGED, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 
 /** More grid cells than the 27 a swept body probes along each axis it moves on, at the most. */
 export const CCD_MAX_REACH = 2;
 /** C_STAGED bit: a sweep reached past CCD_MAX_REACH cells and was cut short (cleared each step by beginFrame). */
 export const CCD_REACH_CAPPED = 2 ** 31;
+/**
+ * C_STAGED bits 27-30 (STE-3734): the cells a fast fixed body in the grid moves this step, at most CCD_MAX_REACH, a
+ * thermometer of two bits a level (27 and 28 the fine level's, 29 and 30 the coarse one's), set by gridCount and read
+ * by findPairs, which walks that much further around every probe. Cleared each step by beginFrame.
+ */
+export const CCD_FIXED_REACH_SHIFT = 27;
+export const CCD_FIXED_REACH_MASK = 0xf << CCD_FIXED_REACH_SHIFT;
 
 /** Replace `from` (a string, or a pattern) in `code` by `to`, exactly `times` times (`what` names the site). */
 function rewrite(code: string, from: string | RegExp, to: string, what: string, module: string, times = 1): string {
@@ -68,19 +75,71 @@ fn ccdMover(i: u32) -> bool {
   let shape = bodies[i].angVel.w;
   return params.fineGrid.w > 0.0 && bodies[i].size.w > 0.0 && (shape == ${SHAPE_CAPSULE}.0 || shape > -0.5 || shape < ${SHAPE_GEOMETRY + 0.5}) && dot(v, v) > params.fineGrid.w * params.fineGrid.w;
 }
+
+// Against a fixed body j that moves (moveTo, Target.drive, set({ velocity, angularVelocity }); STE-3734), body i's sweep,
+// turn and speed are relative to j's surface where i is: j's velocity plus its spin about its centre at i's. With j
+// still, each is exactly ccdSweep(i), ccdTurn(i) and ccdMover(i)'s test.
+
+/** Fixed body j's surface velocity at body i's centre. */
+fn ccdSurface(i: u32, j: u32) -> vec3f {
+  return bodies[j].vel.xyz + cross(bodies[j].angVel.xyz, bodies[i].pos.xyz - bodies[j].pos.xyz);
+}
+
+/** Body i's sweep against fixed body j: its own less j's surface's move at it this step. */
+fn ccdSweepTo(i: u32, j: u32) -> vec3f {
+  return ccdSweep(i) - ccdSurface(i, j) * params.dt;
+}
+
+/** Body i's turn against fixed body j: its own, and how far j's spin moves j's surface across i's bounding radius. */
+fn ccdTurnTo(i: u32, j: u32) -> f32 {
+  return ccdTurn(i) + length(bodies[j].angVel.xyz) * bodies[i].moment.w * params.dt;
+}
+
+/** Whether body i sweeps against fixed body j: as ccdMover, at its speed relative to j's surface (and j's spin across it). */
+fn ccdMoverTo(i: u32, j: u32) -> bool {
+  let v = bodies[i].vel.xyz - ccdSurface(i, j);
+  let shape = bodies[i].angVel.w;
+  let t = params.fineGrid.w;
+  let spin = length(bodies[j].angVel.xyz) * bodies[i].moment.w;
+  return t > 0.0 && bodies[i].size.w > 0.0 && (shape == ${SHAPE_CAPSULE}.0 || shape > -0.5 || shape < ${SHAPE_GEOMETRY + 0.5}) && (dot(v, v) > t * t || (spin > 0.0 && length(v) + spin > t));
+}
 `;
 
 const BROADPHASE_WGSL = /* wgsl */ `${CCD_BODY_WGSL}
-/** Body i's pad against j: its sweep's length when i sweeps and j is fixed, else 0. */
+/** Body i's pad against j: its sweep's length (relative to j's surface) when i sweeps against j and j is fixed, else 0. */
 fn ccdPad(i: u32, j: u32) -> f32 {
-  if (bodies[j].size.w > 0.0 || !ccdMover(i)) { return 0.0; }
-  return length(ccdSweep(i)) + ccdTurn(i);
+  if (bodies[j].size.w > 0.0 || !ccdMoverTo(i, j)) { return 0.0; }
+  return length(ccdSweepTo(i, j)) + ccdTurnTo(i, j);
 }
 
-/** The cell offsets findPairs walks at \`level\`: the 27 around, and those a sweeping body's sweep crosses. */
+/** How far fixed body i's farthest point moves this step: its velocity and its spin at its bounding radius (STE-3734). */
+fn ccdFixedTravel(i: u32) -> f32 {
+  return (length(bodies[i].vel.xyz) + length(bodies[i].angVel.xyz) * bodies[i].moment.w) * params.dt;
+}
+
+/** Whether body i is a fixed body (not a particle) moving faster than Params.fineGrid.w (> 0) at its farthest point. */
+fn ccdFixedFast(i: u32) -> bool {
+  return params.fineGrid.w > 0.0 && bodies[i].size.w <= 0.0 && bodies[i].angVel.w != ${SHAPE_PARTICLE}.0 && ccdFixedTravel(i) > params.fineGrid.w * params.dt;
+}
+
+/** gridCount: a fast fixed body in the grid marks how many cells it moves this step at its level (C_STAGED bits 27-30). */
+fn ccdMarkFixed(i: u32) {
+  if (!ccdFixedFast(i)) { return; }
+  let level = levelOf(i);
+  let n = ceil(ccdFixedTravel(i) / select(params.fineGrid.x, params.cellSize, level == 1u));
+  if (n > ${CCD_MAX_REACH}.0) { atomicOr(&counters[${C_STAGED}u], ${CCD_REACH_CAPPED}u); }
+  let bits = select(1u, 3u, n > 1.0) << (${CCD_FIXED_REACH_SHIFT}u + 2u * level);
+  atomicOr(&counters[${C_STAGED}u], bits);
+}
+
+/**
+ * The cell offsets findPairs walks at \`level\`: the 27 around, those a sweeping body's sweep crosses, and as far
+ * round as the fastest fixed body at that level moves this step (STE-3734); at most CCD_MAX_REACH more each way.
+ */
 fn ccdReach(i: u32, level: u32) -> array<vec3i, 2> {
-  var lo = vec3i(-1);
-  var hi = vec3i(1);
+  let f = i32(countOneBits((atomicLoad(&counters[${C_STAGED}u]) >> (${CCD_FIXED_REACH_SHIFT}u + 2u * level)) & 3u));
+  var lo = vec3i(-1 - f);
+  var hi = vec3i(1 + f);
   if (ccdMover(i)) {
     let size = select(params.fineGrid.x, params.cellSize, level == 1u);
     let w = ccdSweep(i);
@@ -89,8 +148,9 @@ fn ccdReach(i: u32, level: u32) -> array<vec3i, 2> {
     let m = vec3i(min(n, vec3f(${CCD_MAX_REACH}.0)));
     lo -= select(vec3i(0), m, w < vec3f(0.0));
     hi += select(vec3i(0), m, w > vec3f(0.0));
+    if (any(lo < vec3i(${-1 - CCD_MAX_REACH})) || any(hi > vec3i(${1 + CCD_MAX_REACH}))) { atomicOr(&counters[${C_STAGED}u], ${CCD_REACH_CAPPED}u); }
   }
-  return array<vec3i, 2>(lo, hi);
+  return array<vec3i, 2>(max(lo, vec3i(${-1 - CCD_MAX_REACH})), min(hi, vec3i(${1 + CCD_MAX_REACH})));
 }
 
 `;
@@ -111,8 +171,8 @@ const makeContactsCcdWGSL = (hulls: boolean): string => /* wgsl */ `${CCD_BODY_W
  * as i (two hulls: neither can grow), and the sweep can reach j (ccdSweepHits), else 0.
  */
 fn ccdPad(i: u32, j: u32) -> f32 {
-  if (bodies[j].size.w > 0.0 || bodies[j].angVel.w == -1.0 || !ccdMover(i) || (isHull(i) && isHull(j)) || !ccdSweepHits(i, j)) { return 0.0; }
-  return length(ccdSweep(i)) + ccdTurn(i);
+  if (bodies[j].size.w > 0.0 || bodies[j].angVel.w == -1.0 || !ccdMoverTo(i, j) || (isHull(i) && isHull(j)) || !ccdSweepHits(i, j)) { return 0.0; }
+  return length(ccdSweepTo(i, j)) + ccdTurnTo(i, j);
 }
 
 /**
@@ -124,13 +184,13 @@ fn ccdPad(i: u32, j: u32) -> f32 {
 fn ccdSweepHits(i: u32, j: u32) -> bool {
   let q = bodies[j].rot;
   let p = qrotate(qconj(q), bodies[i].pos.xyz - bodies[j].pos.xyz);
-  let w = qrotate(qconj(q), ccdSweep(i));
+  let w = qrotate(qconj(q), ccdSweepTo(i, j));
   // Body i's half widths along j's axes
   let hi = bodies[i].size.xyz * 0.5;
   let qi = qmul(qconj(q), bodies[i].rot);
   var e = abs(qrotate(qi, vec3f(1.0, 0.0, 0.0))) * hi.x + abs(qrotate(qi, vec3f(0.0, 1.0, 0.0))) * hi.y + abs(qrotate(qi, vec3f(0.0, 0.0, 1.0))) * hi.z;
   if (bodies[i].angVel.w == SHAPE_SPHERE) { e = vec3f(hi.x); }
-  e += vec3f(ccdTurn(i));
+  e += vec3f(ccdTurnTo(i, j));
   let h = bodies[j].size.xyz * 0.5 + e + vec3f(1e-4);
   var t0 = 0.0;
   var t1 = 1.0;
@@ -173,7 +233,23 @@ fn ccdBack(i: u32, x: vec3f, n: vec3f, pad: f32) -> vec3f {
  */
 export function ccdBroadphaseWGSL(code: string): string {
   const m = 'broadphase';
-  let s = rewrite(code, 'fn beginFrame() {\n', 'fn beginFrame() {\n  // CCD (WC-12): no capped sweep yet this step\n' + `  atomicAnd(&counters[${C_STAGED}u], ~${CCD_REACH_CAPPED}u);\n`, 'beginFrame', m);
+  let s = rewrite(code, 'fn beginFrame() {\n', 'fn beginFrame() {\n  // CCD (WC-12): no capped sweep and no fast fixed body yet this step\n' + `  atomicAnd(&counters[${C_STAGED}u], ~${(CCD_REACH_CAPPED | CCD_FIXED_REACH_MASK) >>> 0}u);\n`, 'beginFrame', m);
+  s = rewrite(
+    s,
+    '  atomicAdd(&grid[cellHash(c, levelOf(i))], 1u);\n',
+    '  atomicAdd(&grid[cellHash(c, levelOf(i))], 1u);\n  // CCD (STE-3734): a fast fixed body marks how far it moves\n  ccdMarkFixed(i);\n',
+    'gridCount',
+    m,
+  );
+  s = rewrite(
+    s,
+    '    let c = cellAt(i, 1u);\n    let F = probeOf(i);\n    for (var oz = -1; oz <= 1; oz++) {\n      for (var oy = -1; oy <= 1; oy++) {\n        for (var ox = -1; ox <= 1; ox++) {\n',
+    '    let c = cellAt(i, 1u);\n    let F = probeOf(i);\n    // CCD (STE-3734): a fast fixed body walks the cells it moves across too\n' +
+      `    let ccdF = select(0, i32(min(ceil(ccdFixedTravel(i) / params.cellSize), ${CCD_MAX_REACH}.0)), ccdFixedFast(i));\n` +
+      '    for (var oz = -1 - ccdF; oz <= 1 + ccdF; oz++) {\n      for (var oy = -1 - ccdF; oy <= 1 + ccdF; oy++) {\n        for (var ox = -1 - ccdF; ox <= 1 + ccdF; ox++) {\n',
+    'findFixedLarge\'s walk',
+    m,
+  );
   s = rewrite(s, 'fn testPair(P: Probe, j: u32) {', BROADPHASE_WGSL + 'fn testPair(P: Probe, j: u32) {', 'testPair', m);
   s = rewrite(s, '  let d = P.pos - bodies[j].pos.xyz;\n', '  // CCD (WC-12): a sweeping body and a fixed one are paired within the sweep\'s length\n  let ccd = max(ccdPad(P.index, j), ccdPad(j, P.index));\n  let d = P.pos - bodies[j].pos.xyz;\n', 'the pair offset', m);
   s = rewrite(s, /  let r = P\.radius \+ radius\(j\)( \+ pad)?;/, '  let r = P.radius + radius(j)$1 + ccd;', 'the radius sum', m);
@@ -386,7 +462,7 @@ export function ccdGeometryWGSL(code: string): string {
   const meshChildren = has('compoundGeometryContacts');
   const twoSided = 'meshDouble || (tv.w & TRI_DOUBLE_SIDED) != 0u';
   const sweep = (frame: string, on: string) =>
-    `  // CCD (WC-13): the sweep (${frame}) and turn, when it sweeps\n  let ccdOn = ccdMover(o);\n  let ccdW = select(vec3f(0.0), qrotate(qconj(${on}), ccdSweep(o)), ccdOn);\n  let ccdR = select(0.0, ccdTurn(o), ccdOn);\n`;
+    `  // CCD (WC-13): the sweep (${frame}) and turn, when it sweeps (against the mesh's surface, STE-3734)\n  let ccdOn = ccdMoverTo(o, m);\n  let ccdW = select(vec3f(0.0), qrotate(qconj(${on}), ccdSweepTo(o, m)), ccdOn);\n  let ccdR = select(0.0, ccdTurnTo(o, m), ccdOn);\n`;
   let s = rewrite(
     code,
     '@compute @workgroup_size(64)\nfn geometryContacts(',
@@ -464,8 +540,8 @@ export function ccdGeometryWGSL(code: string): string {
     s = rewrite(
       s,
       '  let he = obbPad(P.h);\n',
-      '  // CCD (WC-13): the sweep (the shape\'s frame) and turn, when it sweeps (polyTriangle reads them)\n  let ccdOn = ccdMover(o);\n' +
-        '  ccdSweepS = select(vec3f(0.0), qrotate(qconj(qo), ccdSweep(o)), ccdOn);\n  ccdTurnS = select(0.0, ccdTurn(o), ccdOn);\n' +
+      '  // CCD (WC-13): the sweep (the shape\'s frame) and turn, when it sweeps (polyTriangle reads them; against the mesh\'s surface, STE-3734)\n  let ccdOn = ccdMoverTo(o, m);\n' +
+        '  ccdSweepS = select(vec3f(0.0), qrotate(qconj(qo), ccdSweepTo(o, m)), ccdOn);\n  ccdTurnS = select(0.0, ccdTurnTo(o, m), ccdOn);\n' +
         '  let he = obbPad(P.h) + vec3f(ccdTurnS);\n',
       'the shape\'s box',
       m,
@@ -547,7 +623,7 @@ export function ccdGeometryWGSL(code: string): string {
     s = rewrite(
       s,
       '  let reach = bodies[m].moment.w;\n  var made = 0u;\n',
-      '  let reach = bodies[m].moment.w;\n  // CCD (WC-13): the sweep\'s reach\n  let ccdP = select(0.0, length(ccdSweep(o)) + ccdTurn(o), ccdMover(o));\n  var made = 0u;\n',
+      '  let reach = bodies[m].moment.w;\n  // CCD (WC-13): the sweep\'s reach\n  let ccdP = select(0.0, length(ccdSweepTo(o, m)) + ccdTurnTo(o, m), ccdMoverTo(o, m));\n  var made = 0u;\n',
       'the compound\'s reach',
       m,
     );
@@ -557,8 +633,8 @@ export function ccdGeometryWGSL(code: string): string {
       s,
       '  let capacity = arrayLength(&staging) / STAGED_VEC4S;\n  let centreB = bodies[b].pos.xyz;\n',
       '  // CCD (WC-13): a sweeping body against a fixed one (not a particle), its pad\n' +
-        '  let ccdA = select(0.0, length(ccdSweep(a)) + ccdTurn(a), ccdMover(a) && bodies[b].size.w <= 0.0 && bodies[b].angVel.w != SHAPE_PARTICLE);\n' +
-        '  let ccdB = select(0.0, length(ccdSweep(b)) + ccdTurn(b), ccdMover(b) && bodies[a].size.w <= 0.0 && bodies[a].angVel.w != SHAPE_PARTICLE);\n' +
+        '  let ccdA = select(0.0, length(ccdSweepTo(a, b)) + ccdTurnTo(a, b), bodies[b].size.w <= 0.0 && bodies[b].angVel.w != SHAPE_PARTICLE && ccdMoverTo(a, b));\n' +
+        '  let ccdB = select(0.0, length(ccdSweepTo(b, a)) + ccdTurnTo(b, a), bodies[a].size.w <= 0.0 && bodies[a].angVel.w != SHAPE_PARTICLE && ccdMoverTo(b, a));\n' +
         '  let capacity = arrayLength(&staging) / STAGED_VEC4S;\n  let centreB = bodies[b].pos.xyz;\n',
       'the pair\'s pads',
       m,
@@ -570,8 +646,8 @@ export function ccdGeometryWGSL(code: string): string {
       '      // CCD (WC-13): the mover\'s round piece grown by its pad, else the fixed piece unless a hull (two hull\n' +
         '      // pieces: neither can grow), when its sweep reaches it\n' +
         '      var ccd = 0.0;\n      var ccdGrowA = false;\n' +
-        '      if (ccdA > 0.0 && (ccdRoundPiece(A) || ccdGrowable(B)) && ccdPiecesMeet(A, B, ccdSweep(a), ccdTurn(a))) { ccd = ccdA; ccdGrowA = ccdRoundPiece(A); }\n' +
-        '      if (ccdB > 0.0 && (ccdRoundPiece(B) || ccdGrowable(A)) && ccdPiecesMeet(B, A, ccdSweep(b), ccdTurn(b))) { ccd = ccdB; ccdGrowA = !ccdRoundPiece(B); }\n' +
+        '      if (ccdA > 0.0 && (ccdRoundPiece(A) || ccdGrowable(B)) && ccdPiecesMeet(A, B, ccdSweepTo(a, b), ccdTurnTo(a, b))) { ccd = ccdA; ccdGrowA = ccdRoundPiece(A); }\n' +
+        '      if (ccdB > 0.0 && (ccdRoundPiece(B) || ccdGrowable(A)) && ccdPiecesMeet(B, A, ccdSweepTo(b, a), ccdTurnTo(b, a))) { ccd = ccdB; ccdGrowA = !ccdRoundPiece(B); }\n' +
         '      var ccdPA = A;\n      var ccdPB = B;\n' +
         '      if (ccd > 0.0) {\n        if (ccdGrowA) { ccdPA.b.h += vec3f(ccd); ccdPA.reach += ccd; } else { ccdPB.b.h += vec3f(ccd); ccdPB.reach += ccd; }\n      }\n' +
         '      let d = A.b.c - B.b.c;\n      if (dot(d, d) > (ccdPA.reach + ccdPB.reach) * (ccdPA.reach + ccdPB.reach)) { continue; }\n      var sat: Sat;\n      var found = collidePieces(ccdPA, ccdPB, &sat);\n',

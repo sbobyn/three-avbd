@@ -346,6 +346,10 @@ flowchart TD
   `ste-3702-light-bodies-and-friction-2-launch` branch, 2026-12-04) holds the opt-in `stability.trustRegion` (more lines
   after `finishBody`'s update) and `stability.contactPenaltyMass` (`dualManifold`'s ramp capped per pair); neither adds
   a buffer or binding ([Trust region](#trust-region-and-contact-penalty-cap-opt-in--2026-12-04-ste-3702)).
+  Since STE-3698 (2026-12-04, source `main` at `fabd74a` plus the `ste-3698-free-spin` branch) an opt-in `exactSpin`
+  compiles every solve module (last, after the stability rewrite) through
+  [`wgsl-exact-spin.ts`](../src/avbd3d/gpu/wgsl-exact-spin.ts), a rewrite of `updateVelocities`' angular velocity line;
+  without it every module is unchanged ([Exact spin](#exact-spin-opt-in--2026-12-04-ste-3698)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -642,7 +646,9 @@ flowchart TD
   the `ste-3340-capsule` branch (STE-3340), 2026-12-03. The speculative node: `main` at `caf203c` plus
   the `ste-3655-speculative-contacts` branch (STE-3655, D2-5), 2026-12-03. The CCD node: `main` at `bff294c` plus
   the `ste-3343-wc12-speculative` branch (STE-3343 WC-12), 2026-12-04; its geometryContacts and emitStaged: `main`
-  at `e377947` plus the `ste-3343-wc13-ccd-geometry` branch (STE-3343 WC-13 slice 2), 2026-12-04.
+  at `e377947` plus the `ste-3343-wc13-ccd-geometry` branch (STE-3343 WC-13 slice 2), 2026-12-04. Its
+  relative pads and the fast fixed bodies' reach (`gridCount` → `findPairs` through `C_STAGED` bits 27-30; no new
+  module, binding or pass): `main` at `749b37a` plus the `ste-3734-ccd-moving-fixed` branch (STE-3734), 2026-12-04.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -1114,6 +1120,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
+| `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -1837,7 +1844,8 @@ pinned on `9c8c62b`); the reference's default is the demo's code (its fixtures u
   `|L|` over 10 s at 2 rad/s, 87 % at 10 rad/s, for a cube as for a plank. Rolling capsules feel it
   as a drag rising with speed. Reading the turn back with the step's exact inverse,
   `2 vec(Δq) / (Δq.w h)`, removes it (the reference test measures this); it changes every spinning
-  body, so it is left for a separate opt-in (docs/FINDINGS.md "Body-frame inertia").
+  body, so it is left for a separate opt-in (docs/FINDINGS.md "Body-frame inertia"): since STE-3698,
+  [Exact spin](#exact-spin-opt-in--2026-12-04-ste-3698).
 
 Measured on the M4 Max only (Dawn, Node; World defaults: 60 Hz, 10 iterations, g 9.81 unless stated;
 `tests-gpu/body-frame-inertia.gpu.test.ts`, `tests-gpu/body-frame-inertia-stability.gpu.test.ts`,
@@ -1861,6 +1869,60 @@ times): Wall smash 2k 2.439 → 2.475 ms a step (+1.5 %; GPU solve 1.704 → 1.8
 existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at rest reaching 20 to 100
 rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
 recommendation on the World default and the pinned tests a change of default would touch.
+
+### Exact spin (opt-in) — 2026-12-04, STE-3698
+
+```ts
+const world = await World.create({ device, maxBodies, exactSpin: true });
+// on the solver: new GpuSolver3D(device, ref, { exactSpin: true }); in the reference: solver.exactSpin = true
+```
+
+Source: `main` at `fabd74a` plus the `ste-3698-free-spin` branch. By default (as upstream avbd-demo3d:
+`maths.h` `quat + float3` and `quat - quat`, `solver.cpp` lines 171, 186 and 239) a step turns a body by
+`qadd(q, ωh) = normalize(q + ½ (ωh, 0) q)` and the velocity update reads its angular velocity back as
+`qsub(q, q⁻) / h = 2 vec(q q⁻⁻¹) / h`. The two are not inverses: a free body turned at `ω` reads back
+`ω / √(1 + (ωh)²/4)`, so after `n` steps `1/ω² − 1/ω0² = n h²/4`. That is a relative loss of `|ω|` (and `|L|`) of
+about `ω² h / 8` a second and of energy `ω² h / 4`, whatever the iteration count (the primal leaves a free
+body at its inertial target). With the option the velocity update reads the turn back as the step's exact
+inverse, `2 vec(Δq) / (Δq.w h)` with `Δq = q q⁻⁻¹` taken with `Δq.w ≥ 0`, so a free body keeps its rate.
+
+- **What changes.** One line of `updateVelocities` (three with the turn and its sign), in every built-in solve
+  module the solver makes: hinge, swing-twist, native-sensor, tuned and direct variants, after body-frame
+  inertia and position precision. The rewrite is
+  [`wgsl-exact-spin.ts`](../src/avbd3d/gpu/wgsl-exact-spin.ts), a named line that fails loudly if moved; the
+  reference's is `exactSpin()` in `ref/solver.ts`, operation for operation. Positions, the primal, the inertial
+  target, the warm start, contacts and joints are untouched. No buffer, binding, layout or dispatch changes;
+  absent or false, a World or solver logs exactly what it did (`tests/exact-spin.test.ts`; the default modules'
+  pinned fingerprints in `tests/body-frame-inertia-variant.test.ts` still hold). Not with a custom solve module
+  (`shaders.solve`: refused).
+- **The floor.** `Δq.w` is floored at ½, a turn of 120° in one step (208 rad/s at 60 Hz through `qadd`), so the
+  read-back is bounded at `4/h` (the default's at `2/h`) and a half turn never divides by zero; GPU buffers
+  stay finite.
+- **What it reads.** The step turns a body by `2 atan(ωh/2)` per step, a little less than `ωh`. The exact
+  read-back returns the `ω` the step was given, so the body keeps turning at that slightly slower rate: a
+  constant phase lag of about `(ωh)²/12` (0.23 % at 10 rad/s and 60 Hz), not a decay. An exponential-map step and
+  read-back (exact turn `ωh`) would remove it too, but change the inertial target and the warm start as well.
+- **Not touched: body-frame inertia's gyroscopic term.** With `bodyFrameInertia` (STE-3696), a spin off a
+  principal axis still loses `|L|` through the implicit gyroscopic step (10 % in 10 s at 3 rad/s, 60 Hz; see
+  FINDINGS). The default stays world-axis inertia.
+
+Measured on the M4 Max only (Dawn, Node; `tests-gpu/exact-spin.gpu.test.ts`, `tests/exact-spin.test.ts`): a free
+1 m cube (the reference and the GPU), `|ω|/ω0` after 10 s at 10 iterations (1, 4, 10 and 20 iterations agree to
+2e-6 on the GPU and to 1e-9 in the reference):
+
+| Rate, ω0 | Upstream C++ (f32) | Reference (f64), default | GPU, default | Analytic | GPU, `exactSpin` |
+|---|---|---|---|---|---|
+| 60 Hz, 2 rad/s | 0.92580–0.92584 | 0.925820 | 0.92585 | 0.925820 | 0.99997 |
+| 60 Hz, 10 rad/s | 0.43994 | 0.439941 | 0.43995 | 0.439941 | 1.00000 |
+| 120 Hz, 2 rad/s | 0.96065–0.96073 | 0.960769 | 0.96076 | 0.960769 | 0.99997 |
+| 120 Hz, 10 rad/s | 0.56949 | 0.569495 | 0.56951 | 0.569495 | 1.00000 |
+
+With the option the GPU matches the reference's `exactSpin` in seeded single steps to ≤ 5.8e-6 (a tumbling plank,
+turned planks dropped on the ground, a hinge pendulum, a ball-joint pair; the default module from the same seeds:
+up to 1.3e-3). In a World (y up, g 9.81, 60 Hz, 10 iterations) a thrown cube spinning at 6 rad/s keeps 6.0001 after
+10 s (3.7949 without, analytic 3.7947); a sphere rolls down 10° at 1.2269 m/s² (ω r / v 1.005; without: 1.2064, analytic
+5/7 g sin θ 1.2168); a six-box stack after 5 s ends where it does without the option, to the bit. Cost: three
+more operations per body per step, not timed. Not measured on the M1, M1 Pro or GTX 1080. Stays opt-in.
 
 ### Position precision — 2026-12-04, STE-3701
 
@@ -3483,11 +3545,19 @@ deck.set({ angularVelocity: [0, 0.5, 0] });     // or keeps moving: a turntable,
   mesh's record now keeps its linear velocity, which `set({ velocity })` had lost.
 - **Heightfields never move.** `moveTo`, `Target.drive`, and `set` or `reset` with a pose or a nonzero velocity
   throw "heightfields are immovable".
-- **Continuous collision treats a moving mesh as still**, as it does every moving fixed body. The mesh is never a
-  mover, so even moving faster than `minSpeed` it meets bodies discretely, and a fast mover's pad against it is
-  sized from the mover's own sweep, as if the mesh were still. A pad from the relative velocity is follow-up work.
+- **Continuous collision with a moving mesh** (since STE-3734, 2026-12-04): with `ccd` on, a body's pad against a
+  moving mesh, or any moving fixed body, is sized from the sweep relative to that body's surface, so a mesh moving
+  faster than `minSpeed` pushes what it meets instead of passing it. See
+  [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343), "Moving fixed bodies".
+  Before STE-3734 CCD treated a moving mesh as still: a mesh wall passed a resting box at 40 m/s.
 - **Cost:** none when no mesh moves. Measured with 1,000 and 10,000 boxes on a moving mesh, M4 Max only:
   [FINDINGS](FINDINGS.md) "Kinematic meshes".
+- **Gallery page** (2026-12-04, branch `ste-3343-kinematic-mesh-page` from `main` at `14b543d`):
+  `examples/kinematic-meshes`. It has a walled tray shuttled by `moveTo` and a rimmed dish spun by
+  `set({ angularVelocity })`, carrying 250 to 10,000 boxes. Each pan is drawn by a `BodyMesh` of a one-body list:
+  the pan's own triangles at unit size, about its box centre, placed by its record. The scene is in
+  `examples/kinematic-meshes-scene.ts`, its test in `tests-gpu/kinematic-meshes-page.gpu.test.ts`. Not yet checked in
+  a browser.
 
 ### Heightfields (WC-8, 2026-12-03, STE-3343)
 
@@ -4093,6 +4163,30 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface).
   - Fast bodies still collide with each other as before, discretely.
+- **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
+  in [`tests-gpu/ccd-moving-fixed.gpu.test.ts`](../tests-gpu/ccd-moving-fixed.gpu.test.ts)). A fixed body moved by
+  `moveTo`, `Target.drive` or `set({ velocity, angularVelocity })` is not a mover. Instead, every pad against a fixed
+  body uses the other body's motion relative to that body's surface.
+  - Relative velocity: the body's own velocity less the fixed body's surface velocity at the body's centre,
+    `v_j + ω_j × (p_i − p_j)`. The pad is that sweep's length plus both turns (the body's own `|ω_i|·r_i·dt` and
+    the fixed body's spin across it, `|ω_j|·r_i·dt`).
+  - A body is padded against a fixed body when that relative speed is above `minSpeed`. A resting box gets a pad
+    against a fast wall, and a box riding a fast platform at the platform's speed gets none, so it keeps its
+    static-friction anchors.
+  - Every pair site uses it: the broadphase and contacts pads, the swept-box test, the mesh and heightfield
+    triangle pads, and the compound sites (`ccdSweepTo`, `ccdTurnTo`, `ccdMoverTo` in
+    [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts)). With the fixed body still, each pad is the same number as before.
+  - Heightfields never move, so they are unaffected.
+  - Measured on the M4 Max: a mesh, a 2 cm box, a 1 m box and a 2 cm hull wall push a resting 0.5 m box at 40 and
+    100 m/s; it never ends more than 10 mm behind the wall's front. Without CCD each passes the box.
+  - Limits:
+    - A wall whose lower edge is 2 cm or more over the ground trips the box at 60-100 m/s, because the ground's
+      friction holds the box's base. At 100 m/s with the edge 10 cm up, the box is pressed into the ground and
+      passes under the wall.
+    - A spun fixed body pushes deep into what it meets before moving it, with or without CCD.
+    - FINDINGS 2026-12-04 "Continuous collision against moving fixed bodies" has the figures.
+  - Cost on the M4 Max at `minSpeed` 4.8: nothing measurable on WC-6's mesh pour and on 10,000 boxes on a moving mesh
+    platform. The on-to-off ratios moved by under 1% against `main`.
 - **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
   at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
   [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in
@@ -4137,6 +4231,15 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - A sweep longer than that is capped, and `readCounters().ccdReachCapped` is 1 for that step. The flag is
     conservative: the fine level often reports it with nothing there.
   - Large fixed bodies (floors, walls, slabs) are tested against every body, so they need no walk.
+  - **Fast fixed bodies in the grid** (STE-3734). In `gridCount`, a small fixed body whose farthest point moves
+    faster than `minSpeed` marks how many cells it crosses this step: 1 or 2 per grid level, in `C_STAGED` bits
+    27-30 (cleared by `beginFrame`).
+    - `findPairs` then widens every probe's walk at that level by the mark, still at most `CCD_MAX_REACH` past the
+      27 cells. `findFixedLarge` widens a fast fine fixed body's own coarse walk by its travel.
+    - A crossing of more than 2 cells is capped and reported in `ccdReachCapped`.
+    - In the tests, a 0.2 m fixed cube at 40 m/s passed a resting 0.2 m box from 26 of 40 starting distances with
+      the marks taken out, and from none with them.
+    - With no fixed body moving fast, nothing is marked and the walk is the 27 cells, as before.
 - **Contacts read back and events.**
   - Speculative manifolds from meshes, heightfields and compounds are read back like the others.
   - An open contact stores `c0x = (gap + margin)/(1 − α)` and has `lam` 0. `readContactList` returns it like a
