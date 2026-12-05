@@ -11,7 +11,9 @@
 // shared GPU: each run waits until no other GPU job (another node process running a GPU test, bench or script) is
 // running, and is taken again if one started during it. M4 Max numbers only.
 //
-//   node --experimental-transform-types --no-warnings scripts/solid-heightfields-cost.ts [scenes] [rounds] [steps] [count]
+// `--columns` (STE-3747, 2026-12-04): `solidHeightfields: 'columns'` against the default (true) instead.
+//
+//   node --experimental-transform-types --no-warnings scripts/solid-heightfields-cost.ts [scenes] [rounds] [steps] [count] [--columns]
 //   default: compounds,bodies,capsules 3 300 2000
 
 import { execSync } from 'node:child_process';
@@ -24,10 +26,14 @@ if (skip || !device) {
   process.exit(0);
 }
 const gpu = device;
-const scenes = (process.argv[2] ?? 'compounds,bodies,capsules').split(',');
-const rounds = Number(process.argv[3] ?? 3);
-const timed = Number(process.argv[4] ?? 300);
-const count = Number(process.argv[5] ?? 2000);
+const columns = process.argv.includes('--columns');
+const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const scenes = (args[0] ?? 'compounds,bodies,capsules').split(',');
+const rounds = Number(args[1] ?? 3);
+const timed = Number(args[2] ?? 300);
+const count = Number(args[3] ?? 2000);
+/** The two rules timed: 'solid' and 'before' (with --columns: 'columns' and the default). */
+const RULES = columns ? { solid: { solidHeightfields: 'columns' as const }, before: {} } : { solid: {}, before: { solidHeightfields: false } };
 
 function random(seed: number): () => number {
   let a = seed >>> 0;
@@ -59,7 +65,7 @@ const prism = (r: number, h: number) => Array.from({ length: 12 }, (_, k) => [r 
 
 /** One run: the scene under one rule, its ms a step over `timed` steps after 60, and the bodies under the ground. */
 async function run(scene: string, solid: boolean): Promise<{ ms: number; under: number }> {
-  const opt = solid ? {} : { solidHeightfields: false };
+  const opt = solid ? RULES.solid : RULES.before;
   const world = scene === 'compounds' ? await World.create({ device: gpu, ...worldOptions(pileLayout(count)), ...opt }) : await World.create({ device: gpu, maxBodies: 4100, ...opt });
   try {
     let ground: (x: number, z: number) => number;
@@ -105,7 +111,7 @@ async function run(scene: string, solid: boolean): Promise<{ ms: number; under: 
   }
 }
 
-console.log(`solid heightfields against solidHeightfields false: ${scenes.join(', ')}; ${rounds} rounds, 60 + ${timed} steps (compounds: ${count}), M4 Max`);
+console.log(`${columns ? "solidHeightfields 'columns' (solid) against the default (before)" : 'solid heightfields against solidHeightfields false'}: ${scenes.join(', ')}; ${rounds} rounds, 60 + ${timed} steps (compounds: ${count}), M4 Max`);
 const ms: Record<string, Record<'solid' | 'before', number[]>> = {};
 for (const scene of scenes) {
   ms[scene] = { solid: [], before: [] };

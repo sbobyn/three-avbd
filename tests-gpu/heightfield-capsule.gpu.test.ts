@@ -210,11 +210,35 @@ function capsuleTriangle(p0: Vec3, d: Vec3, r: number, a: Vec3, b: Vec3, c: Vec3
   return { n, points };
 }
 
+/**
+ * Heightfield columns (STE-3747, 2026-12-04; capsuleColumn in ../src/avbd3d/gpu/wgsl-heightfield-columns.ts): each
+ * segment end in the triangle's column (inside its corners' plan along y) and within r of its plane or behind it, the
+ * face point capsuleTriangle gives an end over the face.
+ */
+function capsuleColumn(p0: Vec3, d: Vec3, r: number, a: Vec3, b: Vec3, c: Vec3): TriHit | null {
+  const cr = cross(sub(b, a), sub(c, a));
+  if (!(norm(cr) > 0) || !(cr[1] > 0)) return null;
+  const nf = unit(cr);
+  const cs = [a, b, c];
+  const points: Point[] = [];
+  for (const e of [0, 1]) {
+    const q = add(p0, scale(d, e));
+    const s = dot(sub(q, a), nf);
+    if (s > r) continue;
+    const inside = [0, 1, 2].every((k) => {
+      const o = cs[k], ed = sub(cs[(k + 1) % 3], o);
+      return ed[2] * (q[0] - o[0]) - ed[0] * (q[2] - o[2]) >= -1e-5 * Math.hypot(ed[0], ed[2]);
+    });
+    if (inside) points.push({ q, w: sub(q, scale(nf, s)), t: e, feature: FACE | (e ? SECOND_END : 0) });
+  }
+  return points.length ? { n: nf, points } : null;
+}
+
 interface OracleContact { key: number; n: Vec3; depth: number; onField: Vec3; tie: boolean }
 interface Slot { n: Vec3; deepest: number; lo: Point & { key: number }; hi: Point & { key: number }; all: { depth: number; n: Vec3 }[] }
 
 /** Every contact geometryContacts would stage for the capsule (local segment p0 + t d, radius r): triangles in id order. */
-function oracle(hf: Heightfield, flags: Map<number, number>, p0: Vec3, d: Vec3, r: number, solidBelow: boolean): { contacts: OracleContact[]; manifolds: number; merged: boolean } {
+function oracle(hf: Heightfield, flags: Map<number, number>, p0: Vec3, d: Vec3, r: number, solidBelow: boolean, columns = false): { contacts: OracleContact[]; manifolds: number; merged: boolean } {
   const slots: Slot[] = [];
   let merged = false;
   const lo = [Math.min(p0[0], p0[0] + d[0]) - r, Math.min(p0[2], p0[2] + d[2]) - r];
@@ -228,7 +252,7 @@ function oracle(hf: Heightfield, flags: Map<number, number>, p0: Vec3, d: Vec3, 
     const [a, b, c] = heightfieldCorners(hf, t).map((k) => corner(hf, k));
     let f = flags.get(t);
     if (f === undefined) flags.set(t, (f = heightfieldTriangleFlags(hf, t)));
-    const hit = capsuleTriangle(p0, d, r, a, b, c, f, solidBelow);
+    const hit = capsuleTriangle(p0, d, r, a, b, c, f, solidBelow) ?? (columns ? capsuleColumn(p0, d, r, a, b, c) : null);
     if (!hit) continue;
     let best = 0, bestDot = -2;
     slots.forEach((s, k) => { const x = dot(s.n, hit.n); if (x > bestDot) { bestDot = x; best = k; } });
@@ -301,8 +325,8 @@ gpuTest('case 2: capsule-heightfield contacts agree with an f64 oracle on 3,000 
     poses.push({ local: add(add(onTri, scale(dir, r * (1.6 * rand() - 0.4))), scale(axis, h * (2 * rand() - 1))), axis, r, h });
   }
   /** One World: the surface as a heightfield (solid or not, solidHeightfields) or a static mesh, the capsules, one step's contacts by capsule. */
-  const run = async (as: 'heightfield' | 'mesh', solid = true) => {
-    const world = await World.create({ device, maxBodies: 4096, gravity: [0, 0, 0], iterations: 0, ...(solid ? {} : { solidHeightfields: false }) });
+  const run = async (as: 'heightfield' | 'mesh', solid: boolean | 'columns' = true) => {
+    const world = await World.create({ device, maxBodies: 4096, gravity: [0, 0, 0], iterations: 0, ...(solid === true ? {} : { solidHeightfields: solid }) });
     try {
       const body = as === 'heightfield' ? world.addHeightfield({ heights, rows, columns, size, holes, position, rotation: q, group: 1 })!
         : world.addStaticMesh(surface, { position, rotation: q, group: 1 })!;
@@ -343,14 +367,16 @@ gpuTest('case 2: capsule-heightfield contacts agree with an f64 oracle on 3,000 
   const flags = new Map<number, number>();
   check(solid, true, null);
   check(before, false, mesh);
+  // And the opt-in 'columns' (STE-3747, 2026-12-04) against the oracle's columns, with the same bounds
+  check(await run('heightfield', 'columns'), true, null, true);
 
-  function check(field: typeof solid, solidBelow: boolean, mesh: typeof solid | null) {
+  function check(field: typeof solid, solidBelow: boolean, mesh: typeof solid | null, columnsRule = false) {
     const stats = { capsules: poses.length, touching: 0, contacts: 0, twoPoint: 0, matched: 0, shared: 0, slotsMerged: 0, normalTies: 0, borderline: 0, featureMismatch: 0, countMismatch: 0, outliers: [] as number[], normal: 0, normalNear: 0, depth: 0, point: 0, deepest: 0, deepestOff: 0, truncated: field.truncated };
     const vsMesh = { touchDiff: 0, deepestDiffer: 0, merged: 0, meshOff: 0, bothOff: 0, fieldOffOnly: 0, worst: 0, otherContacts: 0, compared: 0, sharedDepth: 0 };
     const off = (a: number, b: number) => Math.abs(a - b) > 5e-5;
     poses.forEach((p, k) => {
       const { p0, d } = field.segments[k];
-      const o = oracle(hf, flags, p0, d, p.r, solidBelow);
+      const o = oracle(hf, flags, p0, d, p.r, solidBelow, columnsRule);
       const gpu = field.contacts[k];
       const deepestOracle = Math.max(-Infinity, ...o.contacts.map((h) => h.depth));
       const deepestGpu = Math.max(-Infinity, ...gpu.map((h) => h.depth));
@@ -421,7 +447,7 @@ gpuTest('case 2: capsule-heightfield contacts agree with an f64 oracle on 3,000 
         }
       }
     });
-    console.log(`case 2 (capsule-heightfield against the oracle, ${solidBelow ? 'solid heightfields' : 'solidHeightfields false'}): ${JSON.stringify(stats)}`);
+    console.log(`case 2 (capsule-heightfield against the oracle, ${columnsRule ? "solidHeightfields 'columns'" : solidBelow ? 'solid heightfields' : 'solidHeightfields false'}): ${JSON.stringify(stats)}`);
     if (mesh) console.log(`case 2 (capsule-heightfield against the same surface as a static mesh): ${JSON.stringify(vsMesh)}`);
     // Bounds stated before measuring: the WC-5 case's, with its documented treatment (slots that merged a fifth normal
     // and tied normals counted, not compared; normals of features within 1 cm bounded as a lateral offset of 1e-5 m):

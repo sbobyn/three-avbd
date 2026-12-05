@@ -89,6 +89,7 @@ flowchart TD
   GeoBuf --> HfWalk["wgsl-heightfield.ts cell walk, on-the-fly edges (heightfields variant of the walk)"]
   HfWalk -- "spheres, particles; capsules (capsule + heightfield variant, WC-8 2026-12-04); boxes, hulls (box/hull + heightfield variants, WC-8 2026-12-04, PR 2)" --> GeoContacts
   HfWalk --> MeshRays
+  Columns["wgsl-heightfield-columns.ts: a shape's vertices under a triangle that made no point take its face (opt-in solidHeightfields 'columns', 2026-12-04 STE-3747, branch ste-3747-columns)"] -.-> GeoContacts
   HfPrep -. "first snapshot: query mesh" .-> Snapshot
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
@@ -3952,6 +3953,45 @@ World.create({ solidHeightfields: false }); // default true since 2026-12-04: th
   with the default and fall through without it (`tests-gpu/solid-heightfields.gpu.test.ts`).
 - **Not changed.** Static meshes, spheres, particles; the slow push-out of a deep contact (about 1.5 mm a step; a
   part landing deep stays up to 0.2 m in for a while). Step time: within ±1.3% on the heightfield pours.
+
+### Heightfield columns (opt-in, 2026-12-04, STE-3747)
+
+Source: branch `ste-3747-columns` from `main` at `f6d8fd5`, `main` at `70b4083` merged in:
+[`wgsl-heightfield-columns.ts`](../src/avbd3d/gpu/wgsl-heightfield-columns.ts) (`heightfieldColumnsWGSL`),
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`geometryCode`), [`solver.ts`](../src/avbd3d/gpu/solver.ts)
+and [`world.ts`](../src/lib/world.ts) (`solidHeightfields: 'columns'`). Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Heightfield columns").
+
+```ts
+World.create({ solidHeightfields: 'columns' }); // opt-in; true (the default) and false compile what they did
+```
+
+- **What it does.** Solid heightfields (above), and: each heightfield triangle owns the column of ground under it
+  (its corners' plan along the heightfield's up). A triangle that gave a box, hull or capsule no point, for any reason
+  (its box missed the part's, the separating-axis test separated, the part was past its thickness), gives its face's
+  contact to the shape's vertices in its column and behind its plane (a capsule's segment ends within its radius of
+  the plane), pushed out along the triangle's normal; and the walk also visits the triangles above the part (its box
+  raised to the heightfield's top). Bodies and compound parts alike.
+- **Why.** Before, a box's contacts came only from triangles its surface crosses: a foot partly buried under
+  triangles it does not cross had no point there (59 of 1,862 partly buried legs on the pose grid; capsules 106), and
+  a part wholly under the surface had none at all. The compounds page's pour of 10,000 without CCD lost two bodies
+  that way with the default (a table's box leg, a chair's capsule leg); none with `'columns'`.
+- **Data flow.** A text rewrite of the geometry module, after CCD's, hull vertex contacts' and solid heightfields'
+  rewrites, in modules with heightfields only: `PolySlots` counts its points; in `polyContacts` and
+  `childPolyContacts` the walk is raised and the loop's `continuing` block calls `polyColumn` when the triangle made
+  none; in `capsuleContacts` and `childCapsuleContacts` the walk is raised, the box filter passes a triangle with a
+  `capsuleColumn` point and the capsule test falls back to it. The column point is the one `capsuleTriangle` gives an
+  end over the face (same key, depth `r - s`), and a triangle gives one or the other, never both. It reads CCD's lines
+  whatever their arguments and does not edit [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts). No binding, buffer or
+  layout is added. Only the run-time branch on `walk.hf.on` separates heightfield records from mesh records.
+- **Not covered.** A body wholly under the surface: the heightfield's broadphase box is its heights' range, so the
+  body is never paired (on a flat field, every lone leg wholly buried; a table wholly under at 85°). Spheres (no
+  column point yet). Static meshes are unchanged.
+- **Checked.** `tests/heightfield-columns-variant.test.ts` (every module variant with and without CCD and hull vertex
+  contacts; `true`/`false` unchanged; pins), `tests-gpu/heightfield-columns.gpu.test.ts` (the pose grid: no partly
+  buried foot without a point, boxes, capsules, tables and chairs), and case 2 of
+  `tests-gpu/heightfield-box-hull.gpu.test.ts` and `tests-gpu/heightfield-capsule.gpu.test.ts`, which also run
+  `'columns'` against their f64 oracles with the rule (`columnHit` in `tests-gpu/poly-oracle.ts`, `capsuleColumn`).
 
 ### Compounds on meshes, heightfields and particles (WC-10 slice 3, 2026-12-04, STE-3343)
 
