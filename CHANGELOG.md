@@ -6,6 +6,7 @@
 
 - `three-avbd/advanced` exports `sail(body)` and `SHAPE_SAIL`: mark a reference box as a sail the solver's wind pushes, and read its body-record tag (STE-3750).
 - `world.addTets(set, tets, { youngs, poisson, rest? })`: Stable Neo-Hookean tetrahedra on a particle set (volumetric soft bodies), with the `TetElements` handle, and `latticeTets(nx, ny, nz, cell)` and `snhParameters(youngs, poisson)` exported. Particles of different sets do not collide yet (STE-3658).
+- `World.create({ joints: { holdYield: true } })` (opt-in; the reference's `Solver.holdYield`): a plastic fixed joint that has yielded in a step keeps its torque at the yield for the rest of that step, so a joint with a large torque arm no longer gains energy and spins under a sustained overload. Default behaviour and shaders are unchanged (STE-3753).
 
 ### Shipped in 0.4.0-rc.1 but missing from its notes
 

@@ -2,6 +2,96 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Hold yield: a plastic joint that has yielded in a step does not unload in it; the 1.2 m wall's beam stops at 1.124-1.135 rad instead of spinning, hits bend 0.292-0.297 at 3 and 6 substeps, on the reference and the GPU; kilograms are unchanged and still missed (the slack start) (STE-3753, opt-in `holdYield`)
+
+Source: `main` at `f978350` plus the `ste-3753-hold-yield` branch. M4 Max, Dawn. The scene is
+`scripts/plastic-yield-energy.ts`'s (FINDINGS 2026-12-04 "A plastic joint gains energy when its torque arm is
+large"), run with `HOLD=1` and `UNITS=kg`. While the GPU numbers were taken, another worktree's `pnpm check` was
+running on the same GPU; it does not change these results (they are not timings), but its timings may have been
+disturbed.
+
+**The change (candidate 3 of the design round, docs/PLASTIC_SHELL_DESIGN.md "STE-3753: where the fix stands").**
+- After a fixed joint's angle lock yields in a step, a later dual update that would leave |λ_ang| below the yield
+  instead moves the rest to the current pose and sets λ_ang to the yield, in the direction of λ_ang before that
+  update. The primal (F = K·C + λ) is untouched.
+- A joint that never yields, or that yields in every iteration, steps bit for bit as without the option (tested for
+  yield ∞ and for a yield it never reaches).
+- Reference: `Solver.holdYield` (`src/avbd3d/ref/forces.ts`, `Joint.updateDual`; the flag is cleared in
+  `initialize`). GPU: `joints.holdYield`, a joint tuning (`src/avbd3d/gpu/wgsl-joint-tuning.ts`). The flag is
+  `c0Lin.w` of the fixed joint's record (`J_YIELDED_THIS_STEP`). `warmStartJoints` writes 0 there every step for a
+  joint whose bodies are enabled; when a body is disabled the warm start and the dual both skip the joint, so a
+  stale flag is never read. No record growth and no new buffer (8 storage buffers). Without the option every module
+  compiles byte for byte as before (`tests/hold-yield.test.ts` checks the rewrite in all six built-in modules and
+  that a null tuning returns the module unchanged).
+
+**The design round's table, with candidate 3 built** (the reference; bounds from the STE-3753 entry, stated before):
+
+| Candidate | joints.test.ts forced on | (a) load, 1.2 / 0.1 m | (b) hit | (e) growth | (f) onset |
+|---|---|---|---|---|---|
+| none (default) | — | 3.138 / 1.134 | 0.293-0.464 | 0 | 0.9975 Y |
+| A: clamp F to the yield, drop K | 3 fail | 1.129 / 1.134 | 0.292-0.298 | 0 | 0.9975 Y |
+| 1: clamp only when converged at the bound | Plastic Beam medium tears its wall weld | met | 0.36-2.26 | 0 | met |
+| 2: clamp F, keep the secant K | 3 fail | met | met | 0 | met |
+| **3: hold yield (built)** | **19 of 19** | **1.128 / 1.134**, rise 0.0022 / 0.0012 kJ | **0.292-0.297**, no rise | **0** | **0.9975 Y** |
+
+**Reference with the option, against the bounds.**
+- (a) load, 6 substeps: 1.128 and 1.134 rad (bound 1.131 ± 0.02), E − E0 up to the peak 0.0022 and 0.0012 kJ
+  (bound 0.01). Without the option the 1.2 m wall's beam spins past 3 rad.
+- (b) hit, all four beam and wall pairs at 3 and 6 substeps: 0.292-0.297 rad (bound 0.300 ± 0.015), no rise (bound
+  0.0015 kJ).
+- (e) with the yield 0.98 and 1.02 times the weight torque, the bend grows 0 over steps 300 to 600 on both walls
+  (bound 1e-4). The bend it comes to rest at is the slack start's (below): 0.077 / 0.178 rad at 1.02 times.
+- (f) a load ramped through the yield starts the bend at 0.9975 Y on both walls (bound 0.97-1.05).
+- `tests/joints.test.ts` with the option forced on every solver (`tests/helpers/force-hold-yield.ts`, 29 solvers):
+  19 of 19 pass. `maxBend` 32.33° (33.19° without), the breakBend overload torn 0.0028 rad past its limit (0.0024
+  without), the Plastic Beam 0.25°, 23.5°, torn at 25 kg. `tests/hold-yield.test.ts` keeps this run as a test.
+
+**GPU with the option** (`tests-gpu/hold-yield.gpu.test.ts`; bounds stated in its header before the first run: the
+reference's, and E − E0 at most the reference's own rise plus 0.002 kJ in the load and 0.0005 kJ in the hit).
+
+| Case | Substeps | GPU peak bend | GPU E − E0 | Reference peak bend | Reference E − E0 |
+|---|---|---|---|---|---|
+| load, 1.2 m | 3 | 1.135 | 0.0040 kJ | 1.135 | 0.0040 kJ |
+| load, 0.1 m | 3 | 1.126 | 0.0003 kJ | — | — |
+| load, 1.2 m | 6 | 1.124 | 0.0013 kJ | 1.128 | 0.0022 kJ |
+| load, 0.1 m | 6 | 1.130 | 0.0007 kJ | 1.134 | 0.0012 kJ |
+| hit, four pairs | 3 and 6 | 0.292-0.297 | 0 | 0.292-0.297 | 0 |
+
+- Without the option the GPU's 1.2 m load reaches 3.089 rad.
+- Seeded single steps (substeps 60, 240 and 360 of the 1.2 m load, the joint giving in each): pose within 1.83e-7 of
+  the reference (bound 2e-5); the flag reads 1 after each.
+- Five runs of the 1.2 m load are bit for bit the same (peak 1.124122312244394; last body and joint records equal).
+- A World of six 20 kg arms on fixed posts with yields 0.6 times their weight torque (`joints: { holdYield: true }`,
+  300 steps): every arm bends 0.542 rad and lands on the ground; heldSteps 0, overflowSteps 0.
+- (g) `breakOnPull`: `tests-gpu/joint-pull.gpu.test.ts`'s first bounds with the option on, cubes of 0.2 and 1 m:
+  bend at 2.0200 / 2.0402 N·m, tear at 0.5265 / 0.5003 rad past breakBend, break at a pull of 50.295 N. All met.
+- Forced on in the GPU suites (a one-off loader hook, not committed): joint-pull 5/5, break-torque 2/2,
+  world-load-v4 1/1, body-activation 12/12 (with breakOnPull), lib 22/22, playground-spec 1/1, world-hinge 10/10.
+  `avbd3d-gpu` 32 of 33: the seeded plastic, breaking and rest-joint test fails only on its pin of the reference's
+  own bend for "yields within its bend limit" (0.05-0.065, the default's 0.0573; with the option the reference bends
+  0.0432). GPU and reference agree in every case, and the breaking case still breaks (0.0545 > 0.05). This is a
+  default-trajectory pin, not a parity failure.
+- (h) the collapse bench is not run: its current scene's fixed joints have no yields. It would need a scene with
+  plastic welds (`yieldTorque`) at current settings.
+
+**Kilograms beside tonnes** (the same scene, 200 kg; `UNITS=kg`; the reference, the GPU within 0.003 rad).
+
+| Case | Tonnes, default | Tonnes, holdYield | kg, default | kg, holdYield |
+|---|---|---|---|---|
+| load, 1.2 / 0.1 m, 6 substeps | 3.138 / 1.134 | 1.128 / 1.134 | 1.255 / 1.376, rise 25.8 / 87.5 J | 1.255 / 1.376, rise 25.6 / 87.4 J |
+| hit, 3 substeps | 0.293-0.464 | 0.292-0.294 | 0.251-0.379, rise up to 59.7 J | 0.250-0.379, rise up to 59.7 J |
+| hit, 6 substeps | 0.296-0.304 | 0.295-0.297 | 0.276-0.385, rise up to 64.1 J | 0.276-0.385, rise up to 64.1 J |
+
+In kilograms the option changes no bend to 3 decimals, and (a) and (b) are missed (the plastic work is 888 J in the
+load and 150 J in the hit). The cause is not the yield: new joint rows start at `PENALTY_MIN` 1 and ramp, an absolute
+number that is soft next to a 200 kg beam, so the beam falls for a few steps before the joint catches it, and a hit
+lands on a soft lock. In the design round, the slack start with candidate 3 made kilograms and tonnes identical. That
+start is its own issue and was not tuned here. (c) below the yield, held-below and (i) kilograms stay missed against it.
+
+**Correction (2026-12-04)** to docs/PLASTIC_SHELL_DESIGN.md "Cannot do" and to the #308 report: "the sudden overload
+and the hit happen to agree in both units to 3 decimals" was wrong. That run had no units switch, so both were in
+tonnes. The table above has the kilogram figures; a dated line in the note says so.
+
 ## 2026-12-04 — Stable Neo-Hookean tets on the GPU: single steps match the reference to 3.6e-8 m; 7–10 colours on lattice cubes; a lone tet at rest drifts because each corner's force is rounded on its own, not because of the solve (STE-3658, D5 slice 2)
 
 Source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`. M4 Max, Dawn/Metal only; the other GPU processes are given
