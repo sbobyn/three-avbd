@@ -1862,6 +1862,32 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
     at most 0.004 kJ. In kilograms the option changes nothing to 3 decimals: the overload bends 1.255 / 1.376 rad
     and a hit 0.250-0.385, a miss that comes from the joint rows' slack start, not from this option.
 
+- **`hardening`** h, a finite number ≥ 0 in 1/rad (2026-12-05, STE-3664; source the `ste-3664-hardening` branch,
+  stacked on `ste-3753-portal-frame` and `ste-3753-hold-yield`). A plastic fixed joint (`yieldTorque`) is perfectly
+  plastic by default: its yield is the same however far it has bent. With h > 0 the yield grows with the bend:
+  - **yield(bend) = yieldTorque · (1 + h · bend)**, with the bend in radians (`Joint.bend`, the turn from the rest the
+    joint was made with to the one it holds). h is per radian of bend, so h · bend has no unit and the yield keeps
+    the unit of `yieldTorque` (N·m in kilograms, kN·m in tonnes): h means the same in either.
+  - **Picking h:** the yield has doubled at a bend of 1/h. To make a weld carry twice its yield once it has bent
+    0.5 rad (about 29°), use h = 2. h = 0 (or leaving it out) keeps the perfectly plastic joint.
+  - What it changes: a hit of energy E bends to the θ solving yieldTorque · (θ + h·θ²/2) = E instead of
+    yieldTorque · θ = E, so a hit bends less and a sustained overload stops sooner; a hit that tore at `breakBend`
+    may now hold. It changes nothing before the first yield, so the bend still starts at `yieldTorque`, and a pull
+    still breaks at `breakForce` (`breakOnPull`).
+  - The dual tests the force against the yield at the bend held before the update. A joint that yields (or, with
+    `holdYield`, is held) moves its rest to the pose and then carries the yield at the bend it holds. The bounds were
+    stated and met with `holdYield`; use the two together.
+  - The reference has the same update: `solver.hardening = h` (`src/avbd3d/ref/forces.ts`, `Joint.updateDual`).
+  - Data flow: none added. h is a constant of the solve module (`JOINT_HARDENING`), and the bend is read from the
+    record's `restStart` and `rest`, as the `breakBend` test does. The rewrite changes two lines of the fixed joint's dual
+    (`src/avbd3d/gpu/wgsl-joint-tuning.ts`). With h = 0 or absent every module is compiled byte for byte as before;
+    joints without a yield, hinges and ball joints step bit for bit as without it.
+  - Tests: `tests/hardening.test.ts` (the reference and the module text), `tests-gpu/hardening.gpu.test.ts` (seeded
+    single steps match the reference to 2.5e-7) and `tests-gpu/portal-frame.gpu.test.ts`.
+  - Measured (FINDINGS 2026-12-05 "Hardening"), in tonnes, h = 2 with `holdYield`: the sustained overload stops at
+    0.241-0.252 rad (predicted 0.238; 1.13 at h = 0), a hit bends 0.234-0.238 rad (0.242; 0.29-0.30 at h = 0), and a
+    portal frame that tore at twice its sway push holds at 0.453 rad. Kilograms keep the slack start's miss (STE-3755).
+
 - **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
   compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both
   limit rows and the ball rows); `loadPenalty` floors its ball rows as a ball joint's, and its limit

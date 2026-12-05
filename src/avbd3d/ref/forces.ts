@@ -328,18 +328,22 @@ export class Joint extends Force {
         // Yield (not in the demo): past `yield` but short of fracture, the bend becomes the new
         // rest (its error and the step's reference error with it) and the force is cut back
         const force2 = lengthSq(this.lambdaAng);
-        if (force2 > this.yield * this.yield && force2 <= this.fracture * this.fracture) {
+        // Hardening (Solver.hardening): the yield at the bend held before this update, and after a move the yield
+        // at the bend the joint then holds
+        const hard = solver.hardening > 0 && this.yield < Infinity;
+        const yieldNow = hard ? this.yield * (1 + solver.hardening * this.bend) : this.yield;
+        if (force2 > yieldNow * yieldNow && force2 <= this.fracture * this.fracture) {
           this.restStart ??= this.rest ? Float64Array.from(this.rest) : quat();
           this.holdCurrentRotation();
           this.C0Ang.fill(0);
-          scale3(this.lambdaAng, this.lambdaAng, this.yield / Math.sqrt(force2));
+          scale3(this.lambdaAng, this.lambdaAng, (hard ? this.yield * (1 + solver.hardening * this.bend) : this.yield) / Math.sqrt(force2));
           yielded = true;
         } else if (held && force2 <= this.fracture * this.fracture && lengthSq(lamHeld) > 0) {
           // Hold yield: having yielded in this step, it does not unload behind the rest it moved: the rest
           // follows the bodies and the force stays at the yield
           this.holdCurrentRotation();
           this.C0Ang.fill(0);
-          scale3(this.lambdaAng, lamHeld, this.yield / Math.sqrt(lengthSq(lamHeld)));
+          scale3(this.lambdaAng, lamHeld, (hard ? this.yield * (1 + solver.hardening * this.bend) : this.yield) / Math.sqrt(lengthSq(lamHeld)));
           yielded = true;
         }
         if (yielded) this.yieldedThisStep = true;

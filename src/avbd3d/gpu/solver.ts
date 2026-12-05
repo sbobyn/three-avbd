@@ -740,7 +740,9 @@ export interface GpuSolverOptions {
    * `alignHinges` (2026-12-04, STE-3745), hinge off-axis rows that are 0 only with the axes aligned, so a
    * flipped hinge is turned back (the reference's Solver.alignHinges); `holdYield` (2026-12-04, STE-3753), a plastic
    * fixed joint that has yielded in a step does not unload in it, so one with a large torque arm no longer gains energy
-   * under a sustained overload (the reference's Solver.holdYield; the flag is layout.ts J_YIELDED_THIS_STEP). Absent
+   * under a sustained overload (the reference's Solver.holdYield; the flag is layout.ts J_YIELDED_THIS_STEP);
+   * `hardening` (2026-12-05, STE-3664), h in 1/rad: a plastic fixed joint's yield is yield·(1 + h·bend), doubled at a
+   * bend of 1/h (the reference's Solver.hardening; no record change, h is a constant of the module). Absent
    * (or changing nothing), the solve modules are exactly the default's. Not with a custom solve
    * module. Measured on an M4 Max only (docs/FINDINGS.md, 2026-12-03, STE-3697).
    */
