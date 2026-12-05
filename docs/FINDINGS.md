@@ -33,19 +33,25 @@ fault in the measurement, not a change in cost.
   room, as before.
 - **The counters and contact storage** are read after those 200 steps, as before.
 - **GPU time.** Where the device has timestamp queries, 20 single steps of each room follow, alternating. The figure is
-  the median GPU time a step, as in the box-and-hull pour (`tests-gpu/box-hull-mesh.gpu.test.ts`, 2026-12-04).
-- **The bound.** `mesh.ms < 3 * box.ms + 0.5` is unchanged. It reads the GPU time where the device has timestamp
-  queries, else the wall clock.
+  the median GPU time a step, measured as in the box-and-hull pour (`tests-gpu/box-hull-mesh.gpu.test.ts`,
+  2026-12-04). It is printed, not asserted.
+- **The bound.** `mesh.ms < 3 * box.ms + 0.5` is unchanged. It reads the interleaved wall clock on every device (lead:
+  the bound was written for wall-clock step time, and pointing it at GPU time would change what it measures).
 - **Every physical assertion is unchanged.** These are lost, deepest past the resting line, overflow and truncated.
-- **The printout.** Each room's line keeps its ms figure, the bound's. A third line prints both measures for both rooms.
+- **The printout.** Each room's line keeps its ms figure, the wall clock's. A third line prints both measures for both
+  rooms.
 
-**Bounds** (lead, stated 2026-12-05 before any run):
-- **Alone,** the mesh ÷ box ratio is within 10% of today's alone figure, 1.10.
+**Bounds** (lead, stated 2026-12-05 before any run). Both ratios are the interleaved wall clock's, mesh ÷ box; the
+GPU-time ratio is reported beside each.
+- **Alone,** the ratio is within 10% of today's alone figure, 1.10.
 - **Under deliberate load** (the whole `tests-gpu` suite, 3 times), the test passes 3 of 3, and the ratio stays within
-  25% of 1.10.
-- **The physics.** Holding two Worlds at once leaves each pour's asserted physical values bit-identical to today's:
+  25% of the alone figure.
+- **The assert** passes in every run.
+- **The physics.** Holding two Worlds at once leaves the mesh room's asserted physical values bit-identical to today's:
   lost, deepest and the counters, compared at full precision, with a hash of the body records at step 900 and after the
-  timed steps (a scratch print, not committed).
+  timed steps (a scratch print, not committed). If not, stop.
+- **The box walls** have no physical assertion. Their values may move if held steps fell in the old timed run, which
+  never waited. If they do, old and new are reported with the held steps split by phase.
 - If any of these fails, stop and report.
 
 **Results:** pending the lead's word after the quiet slot.

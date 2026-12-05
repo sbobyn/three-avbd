@@ -403,11 +403,12 @@ async function pour(device: GPUDevice, walls: 'mesh' | 'box') {
 }
 
 /**
- * Each World's step time once settled, its steps timed in turn with the other's so that other work on a shared GPU falls
- * on both alike (STE-3756): 20 blocks of 10 steps each, alternating (200 steps a World, as the single timed run before
- * them), wall clock to `onSubmittedWorkDone`, the median block's ms a step. Then, after the counters are read, with
- * timestamp queries: 20 single steps each, alternating, the median GPU time a step (the sum of its phases, each from its
- * pass's start to its end; tests-gpu/box-hull-mesh.gpu.test.ts' gpuStepMs); null without them.
+ * Each World's step time once settled, its steps timed in turn with the other's so that other work on a shared GPU
+ * falls on both alike (STE-3756): 20 blocks of 10 steps each, alternating (200 steps a World, as the single timed run
+ * before them), wall clock to `onSubmittedWorkDone`, the median block's ms a step: the bound's. Then, after the counters
+ * are read, with timestamp queries: 20 single steps each, alternating, the median GPU time a step (the sum of its
+ * phases, each from its pass's start to its end; tests-gpu/box-hull-mesh.gpu.test.ts' gpuStepMs), printed only; null
+ * without them.
  */
 async function wallStepMs(device: GPUDevice, worlds: World[]): Promise<number[]> {
   const samples = worlds.map(() => [] as number[]);
@@ -453,14 +454,14 @@ gpuTest('case 4: 4,096 spheres poured into a closed room of 10,800 triangles sta
   } finally {
     for (const w of worlds) w.destroy();
   }
-  // The bound's ms a step: GPU time where the device has timestamp queries, else the wall clock (both interleaved)
-  const ms = gpu ?? wall;
+  // The bound's ms a step: the interleaved wall clock, on every device (GPU time is printed, not asserted)
+  const ms = wall;
   const mesh = { ...meshPour, ms: ms[0], counters: counters[0], overflowSteps: storage[0].overflowSteps, heldSteps: storage[0].heldSteps };
   const box = { ...boxPour, ms: ms[1], counters: counters[1], overflowSteps: storage[1].overflowSteps, heldSteps: storage[1].heldSteps };
   const c = mesh.counters;
   console.log(`case 4 pour, mesh room: lost ${mesh.lost}, centres past a wall plane at some read ${mesh.crossed} (at most ${mesh.crossing.toExponential(2)} m), deepest ${mesh.worst.toExponential(2)} m past the resting line at 15 s, ${mesh.ms.toFixed(3)} ms/step; geometry pairs ${c.geometryPairs}, staged ${c.staged}, manifolds ${c.manifolds}, contacts ${c.contacts}, overflow ${c.overflow}, truncated ${c.geometryTruncated}; overflowing steps ${mesh.overflowSteps} (held ${mesh.heldSteps}, all while storage grew)`);
   console.log(`case 4 pour, box walls: lost ${box.lost}, past the plane ${box.crossed} (at most ${box.crossing.toExponential(2)} m), deepest ${box.worst.toExponential(2)} m, ${box.ms.toFixed(3)} ms/step, manifolds ${box.counters.manifolds}, overflowing steps ${box.overflowSteps}`);
-  console.log(`case 4 pour, step time (the rooms alternating): wall clock, median of 20 blocks of 10 steps: mesh room ${wall[0].toFixed(3)} ms, box walls ${wall[1].toFixed(3)} ms; GPU time, timestamp queries, median of 20 steps: ${gpu ? `mesh room ${gpu[0].toFixed(3)} ms, box walls ${gpu[1].toFixed(3)} ms (the bound's)` : 'not available on this adapter (the bound is on the wall clock)'}`);
+  console.log(`case 4 pour, step time (the rooms alternating): wall clock, median of 20 blocks of 10 steps: mesh room ${wall[0].toFixed(3)} ms, box walls ${wall[1].toFixed(3)} ms; GPU time, timestamp queries, median of 20 steps: ${gpu ? `mesh room ${gpu[0].toFixed(3)} ms, box walls ${gpu[1].toFixed(3)} ms (printed, not asserted)` : 'not available on this adapter'}; the bound reads the wall clock`);
   // Bounds stated before measuring: none escapes or tunnels, no overflow once grown, no truncated pair, and a
   // step at most 3 times the box room's (wall-clock on a shared GPU: reported, see FINDINGS). Added after a
   // first run counted as escapes the bottom layer pressed past the floor's plane under the pile while the
@@ -473,7 +474,8 @@ gpuTest('case 4: 4,096 spheres poured into a closed room of 10,800 triangles sta
   // 2026-12-05 (STE-3756, lead): the bound is unchanged; what it reads is. Until then each room's 200 steps were timed
   // on the wall clock one room after the other, and in the gate other test files ran beside the mesh room and not the
   // box walls (mesh 8.666 against box 2.706 ms, then 8.585 against 2.493; alone 1.256 against 1.139). Now both rooms
-  // are held at once and timed alternately: GPU time with timestamp queries, else the wall clock
+  // are held at once and timed alternately, and the bound reads the median blocks' wall clock on every device (lead: it
+  // was written for wall-clock step time). GPU time from timestamp queries is printed beside it and not asserted
   assert.ok(mesh.ms < 3 * box.ms + 0.5, `mesh ${mesh.ms} ms against box ${box.ms} ms a step`);
 });
 
