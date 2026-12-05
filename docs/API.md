@@ -384,6 +384,11 @@ flowchart TD
   [`wgsl-deep-contacts.ts`](../src/avbd3d/gpu/wgsl-deep-contacts.ts), a fifth text rewrite: `evalContact`'s normal
   row and three constants before it. Without it every module is unchanged, and it adds no buffer, binding or pass
   ([Deep contacts](#deep-contacts-opt-in--2026-12-04-ste-3739)).
+  Since STE-3763 (2026-12-05, source `main` at `5bf4740` plus the `ste-3763-friction-reset` branch) an opt-in
+  `frictionPenaltyReset` compiles every solve module (last, after the deep-contacts rewrite) through
+  [`wgsl-friction-reset.ts`](../src/avbd3d/gpu/wgsl-friction-reset.ts), a rewrite of `dualManifold`'s stick update that
+  adds an else branch; without it every module is unchanged, and it adds no buffer, binding or pass
+  ([Friction penalty reset](#friction-penalty-reset-opt-in--2026-12-05-ste-3763)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -1194,6 +1199,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
+| `src/avbd3d/gpu/wgsl-friction-reset.ts` | Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -2490,6 +2496,33 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A deep contact recovers 1% a step"
   chair leaves at 114 rad/s and 6.3 m/s. With `depth: 0.1` the interlock is inside `depth` and the pour's fastest
   body is 0.04 m/s. A lower `speed` does not help: `{ 0.9, 0.05, 0.5 }` still launches at 5.4 m/s, because 2 mm a step
   is under its 8.3 mm cap.
+
+### Friction penalty reset (opt-in) — 2026-12-05, STE-3763
+
+```ts
+const world = await World.create({ device, maxBodies, frictionPenaltyReset: true });
+// on the solver: new GpuSolver3D(device, ref, { frictionPenaltyReset: true }); fixed at construction
+```
+
+Source: `main` at `5bf4740` plus the `ste-3763-friction-reset` branch:
+[`wgsl-friction-reset.ts`](../src/avbd3d/gpu/wgsl-friction-reset.ts) (`frictionPenaltyResetWGSL`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts) and [`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts) (where the solve
+modules are assembled), [`world.ts`](../src/lib/world.ts) (`WorldOptions.frictionPenaltyReset`). Measured on an M4 Max
+only ([FINDINGS](FINDINGS.md) 2026-12-05 "`frictionPenaltyReset`"); no cost claimed.
+
+- **Why.** A friction row's penalty ramps only while its force is inside the cone, and then decays by γ a step. A short
+  in-cone spell with a large C (a push from a contact that kept its stick anchors, a platform's first step) leaves it
+  far above the body's m/dt². The clamped row then keeps that stiffness for the whole slide. At 10 iterations a
+  settled slide runs 1.25× Coulomb's distance and a rider on a moving platform gets μ_eff 0.235 of 0.5.
+- **What changes.** In `dualManifold` only: a contact whose tangential force the cone clamps that iteration has both
+  tangential penalties set to `PENALTY_MIN`. A row inside the cone keeps its ramp and stick bit. Rigid and particle
+  manifold contacts are both covered. No buffer, binding, layout or pass changes. GPU only: the CPU reference has no
+  counterpart, and parity with it is not established. Refused with custom solve shaders; `World.create` refuses a
+  non-boolean.
+- **Measured.** The settled slide is 0.954× Coulomb (1.254× without); the rider μ_eff 0.429 with no slip; fresh slides
+  and the 30° incline unchanged; the agreement scenes, the reference cases, a card house and the cloth pile hold their
+  bounds. A box slid up a 20° slope slides back about 0.1 m before it sticks, with the option and without it (STE-3764).
+  At dt 1/30 a settled push is pulled back to its start at 10 iterations, as the 40-iteration default already does.
 
 ### Step-start lever arms (opt-in, CPU reference only) — 2026-12-05, STE-3762
 
