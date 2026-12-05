@@ -617,6 +617,34 @@ start is its own issue and was not tuned here. (c) below the yield, held-below a
 and the hit happen to agree in both units to 3 decimals" was wrong. That run had no units switch, so both were in
 tonnes. The table above has the kilogram figures; a dated line in the note says so.
 
+**(h) A welded portal frame (2026-12-05).** `tests-gpu/portal-frame.gpu.test.ts`, a World at its defaults (1/60 s
+steps, 10 iterations) with `joints: { holdYield: true }`: two 2 m columns welded to static footings and to a 3 m slab,
+four fixed joints with the same yieldTorque Y (4Y = 1.5 times the frame's weight moment), breakBend 0.6 rad and
+breakOnPull. A sideways push on the slab after 1 s of settling is sized so the rigid-plastic sway mechanism stops at
+θ* = 0.2 rad. Bounds were stated in the test's header and committed before the first run. M4 Max, Dawn.
+
+| Row (tonnes unless said) | Bound | Measured | |
+|---|---|---|---|
+| settling, 60 steps | every bend under 1e-4 rad, none torn | 0, 0, 0, 0 | met |
+| sway, each weld | θ* 0.200 ± 0.015 rad | 0.1813, 0.1808, 0.1813, 0.1809 | **missed**, logged, not asserted |
+| every weld yields | over 1e-4 rad | yes | met |
+| E rise after the push | at most 1.3188 + 0.0141 = 1.3329 kJ | 1.3063 kJ | met |
+| held / overflow steps | 0 / 0 | 0 / 0 | met |
+| five runs | bit for bit | equal | met |
+| twice the push | a tear; rise at most 5.275 + 0.042 kJ before it; at rest 5 s after | all four tear at 0.600-0.604 rad from step 18; 5.135 kJ; 0.0036 m/s, 0.0029 rad/s | met |
+| kilograms, settling | every bend under 0.05 rad | 0, 0, 0, 0 | met |
+| kilograms, sway | recorded | 0.178, 0.165, 0.180, 0.166 (uneven); rise 1356 J against the push's 1319 J | recorded |
+| without holdYield, tonnes | recorded (seen before any bound on it) | 0.172-0.173; rise 1.398 kJ | recorded |
+
+- The sway miss is the 1/60 s step, not the option. A scratch probe of the same scene with holdYield gave 0.186 rad
+  at 30 iterations, 0.203 at dt 1/180 and 0.198 at dt 1/360. Those finer steps meet the sway but go slightly over
+  the energy margin (rises 1.356 and 1.339 kJ against 1.3329), so no finer-step case is asserted. The test keeps
+  World defaults (lead ruling 2026-12-05); no bound was moved.
+- Without the option the frame sways less (0.172) and its energy rises past the push's (1.398 kJ), the STE-3753
+  gain; with it the rise stays under the push's energy.
+- In kilograms the welds sway unevenly and the energy rises 37 J past the push's. This is the slack start
+  (STE-3755, parked), as in the kilogram table above.
+
 ## 2026-12-04 — Stable Neo-Hookean tets on the GPU: single steps match the reference to 3.6e-8 m; 7–10 colours on lattice cubes; a lone tet at rest drifts because each corner's force is rounded on its own, not because of the solve (STE-3658, D5 slice 2)
 
 Source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`. M4 Max, Dawn/Metal only; the other GPU processes are given
