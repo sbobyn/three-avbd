@@ -3,7 +3,7 @@
 // mainly on the terrain, while one table alone on a planar 6° heightfield holds). Measurement only: no solver change.
 // Headless Dawn on the M4 Max only; poses and contact records, no timings.
 //
-//   node --experimental-transform-types --no-warnings scripts/table-creep-probe.ts [alone] [trace] [situ] [thin] [census]
+//   node --experimental-transform-types --no-warnings scripts/table-creep-probe.ts [alone] [trace] [situ] [thin] [census] [lock]
 //
 // Each part's candidates and predictions were written in this header before the part first ran (the commit that adds
 // a part precedes its run); results and misses are in docs/FINDINGS.md 2026-12-05 "Why the pour's tables creep".
@@ -89,6 +89,26 @@
 //     (P) posture: the creeping tables are tipped (the top or a leg's side on the terrain) and those that hold stand
 //       upright; in the pour, movers tipped more often than still tables (by at least 2×).
 //   My guess: (S) with (P), from the one trace.
+//
+// Added 2026-12-05 after census, which found 313 of the pour's 333 tables tipped at step 600 (151 of 153 movers), and
+// stick bits mostly clear on contacts that are seldom at the cone. The code: the dual update sets the stick bit only
+// inside the cone and only when |C_t| < STICK_THRESH = 1e-5 m (wgsl-solve.ts dualManifold; reference manifold.ts,
+// STICK_THRESH in body.ts), and anchors are kept only for stuck contacts. census counted unloaded points (λ_n = 0) too.
+//
+// lock (stated before the run): (1) the alone World as census, steps 1,201-1,320, load-weighted per table: the share of
+//   Σ|λ_n| on contacts with the stick bit set, at the cone, re-anchored, fresh; the share of steps whose body |d| is
+//   under 1e-5 m. Then at step 1,320 every table reset to zero velocity (Body.reset with velocities only, its pose
+//   kept), and its move over 1,321-1,920 against census's 1,201-1,320 rate. (2) The same tables alone with friction 1.0
+//   on the terrain and the tables (μ 1.0 against 0.6), steps 1-2,400, per window as alone.
+//   Candidates:
+//     (K) a stick lock-out: a table moving more than 1e-5 m a step never gets the stick bit, so its anchors are taken
+//       afresh each step (as round parts' are) and nothing pins it: under 50% of the creeping tables' load stuck, under
+//       20% at the cone, |d| above 1e-5 m in over 90% of steps; after the reset most creeping tables hold (under 0.5 mm
+//       over 600 steps); μ 1.0 changes their creep by under 2×.
+//     (S) sliding at the cone: over 50% of the load at the cone; μ 1.0 stops them (under 0.1 mm a window); after the
+//       reset they slide again.
+//     (R) unsettled support: over 20% of the load on fresh contacts; they move again after the reset and at μ 1.0.
+//   My guess: (K).
 
 import { buildCompounds, COUNTS, groundHeight, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
@@ -207,7 +227,7 @@ type Pick = { i: number; slot: number; p: V; q: V; pourMove: number; pourDown: n
 let picked: Pick[] = [], controls: Pick[] = [];
 let pickedPour: { mover: Pick } | null = null;
 
-if (want('alone') || want('trace') || want('situ') || want('census')) {
+if (want('alone') || want('trace') || want('situ') || want('census') || want('lock')) {
   const { w, pile, kinds, terrain } = await pour();
   const indexOf = new Map(pile.map((b, i) => [b.index, i]));
   try {
@@ -267,12 +287,12 @@ if (want('alone') || want('trace') || want('situ') || want('census')) {
 // ---- alone ------------------------------------------------------------------------------------------------------------
 
 /** A World with the pour's terrain and tables at the given poses (centre of mass and principal frame, as Body.position/rotation), at rest. */
-async function terrainWith(list: Pick[]) {
+async function terrainWith(list: Pick[], friction?: number) {
   const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)), maxBodies: list.length + 1 });
   const n = TERRAIN.samples;
-  const terrain = w.addHeightfield({ heights: groundHeights(), rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction })!;
+  const terrain = w.addHeightfield({ heights: groundHeights(), rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: friction ?? TERRAIN.friction })!;
   const bodies = list.map((r, k) => {
-    const b = w.addCompound({ parts: [...KINDS.table], position: [0, 40 + 3 * k, 0], ...PILE })!;
+    const b = w.addCompound({ parts: [...KINDS.table], position: [0, 40 + 3 * k, 0], ...PILE, ...(friction !== undefined ? { friction } : {}) })!;
     b.reset({ position: r.p as [number, number, number], rotation: r.q as Q, velocity: [0, 0, 0], angularVelocity: [0, 0, 0] });
     return b;
   });
@@ -354,6 +374,86 @@ if (want('census') && picked.length) {
     });
   } finally {
     w.destroy();
+  }
+}
+
+// ---- lock --------------------------------------------------------------------------------------------------------------
+
+if (want('lock') && picked.length) {
+  const list = [...picked, ...controls];
+  {
+    const { w, terrain, bodies } = await terrainWith(list);
+    type Row = { n: number; stuck: number; cone: number; reanchored: number; fresh: number; moves: number[] };
+    const stats: Row[] = list.map(() => ({ n: 0, stuck: 0, cone: 0, reanchored: 0, fresh: 0, moves: [] }));
+    try {
+      await run(w, 1, 1200);
+      const slots = bodies.map((b) => b.index);
+      let prevKeys = new Map<number, Set<number>>();
+      let before = positions(bodies);
+      for (let step = 1201; step <= 1320; step++) {
+        w.step();
+        if (step % 10 === 0) await w.read();
+        const ms = await readManifolds(w, (a, b) => a === terrain.index || b === terrain.index);
+        const now = await w.solver.readBodies();
+        const after = slots.map((sl) => pose(now, sl).p);
+        const keys = new Map<number, Set<number>>();
+        for (const m of ms) {
+          const body = m.a === terrain.index ? m.b : m.a;
+          const k = slots.indexOf(body);
+          if (k < 0) continue;
+          const r = stats[k];
+          for (const pt of m.points) {
+            const id = body * 64 + pt.child;
+            const isFresh = step > 1201 && !(prevKeys.get(id)?.has(pt.key) ?? false);
+            (keys.get(id) ?? keys.set(id, new Set()).get(id)!).add(pt.key);
+            const ln = Math.abs(pt.lam[0]), lt = Math.hypot(pt.lam[1], pt.lam[2]);
+            r.n += ln;
+            if (pt.stick) r.stuck += ln;
+            if (ln > 0 && lt >= 0.99 * m.mu * ln) r.cone += ln;
+            if (Math.hypot(pt.c0[1], pt.c0[2]) < 1e-6) r.reanchored += ln;
+            if (isFresh) r.fresh += ln;
+          }
+        }
+        after.forEach((p, k) => stats[k].moves.push(len(sub(p, before[k]))));
+        before = after;
+        prevKeys = keys;
+      }
+      const at1320 = positions(bodies);
+      for (const b of bodies) b.reset({ velocity: [0, 0, 0], angularVelocity: [0, 0, 0] });
+      const firsts: number[][] = bodies.map(() => []);
+      let prev = at1320;
+      await run(w, 1321, 1920, async (step) => {
+        if (step > 1330) return;
+        const now = await w.solver.readBodies();
+        const p = bodies.map((b) => pose(now, b.index).p);
+        p.forEach((x, k) => firsts[k].push(len(sub(x, prev[k]))));
+        prev = p;
+      });
+      const at1920 = positions(bodies);
+      console.log(`lock (1), the alone tables load-weighted over 1,201-1,320, then reset to rest at 1,320 (${await held(w)}):`);
+      list.forEach((r, k) => {
+        const s = stats[k], pc = (x: number) => `${f((100 * x) / Math.max(1e-12, s.n), 0)}%`;
+        const rate = s.moves.reduce((a, b) => a + b, 0) * 5; // 120 steps × 5 = 600
+        console.log(`  ${k < picked.length ? 'picked' : 'control'} table ${r.i}: load stuck ${pc(s.stuck)}, at the cone ${pc(s.cone)}, re-anchored ${pc(s.reanchored)}, fresh ${pc(s.fresh)}; steps with |d| < 1e-5 m ${s.moves.filter((x) => x < 1e-5).length} of ${s.moves.length}; rate ${mm(rate, 3)} mm per 600 steps; after the reset: first steps |d| ${firsts[k].map((x) => mm(x, 4)).join(', ')} mm; 1,321-1,920 ${mm(len(sub(at1920[k], at1320[k])), 3)} mm`);
+      });
+    } finally {
+      w.destroy();
+    }
+  }
+  {
+    const { w, bodies } = await terrainWith(list, 1.0);
+    try {
+      const at = new Map<number, V[]>();
+      at.set(0, positions(bodies));
+      await run(w, 1, 2400, async (step) => { if (step % 600 === 0) at.set(step, positions(bodies)); });
+      console.log(`lock (2), the same tables alone at friction 1.0 (${await held(w)}):`);
+      list.forEach((r, k) => {
+        const win = [0, 600, 1200, 1800].map((w0) => len(sub(at.get(w0 + 600)![k], at.get(w0)![k])));
+        console.log(`  ${k < picked.length ? 'picked' : 'control'} table ${r.i}: |d| ${win.map((x) => mm(x)).join(', ')} mm (0-600, 600-1,200, 1,200-1,800, 1,800-2,400)`);
+      });
+    } finally {
+      w.destroy();
+    }
   }
 }
 
