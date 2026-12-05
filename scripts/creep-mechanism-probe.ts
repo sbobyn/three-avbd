@@ -84,6 +84,11 @@
 // Added 2026-12-05 after reduce, trace and disc, which found (C): round parts' contacts are re-anchored every step on
 // the heightfield and on the box plane alike, and the box plane holds only because reuseContacts keeps the manifold.
 //
+// Added 2026-12-05 after pile's runs found its first pass frozen by the overflow guard (no read, no turn of the event
+//   loop, so storage never grew): reduce, disc and hold17 step without yielding too, so each scene now also prints the
+//   overflow guard's overflowing and held steps after its 2,400 steps (counted over the whole run), and trace before
+//   its window and after it. No prediction: a held step would make a still body an artifact.
+//
 // hold17 (stated before the run): the chair alone on the heightfield tilted 17°, as #362's `small`, which found it hold
 //   (0.14, 0.08, 0.03 mm a window). Readout at steps 600, 1,200, 1,800 and 2,400: the downhill move per window, the
 //   chair's tilt (its y against the surface's up), and its ground contacts by child (seat 0, back 1, legs 2-5), each
@@ -259,6 +264,8 @@ async function windows(v: Variant, specs: Spec[]) {
       w.step();
       if (step % 600 === 0) { await w.read(); at.set(step, { p: bodies.map((b) => Array.from(b.position)), q: bodies.map((b) => Array.from(b.rotation)) }); }
     }
+    const c = await w.solver.readCounters();
+    console.log(`  (${v.name}: overflowing steps ${c.overflowSteps ?? '-'}, held steps ${c.heldSteps ?? '-'} over 2,400)`);
     return specs.map((sp, k) => {
       const win = [600, 1200, 1800].map((w0) => {
         const d = sub(at.get(w0 + 600)!.p[k], at.get(w0)!.p[k]);
@@ -323,6 +330,7 @@ async function trace(v: Variant, spec: Spec) {
   const body = bodies[0].index, ground = surface.index;
   try {
     for (let step = 1; step < T0; step++) w.step();
+    const held0 = (await w.solver.readCounters()).heldSteps;
     let before = pose(await w.solver.readBodies(), body);
     const groundPose = pose(await w.solver.readBodies(), ground);
     let prevKeys = new Map<number, Set<number>>();
@@ -371,6 +379,7 @@ async function trace(v: Variant, spec: Spec) {
       before = after;
     }
     console.log(`trace, ${v.name}, ${spec.name}, steps ${T0}-${T1}:`);
+    console.log(`  held steps ${held0 ?? '-'} before the window, ${(await w.solver.readCounters()).heldSteps ?? '-'} after it`);
     const downs = steps.map((s) => s.down);
     console.log(`  body: downhill ${mm(downs.reduce((a, b) => a + b, 0))} mm over ${steps.length} steps; per step median ${mm(median(downs))} mm, min ${mm(Math.min(...downs))}, max ${mm(Math.max(...downs))}; steps over 5× the median ${downs.filter((x) => Math.abs(x) > 5 * Math.abs(median(downs))).length}; normal per step median ${mm(median(steps.map((s) => s.normal)))} mm`);
     const counted = rows.filter((r) => r.step > T0);
@@ -444,7 +453,7 @@ if (want('hold17')) {
         total += Math.abs(pt.lam[0]);
       }
       const moved = last ? `${f(dot(sub(p.p, last), down) * 1000, 3)} mm downhill since step ${step - 600}` : 'first read';
-      console.log(`  step ${step}: ${moved}; tilt ${f((tilt * 180) / Math.PI, 2)}°; Σ|λ_n| ${f(total, 1)}`);
+      console.log(`  step ${step}: ${moved}; tilt ${f((tilt * 180) / Math.PI, 2)}°; Σ|λ_n| ${f(total, 1)}; held steps so far ${(await w.solver.readCounters()).heldSteps ?? '-'}`);
       for (const [child, r] of [...byChild].sort((a, b) => a[0] - b[0])) {
         console.log(`    child ${child} (${names[child] ?? '?'}): ${r.n} points, |λ_n| share ${f((100 * r.lam) / total, 1)}%, ${r.rolling ? 'rolling' : 'not rolling'}, stick ${r.stick}/${r.n}, |λ_t|/μ|λ_n| ${r.ratio.map((x) => f(x, 3)).join(', ')}`);
       }
