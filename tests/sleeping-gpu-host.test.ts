@@ -139,8 +139,9 @@ const UNCOLOURED_APART: [string, string][] = [
   if (col == NO_COLOR) { col = params.colorCap - 1u; }
 `],
 ];
-// (Pending the lead's authorisation, STE-3738 follow-up:) and a sleeping body keeps its colour (makeTopologyWGSL
-// keepColours): these two rewrites too, each matching the no-sleep topology module once.
+// 2026-12-04, lead-authorised (STE-3738 follow-up): a sleeping body also keeps its colour (makeTopologyWGSL
+// keepColours), so these two rewrites apply too, each matching the no-sleep topology module once. Before, the three
+// composition cases applied UNCOLOURED_APART alone.
 const KEEP_COLOURS: [string, string][] = [
   [`  if (!dynamicBody(i32(b))) { atomicStore(&color[dst + b], NO_COLOR); return; }
   var col = state(0u, b) & 0xffu;
