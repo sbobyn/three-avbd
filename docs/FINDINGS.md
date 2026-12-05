@@ -94,6 +94,201 @@ both rooms, to the bit:
 
 Gate: `pnpm check` on this branch: typecheck; CPU 1,356 of 1,356; GPU 821 of 821, 0 skipped; both builds.
 
+## 2026-12-05 — Preloaded joints: the static prediction is exact at step 1, but no variant meets the table: alone it drains through the warm start, kept through it a cut-back prediction slams the lightest body, and with the load floor a plastic joint stops yielding (STE-3755, reference only; parked, nothing ships)
+
+Source: the local hold branch `ste-3755-preload-joints`, on `main` at `f978350` plus #314 (`holdYield`, not yet on
+`main`). It is not pushed. Its three variants are commits `aa97732`, `a855269` (after `3bf69ab`) and `ef60365`, and
+this entry is `f3126f3` there. Reference only, M4 Max. The scene is `scripts/plastic-yield-energy.ts`'s, in tonnes
+and in kilograms, and `holdYield` is on in every row. Bounds are in that branch's `tests/preload-joints.test.ts`
+header, stated before each run. STE-3755 is parked here by lead decision. Nothing from the branch is on `main`: no
+`preloadJoints`, no reference `loadPenalty`, no test.
+
+**Idea A** (`Solver.preloadJoints`, `src/avbd3d/ref/preload.ts`; commit `aa97732`):
+- A joint's first warm start takes λ from statics on the joint graph: the force and the torque about its anchor that
+  hold up the bodies hanging beyond it.
+- The bodies beyond a joint come from a breadth-first spanning tree from ground.
+- A group with no joint to ground, or with a force other than a joint or a contact, keeps 0.
+- Each prediction is cut back to just below the joint's yield and fracture thresholds.
+- The prediction is exact. At step 1 the beam's λ_ang and λ_lin are 1.0000 × the load and the beam does not move.
+  On the cantilever chain the five joints' predicted torques are 45, 195.45, 346.8, 499.05 and 652.2 N·m; the last is
+  cut back to the yield, 442.8.
+
+**Option (1)** (commit `a855269`): a predicted row keeps its λ through the warm start while
+n·K·(1 − α)·|C0| < |λ|·(1 − αγ).
+- The left side is the most the step's dual updates can rebuild from the error the row starts with. The right side is
+  what the decay takes.
+- A row leaves this state for good at the first warm start where no axis meets the condition, or when it breaks.
+- My first build of it still wrote λ0/(αγ), so every prediction started 1.1% over its load. The fixed build is the
+  one measured here.
+
+**Option (2)** (commit `ef60365`): idea A with `Solver.loadPenalty` 2.
+- `Solver.loadPenalty` is the GPU's `joints.loadPenalty` floor, s·|λ|/(|g| dt²), ported to the reference.
+- 2 is the documented operating value, not chosen for this case.
+
+| Row (bound) | Default | A | Option (1) | Option (2) |
+|---|---|---|---|---|
+| (c) 1.25 × the load, tonnes, 1.2 / 0.1 m (< 1e-4) | 0.0064 / 0.0218 | 0 / **0.0036** | 0 / 0 | 0 / 0 |
+| (c), kg | 0.290 / 0.630 | **0.099 / 0.356** | 0 / 0 | 0 / 0 |
+| Held, 1.02 × the load, tonnes (< 1e-4) | 0.077 / 0.178 | **0.0039 / 0.0181** | 0 / 0 | 0 / 0 |
+| Held, kg | 0.685 / 0.944 | **0.399 / 0.685** | 0 / 0 | 0 / 0 |
+| (a) overload, tonnes (1.131 ± 0.02; rise ≤ 0.01 kJ) | 1.128 / 1.134 | 1.125 / 1.125 | 1.124 / 1.125 | **0.0078 / 0.107** |
+| (a), kg (rise ≤ 10 J) | 1.255 / 1.376 | **1.159 / 1.173** | 1.138 / **1.210**, rise **57.5 J** | **0.0078 / 0.107** |
+| (i) kg against tonnes, (c), held and (a) (≤ 0.005 rad) | missed | missed | missed in (a) | met (identical) |
+| (b) hits (0.300 ± 0.015) | tonnes met; kg 0.250–0.385 | as default, bit for bit | as default, bit for bit | as default, bit for bit |
+| Loop: no bend after step 1; < 1e-4 over 120 frames | 0; 0 | **1.2e-4**; **8.1e-4** (kg **0.032**) | **1.2e-4**; **8.4e-4** (kg **0.042**) | **2.9e-5**; 8.6e-5 (kg **2.2e-4**) |
+| Cut loose: tip ≤ 1 mm above level | never above level (sags 11 / 380 mm) | — | **3.2 / 93 mm** | 5e-8 m |
+| `tests/joints.test.ts` forced on (maxBend pin declared) | 19 / 19 | 15 / 19 (maxBend 11.7°) | 15 / 19 (maxBend 0°) | 13 / 19 (maxBend 0°) |
+
+Missed rows are in bold. In the cut-loose row, a dash means not run: the row was added after A's run.
+
+Notes on the table:
+- **Unexpected `joints.test.ts` failures with A and with (1):**
+  - The plastic hinge swings 116.8° (ideal 82.8°).
+  - breakBend tears at 88.9° (limit 34.4°).
+  - Plastic Beam medium bends 45.1° (A) and 46.6° (1) (window 12–40°).
+- **Unexpected `joints.test.ts` failures with (2):**
+  - The swing reaches only 19.4°.
+  - breakBend never breaks.
+  - Plastic Beam medium bends 1.2°.
+  - "Past its yield a joint bends" fails, and so does the short-way-round quaternion test. That test has no yield; the
+    floor changes its trajectory.
+- **The maxBend pin:** my written expectation for it (under 1° with A) was wrong for A, which read 11.7°. It held for
+  (1) and (2).
+
+**What each variant shows.**
+- **A drains.** From step 2 the warm start scales λ by αγ. At the floor penalty (K = 1) the dual cannot rebuild it,
+  so the beam sags, the ramp catches it late, and λ overshoots to the yield. The beam's λ is 0.946 × the load at step 6
+  and 0.886 at step 12; in kg it reaches the yield (1.25 × the load) by step 120.
+- **(1) fixes the drain.** Below the yield it holds in both units.
+- **(1) and A both slam the lightest body when a prediction is cut back.** On the cantilever chain the root's 652 N·m
+  is cut to its 442.8 N·m yield. The 209 N·m deficit lands on the 0.09 kg link next to it, which every row at K = 1
+  holds only softly. The first iterate of step 1 throws that link about 89°.
+  - In the breakBend case, the first dual update yields there and tears at once: step 1, iteration 0, bend 88.9°.
+    Without the option it tears at step 61 at 34.5°.
+  - In the swing, the link rebounds to −2.44° (bent up) and then falls faster than the default.
+- **(1) keeps a stale λ when the load goes.** Kept λ is what forgets slowly: when the load is removed the beam springs
+  up on the force it was carrying (cut loose).
+- **(2) makes K far larger than the beam's I/dt².** The floor stiffens every carried row: r ≈ 30 on the 1.2 m wall.
+  - Before the run I expected (a) to overshoot. It does the opposite: the primal force K·C + λ, which is not capped,
+    holds the beam, and a plastic joint barely yields (0.0078 rad).
+  - Kilograms and tonnes become identical, because the floor scales with the load, and cut loose is met.
+- **None meets the table.** The kg hit (b) is untouched by all three variants (no static load), as declared before
+  the runs.
+
+**A retraction.** Before the probe, from reading alone, I put the unexpected chain failures down to the drain. That
+was wrong. Specifically: breakBend tearing at 88.9° was explained as a pose lagging 54.5° behind a rest that had not
+yielded across steps. The probe (break step and bend at each dual update of step 1, with and without the option) shows
+the cut-back slam instead. The joint tears at step 1, iteration 0, at 88.9°; without the option it tears at step 61,
+at 34.5°. The swing's step-1 rebound to −2.44° is the same slam.
+
+**Open ideas, not tried.** Both reach into STE-3753's uncapped primal, which is why the work stopped here rather than
+take a fourth round:
+- **A cut-back prediction that accounts for its deficit.** When a joint's prediction is cut back, the bodies beyond it
+  accelerate as one about it, at the deficit over their moment of inertia about the joint. The joints beyond it would
+  then be predicted for that motion (static loads less the inertial ones), so the deficit is spread over the subtree
+  and not left on the lightest body next to the joint.
+- **The load floor with the primal force capped at the yield.** This is option (2) with STE-3753's option A (clamp
+  K·C + λ while a row yields). Option (2) stopped plastic joints from yielding only because the uncapped primal held
+  them.
+
+**breakBend is measured on the rest (2026-12-05).**
+- A joint's bend is the turn from the rest it started with to the rest it holds. The rest moves only when the joint
+  yields. Both rest moves are followed by the break test in the same dual update (`Joint.updateDual`; with
+  `holdYield`, the hold branch as well as the yield branch). So a joint passes `breakBend` by at most one rest move.
+- One rest move can be large, though. It books every turn the pose made since the last yield: within a single
+  iterate, as in the chain above (0 to 88.9° in iteration 0 of step 1), or across iterations and steps in which the
+  row stays below its yield while the pose runs on. I described the second case after A's run but have not observed
+  it; every observed overrun was the first.
+
+A guard is proposed here and not built: test the pose's turn from `restStart`, the rest the row would take if it
+yielded now, beside the rest's own turn. The break would then fire in the dual update where the pose first passes the
+limit, even with no yield. It would not split a single iterate's jump (the chain's 89°, which already breaks in the
+same dual update). It would cut the second case's overrun to one dual update's turn. It costs a rotation difference in
+each dual update of a joint with a finite `breakBend`. On the GPU that is the fracture test in `dualJoint`.
+
+## 2026-12-05 — CCD cost on a quiet GPU: the turn check (#293) costs 2.0% a step while the box pour falls and 0.8% on the mesh pour; the mover turn (#296) adds 0.3 points falling (within the A/A control), and its settled rows differ because each arm settles its own pile (STE-3746)
+
+Source: the quiet-slot runner (`scripts/quiet-slot.ts`) on `main` at `fa8b99e`, invocation 1 of 3. The JSON is
+`docs/measurements/quiet-slot-ccd-2026-12-05-invocation1-4-rounds-aborted-in-round-4.json`. In it, `<scratch>`
+stands for the session's scratch directory and `~` for the home directory. M4 Max, Dawn (`apple · metal-3`) only;
+nothing here is a claim for an M1 or a GTX 1080.
+
+**What was run.** `scripts/ccd-cost.ts` from `8c2af4d` (#306) was run against three arms, each a detached checkout
+holding an untracked copy of the script:
+
+| Arm | Commit | What it is |
+|---|---|---|
+| A | `fcccd86` | before the turn check |
+| B | `c6978c8` | #293, the turn check |
+| C | `9ec6da7` | #296, the mover turn |
+
+- **Script arguments:** `2 5 box,mesh`, that is `minSpeed` 2 and 5 rounds of 3 batches of 30 steps per World.
+- **What each run times:** its own off and CCD Worlds in lockstep:
+  - falling, from step 30;
+  - settled, once every body is under 5 cm/s.
+- **Order:** each round runs A, B and C (rotated), then A′, which is A again as the A/A control.
+- **Rows:** a run's two Worlds share a row per phase. "of off" in the script's table is the CCD World over the off
+  World in the same process.
+
+**Conditions.**
+- **GPU:** at start, peak and end of every complete run, 0 other GPU processes (polled every second).
+- **Held steps:** 0 in every row, lead-in and timed.
+- **CPU load:** another worker's CPU tests had been paused. Load averages (1, 5 and 15 min) were 4.70 / 13.91 /
+  29.10 at the start and 5.51 / 6.91 / 18.32 at the end, decaying from the earlier gates.
+
+**Results.** Four complete rounds, plus round 4's A and B (B/A takes 5 rounds, the rest 4).
+- The CCD World's ms per step is the median over rounds.
+- Each arm's ratio is to A in the same round: the median, with the range over rounds in brackets.
+- The off Worlds match across arms within 0.4%: B/A 0.997-1.003, C/A 1.000-1.002 and A′/A 0.998-1.001 (medians).
+
+| Scene, phase | CCD ms/step A / B / C / A′ | B/A (#293) | C/A | C/B (#296) | A′/A |
+|---|---|---|---|---|---|
+| box pour, falling | 2.953 / 3.009 / 3.018 / 2.962 | **1.020** [1.018-1.021] | 1.024 [1.018-1.025] | **1.003** [1.000-1.007] | 1.003 [0.999-1.009] |
+| box pour, settled | 2.590 / 2.650 / 2.693 / 2.591 | 1.023 [1.022-1.027] | 1.039 [1.035-1.042] | 1.016 [1.012-1.019] | 1.000 [0.997-1.003] |
+| mesh pour, falling | 5.716 / 5.762 / 5.799 / 5.718 | **1.008** [1.008-1.010] | 1.015 [1.010-1.020] | **1.007** [1.002-1.010] | 1.001 [0.998-1.006] |
+| mesh pour, settled | 5.482 / 5.497 / 5.389 / 5.480 | 1.002 [1.002-1.003] | 0.982 [0.981-0.985] | 0.981 [0.979-0.983] | 1.000 [0.998-1.001] |
+
+- **The turn check (#293) while the pours fall:** +2.0% a step on the box pour (+0.056 ms) and +0.8% on the mesh pour
+  (+0.046 ms). Both are outside the A/A control in every round.
+  - This is the paired ratio that the loaded runs could not resolve against 2%. The box pour meets 2% at its median
+    (1.0197), with rounds from 1.0175 to 1.0210.
+- **The mover turn (#296) while the pours fall, against B:**
+  - box pour: +0.3% (1.000-1.007), inside the A/A control's range (−0.001 to +0.009), so too small to resolve here;
+  - mesh pour: +0.7% (0.002-0.010).
+  - It does not reproduce the loaded run's 1.027 against 1.006. That run timed the settled box pour, not the falling one.
+- **Settled rows compare different piles.** Each arm's CCD World follows its own trajectory, the same in every round.
+  - The settled states differ: B's box pour comes to rest by step 1,500, A's and C's by 900.
+  - Contacts in the timed window differ by up to 1.6%: box pour 27,410 / 27,587 / 27,412; mesh pour 27,366 / 27,805 /
+    27,629.
+  - So B's +2.3% and C's +3.9% settled on the box pour, and C's −1.8% on the mesh pour, are the cost of each arm's
+    own pile at rest, not of the pass alone.
+  - The pass alone, timed on one World in one state, was measured earlier: within 0.5% of 1 for the turn check
+    ("CCD turn check", the correction's table).
+- **C against B is #296 alone on the default CCD path.** `c6978c8..9ec6da7` also holds `ff42a74` and `d82fb52`.
+  - `ff42a74` (#294) touches only the CPU reference (`src/avbd3d/ref/tet.ts`), a CPU test and docs.
+  - `d82fb52` (#295, `joints.alignHinges`) changes `wgsl-joint-tuning.ts` only under the option: a solver without
+    tuning compiles the module it did, byte for byte. In `solver.ts` and `world.ts` it changes a doc comment and an
+    options type.
+  - `src/avbd3d/gpu/wgsl-ccd.ts` changes only in #296.
+  - Neither pour has a joint.
+
+**Not measured.**
+- **Invocation 2** (the box pour, 15 more rounds): dropped by lead decision, because the spread above (each arm's
+  falling CCD row within about 0.02 ms over the rounds) makes more rounds unnecessary.
+- **Invocation 3** (`scripts/tet-measure.ts scale`, 5 runs, the soft-body cubes within 16 ms on `fa8b99e`): owed. The
+  slot ended before it ran.
+
+**Lesson from the three attempts.**
+- The runner aborts on any process whose command names `node` or `pnpm` with `--test`, `tests-gpu`, a bench or a
+  script. That includes CPU tests, and a `ps | grep` quiet check that spells those words. So a slot needs every
+  session on the machine silent, including the launcher's own other shell commands.
+- The three stops were:
+  - a CPU test run (`tests/joints.test.ts`, then the CPU suite);
+  - an agent shell whose command could not be read;
+  - another project's `pnpm check`.
+- **Follow-up, not done:** record 400 characters of each command instead of 160. In the second stop the first 160
+  were all the shell wrapper, so a quiet check could not be told from real work.
+
 ## 2026-12-04 — The tet stress from the displacement gradient: a lone tet at rest moves 0 m under every position precision; forming P first had fixed only f32; one-step parity and three precision cells missed bounds pinned to slice 2's own figures (STE-3658, slice 3 item 1)
 
 Source: branch `ste-3658-tet-slice3` from `main` at `e4edc36`, merged with `main` at `487f6db`. M4 Max, Dawn/Metal
@@ -1097,6 +1292,14 @@ Every new-over-old median is still inside its A/A spread, so the settled cost is
 against an A/A median of 1.006, is the row to repeat on a quiet GPU. `scripts/ccd-cost.ts` is now fixed: the entry "Step
 loops that never let a readback land".
 
+**Resolved (2026-12-05, STE-3746 quiet slot).** On a quiet GPU, paired with an A/A control (0 other GPU processes,
+held 0), the mover turn against the turn check (`9ec6da7` over `c6978c8`) costs:
+- **falling:** +0.3% a step on the box pour, within the control's −0.1 to +0.9%, and +0.7% on the mesh pour;
+- **settled:** +1.6% on the box pour and −1.9% on the mesh pour, on each arm's own pile at rest (the piles differ).
+
+This replaces the unresolved (e) table and the re-measured table above, including the box pour's 1.027 against 1.006
+(entry "CCD cost on a quiet GPU").
+
 ## 2026-12-04 — Aligned hinges: off-axis rows that are 0 only when aligned stop every flip and every guard break on the stairs; the settle bound is missed with `exactSpin` (12 of 24 runs against a limit of 11), and the option ships as an opt-in by lead decision with that limit stated (STE-3745)
 
 Source: `main` at `f6d8fd5` for the 8-run measurements, `fcccd86` for the 24-run bound; branch `ste-3745-align-hinges`.
@@ -1381,6 +1584,14 @@ which was measured at `58b0634`, before #281 and #283.
   that qualify (turn × bounding radius above 2 m/s × dt, read from the body buffer each step, steps 31-150): a median
   of 0.12% of the 4,096 boxes and hulls a step in the mesh pour and 0.07% in the box pour, at most 13.45% and 13.21%;
   in steps 31-60, medians of 10.57% and 9.94%. Under the first form every falling body qualified.
+
+  **Resolved (2026-12-05, STE-3746 quiet slot).** On a quiet GPU, paired with an A/A control (0 other GPU processes,
+  held 0), the turn-only form's falling-phase cost is +2.0% a step on the box pour (1.018-1.021 over 5 rounds; A/A
+  0.999-1.009) and +0.8% on the mesh pour (1.008-1.010; A/A 0.998-1.006). Against 2%, the box pour's median is
+  1.0197, with rounds from 1.0175 to 1.0210. These figures are `c6978c8` over `fcccd86`, the two arms' CCD Worlds.
+  - They replace the loaded paired table above (0.919-1.081, "the bound is not confirmed").
+  - The first form's 1.1-2.9% and the settled rows (within 0.5%) stand.
+  - Entry "CCD cost on a quiet GPU".
 
 **Not covered:** spheres, capsules, sails and compounds (no corners: they keep the centre's sweep), two dynamic
 bodies, and a corner that ends the step past the plane after starting deeper than the margin. A push can leave a body
