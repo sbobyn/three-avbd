@@ -50,6 +50,11 @@
 // ke (written before it ran): the stickByForce run's 1.96e-3 J at step 600 is in a few bricks of the top rows: the three
 //   largest hold over 90% of it, and the energy is still falling over steps 500-600 (the Pyramid has not finished
 //   settling with the option by step 600; by default it has).
+// ke outcome (2026-12-05): MISSED. The energy is spread: the three largest bricks hold 6.8, 6.4 and 5.4% (top rows,
+//   z 7.1-7.6 m, 29-33 mm/s) with the option, 3.8, 3.1, 2.6% by default (z 5.6-6.1 m, 2.6-3.1 mm/s). It is not
+//   falling: every 25 steps over 500-600 it reads 7.3e-4, 6.8e-3, 5.9e-4, 2.6e-4, 2.0e-3 J with the option and 1.5e-3,
+//   3.0e-4, 5.3e-4, 4.0e-4, 3.1e-5 by default. Neither Pyramid is still at step 600; the step-600 energies are
+//   snapshots of a fluctuation, an order of magnitude larger with the option at the top of the Pyramid.
 
 import { COLLISION_MARGIN, STICK_THRESH, SLIDING_CONE_FRACTION, STICK_FORCE_FRACTION, type Rigid } from '../src/avbd3d/ref/body.ts';
 import { Manifold, type Contact } from '../src/avbd3d/ref/manifold.ts';

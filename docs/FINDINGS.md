@@ -2,6 +2,76 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — The reference Pyramid with `stickByForce` diverges in its first landing, where the option keeps anchors the default re-takes, not at 0.99 of the cone; both Pyramids still move at step 600; hysteresis does not remove the flips (STE-3767, measurement only)
+
+Source: `main` at `3807704`; `src/` and `tests/` unchanged. The record is `scripts/pyramid-stick-probe.ts`, parts
+`first`, `classes`, `end`, `hyst` and `ke`. Expectations are in its header, committed before each run, with the
+misses recorded there.
+
+CPU reference on the M4 Max: poses and contact records, no timings. Every figure is a measurement, not a bound.
+
+**The scene.** `scenePyramid`: 136 bricks (1 × 0.5 × 0.5, μ 0.5) in rows 0.85 m apart, so each row falls 0.35 m onto
+the one below. It runs at dt 1/60, 10 iterations, g 10. With `stickByForce` (#370) it ends 16.07 / 22.02 mm from the
+default at steps 300 / 600.
+
+**Where it diverges (`first`).**
+- The poses first differ at step 23, during the bottom row's landing on the ground.
+- At that step, 100 contacts are kept with the option and re-anchored by default. Examples are bodies 14–16 on the
+  ground, keys 0x1020200–3.
+- Their last force was 0.0000–0.0347 of the cone. The default's bit was clear because |C_t| ≥ 1e-5 m during the
+  landing.
+- So it is the option keeping more anchors in a landing, **not the 0.99 re-anchoring** seen on the 12° box. I expected
+  this kind, though about step 16 rather than 23.
+
+**How the bits differ over the run (`classes`).** The comparison runs on one trajectory: the option's run, against
+the ported rule's bit recomputed from the same iterations.
+
+| Contact-steps | 1–60 | 61–600 |
+|---|---|---|
+| Same bit | 8,611 | 457,791 |
+| (a) set by force, ported bit clear (\|C_t\| ≥ 1e-5 inside the cone) | 14,672 | 115,741 |
+| (b) cleared at 0.99–0.999 of the cone, ported bit set | 0 | 5,992 (3.5% of the differences) |
+| (c) cleared at ≥ 0.999, ported bit set (the ported rule leaves it set at the cone) | 100 | 49,695 |
+
+- The 0.99 event (b) is present but small. I expected (b) under 10% (held), but not (c) as large as 29%.
+- **Flipping is the Pyramid's ordinary state, with or without the option.**
+  - With the option, 2,119 contacts toggle, and 1,261 of them more than 10 times (at most 132).
+  - By default, 1,569 contacts toggle more than 10 times (at most 121).
+  - Toggles in the 0.98–0.999 band: 4,728, on 1,042 contacts.
+  - I expected a few contacts hovering about 0.99: **MISSED**.
+
+**The end state (`end`, `ke`). Different, not clearly better or worse.**
+
+| At step 300 / 600 | Default | `stickByForce` | With hysteresis (patch) |
+|---|---|---|---|
+| Kinetic energy | 5.39e-3 / 3.14e-5 J | 2.68e-3 / 1.96e-3 J | 4.94e-3 / 2.36e-4 J |
+| Deepest penetration at the step start | 24.55 / 12.23 mm | 24.95 / 13.41 mm | 24.62 / 12.22 mm |
+| Largest horizontal brick move from where built, step 600 | 27.0 mm | 25.7 mm | 26.2 mm |
+| Bricks moved over 10 mm | 42 | 23 | 18 |
+| Largest brick move over steps 300–600 | 54.4 mm | 48.6 mm | 53.8 mm |
+| Largest pose difference from the default | — | 16.07 / 22.02 mm | 21.05 / 20.71 mm |
+
+- **Neither Pyramid is still at step 600.** Read every 25 steps over 500–600, the kinetic energy fluctuates:
+  - by default: 1.5e-3, 3.0e-4, 5.3e-4, 4.0e-4, 3.1e-5 J;
+  - with the option: 7.3e-4, 6.8e-3, 5.9e-4, 2.6e-4, 2.0e-3 J.
+- So the step-600 energies are snapshots. With the option the fluctuation is about an order of magnitude larger, in
+  the top rows: the three most energetic bricks are at z 7.1–7.6 m, moving 29–33 mm/s, against 2.6–3.1 mm/s by
+  default.
+- The energy is spread out (the three largest hold under 7% each). I expected it concentrated in a few bricks and
+  falling: **MISSED**.
+- **Mixed against the default:**
+  - better: fewer bricks moved over 10 mm (23 against 42) and less drift (48.6 against 54.4 mm);
+  - worse: 1.2 mm deeper at step 600, and more motion at the top.
+
+**Hysteresis (run-time patch only, `hyst`).**
+- The rule: the bit is set under 0.99 of the cone and cleared only at ≥ 0.999 or when λ_n does not push. Between,
+  it is unchanged.
+- It does not remove the flips. Band toggles fall from 4,728 to 3,818, on 1,010 contacts, and 1,200 contacts still
+  toggle more than 10 times.
+- The end state is still 21.05 / 20.71 mm from the default.
+- The divergence comes from class (a), which hysteresis does not touch. **I do not propose changing the merged rule
+  on this evidence.**
+
 ## 2026-12-05 — Stick by force and carried round slip in the reference: two opt-ins, `stickByForce` (A) and `carryRoundSlip` (D); the capsule holds with D, the 20° slide-back is gone with A; the lead's ruling on #368's bounds 2 and 4 (STE-3767)
 
 Source: `main` at `54a0fce` plus this branch. `src/avbd3d/ref/` gains two options, both off by default. No GPU
