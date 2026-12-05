@@ -2,6 +2,110 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Deep arrivals: a box at 17 m/s goes through a 1 m floor with `ccd` off (one contact-free step, a soft new contact, then the normal turns over); 39 boxes of the pour go deeper than 0.25 m, 5 even at 5 m/s; `ccd: true` removes them all and costs 21-24% a step on this pour under load (STE-3760, no solver change)
+
+Source: branch `ste-3760-deep-arrivals` from `main` at `f145de0`, `scripts/deep-arrivals.ts` (parts `trace`, `variants`,
+`low`, `cost`; the first two were run as scratch at `2f0d94c` first, with the same results). The pour is
+`scripts/rest-depth.ts`'s 2,000-box pile: World, dt 1/30, `sleep: true`, 10 iterations, a 48 × 1 × 48 m floor (top
+y = 0, underside −1), boxes of 0.5-1.2 m in 20 layers released at once (seed 12345), so the upper layers reach the
+floor at 15-20 m/s. Expectations were stated in the script's header before each part's first run; most were wrong
+(below). M4 Max only.
+
+**Box slot 1804, step by step** ("deep" is its lowest corner below the floor's top; λ is the contact buffer's word
+as read after the step, **indicative only**: I could not confirm it is the end-of-step force). Steps 55-68: free fall,
+18.0 → 22.2 m/s, centre 14.0 → 5.2 m, no contacts, colour 0. Steps 69-75: it falls at about 20 m/s through its own
+falling column (#1704, #705, #605, #414, #405, #1404, #1104, #403, #703), overlapping them by up to 0.45 m (C0 −0.45
+against #1704) with λ 0 to −28; colour 3 from step 71. Size 0.63 × 0.51 × 0.63 m.
+
+| Step | Centre y | Deep | Speed (vy) | Floor contact: normal onto it, C0, λ | Other contacts |
+|---|---|---|---|---|---|
+| 75 | 0.806 | −0.414 (above) | 18.7 (−16.4) | none | #403, #1104, #1704, all above |
+| 76 | 0.249 | 0.257 | 19.0 (−16.7) | **none** | #804 above, C0 −0.17, λ 0 |
+| 77 | −0.276 | 0.699 | 17.5 (−15.7) | up, C0 −0.247, λ −3 | #804 above, C0 to −0.47, λ −7 |
+| 78 | −0.519 | 0.921 | 9.6 (−7.3) | up, C0 −0.30 to −0.69, λ −44 / 0 / 0 / 0 | #804 above, λ 0 |
+| 79 | −0.766 | 1.172 | 9.7 (−7.4) | **down**, C0 −0.68 to −0.87, λ 0 | none |
+| 80 | −1.023 | 1.455 | 10.0 | down, C0 −0.29 to −0.63 | none |
+| 81-82 | −1.29, −1.57 | 1.70, 2.04 | 10.2, 10.5 | down, C0 −0.02 to −0.40 | none |
+
+No overflow bit, no held step and no overflow step at any step; storage grew without loss (4,096 → 6,710 manifolds,
+8,400 → 15,128 contacts). Colour 0 while it touches only the floor.
+
+**The cause, in three parts.**
+1. **A contact-free step.** Contacts are made only for shapes that overlap (to 1 mm) where the bodies are at the
+   step's start (`faceSeparated`, `src/avbd3d/gpu/wgsl-collision.ts:213-217`; without `ccd` there is no early
+   contact). At step 76 the box starts 0.41 m above the floor and moves 0.56 m (16.7 m/s × 1/30): it ends 0.26 m in.
+2. **A soft new contact.** A contact corrects only 1% of its step-start depth a step (`let keep = 1.0 - alpha;`,
+   `src/avbd3d/gpu/wgsl-solve.ts:215`; α 0.99, `src/avbd3d/ref/solver.ts:60`), so it holds the depth rather than
+   undoing it, and a new contact's penalty starts low and ramps within the step (PENALTY_MIN 1, `layout.ts:595`;
+   β 10,000, `ref/solver.ts:57`). Steps 77-78 slow the box from 17.5 to 9.6 m/s, but it sinks to 0.92 m.
+3. **The normal turns over past the mid-plane.** The box-box test keeps the least-penetrating axis and points it
+   along the centres' difference (`testAxis`, `wgsl-collision.ts:426-430`; `collide`, 657). For a small box in a
+   48 × 1 × 48 m slab that axis is always the slab's y (overlap about 0.8 − |dy| m, against about 24 m sideways), so
+   once the box's centre is below y = −0.5 the contact pushes it out of the underside (step 79).
+
+**One change at a time** (900 steps, 1,800 at 60 Hz; bodies read every step while the pour lands, to step 450, then
+every 10; "deep" counted while a box's centre is over the floor and above y = −1.7). **Any setting change reroutes
+the whole pour**, so "stays on the floor" for one named box can be another path rather than a fix: **the all-box
+counts are the measure.**
+
+| Change | Slot 1804 | Boxes ever > 0.25 m deep | > 0.10 m | Deepest | Held steps |
+|---|---|---|---|---|---|
+| none | through the floor at step 80 | **39** | 358 | 2.036 | 0 |
+| `ccd: true` | stays (0.000) | **0** | 1 | 0.118 | 0 |
+| contact storage doubled | through, identical to none | 39 | 358 | 2.036 | 0 |
+| `deepContacts` `{ alpha: 0.9, depth: 0.05, speed: 1 }` | stays (0.084) | 46 | 387 | 0.576 | 4 |
+| 60 Hz | stays (0.033) | 1 | 83 | 0.254 | 0 |
+| 20 iterations | stays (0.000) | 46 | 327 | 0.469 | 0 |
+| sleep off | through, identical to none | 39 | 358 | 2.036 | 0 |
+
+Only `ccd` and 60 Hz bring the count down. The `massPenalty` solver option (a contact's penalty starting at m/dt²)
+was not tried.
+
+**A pour a user would more plausibly build** (part `low`): the same 2,000 boxes a layer of 100 at a time, every
+45 steps, 1,200 steps. "Fastest fall" is each box's fastest downward speed in its first second.
+
+| Release | `ccd` | Fastest fall: median, 95%, max (m/s) | > 0.25 m deep | > 0.10 m | Deepest |
+|---|---|---|---|---|---|
+| each box 1.6 m above the tallest box top within 0.9 m of it (`column`) | off | 4.91, 5.89, 8.50 | **5** | **160** | 0.405 |
+| the same | on | 4.91, 5.89, 8.93 | 0 | 0 | 0.084 |
+| each layer 1.85 m above the tallest top of all (`tall`) | off | 7.52, 9.81, 9.83 | 9 | 185 | 0.367 |
+| the same | on | 7.52, 9.81, 9.81 | 0 | 0 | 0.086 |
+
+So it is not 0 at about 5 m/s (0.17 m a step, against the boxes' least thickness of 0.5 m): 5 boxes go deeper than
+0.25 m. With `ccd`, which acts only on bodies over its speed (`true`: 0.08/dt, 2.4 m/s here), none goes past 0.10 m,
+so the depth is made while boxes move fast, not by the pile's weight later. Which arrivals they were (on the floor
+directly, or sliding off the heap faster than their first second) was not examined. Box-on-box depth was not
+measured (`ccd` does not cover two dynamic bodies).
+
+**What `ccd: true` costs on this pour** (part `cost`: two Worlds, off and `ccd: true`, built alike, batches of 10
+steps with the queue drained, timed alternately with the order swapped each batch; three runs; load averages 13-14
+(1 min), 16-17 (5 min) and 26 (15 min), no other GPU process; steps 1-10 untimed). Each World follows its own pour,
+so landing and settling compare two different piles.
+
+| Window | off ms/step | `ccd` ms/step | `ccd` / off (three runs) | Asleep at its end, off / `ccd` |
+|---|---|---|---|---|
+| falling (steps 11-50) | 1.07 | 1.31-1.32 | 1.229, 1.242, 1.227 | 0 / 0 |
+| landing (51-250) | 1.70 | 2.06-2.12 | 1.216, 1.214, 1.243 | 64 / 154 |
+| settling (251-600) | 1.06-1.13 | 1.75-1.78 | 1.544, 1.662, 1.677 | 1,981 / 1,977 |
+
+- Two earlier runs, with steps 1-10 timed (where the pipelines compile), gave falling 1.02-1.18, landing 1.21-1.24 and
+  settling 1.56-1.78 (load 8-15, 1 min).
+- **Against what FINDINGS already record** (2026-12-05 "CCD cost on a quiet GPU", arm C, today's CCD path,
+  `minSpeed` 2, dt 1/60, no sleep, 4,096 bodies in a room): the box pour 1.045 of off falling (1.044-1.047) and
+  1.027 settled; the mesh pour 1.009 falling, 0.97 settled (from
+  `docs/measurements/quiet-slot-ccd-2026-12-05-invocation1-4-rounds-aborted-in-round-4.json`). This pour pays about
+  five times that while falling and landing, under load, at dt 1/30 (twice the sweep a step).
+- **The settling window is not explained.** I expected the `ccd` pile to be less asleep; at the window's end it is
+  not (1,977 against 1,981). Both piles have bodies that left the floor and fall for good, which `ccd` sweeps every
+  step; whether that is the cost was not examined.
+
+**Expectations I got wrong.** The trace: I expected the box to be pressed in slowly by boxes above, maybe with a held
+or overflowing step; it was one contact-free step at arrival speed and a soft new contact, nothing overflowed.
+`ccd`: I expected no help, since the box was already in contact; it is the only change that removes every deep box.
+20 iterations: I expected it to keep the boxes on the floor; 46 still went past 0.25 m. "A few" boxes past 0.25 m: 39.
+The `low` pour: I expected none past 0.25 m at 5 m/s; 5 went. My first `low` release (`tall`) overshot 5 m/s (median
+7.5). The cost: I expected 2-5% falling and landing; it is 21-24%, and settling 54-68%.
+
 ## 2026-12-05 — What a 2 mm default sleep `depth` would move: no pin, but two physical bounds and two reference agreements; the pile's never-sleeping bodies had left its floor (STE-3759, correction and cost, no solver change)
 
 Source: `main` at `353bb63`, scratch runs with `defaultSleep()`'s `depth` set to 0.002 in a local edit (reverted, the
