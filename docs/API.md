@@ -1135,6 +1135,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
+| `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference only (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched. No GPU element, World API or record yet (docs/SOFT_BODY_DESIGN.md §5); validated by `tests/tet-reference.test.ts` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
@@ -1780,6 +1781,30 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
   every hinge there within 6.8° over 30 s (runs 0–11); 0.5 and 1 overrun worse than the default
   (FINDINGS 2026-12-04 "A hinge limit gives under its ragdoll's weight";
   `tests-gpu/hinge-limit-floor.gpu.test.ts`). Hinge modules only; it changes no other row.
+- **`alignHinges`** boolean (2026-12-04, STE-3745; source `main` at `fcccd86` plus the
+  `ste-3745-align-hinges` branch). A hinge's two off-axis rows, L·(nA·u, nA·v), are 0 when its axes
+  are opposite as well as aligned, so a hinge bent past 90° at a landing is held flipped. There its
+  angle is ill-conditioned and its limit launches it (FINDINGS 2026-12-04 "The elbow that jumps
+  past its limit is a flipped hinge").
+  - With the option, while the hinge is past 90° (now or at the step start) the rows are
+    dir·L·√(1 − nA·nB), with Jacobians along the gradient of 1 − nA·nB, so a flipped hinge is turned
+    back, about 1% of its error a step.
+  - Within 90° the default lines run unchanged in their own branch, bit for bit.
+  - The reference has the same rows: `solver.alignHinges = true` (`src/avbd3d/ref/hinge.ts`).
+  - No record field, binding or buffer is added; the option only compiles different code into the
+    hinge modules, and a module without hinges is unchanged.
+  - Tests: `tests/align-hinges.test.ts` and `tests-gpu/align-hinges.gpu.test.ts`; seeded parity
+    3.7e-7.
+  - Measured on the stairs (FINDINGS 2026-12-04 "Aligned hinges"):
+    - 0 hinges flipped and 0 guard breaks in 48 runs, against 11 and 17 runs breaking a guard without the
+      option (default, `exactSpin`).
+    - With `exactSpin`, the 200 ragdolls on stairs pass their test.
+  - **Settling:** the stairs settle bound (2% of bodies moving) is missed in 12 of 24 runs with `exactSpin`
+    and the option, against 8 of 24 without the option, and 14 of 24 in the default mode with or without
+    it. The follow-up measurement found no difference between the modes: the mean share moving is
+    1.95-2.15% in all four, the bound sits at the median, and 8 against 12 is within the count's spread.
+    (Reworded by the lead 2026-12-04; the first wording, "settle less often", was not supported.)
+  - The settle bound set for it was missed, and it ships as an opt-in by lead decision.
 
 - **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
   compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both
