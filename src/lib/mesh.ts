@@ -6,12 +6,13 @@
 // particle slot. ClothMesh draws a cloth's triangles and TetMesh tet bodies' boundary surfaces
 // (STE-3658, 2026-12-05) from their particles' slots.
 
-import { abs, attribute, cross, faceDirection, instanceIndex, length, materialColor, max, min, normalGeometry, normalize, positionGeometry, select, sign, storage, transformNormalToView, uint, varying, vec3 } from 'three/tsl';
+import { abs, attribute, cross, faceDirection, instanceIndex, length, materialColor, max, min, normalGeometry, normalize, positionGeometry, select, sign, storage, transformNormalToView, uint, uniform, varying, vec3 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
-import { B_POS, B_ROT, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
+import { B_INITIAL_POS, B_INITIAL_ROT, B_POS, B_ROT, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import type { HullShape } from '../avbd3d/shapes.ts';
 import type { Cloth } from './cloth.ts';
 import { oneRings, RING } from './cloth-topology.ts';
+import { blendPoseNode } from './interpolate.ts';
 import { assertOwner } from './identity.ts';
 import { BodyLifecycleError } from './lifecycle.ts';
 import type { ParticleSet, TetElements } from './particles.ts';
@@ -117,6 +118,8 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
   private readonly colorIds: Uint32Array;
   private readonly includeDisabled: boolean;
   private disposed = false;
+  /** world.alpha, written before each draw (STE-3757, 2026-12-05): read only when the World was made with `interpolate`. */
+  private readonly alpha = uniform(1);
 
   constructor(world: World, options: BodyMeshOptions = {}) {
     world.assertLive('BodyMesh');
@@ -180,6 +183,12 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     const base = body.mul(VEC4_PER_BODY);
     const pos = bodies.element(base.add(B_POS / 4));
     const rot = bodies.element(base.add(B_ROT / 4)) as unknown as Vec4;
+    // Drawing between steps (STE-3757, 2026-12-05; ./interpolate.ts): with the World's `interpolate`, the pose blended
+    // at world.alpha from the record's step-start pose (initialPos, initialRot) to its pose now. Whole bodies and
+    // compound parts are placed from `pose` alike (place, below)
+    const pose = world.interpolate
+      ? blendPoseNode(bodies.element(base.add(B_INITIAL_POS / 4)) as unknown as Vec4, bodies.element(base.add(B_INITIAL_ROT / 4)) as unknown as Vec4, pos as unknown as Vec4, rot, this.alpha)
+      : { pos: pos.xyz as unknown as Vec3, rot };
     // The instance's part: its centre and turn in the body's frame, and its size (a whole body: none, and the body's size)
     const parts = storage(this.partPoses, 'vec4', capacity * (PART_FLOATS / 4)).toReadOnly();
     const at = parts.element(instanceIndex.mul(PART_FLOATS / 4));
@@ -188,7 +197,7 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     const size = select(at.w.greaterThan(0.5), partSize, bodies.element(base.add(B_SIZE / 4)).xyz) as unknown as Vec3;
     // A vertex in the part's frame to the world: turned by the part, moved to it, then the body's pose (a
     // whole body's turn is the identity and its centre 0, which change nothing)
-    const place = (v: Vec3) => rotate(rot, rotate(turn, v).add(at.xyz)).add(pos.xyz);
+    const place = (v: Vec3) => rotate(pose.rot, rotate(turn, v).add(at.xyz)).add(pose.pos);
     if (this.kind === 'capsule') {
       // A capsule's record (layout.ts SHAPE_CAPSULE): radius size.x / 2, half segment size.y / 2 - radius.
       // The unit capsule's straight part (|y| <= 0.5) spans the segment; each cap keeps its shape,
@@ -198,13 +207,13 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
       const y = positionGeometry.y;
       const along = min(abs(y), 0.5).mul(segment).add(max(abs(y).sub(0.5), 0).mul(diameter)).mul(sign(y));
       material.positionNode = place(vec3(positionGeometry.x.mul(diameter), along, positionGeometry.z.mul(diameter)));
-      material.normalNode = transformNormalToView(normalize(varying(rotate(rot, rotate(turn, normalGeometry)))));
+      material.normalNode = transformNormalToView(normalize(varying(rotate(pose.rot, rotate(turn, normalGeometry)))));
     } else {
       material.positionNode = place(positionGeometry.mul(size));
       // The normal turned with the body (worked out in the vertex stage, where the body's record
       // is at hand, and interpolated); divided by the size first, so a stretched shape's normals
       // stay square to its faces
-      material.normalNode = transformNormalToView(normalize(varying(rotate(rot, rotate(turn, normalGeometry.div(size))))));
+      material.normalNode = transformNormalToView(normalize(varying(rotate(pose.rot, rotate(turn, normalGeometry.div(size))))));
     }
     // Colour per body (setColor; a compound's parts share it), else the material's own
     const paint = storage(this.colors, 'vec4', n).toReadOnly().element(body);
@@ -286,6 +295,7 @@ export class BodyMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THREE.No
     if (this.disposed) throw new Error('BodyMesh: geometry was disposed; remove the mesh from the scene');
     this.world.flushCommands();
     if (this.drawnVersion !== this.world.version) this.refresh();
+    if (this.world.interpolate) this.alpha.value = this.world.alpha;
   };
 }
 
