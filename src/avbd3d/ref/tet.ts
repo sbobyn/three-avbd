@@ -67,9 +67,11 @@ const strain = new Float64Array(9);
  * S′ = 2μ ΔE + λ_L tr(ΔE) I: zero for any rigid motion of the step (translation, and rotation of any angle,
  * stretched or not, since FᵀF is unchanged), with no net force or torque (S′ symmetric). About rest it is
  * Rayleigh damping, β times the stiffness (S′/dt is the linearised stress of the strain rate). Its exact
- * block is (β V₀/dt) [μ |g_i|² F Fᵀ + λ (F g_i)(F g_i)ᵀ + (g_iᵀ S′ g_i) I]; the stamp takes |g_iᵀ S′ g_i| for the
- * last term (as DistanceConstraint's damping joins its geometric stiffness by magnitude), so it stays positive
- * semi-definite. Not in the VBD comparison mode (as distance and bending damping). Default 0: none, and every
+ * block is (β V₀/dt) [μ |g_i|² F Fᵀ + λ (F g_i)(F g_i)ᵀ + (g_iᵀ S′ g_i) I] = P + wγ I (w = β V₀/dt, γ = g_iᵀ S′ g_i).
+ * The stamp clamps the last term: P + max(wγ, −λ_min(P)) I, the exact block wherever that is positive
+ * semi-definite and the nearest positive semi-definite shift of it elsewhere (λ_min exact, by Jacobi). Before
+ * 2026-12-05 (the stamp comparison, docs/FINDINGS.md) the stamp took |g_iᵀ S′ g_i|, as DistanceConstraint's
+ * damping joins its geometric stiffness by magnitude. Not in the VBD comparison mode (as distance and bending damping). Default 0: none, and every
  * result is what it was without the field. Rayleigh damping on the Hessian's Gauss–Newton blocks was
  * withdrawn: it damps a rigidly spinning cube (docs/FINDINGS.md 2026-12-05).
  */
@@ -251,7 +253,8 @@ export class TetElement extends Force {
 
   /**
    * Particle `corner`'s damping force ∂Φ/∂x_i (into `grad`) and block (into `hess`, row-major): the stamp, with
-   * |g_iᵀ S′ g_i| in the last term, or with `exact` its signed value (the derivative of the force).
+   * max(wγ, −λ_min(P)) in the last term (see the class comment), or with `exact` the signed wγ (the derivative of
+   * the force).
    */
   dampingBlock(corner: number, grad: V3, hess: Float64Array, exact = false): void {
     this.strainChange(strain);
@@ -266,15 +269,20 @@ export class TetElement extends Force {
     for (let r = 0; r < 3; r++) grad[r] = w * (c0[r] * y[0] + c1[r] * y[1] + c2[r] * y[2]);
     // F g, F Fᵀ and gᵀ S′ g
     for (let r = 0; r < 3; r++) fg[r] = c0[r] * g[0] + c1[r] * g[1] + c2[r] * g[2];
-    const geometric = dot(g, y);
-    const iso = w * (exact ? geometric : Math.abs(geometric));
     const gg = this.mu * dot(g, g);
+    // P = w(μ|g|² F Fᵀ + λ (F g)(F g)ᵀ), positive semi-definite
     for (let r = 0; r < 3; r++) {
       for (let c = 0; c < 3; c++) {
         const ffT = c0[r] * c0[c] + c1[r] * c1[c] + c2[r] * c2[c];
-        hess[r * 3 + c] = w * (gg * ffT + this.lambda * (fg[r] * fg[c])) + (r === c ? iso : 0);
+        hess[r * 3 + c] = w * (gg * ffT + this.lambda * (fg[r] * fg[c]));
       }
     }
+    // wγ I, or (the stamp) clamped to −λ_min(P) where it would leave the block indefinite; wγ ≥ 0 never does
+    const wg = w * dot(g, y);
+    const iso = exact || wg >= 0 ? wg : Math.max(wg, -smallestEigenvalue(hess));
+    hess[0] += iso;
+    hess[4] += iso;
+    hess[8] += iso;
   }
 
   initialize(): boolean {
@@ -298,6 +306,42 @@ export class TetElement extends Force {
 
 const grad = vec3();
 const hess = new Float64Array(9);
+
+const jacobi = new Float64Array(9);
+
+/**
+ * The smallest eigenvalue of a symmetric 3×3 (row-major): cyclic Jacobi rotations until the off-diagonal is 0 to
+ * round-off, accurate to about ε times the largest eigenvalue whatever the spread (a closed form through acos
+ * loses digits when eigenvalues coincide).
+ */
+function smallestEigenvalue(m: Float64Array): number {
+  const a = jacobi;
+  a.set(m);
+  for (let sweep = 0; sweep < 32; sweep++) {
+    const off = a[1] * a[1] + a[2] * a[2] + a[5] * a[5];
+    if (off <= 1e-36 * (a[0] * a[0] + a[4] * a[4] + a[8] * a[8]) || off === 0) break;
+    for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {
+      const apq = a[3 * p + q];
+      if (apq === 0) continue;
+      // The rotation in the (p, q) plane that zeroes a_pq
+      const theta = (a[3 * q + q] - a[3 * p + p]) / (2 * apq);
+      const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+      const c = 1 / Math.sqrt(t * t + 1);
+      const s = t * c;
+      for (let k = 0; k < 3; k++) {
+        const akp = a[3 * k + p], akq = a[3 * k + q];
+        a[3 * k + p] = c * akp - s * akq;
+        a[3 * k + q] = s * akp + c * akq;
+      }
+      for (let k = 0; k < 3; k++) {
+        const apk = a[3 * p + k], aqk = a[3 * q + k];
+        a[3 * p + k] = c * apk - s * aqk;
+        a[3 * q + k] = s * apk + c * aqk;
+      }
+    }
+  }
+  return Math.min(a[0], a[4], a[8]);
+}
 
 /**
  * A box of n_x × n_y × n_z cells (each `cell` metres), 5 tets a cell, the split alternating with the
