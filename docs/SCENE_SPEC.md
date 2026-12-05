@@ -135,6 +135,13 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   holds it) and refuses, listing every one, what a spec cannot hold; describe → `World.load` → describe gives
   the same document. What a version 4 should take first is ranked in [FINDINGS](FINDINGS.md) (2026-12-04,
   STE-3346). See [API](API.md#describing-a-world-worlddescribe-l1-slice-2-2026-12-04-ste-3346).
+- 2026-12-04 (STE-3733, slice 1): version 4, below: a body's collision groups, gravity scale, damping and
+  `allowSleep: false`; a joint's torque thresholds and swing-twist limits; hinge position motors. Gravity in
+  any direction (item 1 of the ranked list) is not in it yet: the up axis appears beyond the gravity vector,
+  and that decision is the lead's (FINDINGS, 2026-12-04, STE-3733).
+- 2026-12-04 (STE-3733, gravity): version 4 takes gravity in any direction as a vector in world axes,
+  approved by the lead: `up` stays `'z'`, writers write the number whenever gravity is `[0, 0, g]`, and the
+  loaders whose gravity is a number along z refuse a vector off z by name. The default World (−y) describes.
 - 2026-12-03 (D1-6): the GPU backend runs `targets` too, as kinematic targets at their spec
   poses (`GpuSolverOptions.maxTargets`), each element with a `target` linked to it, so its anchor
   is written on the GPU each step. It still refuses `materials`. A spec's targets stay static: the
@@ -225,3 +232,180 @@ the departures in its D2-7 note (§10). An example document that uses every enti
   looping tracks, per-track clocks, and, in the World loader, SDF, materials, spawns, sail bodies,
   hulls with capsules in one spec (hull bodies load since 2026-12-04, STE-3664), `ignoreCollision`, world-attached constraints, hard springs, soft joints, distance elements
   on a target, rigid–rigid distance elements and particle–particle attachments.
+
+## Version 4: World body and joint options (2026-12-04, STE-3733 slice 1)
+
+Types in [`src/scene/spec.ts`](../src/scene/spec.ts); 3D only; every field is optional, read by version 4
+documents only, and written only when it is not the World's default, so a World without them describes at
+the version it did. Each is the World option of the same meaning (docs/API.md), and the validator checks the
+World's bounds, so a valid document does not fail at load on them.
+
+| Entity | Holds (World option) |
+|---|---|
+| `gravity` as `[x, y, z]` | m/s² in world axes (`WorldOptions.gravity`); written only when it is not `[0, 0, g]`, which stays the number along `up` (`'z'`, the axis a number gravity is along). A heightfield's own frame stays y-up whatever gravity is (its `rotation` places it) |
+| `bodies[].group`, `collidesWith` | bitmasks, whole numbers 0 to 2³² − 1; absent: 1 and `0xffffffff` (`BodyOptions.group`, `collidesWith`) |
+| `bodies[].gravityScale` | within [-1000, 1000]; absent: 1 |
+| `bodies[].damping` | `{ linear, angular }`, each within [0, 1000] (1/s); absent: none |
+| `bodies[].allowSleep` | `false` only; absent: the body may sleep (`Body.allowSleep`; without the World's `sleep` it has no effect) |
+| joint `fractureTorque` | N·m, at least 0, with `fracture` null and `fractureLinear` false (`breakTorque`); fixed joints, hinges, and ball joints with `swingTwist`. On a fixed joint, also with `fracture` above 0 and `fractureLinear` true (below) |
+| joint `yieldTorque` | N·m, at least 0, a fixed joint's, with `yield` null and `fracture` null, or `fracture` above 0 and `fractureLinear` true (below) |
+| fixed joint `fracture` + `fractureLinear: true` beside `fractureTorque` or `yieldTorque` | (STE-3338, 2026-12-04) `fracture` is the pull alone, in newtons, above 0 (`breakForce` with `breakOnPull` beside a torque threshold); the torques keep their N·m. No new field: the same fields, read so only on a fixed joint (`stiffnessAng` null, no `swingTwist`) that has a torque. Without a torque, `fracture` with `fractureLinear` is the one threshold for both, as in every version. A hinge or ball joint with a torque still refuses `fracture` and `fractureLinear` |
+| joint `swingTwist` | a ball joint's (`stiffnessAng` 0): `{ axisA, swingAxisA?, swing?: [about y, about z], twist?: [lower or null, upper or null] }`, at least one of `swing` and `twist`; `rest` must be stated (their pose with no swing and no twist) |
+| hinge `motor` `type: 'position'` | `{ targetAngle, maxTorque, stiffness?, damping? }`: hard without a stiffness, else a PD servo; damping above 0 needs a stiffness |
+
+- **Version and hash rule.** A writer gives a spec the highest version whose features it uses
+  (`sceneSpecVersion`: 4, then 3, 2, 1), so every existing document keeps its version, bytes and hash
+  (`tests/scene-spec-v2.test.ts` still pins 57; `tests/scene-spec-v4.test.ts` checks every registered
+  scene and the version 3 example document against this writer). The validator reads 1 to 4, refuses a
+  later version by name (`version 5 (this build reads 1, 2, 3 and 4)`), a version 4 feature in an earlier
+  document listing which (`worldFeatures`), and a version 4 document that uses none.
+- **Loaders.** The World loader runs all of it; `world.describe()` writes it. `toReference3D`, the
+  `avbd-gpu-3d` backend (built from the reference) and the Rapier backend refuse version 4 features,
+  naming them. Their gravity is a number along z: a vector along z is taken as that number, and one off z
+  is refused with its value (`gravity [0, -9.81, 0] (off z)`; `worldFeaturesAlongZ`). No 2D spec code
+  changed: a 2D spec's gravity is a number along y, as before.
+- **Round trips.** describe → `World.load` → describe is the same document. Axes and rests are written as a
+  load stores them (settled under the World's division by their length: a value that alternates between
+  two bit patterns is written as the lesser), and a swing-twist joint's `swingAxisA` is the axis it was
+  given (absent when none was), not the frame's y read back, which moves by a bit on every pass. A hinge
+  with a position motor that has turned past ±π is refused by describe: a loaded hinge starts within a half
+  turn of its angle-0 pose, and its target would be whole turns off.
+- **Gravity, exactly.** describe writes a vector gravity as the World holds it (a direction and a size,
+  read back as their product), settled as axes are, and a zero read back as −0 (zero gravity is) as 0.
+  A World with zero gravity takes the wind's up (`World.wind.up`, default +y) for its aero gusts since
+  STE-3736 (before, it kept the previous gravity's direction); the spec writes 0.
+- **Sensors, world joints and cloth:** see "Sensors, world joints and cloth elements" below (STE-3733's last slice).
+
+### Meshes and heightfields by asset (2026-12-04, STE-3733 slice 3)
+
+A static mesh (`World.addStaticMesh`) or heightfield (`World.addHeightfield`) is a body of `shape: 'mesh'` or
+`'heightfield'` in a version 4 document. The document does not hold the triangles or heights: it names them by
+asset id and content hash, and the caller hands the geometry to `World.load`.
+
+| Field | Holds |
+|---|---|
+| `bodies[].shape` | `'mesh'` or `'heightfield'` (a version 4 feature, `bodies[i].shape (mesh)`) |
+| `bodies[].position`, `rotation` | the pose of the geometry's own frame, as `addStaticMesh` / `addHeightfield` take it (not the body's box centre, which `Body.position` reads) |
+| `bodies[].size`, `radius` | the body's box and its half diagonal, for reading only (the loader cooks the geometry again) |
+| `mass`, `inertia`, `velocity`, `angularVelocity` | 0: fixed and still. A kinematic mesh (moved with `set`, `moveTo` or a drive since WC-11) is written at its pose as of the last readback; its velocity is not authored content and is written 0 |
+| `friction`, `group`, `collidesWith`, `allowSleep` | as for any body; no `gravityScale`, `damping`, `hull`, `sail` or `field` |
+| `bodies[].mesh` | `{ asset, hash, doubleSided?: true, edgeAngle?, weld? }`: the cook options given (absent: the World's defaults, false, 5°, 1e-5) |
+| `bodies[].heightfield` | `{ asset, hash, rows, columns, size: [x, z], precision? }`: rows and columns 2 to 1025, as the asset's; `precision` `'u16'` or `'f32'` (absent: the World's choice; describe always states it) |
+
+**The hash** (`sceneAssetHash`, exported from the package root, `src/scene/asset-hash.ts`) is `sha256:` and 64
+lowercase hex digits: SHA-256 (synchronous, no dependency, the same in Node and browsers) of the asset in a fixed
+layout, every count a u32 and every number little-endian:
+
+- mesh `{ type: 'mesh', positions, indices? }`: the bytes of `"three-avbd mesh 1\0"`, the vertex count, the index
+  count (0: no indices, every three vertices a triangle), positions as f64 (x, y, z per vertex), indices as u32;
+- heightfield `{ type: 'heightfield', rows, columns, heights, holes? }`: `"three-avbd heightfield 1\0"`, rows,
+  columns, the hole count (0: no holes, else (rows − 1) × (columns − 1)), heights as f64 row-major, holes as u8
+  (1 a hole, 0 not; any nonzero value is a hole).
+
+Numbers hash as the doubles given, so an f32 array and the same values in a plain array hash alike. Two vectors
+are committed in `tests/scene-spec-assets.test.ts` (one triangle; a 2 × 3 grid with a hole) and checked against
+node:crypto over bytes built from this layout, so a caller writing a spec by hand can check their hasher.
+
+**Loading.** `World.load(spec, { assets })` takes the assets as a record, a `Map` or a resolver
+`(id) => asset | Promise<asset>` (called once per id, all at once). Every asset is resolved and checked before
+any World exists: an id the assets do not hold (a record's own keys only), an asset of the other type, one that
+is not a valid asset, a heightfield whose rows and columns are not the spec's, a resolver that throws or rejects,
+and an asset whose hash is not the spec's are each a problem, and one `SceneAssetError` lists every problem
+(`problems: { at, asset, why }[]`). `loadSceneIntoWorld(world, spec, assets)` checks the same, before it touches
+the World. The loader then calls `addStaticMesh` / `addHeightfield` with the spec's pose, options or grid and
+the asset id. The CPU reference, `avbd-gpu-3d` and Rapier refuse mesh and heightfield bodies, naming them; the
+harness's `avbd-world-3d` backend loads specs without assets, so it refuses them with a SceneAssetError.
+
+**Describing.** `world.describe()` writes a mesh or heightfield added with the `asset` option (the id, and the
+hash of the arrays it was added with, computed when it was added: `Body.asset`); one added without is a gap
+(`is a static mesh added without an asset id`). The frame position is the body's position less its centre
+offset turned, chosen per axis so the loader's sum gives the body's position back to the bit; where no frame
+position does (the World normalizes a given rotation twice, in `addStaticMesh` and again in `add`, so a load can
+place the frame with a rotation an ulp off the one the original was placed with), one the load maps to itself,
+so describe → load → describe is the same document (200 random poses: 195 loaded both bodies bit for bit, the rest
+within an ulp; `tests/scene-spec-assets.test.ts`).
+
+### Compounds (2026-12-04, STE-3733 slice 4)
+
+A compound body (`World.addCompound`) is a body of `shape: 'compound'` in a version 4 document, its parts written
+inline: a box, sphere or capsule part is a few numbers, and a hull part names an entry of `hulls`, as a hull body
+does.
+
+| Field | Holds |
+|---|---|
+| `bodies[].shape` | `'compound'` (a version 4 feature, `bodies[i].shape (compound)`) |
+| `bodies[].position`, `rotation` | the pose of the parts' frame, as `addCompound` takes it (not the body's centre of mass and principal axes, which `Body.position` and `rotation` read) |
+| `velocity`, `angularVelocity` | the body's (at its centre of mass) |
+| `mass`, `inertia` | its mass and principal moments, stated as for any body (0 when fixed); the loader passes them as `massProperties`, the parts' densities still placing the centre of mass and principal axes |
+| `size`, `radius` | the body's box and its half diagonal, for reading only |
+| `friction`, `group`, `collidesWith`, `gravityScale`, `damping`, `allowSleep` | as for any body; no `hull`, `sail` or `field` |
+| `bodies[].compound` | `{ parts }`, 1 to 16 parts, each `{ shape, position, rotation, density, friction }` (the part's own frame in the parts' frame; its density and friction resolved) and its shape's fields: a box's `size` (full widths), a sphere's `radius`, a capsule's `radius` and `halfLength` (along its local y), a hull's `hull` (an index into `hulls`) |
+
+- **Hull parts.** A hull part's `hulls` entry keeps the hull's `center` and `rotation`, which place its principal
+  frame in the points' frame (as `convexHull` gives them); the part's `position` and `rotation` place that
+  points' frame. A hull body's entry has none (its pose is the principal frame), so a hull shared by a hull body
+  and a compound part is written twice unless its centre and rotation are none. Parts that share a hull in the
+  World share one entry, and the loaded parts share one hull again.
+- **Capsules and hulls never meet.** As bodies or as parts, a spec with both is refused by the World loader,
+  naming the later entry (`bodies[1] is a compound with capsule parts in a spec with hulls`), as `addCompound`
+  refuses them.
+- **Loaders.** The CPU reference, `avbd-gpu-3d` and Rapier refuse compound bodies, naming them.
+- **Describing.** `world.describe()` writes the parts and pose a compound was given (`addCompound` records them).
+  While the body is where it was added, the pose is the one given, so a load composes and places it as the
+  original was, to the bit. Once it has moved, the pose is its parts' frame there: the body's turn less the
+  principal frame's, and per axis a frame position whose sum with the centre-of-mass offset is the body's
+  position. Such a load is within an ulp of the body (46 of 50 random moves load the position to the bit), and
+  is where it was added, so describe → load → describe repeats (`tests/scene-spec-compounds.test.ts`).
+
+### Sensors, world joints and cloth elements (2026-12-04, STE-3733's last slice)
+
+The rest of what a World holds as authored content. Types in [`src/scene/spec.ts`](../src/scene/spec.ts); all
+version 4 but the legacy world joint, which version 1 already held.
+
+| Field | Holds (World call or option) |
+|---|---|
+| `bodies[].sensor` | `true` only; a box, sphere or hull (`BodyOptions.sensor`). A spec with a sensor holds no mesh, heightfield or compound (the World refuses them together) |
+| constraint with `a: null` | a world joint (`addWorldJoint`): `type: 'joint'`, a hard ball joint that never breaks (`stiffnessLin` null, `stiffnessAng` 0, `fracture` null, `fractureLinear` false, `rest`, `restStart`, `yield`, `breakBend` null), `anchorA` the world point, `anchorB` on body `b`, `torqueArm` its size squared. The version 1 world joint: every loader reads it, and the World's default `'legacy'` policy is that joint |
+| joint `worldAnchorPolicy` | `'inertial-hard'` only (`WorldJointOptions.policy`), on a world joint |
+| distance `strainLimit`, `damping` | above 0 (`DistanceOptions.strainLimit`, `damping`), with a finite stiffness, on particle or world-point ends. The rest length is the element's own `rest`, as for every distance element: a load never re-measures it from where the particles are |
+| element `type: 'bending'` | `{ particles: [edge, edge, opposite, opposite], stiffness, damping?, weights? }` (`addBending`): four different particles of one set; `weights` `{ K: [4], c }` are the f32 weights of the shape it was added in (`BendingOptions.weights`, new and opt-in), absent when the particles' positions give them to the bit |
+| element `type: 'aero'` | `{ particles: [3], drag? }` (`addAero`): three different particles of one set; `drag` absent: 1 |
+| `wind` | `{ velocity, gust, pressure, up? }` (`World.wind`), only with aero elements; `up` only for zero gravity, and only when not +y (STE-3736) |
+
+- **Cloth is elements.** `addCloth` builds particles, distance constraints (stretch with its strain limit and damping,
+  cross springs, tethers), bending and aero elements, and pin or skin attachments; describe writes those, its paint
+  and build options already resolved into them. Nothing refers to the geometry, so no per-vertex map is referenced.
+- **Bending weights.** A cloth described mid-run bends about the shape it was made in: describe writes a bending
+  handle's weights for all its elements unless the described positions give every one of them to the bit (a cloth
+  never stepped, so it stays compact), and the loader passes them as `BendingOptions.weights`.
+- **One call per run.** The solver sizes its colouring by each `addBending` and `addAero` call's elements, so the
+  loader makes one call per run of consecutive bending elements on one set with the same stiffness, damping and
+  weights stated in all or none (aero: the same drag), not one per element. A cloth's elements are such runs, so a
+  loaded cloth steps bit for bit as the one built by hand. Two adjacent handles of the same set and parameters merge
+  into one call, which can colour differently when the merged graph has a higher degree.
+- **Orders.** World joints come after the other constraints, placed ones by slot (a step places world joints after
+  its other joints, whatever order they were added in). Bending, then aero elements follow the distance elements
+  and attachments, each kind in the order placed (a step places each kind together).
+- **Loaders.** The World loader runs all of it; the CPU reference, `avbd-gpu-3d` and Rapier refuse the version 4
+  fields by name (`bodies[0].sensor`, `constraints[1].worldAnchorPolicy`, `elements[7].type (bending)`, `wind`).
+  The World loader also refuses, by name, an element whose particles are in two sets and a constraint on the world
+  that is not a world joint.
+- **Tests.** `tests/scene-spec-world-elements.test.ts` (validation, versions, refusals, describe → load → describe,
+  weights) and `tests-gpu/world-load-elements.gpu.test.ts` (a sensor, two world joints and a flag with every
+  element kind, in gusty wind, described and loaded from JSON: 240 steps bit for bit against the World built by hand;
+  mid-run, the weights are written and describe → load → describe repeats).
+
+What describe still refuses, and why none of it is authored content a spec should hold as it stands:
+
+| Gap | Why |
+|---|---|
+| self-colliding particle sets | Self-collision has no public per-set API (`setSelfCollision` and `excludeWhileHeld` are internal, used by `addCloth`), so a loader of public calls could not make it. A follow-up adds the call and its exclusion list |
+| the gust phase | Gusts are timed by the World's step count (`params.step × dt`), which a load restarts at 0: a World described mid-run feels its gusts from their start again. Carrying it is one integer, the step count, which the loader would also need a way to start the counter at; the phase also depends on `dt`, a trial setting |
+| `particleMarginFraction`, `particleIterations`, other `WorldOptions` | Solver settings of the World, as `dt` and `iterations` are (a spec holds no solver settings) |
+| SDF collisions, body pools | Built from fields and reserved capacity, not bodies: the World loader builds neither |
+| standing forces, unapplied impulses, `moveTo` | Commands in flight, not state |
+| disabled bodies, joints and elements; removed slots | Toggles and holes: a spec's entities exist and act, numbered with no gap |
+| a yielded plastic joint; a position-motor hinge past ±π | The World cannot start one bent, or whole turns off its target |
+| meshes and heightfields without an asset id; compounds not made by `addCompound` | No asset or parts to name |
+| distance elements between two world points, or with no particle end | The World's distance constraints need a particle end |
+

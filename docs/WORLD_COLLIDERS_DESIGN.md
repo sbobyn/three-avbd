@@ -242,6 +242,14 @@ through is let go rather than pushed back through the wrong face. Closed level g
 walls with backs) is the target. `doubleSided: true` makes every triangle collide from the side the
 reference point is on, for open geometry (single-quad walls, foliage cards, ramps without undersides).
 
+*Heightfields, since 2026-12-04 (STE-3730, lead-authorised default; `solidHeightfields: false` restores
+the rule above):* a heightfield has no back to approach, so against its triangles a box or hull keeps
+colliding until its centre is past its half diagonal and a capsule until past its half length plus
+radius (spheres and particles keep their radius). A thin part that a landing put past its smallest half
+extent in one step was let go for good and carried through the ground by its tipping body (the compounds
+page's losses: docs/FINDINGS.md 2026-12-04 "Compounds sink through terrain"). A part wholly under the
+surface meets no triangle and still falls. Meshes are unchanged (`wgsl-solid-heightfields.ts`).
+
 **Manifold reduction** (inside `geometryContacts`, per geometry pair):
 1. Each tested triangle gives up to 8 points and one normal (the face normal, or a feature normal on
    an active feature).
@@ -1669,6 +1677,18 @@ FINDINGS "Compound hull vertex contacts"; usage: API.md "Compound hull vertex co
 - **Next in WC-10:** native hull bodies alongside compounds, with the mixed pile's step time measured before the
   refusal is lifted.
 
+### 2026-12-04, STE-3343: WC-10, native hulls beside compounds
+
+Source: branch `ste-wc10-native-hulls-compounds` (`main` at `f56a773`, merged with `ea46e4c`). Measured values:
+FINDINGS "Native hulls beside compounds"; usage: API.md "Native hulls beside compounds".
+
+- **Built.** A native hull body meeting a compound collides as a hull piece of the hull part variant (§3's "the other
+  body whole", now as its hull); World no longer refuses them together. Capsule parts still never meet hulls.
+- **Parity.** Bit-identical to the one-part compound of the same hull, with the policies off and with the defaults.
+- **Cost, accepted (lead, 2026-12-04).** A half-native pile steps 6-14% slower than the all-compound form; one-part
+  compounds are the faster way to mix hulls with compounds today. Not built: routing native hulls through the compound
+  path whenever compounds are present (see the PR's follow-ups).
+
 ### 2026-12-04, STE-3343: WC-12 (CCD first slice: speculative rigid contacts against fixed shapes)
 
 Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main` at `bff294c`.
@@ -1836,6 +1856,11 @@ as the owner's lead approved it:
 
 A wall moving into a resting 0.5 m box pushes it up to 20 m/s and passes over it at 40 m/s (0.67 m a step). Mesh,
 thin box and thick box walls behave the same, with CCD or without it.
+
+Since STE-3734 (2026-12-04, branch `ste-3734-ccd-moving-fixed`), pads against a fixed body use the sweep relative to
+that body's surface, and a fast fixed body in the grid widens findPairs' walk. With `ccd: true`, mesh, box and hull
+walls push the box at 40 and 100 m/s. API.md, "Moving fixed bodies", has the details, and FINDINGS 2026-12-04
+"Continuous collision against moving fixed bodies" the figures.
 
 **Acceptance.**
 

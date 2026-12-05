@@ -50,6 +50,8 @@ export {
   J_REST_START,
   J_YIELD,
   J_BREAK_BEND,
+  // A fixed joint's pull threshold (N; rA.w, above 0 only when set: STE-3338, wgsl-joint-pull.ts)
+  J_PULL,
   // Joint-table types in joint info's first word, and the distance element's single-lane fields
   // in the same 40-float record (layout.ts T_DISTANCE; DISTANCE_RECORD below)
   T_JOINT, T_SPRING, T_DISTANCE,

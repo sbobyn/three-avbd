@@ -377,6 +377,68 @@ export function placeCompound(compound: Pick<ComposedCompound, 'centerOfMass' | 
   return { position: [position[0] + c[0], position[1] + c[1], position[2] + c[2]], rotation: qnorm(qmul(q, compound.rotation)) };
 }
 
+/**
+ * The turn of a compound's parts frame for a body turned by `rotation` (placeCompound's inverse: the body's turn
+ * less the principal frame's), and the offset placeCompound adds to that frame's position for it (the centre of
+ * mass turned, computed as placeCompound computes it). For `world.describe()` (STE-3733).
+ */
+export function compoundFrame(compound: Pick<ComposedCompound, 'centerOfMass' | 'rotation'>, rotation: ArrayLike<number>): { rotation: Quat; offset: Vec3 } {
+  const q = qnorm(qmul([rotation[0], rotation[1], rotation[2], rotation[3]], qconj(compound.rotation)));
+  return { rotation: q, offset: qrot(qnorm(q), compound.centerOfMass) };
+}
+
+/** A part as a compound was given it, with its density and friction resolved: what `world.describe()` writes (STE-3733). */
+export interface GivenPart {
+  shape: ChildShape;
+  position: Vec3;
+  rotation: Quat;
+  /** A box's full widths. */
+  size?: Vec3;
+  /** A sphere's or capsule's radius, and a capsule's half length. */
+  radius?: number;
+  halfLength?: number;
+  /** A hull part's hull (the one built from its points, when it was given points). */
+  hull?: HullShape;
+  density: number;
+  friction: number;
+}
+
+/** What a compound body keeps of how it was added, for `world.describe()` (STE-3733). */
+export interface CompoundGiven {
+  parts: readonly GivenPart[];
+  /** The parts frame's pose as given (undefined: the default). */
+  position: Vec3 | undefined;
+  rotation: Quat | undefined;
+  /** The composition's centre of mass and principal turn (placeCompound's). */
+  centerOfMass: Vec3;
+  principal: Quat;
+  /** The body's pose as it was added (set after it is): while the body is there, describe writes the pose as given. */
+  at: { position: Vec3; rotation: Quat } | null;
+}
+
+/** The parts and pose a compound was given, resolved and copied (`composed` from these parts, for the hulls built from points). */
+export function compoundGiven(parts: readonly CompoundPart[], composed: ComposedCompound, defaults: { density?: number; friction?: number }, position: ArrayLike<number> | undefined, rotation: ArrayLike<number> | undefined): CompoundGiven {
+  const copy = <T extends number[]>(v: ArrayLike<number>): T => Array.from(v) as T;
+  return {
+    parts: parts.map((p, i): GivenPart => ({
+      shape: p.shape,
+      position: p.position ? copy<Vec3>(p.position) : [0, 0, 0],
+      rotation: p.rotation ? copy<Quat>(p.rotation) : [0, 0, 0, 1],
+      ...(p.shape === 'box' ? { size: copy<Vec3>(p.size) } : {}),
+      ...(p.shape === 'sphere' || p.shape === 'capsule' ? { radius: p.radius } : {}),
+      ...(p.shape === 'capsule' ? { halfLength: p.halfLength } : {}),
+      ...(p.shape === 'hull' ? { hull: composed.children[i].hull! } : {}),
+      density: p.density ?? defaults.density ?? 1,
+      friction: p.friction ?? defaults.friction ?? 0.5,
+    })),
+    position: position ? copy<Vec3>(position) : undefined,
+    rotation: rotation ? copy<Quat>(rotation) : undefined,
+    centerOfMass: copy<Vec3>(composed.centerOfMass),
+    principal: copy<Quat>(composed.rotation),
+    at: null,
+  };
+}
+
 // --- Packed child records ---------------------------------------------------------------------------
 
 /** What `unpackCompoundRecord` reads of a child: everything is as f32 stored. */

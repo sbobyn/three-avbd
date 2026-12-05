@@ -102,6 +102,12 @@ const MAIN = '8e183eb633e5b3117514ff8f6bb14634d28c79d5749965966fb3ebcc7c6b9432';
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT = '33216a85a9bee9461e9ee69cc5d7e769f7797147505d165f50d0c0dda6c10fde';
 
+// 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The pins
+// above are now those of its opt-out (HOLD, asserted to reproduce them exactly); REWIND is the default World's, whose
+// guard also rewinds colours and contacts.
+const HOLD = { contactOverflowGuard: 'hold' } as const;
+const REWIND = 'ce8fda391986b504c089112614ad15cbb93a54d8f1232327cf25ea9c88885d80';
+
 test('aero is a variant: the default modules hold none of it; its rewrites apply once after bending, and refuse other modules', () => {
   const marks = ['T_AERO', 'addAeroRows', 'aeroWindAt'];
   const none = (code: string) => marks.every((m) => !code.includes(m));
@@ -130,10 +136,12 @@ test('aero is a variant: the default modules hold none of it; its rewrites apply
 });
 
 test('addCloth without aero (absent or false) makes, writes, compiles and dispatches what origin/main did', async () => {
-  assert.equal(sha((await scenario({}, OPT_OUT)).log), MAIN);
-  assert.equal(sha((await scenario({ aero: false }, OPT_OUT)).log), MAIN);
-  assert.equal(sha((await scenario({})).log), DEFAULT);
-  assert.equal(sha((await scenario({ aero: false })).log), DEFAULT);
+  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD })).log), MAIN);
+  assert.equal(sha((await scenario({ aero: false }, { ...OPT_OUT, ...HOLD })).log), MAIN);
+  assert.equal(sha((await scenario({}, HOLD)).log), DEFAULT);
+  assert.equal(sha((await scenario({ aero: false }, HOLD)).log), DEFAULT);
+  assert.equal(sha((await scenario({})).log), REWIND);
+  assert.equal(sha((await scenario({ aero: false })).log), REWIND);
 });
 
 test('addCloth with aero: the aero modules and one T_AERO record per triangle, with its third particle and drag', async () => {
@@ -256,4 +264,31 @@ test('aero composes with the position-precision variant (STE-3701): its rewrites
     assert.equal(code.split('fn addAeroRows(').length, 2);
     assert.ok(code.includes('fn transferLo('));
   }
+});
+
+test('World.wind.up (STE-3736): the aero frame while gravity is zero; with gravity, up stays against it', async () => {
+  const up = (w: World) => w.solver.params.up.map((v: number) => v + 0);
+  // Made with gravity, then set to zero: the wind's up (default +y), not the gravity it had
+  const world = await World.create({ device: fakeDevice(), maxBodies: 4, gravity: [0, 0, -9.81] });
+  assert.deepEqual([up(world), world.wind.up], [[0, 0, 1], [0, 1, 0]]);
+  world.gravity = [0, 0, 0];
+  assert.deepEqual(up(world), [0, 1, 0]);
+  // Set while gravity is zero: scaled to unit length and taken at once; the getter gives it back
+  world.wind = { up: [0, 0, 2] };
+  assert.deepEqual([up(world), world.wind.up], [[0, 0, 1], [0, 0, 1]]);
+  // Gravity back: up against it, whatever the wind's; and the wind's up again at zero
+  world.gravity = [3, 0, 0];
+  assert.deepEqual(up(world), [-1, 0, 0]);
+  world.wind = { up: [0, 1, 1] };
+  assert.deepEqual(up(world), [-1, 0, 0]);
+  world.gravity = [0, 0, 0];
+  assert.deepEqual(up(world), [0, 1 / Math.SQRT2, 1 / Math.SQRT2]);
+  // Refused, changing nothing
+  for (const bad of [[0, 0, 0], [1, 2], [0, NaN, 1], 'up'] as Any[]) assert.throws(() => (world.wind = { up: bad }), /World\.wind: up is three finite numbers, not all zero/, String(bad));
+  assert.deepEqual(world.wind.up, [0, 1 / Math.SQRT2, 1 / Math.SQRT2]);
+  world.destroy();
+  // A World made with zero gravity starts as one set to it
+  const zero = await World.create({ device: fakeDevice(), maxBodies: 4, gravity: [0, 0, 0] });
+  assert.deepEqual(up(zero), [0, 1, 0]);
+  zero.destroy();
 });

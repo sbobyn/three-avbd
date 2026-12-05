@@ -110,7 +110,7 @@ test('the hash follows the content, not the key order', () => {
   const moved = structuredClone(spec);
   moved.bodies[moved.bodies.length - 1].position[2] += 1e-9;
   assert.notEqual(sceneHash(moved), hash);
-  assert.notEqual(sceneHash({ ...spec, gravity: spec.gravity + 1 }), hash);
+  assert.notEqual(sceneHash({ ...spec, gravity: (spec.gravity as number) + 1 }), hash);
 });
 
 test('validation rejects what this version cannot read', () => {

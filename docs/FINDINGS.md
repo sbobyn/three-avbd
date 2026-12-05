@@ -2,6 +2,788 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Continuous collision against moving fixed bodies: mesh, box and hull walls push a resting box at 40 and 100 m/s; no measurable cost when nothing fixed moves fast (STE-3734)
+
+Source: branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`, merged with `main` at `fabd74a`. M4 Max, Dawn
+(`apple · metal-3`) only; nothing here is for the M1 or the GTX 1080. Part of `ccd`, still off by default (docs/API.md
+"Moving fixed bodies"). Tests: `tests-gpu/ccd-moving-fixed.gpu.test.ts`, whose header states the bounds.
+
+**What was built.** Every CCD pad against a fixed body now uses the other body's motion relative to that body's
+surface: velocity less `v_j + ω_j × (p_i − p_j)`, and a turn term for the fixed body's spin across it. A moving fixed
+body is not a mover. A fast fixed body in the grid marks the cells it crosses (`C_STAGED` bits 27-30, at most 2 a
+level), and `findPairs` widens its walk at that level by the mark. With no fixed body moving, every pad is the same
+number as before. The pour's manifold and contact counts below are identical with and without the change.
+
+**Before.** With `ccd: true` a wall moving into a resting 0.5 m box pushed it up to 20 m/s and passed over it at
+40 m/s (0.67 m a step), the same as without CCD (WC-11).
+
+**Bounds and results** (dt 1/60, 10 iterations; worst is the box's hindmost corner less the wall's front over the steps):
+
+| Case | Bound | Measured with `ccd: true` | Without |
+|---|---|---|---|
+| Mesh, 2 cm box, 1 m box, 2 cm hull walls standing on the ground, 40 and 100 m/s, 6 m of travel | worst ≥ −20 mm; centre ≥ 0.2 m ahead at the end; turn < 5°; height within 2 cm | −10.0 mm all; 0.246 m (40), 0.278 m (100); 0.0°; 0.247 m | passed: centre 3.0-3.7 m behind |
+| The same walls with their lower edge 2 cm up, 40 m/s | as above | −10.0 to −12.1 mm; 0.246-0.258 m; 0-2.1° | — |
+| Head-on: box at 40 m/s into the wall at 40 m/s (1.33 m a step relative) | worst ≥ −20 mm; ≥ 0.2 m ahead; turn < 30° | −10.5 to −15.4 mm; 0.302-0.322 m; 8.2-14.6° | — |
+| 0.2 m fixed cube at 40 m/s in the grid, 40 starting distances 0.2-1.2 m | worst ≥ −20 mm | −11.6 mm | (marks taken out: 26 of 40 passed) |
+| Fixed arm spun at 10 rad/s (13 m/s at a 0.3 m box, 1.34 m out) | centre stays ahead of the arm's line | 0.042 rad ahead at the least | 0.424 rad behind |
+
+**Limits, measured in scratch runs, not asserted.**
+- A wall whose lower edge is above the ground trips the box at high speed. The ground's static friction holds the
+  base while the wall pushes higher up.
+  - With the edge 2 cm up the box turned 20-25° at 60-70 m/s and 5.5° at 80 m/s.
+  - At 100 m/s with the edge 10-20 cm up it turned over and was pressed into the ground, its centre ending 0.5-0.7 m
+    behind the wall's front: it passed under.
+  - With ground friction 0 none tripped (0.1°), and with the edge on the ground none at any speed.
+  - The 2 cm box wall tripped less than the mesh and hull walls (2.6° at 100 m/s with the edge 10-20 cm up). In its
+    box-box pair the grown body is the fixed one, so the contacts are at the mover's own corners, down to its base.
+- A spun fixed body pushes deep into what it meets before moving it, with or without CCD.
+  - At 5 rad/s without CCD the arm's line came within 6 cm of the box's centre (touching is 17.5 cm).
+  - At 20 and 30 rad/s with CCD the box fell 0.07 and 0.31 rad behind the arm's line, and was thrown outward.
+  - This looks like the solver's response to a rotating kinematic pusher rather than a missed pair, and is not
+    studied here.
+- Not measured: a body asleep in a fast fixed body's path (sleep wakes islands a moving fixed body probes; whether
+  that comes in time at 40 m/s is untested).
+
+**Cost** (`scripts/ccd-cost.ts 4.8 5 mesh,platform10k`, the new `platform10k` scene being scripts/kinematic-mesh-scale.ts'
+10,000-box moving mesh platform, moved by `moveTo` at up to 1.6 m/s). Off and on stepped interleaved in one process;
+the median ms a step of 15 batches of 30. Each run was alone on the GPU (no other node test, script or bench).
+
+| Scene | `main` at `749b37a`: off / ccd | This branch: off / ccd |
+|---|---|---|
+| WC-6 mesh pour, falling | 5.712 / 5.721 (1.001) | 5.699 / 5.750 (1.009) |
+| WC-6 mesh pour, settled | 5.533 / 5.414 (0.978) | 5.525 / 5.432 (0.983) |
+| 10,000 boxes on the moving mesh platform | 1.306 / 1.326 (1.015) | 1.302 / 1.313 (1.008) |
+
+The change costs nothing measurable here: the on-to-off ratios moved by under 1%, within the batches' spread. No
+fixed body moves faster than `minSpeed` in these scenes, so nothing is marked. The only extra work is a fixed body's
+two velocity loads at each padded pair and one counter load a probe. An earlier run of the branch overlapped another
+agent's GPU work (1.9 ms a step on the platform, off and on alike) and was discarded.
+
+## 2026-12-04 — Compounds sink through terrain: one part let go by the one-sided thickness; heightfields now keep a part until all of it can be behind the triangle (default, `solidHeightfields: false` restores the rule of before) (STE-3730)
+
+Source: branch `ste-3730-compound-sinking` from `main` at `ea61d28`. Measured on Dawn (`apple · metal-3`), M4 Max;
+nothing here is for the M1 or the GTX 1080. Code:
+[`wgsl-solid-heightfields.ts`](../src/avbd3d/gpu/wgsl-solid-heightfields.ts); API: [API.md](API.md) "Solid
+heightfields". Default behaviour changes for boxes, hulls and capsules (bodies and compound parts) on heightfields;
+lead-authorised, 2026-12-04.
+
+**The cause.** A triangle is one-sided: it lets a shape go once the shape's centre is more than `thickness` behind its
+plane (so a body that passed through is not pushed back out of the wrong face). `thickness` is the shape's smallest
+half extent capped at 10 cm, a capsule's radius: 4-5 cm for a chair's leg or a table's top. A part landing at
+3-7.5 m/s (5-12 cm a step at 1/60) can put its centre past that in one step. The triangle lets it go, for good, and its
+body then tips about its other parts and carries it slowly through the ground. Traced step by step (a scratch
+diagnostic reading every compound every step, on `main` before `ea61d28`), every compound the page's pour lost went
+this way, with or without CCD:
+
+- held steps are not it: with contact storage pre-sized (no overflow, nothing held) or with the rewinding guard, the
+  same compounds are lost (2,000: body 1227 in all three; 10,000: the default's 5 are among the 8 lost pre-sized);
+- CCD is not it: its threshold is the centre's speed (4.8 m/s at 1/60, `CCD_SWEEP` 0.08 / dt) and it does not see a
+  part swung down by its body's turn. The pour's 2,000 lose none with CCD at 1 m/s, but 10,000 still lose 1-3 with
+  `ccd: true`;
+- the 0.1-4.2 m/s at which "Continuous collision, second slice" read them sinking (every 5 steps) is the body tipping
+  afterwards, not the landing. That entry's "deep-contact recovery, not tunnelling" is corrected there.
+
+**The change.** Against heightfield records only, `thickness` is the shape's own extent: a box's or hull's half
+diagonal (of its box), a capsule's half length plus radius. A heightfield has no back to approach (it is the ground),
+so the only shapes this keeps that the old rule let go are ones still crossing the surface. Meshes keep the old rule
+(they have backs; a body inside a closed mesh must stay free), and so do spheres and particles (their radius is their
+extent). A part wholly under the surface meets no triangle under either rule and still falls. The geometry module
+gains one `select` on the record's kind in each box, hull and capsule routine; every module without heightfields, and
+every module with `solidHeightfields: false`, is byte for byte as before (`tests/solid-heightfields-variant.test.ts`,
+pins of before and of the default in `tests/heightfield.test.ts`, `tests/compound-variant.test.ts` and the new test).
+
+Bounds stated before running: the existing heightfield tests keep their bounds; the new scenarios' bounds are in the
+header of `tests-gpu/solid-heightfields.gpu.test.ts` and below. One was changed after the first run (marked).
+
+**The oracles** (`tests-gpu/poly-oracle.ts`, the capsule test's own) follow the new rule, with the old one selectable;
+case 2 of each runs both, the World with and without `solidHeightfields: false`:
+
+| | default | `solidHeightfields: false` |
+|---|---|---|
+| boxes and hulls on a bumpy field with holes: touching agrees with the f64 oracle | 2,404 of 2,404 | 2,404 of 2,404 |
+| capsules: touching agrees with the f64 oracle | 2,939 touching, 0 differ | 2,844 touching, 0 differ (and as a static mesh) |
+
+**Where a larger thickness could push a body wrongly** (`tests-gpu/solid-heightfields.gpu.test.ts`; box, capsule and
+hull each, both rules):
+
+- holes: dropped over a hole, all three fall through (y −19.28 after 2 s); resting across a hole's rim with the centre
+  5 cm on the solid side, they move 2.2e-7 to 2.3e-5 m in 2 s (bound 5 mm); with the centre over the hole they tip in,
+  never rising (0 m/s; bound 0.2) and no faster than free fall from where they started plus 0.5 m/s. Bit for bit the
+  same under both rules.
+- cliffs of 1 m and 0.3 m over one 0.5 m cell: at the foot against the cliff and on the top by the edge, all move under
+  2.3e-6 m in 2 s (bound 5 mm), at rest (bound 1 cm/s), and end 0 m from where the old rule leaves them (bound 1 mm).
+- a 4 m slab dropped on rolling hills: fastest 2.453 m/s under both (bound: at most 0.1 m/s above the old rule's); final
+  poses 0 m and 1.8e-17 rad apart (bounds 2 cm, 0.02 rad).
+- what changes: a thin plate, capsule and hull tilted 20° across a flat field's surface with their centres 5 cm under
+  it. Default: pushed back up (rising at most 0.041 m/s; bound 1 m/s), centres −0.6, −1.1 and −0.6 mm after 2 s.
+  `solidHeightfields: false`: let go, −19.83 m. The first bound, centre above the surface after 2 s, failed at −0.6 mm:
+  the slow push-out of a deep contact (below), which this does not touch; now at most 1 cm under.
+
+**The scale tests** (513² field, 524,288 triangles; bounds unchanged), the default against the module of before (the
+default constant flipped, one run each, `main` at `ea61d28`):
+
+| | default | before |
+|---|---|---|
+| 4,096 boxes and hulls: lost; deepest corner; 99th / 99.9th percentile | 0; 9.17e-3 m; 0.37 / 0.58 cm | 0; 9.17e-3 m; 0.37 / 0.58 cm |
+| 4,096 capsules: lost; deepest; 99th / 99.9th | 0; 4.73e-2 m; 1.32 / 3.17 cm | 0; 4.73e-2 m; 1.32 / 3.17 cm |
+| 4,096 spheres: lost; deepest | 0; 9.16e-3 m | (module not rewritten: identical) |
+
+Manifold and contact counts are equal too, so no drop put a centre past the old thickness (they land at under
+6.3 m/s, on shapes 10-50 cm across). Step times are in Cost below (single runs here: 3.562 against 3.261 ms for boxes
+and hulls, 1.495 against 1.515 ms for capsules, other GPU jobs not excluded).
+
+**The compounds page** (`tests-gpu/compounds-page.gpu.test.ts`, CCD off, three runs each on `main` at `ea61d28`):
+
+| pour | default | `solidHeightfields: false` |
+|---|---|---|
+| 2,000 for 10 s | 0, 0, 0 lost; deepest part point 22.2 mm | 1, 1, 1 lost; deepest 22.2 mm |
+| 10,000 for 3 s | 2, 2, 2 lost; deepest 194 mm | 5, 5, 5 lost; deepest 94.6 mm |
+
+- The runs are the same to the bit each time since the rewinding guard (`main` at `ea61d28`).
+- The deepest kept part point at 10,000 doubles (94.6 to 194 mm): parts the old rule let go, and counted lost, are
+  now kept, some of them deep.
+- The 2 lost at 10,000 are a different mechanism: kept, but too deep. Chair 9394, traced: falling at 9 m/s and
+  turning at 14.6 rad/s, two legs' centres go from 9-11 cm above the ground to 3-8 cm under it in one step. Under the
+  old rule (a leg's radius, 4 cm) the deeper one would be let go; now (0.23 m) it is kept, but the leg's lowest point
+  is 203 mm in, and it comes back out at about 1.5 mm a step (187 mm after 13 steps). The test counts a part 0.2 m
+  under the ground as lost at any read. That is the slow push-out of a deep contact, a follow-up below.
+- So the page's bound stays at 1 in 1,000 (the lead's condition: tightened to 0 only if three runs at each count gave
+  0).
+
+**Cost** (`scripts/solid-heightfields-cost.ts compounds,bodies,capsules 5 300 2000`: the default and the opt-out in
+turns, 5 rounds, 60 untimed then 300 timed steps waiting for the GPU every 10; every run waited until no other GPU job
+was running and none started during any of them):
+
+| scene | default | before | |
+|---|---|---|---|
+| compounds page pour, 2,000 | 4.101 ms | 4.114 ms | −0.3% |
+| 4,096 boxes and hulls on the 513² field | 2.183 ms | 2.154 ms | +1.3% (slower in all 5 rounds) |
+| 4,096 capsules on the 513² field | 1.102 ms | 1.103 ms | −0.1% |
+
+Medians of 5. The boxes' and hulls' +1.3% (0.02-0.04 ms a step) is the `select` and the record read in the poly routine.
+
+**Follow-ups, not in this change:**
+
+- the slow push-out of a deep contact: a part kept 10-20 cm in comes back at about 1.5 mm a step; parts of the pour
+  resting 26 mm in at 2,000 and 89 mm at 10,000 (read before this change). This is what the 2 lost at 10,000 are now.
+- table 5607 at 10,000, lost only with `ccd: true` (on `main` before `ea61d28`): its top sinks 50 mm a step from step
+  56 at 1.4-3 m/s; not yet traced.
+
+## 2026-12-04 — Speculative contacts for moving particle pairs (`particleCcd`): the 60 Hz cloth pile meets its bounds at 32 and 64 sheets, the fold at 60 Hz keeps apart, standing ragdolls through drop from 22 of 100 to 3; the tablecloth's fast pull loses more props (STE-3728)
+
+Source: branch `ste-3728-particle-ccd` from `main` at `e358da4`. M4 Max, Dawn (`apple · metal-3`) only; nothing here is
+for the M1 or the GTX 1080. Opt-in, off by default (docs/API.md "Particle CCD"). Numbers:
+`docs/measurements/particle-ccd-2026-12-04.json`. Other agents' GPU work ran beside some runs (recorded per run); it
+moves wall and GPU times, not the physics.
+
+**What was built** (the approved design): a pair with a dynamic particle whose relative travel this step is more than
+half the particle's radius gets a speculative contact at the step's start: found within that travel when closing,
+with D2-5's `c0x = (gap + margin)/(1 − α)`, so it pushes only if the step would close the gap. Bounds on the search:
+a 3 × 3 tube of at most `PCCD_TUBE` = 4 cells past the 27 along a probe's sweep, and at most `PCCD_CAP` = 8 padded,
+still-apart pairs a probe a step. Both cuts are counted (`readCounters().particleCcdReachCapped`, `particleCcdCapped`,
+cumulative). Neither number was tuned.
+
+**Bounds, stated before the first run, and what was measured** (r 16.1 mm in the pile; the grid's cell 32.3 mm):
+
+| Bound | Off | On | Held |
+|---|---|---|---|
+| Pile 32 sheets, 60 Hz × 20: closest pair 8–10 s ≥ r; height 0.8–1.2 | 15.9 mm; 0.76 | **17.8 mm; 1.04** | yes |
+| Pile 64 sheets, 60 Hz × 20: the same | 15.8 mm; 0.72 | **17.6 mm; 0.96** | yes |
+| Fold onto itself, 60 Hz: ≥ r − margin − 1 mm (14 mm, r 25 mm) at every sample | 10.0 mm | **31.5 mm** | yes |
+| Pile at 120 Hz × 10, option off: unchanged | 22.1, 22.0, 18.1, 17.8, 18.0 mm; 0.98, 0.93, 1.12, 1.00, 0.91 (4–64 sheets) | — | yes: the same as #263 to the digit |
+| 64 sheets at rest (10 s), 60 Hz: pairs with ≤ 2× without | 205,571 | 114,596 (0.56×) | yes |
+| Standing ragdolls, 60 Hz × 10: through at 10 and 100 (reported) | 1; 22 | 1; **3** | reported, not 0 |
+| Lying ragdolls, the page's 120 Hz × 30: none through, 10 to 450 | 0 (earlier runs) | 0 at 10, 50, 100, 200, 450 | yes |
+
+- **120 Hz with the option on** (4 to 64 sheets): closest pair 22.1, 21.9, 21.9, 21.8, 18.4 mm; height 0.95, 0.92, 0.89,
+  1.01, 1.02. All hold. At 16 and 32 sheets the closest pair rises 3.8 and 4.0 mm. The worst pair over the run (during
+  the landing, not bounded) rises at every count above 4 sheets.
+- **Worst over the whole 60 Hz run** (not bounded): 0.9 → 3.3 mm at 32 sheets, 0.4 → 0.7 mm at 64. Pairs still pass
+  deep during the landing, but the pile untangles: the closest pair is back above r and the height is right by 8 s.
+  The 60 Hz pile now ends the way a 120 Hz landing did in "The cloth pile at 60 Hz".
+- **Two sets and one set.** The pad applies to both: the fold is one sheet under `selfCollision`; the pile is 32 or
+  64 separate self-colliding sets; `tests-gpu/particle-ccd.gpu.test.ts` drops two sets crosswise from 1 m (closest
+  39.9 mm, r 25 mm). Padded pairs pass the same exclusions as any pair, checked before the pad's own tests:
+  collision groups, both particles in a self-colliding range, and the no-collide list.
+
+**The two counts** (the lead's addition; printed by every measurement script):
+- **Sweeps cut short: 0 in every run.** The tube walks 4 layers past the 27, so it reaches a sweep ending 5 cells away
+  (at least 129 mm, at most 161 mm, depending on where the particle sits in its cell). The design note's "130 mm" was
+  the guaranteed part. The 155 mm of "The cloth pile at 60 Hz" was how far a *pair* closed in a step. The tube follows
+  one particle's own sweep: the fastest sheets land at about 9.5 m/s, 158 mm a step, and no probe's sweep ended 6 or
+  more cells away. The other particle's motion is covered by the pad in the pair test, not by the walk.
+- **Pairs dropped by the cap: often.** 1,174,816 over 600 steps at 32 sheets and 3,220,463 at 64 (60 Hz), about 5,400
+  a step at 64; at 120 Hz 1,370 (4 sheets) to 664,773 (64). They are dropped during the landing, when a falling
+  sheet's particles each have far more than 8 particles of the sheet below within their travel. The bounds hold
+  anyway. The 8 kept are the first the walk meets, not the nearest. A larger cap was not tried
+  (no tuning to pass). The ragdolls and the tablecloth dropped none.
+
+**Cost** (`scripts/cloth-pile.ts 64 --profile`: after the 10 s, the median of 8 profiled steps; and with the option, one
+profiled step after each 0.5 s sample during the run):
+- **The page, 120 Hz × 10, settled:** GPU 7.67 and 8.26 ms a step with the option (two runs; a third 8.26), against
+  8.26 and 9.18 without (a third, 40.7, overlapped other work and is discarded); the earlier record was 8.39–8.59.
+  Collision rises from 1.05–1.51 to 1.38–1.57 ms; the solve falls (6.55–7.27 to 5.90–6.23) with fewer pairs (98,230
+  against 111,080 at 10 s).
+- **60 Hz × 20, settled:** 13.57 and 13.76 ms with the option against 18.68 and 18.48 without: the untangled pile has
+  114,596 pairs, the tangled one 205,571.
+- **During the landing** (one profiled step every 0.5 s, noisy): at 60 Hz, 13.8–17.0 ms in the first 4 s with the
+  option (peak 23.7 at 5 s), 20.1–27.1 without (after a first sample of 565.8 ms during storage growth). Peak pairs
+  199,772 with the option and 373,493 without. At 120 Hz, 6.1–8.7 ms with and 6.6–10.1 without in the first 4 s.
+- So on this scene the option costs nothing measurable and saves time at 60 Hz. Its extra broadphase work (pads, the
+  tube) is paid in collision, which is 15% of the step; the pairs it prevents are paid in the solve.
+
+**Standing ragdolls** (60 Hz × 10, the page's scene standing, `particleMarginFraction` 0.1): 22 of 100 through → 3; 1
+of 10 → 1. The lowest body centre against the cloth's surface rises from −388 mm to −105 mm at 100, and from −313 mm
+to −78 mm at 10. Not 0. The 10-ragdoll body through goes through in the first second either way, which a missing
+contact row does not explain alone; not investigated here. Neither bound counter fired.
+
+**Tablecloth, fast pull (16 tables, 6 m/s, 2 s, read every 2nd step; the lead's addition):**
+
+| Tethers | particleCcd | Largest edge strain | Far end peak / grip | Props off their table | Through the floor | Tipped |
+|---|---|---|---|---|---|---|
+| none (the page) | off | 180.6% | 2.12× | 372 of 480 | 0 | 357 |
+| none (the page) | on | 188.7% | 2.10× | **420** | 0 | 358 |
+| 0.02 | off | 86.1% | 1.11× | 366 | 0 | 343 |
+| 0.02 | on | 105.9% | 1.11× | **448** | 0 | 357 |
+
+- The overshoot is unchanged; strain rises 8 points without tethers and 20 points with them; more props leave their
+  table (48 and 82 more).
+- Neither count fired, so no pair was cut. The likely reading (not traced here): the cloth's fast particles now meet
+  the props' sides and bottoms through speculative rows that were not there before, so the cloth carries props it
+  used to slide under or through, and a tether or the strain limit then pulls against a padded row on a prop (the
+  higher strain with tethers).
+- Not bounded. The page should leave `particleCcd` off; a fast pull is where the option makes the cloth grip.
+
+**Recommendations** (decisions for the lead):
+- The pile page could run at 60 Hz × 20 with `particleCcd` for the same verdicts, at a lower GPU cost than 120 Hz ×
+  10 takes for two steps (13.6–13.8 against 2 × 7.7–8.3 ms a frame). Not changed here.
+- Keep it off by default: the tablecloth's fast pull changes, and standing ragdolls improve but do not reach 0.
+
+## 2026-12-04 — A fixed joint's pull in newtons cannot share the fracture word with a torque yield: it gets a word of its own (STE-3338)
+
+Source: branch `ste-3338-fixed-joint-pull` from `main` at `28f8fb5`. M4 Max, Dawn/Metal only; nothing measured on the
+M1 or GTX 1080. Question (lead, for three-destruction): can a fixed joint with `yieldTorque` keep its pull threshold in
+newtons in the one fracture word, since a yielding joint's angular rows are cut back to the yield every iteration?
+**No.** The cut-back applies only while the asked force is at or under the fracture word; past it the joint breaks.
+So with the pull's newtons in that word, the joint breaks on its angular force at the pull times the torque arm L,
+which grows with the bodies' size (L = |size_a + size_b|², 25 times bigger at 1 m than at 0.2 m).
+
+Rig (`tests-gpu/joint-pull.gpu.test.ts`): no gravity; a fixed cube and a free 1 kg cube (solid moments) held by a fixed
+joint at the free cube's centre, so a torque asks no pull; cubes of 0.2 m and 1 m; yield Y 2 N·m.
+- Quasi-static (torque growing 1 % a step), the single word with a 3 N pull: the 0.2 m joint broke unbent at
+  1.45 N·m (3 N × L = 1.44), 28 % short of its yield; the 1 m one bent at 2.04 N·m.
+- A sudden jump (0.9 Y for 40 steps, then 1,000 N·m for one step), the single word with a 50 N pull: the 1 m joint
+  broke, the 0.2 m one held. Jumps of 10 to 100 N·m broke neither: whether one iteration's asked force passes the
+  word depends on the penalties and inertia, so the break torque is size- and load-dependent, not a threshold.
+- With the pull in its own word (`J_PULL`, `rA.w`, read by an opt-in variant of the solve module), the same 0.2 m
+  joint bent at 2.02 N·m, and neither size broke in the jump. With Y 2 N·m, breakBend 0.5 rad and a 50 N pull at
+  both sizes: first bend at 2.020 and 2.040 N·m, tear at a bend of 0.527 and 0.500 rad, break at a pull of 50.30 N
+  at both.
+
+Decision: the lead's Option B. Fixed joints only (hinges and ball joints have no free word); no layout, binding,
+snapshot or descriptor change; default shaders byte-identical. Details and the accepted/refused table:
+docs/API.md "A pull in newtons beside torque thresholds".
+
+## 2026-12-04 — The rewinding overflow guard by default for sleep Worlds too (STE-3729)
+
+Source: branch `ste-3729-sleep-rewind-default` from `main` at `0618adf`. M4 Max, Dawn/Metal only; nothing measured on
+the M1 or GTX 1080. Lead decision: `World.create` on adaptive storage now makes `contactOverflowGuard: 'rewind'` with
+sleep too. `contactOverflowGuard: 'hold'` is the opt-out and compiles what a sleep World compiled before. Fixed storage
+keeps `'count'`. **Behaviour changes only for steps that overflow contact storage**, as for the World without sleep
+(the entry "The rewinding overflow guard by default, for Worlds without sleep" below).
+
+**Cost** (bound stated before measuring: within 2% of `'hold'` where no step is held). An adapted scratch bench (not
+committed): one World per variant made with `sleep: true`, stepped with the same calls and interleaved.
+- Scenes: `scripts/sleep-world.ts`'s pile, which falls asleep whole, at 10,000 and 99,856 boxes. Both Worlds start with
+  room for 6 pairs, 4 manifolds and 12 contacts a body, so that neither holds a step and both take the same steps.
+- **Settle**: every step from the build until the whole pile is asleep (step 3,750 and 3,120), each timed to the
+  queue's completion. Islands fall asleep throughout, so the last third is the mostly-asleep regime.
+- **Wake**: every body woken from the pile asleep whole (`solver.wakeAll`), and the wake step and the 9 after it timed.
+- Ratios are paired step by step, then the median is taken, which resists load spikes. Each scene ran in both orders
+  (`'hold'` first, then `'rewind'` first), because which World runs first changes repeated wakes (below).
+- Run on the M4 Max with no other GPU test process at either run's start, and at most 3 by its end.
+
+| Scene | default / `'hold'`, settle | last third | wake step (one each) | 9 steps after the wake | held | differing words |
+|---|---|---|---|---|---|---|
+| Sleeping pile 10,000 | 1.005, 1.007 | 1.004, 1.006 | 0.937, 1.047 | 1.012, 1.012 | 0 | 0 |
+| Sleeping pile 99,856 | 1.004, 1.006 | 1.003, 1.005 | 0.499, 1.020 | 1.000, 1.002 | 0 | 0 |
+
+Median ms a step: settle last third 2.80-2.84 (10k) and 9.69-10.14 (100k); after the wake 22.3-23.0 and 178-183. A pile
+asleep whole is not stepped at all, in either mode: host time only, 0.02-0.09 ms. The wake step is one sample per World,
+and so ranges widely: 25-27 ms (10k), and 194-199 ms (100k) apart from one 390 ms step under `'hold'`.
+
+Earlier, with the showcase piles made with `sleep: true` (mostly awake after 600 steps; blocks of 10 steps, interleaved)
+and the ragdoll pile (88% asleep): 1.010 (pile 10k), 1.002 (pile 100k), 1.001 (ragdolls), with no step held.
+
+**Held steps through a wake.** None in any scene, in either mode. Contact storage never shrinks (`adapt` only grows it;
+only the colour cap shrinks), so a pile that slept in its storage wakes in it. A wake can be held only when something
+else overflows at the same time. That is the case `tests-gpu/overflow-rewind.gpu.test.ts` builds: 3 steps held in either
+mode, runs repeating bit for bit under `'rewind'` and not under `'hold'`.
+
+**Contact storage on the largest sleep scene** (the 14.5 MB against 8.4 MB of the dense block in the entry below). The
+sleeping pile of 99,856 boxes at default storage held 3 steps while built, in either mode, and grew to the same
+capacities in both: 399,428 pairs, 194,964 manifolds, 815,644 contacts (49.8 MB at 64 bytes a contact). So the bound
+that overshot on the dense block did not overshoot here. I did not read which overflow bits those steps set. With room to
+start (6 pairs, 4 manifolds and 12 contacts a body) it held none: 1,198,284 contacts, 73.1 MB, in both. The ragdoll pile
+of 1,000 (sleep): 64,288 contacts, 3.9 MB, in both. None of these shrinks back.
+
+**At default storage, the two modes' runs differ**: each held 3 steps while building the sleeping pile, and from there
+`'hold'`'s run depends on which records fit those steps (283,789 differing body words at the 10k pile's end, 2,196,637
+at the 100k's). In that run the 100k pile under `'rewind'` was asleep whole at step 4,000, while under `'hold'` 1,223 bodies
+were still awake. That is one run each, of a chaotic pile, so it is not a measured difference between the modes.
+
+**Re-recorded** (as the lead set out): no hash pin changes. A sleep World's guard is not in any pinned fingerprint. Two
+composition cases in `tests/sleeping-gpu-host.test.ts` (each compares a sleep World's host log with the World without
+sleep) now run under `'hold'` as before and again with each World's default. Asking for `'rewind'` reproduces the default
+sleep World exactly. One row of the modes case in `tests-gpu/overflow-rewind.gpu.test.ts` (`{ sleep: true }`) now
+expects `'rewind'`, with the old row in a dated comment. No fixture regenerated, no behavioural bound edited.
+
+**The island-edge return is still reasoned, not measured.** It is the second sleep fix (the entry "The rewinding overflow
+guard with sleep" below). Its case needs a held step whose own manifold count (which sizes the indirect edge pass) is
+below last step's list length. That requires a pair overflow in which the pairs that fit make fewer manifolds than last
+step had. I did not reach it:
+- In the wake test the held count exceeds last step's.
+- I tried a scene with a large sleeping block and then a grid of boxes written far away, so that the grid's broadphase
+  pairs would make no manifolds. At 0.53 m spacing every grid pair touched (0.03 m gaps are within the contact margin).
+  At 0.6 and 0.7 m the grid made no pairs. Writing so many bodies also woke the whole scene.
+- Reading the pass: on a held step its only effect that lasts is a wake (`flagWake`). Island unions and the S_HELD and
+  S_DEEP flags feed only the sleep criterion, which a held step skips. Every wake a rewound record could raise was
+  raised at the last step that was not held, or is raised again by `probeMovers`. So I expect its coverage to depend on
+  timing while the state does not.
+The return stays, with that stated.
+
+**Not the guard: repeated wakes depend on which World runs first.** Let the piles fall asleep again after a wake (30 to
+570 steps) and wake them again, and two Worlds made alike diverge. This happens with `'hold'` against `'hold'` and with
+`'rewind'` against `'rewind'`, in the same way: 232,875 differing body words at the 10k pile's end in both. It also
+happens with one body kept awake, so the quiet skip is not the cause. The World stepped first pays 16 to 29 ms a step for
+the 10 steps after each such wake, the other about 3.5 ms. Their counters (pairs, manifolds, contacts, colours, sleep
+counts) were equal at every round. Cause not found; it predates this branch. The wake rows above use only the first
+wake, before any re-sleep.
+
+Limits: one machine. The 10k and 100k piles are one seeded scene each. The wake step is a single sample per run.
+
+## 2026-12-04 — The cloth pile script now paces each frame on the GPU, as a page does: held steps fall from up to 146 of 600 to 17 at most; every verdict stays the same (STE-3728)
+
+Source: branch `ste-3653-cloth-pile-yield` from `main` at `749b37a` (`contactOverflowGuard: 'rewind'` by default), rebased
+onto `6df1d1d`. M4 Max, Dawn (`apple · metal-3`) only. Numbers: `docs/measurements/cloth-pile-paced-2026-12-04.json`.
+
+**Why.** "The cloth pile at 60 Hz" found that `scripts/cloth-pile.ts` held a quarter of a 60 Hz run's steps.
+- The World grows contact storage only when its counter readback resolves. That needs the GPU to reach the readback
+  and the event loop to turn.
+- The script queued 30 frames back to back between reads, so the overflow guard held steps until the next await.
+- Yielding to the event loop alone (`setImmediate`) was not enough: the queue stayed ahead of the GPU, and the 32-sheet
+  run still held 133 of 600 steps (in the JSON as `yield-setImmediate`).
+- Each frame now waits for the GPU queue (`onSubmittedWorkDone`), as a page's frames are paced, and held steps are
+  recorded. `--no-yield` gives the old loop.
+
+**Before → after** (closest pair over 8–10 s, the bound r = 16.1 mm; median height over the box, the bound 0.8–1.2;
+steps held):
+
+| Sheets | 120 Hz × 10 (the page) | 60 Hz × 20 |
+|---|---|---|
+| 4 | 22.1 → 22.1 mm; 0.98 → 0.98; 0 → 0 | 19.7 → 19.8 mm; **1.32 → 1.32**; 0 → 0 |
+| 8 | 22.1 → 22.0; 0.93 → 0.93; 0 → 0 | 19.3 → 19.4; 1.15 → 1.18; 38 → 8 |
+| 16 | 18.1 → 18.1; 1.12 → 1.12; 72 → 4 | 16.0 → 17.1; 0.96 → 0.97; 93 → 14 |
+| 32 | 17.3 → 17.8; 1.01 → 1.00; 65 → 5 | **15.2 → 15.9**; **0.77 → 0.76**; 146 → 17 |
+| 64 | 17.2 → 18.0; 0.91 → 0.91; 139 → 0 | **14.4 → 15.8**; **0.70 → 0.72**; 133 → 7 |
+
+- **The page's rows hold either way**, and every verdict is the same as before. At 60 Hz, 32 and 64 sheets still miss
+  both bounds, and 4 sheets misses height. That is the landing tangle, which the speculative-contact work addresses.
+- The closest pairs at 60 Hz rise by 0.7 to 1.4 mm with fewer steps frozen.
+- Held-step counts depend on GPU timing (other agents' GPU work ran beside some runs), so they vary between runs.
+  The pile's physics does not.
+
+## 2026-12-04 — Particle iterations apart from rigid ones (`particleIterations`): the running capes reach 2.68% at +77% instead of +106%; the ragdolls on cloth need the cloth's 30, and keep their bound with 10 rigid iterations up to 200 ragdolls at 63% of the cost (STE-3653)
+
+Source: branch `ste-3653-split-iterations` from `main` at `bfee84a`. Measured on Dawn (`apple · metal-3`), M4 Max;
+nothing here is for the M1 or the GTX 1080. Recorded: `docs/measurements/split-iterations-2026-12-04.json`.
+Code: [`wgsl-split-iterations.ts`](../src/avbd3d/gpu/wgsl-split-iterations.ts), `SolveStage3D.encode`; API:
+[API.md](API.md) "Particle iterations".
+
+What it is: `World.create({ particleIterations })` (opt-in) gives the particle solve its own iteration count;
+`iterations` then counts the rigid bodies'. One loop runs the larger count. An iteration past one kind's count runs that
+kind's primal passes only, and updates only the rows with a dynamic body of that kind (a row with neither keeps
+what the last full iteration left, so its multiplier does not keep growing on an unchanged constraint). Equal or absent
+counts encode the default calls, and the split duals compile only at the first unequal step
+(`tests/split-iterations-variant.test.ts`). A rigid stack apart from a cloth is bit for bit the same with 10 or 30
+particle iterations, and the cloth with 10 or 30 rigid ones (`tests-gpu/split-iterations.gpu.test.ts`).
+
+Bounds stated before running: each scene's own. Running capes: the peak cape strain after the first second ≤ 3%, with
+pins, depth and inside as the walking bounds (`scripts/running-capes.ts`). Ragdolls on cloth: finite, within 50 m, no
+overflow, no body through at any read (`scripts/ragdoll-cloth.ts`). Cost against the all-30 setting.
+
+Cost: `scripts/split-iterations.ts` takes the settings in turns on one World, in windows of 20 steps over 10 rounds.
+Other agents' GPU work ran beside it at times, but it slowed every setting alike. Each cost below is the median ms a
+step from two runs.
+
+Running garment crowd (16 running for strain, 64 for cost):
+
+| Rigid / particle iterations | Capes after 1 s (steps over 3% of 120) | Skirts | ms/step, 64 running | of 30/30 |
+|---|---|---|---|---|
+| 10 / 10 (the page) | 7.02% (83) | 4.35% | 3.49, 3.58 | 40% |
+| 24 / 24 | 2.68% (0) | 4.03% | 7.20, 7.37 | 82% |
+| 30 / 30 | 2.41% (0) | 4.46% | 8.80, 9.00 | 100% |
+| **10 / 24** | **2.68% (0)** | 4.03% | **6.19, 6.29** | 70% |
+| 10 / 30 | 2.41% (0) | 4.46% | 7.32, 7.37 | 82% |
+| 24 / 10, 30 / 10 | 7.02% (83) | 4.35% | 4.94–5.77 | 56–64% |
+
+- The strain depends only on the particle count: 10 / 24 equals 24 / 24, and 24 / 10 equals the page, to the last
+  printed digit. The figures are posed and the props never touch a cape, so rigid iterations do nothing for the capes.
+- Particles 24 with rigid 10 hold 3% at +77% over the page (6.19 ms against 3.49), against +106% for 24 uniform.
+  This reproduces the experiment patch's 6.29–6.30 ms and 2.68% (entry "Running capes inside 3%"); the
+  patch updated every row each iteration, and this updates only the moved kind's rows.
+- **The garment crowd page could use `iterations: 10, particleIterations: 24` when running.** Its default is
+  unchanged here.
+
+Ragdolls on cloth (the page's scene and settings, 120 Hz, lying; through = most at a read, 10 s; lowest = the lowest
+body centre less the surface under it; a body is through below −50.5 mm):
+
+| Rigid / particle | 10 | 50 | 100 | 200 | 450 | lowest at 450 | ms/step 100 / 450 | of 30/30 |
+|---|---|---|---|---|---|---|---|---|
+| 30 / 30 (the page) | 0 | 0 | 0 | 0 | 0 | +22.6 mm | 8.27, 8.39 / 9.27, 10.00 | 100% |
+| **10 / 30** | 0 | 0 | 0 | 0 | 0 | **−49.8 mm** | 5.24, 5.30 / 5.97, 6.81 | 63–68% |
+| 15 / 30 | — | — | 0 | — | 0 | −42.5 mm | — | — |
+| 20 / 30 | — | — | 0 | — | **1** | −53.1 mm | 6.82 / 8.13 (one run) | 81% |
+| 30 / 10 | 0 | 0 | **1** | 0 | **1** | −59.2 mm | 6.43, 6.50 / 7.21, 7.47 | 75–78% |
+| 10 / 10 | 0 | 0 | 0 | **1** | **6** | −126.4 mm | 3.35 / 3.97, 4.13 | 40–43% |
+
+- **The cloth needs its 30; the ragdolls do not.**
+  - Raising only the rigid count (30 / 10) misses at 100 and 450, as 10 / 10 does at 200 and 450.
+  - Raising only the particle count (10 / 30) meets every bound at every count, at 63–68% of the all-30 cost.
+  - The 10 / 10 and 30 / 30 rows reproduce the entry "Ragdolls on a cloth".
+- **At 450 that bound is marginal with fewer than 30 rigid iterations.** Lowest centres:
+  - 10 / 30: −49.8 mm, 0.7 mm short of through;
+  - 15 / 30: −42.5 mm;
+  - 20 / 30: one body through (−53.1 mm);
+  - all-30: +22.6 mm.
+
+  The lowest body sits on the stack, and the stack's rigid contacts and joints compress at fewer rigid iterations.
+  Recorded, not moved.
+- **For the page:** below 450, 10 / 30 holds with margin to spare at 64% of the cost; every lowest centre is 59–64 mm
+  above the surface. At 450 only all-30 has margin. The page default is unchanged here; the choice of a per-count
+  setting is the owner's.
+- These are ragdoll correctness runs on one trajectory each (deterministic per setting: the 10 / 30 and 30 / 10 rows
+  repeated to the last digit in the timing runs).
+
+## 2026-12-04 — A mesh or heightfield's frame pose round trips to the bit except where the World normalizes its rotation twice (STE-3733, third PR)
+
+Source: branch `ste-3733-spec-assets` from `main` at `61aac12`. Measured on the fake device (CPU) by
+`tests/scene-spec-assets.test.ts`; nothing here was timed or is for the M1 or the GTX 1080.
+
+A spec places a static mesh or heightfield by its own frame (what `addStaticMesh` / `addHeightfield` take); the
+World holds the body at its box centre, `frame + rotate(q, center)`. describe writes the frame position, so it
+must undo that sum: it searches, per axis, for a frame value whose sum is the body's position exactly. Some
+positions cannot be met by any frame value: `addStaticMesh` normalizes the given rotation and places the frame
+with it, then `add` normalizes it again and stores that, so a load (which places with the stored rotation's
+normalization) can use a centre offset an ulp off the original's. In one such case the offset, in units of the
+position's ulp, ended in exactly one half, so every sum was a tie rounding to even and the original, odd position
+was unreachable. Where that happens describe writes a frame position the load maps to itself, so describe → load
+→ describe repeats and the body is within an ulp. Over 200 seeded poses (unnormalized rotations, positions within
+±100 m), 195 load both bodies bit for bit. The double normalization is existing behaviour, unchanged here
+(changing it would move existing meshes and heightfields by up to an ulp). A World loaded from a spec still steps
+bit for bit as the same calls made by hand (`tests-gpu/world-load-assets.gpu.test.ts`, 480 steps, Dawn): both
+make the same calls.
+
+## 2026-12-04 — The cloth pile at 60 Hz: layers falling more than r + 2 × margin a step pass into the layer below before any contact exists, and the tangle stays; the script's tight loop also holds a quarter of the steps (STE-3728, cause only)
+
+Source: branch `ste-3728-self-collision-60hz` from `main` at `61aac12`. M4 Max, Dawn (`apple · metal-3`) only; nothing
+here is for the M1 or the GTX 1080. No behaviour changes; this finds the cause before a fix. Probe:
+`scripts/self-collision-probe.ts` (options in its header); numbers: `docs/measurements/cloth-pile-60hz-2026-12-04.json`.
+
+**Reproduced** with `scripts/cloth-pile.ts 32,64 --hz 60 --iterations 20` on `61aac12`: closest pair over 8–10 s 15.0 mm
+at 32 sheets and 14.1 mm at 64 (r 16.1 mm), and the height over the box 0.82 and 0.71 of the stacked height. These are
+the issue's numbers within 1.2 mm. Under the `'rewind'` default after merging `main` at `0618adf`: 15.2 and 14.4 mm, height
+0.77 and 0.70. Still missed.
+
+**Two causes; the second decides the bound.**
+
+1. **The measurement loop holds steps.**
+   - What happens: `World` checks its contact storage every 10 steps, asynchronously, and grows it only when that
+     readback resolves, which needs the event loop to turn. `scripts/cloth-pile.ts` runs 30 `update()` calls without
+     yielding between reads. While the pile's contacts grow (to about 88k at 32 sheets), storage overflows, and the
+     default guard holds every step until the next await: 144 of 600 steps at 32 sheets, 130 at 64. That is a quarter
+     of the run frozen.
+   - Read every step instead, the 32-sheet pile has no pair under r after 7 s.
+   - Yielding after each step, as a page's animation frame does, but still reading every 30: 84 steps held, and the
+     32-sheet pile meets its bound (none under r from 8 s).
+   - `contactOverflowGuard: 'rewind'` holds as many steps and does not change the outcome much. It is the default
+     since #255 (`74b7d01`, merged after these runs); the runs above used `'hold'`, the default at `61aac12`.
+   - So the 32-sheet miss is mostly this script's tight loop. The 64-sheet miss is not: yielding, it still ends with 5
+     pairs under r and a height of 0.74.
+2. **Layers pass into each other at the landing, before any contact exists.**
+   - What happens: sheets start 70 mm apart, between 0.75 and 5.2 m up, and land on the pile at up to about 9.5 m/s.
+     A particle pair is detected only once the two overlap (d < 2r), at the step's start.
+   - Measured: reading every step for the first 4 s at 64 sheets, 7,769 pairs first went deeper than r / 2 at 60 Hz.
+     7,706 of them (99.2%) were 2r or more apart at the start of that step, so no contact row could exist for them.
+     They closed by a median 108.5 mm in one step (10% above 143 mm, at most 155.5 mm). At 120 Hz there were 1,242 such
+     pairs (1,236 from apart), closing by a median 70 mm: the sheet spacing.
+   - This is CLOTH_DESIGN's fold finding ("The fold needs 120 Hz": a crease closing faster than r + 2 × margin, 36 mm
+     here, in the step before detection) at pile scale.
+   - **Landing decides the outcome; the rest does not:**
+
+     | Run (64 sheets) | Height at 2 s | Height at 10 s | Pairs under r at 10 s |
+     |---|---|---|---|
+     | Land at 120 Hz × 10, then 60 Hz × 20 from 5 s | — | 1.04–1.06 from 2.5 s | 0 |
+     | Land at 60 Hz × 20, then 120 Hz × 10 from 5 s | 0.50 | 0.70 | 80 |
+
+     Resting at 60 Hz × 20 is fine. A 60 Hz landing leaves a tangle that 120 Hz does not undo.
+   - What the knobs do (64 sheets, 60 Hz):
+     - 40 iterations: the closest pair is back above r by 7 s; height 0.72.
+     - α 0.95 (stronger per-step stabilisation): by 2 s; height 0.72.
+     - βLin 1e5: height 0.67.
+
+     None restores the height. Faster recovery only hides the tangle from the closest-pair bound.
+
+**What this means for a fix** (a decision; nothing is built):
+- **Speculative contacts for dynamic particle pairs**, with the pair found along each particle's motion over the step: a
+  velocity-swept broadphase test, and rows in D2-5's form, c0x = (gap + margin) / (1 − α), so a row pushes only once the
+  step closes the gap.
+  - A fixed pad does not suffice: it would have to reach 155 mm, about 5 particle spacings, and would pair every
+    particle with a hundred others.
+  - Swept along the motion, it pairs only the few particles in a falling particle's path.
+  - It is §4.4's "dynamic–dynamic speculative contacts", and the same mechanism the standing ragdolls need against the
+    cloth (particle–rigid). One opt-in design could cover both.
+- **The script** should yield each frame, as a page does, so held steps stop standing in for the physics. That is a
+  measurement fix; it does not meet the 64-sheet bound by itself.
+- **Not proposed:**
+  - raising α, which is a global stiffness change and hides the tangle;
+  - limiting particle speed (unphysical);
+  - per-iteration detection (§4.3: collision passes inside the loop).
+- **Until a fix lands:** 120 Hz for self-colliding cloth that lands fast, as the pile page does.
+
+## 2026-12-04 — The rewinding overflow guard with sleep (STE-3729)
+
+Source: branch `ste-3729-rewind-sleep`, stacked on `ste-3729-rewind-default` (from `main` at `587bd24`). M4 Max,
+Dawn/Metal only. `GpuSolver3D` and `World.create` now take `overflowGuard` / `contactOverflowGuard: 'rewind'` with
+sleep instead of refusing it. **A sleep World's default stays `'hold'`**: that is the lead's decision to make, and
+`'hold'` compiles exactly the text it did (`tests/sleeping-gpu-host.test.ts`).
+
+**What stopped it.** The sleep stage runs passes at the step's start (wakes, and parked records put back after last
+step's list) and at its end, after the solve (island edges, the sleep criterion, parking). The start passes run before
+the guard saves its state, and the rewind copies last step's list with whatever they put back, so wakes during a held
+step already carried over. Nothing parks on a held step (the criterion is skipped there). Two end passes did not fit:
+
+1. A body that falls asleep at the end of step s keeps S_FELL through s + 1: its manifolds are still in s's list, which
+   s + 1 reads as last step's, so a wake then must not put its parked copies back beside them. `sleepInit` clears
+   S_FELL at the end of every step. When s + 1 is held and rewound, s + 2 again reads s's list, but S_FELL is gone, and a
+   wake at s + 2 duplicated every such manifold. Measured: 1,108 records listed when all fell asleep at s, 1,216 at the
+   wake (the 108 of the woken columns twice). Now S_FELL is kept through a held step under `'rewind'`.
+2. The island-edge pass runs on the held step's records after the rewind has replaced them with last step's. Its
+   indirect dispatch was sized from the held step's own manifold count (which depends on thread timing), so where that is
+   smaller than last step's count, which of last step's records it visits does too. Now the edge pass returns on a held
+   step under `'rewind'` (directly and indirectly dispatched). Its edges and wakes were last step's, already taken. The
+   test scene does not reach this case (its held count exceeds last step's); it is reasoned, not measured.
+
+Both are a line of WGSL in the sleep stage's end module, compiled only under `'rewind'`. No new buffer, binding or
+dispatch.
+
+**Measured** (`tests-gpu/overflow-rewind.gpu.test.ts`, indirect and direct sleep passes). 36 columns of three boxes and
+1,000 boxes apart fall asleep at step 30. At 31 the 1,000 are written as a dense block away from the columns, which
+overflows storage (held). At 32, still held, the columns are woken. Then grown, and 60 steps. Two runs each:
+
+| | `'rewind'` | `'hold'` |
+|---|---|---|
+| Steps held (after growth) | 3 (0) | 3 (0) |
+| Manifolds listed after s / at the wake | 1,108 / 1,108 | 1,108 / 8,340 (8,363 direct) |
+| Pose and velocity words differing between the two runs | 0 | 13,257 (13,225 direct) |
+| Sleep counts each step (woke/restored/dropped/asleep) | the same in both runs | the same in both runs |
+
+With the S_FELL keep removed, the test fails (1,216 against 1,108). With the edge-pass return removed, it passes.
+
+**Cost of making it the default for sleep Worlds.** The lead decides. What would change: every sleep World on adaptive
+storage gets `'rewind'`'s cost (a colour copy and a contact half copy on held steps, the saved colours, a five-binding
+group; nothing on steps that are not held, as measured for the non-sleep default), and its sleep end module takes the
+two lines. Re-recorded as the non-sleep flip did: the sleep World cases of `tests/sleeping-gpu-host.test.ts` (four
+compare a sleep World's log with others) and the sleep Worlds of `tests/aero.test.ts` and
+`tests/self-collision.test.ts`. The five GPU test files with sleep Worlds change only where a step is held. Estimate:
+half a day, most of it the re-recording and a no-held-step bench on large settled scenes (pile 100k and ragdoll pile,
+asleep).
+
+Limits: one machine; one scene with held steps around a wake; the edge-pass case is reasoned only.
+
+## 2026-12-04 — The rewinding overflow guard by default, for Worlds without sleep (STE-3729)
+
+Source: branch `ste-3729-rewind-default` from `main` at `587bd24`. M4 Max, Dawn/Metal only; nothing measured on the M1
+or GTX 1080. Lead decision: `World.create` on adaptive storage without sleep now makes `contactOverflowGuard: 'rewind'`
+(the entry below). A World with sleep keeps `'hold'`, fixed storage `'count'`; `contactOverflowGuard: 'hold'` is the
+opt-out and makes exactly what the default made before. **Behaviour changes only for steps that overflow contact
+storage**: a World that never overflows steps bit for bit as before (0 differing body and joint words below).
+
+**Cost when no step is held** (bound stated before measuring: within 2% of `'hold'`). `scripts/world-dispatch-bench.ts`
+adapted (not committed) to build each scene twice, `'hold'` and the default, and step them interleaved: the median of
+blocks of 10 steps encoded without waiting, 5 rounds of 3 blocks. No step was held in either World of any scene, and
+their body and joint records were identical word for word at the end.
+
+| Scene | `'hold'` ms/step (spread) | default ms/step (spread) | default / hold | differing words |
+|---|---|---|---|---|
+| Showcase pile 10k | 1.319 (1.263-1.561) | 1.310 (1.264-1.702) | 0.993 (quiet run: 1.003) | 0 |
+| Showcase pile 100k | 9.064 (7.521-10.029) | 8.820 (7.330-10.116) | 0.973 (quiet run: 0.998) | 0 |
+| Ragdoll pile 1,000 | 2.280 (2.231-2.319) | 2.298 (2.249-2.360) | 1.008 (quiet run: 1.002) | 0 |
+| Cape crowd 256 | 6.233 (5.975-6.585) | 6.241 (5.997-6.578) | 1.001 (quiet run: 0.997) | 0 |
+| Showcase pile 1k (extra) | 0.883 (0.864-1.365) | 0.891 (0.872-0.927) | 1.009 | 0 |
+| Garment crowd 256 (extra) | 8.524 (8.309-8.689) | 8.474 (8.061-8.715) | 0.994 | 0 |
+
+GPU load: the table is the final head (`df6e399`), run while two other sessions' GPU test suites were running (3 other GPU
+processes at the start of most scenes). The pile 100k's spread there is wider than the bound, so the earlier run on
+`76486a8` with no other GPU process is given beside it ("quiet run"); the two heads do the same GPU work on a step that
+is not held (since then: a buffer usage flag, and host-side growth after a held step). The worst single steps of the first 300 (each step waited for) are one-off spikes in either
+variant (27.3 ms in the default pile 10k at step 279, 41.0 ms in the `'hold'` pile 100k at step 162 in the first run),
+not a cost of either. The bench's dispatch count raised a validation error on the default Worlds' first run: the
+rewind workgroups buffer had no `COPY_SRC` for the counter to read; it has now.
+
+**Growth from a held step.** A rewound step's counters are last step's again, and its own counts below an upstream
+overflow depend on which records fit (thread timing), so they cannot size storage repeatably. Growing from last step's
+counts, scaled by the share of pairs that fit, fell short where last step had few contacts. In a sleeping pile woken
+under a dense block (built for the sleep work, 1,108 boxes, 108 manifolds the step before), `'rewind'` took three
+readbacks and held 9 steps where `'hold'` took one and held 3. Now a held step with a pair overflow takes a bound from
+what is exact: at most one manifold a pair (the narrowphase writes one a pair, and every pair is counted), at the points
+a manifold the storage was sized for. The overflow bits below an upstream one (which also depend on timing) are left out
+of that readback. Measured after (each run twice, capacities equal between runs):
+
+| Scene | `'hold'`: held, capacity after (pairs/manifolds/contacts) | `'rewind'` before | `'rewind'` now | needed after growth |
+|---|---|---|---|---|
+| Sleeping pile woken under a block | 3; 20,520/19,878/45,724 (19,938 and 44,568 in another run) | 9 | 3; 20,520/20,520/44,408 | 9,800 manifolds, 22,424 contacts |
+| Dense block, 2,744 boxes, read after one step | 1; 61,648/61,648/131,746 | 1; 61,648/5,120/15,076 | 1; 61,648/61,648/226,906 | 30,824 manifolds, 68,540 contacts |
+| ccd pour (two-runs test) | | 16; 29,036/25,256/57,220 | 13; 16,416/16,416/69,840 | |
+
+The manifold bound was exact in both scenes. The contact bound uses the default storage's 3.68 points a manifold,
+against the block's 2.2, so it overshoots: the block's contacts take 14.5 MB against `'hold'`'s 8.4 MB. That is erring
+high on purpose: an under-estimate costs another held step and readback. `'hold'` is unchanged.
+
+**What was re-recorded** (as the lead set out: each old value asserted under `'hold'`, the new default pinned beside
+it with a dated note; no fixture regenerated, no behavioural bound edited):
+
+| Category | Count | Which |
+|---|---|---|
+| Module-text pins and fingerprints | 18 CPU | as listed in the entry below; fixed-storage rows keep their value (`'count'`), and a `GpuSolver3D` has no guard unless asked |
+| Default-off assertions | 2 CPU | a sleep World is now compared with the World without sleep under `'hold'`, and shown to equal itself with `'hold'` asked for |
+| Seeded-step comparisons | none | |
+| Behavioural bounds | none | |
+
+New GPU cases (`tests-gpu/overflow-rewind.gpu.test.ts`): the default modes (`'rewind'`, `true`, `'hold'`, sleep, fixed
+storage, `false`); and the run-away as a bound. The caught 4.3 MB snapshot is not committed; instead the pour with
+growth withheld until step 80 (44 steps held): under `'hold'` the largest live contact penalty ramps about 7e3 every
+10 held steps, under `'rewind'` it stays at 2.0e3. Measured before the test (3 runs each, to step 120): `'hold'`
+2.2-2.3e4 at step 60, 3.5-3.8e4 at 80, 6.1-6.5e4 at 120; `'rewind'` 2.01e3 from the first held step on, the same in every
+run. Bounds at step 80, set from those before the test's first run: `'hold'` above 2e4, `'rewind'` below 5e3. Its
+first run: 3.76e4 and 2.01e3. The two-runs cases now use the default World.
+
+**The #239 tests stay as they are.** With held steps repeatable, the ccd pour and the compound pile would also repeat
+at default storage, so storage could go back to default. But the three runs are there for what a bound can catch, not
+for repeatability (sized storage already made each run the same every time): a code change re-rolls these chaotic
+trajectories as a perturbation of gravity does, and the #239 entry measured that one run bounded as safely (at most 7
+lost) catches a run losing 4 more one time in 4, where three runs catch it 96 times in 100; for the pile, 2 in 100
+against 86. Going back to one run would cut each test's cost to a third and give that back. Default storage alone
+would not cut the cost (the same steps are run) and would change the distributions the bounds were set on.
+
+Limits: one machine. Sleep Worlds keep `'hold'`, with both of its defects (a held step's records re-roll the run; the
+rare run-away); what stops `'rewind'` with sleep is in the STE-3729 report.
+
+## 2026-12-04 — Scene spec version 4 takes the World's body and joint options; gravity off z waits on the up axis, which the spec reaches beyond its gravity vector (STE-3733 slice 1)
+
+Source: branch `ste-3733-spec-v4` from `main` at `ea46e4c`. Measured by the tests named below, on the fake
+device (CPU) and on Dawn (`apple · metal-3`), M4 Max. Nothing here is for the M1 or the GTX 1080, and no
+timings were taken.
+
+**What version 4 holds.** A body's collision groups, gravity scale, damping and `allowSleep: false`; a joint's
+torque thresholds (`fractureTorque`, `yieldTorque`) and swing-twist limits; hinge position motors (items 2, 4,
+5 and 7 of the ranked list below). Every registered scene (57, all version 1) and the version 3 example
+document keep their version, bytes and hash under the new writer; the 57 pinned hashes are unchanged.
+
+**What was checked.**
+- describe → `World.load` → describe gives the same document with every field, oblique axes included
+  (`tests/world-describe-v4.test.ts`).
+- On the fake device, a World loaded from a version 4 spec writes the same buffer records, byte for byte
+  and in order, as the World written by hand: 15 writes over 3 steps.
+- On Dawn (`tests-gpu/world-load-v4.gpu.test.ts`), an 11-body scene with every field, in a World with
+  `sleep`, steps bit for bit as the World by hand for 720 steps. Six bodies sleep there; the capsule with
+  `allowSleep: false` stays awake. Without that field (a one-off run of the same test), it sleeps by step 720.
+
+**Two round-trip traps, both fixed in describe.**
+- **Normalization cycles.** Dividing a vector by its length can alternate between two bit patterns
+  (A gives B, B gives A). A turn of 0.2 rad about z did this, as a capsule's rotation and as the rests of
+  the hinges on it: describe wrote A, the load stored B, and the next describe wrote B. describe now applies the World's normalization until a value
+  repeats and writes the lesser of the cycle, so a load of it describes back to it. Body rotations and
+  joint axes go through the same step.
+- **Swing axes.** `Joint.swingTwist.swingAxisA` is the joint frame's y read back through the quaternion.
+  Feeding it back as the given axis does not settle: its near-zero component drifted about 3.5e-18 a pass
+  for at least 32 passes. The joint now keeps the axis it was given (`swingAxisGiven`, internal), and describe
+  writes that, or nothing when none was given. The load then makes the same frame.
+
+**Gravity off z is not in it: the up axis reaches past the gravity vector.** Found in the source at
+`ea46e4c`:
+- The CPU reference solver has a scalar gravity along z (`ref/solver.ts`: `gravity`, `inertialLin[2]`, the
+  adaptive weight's `accel[2]`).
+- The GPU solver keeps an `up` vector beside the gravity size (`GpuParams3D.up`; default `[0, 1, 0]`, and
+  `REF_UP` when seeded from the reference). The integration, the adaptive gravity weight and CCD use it,
+  and so do aero gusts' frame and the optional up-aware contact basis (off). Setting a World's gravity to
+  zero keeps the previous `up`, so a zero-gravity World's aero frame depends on what its gravity was.
+- The World takes any gravity vector; its default is `[0, -9.81, 0]` (y-up).
+- World heightfields are y-up in their own frame (rows along z, columns along x, heights along +y) and are
+  placed by the body's rotation. That is a shape frame, the same whatever gravity is.
+- The spec writes `up: 'z'` and a scalar `gravity`. The Rapier backend refuses `up` other than `'z'`. The
+  comparison scenes, their cameras and the collapse building document (`"up": "z"`) are z-up.
+
+A spec gravity vector therefore needs a decision on what `up` means in a version 4 document, and which
+loaders refuse a vector off z. That decision is the lead's.
+
+## 2026-12-04 — Native hulls beside compounds: collided as hull pieces, bit-identical to one-part compounds, 6-14% slower in a pile (STE-3343 WC-10)
+
+World no longer refuses native hull bodies and compounds together. Measured on the M4 Max only (Dawn/Metal), branch
+`ste-wc10-native-hulls-compounds` from `main` at `f56a773`, merged with `ea46e4c`. Usage: API.md "Native hulls beside
+compounds". Lead decision (2026-12-04): lift the refusal by default and accept the cost.
+
+**The change.** A native hull body meeting a compound is a hull piece of the compound variant (`bodyPiece`, child 0),
+which reads its record from the geometry buffer (the hull buffer). Only the hull part variant's text changes: the
+96 of geometryContacts' 128 argument combinations without hull parts, and the compound raycast, hash as on `main`.
+
+**Correctness.** Twin worlds, a native hull or its one-part compound on a fixed compound slab, under a compound rock
+pair and a mallet, 3 s: bit-identical with the warm-start policies off (contacts every step and paths) and with the
+defaults (paths). Bounds stated before running were 1e-5 m (contacts) and 1 mm / 1 cm (paths).
+
+**Step time** (`scripts/compound-native-hulls.ts`): half the bodies native hulls (three rocks), half compounds (rock
+pairs, mallets, rock-and-ball), in a bin; 10 s settling, then 10 s timed with a read every 10 steps; against the same
+pile with each native hull a one-part compound (`parts`). Interleaved, on a GPU quiet of other jobs at each start.
+
+| campaign | bodies | native | parts | native over parts |
+|---|---|---|---|---|
+| 1 (3 rounds) | 1,000 | 3.27, 3.09, 3.04 ms (median 3.09) | 2.70, 2.87, 2.78 (median 2.78) | +11% (medians) |
+| 1 (3 rounds) | 4,000 | 5.44, 4.22, 5.14 (median 5.14) | 4.72, 4.46, 4.51 (median 4.51) | +14% (medians) |
+| 2 (5 rounds, paired) | 1,000 | 2.92, 3.09, 3.77, 3.10, 2.94 | 2.76, 2.89, 3.76, 2.75, (5.57) | +6, +7, 0, +13% (median +6.5%; round 5 overlapped other work) |
+| 2 (5 rounds, paired) | 4,000 | 3.56, 3.56, 5.19, 3.48, 4.11 | 3.47, 3.25, 4.50, 3.93, 3.33 | +3, +10, +15, -11, +23% (median +10%) |
+
+- Settling is the same: overflow 0, none out of the bin, lowest centre 0.0672 m in both, 0-6 above 2 cm/s in either.
+- **Third mode, `parts+1`** (the one-part pile with one native hull outside the bin: the contacts module is the hull
+  one, but no native hull meets the pile): 3.02, 2.92, 3.72, 2.79 ms at 1,000 (paired with `parts`: +9, +1, -1, +1%)
+  and 3.14, 3.23, 4.55, 4.20, 3.25 at 4,000 (-10, -1, +1, +7, -2%). Median about +1% and -1%: no measurable cost.
+- **Inference, not profiled:** the cost is not the hull contacts module being compiled, but the native hulls' own
+  pairs (with each other, the floor and the walls) going through the contacts module's hull narrowphase, which on this
+  pile costs more than the compound path's hull part narrowphase for the same pairs.
+- The GPU's own state moves these numbers by 30% between campaigns (`parts` at 4,000: 4.5-4.7 ms in the first, 3.3-4.5
+  in the second); only the paired comparisons are meaningful.
+
+**Unverified.** The M1 and GTX 1080.
+
+## 2026-12-04 — The mesh room's step-time bound on GPU time, interleaved (STE-3729 queue)
+
+Source: branch `ste-3729-mesh-ratio-timestamps` from `main` at `14b543d`. M4 Max, Dawn/Metal only. Test-only change,
+lead-authorised: `tests-gpu/box-hull-mesh.gpu.test.ts`'s scale case asserted `mesh.ms < 3 * box.ms + 0.5` on wall-clock
+time measured one room after the other; other sessions' work on the shared GPU inflated one room and not the other, and
+gates failed with no code change (mesh 25.7 ms against box 8.4 ms a step). The bound is unchanged and now applies to
+GPU time: after both pours, the two Worlds' steps are profiled in turn (timestamp queries, the sum of the step's four
+phases), 20 each, and the medians are compared, so load falls on both alike. Without `timestamp-query` the times are
+printed and the bound is not asserted. Wall-clock times are still printed.
+
+| Run | GPU load | wall-clock ms a step, mesh / box | GPU ms a step, mesh / box |
+|---|---|---|---|
+| draft (each room's 20 steps after its own pour, not interleaved) | 5 other GPU test processes at the start | 5.663 / 2.696 | 5.571 / 2.566 (mean of 20) |
+| as committed (interleaved) | none left at its end | 5.512 / 2.596 | 5.439 / 2.556 (median of 20) |
+
+The gate's run on the final head is in the PR.
+
+Limit: GPU time is not immune to load (a pass sharing the GPU's cores with another process runs longer); interleaving
+is what puts the two rooms under the same load. Not measured on the M1 or GTX 1080.
+
 ## 2026-12-04 — Kinematic meshes: a mesh platform carries as a box platform does, to round-off; 10,000 boxes on a moving mesh lose none through it, at 1.3 ms a step (STE-3343 WC-11)
 
 A static mesh now moves as any fixed body does (`moveTo`, `Target.drive`, `set({ velocity, angularVelocity })`).
@@ -374,6 +1156,10 @@ two runs at `e377947`, the third after merging `main` at `43bcb63`, with the upd
 - **CCD does not remove these losses.** Read every 5 steps, every lost compound, with or without CCD, was sinking at
   0.1-4.2 m/s when it went under: below the 4.8 m/s threshold, and pressed by the pile. They are deep-contact
   recovery (STE-3702), not tunnelling.
+  *Corrected 2026-12-04 (STE-3730): they are tunnelling of one part, read late. Traced step by step, each lost
+  compound's thin part had its centre put past its one-sided thickness (4-5 cm) by one step of a 3-7.5 m/s landing;
+  the triangle let it go for good, and the 0.1-4.2 m/s was its body tipping about its other parts afterwards. See
+  "Compounds sink through terrain" (2026-12-04).*
 - The counts move by one or two between runs of the same pour, which is chaotic.
 - So `ccd` stays off in the page's scene (`examples/compounds-scene.ts`), and its bound of 1 in 1,000 stays. It
   would cost 2-6% a step (below).

@@ -95,8 +95,11 @@ function surfaceY(hf: Heightfield, x: number, z: number): number | null {
   return a[1] - (n[0] * (x - a[0]) + n[2] * (z - a[2])) / n[1];
 }
 
-/** The heightfield's triangles for the oracle: every sample a vertex, triangle t its id (the walk's order), holes skipped. */
-function fieldMesh(hf: Heightfield): OracleMesh {
+/**
+ * The heightfield's triangles for the oracle: every sample a vertex, triangle t its id (the walk's order), holes skipped;
+ * `solidBelow`: the World's solidHeightfields (OracleMesh.solidBelow).
+ */
+function fieldMesh(hf: Heightfield, solidBelow: boolean): OracleMesh {
   const vertices = new Float64Array(4 * hf.rows * hf.columns);
   for (let i = 0; i < hf.rows; i++) for (let j = 0; j < hf.columns; j++) vertices.set(corner(hf, [i, j]), 4 * (i * hf.columns + j));
   const triangleCount = 2 * (hf.rows - 1) * (hf.columns - 1);
@@ -109,7 +112,7 @@ function fieldMesh(hf: Heightfield): OracleMesh {
     const c = t >> 1;
     return heightfieldSolid(hf, Math.floor(c / (hf.columns - 1)), c % (hf.columns - 1));
   };
-  return { vertices, triangles, triangleCount, doubleSided: false, solid };
+  return { vertices, triangles, triangleCount, doubleSided: false, solid, solidBelow };
 }
 
 /** Grow storage until a step fits (the first ones overflow the initial staging and contact storage). */
@@ -125,8 +128,14 @@ async function settleStorage(world: World) {
 
 interface Placed { hf: Heightfield; mesh: OracleMesh; body: Body; q: Quat; origin: Vec3 }
 
+// Since 2026-12-04 (STE-3730) under both rules: the default World's solid heightfields against the oracle's `solidBelow`,
+// and `solidHeightfields: false` against the rule of before
 gpuTest('case 2: box- and hull-heightfield contacts agree with WC-6\'s f64 oracle on 3,000 random boxes and hulls (faces, edges, corners; lying flat, tilted, any way)', async (device) => {
-  const world = await World.create({ device, maxBodies: 4096, gravity: [0, 0, 0], iterations: 0 });
+  for (const solidBelow of [true, false]) await boxHullOracle(device, solidBelow);
+});
+
+async function boxHullOracle(device: GPUDevice, solidBelow: boolean) {
+  const world = await World.create({ device, maxBodies: 4096, gravity: [0, 0, 0], iterations: 0, ...(solidBelow ? {} : { solidHeightfields: false }) });
   try {
     assert.ok(world.hullsEnabled, 'native hulls on this device');
     const bias = world.solver.params.faceBias;
@@ -138,7 +147,7 @@ gpuTest('case 2: box- and hull-heightfield contacts agree with WC-6\'s f64 oracl
       const heights = grid(rows, columns, size, bumps(0.4, seed));
       const hf = prepareHeightfield({ heights, rows, columns, size, holes });
       const body = world.addHeightfield({ heights, rows, columns, size, holes, position, rotation: q, group: 1 })!;
-      return { hf, mesh: fieldMesh(hf), body, q, origin: add(position, turn(q, hf.center)) };
+      return { hf, mesh: fieldMesh(hf, solidBelow), body, q, origin: add(position, turn(q, hf.center)) };
     };
     const fields = [field(3, [1.5, -0.5, 2], axisAngle([1, 0, 1], 0.35)), field(5, [-6, 1, -3], axisAngle([0.2, 1, -0.4], 1.1))];
     const points = Object.values(hullPoints());
@@ -252,7 +261,7 @@ gpuTest('case 2: box- and hull-heightfield contacts agree with WC-6\'s f64 oracl
         stats.point = Math.max(stats.point, norm(sub(h.onMesh, x.onMesh)));
       }
     }
-    console.log(`case 2 (box and hull against the oracle, heightfield): ${JSON.stringify(stats)}`);
+    console.log(`case 2 (box and hull against the oracle, heightfield, ${solidBelow ? 'solid heightfields' : 'solidHeightfields false'}): ${JSON.stringify(stats)}`);
     // Bounds stated before measuring: WC-6's case 2 bounds, unchanged (its oracle, its pose generator, the same
     // terrain amplitude): normal 1e-3 rad, depth and the deepest contact 5e-5 m, point 1e-3 m; other features than
     // the oracle's at most 2% of the matched contacts, other contact counts at most 2% of the compared bodies; at
@@ -270,7 +279,7 @@ gpuTest('case 2: box- and hull-heightfield contacts agree with WC-6\'s f64 oracl
   } finally {
     world.destroy();
   }
-});
+}
 
 // --- Case 8: no ghost collisions across cell seams ---------------------------------------------------------------
 

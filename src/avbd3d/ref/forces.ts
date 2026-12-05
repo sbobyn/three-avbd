@@ -100,6 +100,15 @@ export class Joint extends Force {
    */
   fractureLinear = false;
   /**
+   * Opt-in (STE-3338, 2026-12-04; not in the demo): a pull threshold of its own (N): the joint also
+   * breaks once |λ_lin|, the force holding its anchors together, passes it, apart from `fracture`
+   * (then the angular force's alone). With `yield` it lets a joint bend at a torque, tear after
+   * bending (`breakBend`) and tear on a pull, each in its own unit (`fractureLinear` would put the
+   * pull on `fracture`, which the yield's torque would then break at). GpuSolver3D.appendJoints
+   * `breakPull` writes the same (./gpu/wgsl-joint-pull.ts). Infinity: none.
+   */
+  fracturePull = Infinity;
+  /**
    * The relative rotation the angle lock holds, B's orientation in A's frame (x, y, z, w):
    * rotB = rotA·rest. null: the identity, rotA = rotB, as in the demo. Set it before the
    * first step, or take it from the bodies as they are (holdCurrentRotation).
@@ -332,6 +341,7 @@ export class Joint extends Force {
     if (
       lengthSq(this.lambdaAng) > this.fracture * this.fracture ||
       (this.fractureLinear && lengthSq(this.lambdaLin) > this.fracture * this.fracture) ||
+      lengthSq(this.lambdaLin) > this.fracturePull * this.fracturePull ||
       (yielded && this.bend > this.breakBend)
     ) {
       this.penaltyLin.fill(0);

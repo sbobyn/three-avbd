@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { gpuTest } from './device.ts';
-import { World, type Body, type ParticleSet, type Quat, type Vec3 } from '../src/lib/index.ts';
+import { World, type Body, type Joint, type ParticleSet, type Quat, type Vec3 } from '../src/lib/index.ts';
 import { sceneSpecToJSON, type BodySpec3D, type SceneSpec3D } from '../src/lib/index.ts';
 
 const DT = 1 / 120;
@@ -87,14 +87,14 @@ gpuTest('World.load: a World loaded from JSON steps bit for bit as the same Worl
     assert.equal(a.length, h.length);
     const names = ['x', 'y', 'z', 'qx', 'qy', 'qz', 'qw', 'vx', 'vy', 'vz', 'wx', 'wy', 'wz'];
     for (let i = 0; i < a.length; i++) if (!Object.is(a[i], h[i])) assert.fail(`entry ${Math.floor(i / 13)} ${names[i % 13]}: loaded ${a[i]}, by hand ${h[i]}`);
-    assert.deepEqual(scene.joints.map((j) => j.broken), joints.map((j) => j.broken));
+    assert.deepEqual(scene.joints.map((j) => (j as Joint).broken), joints.map((j) => j.broken));
     // The scene moved: the pendulum swung, the motor turned the door, the rope hangs below its top
     assert.ok(a.every(Number.isFinite));
     const moved = Math.hypot(a[13 * 7] - 1, a[13 * 7 + 1], a[13 * 7 + 2] - 2.9);
     assert.ok(moved > 0.1, `the pendulum's end link moved ${moved} m`);
     assert.ok(Math.abs(a[13 * 8 + 5]) > 0.01, `the hinged door turned (qz ${a[13 * 8 + 5]})`);
     assert.ok(a[13 * (10 + 4) + 2] < 2.6, 'the rope end is below its top');
-    console.log(`World.load mixed scene: ${spec.bodies.length} bodies, 5 particles, 240 steps, bit-identical; fixed joint broken: ${scene.joints[1].broken}`);
+    console.log(`World.load mixed scene: ${spec.bodies.length} bodies, 5 particles, 240 steps, bit-identical; fixed joint broken: ${(scene.joints[1] as Joint).broken}`);
   } finally {
     scene.world.destroy();
     world.destroy();

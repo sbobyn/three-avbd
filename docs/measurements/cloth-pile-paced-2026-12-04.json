@@ -1,0 +1,770 @@
+{
+ "note": "STE-3728 measurement fix: scripts/cloth-pile.ts before (--no-yield: 30 frames queued back to back between reads) and after (each frame waits for the GPU queue, as a page is paced). M4 Max, Dawn apple \u00b7 metal-3, main at 749b37a (contactOverflowGuard rewind by default). An earlier after-version yielding with setImmediate only is kept as yield-setImmediate. Wall times ran beside other agents GPU work (beside), so they are not compared.",
+ "before-120": [
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 4,
+   "settled": 0.02214219866455873,
+   "worst": 0.015657515226050602,
+   "medianRatio": 0.9782434201123252,
+   "heldSteps": 0,
+   "overflowSteps": 0,
+   "steps": 1200,
+   "contacts": 3665,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 32.182426666666665,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "72054 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 8,
+   "settled": 0.022083013450963664,
+   "worst": 0.016039115287704377,
+   "medianRatio": 0.9321043219205127,
+   "heldSteps": 0,
+   "overflowSteps": 0,
+   "steps": 1200,
+   "contacts": 10899,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 39.651372986666665,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "72054 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 16,
+   "settled": 0.01809967491044035,
+   "worst": 0.005579388177748929,
+   "medianRatio": 1.1208408104360312,
+   "heldSteps": 72,
+   "overflowSteps": 72,
+   "steps": 1200,
+   "contacts": 21998,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 72.36003965333333,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "72054 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 32,
+   "settled": 0.017318407811605655,
+   "worst": 0.0009241428804888123,
+   "medianRatio": 1.0051384990719432,
+   "heldSteps": 65,
+   "overflowSteps": 65,
+   "steps": 1200,
+   "contacts": 49729,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 154.14298979166665,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "72054 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 64,
+   "settled": 0.017179459151437336,
+   "worst": 0.0012991553763063307,
+   "medianRatio": 0.911951929574522,
+   "heldSteps": 139,
+   "overflowSteps": 139,
+   "steps": 1200,
+   "contacts": 113481,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 245.2509984733333,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "72054 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  }
+ ],
+ "paced-120": [
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 4,
+   "settled": 0.02214219866455873,
+   "worst": 0.015657515226050602,
+   "medianRatio": 0.9782434201123252,
+   "heldSteps": 0,
+   "overflowSteps": 0,
+   "steps": 1200,
+   "contacts": 3665,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 7.222416318333332,
+   "beside": [
+    "12325 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "12329 node --experimental-transform-types --no-warnings _sleep-guard-bench.ts sleep10k 1",
+    "12330 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "12331 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "13026 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 8,
+   "settled": 0.022049984954445764,
+   "worst": 0.01603887437982632,
+   "medianRatio": 0.9261635882473508,
+   "heldSteps": 0,
+   "overflowSteps": 0,
+   "steps": 1200,
+   "contacts": 10915,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 23.437495416666668,
+   "beside": [
+    "12325 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "12329 node --experimental-transform-types --no-warnings _sleep-guard-bench.ts sleep10k 1",
+    "12330 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "12331 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "13026 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 16,
+   "settled": 0.01808542492553138,
+   "worst": 0.0018143948502942929,
+   "medianRatio": 1.1222360691225364,
+   "heldSteps": 4,
+   "overflowSteps": 4,
+   "steps": 1200,
+   "contacts": 21904,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 45.44974694333333,
+   "beside": [
+    "12325 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "12329 node --experimental-transform-types --no-warnings _sleep-guard-bench.ts sleep10k 1",
+    "12330 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "12331 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "13026 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 32,
+   "settled": 0.017781834000166186,
+   "worst": 0.0006270123391295007,
+   "medianRatio": 0.9994182894590468,
+   "heldSteps": 5,
+   "overflowSteps": 5,
+   "steps": 1200,
+   "contacts": 49555,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 70.06099486166667,
+   "beside": [
+    "12325 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "12329 node --experimental-transform-types --no-warnings _sleep-guard-bench.ts sleep10k 1",
+    "12330 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "12331 zsh -c source snapshot-zsh-1796421871629-f2j3gi.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "13026 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 64,
+   "settled": 0.017973334907936102,
+   "worst": 0.002200821492584679,
+   "medianRatio": 0.914405214771438,
+   "heldSteps": 0,
+   "overflowSteps": 0,
+   "steps": 1200,
+   "contacts": 111076,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 146.84042354166667,
+   "beside": [
+    "13026 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16071 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16076 node --experimental-transform-types --no-warnings --test ccd.gpu.test.ts ccd-geometry.gpu.test.ts ccd-events.gpu.test.ts kinematic-mes",
+    "16077 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16079 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+   ]
+  }
+ ],
+ "before-60": [
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 4,
+   "settled": 0.01972621250553325,
+   "worst": 0.0060656596203571694,
+   "medianRatio": 1.317293966291156,
+   "heldSteps": 0,
+   "overflowSteps": 0,
+   "steps": 600,
+   "contacts": 3079,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": false
+   },
+   "wallMsPerFrame": 7.127491945,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 8,
+   "settled": 0.019340677624559988,
+   "worst": 0.00522872369124848,
+   "medianRatio": 1.1534486729857127,
+   "heldSteps": 38,
+   "overflowSteps": 38,
+   "steps": 600,
+   "contacts": 9527,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 12.60794507,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 16,
+   "settled": 0.0160116576531346,
+   "worst": 0.0005894833318876954,
+   "medianRatio": 0.9625798541826378,
+   "heldSteps": 93,
+   "overflowSteps": 93,
+   "steps": 600,
+   "contacts": 25205,
+   "held": {
+    "settled": false,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 24.21641034833333,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 32,
+   "settled": 0.015173364732836038,
+   "worst": 0.0007828746154813831,
+   "medianRatio": 0.7653137371609746,
+   "heldSteps": 146,
+   "overflowSteps": 146,
+   "steps": 600,
+   "contacts": 90191,
+   "held": {
+    "settled": false,
+    "finite": true,
+    "overflow": true,
+    "height": false
+   },
+   "wallMsPerFrame": 105.859132015,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "92119 node --experimental-transform-types --no-warnings _sleep-guard-bench.ts sleep10k,sleep100k 5"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 64,
+   "settled": 0.01437339478535014,
+   "worst": 0.0007517813984316452,
+   "medianRatio": 0.6981396217237604,
+   "heldSteps": 133,
+   "overflowSteps": 133,
+   "steps": 600,
+   "contacts": 210792,
+   "held": {
+    "settled": false,
+    "finite": true,
+    "overflow": true,
+    "height": false
+   },
+   "wallMsPerFrame": 368.02842889000004,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "92119 node --experimental-transform-types --no-warnings _sleep-guard-bench.ts sleep10k,sleep100k 5",
+    "98322 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  }
+ ],
+ "paced-60": [
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 4,
+   "settled": 0.019774442024364167,
+   "worst": 0.006065413451251498,
+   "medianRatio": 1.3234047764334909,
+   "heldSteps": 0,
+   "overflowSteps": 0,
+   "steps": 600,
+   "contacts": 3009,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": false
+   },
+   "wallMsPerFrame": 18.991708263333333,
+   "beside": [
+    "13026 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "16071 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16076 node --experimental-transform-types --no-warnings --test ccd.gpu.test.ts ccd-geometry.gpu.test.ts ccd-events.gpu.test.ts kinematic-mes",
+    "16077 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16079 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 8,
+   "settled": 0.01940106236780091,
+   "worst": 0.005228664786686696,
+   "medianRatio": 1.1787710378072946,
+   "heldSteps": 8,
+   "overflowSteps": 8,
+   "steps": 600,
+   "contacts": 9641,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 19.335540763333334,
+   "beside": [
+    "13026 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "16071 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16076 node --experimental-transform-types --no-warnings --test ccd.gpu.test.ts ccd-geometry.gpu.test.ts ccd-events.gpu.test.ts kinematic-mes",
+    "16077 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16079 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 16,
+   "settled": 0.017146023717360938,
+   "worst": 0.0029373028309314002,
+   "medianRatio": 0.9708266722493294,
+   "heldSteps": 14,
+   "overflowSteps": 14,
+   "steps": 600,
+   "contacts": 24793,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 20.472983125,
+   "beside": [
+    "13026 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "16071 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16076 node --experimental-transform-types --no-warnings --test ccd.gpu.test.ts ccd-geometry.gpu.test.ts ccd-events.gpu.test.ts kinematic-mes",
+    "16077 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16079 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 32,
+   "settled": 0.015861779747226176,
+   "worst": 0.000913799995452797,
+   "medianRatio": 0.7649197781421775,
+   "heldSteps": 17,
+   "overflowSteps": 17,
+   "steps": 600,
+   "contacts": 93616,
+   "held": {
+    "settled": false,
+    "finite": true,
+    "overflow": true,
+    "height": false
+   },
+   "wallMsPerFrame": 36.470755000000004,
+   "beside": [
+    "13026 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "16071 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16076 node --experimental-transform-types --no-warnings --test ccd.gpu.test.ts ccd-geometry.gpu.test.ts ccd-events.gpu.test.ts kinematic-mes",
+    "16077 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16079 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 64,
+   "settled": 0.015797943764099622,
+   "worst": 0.0004187093360155007,
+   "medianRatio": 0.7175166157715301,
+   "heldSteps": 7,
+   "overflowSteps": 7,
+   "steps": 600,
+   "contacts": 205566,
+   "held": {
+    "settled": false,
+    "finite": true,
+    "overflow": true,
+    "height": false
+   },
+   "wallMsPerFrame": 66.09266034666666,
+   "beside": [
+    "13026 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "16071 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16076 node --experimental-transform-types --no-warnings --test ccd.gpu.test.ts ccd-geometry.gpu.test.ts ccd-events.gpu.test.ts kinematic-mes",
+    "16077 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16079 zsh -c source snapshot-zsh-1796419346149-ch5fqu.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "16681 node --experimental-transform-types --no-warnings _sleep-guard-bench.ts sleep10k,sleep100k 5"
+   ]
+  }
+ ],
+ "yield-setImmediate-120": [
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 4,
+   "settled": 0.02214219866455873,
+   "worst": 0.015657515226050602,
+   "medianRatio": 0.9782434201123252,
+   "heldSteps": 0,
+   "overflowSteps": 0,
+   "steps": 1200,
+   "contacts": 3665,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 29.571080069999994,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "72054 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 8,
+   "settled": 0.02208312233920843,
+   "worst": 0.016039115287704377,
+   "medianRatio": 0.931539976580717,
+   "heldSteps": 0,
+   "overflowSteps": 0,
+   "steps": 1200,
+   "contacts": 10896,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 39.988238609999996,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "72054 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 16,
+   "settled": 0.016706288591907977,
+   "worst": 0.00467298378830863,
+   "medianRatio": 1.1059609002686657,
+   "heldSteps": 28,
+   "overflowSteps": 28,
+   "steps": 1200,
+   "contacts": 21895,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 52.61745979166666,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "72054 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 32,
+   "settled": 0.017605137625251573,
+   "worst": 0.0006270027059797761,
+   "medianRatio": 1.0120202223379926,
+   "heldSteps": 61,
+   "overflowSteps": 61,
+   "steps": 1200,
+   "contacts": 49767,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 53.39701236166666,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "72054 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 120,
+   "iterations": 10,
+   "sheets": 64,
+   "settled": 0.017573260138570468,
+   "worst": 0.0012991553763063307,
+   "medianRatio": 0.9106119579565445,
+   "heldSteps": 79,
+   "overflowSteps": 79,
+   "steps": 1200,
+   "contacts": 113116,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 67.11286118166667,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "72054 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82072 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act",
+    "82647 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  }
+ ],
+ "yield-setImmediate-60": [
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 4,
+   "settled": 0.01976059338127809,
+   "worst": 0.0060656596203571694,
+   "medianRatio": 1.344157909726567,
+   "heldSteps": 0,
+   "overflowSteps": 0,
+   "steps": 600,
+   "contacts": 3047,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": false
+   },
+   "wallMsPerFrame": 11.948266943333334,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "98322 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 8,
+   "settled": 0.019331126562893604,
+   "worst": 0.00522872369124848,
+   "medianRatio": 1.1376347082313065,
+   "heldSteps": 20,
+   "overflowSteps": 20,
+   "steps": 600,
+   "contacts": 9529,
+   "held": {
+    "settled": true,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 10.861922499999999,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "98322 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 16,
+   "settled": 0.01552508005121632,
+   "worst": 0.0005946301449403146,
+   "medianRatio": 0.9669192750640143,
+   "heldSteps": 51,
+   "overflowSteps": 51,
+   "steps": 600,
+   "contacts": 25111,
+   "held": {
+    "settled": false,
+    "finite": true,
+    "overflow": true,
+    "height": true
+   },
+   "wallMsPerFrame": 19.25764604166667,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "98322 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 32,
+   "settled": 0.015152564122921472,
+   "worst": 0.000732954687082215,
+   "medianRatio": 0.7590024918637029,
+   "heldSteps": 133,
+   "overflowSteps": 133,
+   "steps": 600,
+   "contacts": 91760,
+   "held": {
+    "settled": false,
+    "finite": true,
+    "overflow": true,
+    "height": false
+   },
+   "wallMsPerFrame": 90.79315923666667,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_",
+    "98322 node --experimental-transform-types --test aero.gpu.test.ts avbd2d-gpu.gpu.test.ts avbd3d-gpu.gpu.test.ts bending.gpu.test.ts body-act"
+   ]
+  },
+  {
+   "hz": 60,
+   "iterations": 20,
+   "sheets": 64,
+   "settled": 0.013899567479004468,
+   "worst": 0.0006570988435521102,
+   "medianRatio": 0.6529061598116763,
+   "heldSteps": 132,
+   "overflowSteps": 132,
+   "steps": 600,
+   "contacts": 233289,
+   "held": {
+    "settled": false,
+    "finite": true,
+    "overflow": true,
+    "height": false
+   },
+   "wallMsPerFrame": 252.15737972333335,
+   "beside": [
+    "65484 zsh -c source snapshot-zsh-1796419694826-20uttn.sh null || true && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL NO_BRACE_CCL NO_"
+   ]
+  }
+ ]
+}

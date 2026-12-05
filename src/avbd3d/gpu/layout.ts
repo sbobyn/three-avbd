@@ -87,7 +87,7 @@ export const J_LAM_LIN = 8; // xyz, w: fracture threshold on |lambdaAng| (negati
 export const J_LAM_ANG = 12; // xyz, w: torque arm
 export const J_C0_LIN = 16;
 export const J_C0_ANG = 20; // xyz, w: yield threshold on |lambdaAng| (BIG: never)
-export const J_RA = 24; // xyz (world point for world joints), w: spring rest length
+export const J_RA = 24; // xyz (world point for world joints), w: spring rest length (fixed joint: pull threshold, see J_PULL)
 export const J_RB = 28; // xyz, w: bend limit (see J_BREAK_BEND)
 /**
  * The relative rotation the angle lock holds, B's orientation in A's frame as a quaternion
@@ -108,6 +108,14 @@ export const J_YIELD = J_C0_ANG + 3;
  * limit on a joint that cannot is never reached.)
  */
 export const J_BREAK_BEND = J_RB + 3;
+/**
+ * Opt-in (STE-3338, 2026-12-04): the word holding a fixed joint's pull threshold (N, T_JOINT only): above
+ * 0 it breaks, as by fracture, once |λ_lin| passes it, apart from the fracture word, which then limits
+ * |λ_ang| alone. 0: none (records are zero-filled). Only the pull variant of the solve module reads it
+ * (./wgsl-joint-pull.ts, compiled at the first joint that has one): without it, nothing reads rA.w on a
+ * T_JOINT. A raw reader decoding a fixed joint's thresholds must know it.
+ */
+export const J_PULL = J_RA + 3;
 
 /**
  * Contacts come in pairs' manifolds: a 32-byte pair record (bodies, first contact, contact
@@ -459,6 +467,15 @@ export const BODY_UPDATE_GUARD = true;
  * `hullVertexContacts: false` compiles the contacts modules of before.
  */
 export const HULL_VERTEX_CONTACTS = true;
+
+/**
+ * The default of GpuSolverOptions.solidHeightfields (STE-3730, ./wgsl-solid-heightfields.ts): a heightfield triangle
+ * lets a box, hull or capsule go only once all of it can be behind the triangle's plane (its extent, not its smallest
+ * half extent capped at 10 cm), so a part landing past its thickness in one step is pushed back up instead of let go
+ * (docs/FINDINGS.md 2026-12-04 "Compounds sink through terrain"). On by default since 2026-12-04 (lead-authorised,
+ * STE-3730); `solidHeightfields: false` compiles the geometry modules of before.
+ */
+export const SOLID_HEIGHTFIELDS = true;
 
 /** The largest move one primal iteration may make under the update guard (m): far past any correction a scene asks for. */
 export const MAX_ITERATION_MOVE = 1e3;
