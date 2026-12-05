@@ -101,6 +101,34 @@ not replaced a second time. `alignHinges` ships as an opt-in anyway, as a lead d
   less often within the 2% moving bound (12 of 24 runs missed, against 8 of 24 without the option). The cause is not
   established.
 
+**Why settle is missed with `exactSpin` and the option, 2026-12-04 (follow-up; measurement only, no change).** Lead's
+question: which bodies are still moving, and is it an unflip still recovering at the census or the free swing until a
+limit catches? Measured on the four `exactSpin` runs with the option that miss (1, 7, 13, 22), against the default World
+with and without the option (scratch script, every hinge's swing read every second step):
+- **Neither.**
+  - No hinge is past 90° of swing at any sample in those runs, and none is past 30° after step 1500.
+  - At step 1800, one hinge is past 5° (147's right elbow, 5.1°).
+  - Without the option, ragdoll 124's left elbow reaches 90° at step 44 in every run, in both modes. With the option
+    that event is gone, and the pile diverges from there.
+- **The moving bodies are ordinary residual motion.** They are 60-71 bodies spread over 16-18 ragdolls and every part,
+  mostly under 1 m/s or rad/s; the fastest are 1.7-3.7.
+- **No mode has a higher moving fraction than another** (stairs runs 1-24, the last second's worst sample):
+
+| Mode | Option | Moving, mean | Median | Worst | Settle missed |
+|---|---|---|---|---|---|
+| Default | none | 2.02% | 2.05% | 2.91% | 14 |
+| Default | `alignHinges` | 2.15% | 2.05% | 3.82% | 14 |
+| `exactSpin` | none | 1.98% | 1.68% | 5.59% | 8 |
+| `exactSpin` | `alignHinges` | 1.95% | 1.77% | 3.23% | 12 |
+
+- **The 2% bound sits at the median of every mode**, so about half the runs miss it whatever the options:
+  - The count is a coin toss per run. For 24 runs at p ≈ 0.5, the spread is about ±2.5 runs.
+  - The difference between two such counts spreads about ±3.5, so 8 against 12 is within it.
+  - `exactSpin` with the option settles as the default World does (12 and 14 of 24 missed). It does not settle less
+    than the default.
+- So the known limit as written ("settle less often within the 2% moving bound") reads more into the count than the
+  distributions show. The lead decides whether to reword it.
+
 **Verdict.** The rows do what they are for:
 - no flips and no guard breaks in 48 runs;
 - the restored state calm;
