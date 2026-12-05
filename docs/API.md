@@ -4325,7 +4325,8 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - two dynamic bodies;
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
-      boxes and hulls against fixed bodies they have contacts with, since the turn check (STE-3746, below).
+      boxes and hulls against fixed bodies they have contacts with, since the turn check (STE-3746, below). Since
+      STE-3746 step 1 a body whose turn alone brings it over `minSpeed` gets that pad (turning movers, below).
   - Fast bodies still collide with each other as before, discretely.
 - **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
   in [`tests-gpu/ccd-moving-fixed.gpu.test.ts`](../tests-gpu/ccd-moving-fixed.gpu.test.ts)). A fixed body moved by
@@ -4384,6 +4385,19 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - Its own layout and bind groups (six storage buffers); with `ccd` off nothing is made or dispatched.
   - Measured on the M4 Max (FINDINGS 2026-12-04 "CCD turn check"): with `exactSpin`, the 24 tilted bullets no longer
     cross the wall and the pour loses 1 0 0 (20.33 a run on average without the check).
+- **Turning movers** (STE-3746 step 1, 2026-12-04; branch `ste-3746-ccd-mover-turn` from `main` at `c6978c8`;
+  `ccdMoverTo` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); test in
+  [`tests-gpu/ccd-geometry.gpu.test.ts`](../tests-gpu/ccd-geometry.gpu.test.ts)). Against a fixed body, a body is
+  padded when its relative speed plus its farthest point's turn, `|v| + (|ω_i| + |ω_j|)·r_i`, is over `minSpeed`.
+  Before, only the fixed body's spin was counted, so a thin part turned into a surface at less than `minSpeed` (the
+  compounds page's table 5607, STE-3747) got no pad although the pad itself holds the turn.
+  - Every pad site uses it (broadphase and contacts pads, triangle pads, compound pairs). The swept cell walk
+    (`ccdMover`) still follows the sweep only.
+  - With `ccd` off no module changes. With `ccd` on, the CCD variants differ at that line only.
+  - Measured on the M4 Max (FINDINGS 2026-12-04 "CCD movers count their own turn"): the table turning a leg into a
+    heightfield, a mesh or a box at 2.9 m/s and 5.9 rad/s now stops 12.5-14.0 mm in at the impact step (41.2-75.3
+    mm before). Later landings below `minSpeed` are not covered.
+  - A settled pile gets no new movers, and its drift is unchanged bit for bit.
 - **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
   at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
   [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in
