@@ -2,7 +2,7 @@
 // avbd-demo3d manifold.cpp. Each contact has three rows (normal, two tangents) evaluated in
 // the manifold basis, with Taylor-expanded constraints (Sec. 4) and a friction cone.
 
-import { COLLISION_MARGIN, Force, PENALTY_MAX, PENALTY_MIN, SLIDING_CONE_FRACTION, STICK_THRESH, type BodySystem, type Rigid } from './body.ts';
+import { COLLISION_MARGIN, Force, PENALTY_MAX, PENALTY_MIN, SLIDING_CONE_FRACTION, STICK_FORCE_FRACTION, STICK_THRESH, type BodySystem, type Rigid } from './body.ts';
 import { isCapsule } from './capsule.ts';
 import { collide } from './collide.ts';
 import { childCount, childFriction, childRolls, childSphere, collideChildren, isCompound } from './compound.ts';
@@ -41,6 +41,11 @@ export interface Contact {
   stick: boolean;
   /** The rows' penalty cap with Solver.contactPenaltyMass (not in the demo); absent otherwise. */
   cap?: number;
+  /**
+   * Solver.carryRoundSlip (not in the demo), a round pair's contact only: its tangential slip so far (rows 1 and 2,
+   * row 0 unused), C_t + α·C0_t from its last dual; carried into the next step's C0 while it sticks. Absent otherwise.
+   */
+  slip?: V3;
 }
 
 // Scratch shared by the (single-threaded) primal/dual updates
@@ -48,6 +53,11 @@ export interface Contact {
 function slidingAtCone(lambda: V3, friction: number): boolean {
   const t = Math.sqrt(lambda[1] * lambda[1] + lambda[2] * lambda[2]);
   return t > 0 && t >= SLIDING_CONE_FRACTION * friction * Math.abs(lambda[0]);
+}
+
+/** Stick by force (Solver.stickByForce): the normal pushing and the tangential force at most STICK_FORCE_FRACTION of the cone. */
+function heldByForce(lambda: V3, friction: number): boolean {
+  return lambda[0] < 0 && Math.sqrt(lambda[1] * lambda[1] + lambda[2] * lambda[2]) <= STICK_FORCE_FRACTION * friction * Math.abs(lambda[0]);
 }
 
 const dqALin = vec3();
@@ -137,7 +147,7 @@ export class Manifold extends Force {
       // Opt-in (Solver.releaseSlidingAnchors): a contact whose last tangential force was at the cone was sliding
       const stick = prev.stick && !(solver.releaseSlidingAnchors && slidingAtCone(prev.lambda, this.friction));
       // Keep the old anchors only while static friction held them in place
-      return {
+      const next: Contact = {
         feature: c.feature,
         rA: stick && keep ? prev.rA : c.rA,
         rB: stick && keep ? prev.rB : c.rB,
@@ -146,6 +156,9 @@ export class Manifold extends Force {
         lambda: prev.lambda.slice(),
         stick,
       };
+      // Opt-in (Solver.carryRoundSlip): a round pair that sticks carries its slip so far, its anchors fresh
+      if (solver.carryRoundSlip && this.rolling && stick && prev.slip) next.slip = prev.slip;
+      return next;
     });
 
     for (const c of this.contacts) {
@@ -154,6 +167,11 @@ export class Manifold extends Force {
       transform(xB, bodyB.positionLin, bodyB.positionAng, c.rB);
       mulv(c.C0, this.basis, sub3(v, xA, xB));
       c.C0[0] += COLLISION_MARGIN;
+      // Opt-in (Solver.carryRoundSlip): the tangential error is the slip carried over, not the fresh anchors' gap
+      if (c.slip) {
+        c.C0[1] = c.slip[1];
+        c.C0[2] = c.slip[2];
+      }
 
       // A sensor pair carries no force (as the GPU's sensor preparation): no λ, no penalty, no stick
       if (this.sensor) {
@@ -280,6 +298,14 @@ export class Manifold extends Force {
         c.penalty[1] = min(c.penalty[1] + solver.betaLin * Math.abs(C[1]), PENALTY_MAX);
         c.penalty[2] = min(c.penalty[2] + solver.betaLin * Math.abs(C[2]), PENALTY_MAX);
         c.stick = Math.sqrt(C[1] * C[1] + C[2] * C[2]) < STICK_THRESH;
+      }
+      // Opt-in (Solver.stickByForce): stuck while the force is inside the cone (its last iteration's), whatever |C_t| is
+      if (solver.stickByForce) c.stick = heldByForce(c.lambda, this.friction);
+      // Opt-in (Solver.carryRoundSlip): a round pair's slip so far, as kept anchors would measure it (C0 + J·Δx)
+      if (solver.carryRoundSlip && this.rolling) {
+        c.slip ??= vec3();
+        c.slip[1] = C[1] + alpha * c.C0[1];
+        c.slip[2] = C[2] + alpha * c.C0[2];
       }
       if (c.cap !== undefined) for (let i = 0; i < 3; i++) c.penalty[i] = min(c.penalty[i], c.cap);
     }

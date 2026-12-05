@@ -1,0 +1,139 @@
+// STE-3767: the reference's two new opt-ins, Solver.stickByForce (A) and Solver.carryRoundSlip (D)
+// (src/avbd3d/ref/solver.ts, manifold.ts), on what #368's scratch patch did not cover. CPU reference only, on the M4 Max:
+// poses and contact records, no timings.
+//
+//   node --experimental-transform-types --no-warnings scripts/ref-stick-options.ts [slab] [scenes] [settle]
+//
+// Expectations, written 2026-12-05 before the first run:
+//   slab    A tipped table's slab, a 1.2 × 0.8 × 0.05 m box (density 500, μ 0.6) lying flat on a fixed box turned 12°
+//           (g 10, dt 1/60, 10 iterations), rested 300 steps, then nudged down the slope to 0.003 m/s (50 µm a step)
+//           and, separately, 0.03 m/s (0.5 mm a step), its contacts kept; and with no nudge. "At rest from step k": every
+//           step from k to 600 after the nudge moves under 1 µm. With A it is at rest within 5 steps of either nudge and
+//           moves at most 0.15 mm over the 600 steps (Coulomb's stop from 0.03 m/s is 0.12 mm); by default it slides on
+//           for 10-60 steps and moves 0.3-0.7 mm, as #368's 0.3 m box did (0.593 / 0.646 mm). A+D as A (no round part).
+//   scenes  The reference scenes that pin friction (Static Friction, Dynamic Friction, Stack, Pyramid), at their own
+//           settings, with A and with A+D against the default, steps 300 and 600. Static Friction: the same boxes hold
+//           (move under 1 mm) and slide with A as by default, the held ones within 0.1 mm of the default's poses, the
+//           sliding ones' distance within 1%. Dynamic Friction: every box's stop within 2% of the default's (#368's flat
+//           push +0.60%). Stack within 0.05 mm; Pyramid within 1 mm (it is the largest, most order-sensitive scene).
+//           A+D equal to A bit for bit in all four (no round part).
+//   settle  #368's 12° box (0.3 m, density 500, μ 0.6, g 10) with no nudge, steps 300-1,500: why A settles uphill more
+//           (0.104 against 0.078 mm over 600-1,200 after step 300). By default its contacts are now and then
+//           re-anchored (the bit cleared when |C_t| reaches 1e-5 m during the settle), each time dropping the tangential
+//           C0 gathered since; with A never (the force stays inside the cone). So A's anchors carry the landing's slip,
+//           a larger |C0_t| than the default's, and the (1 − α)·C0 term draws the box back uphill toward where it
+//           landed. Readout per 600-step window: re-anchored contact-steps (key matched, anchors not the last step's),
+//           median |C0_t| at the step start, uphill move.
+
+import { Rigid } from '../src/avbd3d/ref/body.ts';
+import { Manifold } from '../src/avbd3d/ref/manifold.ts';
+import { sceneByName } from '../src/avbd3d/ref/scenes.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+
+const parts = process.argv.slice(2);
+const want = (p: string) => parts.length === 0 || parts.includes(p);
+
+type V = number[];
+type Opts = { stickByForce?: boolean; carryRoundSlip?: boolean };
+const RULES: [string, Opts][] = [['default', {}], ['A', { stickByForce: true }], ['A+D', { stickByForce: true, carryRoundSlip: true }]];
+const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a: ArrayLike<number>, b: ArrayLike<number>): V => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const len3 = (a: ArrayLike<number>) => Math.hypot(a[0], a[1], a[2]);
+const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
+const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : NaN; };
+
+/** A fixed 40 × 40 × 1 box turned `deg` about y, g 10, dt 1/60, 10 iterations, and a box of `size` resting on it. */
+function onSlope(o: Opts, deg: number, size: V, density: number) {
+  const s = new Solver();
+  s.dt = 1 / 60;
+  s.iterations = 10;
+  Object.assign(s, o);
+  const th = (deg * Math.PI) / 180, tilt = [0, Math.sin(th / 2), 0, Math.cos(th / 2)];
+  const up = [Math.sin(th), 0, Math.cos(th)], down = [Math.cos(th), 0, -Math.sin(th)];
+  new Rigid(s, [40, 40, 1], 0, 0.6, up.map((u) => -0.5 * u)).positionAng.set(tilt);
+  const box = new Rigid(s, size, density, 0.6, up.map((u) => u * (size[2] / 2 + 0.001)));
+  box.positionAng.set(tilt);
+  return { s, box, up, down };
+}
+
+if (want('slab')) {
+  for (const [name, o] of RULES) for (const speed of [0, 0.003, 0.03]) {
+    const { s, box, down } = onSlope(o, 12, [1.2, 0.8, 0.05], 500);
+    for (let k = 0; k < 300; k++) s.step();
+    box.velocityLin.set(down.map((x) => speed * x));
+    const p0 = [...box.positionLin];
+    let last = [...p0], rest = 0;
+    const per: number[] = [];
+    for (let k = 1; k <= 600; k++) {
+      s.step();
+      const d = len3(sub(box.positionLin, last));
+      per.push(d);
+      if (d >= 1e-6) rest = k + 1;
+      last = [...box.positionLin];
+    }
+    const moved = len3(sub(box.positionLin, p0)), along = dot(sub(box.positionLin, p0), down);
+    console.log(`slab ${name}, nudge ${speed} m/s: at rest from step ${rest > 600 ? 'never (by 600)' : rest}; moved ${f(moved * 1000)} mm over 600 steps (downhill ${f(along * 1000)}); first 5 steps ${per.slice(0, 5).map((x) => (x * 1e6).toFixed(1)).join(', ')} µm`);
+  }
+}
+
+if (want('scenes')) {
+  const run = (scene: string, o: Opts, steps: number) => {
+    const s = new Solver();
+    sceneByName(scene).build(s);
+    Object.assign(s, o);
+    const p0 = s.bodies.map((b) => [...b.positionLin]);
+    const marks: V[][] = [];
+    for (let k = 1; k <= steps; k++) {
+      s.step();
+      if (k % 300 === 0) marks.push(s.bodies.map((b) => [...b.positionLin, ...b.positionAng]));
+    }
+    return { p0, marks, bodies: s.bodies };
+  };
+  for (const scene of ['Static Friction', 'Dynamic Friction', 'Stack', 'Pyramid']) {
+    const base = run(scene, {}, 600);
+    for (const [name, o] of RULES.slice(1)) {
+      const r = run(scene, o, 600);
+      const apart = r.marks.map((m, w) => Math.max(...m.map((p, i) => len3(sub(p, base.marks[w][i])))));
+      console.log(`scenes ${scene}, ${name}: largest body distance from the default ${apart.map((x) => f(x * 1000, 4)).join(' / ')} mm at steps 300 / 600; equal to A bit for bit: ${name === 'A' ? '-' : JSON.stringify(r.marks) === JSON.stringify(run(scene, RULES[1][1], 600).marks)}`);
+      if (scene === 'Static Friction' || scene === 'Dynamic Friction') {
+        const dyn = r.bodies.map((b, i) => ({ b, i })).filter(({ b }) => b.mass > 0);
+        const dist = (marks: V[][], p0: V[], i: number) => len3(sub(marks[1][i], p0[i])) * 1000;
+        console.log(`  per box at step 600, mm (default → ${name}): ${dyn.map(({ i }) => `${f(dist(base.marks, base.p0, i), 1)} → ${f(dist(r.marks, r.p0, i), 1)}`).join('; ')}`);
+      }
+    }
+  }
+}
+
+if (want('settle')) {
+  for (const [name, o] of RULES.slice(0, 2)) {
+    const { s, box, down } = onSlope(o, 12, [0.3, 0.3, 0.3], 500);
+    let prev = new Map<number, unknown>();
+    const win = { re: 0, kept: 0, c0: [] as number[] };
+    let p = [...box.positionLin];
+    const out: string[] = [];
+    for (let k = 1; k <= 1500; k++) {
+      s.step();
+      const m = s.forces.find((x) => x instanceof Manifold) as Manifold;
+      const now = new Map<number, unknown>();
+      for (const c of m.contacts) {
+        now.set(c.feature, c.rA);
+        if (k > 300 && prev.has(c.feature)) {
+          if (prev.get(c.feature) === c.rA) win.kept++;
+          else win.re++;
+          win.c0.push(Math.hypot(c.C0[1], c.C0[2]));
+        }
+      }
+      prev = now;
+      if (k === 300) p = [...box.positionLin];
+      if (k > 300 && (k - 300) % 600 === 0) {
+        const d = sub(box.positionLin, p);
+        out.push(`steps ${k - 600}-${k}: re-anchored ${win.re}, kept ${win.kept}, median |C0_t| ${median(win.c0).toExponential(2)} m (max ${Math.max(...win.c0).toExponential(2)}), uphill ${f(-dot(d, down) * 1000, 4)} mm`);
+        win.re = 0; win.kept = 0; win.c0 = [];
+        p = [...box.positionLin];
+      }
+    }
+    console.log(`settle ${name}: ${out.join('; ')}`);
+  }
+}
+
+process.exit(0);
