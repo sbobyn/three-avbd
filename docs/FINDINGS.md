@@ -2,6 +2,111 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — What keeps the pour moving: a slow drift of about 500 compounds on the pile's surface, plus rare events that gain energy; the largest is a table and a chair spinning up to 30 rad/s; in one run with `stepStartArms` no event gained energy (STE-3765, measurement only, no solver change)
+
+Source: `main` at `96cf058`; `src/` and `tests/` unchanged.
+
+The record is `scripts/pour-unrest-probe.ts`, parts `shape`, `arms` and `ccd`. The predictions and the event classes
+are in its header, committed before the first run.
+
+Headless Dawn on the M4 Max (`apple · metal-3`): poses, velocities and energies, no timings. **No M1 or GTX 1080
+figures.** Every figure below is a measurement, and the controls are comparisons, not bounds.
+
+**The scene.** The compounds page's pour of 2,000, with its `World` options: dt 1/60, 10 iterations, sleep off,
+`ccd` off. `World.read()` is called every 10 steps up to step 600 and every step after it.
+
+The run reproduces the previous entry's largest displacement in each window to 0.1 mm (397.4, 1,024.8 and 949.8 mm),
+although that run read differently: it called `World.read()` and `readContactList` every 10 steps. So in this pour
+these reads did not change the trajectory. Contact storage held no step in any run.
+
+**1. Shape.** Displacement is measured from each window's start to its end.
+
+| Window | Moved > 10 mm | > 100 mm (largest) | Total KE per step: median, largest | Steps above 10× median | Top 1% of steps' share | > 10 mm movers also in the window before |
+|---|---|---|---|---|---|---|
+| 600–1,200 | 584 | 11 (397 mm) | 0.55 J, 64.7 J | 45 | 24.8% | — |
+| 1,200–1,800 | 527 | 7 (1,025 mm) | 0.41 J, 1,760 J | 94 | 35.7% | 458 |
+| 1,800–2,400 | 516 | 9 (950 mm) | 0.68 J, 454 J | 108 | 22.1% | 440 |
+| 2,400–3,000 | 488 | 7 (262 mm) | 0.13 J, 25.3 J | 78 | 20.6% | 430 |
+
+Two kinds of motion share the pour.
+- **A slow drift.** About 500 of the 2,000 compounds move more than 10 mm per window, but only 7–11 move more than
+  100 mm. They are mostly the same bodies every window (85–88%). They are mostly on the pile's surface: 416–507
+  surface, 64–72 inside the pile, 8–11 alone, none at the rim or off the terrain. They are of all four kinds. The
+  total kinetic energy behind the drift is under 1 J for 2,000 bodies.
+- **Rare events on top of the drift.** The largest kinetic energy sample is 118–4,257 times the median. But the top
+  1% of steps hold only 21–36% of each window's summed energy, so the drift carries most of it.
+
+The drift was not traced. The event traces below cover only the largest one-step gains.
+
+**2. The five largest events.** Only 24 compounds gained more than 1 J in one step after step 600. Classes as fixed
+before the run.
+
+The largest two are one event: table 374 (36 kg) and chair 1398 (24.6 kg), 0.2 m apart at (9.4, −7.0).
+- Over steps 1,775–1,779 their spin rises from about 4 to 28–30 rad/s, gaining 7–10 rad/s a step.
+- The table's kinetic energy goes from 72 to 1,280 J, and both bodies rise (potential energy +22 and +28 J).
+- In step 1,778 the group of four compounds gains **+760 J** (2,967 → 3,728 J), against 890 J of kinetic energy
+  before it.
+- So energy is created while they spin up together on the pile, not on a landing.
+- The spin had died down by the 2,400–3,000 window (largest sample 25 J).
+- By the fixed classes this is **(d), energy gain without a spin jump**: no single step adds more than 10 rad/s.
+
+The next three are tables and a chair tipping off the pile's surface:
+- Two (bodies 1958 and 74) gain about 10 J a step from their own potential energy over three steps, then land; their
+  kinetic energy drops from 63 J to 1.3 J in one step.
+- Their groups gain +1.6 and +1.9 J, 0.1–0.5% of the groups' energy, so the fixed rule puts them in (d).
+- The third, chair 1194, loses 0.8 J and is (b).
+
+**Results against the predictions written before the run (2026-12-05):**
+- Held:
+  - Under 30 compounds over 100 mm in each window from step 1,200.
+  - Largest over median above 100: it was 118–4,257.
+  - None off the terrain.
+- Missed:
+  - "Not the same bodies each window": 85–88% are the same.
+  - "The top 1% of steps over half the energy": it was 21–36%.
+  - "The movers on the surface or alone": 12–14% are inside the pile.
+  - My guess, (a) for the five largest events: four are (d) and one is (b).
+- The alternative, a steady level only, missed on its "largest over median under 10" (118–4,257).
+
+**3. Controls, one run each.** Displacement and energy figures per window from step 600; the events are those after
+step 600.
+
+| Run | > 100 mm per window | Largest KE sample per window | Largest one-step gain | Its five largest events |
+|---|---|---|---|---|
+| Default | 11, 7, 9, 7 | 64.7, 1,760, 454, 25.3 J | +509 J | four (d), one (b) |
+| `stepStartArms: true` | 13, 10, 8, 2 | 17.3, 48.0, 91.6, 18.6 J | +9.2 J | **all five (b)**: every group lost energy, 0.2–6 J |
+| `ccd: true` | 13, 7, 6, 3 | 721, 16.8, 89.7, 25.5 J | +186 J | four (d), one (b) |
+
+The drift is the same in all three runs: 462–597 compounds over 10 mm per window, 84–88% the same bodies from window
+to window.
+
+Events with `ccd` on:
+- **Table 62:** spins from 4 to 12.6 rad/s over steps 1,034–1,038, and its group gains +259 J in one step.
+- **Chair 1086:** its group gains +239 J.
+- **Jack 628 (unexplained):** goes from rest to 6.7 m/s in one step (step 2,095). It rises 0.1 m and is back under
+  1 m/s the next step; its group gains +85 J.
+
+**The link to STE-3762.** With `stepStartArms` no event in this run created energy. The events that do create energy
+have the signature of STE-3762's mechanism, a spin that gains energy through the lever arms taken at the current
+rotation. They do not have its recorded form, a landing that spins up in one step. So they belong to that family by
+this one comparison, and the classes fixed before the run do not show it. I am stopping here, as the slice asked; no
+new mechanism is proposed.
+
+**4. Would the page look at rest?** As far as these numbers can say.
+- **The page runs this same pour:** 2,000 compounds, dt 1/60, 10 iterations, sleep, `ccd` and `stepStartArms` all off.
+  It runs one step per frame and does not call `World.read()`. Its trajectory was not checked; the two read cadences
+  above agree to 0.1 mm.
+- **At its starting view:** camera 59.5 m away, 45° vertical field of view. On an assumed viewport 1,080 px high,
+  1 px is about 4.6 cm.
+- **The drift:** 10–100 mm per 10 s is under 2 px over 10 s, so it would not read as motion.
+- **Visible slides:** 7–11 compounds move more than 100 mm per 10 s, up to 1 m, which is up to about 20 px. A
+  viewer would see a few such slides or tips every 10 s.
+- **Rare spin events:** the default run had one, from about 30 s (step ~1,776). A table and a chair spun at about
+  30 rad/s, about 5 turns a second, and moved about 1 m per 10 s, slowing over about 10 s. That is plainly visible.
+- **So:** the pile would look mostly settled, with a few slides and occasional violent spins. In this run the spins
+  stop with `stepStartArms` on and not with `ccd` on.
+- **Not seen in a browser.**
+
 ## 2026-12-05 — Static pile contacts at the friction limit: the friction row builds up its force against a kept-anchor offset until it reaches the cone; World's rising count on 27 cubes is not explained; in the 27-cube pile the count stops rising after step 600 and falls; the pour is not at rest by step 3,000 (STE-3765, measurement only, no solver change)
 
 Source: `main` at `6c3a658`; `src/` and `tests/` unchanged.
