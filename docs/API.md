@@ -642,7 +642,9 @@ flowchart TD
   the `ste-3340-capsule` branch (STE-3340), 2026-12-03. The speculative node: `main` at `caf203c` plus
   the `ste-3655-speculative-contacts` branch (STE-3655, D2-5), 2026-12-03. The CCD node: `main` at `bff294c` plus
   the `ste-3343-wc12-speculative` branch (STE-3343 WC-12), 2026-12-04; its geometryContacts and emitStaged: `main`
-  at `e377947` plus the `ste-3343-wc13-ccd-geometry` branch (STE-3343 WC-13 slice 2), 2026-12-04.
+  at `e377947` plus the `ste-3343-wc13-ccd-geometry` branch (STE-3343 WC-13 slice 2), 2026-12-04. Its
+  relative pads and the fast fixed bodies' reach (`gridCount` → `findPairs` through `C_STAGED` bits 27-30; no new
+  module, binding or pass): `main` at `749b37a` plus the `ste-3734-ccd-moving-fixed` branch (STE-3734), 2026-12-04.
 - **One `SceneSpec`** (plain data, hashed, dimension-tagged) replaces the separate reference,
   bench, comparison and SDF scene registries. 2D and 3D both use it.
 - **One backend contract** in the harness replaces the comparison `Adapter`. Revised
@@ -3483,9 +3485,11 @@ deck.set({ angularVelocity: [0, 0.5, 0] });     // or keeps moving: a turntable,
   mesh's record now keeps its linear velocity, which `set({ velocity })` had lost.
 - **Heightfields never move.** `moveTo`, `Target.drive`, and `set` or `reset` with a pose or a nonzero velocity
   throw "heightfields are immovable".
-- **Continuous collision treats a moving mesh as still**, as it does every moving fixed body. The mesh is never a
-  mover, so even moving faster than `minSpeed` it meets bodies discretely, and a fast mover's pad against it is
-  sized from the mover's own sweep, as if the mesh were still. A pad from the relative velocity is follow-up work.
+- **Continuous collision with a moving mesh** (since STE-3734, 2026-12-04): with `ccd` on, a body's pad against a
+  moving mesh, or any moving fixed body, is sized from the sweep relative to that body's surface, so a mesh moving
+  faster than `minSpeed` pushes what it meets instead of passing it. See
+  [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343), "Moving fixed bodies".
+  Before STE-3734 CCD treated a moving mesh as still: a mesh wall passed a resting box at 40 m/s.
 - **Cost:** none when no mesh moves. Measured with 1,000 and 10,000 boxes on a moving mesh, M4 Max only:
   [FINDINGS](FINDINGS.md) "Kinematic meshes".
 
@@ -4093,6 +4097,30 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface).
   - Fast bodies still collide with each other as before, discretely.
+- **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
+  in [`tests-gpu/ccd-moving-fixed.gpu.test.ts`](../tests-gpu/ccd-moving-fixed.gpu.test.ts)). A fixed body moved by
+  `moveTo`, `Target.drive` or `set({ velocity, angularVelocity })` is not a mover. Instead, every pad against a fixed
+  body uses the other body's motion relative to that body's surface.
+  - Relative velocity: the body's own velocity less the fixed body's surface velocity at the body's centre,
+    `v_j + ω_j × (p_i − p_j)`. The pad is that sweep's length plus both turns (the body's own `|ω_i|·r_i·dt` and
+    the fixed body's spin across it, `|ω_j|·r_i·dt`).
+  - A body is padded against a fixed body when that relative speed is above `minSpeed`. A resting box gets a pad
+    against a fast wall, and a box riding a fast platform at the platform's speed gets none, so it keeps its
+    static-friction anchors.
+  - Every pair site uses it: the broadphase and contacts pads, the swept-box test, the mesh and heightfield
+    triangle pads, and the compound sites (`ccdSweepTo`, `ccdTurnTo`, `ccdMoverTo` in
+    [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts)). With the fixed body still, each pad is the same number as before.
+  - Heightfields never move, so they are unaffected.
+  - Measured on the M4 Max: a mesh, a 2 cm box, a 1 m box and a 2 cm hull wall push a resting 0.5 m box at 40 and
+    100 m/s; it never ends more than 10 mm behind the wall's front. Without CCD each passes the box.
+  - Limits:
+    - A wall whose lower edge is 2 cm or more over the ground trips the box at 60-100 m/s, because the ground's
+      friction holds the box's base. At 100 m/s with the edge 10 cm up, the box is pressed into the ground and
+      passes under the wall.
+    - A spun fixed body pushes deep into what it meets before moving it, with or without CCD.
+    - FINDINGS 2026-12-04 "Continuous collision against moving fixed bodies" has the figures.
+  - Cost on the M4 Max at `minSpeed` 4.8: nothing measurable on WC-6's mesh pour and on 10,000 boxes on a moving mesh
+    platform. The on-to-off ratios moved by under 1% against `main`.
 - **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
   at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
   [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in
@@ -4137,6 +4165,15 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - A sweep longer than that is capped, and `readCounters().ccdReachCapped` is 1 for that step. The flag is
     conservative: the fine level often reports it with nothing there.
   - Large fixed bodies (floors, walls, slabs) are tested against every body, so they need no walk.
+  - **Fast fixed bodies in the grid** (STE-3734). In `gridCount`, a small fixed body whose farthest point moves
+    faster than `minSpeed` marks how many cells it crosses this step: 1 or 2 per grid level, in `C_STAGED` bits
+    27-30 (cleared by `beginFrame`).
+    - `findPairs` then widens every probe's walk at that level by the mark, still at most `CCD_MAX_REACH` past the
+      27 cells. `findFixedLarge` widens a fast fine fixed body's own coarse walk by its travel.
+    - A crossing of more than 2 cells is capped and reported in `ccdReachCapped`.
+    - In the tests, a 0.2 m fixed cube at 40 m/s passed a resting 0.2 m box from 26 of 40 starting distances with
+      the marks taken out, and from none with them.
+    - With no fixed body moving fast, nothing is marked and the walk is the 27 cells, as before.
 - **Contacts read back and events.**
   - Speculative manifolds from meshes, heightfields and compounds are read back like the others.
   - An open contact stores `c0x = (gap + margin)/(1 − α)` and has `lam` 0. `readContactList` returns it like a

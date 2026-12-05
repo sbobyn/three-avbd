@@ -2,6 +2,63 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — Continuous collision against moving fixed bodies: mesh, box and hull walls push a resting box at 40 and 100 m/s; no measurable cost when nothing fixed moves fast (STE-3734)
+
+Source: branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`, merged with `main` at `fabd74a`. M4 Max, Dawn
+(`apple · metal-3`) only; nothing here is for the M1 or the GTX 1080. Part of `ccd`, still off by default (docs/API.md
+"Moving fixed bodies"). Tests: `tests-gpu/ccd-moving-fixed.gpu.test.ts`, whose header states the bounds.
+
+**What was built.** Every CCD pad against a fixed body now uses the other body's motion relative to that body's
+surface: velocity less `v_j + ω_j × (p_i − p_j)`, and a turn term for the fixed body's spin across it. A moving fixed
+body is not a mover. A fast fixed body in the grid marks the cells it crosses (`C_STAGED` bits 27-30, at most 2 a
+level), and `findPairs` widens its walk at that level by the mark. With no fixed body moving, every pad is the same
+number as before. The pour's manifold and contact counts below are identical with and without the change.
+
+**Before.** With `ccd: true` a wall moving into a resting 0.5 m box pushed it up to 20 m/s and passed over it at
+40 m/s (0.67 m a step), the same as without CCD (WC-11).
+
+**Bounds and results** (dt 1/60, 10 iterations; worst is the box's hindmost corner less the wall's front over the steps):
+
+| Case | Bound | Measured with `ccd: true` | Without |
+|---|---|---|---|
+| Mesh, 2 cm box, 1 m box, 2 cm hull walls standing on the ground, 40 and 100 m/s, 6 m of travel | worst ≥ −20 mm; centre ≥ 0.2 m ahead at the end; turn < 5°; height within 2 cm | −10.0 mm all; 0.246 m (40), 0.278 m (100); 0.0°; 0.247 m | passed: centre 3.0-3.7 m behind |
+| The same walls with their lower edge 2 cm up, 40 m/s | as above | −10.0 to −12.1 mm; 0.246-0.258 m; 0-2.1° | — |
+| Head-on: box at 40 m/s into the wall at 40 m/s (1.33 m a step relative) | worst ≥ −20 mm; ≥ 0.2 m ahead; turn < 30° | −10.5 to −15.4 mm; 0.302-0.322 m; 8.2-14.6° | — |
+| 0.2 m fixed cube at 40 m/s in the grid, 40 starting distances 0.2-1.2 m | worst ≥ −20 mm | −11.6 mm | (marks taken out: 26 of 40 passed) |
+| Fixed arm spun at 10 rad/s (13 m/s at a 0.3 m box, 1.34 m out) | centre stays ahead of the arm's line | 0.042 rad ahead at the least | 0.424 rad behind |
+
+**Limits, measured in scratch runs, not asserted.**
+- A wall whose lower edge is above the ground trips the box at high speed. The ground's static friction holds the
+  base while the wall pushes higher up.
+  - With the edge 2 cm up the box turned 20-25° at 60-70 m/s and 5.5° at 80 m/s.
+  - At 100 m/s with the edge 10-20 cm up it turned over and was pressed into the ground, its centre ending 0.5-0.7 m
+    behind the wall's front: it passed under.
+  - With ground friction 0 none tripped (0.1°), and with the edge on the ground none at any speed.
+  - The 2 cm box wall tripped less than the mesh and hull walls (2.6° at 100 m/s with the edge 10-20 cm up). In its
+    box-box pair the grown body is the fixed one, so the contacts are at the mover's own corners, down to its base.
+- A spun fixed body pushes deep into what it meets before moving it, with or without CCD.
+  - At 5 rad/s without CCD the arm's line came within 6 cm of the box's centre (touching is 17.5 cm).
+  - At 20 and 30 rad/s with CCD the box fell 0.07 and 0.31 rad behind the arm's line, and was thrown outward.
+  - This looks like the solver's response to a rotating kinematic pusher rather than a missed pair, and is not
+    studied here.
+- Not measured: a body asleep in a fast fixed body's path (sleep wakes islands a moving fixed body probes; whether
+  that comes in time at 40 m/s is untested).
+
+**Cost** (`scripts/ccd-cost.ts 4.8 5 mesh,platform10k`, the new `platform10k` scene being scripts/kinematic-mesh-scale.ts'
+10,000-box moving mesh platform, moved by `moveTo` at up to 1.6 m/s). Off and on stepped interleaved in one process;
+the median ms a step of 15 batches of 30. Each run was alone on the GPU (no other node test, script or bench).
+
+| Scene | `main` at `749b37a`: off / ccd | This branch: off / ccd |
+|---|---|---|
+| WC-6 mesh pour, falling | 5.712 / 5.721 (1.001) | 5.699 / 5.750 (1.009) |
+| WC-6 mesh pour, settled | 5.533 / 5.414 (0.978) | 5.525 / 5.432 (0.983) |
+| 10,000 boxes on the moving mesh platform | 1.306 / 1.326 (1.015) | 1.302 / 1.313 (1.008) |
+
+The change costs nothing measurable here: the on-to-off ratios moved by under 1%, within the batches' spread. No
+fixed body moves faster than `minSpeed` in these scenes, so nothing is marked. The only extra work is a fixed body's
+two velocity loads at each padded pair and one counter load a probe. An earlier run of the branch overlapped another
+agent's GPU work (1.9 ms a step on the platform, off and on alike) and was discarded.
+
 ## 2026-12-04 — Compounds sink through terrain: one part let go by the one-sided thickness; heightfields now keep a part until all of it can be behind the triangle (default, `solidHeightfields: false` restores the rule of before) (STE-3730)
 
 Source: branch `ste-3730-compound-sinking` from `main` at `ea61d28`. Measured on Dawn (`apple · metal-3`), M4 Max;
