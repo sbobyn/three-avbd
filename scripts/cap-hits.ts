@@ -61,7 +61,21 @@
 // Second run (2026-12-05, load averages 3.2-4.7): P7 and P8 held. Every listed step repeated with the same counts,
 // the rounds' later steps too; 5 of the 12 medians agreed within 1% (docs/FINDINGS.md).
 //
-//   node --experimental-transform-types --no-warnings scripts/cap-hits.ts [playground|pages|reference|<scene name>,...]
+// Buckets (STE-3768, 2026-12-05; a count for the tail-pass design, no rule changed): with a second argument
+// `buckets`, each pending step after step 10 also prints its clashing colours: bodies in the colour's bucket, the
+// pending ones among them, lanes (primalLanes), and the chunks the present fallback runs one after another per
+// iteration (ceil(bodies × lanes / 64)), against what a tail pass over the pending bodies alone would run (ceil(pending
+// × lanes(pending) / 64)) and the 64-body blocks a scan of the colour's bucket would read. Rigid buckets only (the
+// colour starts cover the rigid part); the scenes counted have no particles. Predictions before the run:
+//   P9  Brick Ring 28k step 231: one clashing colour of 2,000-8,000 bodies, holding the one pending body.
+//   P10 Brick Ring 110k steps 14-20: 9-11 clashing colours of 5,000-15,000 bodies each (4 lanes), 1-41 pending in
+//       all, so a tail would run at most 6 chunks per colour and iteration where the present fallback runs 80-240.
+//   P11 Ragdolls on Cloth steps 101-110: 1-3 clashing colours of 1,000-5,000 bodies.
+//   P12 Dense landing steps 69-70: the 4 and 6 clashing colours hold 2,500-3,328 bodies between them.
+//   P13 The present fallback's cost per serial chunk, (step − median) / (serial chunks × iterations), is 3-15 µs in
+//       all four scenes.
+//
+//   node --experimental-transform-types --no-warnings scripts/cap-hits.ts [playground|pages|reference|<scene name>,...] [buckets]
 
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
@@ -114,6 +128,7 @@ const random = (seed: number) => {
 
 type Inner = {
   colorCap: number; colorRounds: number; particleBase: number; particleCount: number; bodyCount: number;
+  bodyCapacity: number; primalLanes: [number, number, number]; params: { iterations: number };
   read(b: GPUBuffer, size: number, offset?: number): Promise<ArrayBuffer>; storage: { counterBuffer: GPUBuffer; colorBuffer: GPUBuffer };
 };
 interface Runner {
@@ -125,7 +140,7 @@ interface Runner {
   acts?: { at: number; name: string; act(): void | Promise<void> }[];
   destroy(): void;
 }
-interface Row { step: number; ms: number; pending: number; colours: number; cap: number; rounds: number; serial: number; atCap: boolean; held: boolean; lastRigid: number; lastParticles: number }
+interface Row { step: number; ms: number; pending: number; colours: number; cap: number; rounds: number; serial: number; atCap: boolean; held: boolean; lastRigid: number; lastParticles: number; buckets?: Awaited<ReturnType<typeof buckets>> }
 
 /** Bodies and particles holding colour `c` (the colour words; static and asleep slots hold none). */
 async function inColour(s: Inner, c: number): Promise<[number, number]> {
@@ -137,6 +152,23 @@ async function inColour(s: Inner, c: number): Promise<[number, number]> {
     for (const w of part) if ((w & 0xff) === c) p++;
   }
   return [r, p];
+}
+const BUCKETS = process.argv[3] === 'buckets';
+const PENDING_BIT = 256; // src/core/gpu-layout.ts PENDING
+/** The clashing colours' buckets (rigid part): colour, bodies, pending among them, lanes, chunks, tail chunks, scan blocks. */
+async function buckets(s: Inner, mask: number[], cap: number): Promise<{ c: number; bodies: number; pending: number; lanes: number; chunks: number; tail: number; blocks: number }[]> {
+  const starts = 2 * s.bodyCapacity, list = starts + 65;
+  const w = new Uint32Array(await s.read(s.storage.colorBuffer, (list + s.bodyCount) * 4));
+  const lanes = (n: number) => (n >= s.primalLanes[0] ? 1 : n >= s.primalLanes[1] ? 2 : n >= s.primalLanes[2] ? 4 : 8);
+  const out = [];
+  for (let c = 0; c < cap; c++) {
+    if (((mask[c >> 5] >>> (c & 31)) & 1) === 0) continue;
+    const lo = w[starts + c], n = w[starts + c + 1] - lo;
+    let p = 0;
+    for (let k = 0; k < n; k++) if (w[w[list + lo + k]] & PENDING_BIT) p++;
+    out.push({ c, bodies: n, pending: p, lanes: lanes(n), chunks: Math.ceil((n * lanes(n)) / 64), tail: Math.ceil((p * lanes(p)) / 64), blocks: Math.ceil(n / 64) });
+  }
+  return out;
 }
 const bits = (x: number) => { let n = 0; for (let v = x >>> 0; v; v &= v - 1) n++; return n; };
 
@@ -161,9 +193,10 @@ async function measure(r: Runner): Promise<void> {
     const atCap = pending > 0 && lastBit === 1 && colours >= cap;
     let lastRigid = 0, lastParticles = 0;
     if (pending > 0) [lastRigid, lastParticles] = await inColour(s, last);
-    rows.push({ step: n, ms, pending, colours, cap, rounds, serial: held ? 0 : bits(mask[0]) + bits(mask[1]), atCap, held, lastRigid, lastParticles });
+    const b = BUCKETS && pending > 0 && n > 10 && s.particleCount === 0 ? await buckets(s, mask, cap) : undefined;
+    rows.push({ step: n, ms, pending, colours, cap, rounds, serial: held ? 0 : bits(mask[0]) + bits(mask[1]), atCap, held, lastRigid, lastParticles, buckets: b });
   }
-  const bodies = s.bodyCount, particles = s.particleCount;
+  const bodies = s.bodyCount, particles = s.particleCount, iterations = s.params.iterations;
   r.destroy();
   const settled = rows.filter((x) => x.step > 10);
   const med = median(settled.map((x) => x.ms));
@@ -181,6 +214,12 @@ async function measure(r: Runner): Promise<void> {
   console.log(`median step ${f2(med)} ms (steps 11-${STEPS}); steps with pending bodies after step 10: ${ratio(pend)}; at the cap: ${ratio(cap)}; colours counted (steps 11-${STEPS}) ${coloursSeen.length ? `${Math.min(...coloursSeen)}-${Math.max(...coloursSeen)}` : '-'}`);
   console.log(`cap path (step:cap/rounds) ${capPath.join(' ')}`);
   if (list.length) console.log(`pending steps (* at the cap; colours/cap, rounds, colours run serially, bodies in the cap's last colour): ${list.join(' ')}${pend.length > list.length ? ' …' : ''}`);
+  for (const x of rows) {
+    if (!x.buckets) continue;
+    const sum = (k: 'bodies' | 'pending' | 'chunks' | 'tail' | 'blocks') => x.buckets!.reduce((a, b) => a + b[k], 0);
+    const perChunk = ((x.ms - med) * 1000) / (sum('chunks') * iterations);
+    console.log(`  buckets step ${x.step} (${f2(x.ms)} ms, ${iterations} iterations): ${x.buckets.map((b) => `c${b.c} ${b.bodies}b/${b.pending}p ${b.lanes}l ${b.chunks}ch→${b.tail}`).join(', ')}; serial chunks ${sum('chunks')} per iteration, tail ${sum('tail')}, scan blocks ${sum('blocks')}; bodies ${sum('bodies')}, pending ${sum('pending')}; ${f2(perChunk)} µs per serial chunk`);
+  }
   for (const a of r.acts ?? []) {
     const after = rows.filter((x) => x.step >= a.at && x.step < a.at + 120);
     console.log(`  ${a.name} (steps ${a.at}-${a.at + 119}): pending steps ${after.filter((x) => x.pending > 0).length}, at the cap ${after.filter((x) => x.atCap).length}, most ${Math.max(0, ...after.map((x) => x.pending))}`);
