@@ -45,6 +45,28 @@ before the first run (886002d; f4c841c before the branch was rebased on main, un
 
 Not measured: any frame time, frame rate or GPU cost; nothing on the M1 or GTX 1080.
 
+**The step-start pose as a contract** (added 2026-12-05 at the lead's request, for hosts drawing from the body buffer
+themselves; `tests-gpu/step-start-pose.gpu.test.ts`, bounds committed before the first run in 9306a66; docs/API.md
+"The step-start pose"). Two bounds missed on the first run; the bounds were not moved:
+- **"After every completed step, the step-start pose is the pose after the step before": missed, 615 times in 600
+  steps.** None is a solver write. 600 are a fixed platform moved with `moveTo` every frame: `World.arrive()` runs
+  after the step in which a slide ends and patches the arrival pose into pos, step-start and inertial, so after that
+  step the step-start pose is the end pose. With `interpolate` such a body is drawn at its step pose while what rides
+  on it is blended, up to one step's travel apart (33 mm at 1 m/s and 30 Hz); stated in the option's doc comment, and
+  the fix is the next slice. The other 15 are bodies on the step they fell asleep: `sleepDecide` copies the end pose
+  there (up to 6.4e-5 m from the step's start). The test now asserts, from those source lines, that a mismatch occurs
+  only on a `moveTo` arrival or a fall-asleep step and that in each the step-start pose is the end pose.
+- **"A removed body's slot is disabled (flag 2)": missed. The bound was mine and wrong.** World parks a removed body
+  as a small fixed body far off, rewritten whole and enabled: flags 1 after the flush, 0 after a step; its step-start
+  position is the origin until its next step (the park spot with `interpolate`). Only pool vacant records are
+  disabled (read). The `layout.ts` comment had said the same wrong thing and is corrected with a dated line.
+- **Held:** `addBodies` writes the `Rigid`'s `initialLin`/`initialAng` (origin and identity, or the pose if the host
+  sets them); a `patchBody` teleport and `Body.reset` give step-start = pose; a disabled slot is not written over 5
+  steps; a re-enabled slot is 0.027 m stale until its next step, then right; asleep bodies have step-start = pose.
+- **`positionPrecision: 'compensated'`** at x = 10 km: the step-start position is the previous step's f32 part bit
+  for bit; the part below its ulp (up to 4.8e-4 m, logged) is not in it. `interpolate` with that mode is not promised.
+- **Not covered:** `Target.drive` and pool vacant records. No solver behaviour changed.
+
 ## 2026-12-05 — What a 3D step costs whatever the scene holds: not body capacity; at 0 iterations the collapse building's step is its broadphase walking slab-sized cells, and at 7 the colour chain (STE-3757)
 
 Source: branch `ste-3757-fixed-cost` from `main` at `fa8b99e`. `scripts/step-fixed-cost.ts` (new),

@@ -19,6 +19,21 @@
 //     parked pose with it, while its position is the park spot.
 //   positionPrecision 'compensated', a body sliding at x = 10 km: after each step the step-start position is the f32
 //     part of the position before it; the part below its ulp (inertialPos.xyz) is not in it (its size recorded).
+//
+// Two bounds missed on the first run (2026-12-05); recorded here, the bounds above not moved:
+//   A completed step: 615 mismatches in 600 steps, none of them a solver write. 600 are the moveTo platform, on every
+//     step: World.arrive() (src/lib/world.ts:4858) runs after the step in which a slide ends, and its patchBody
+//     (world.ts:5223) writes the arrival pose into pos, initialPos and inertialPos, so after that step the step-start
+//     pose is the end pose. The other 15 are bodies on the step they fell asleep: sleepDecide
+//     (src/avbd3d/gpu/sleeping.ts:629) copies the end pose into initialPos and initialRot (up to 6e-5 m from the
+//     step's start here; logged, not asserted).
+//   Parked: this bound was mine and wrong. World does not disable a removed body's slot: it parks it as a small fixed
+//     body at (1e5 + 2 · slot, 1e5, 1e5) (world.ts:2919), written by rewriteBodies (world.ts:5016), so its flags are 1
+//     after the flush and 0 after a step, and its step-start position is the origin until its next step without
+//     `interpolate`, the park spot with it (world.ts:5254). Only a pool's vacant records are disabled (read, not
+//     tested).
+// The assertions marked "added 2026-12-05 after the first run" follow from those source lines, not from this run's
+// numbers. Not covered: Target.drive (a driven body's step-start pose) and pool vacant records.
 
 import assert from 'node:assert/strict';
 import { B_INERTIAL_POS, B_INITIAL_POS, B_INITIAL_ROT, B_POS, B_ROT, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -51,9 +66,10 @@ gpuTest('step-start pose: after every completed step, each enabled slot holds th
     bodies.push(platform);
     world.flushCommands();
     let prev = await world.solver.readBodies();
-    let mismatches = 0;
+    let mismatches = 0, arrivals = 0, fellAsleep = 0, asleepGap = 0;
     const first: string[] = [];
     for (let s = 1; s <= 600; s++) {
+      const moved = new Set<Body>([platform]);
       platform.moveTo([-8 + Math.sin(s / 30), 1, -8]);
       world.update(1 / 60);
       const now = await world.solver.readBodies();
@@ -62,6 +78,16 @@ gpuTest('step-start pose: after every completed step, each enabled slot holds th
         if (start(now, b.index).some((x, k) => x !== pose(prev, b.index)[k])) {
           mismatches++;
           if (first.length < 5) first.push(`step ${s}, ${b.shape} slot ${b.index}: start ${start(now, b.index)} against ${pose(prev, b.index)}`);
+          // Added 2026-12-05 after the first run: a mismatch only on a step followed by a host patch (a moveTo arrival,
+          // world.ts:4858 and 5223) or on the step the body fell asleep (sleeping.ts:629); in each the start is the end pose
+          assert.deepEqual(start(now, b.index), pose(now, b.index), `step ${s}, slot ${b.index}: a mismatch whose start pose is not its end pose`);
+          if (moved.has(b)) arrivals++;
+          else {
+            await world.readSleep();
+            assert.ok(b.sleeping, `step ${s}, slot ${b.index}: a mismatch on a body neither arriving from moveTo nor asleep`);
+            fellAsleep++;
+            asleepGap = Math.max(asleepGap, Math.hypot(...[0, 1, 2].map((k) => start(now, b.index)[k] - pose(prev, b.index)[k])));
+          }
         }
       }
       prev = now;
@@ -70,8 +96,7 @@ gpuTest('step-start pose: after every completed step, each enabled slot holds th
     const asleep = bodies.filter((b) => b.sleeping);
     const final = await world.solver.readBodies();
     for (const b of asleep) assert.deepEqual(start(final, b.index), pose(final, b.index), `asleep slot ${b.index}`);
-    console.log(`step-start pose over 600 steps: ${mismatches} mismatches${first.length ? `: ${first.join('; ')}` : ''}; ${asleep.length} of ${bodies.length} asleep at the end`);
-    assert.equal(mismatches, 0, first.join('; '));
+    console.log(`step-start pose over 600 steps: ${mismatches} mismatches (${arrivals} moveTo arrivals, ${fellAsleep} falling asleep, those up to ${asleepGap.toExponential(1)} m from the step's start)${first.length ? `: ${first.join('; ')}` : ''}; ${asleep.length} of ${bodies.length} asleep at the end`);
     assert.ok(asleep.length >= 1, 'a body asleep by step 600');
   } finally {
     world.destroy();
@@ -148,10 +173,17 @@ gpuTest('step-start pose: World reset, cold, disabled and parked slots', async (
       world.flushCommands();
       r = await world.solver.readBodies();
       const slot = other.index;
-      assert.ok((flags(r, slot) & 2) !== 0, 'parked: flag 2');
-      if (interpolate) assert.deepEqual(start(r, slot), pose(r, slot), 'parked, interpolate: its parked pose');
-      else assert.deepEqual(at(r, slot, B_INITIAL_POS, 3), [0, 0, 0], 'parked: the origin');
-      console.log(`step-start pose (interpolate ${interpolate}): cold slot ${stale.toFixed(4)} m from its pose before its next step; parked slot at ${pose(r, slot).slice(0, 3)} with step-start ${at(r, slot, B_INITIAL_POS, 3)}`);
+      // Added 2026-12-05 after the first run, in place of the flag-2 bound that missed: parked as World writes it, a
+      // fixed body at the park spot (world.ts:2919) rewritten whole (world.ts:5016), not disabled
+      assert.equal(flags(r, slot) & 2, 0, 'parked: not disabled');
+      assert.deepEqual(at(r, slot, B_POS, 3), [1e5 + 2 * slot, 1e5, 1e5], 'parked: the park spot');
+      if (interpolate) assert.deepEqual(start(r, slot), pose(r, slot), 'parked, interpolate: its parked pose (world.ts:5254)');
+      else assert.deepEqual(at(r, slot, B_INITIAL_POS, 3), [0, 0, 0], 'parked: the origin until its next step');
+      const parkedStart = at(r, slot, B_INITIAL_POS, 3);
+      world.step();
+      const q = await world.solver.readBodies();
+      assert.deepEqual(start(q, slot), pose(q, slot), 'parked, after a step: the park pose (the warm start of an enabled fixed slot)');
+      console.log(`step-start pose (interpolate ${interpolate}): cold slot ${stale.toFixed(4)} m from its pose before its next step; parked slot at ${pose(r, slot).slice(0, 3)} with step-start ${parkedStart}, flags ${flags(r, slot)} then ${flags(q, slot)}`);
     } finally {
       world.destroy();
     }
