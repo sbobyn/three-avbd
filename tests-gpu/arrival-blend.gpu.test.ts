@@ -29,6 +29,20 @@
 //      the saved ones byte for byte.
 //   The parameter itself, on GpuSolver3D: patchBody with a position and rotation and writeStart false leaves the
 //   step-start pose as it was; the default writes the new pose there.
+//
+// Corrections after the first run (2026-12-05), the bounds not moved. Bounds 1, 2 (both scenes: 0 words differ), 3, 6
+// and the parameter row held on it.
+//   Bound 5's code took the step-(k − 1) end from the record's step-start fields, not from the record after step
+//     k − 1 as the bound says. Without the option the arrival had overwritten those fields, so the logged "before"
+//     (3e-7 m) measured nothing. The code now takes both step ends from the records after k − 1 and k; the drawn
+//     poses stay blendPose on the record, as BodyMesh draws.
+//   Bound 7 did not run: World.save refuses while a wake is queued (world.ts save), and with sleep on the arrival's
+//     patchBody queues one after every arrival, with or without the option (an existing limit, reported). It now runs
+//     in the 'compensated' scene, which has `interpolate`, a moveTo arrival every step and no sleep.
+//   Observed, not a bound: the rider does not stay on the platform. It is carried 0.84 m of the platform's first
+//     1.0 m and 0.16 m of its 1.35 m return, then falls off the edge near step 110 (the same with and without the
+//     option, the physics being the same). Bound 5 holds for any two bodies; the steps the rider spends on the platform
+//     are logged.
 
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
@@ -93,7 +107,7 @@ gpuTest('arrival under interpolate: physics bit for bit, the platform blended wi
     let prevBlend = await blend.world.solver.readBodies();
     let physicsWords = 0, firstDiff = '';
     let platformMismatches = 0, asleepMismatches = 0, arrivalsPlain = 0;
-    let gap = 0, gapBefore = 0, held = 0, farthest = 0;
+    let gap = 0, gapBefore = 0, held = 0, farthest = 0, riding = 0;
     const firstMiss: string[] = [];
     const t = (s: number) => s / 30;
     for (let s = 1; s <= 600; s++) {
@@ -127,45 +141,40 @@ gpuTest('arrival under interpolate: physics bit for bit, the platform blended wi
       for (const [sc, prev, now] of [[plain, prevPlain, nowPlain], [blend, prevBlend, nowBlend]] as const) {
         assert.ok(same(start(now, sc.conveyor.index), pose(prev, sc.conveyor.index)), `step ${s}, conveyor (interpolate ${sc === blend}): start ${start(now, sc.conveyor.index)} against ${pose(prev, sc.conveyor.index)}`);
       }
-      // 5
-      const drawnGap = (sc: Scene, r: Float32Array, alpha: number): number | null => {
+      // 5 (corrected 2026-12-05 after the first run: the step-(k − 1) end from the record after k − 1, as the bound says)
+      const drawnGap = (sc: Scene, prev: Float32Array, r: Float32Array, alpha: number): number | null => {
         const [a, b] = [sc.platform.index, sc.rider.index];
         if (((flags(r, a) | flags(r, b)) & HOLD_FLAGS) !== 0) return null;
         const P = blendPose(at(r, a, B_INITIAL_POS, 3), at(r, a, B_INITIAL_ROT, 4), flags(r, a), at(r, a, B_POS, 3), at(r, a, B_ROT, 4), alpha).position;
         const R = blendPose(at(r, b, B_INITIAL_POS, 3), at(r, b, B_INITIAL_ROT, 4), flags(r, b), at(r, b, B_POS, 3), at(r, b, B_ROT, 4), alpha).position;
-        const off0 = [0, 1, 2].map((k) => at(r, b, B_INITIAL_POS, 3)[k] - at(r, a, B_INITIAL_POS, 3)[k]);
+        const off0 = [0, 1, 2].map((k) => at(prev, b, B_POS, 3)[k] - at(prev, a, B_POS, 3)[k]);
         const off1 = [0, 1, 2].map((k) => at(r, b, B_POS, 3)[k] - at(r, a, B_POS, 3)[k]);
         return Math.hypot(...[0, 1, 2].map((k) => R[k] - P[k] - ((1 - alpha) * off0[k] + alpha * off1[k])));
       };
       for (const alpha of [0.25, 0.5, 0.75]) {
-        const g = drawnGap(blend, nowBlend, alpha);
+        const g = drawnGap(blend, prevBlend, nowBlend, alpha);
         if (g === null) held++;
         else gap = Math.max(gap, g);
-        const before = drawnGap(plain, nowPlain, alpha);
+        const before = drawnGap(plain, prevPlain, nowPlain, alpha);
         if (before !== null) gapBefore = Math.max(gapBefore, before);
+      }
+      {
+        const R = at(nowBlend, blend.rider.index, B_POS, 3), P = at(nowBlend, blend.platform.index, B_POS, 3);
+        if (R[1] - P[1] > 0.2 && R[1] - P[1] < 0.3 && Math.abs(R[0] - P[0]) < 1.15 && Math.abs(R[2] - P[2]) < 1.15) riding++;
       }
       for (const slot of [blend.platform.index, blend.rider.index]) farthest = Math.max(farthest, Math.hypot(...at(nowBlend, slot, B_POS, 3)));
       prevPlain = nowPlain;
       prevBlend = nowBlend;
     }
     const riderOn = at(prevBlend, blend.rider.index, B_POS, 3)[1] - at(prevBlend, blend.platform.index, B_POS, 3)[1];
-    console.log(`arrival blend over 600 steps: ${physicsWords} physics words differ${firstDiff ? ` (first ${firstDiff})` : ''}; without the option ${arrivalsPlain} of 600 platform step-start poses at the end pose; with it ${platformMismatches} platform mismatches${firstMiss.length ? `: ${firstMiss.join('; ')}` : ''}, ${asleepMismatches} falling asleep; drawn rider-platform gap within ${gap.toExponential(2)} m (${held} of 1800 samples held), ${gapBefore.toExponential(2)} m without the option; platform and rider within ${farthest.toFixed(2)} m of the origin, rider ${riderOn.toFixed(3)} m above the platform at the end`);
+    console.log(`arrival blend over 600 steps: ${physicsWords} physics words differ${firstDiff ? ` (first ${firstDiff})` : ''}; without the option ${arrivalsPlain} of 600 platform step-start poses at the end pose; with it ${platformMismatches} platform mismatches${firstMiss.length ? `: ${firstMiss.join('; ')}` : ''}, ${asleepMismatches} falling asleep; drawn rider-platform gap within ${gap.toExponential(2)} m (${held} of 1800 samples held), ${gapBefore.toExponential(2)} m without the option; platform and rider within ${farthest.toFixed(2)} m of the origin, rider on the platform for ${riding} of 600 steps, ${riderOn.toFixed(3)} m above it at the end`);
     assert.equal(physicsWords, 0, `bound 2: ${firstDiff}`);
     assert.equal(arrivalsPlain, 600, 'bound 1: without the option every arrival writes the end pose');
     assert.equal(platformMismatches, 0, `bound 3: ${firstMiss.join('; ')}`);
     assert.ok(farthest <= 10, `bound 5: within 10 m (${farthest})`);
     assert.ok(gap <= 1e-5, `bound 5: drawn gap ${gap}`);
 
-    // 7: a save after an arrival, five more steps, restore
-    const snap = await blend.world.save();
-    const saved = await blend.world.solver.readBodies();
-    for (let s = 601; s <= 605; s++) {
-      blend.platform.moveTo([-4 + Math.sin(t(s)), 1, -4]);
-      blend.world.step();
-    }
-    await blend.world.restore(snap);
-    const back = await blend.world.solver.readBodies();
-    assert.deepEqual(new Uint32Array(back.buffer, back.byteOffset, back.length), new Uint32Array(saved.buffer, saved.byteOffset, saved.length), 'bound 7: the records byte for byte');
+    // (Bound 7 runs in the 'compensated' scene below: with sleep on, World.save refuses after an arrival)
 
     // 4: a teleport snaps
     blend.rider.set({ position: [-4, 2, -4] });
@@ -206,6 +215,17 @@ gpuTest('arrival under interpolate: physics bit for bit with compensated precisi
     }
     console.log(`arrival blend, compensated: ${words} physics words differ over 600 steps${firstDiff ? ` (first ${firstDiff})` : ''}`);
     assert.equal(words, 0, `bound 2, compensated: ${firstDiff}`);
+
+    // 7 (moved here 2026-12-05 after the first run): a save after an arrival, five more steps, restore
+    const snap = await blend.world.save();
+    const saved = await blend.world.solver.readBodies();
+    for (let s = 601; s <= 605; s++) {
+      blend.platform.moveTo([-4 + Math.sin(s / 30), 1, -4]);
+      blend.world.step();
+    }
+    await blend.world.restore(snap);
+    const back = await blend.world.solver.readBodies();
+    assert.deepEqual(new Uint32Array(back.buffer, back.byteOffset, back.length), new Uint32Array(saved.buffer, saved.byteOffset, saved.length), 'bound 7: the records byte for byte');
   } finally {
     plain.world.destroy();
     blend.world.destroy();
