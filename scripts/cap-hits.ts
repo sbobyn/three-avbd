@@ -43,6 +43,22 @@
 //   P6 The dense-landing reference: pending at the cap on 2-3 steps around 69-70, as in colour-clash.ts' count pass,
 //      those steps 5-10 times its median; its cap's last colour holding several hundred bodies.
 //
+// First run (2026-12-05, every scene, load averages 3.9-6.5 with the 15-minute ones 12-17 from other sessions' work,
+// no other GPU test process). Misses: P2 (5 GPU scenes at the cap, not 0-3, and two of them after step 10: Brick Ring
+// 110k at steps 14-20, Custom at step 14); P5 (the steps at the cap after step 10 cost 20-32 times the median, not
+// 2-10); P6's "several hundred" (52 and 96 bodies in the last colour). P1, P3 (the pours), P4 and the rest of P6 held.
+// Not predicted: steps with bodies left pending by the rounds alone after step 10 in five scenes, at 6-44 times the
+// median; the mass-ratio showcase at the cap in steps 1-10 (438-799 bodies). The cloth and jelly pages' cap jumps at
+// step 2 and after each jelly wave are appendBends / appendTets raising the cap and rounds as constraints are added
+// (solver.ts), not clashes. This run had no A/A on timing.
+// Second run, predictions before it (2026-12-05): the scenes with pending steps in the first run again, as an A/A of
+// the timings (a scene's median step in the two runs) and a repeat of the counts.
+//   P7 Steps 1-20 repeat exactly (the same steps pending, the same counts). The later steps left pending by the rounds
+//      alone (Brick Ring 28k and 110k, Brick Walls, Ragdolls on Cloth, Jointed Drop) need not: contact order is
+//      thread timing, so they may move or change count, but each scene has some.
+//   P8 At most half of these scenes' medians agree within 1% between the runs; the ratios of the steps that repeat
+//      agree within 20%.
+//
 //   node --experimental-transform-types --no-warnings scripts/cap-hits.ts [playground|pages|reference|<scene name>,...]
 
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
