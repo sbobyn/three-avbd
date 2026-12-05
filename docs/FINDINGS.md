@@ -2,6 +2,72 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Tet damping in the CPU reference: Rayleigh on the Gauss–Newton blocks withdrawn (it damps rigid spin); strain-rate damping built and checked; D6 and D8 compressed missed, from the solve's convergence, not the force (STE-3658, roadmap item 2)
+
+Source: branch `ste-3658-tet-damping` from `main` at `58db4b9`. CPU reference only (`src/avbd3d/ref/tet.ts`,
+`TetElement.damping`); nothing on the GPU or the World. Test: `tests/tet-damping-ref.test.ts` (bounds D1–D8 stated in
+its header before the first run). Cube: 0.1 m, 3 × 3 × 3 cells, 1 kg, E = 1e5 Pa, ν = 0.3; gravity 0; 60 Hz; 20
+iterations unless stated. Design: SOFT_BODY_DESIGN §8 item 2.
+
+**Withdrawn before building: Rayleigh damping on the Gauss–Newton blocks** V₀(μ (g_i·g_l) I + λ d_i d_lᵀ) (my roadmap
+proposal). The force −β Σ_l G_il v_l is −βV₀(μ Ḟ + λ J̇ cof F) g_i: zero for a translation, but for a rigid spin of an
+unstretched cube (Ḟ = [ω]_× at rest, J̇ = 0) it is −βV₀μ [ω]_× g_i, a torque of −2βμV₀ω a tet. The dropped term
+λ(J − α)K_il is what cancels it (at rest λ(J − α) = −μ). For the cube (μ = 38,462 Pa, V = 1e-3 m³, I = 1.667e-3 kg·m²)
+the spin decays at 2βμV/I = 46,154·β per second: an 11 ms e-folding at β = 2 ms, 2.2 ms at 10 ms. The full Hessian is
+exact for an unstretched spin but damps a stressed body's spin (its torque ε_abc ([ω]_× P Fᵀ)_cb ≠ 0) and is indefinite
+under compression.
+
+**Built: strain-rate (Kelvin–Voigt) damping,** the gradient of Φ = (βV₀/dt)[μ|ΔE|² + λ_L/2 (tr ΔE)²],
+ΔE = ½(FᵀF − F⁻ᵀF⁻), λ_L = λ − μ: corner i's force (βV₀/dt) F S′ g_i with S′ = 2μΔE + λ_L tr(ΔE) I; exact block
+(βV₀/dt)[μ|g_i|² FFᵀ + λ(Fg_i)(Fg_i)ᵀ + (g_iᵀS′g_i) I], stamped with |g_iᵀS′g_i| (as distance damping's geometric term).
+Zero for any rigid motion of a step (FᵀF unchanged), no net force or torque (S′ symmetric), β times the stiffness about
+rest. Off in the VBD comparison mode, as distance and bending damping; the only recorded reason for those is "Not done"
+(CLOTH_DESIGN D3-6 note, `:1283`), while the VBD paper puts Rayleigh damping in its local system (`:109`); kept off by
+the lead's ruling, the decision visible here.
+
+| Bound (stated first) | Measured |
+|---|---|
+| D1 force against ∂Φ/∂x (finite differences), 1e-6 relative | 4.73e-9 at worst over 50 random tets |
+| D1 exact block against ∂force/∂x, 1e-5 | 2.73e-9 |
+| D1 stamp against its formula (computed independently), 1e-12; symmetric | 3.23e-16; bit for bit |
+| D2 rigid motion (rotation up to π, stretch up to 30%): ≤ 1e-9 of a 1% stretch's force | 4.47e-13 |
+| D3 net force / net torque, 1e-12 of the sums | 1.39e-16 / 1.25e-16 |
+| D4 one-tet oscillator, added ζ against backward Euler's prediction, within 0.5% | under 0.001% for β 2, 5, 10 ms, both modes (along g: ωh 0.250, 0.071875 against 0.071875 at 10 ms; βω/2 0.074893) |
+| D5 translating cube: positions against undamped 1e-12 m; momentum 1e-12 | 4.01e-15 m; 4.23e-15 |
+| **D6 spinning cube (1 rad/s): angular momentum against undamped, 1e-3** | **1.43e-2: missed** (undamped ‖L‖ 2.0370e-3 → 2.0176e-3, damped → 2.0430e-3) |
+| **D6 linear momentum, 1e-12 of M ω L** | **0.28 (2.82e-2 kg·m/s): missed; my bound was wrong to state** (the undamped 20-iteration solve leaks 2.38e-2 for the same spin) |
+| D7 β = 0 bit-identical; β acts; VBD mode unchanged | yes |
+| D8 stretched 30% released: step-to-step rise ≤ 1e-6 of the start; ends below undamped | 3.01e-7; 1.19e-2 against 6.28e-2 J |
+| **D8 compressed 30%: rise ≤ 1e-6** | **1.70e-6 at step 8: missed**; ends 8.43e-3 against 6.16e-2 J (met) |
+
+The three misses are recorded and logged beside their stated bounds, not asserted (lead's ruling); no threshold was
+chosen from these numbers. D6's centrifugal transient was small: |J − 1| at most 1.27e-5 damped, 1.31e-5 undamped.
+
+**Why: the solve's convergence, not the force** (a scratch probe, the lead's five questions; stretched 30% release
+unless stated):
+- *When.* At 400 iterations the momentum leaks in steps 1–6 (step 1: |Δp| 2.74e-2 kg·m/s damped, 9.3e-5 undamped;
+  Σ|Δp| over steps 7–120: 7.9e-6 and 1.7e-9); afterwards the motion persists, since nothing damps rigid motion. At 20
+  iterations both keep leaking after step 6 (Σ|Δp| over steps 7–120: 1.67e-2 damped, 3.82e-2 undamped), the
+  undamped more. |p| after 2 s: 20 it 0.151 damped / 0.350 undamped; 100 it 0.120 / 0.058; 400 it 2.46e-2 / 7.3e-5.
+- *Force or block.* Same force, other stamps, 400 iterations, β 10 ms, retained centroid speed / spin: |γ| (as built)
+  2.46e-2 m/s / 3.62e-2 rad/s; no geometric term 8.87e-3 / 3.73e-2; signed γ 2.54e-4 / 1.65e-3; block × 2 4.13e-2 /
+  1.74e-2. The retained motion moves about 100-fold with the stamp: convergence, not the force.
+- *Residual* (largest per-particle force residual / largest elastic force) at the end of step 1, the worst: damped
+  2.0e-2 at 20 iterations, 1.3e-3 at 400, 9.6e-5 at 800, 5.0e-7 at 1600; undamped 6.4e-1 at 20, 1.4e-4 at 400,
+  1.7e-8 at 800. Between 200 and 400 iterations the damped residual falls about 0.7% an iteration, the undamped
+  about 2.2%. A reading, not measured: replacing a negative g_iᵀS′g_i by its magnitude overstates each particle's
+  curvature by 2w|γ| on the release step, where the strain rate is large, so every local Newton step falls short.
+- *x⁻.* In all 216,000 `updatePrimal` calls of the worst step, each tet's step-start positions matched a copy taken
+  before the step bit for bit (0 stale).
+- *What is retained, and β.* Translation and spin together; the deforming rest is negligible (rms 5e-7 m/s). At 400
+  iterations (centroid m/s, spin rad/s): β 0: 7.3e-5, 3.3e-4; 2 ms: 2.0e-3, 9.6e-3; 5 ms: 9.9e-3, 3.2e-2; 10 ms:
+  2.46e-2, 3.62e-2. At 20 iterations damping lowers it: β 0: 0.35, 1.19; 10 ms: 0.15, 0.71.
+
+**For users:** with damping on, a cube keeps whatever rigid motion the solve leaks, because this damping never damps
+rigid motion. The undamped reference solve leaks more at 20 iterations (a cube released from a 30% stretch drifts at
+0.35 m/s and spins at 1.19 rad/s); that leak is STE-3758. Which geometric term to stamp (|γ|, signed, none or a clamped
+form) is a decision before the GPU slice.
+
 ## 2026-12-05 — Drawing between steps: the body record already holds the step-start pose; BodyMesh blends it at world.alpha with no new buffer, and the physics is the same bit for bit (STE-3757, opt-in `interpolate`, rigid bodies only)
 
 Source: the `ste-3757-interpolate` branch, on `main` at `6631fce`. M4 Max, headless Dawn; BodyMesh on a stub
