@@ -4079,6 +4079,8 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
       passes under the wall.
     - A spun fixed body pushes deep into what it meets before moving it, with or without CCD.
     - FINDINGS 2026-12-04 "Continuous collision against moving fixed bodies" has the figures.
+  - Cost on the M4 Max at `minSpeed` 4.8: nothing measurable on WC-6's mesh pour and on 10,000 boxes on a moving mesh
+    platform. The on-to-off ratios moved by under 1% against `main`.
 - **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
   at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
   [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in
