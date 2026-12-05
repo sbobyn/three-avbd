@@ -52,6 +52,164 @@ and every existing fixture and test passes unchanged.
 - **The point-collapse basin** (Smith §3.3). A tet crushed to exactly a point has no force at ν < 0.45 and stays
   crushed. It is not tested, and not exercised by these scenes.
 
+## 2026-12-04 — CCD turn check: corners a step's turn takes through a fixed body are pushed back out (STE-3746)
+
+Source: branch `ste-3746-ccd-turn-check` from `main` at `1300009`. M4 Max, Dawn (`apple · metal-3`) only. Tests:
+`tests-gpu/ccd.gpu.test.ts` (two new tests, bounds stated in its header before the first run).
+
+**Why.** A CCD pad holds a body's turn at its last angular velocity (`ccdTurn`, |ω|·r·dt). A turn the step itself makes
+is not foreseen: the tilted bullet's stopping step starts without spin and turns the box 1.81 rad (entry below, "Exact
+spin in contact scenes"), and boxes in the pour spin up in contact. With `exactSpin` the read-back keeps that spin, the
+next step turns 2.5 rad, and the box's corners end the step through the 2 cm wall.
+
+**What.** `makeCcdTurnWGSL` in `src/avbd3d/gpu/wgsl-ccd.ts`, its own pass (`CcdTurnStage3D`,
+`src/avbd3d/gpu/ccd-turn.ts`) after the solve, dispatched only while CCD is on. Six storage buffers (params is a
+uniform).
+- Which bodies: dynamic boxes and hulls whose turn this step moved their farthest point more than the CCD speed times
+  dt: the turn (2·acos|w| of rot·initialRot⁻¹) times the bounding radius. The first form also counted the centre's
+  move; it held the same bounds, but while the pours fell every body qualified (at `minSpeed` 2) and the check cost
+  1.1-2.9% a step, so the centre's move, which the pads already cover, was left out.
+- For each of the body's pairs with a fixed body (its adjacency, sorted, so the order is fixed): the plane is the
+  pair's normal out of the fixed body through its outermost contact point. A corner (a hull's vertex) crossed it when
+  it started the step no deeper than the 1 cm margin and ends deeper than 2 cm. The body moves out along the normal
+  until the deepest such corner is back at the margin.
+- Its velocity into the plane is removed; its spin is not changed, and no λ is. The push is a position correction
+  outside the solve, so contact events and their impulses do not see it.
+- With `ccd` off nothing is made or dispatched: every module's text is unchanged (the CCD text pin holds, not retaken).
+
+**Results.**
+
+| Scene (bound) | `main` | branch |
+|---|---|---|
+| Tilted bullets with `exactSpin`, 24 shots (none crosses) | box 50 m/s, 30°, tilt 0.7 crosses | none crosses |
+| Pour with `exactSpin`, lost k 0-2 (mean ≤ 5, each ≤ 10) | 23 18 20 (mean 20.33) | 0 0 0 |
+| Pour, default, lost k 0-2 (same bound) | 1 2 5 | 0 0 0 |
+| Tilted bullets, default (none crosses; includes 200 m/s, 30°, tilt 1.3) | none | none |
+
+`main` here is the branch with the dispatch switched off; the `exactSpin` pour differs from the entry below (28 22 31),
+which was measured at `58b0634`, before #281 and #283.
+
+- **Unchanged:** every other CCD test, with the same printed values: the begin impulse over m·v (1.000 at 50-100
+  m/s, 0.912-0.915 at 200, 1.005 for the dense hull at 50), the rebound (at most 0.051 m/s), the CCD bullets, and the
+  resting 10-box stack, bit for bit with `ccd` on and off.
+- **Cost** (`scripts/ccd-cost.ts`'s three scenes at `minSpeed` 2, two Worlds with CCD stepped in lockstep, the check
+  switched off in one for the timed batches only, 9 rounds of 3 batches of 30 steps, interleaved, both orders; quiet
+  GPU, M4 Max), measured with the first form. Settled, the two Worlds hold the same state:
+
+  | Scene | check / no check |
+  |---|---|
+  | pile 10k, settled | 0.993 |
+  | mesh pour, settled | 1.001, 1.002 swapped |
+  | box pour, settled | 0.999, 1.002 swapped |
+  | mesh pour, falling (first form) | 1.011, 1.029 swapped |
+  | box pour, falling (first form) | 1.024, 1.020 swapped |
+
+  An empty pass, and one that only runs the test of which bodies qualify, cost 1.000-1.001 on the settled mesh pour.
+  While the pours fell, the first form (centre's move plus turn) let every falling body qualify; those figures also
+  include the two trajectories parting during the timed batches. The settled rows hold for the turn-only form too (no
+  settled body qualifies under either).
+
+  The turn-only form while the pours fall, paired (no quiet GPU was available): one World per run, from step 30, batches
+  of 5 steps with the check on and off alternating, both orders; ratio on / off per pair, the median and the range,
+  and beside each run the count of other GPU node processes during it. An A/A control (off and off) gives the noise
+  floor under the same load.
+
+  | Scene, order | Pairs | on / off median | range | A/A median | A/A range | other processes |
+  |---|---|---|---|---|---|---|
+  | mesh pour, on first | 20 | 0.919 | 0.639-1.371 | 1.034 | 0.674-1.580 | 18-21 |
+  | mesh pour, off first | 20 | 1.055 | 0.827-1.161 | 1.059 | 0.775-1.185 | 17-18 |
+  | box pour, on first | 20 | 0.998 | 0.599-1.428 | 0.986 | 0.605-1.689 | 17-18 |
+  | box pour, off first | 20 | 1.081 | 0.705-1.455 | 1.039 | 0.707-1.360 | 17-18 |
+
+  A first run of 12 pairs (19-20 other processes) gave 1.068, 1.030, 1.151 and 1.066 in the same order. Under this
+  load the A/A medians range 0.986-1.059, so the paired ratio does not resolve 2%: the bound is not confirmed. Bodies
+  that qualify (turn × bounding radius above 2 m/s × dt, read from the body buffer each step, steps 31-150): a median
+  of 0.12% of the 4,096 boxes and hulls a step in the mesh pour and 0.07% in the box pour, at most 13.45% and 13.21%;
+  in steps 31-60, medians of 10.57% and 9.94%. Under the first form every falling body qualified.
+
+**Not covered:** spheres, capsules, sails and compounds (no corners: they keep the centre's sweep), two dynamic
+bodies, and a corner that ends the step past the plane after starting deeper than the margin. A push can leave a body
+inside a third fixed body it has no contact with this step.
+
+## 2026-12-04 — Flat landings under CCD: the impact step's penalty ramp spins the box, not anchors or the warm start (STE-3743, measurement only)
+
+Source: `main` at `1300009`, scratch scripts (now deleted; the numbers are recorded here). M4 Max, Dawn only. A 10 cm
+box at density 1000, flat, shot along the normal of a 2 cm fixed box wall (or a static mesh wall), dt 1/60, 10
+iterations unless stated. Tilt is 2·acos|w|, the most over the steps stated. "P": the box ended past the wall.
+
+**Variants, `ccd: true`, from 2 m, 12 steps, box wall:**
+
+| Variant | 50 m/s | 100 m/s |
+|---|---|---|
+| Default | 0.4° | 162.4° |
+| No gravity | 0.0° | 35.9° |
+| Friction 0 | 0.0° | 52.5° |
+| 20 iterations | 172.4° | 165.3° |
+| 40 iterations | 174.9° | 170.2° |
+| betaLin × 0.1 | 173.9° | 172.5° |
+| betaLin × 10 | 3.1° | 1.3° |
+| gamma 0 (no warm start) | 55.2° | 173.0° |
+| reuseContacts off | as default | as default |
+
+At 100 m/s the box turns 77° within the impact step. Its closed points' λ there were −1716/−335 (top, normal/tangent)
+against −607/−28 (bottom). With betaLin × 10 all four were −1005.
+
+**Speeds, `ccd: true`, 30 steps:**
+
+| Shot | 20 | 50 | 75 | 100 | 150 | 200 m/s |
+|---|---|---|---|---|---|---|
+| From 2 m | 2.8° | 1.1° | 171.0° P | 173.0° | 174.0° P | 175.3° P |
+| From farther (2v·dt + 0.5 m) | 1.4° | 26.1° | 65.2° | 179.7° P | 178.0° P | 165.9° P |
+| From 2 m, no gravity | 0.0° | 0.0° | 6.5° | 91.8° | 172.1° P | 176.3° |
+| From 2 m, 20 iterations | 0.6° | 174.7° P | 163.2° P | 176.5° P | 176.9° P | 170.9° |
+
+**betaLin multiple, from farther, 30 steps (10 iterations / 20 iterations):**
+
+| Speed | × 0.3 | × 1 | × 2 | × 3 | × 5 | × 10 | × 30 |
+|---|---|---|---|---|---|---|---|
+| 50 | 31.5 / 177.2 P | 26.1 / 180.0 | 13.0 / 20.9 | 2.6 / 3.1 | 4.2 / 1.5 | 5.1 / 3.1 | 5.5 / 4.6 |
+| 100 | 179.9 / 172.4 | 179.7 P / 90.2 | 179.8 P / 179.8 | 52.4 / 68.3 | 9.5 / 13.0 | 3.8 / 2.7 | 3.3 / 3.0 |
+| 150 | 175.1 P / 176.4 P | 178.0 P / 171.0 P | 175.0 / 179.1 P | 176.8 P / 174.2 P | 28.4 / 118.6 | 2.9 / 2.2 | 2.3 / 2.2 |
+| 200 | 175.8 P / 178.6 | 165.9 P / 176.6 P | 173.1 / 171.4 | 177.4 / 179.3 P | 37.0 / 174.4 | 2.4 / 1.9 | 1.8 / 1.7 |
+
+**A padded pair's normal penalty seeded at a multiple of its floor (m/dt²), CCD-only, from 2 m, 30 steps:** × 1 as
+above; × 10 at most 1.4° at 20-200 m/s (0.0° without gravity, at most 0.9° at 20 iterations, at most 0.6° from
+farther); × 100 at most 0.1°; × 1000 0.0°. Hull cubes and the mesh wall alike (× 10: at most 0.88° over box and hull,
+box and mesh wall, with and without gravity, 20-200 m/s; × 1: up to 179.22°).
+
+**Without CCD** (a box passes the wall from 5 m/s), at 0.5, 1, 2, 3 and 4 m/s:
+- From one step away, 30 steps: density 1000 turns 5.0° at 2-4 m/s, density 1 7.0°, 4.3° and 3.2° at 2, 3 and 4 m/s;
+  0° without gravity or without friction; at 0.5 and 1 m/s 0°.
+- From farther, density 1000: 2.7°, 4.9° and 7.5° at 2, 3 and 4 m/s with 10 iterations, at most 1.3° with 20, at most
+  0.1° with 40. Density 1 at 10 iterations: 22.9° and 19.0° at 2 and 3 m/s, 2.7° at 4.
+- More iterations shrink it, the opposite of the CCD case: friction against the wall while gravity slides the box
+  down it, not the tumble.
+
+**Attribution.**
+- **Static-friction anchors: no effect.** With them switched off (a scratch edit of the contacts module), every
+  number above, without CCD at 2-4 m/s and with CCD at 50-100 m/s, was the same to the last digit. Under CCD the
+  impact pair is padded, so its anchors are already off.
+- **Warm start: not the cause.** gamma 0 makes it worse (from 2 m over 30 steps, 154.7° at 50 m/s against 1.1°), and since
+  #281 the impact's λ is not carried into the next step.
+- **The penalty ramp: the cause.** The impact step takes the whole closing speed in one solve, from a normal penalty
+  at the floor that ramps by betaLin·|C| an iteration. Ten or twenty iterations do not settle it, and the four
+  points' pushes come out uneven. Without gravity, whose shot should not turn at all, it still turns 91.8° at 100 m/s:
+  the solve amplifies any asymmetry, which gravity and friction only start. A stiffer start (betaLin × 10, or the
+  seed × 10) keeps the pushes even.
+
+**The seed is not a fix on its own.** Seeded at × 10 for every padded pair, five CCD bounds missed: a capsule left a
+mesh wall at 0.58 m/s; the dense hull's begin carried 1.20 m·v; a light hull at 200 m/s moved back out at 0.11 m/s; the
+box at 200 m/s, 30°, tilt 1.3 crossed the wall; the pour lost 5.33 on average. Seeded for boxes and hulls only (× 10
+and × 3), four tests still failed. The stiffer stop gives the tilted box its off-centre spin faster, which is
+STE-3746's turn.
+
+**Retried on top of the turn check (entry above), parked.** The check alone does not stop the tumble (up to 177.41°:
+it removes crossings, not spin). With the seed at × 10 on top of it, the flat landings stay within 0.88° and the
+tilted bullets and the pour hold (1 0 5 lost; 0 0 0 with `exactSpin`). Three bounds still missed with every padded
+pair seeded: the capsule off the mesh wall (0.58 m/s), the dense hull's begin (1.20 m·v at 50 m/s) and the light hull
+at 200 m/s (0.11 m/s back out). Seeding boxes and hulls only, the two hull ones remain, both a hull cube against the
+2 cm box wall. Kept as a local hold, not proposed; the CCD text pin was not retaken.
+
 ## 2026-12-04 — Re-enabling self-collision on overlapping layers: held only until a counters readback lands, as documented; the cloth-pile toggle test never yielded (STE-3749, cause only, no library change)
 
 Source: `main` at `f6d8fd5`, with #288's head `0ffb4b7` merged (the cloth-pile toggle). Branch
