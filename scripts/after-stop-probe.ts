@@ -2,7 +2,7 @@
 // entries of #351, #354, #355). Measurement only: no solver change, every run is the default solver. Headless Dawn on
 // the M4 Max only; poses, velocities and contact records, no timings.
 //
-//   node --experimental-transform-types --no-warnings scripts/after-stop-probe.ts [drift] [settle] [heavy] [pile]
+//   node --experimental-transform-types --no-warnings scripts/after-stop-probe.ts [drift] [depth] [settle] [heavy] [pile]
 //
 // Each part's candidate mechanisms and what each predicts for its readout were written in this header before that part
 // first ran (the commit that adds a part precedes its run); results and misses are in docs/FINDINGS.md 2026-12-05
@@ -32,6 +32,32 @@
 //   600) against a settle (most of the move before step 120, stick bits set, the ratio inside the cone after it).
 //   My guess before the run: placement, by key changes at the ramp's centre (a near-tie between which box's face is the
 //   reference face, as in #351's pile), each refreshing the anchors.
+//
+// depth (item 4, added 2026-12-05 after drift's first run, which showed every path, World included, moving 0.01 mm
+//   along the slope and about 5.45 mm along the normal into the ramp over steps 60-600): the same six scenes, the box's
+//   depth below its flush starting pose along the normal at steps 1, 30, 60, 120, 300 and 600.
+//   Candidate (stated before this run): margin: the contact row's C0 carries +contactMargin (0.01 m; the reference's
+//   COLLISION_MARGIN), so a box placed flush starts with C0 = +10 mm and the α-stabilised row (C0·(1 − α) + J·Δx ≥ 0)
+//   lets it sink (1 − α) = 1% of the remaining gap to 10 mm a step. Predicts depth(k) = 10 × (1 − 0.99^k) mm: 0.10,
+//   2.60, 4.53, 7.01, 9.51, 9.98 at those steps in every scene, so 5.45 mm between 60 and 600. Missed if any scene is
+//   off by more than 0.5 mm at a step. (The CPU reference at the ramp's centre moved 4.09 mm over 60-600, not 5.45: the
+//   margin candidate does not predict that; it predicts the reference was deeper at step 60, 5.9 mm.)
+//
+// settle (item 1): after a pushed box stops, its centre moves 3.7-4.6 mm along the normal on a box floor (#351), 0.05 mm
+//   at dt 1/30 and 3.1-3.8 mm at dt 1/60 on a mesh or heightfield (#354). Scenes, World (y up, g 9.81, sleep off): the
+//   0.3 m box (density 1, μ 0.5) on a flat fixed 30 × 1 × 4 box floor (top at y 10.5), on a flat 64 × 64 m heightfield
+//   (129² samples, solid) and on a flat static mesh of 0.5 m triangles (μ 0.5), placed flush, rested 60 steps, pushed
+//   2 m/s along +x with its history kept; dt 1/30 and 1/60 × 10 and 40 iterations; and the CPU reference's box on a flat
+//   [100, 100, 1] floor (z up), the same push. Readout: the depth of the box's lowest corner below the floor's top at
+//   steps 1 and 60, at the stop (first velocity along +x ≤ 0) and 300 steps after it; the centre's move into the floor
+//   over those 300 steps; the box's tilt (angle of its up axis from the normal) at the stop and 300 steps after.
+//   Candidates (stated before the run):
+//     margin (as depth above): from the stop, the depth goes to 10 mm at 1% a step: the centre moves (10 − d_stop) ×
+//       (1 − 0.99^300) = 0.951 × (10 − d_stop) mm into the floor, and out of it where d_stop > 10 mm. A cell with 0.05
+//       mm then had d_stop within 0.05 mm of 10 (the box already at the margin depth after its landing or slide).
+//     tilt (my unverified reading in #351): the box tilts while it slides and settles flat after the stop: predicts a
+//       tilt at the stop of order (settle / 0.15 m) rad, about 1.5°, falling to 0 as the centre moves.
+//   My guess: margin, and the dt 1/30 cells of the mesh and heightfield are deeper at the stop than the box floor's.
 
 import type { GpuContact } from '../src/avbd3d/gpu/solver.ts';
 import { BODY_FLOATS, B_POS, B_VEL } from '../src/avbd3d/gpu/layout.ts';
@@ -174,6 +200,117 @@ if (want('drift')) {
   const c0 = cpu(0), c5 = cpu(5);
   report('C0 CPU reference, ramp centre', c0.run, c0.along, c0.normal);
   report('C5 CPU reference, 5 m down', c5.run, c5.along, c5.normal);
+}
+
+// ---- depth (item 4, after the first run) --------------------------------------------------------------------------------
+
+if (want('depth')) {
+  const at = [1, 30, 60, 120, 300, 600];
+  const show = (name: string, r: { run: Run; normal: V }, flush: V) => console.log(`${name}: depth below flush (mm) at steps ${at.join(', ')}: ${at.map((k) => mm(-dot(sub(r.run[k - 1].p, flush), r.normal))).join(', ')}; predicted ${at.map((k) => (10 * (1 - 0.99 ** k)).toFixed(2)).join(', ')}`);
+  const refFlush = (back: number) => [...refScene(refSolver(), back).box.positionLin];
+  const worldFlush = (back: number) => {
+    const along = [Math.cos(TH), Math.sin(TH), 0], normal = [-Math.sin(TH), Math.cos(TH), 0];
+    return [0, 10, 0].map((c, i) => c - back * along[i] + (0.5 + SIDE / 2) * normal[i]);
+  };
+  show('R0 GPU from the reference, ramp centre', await gpuFromRef(0), refFlush(0));
+  show('R5 GPU from the reference, 5 m down', await gpuFromRef(5), refFlush(5));
+  show('W5 World, 5 m down', await world(5), worldFlush(5));
+  show('W0 World, ramp centre', await world(0), worldFlush(0));
+  show('C0 CPU reference, ramp centre', cpu(0), refFlush(0));
+  show('C5 CPU reference, 5 m down', cpu(5), refFlush(5));
+}
+
+// ---- settle (item 1) --------------------------------------------------------------------------------------------------
+
+type Floor = 'box floor' | 'heightfield' | 'mesh';
+/** A size × size grid of `cell` triangles in the xz plane, wound to face +y (tests-gpu/release-sliding-anchors-geometry). */
+function gridMesh(size: number, cell: number) {
+  const n = Math.round(size / cell), positions: number[] = [], indices: number[] = [];
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) positions.push(-size / 2 + j * cell, 0, -size / 2 + i * cell);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const a = i * (n + 1) + j, b = a + 1, c = a + n + 1, d = c + 1;
+    indices.push(a, c, b, b, c, d);
+  }
+  return { positions, indices };
+}
+/** The lowest of the box's corners along axis `up`, and its tilt (rad): the angle of its local `up` axis from the world's. */
+function corners(p: ArrayLike<number>, q: ArrayLike<number>, half: number, up: number) {
+  const rot = (v: V) => {
+    const [x, y, z, w] = [q[0], q[1], q[2], q[3]], tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+    return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+  };
+  let low = Infinity;
+  for (let k = 0; k < 8; k++) low = Math.min(low, p[up] + rot([(k & 1 ? 1 : -1) * half, (k & 2 ? 1 : -1) * half, (k & 4 ? 1 : -1) * half])[up]);
+  const axis = [0, 0, 0];
+  axis[up] = 1;
+  return { low, tilt: Math.acos(Math.min(1, Math.abs(rot(axis)[up]))) };
+}
+type Settle = { d1: number; d60: number; dStop: number; dAfter: number; normal: number; tiltStop: number; tiltAfter: number; stop: number };
+const deg = (r: number) => ((r * 180) / Math.PI).toFixed(3);
+const showSettle = (name: string, r: Settle) => `${name}: depth (mm) step 1 ${mm(r.d1)}, step 60 ${mm(r.d60)}, stop (step ${r.stop}) ${mm(r.dStop)}, 300 after ${mm(r.dAfter)}; centre into the floor over those 300 ${mm(r.normal)} (margin predicts ${(0.951 * (10 - r.dStop * 1000)).toFixed(2)}); tilt ${deg(r.tiltStop)}° at the stop, ${deg(r.tiltAfter)}° after`;
+
+async function settleWorld(floor: Floor, dt: number, iterations: number): Promise<Settle> {
+  const w = await World.create({ device: gpu, maxBodies: 8, sleep: false, dt, iterations, gravity: [0, -G, 0] });
+  try {
+    let top = 0;
+    if (floor === 'box floor') { w.addBox({ size: [30, 1, 4], position: [0, 10, 0], fixed: true, friction: MU }); top = 10.5; }
+    else if (floor === 'heightfield') w.addHeightfield({ heights: new Float32Array(129 * 129), rows: 129, columns: 129, size: [64, 64], friction: MU });
+    else w.addStaticMesh(gridMesh(32, 0.5), { friction: MU });
+    const box = w.addBox({ size: [SIDE, SIDE, SIDE], position: [-5, top + SIDE / 2, 0.13], friction: MU })!;
+    const depth = () => { const c = corners(box.position, box.rotation, SIDE / 2, 1); return { d: top - c.low, tilt: c.tilt }; };
+    const out: Settle = { d1: 0, d60: 0, dStop: 0, dAfter: 0, normal: 0, tiltStop: 0, tiltAfter: 0, stop: 0 };
+    for (let k = 1; k <= 60; k++) {
+      w.step();
+      if (k === 1 || k === 60) { await w.read(); if (k === 1) out.d1 = depth().d; else out.d60 = depth().d; }
+    }
+    const raw = box as unknown as { index: number; state: { velocity: number[] } };
+    raw.state = { ...raw.state, velocity: [2, 0, 0] };
+    const rigid = (w as unknown as { rigid(b: Body): Rigid }).rigid(box);
+    w.solver.patchBody(raw.index, new Set(['velocity']) as never, rigid, { freshContacts: false });
+    let y0 = 0;
+    for (let k = 1; k <= 200 && !out.stop; k++) {
+      w.step();
+      await w.read();
+      if (box.velocity[0] <= 0) { out.stop = k; const d = depth(); out.dStop = d.d; out.tiltStop = d.tilt; y0 = box.position[1]; }
+    }
+    for (let k = 1; k <= 300; k++) w.step();
+    await w.read();
+    const d = depth();
+    out.dAfter = d.d; out.tiltAfter = d.tilt; out.normal = y0 - box.position[1];
+    return out;
+  } finally {
+    w.destroy();
+  }
+}
+
+function settleRef(dt: number, iterations: number): Settle {
+  const s = refSolver();
+  s.dt = dt;
+  s.iterations = iterations;
+  new Rigid(s, [100, 100, 1], 0, MU, [0, 0, 0]);
+  const box = new Rigid(s, [SIDE, SIDE, SIDE], 1, MU, [-5, 0.13, 0.5 + SIDE / 2]);
+  const depth = () => { const c = corners(box.positionLin, box.positionAng, SIDE / 2, 2); return { d: 0.5 - c.low, tilt: c.tilt }; };
+  const out: Settle = { d1: 0, d60: 0, dStop: 0, dAfter: 0, normal: 0, tiltStop: 0, tiltAfter: 0, stop: 0 };
+  for (let k = 1; k <= 60; k++) { s.step(); if (k === 1) out.d1 = depth().d; }
+  out.d60 = depth().d;
+  box.velocityLin.set([2, 0, 0]);
+  let z0 = 0;
+  for (let k = 1; k <= 200 && !out.stop; k++) {
+    s.step();
+    if (box.velocityLin[0] <= 0) { out.stop = k; const d = depth(); out.dStop = d.d; out.tiltStop = d.tilt; z0 = box.positionLin[2]; }
+  }
+  for (let k = 1; k <= 300; k++) s.step();
+  const d = depth();
+  out.dAfter = d.d; out.tiltAfter = d.tilt; out.normal = z0 - box.positionLin[2];
+  return out;
+}
+
+if (want('settle')) {
+  for (const [dt, it] of [[1 / 30, 10], [1 / 30, 40], [1 / 60, 10], [1 / 60, 40]]) {
+    const cell = `dt 1/${Math.round(1 / dt)}, ${it} it`;
+    for (const floor of ['box floor', 'heightfield', 'mesh'] as Floor[]) console.log(showSettle(`settle, World ${floor}, ${cell}`, await settleWorld(floor, dt, it)));
+    console.log(showSettle(`settle, CPU reference box floor, ${cell}`, settleRef(dt, it)));
+  }
 }
 
 process.exit(0);
