@@ -168,8 +168,8 @@ async function batch(m: Made, n: number, mode: 'pipelined' | 'waited' | 'read'):
  * The solvers of one comparison, timed interleaved so that load drift falls on all alike: `rounds` rounds, each a batch of
  * 10 steps of every solver in turn (the order rotated each round), the GPU waited for every 10; then one profiled step of
  * every solver a round for 15 rounds (profileNextStep: the step split into its four phases' passes); with `readbacks`,
- * rounds of 10 steps each waited for, with a readback and adapt() after every step against after none (the waited steps'
- * own readback, every 10th, as an engine reading every 10 steps would). Medians throughout.
+ * rounds of 10 steps each waited for, with a readback and adapt() after every step against the same steps with none (in
+ * turn, the order swapped each round). Medians throughout.
  */
 async function group(title: string, entries: { label: string; make: () => Promise<Made> }[], readbacks = false, rounds = 30): Promise<void> {
   console.log(`\n${title} (other work: ${otherGpuJobs()})`);
