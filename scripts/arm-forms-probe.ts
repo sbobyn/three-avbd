@@ -1,12 +1,12 @@
 // Four forms of the contact row's lever arms, and what step-start arms do to resting and rotating contact (STE-3762;
 // docs/FINDINGS.md 2026-12-05 "Lever arms at the step start: the safety runs"). Reference solver (src/avbd3d/ref, z
-// up), M4 Max only. No solver change: the forms other than `current`, and the m/dt² penalty start, are overrides of
-// src/avbd3d/ref/manifold.ts in this script only, not solver behaviour (the solver has no such options).
+// up), M4 Max only. `start` is the reference's opt-in Solver.stepStartArms (since 2026-12-05; this script used an
+// override of its own before, and prints the same figures with the option). `mid`, `geometry` and the m/dt² penalty
+// start are overrides of src/avbd3d/ref/manifold.ts in this script only, not solver behaviour.
 //
 //   current   the default: arms at the current rotation (positionAng), Δx from the step start; C = C0(1 − α) + J·Δx.
-//   start     arms at the step-start rotation (initialAng) in C and in the stamped Jacobian: `rolling` set after
-//             Manifold.initialize, the path capsule and sphere contacts already take (the stick anchors are chosen
-//             with the real value).
+//   start     arms at the step-start rotation (initialAng) in C and in the stamped Jacobian: Solver.stepStartArms,
+//             the path capsule and sphere contacts already take (the stick anchors are kept as without it).
 //   mid       arms at the mid-step rotation q½ = normalize(q− + q) (slerp at ½, q−'s sign taken to agree), in C and
 //             the stamped Jacobian: during evaluate() only, `rolling` set and each body's initialAng swapped for q½
 //             (evaluate reads initialAng only for the arms; the displacements were computed from the true q− before).
@@ -114,7 +114,6 @@ const proto = Manifold.prototype as unknown as ManifoldInternals;
 const initialize = proto.initialize;
 proto.initialize = function (this: ManifoldInternals): boolean {
   const found = initialize.call(this);
-  if (MODE.form === 'start') this.rolling = true;
   if (MODE.massPenalty) {
     const m = Math.min(...[this.bodyA, this.bodyB].filter((b) => b && b.mass > 0).map((b) => b.mass));
     for (const c of this.contacts) if (c.lambda.every((x) => x === 0) && c.penalty.every((x) => x === PENALTY_MIN)) c.penalty.fill(m / (this.solver.dt * this.solver.dt));
@@ -204,6 +203,7 @@ function corners(body: Shaped, pos: V = [...body.positionLin], q: V = [...body.p
 const lowest = (b: Shaped) => Math.min(...corners(b).map((c) => c[2]));
 function world(dt: number, its = 10, mu = MU, gravity = G, floor = 40): Solver {
   const s = new Solver();
+  s.stepStartArms = MODE.form === 'start';
   s.dt = dt;
   s.gravity = -gravity;
   s.iterations = its;
@@ -392,6 +392,7 @@ const CASES: Record<string, Case> = {
     variants: at10,
     run(dt, its) {
       const s = new Solver();
+      s.stepStartArms = MODE.form === 'start';
       s.dt = dt;
       s.gravity = -G;
       s.iterations = its;

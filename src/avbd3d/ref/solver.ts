@@ -191,6 +191,20 @@ export class Solver implements SolverParams {
    * the scale the GPU's massPenalty starts a normal row at. Manifold contacts (./manifold.ts) only.
    */
   contactPenaltyMass: number | null = null;
+  /**
+   * Step-start lever arms (STE-3762, 2026-12-05), not in the demo: false (the default) runs the ported code, which
+   * takes a box contact's lever arms at the current rotation while the row's displacement is measured from the step
+   * start. A body that turns a large angle in one step (an edge or corner landing) then keeps too much energy: at 1/30
+   * and 8 m/s a box landing on an edge keeps 0.715 of its kinetic energy against the rigid no-bounce answer's 0.330,
+   * the excess about halving as dt halves. true takes every manifold contact's lever arms at the step-start rotation in
+   * the row and its Jacobian (the Taylor point x−), as capsule and sphere contacts already do; the stick anchors are
+   * kept as without it. Landings then keep the no-bounce answer (within 0.005 at 160 iterations; two box corners
+   * landing late at 1/30 below it, unexplained). It does not fix: the extra energy kept at 10 iterations, which comes
+   * from a new contact's penalty starting at PENALTY_MIN; nor a corner that reaches the floor with no contact at its
+   * step start (a fall-over of the L at 30°, 1/30, goes 0.064 m deep with it against 0.021 m without). Manifold
+   * contacts (./manifold.ts) only. See docs/API.md "Step-start lever arms".
+   */
+  stepStartArms = false;
   private sleepBook: SleepState | null = null;
 
   /** In creation order; iterated newest-first to match the C++ linked lists. */
