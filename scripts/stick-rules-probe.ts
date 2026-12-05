@@ -127,7 +127,7 @@
 //   control  held: unnudged 0.0776 mm (uphill 0.0595) against the nudged 0.0760 (0.0574); A 0.1044 / 0.1046, B
 //        0.0776 / 0.0773. So bound 1's fallback window is the slope settle, the same without a nudge.
 //   flat  held: backward, −0.305 mm (default, off), −0.307 (on; A and C both; B as the default).
-//   AC    held: equal in all nine scenes.
+//   AC    held: equal in all eight scenes.
 //
 // diag2 and R's one retry, R2 (written 2026-12-05 before they ran):
 //   diag2  b1's capsule under R moves sideways (across the slope, y) about 1.02e-5 m a step from early on, rolling
@@ -178,6 +178,11 @@
 //   Predictions: box scenes equal bit for bit. Capsule: incline and flat stop within 2% of the default's in both.
 //   After the stop: A+D ≤ 0.22 mm off and on; D over 0.22 mm off (its bit, kept at the cone as now, carries the slip
 //   through the slide and draws it back after, STE-3764's mechanism) and ≤ 0.22 mm on (the release clears it).
+// D2 outcome (2026-12-05): box scenes held, equal bit for bit (b1 differs as it must: it holds the capsule; listing it
+//   among the box scenes was my error; its box reads −0.057, −0.015, −0.004 under D as by default). Capsule: incline
+//   1.6079 m/s² in all three (0.00%; Coulomb 1.6088); flat stop at step 25, 391.5 mm in all (0.00%; Coulomb 407.7, so
+//   −4.0%, the default too). After the stop: default and D 0.129 mm back, off and on; A+D 0.126 (back 0.126, forward
+//   0.100). D over 0.22 mm off: MISSED (0.129, as the default); the rest held.
 
 import { COLLISION_MARGIN, Rigid, STICK_THRESH } from '../src/avbd3d/ref/body.ts';
 import { Capsule, isCapsule } from '../src/avbd3d/ref/capsule.ts';
