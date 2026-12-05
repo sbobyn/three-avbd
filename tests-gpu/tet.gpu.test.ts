@@ -38,6 +38,24 @@
 //     (no particle more than 1e-6 m in 0.5 s); enabled again it recovers as (c) does (volume within 1% of rest
 //     1.5 s later). A second stretched cube, its tets removed one step after they were placed: it stops acting
 //     (zero gravity, so every particle's velocity stays within 1e-6 m/s of what it had at removal for 0.5 s).
+//
+// The displacement-gradient form (2026-12-04, STE-3658 slice 3, item 1; lead's ruling, option 1): the shader forms
+// H = F − I from each edge's change since rest (x_l − x_0 − E_l, E_l the rest edges now in the record) and
+// P = μ(H + Hᵀ − tr(H) I − cof(H)) + λ(J − 1) cof(F), J − 1 = tr H + ½(tr²H − tr H²) + det H: algebraically P(F),
+// but every term is 0 at rest and its rounding is relative to |H|, not |F|. Bounds, stated before its first run:
+// (g) A single tet at rest, 100 steps, with positionPrecision 'compensated' (the default), 'f32' and 'displacement':
+//     no particle moves more than 1e-6 m in each (b's bound, missed by the F form at 8.0e-6 m and by P-first, a
+//     local hold, at 2.73e-6 m under 'compensated'). If met, (b)'s single tet becomes an assertion.
+// (P) unchanged and no worse than the F form's 3.61e-8 m after one step.
+// (h) Parity at large deformation, over several steps: a single tet inverted (one vertex reflected, J = −1) and one
+//     flattened (J = 0), seeded from the reference with fixed sequential colours, 10 iterations, no gravity: within
+//     1e-6 m after one step and 1e-5 m after 10 (it recovers through large H in those steps). Expected against the
+//     F form: with |H| of order 1, H's terms are rounded relative to an O(1) size, as F's were, so large-deformation
+//     results should match the F form's to rounding (same envelope figures within a few ulps of their effect);
+//     neither better nor worse, unlike rest, where H's terms vanish.
+// (c), (d), (e), (f) unchanged (they must pass as they are; their figures listed beside #307's in docs/FINDINGS.md).
+// (i) `rest` gives the rest edges: a cube placed stretched with `rest` given, once placed, its tet records' edge words
+//     equal the f32 differences of the rest positions (bit for bit), not of the placed positions.
 
 import assert from 'node:assert/strict';
 import { B_POS, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
