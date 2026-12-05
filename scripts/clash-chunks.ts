@@ -38,6 +38,21 @@
 // Results (2026-12-05, added after the runs; docs/FINDINGS.md 'The chunk fallback'): G1, G3, G6 missed; G2 and G4
 // missed at the top of the range, medians met; G5 does not count (A/A 0.9867); G7 met. Bound 5 MISSED on Box Pile 32k
 // (on/off 1.0245 with A/A 1.0041, and 1.0275 with A/A 1.0044 in a repeat). No pending step was slower with the option.
+//
+// Second build (2026-12-05, written before any run of it; lead ruling: one attempt at making the variant run an
+// ordinary colour as fast as the default). Diagnosis (scratch pipeline swaps into an off solver, Box Pile 32k, nothing
+// pending; the predictions were written first): the variant's third inlined primalColor call site costs ordinary
+// colours 1.6-2.3%, its 516 B of workgroup lists 0.7-0.9%, a bitmap load reachable but untaken nothing. The design:
+// the dirty-chunk path calls primalColor (particleColor) from one site in one loop, as the default's serial loop does,
+// so the module has the default's two call sites; it keeps its per-chunk flag and chunk count in the default's own
+// serialColor and serialThreads, so it adds no workgroup memory; the clean workgroups run their one chunk through the
+// same loop. Workgroup 0 now walks every chunk of a clashing colour (a bitmap test and a uniform load each) instead of
+// compacting 64 at a time. Predictions:
+//   Bound 5 (same four scenes, two runs each): on/off within 0.995-1.007 on each, all within the A/A's 1%.
+//   Whole-run on/off of Ragdolls on Cloth and the mass ratio (2.68% and 2.57% in the first build): at most 1.01.
+//   Bound 10: each focus summary's on-ratio within +0.3 of the first build's (Brick Ring 28k step 231 at most 1.7x;
+//   Brick Ring 110k steps 263-482 median at most 1.35x, steps 14-20 median at most 2.9x; Ragdolls on Cloth median at
+//   most 1.35x; the dense landing at most 2.6x), so gains at least 0.8 of the first build's; no pending step slower.
 
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
 import { buildCrowd, COUNTS as CAPE_COUNTS, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';
