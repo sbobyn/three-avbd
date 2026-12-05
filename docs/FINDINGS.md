@@ -314,6 +314,87 @@ fixed body moves faster than `minSpeed` in these scenes, so nothing is marked. T
 two velocity loads at each padded pair and one counter load a probe. An earlier run of the branch overlapped another
 agent's GPU work (1.9 ms a step on the platform, off and on alike) and was discarded.
 
+## 2026-12-04 — The particle-pair scope (`particleCcd: 'particles'`): it keeps the cloth pile's and the fold's gains without the tablecloth's prop loss or the ragdolls' gain; one bound missed in the direction of less strain, and the cost bound could not be decided under load (STE-3728)
+
+**Source:** branch `ste-3728-pccd-particles` from `main` at `fabd74a`, merged with `619cd06`. Measured on the M4 Max only (Dawn, apple metal-3); nothing here is a claim for the M1 or the GTX 1080.
+
+**What it is:** `particleCcd: 'particles'` (opt-in) pads only a pair of two particles. A particle and a rigid body get D2-5's pad alone. It is one line more in `pccdPad`; the tube, cap, counts and counter block are those of `true`, whose modules are unchanged byte for byte.
+
+**Other work on the machine:** other sessions' GPU test suites, a `deep-contacts` cost bench and other scripts ran through every run. Each run's `beside` field lists them, in `docs/measurements/particle-ccd-particles-2026-12-04.json`.
+
+**Bounds**, stated in the design note before the first run (the numbers below are off / `true` / `'particles'`):
+
+| # | Bound | Result | Verdict |
+|---|---|---|---|
+| 1 | Fold at 60 Hz: closest non-excluded pair ≥ r − margin − 1 mm (14 mm) | 10.0 / 31.5 / **30.7** mm | holds |
+| 2 | Pile at 60 Hz × 20, 32 and 64 sheets: closest pair at 8–10 s ≥ r (16.1 mm); median height 0.8–1.2; scoped within ±1 mm of full | 32 sheets: 15.9 / 18.5 / **18.2** mm, height 0.76 / 1.03 / **1.06**. 64 sheets: 15.8 / 17.9 / **17.9** mm, height 0.72 / 0.97 / **0.97** | holds |
+| 3 | Pile at 120 Hz × 10, 4 to 64 sheets: scoped no more than 1 mm below off; height 0.8–1.2 | off 22.1, 22.0, 18.1, 17.8, 18.0 mm; scoped **22.1, 22.1, 21.9, 22.0, 19.1** mm; heights 0.90–1.03 | holds |
+| 4 | Tablecloth fast pull at 16 tables, cloth `selfCollision` off and on: scoped props off within ±8 of off, and largest edge strain within ±2 points of off | Props: holds in all four settings. Strain: holds with self-collision off, **missed with it on** (below) | **missed (strain)** |
+| 5 | Cost at 64 sheets: 120 Hz × 10 settled, scoped ≤ off + 5%; 60 Hz × 20, scoped ≤ off; pairs at rest ≤ off | Pairs at rest: holds (below). GPU ms: **not decided**: the machine was contended | **undecided (time)** |
+| 6 | Overflow 0 and sweeps cut short 0; pairs capped recorded | Every run: overflow 0, sweeps cut short 0 | holds |
+| 7 | Standing ragdolls at 60 Hz × 10 (recorded only; expected: scoped ≈ off) | Through at 10 / 100 ragdolls: 1 / 22, 1 / 3, **1 / 22** | as expected |
+
+**The tablecloth (bound 4)**, 16 tables, fast pull, 2 s, read every 2nd step:
+
+| Tethers | `selfCollision` | particleCcd | Largest edge strain | Props off their table (of 480) | Pairs capped |
+|---|---|---|---|---|---|
+| none | off | off | 180.6% | 372 | – |
+| none | off | true | 188.7% | 420 | 0 |
+| none | off | **'particles'** | **180.6%** | **372** | 0 |
+| none | on | off | 349.6% | 368 | – |
+| none | on | true | 298.4% | 419 | 5,602,219 |
+| none | on | **'particles'** | **189.8%** | **366** | 5,458,781 |
+| 0.02 | off | off | 86.1% | 366 | – |
+| 0.02 | off | true | 105.9% | 448 | 0 |
+| 0.02 | off | **'particles'** | **86.1%** | **366** | 0 |
+| 0.02 | on | off | 104.1% | 363 | – |
+| 0.02 | on | true | 88.8% | 448 | 1,187,992 |
+| 0.02 | on | **'particles'** | **92.5%** | **368** | 674,383 |
+
+- **Without self-collision**, the scope gives the same numbers as off: the cloth has no particle pairs to pad.
+- **With self-collision**, the props hold the bound (366 against 368; 368 against 363).
+- **The strain misses the bound**, both times lower than off: 189.8% against 349.6% without tethers, and 92.5% against 104.1% with them.
+  - The bound was stated two-sided, so these are recorded as misses and the bound is not moved.
+  - The pull runs at 120 Hz, and at 6 m/s the cloth's layers still close fast enough to catch on each other: self-collision alone nearly doubles the peak strain without tethers. The scoped pads keep those layers apart.
+  - The cap drops many pairs here (5.5 million over the run without tethers), where the pile drops about 3.2 million.
+
+**Pairs and counts (bounds 5 and 6).** Pairs at rest at 64 sheets:
+- At 60 Hz × 20: off 205,571; `true` 113,825; scoped **114,025**.
+- At 120 Hz × 10: off 111,080; `true` 98,168; scoped **97,571**.
+- At 4 and 16 sheets at 120 Hz the scoped pile has more pairs at rest than off (3,969 against 3,669, and 24,510 against 21,908), as `true` does. The bound was for the 64-sheet cost runs.
+
+Pairs capped at 64 sheets: about 3.2 million at 60 Hz and 0.66 million at 120 Hz, for both `true` and scoped. Sweeps cut short: 0 everywhere.
+
+**Cost (bound 5's time).** `scripts/cloth-pile.ts 64 --profile`, the median of 8 profiled steps after the 10 s, two runs each, interleaved (off, scoped, `true`, then again):
+
+| | off | 'particles' | true |
+|---|---|---|---|
+| 120 Hz × 10 (ms a step) | 10.03, 19.33 | 57.41, 6.95 | 52.63, 8.98 |
+| 60 Hz × 20 (ms a step) | 21.95, 151.91 | 11.73, 38.40 | 13.11, 14.48 |
+
+- Repeats of one setting differ by up to 8×, so these numbers cannot decide the bound.
+- Every variant's lowest is scoped < `true` < off, at both rates: 6.95 / 8.98 / 10.03 ms and 11.73 / 13.11 / 21.95 ms. This agrees with the earlier, quieter runs (`true` 7.7–8.3 ms against off 8.3–9.2 at 120 Hz) and with the pair counts, but it is not a measurement under the bound's conditions.
+- A quiet re-run is needed before any default decision.
+
+**Recommendation:** keep every default.
+- `'particles'` is the right scope to propose for Worlds with self-collision:
+  - it keeps the 60 Hz pile's and the fold's gains;
+  - with self-collision off it is identical to off, so the tablecloth page loses no props;
+  - with self-collision on, the props hold.
+- What stands against proposing it now:
+  - bound 4's strain is missed (lower, which is the better direction, but a miss);
+  - bound 5's time is undecided.
+- A default proposal should wait for a quiet cost run and a decision on the strain bound.
+- `true` stays the option for ragdoll-style scenes, where the particle–rigid pads matter: 3 of 100 through against 22.
+
+**Reproduce:**
+- `scripts/cloth-pile.ts 32,64 --hz 60 --iterations 20 [--particle-ccd [particles]]`
+- `scripts/cloth-pile.ts 4,8,16,32,64 --hz 120 --iterations 10 [...]`
+- `scripts/cloth-pile.ts 64 --hz 120|60 --iterations 10|20 --profile [...]`
+- `scripts/tablecloth.ts scope`
+- `scripts/ragdoll-cloth.ts 10,100 --hz 60 --iterations 10 --scene '{"pose":"standing"}' [...]`
+- The fold: `tests-gpu/particle-ccd.gpu.test.ts`.
+
 ## 2026-12-04 — Compounds sink through terrain: one part let go by the one-sided thickness; heightfields now keep a part until all of it can be behind the triangle (default, `solidHeightfields: false` restores the rule of before) (STE-3730)
 
 Source: branch `ste-3730-compound-sinking` from `main` at `ea61d28`. Measured on Dawn (`apple · metal-3`), M4 Max;

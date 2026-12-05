@@ -4425,7 +4425,8 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
 - **Counts.** The counter block is 18 words with the option (two more than `COUNTER_WORDS`). `readCounters()`
   returns `particleCcdReachCapped` (probes whose sweep was cut short) and `particleCcdCapped` (padded pairs dropped
   past the cap), cumulative since creation, not carried by snapshots.
-- **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean (`TypeError` otherwise); on only
+- **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean or `'particles'` (below;
+  `TypeError` otherwise); on only
   with `maxParticles` (`Error` otherwise) and the built-in contacts module. A step with it throws `RangeError` when
   `params.alpha > 0.999`. It compiles the speculative particle modules, rewritten, at creation;
   `particleContactDistance` then only changes Params. Not settable after creation; not carried by snapshots.
@@ -4434,6 +4435,19 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
   page's step is 7.7–8.3 ms with it against 8.3–9.2 without. Standing ragdolls at 60 Hz: 3 of 100 through, from 22. The
   tablecloth's fast pull carries more props off (420 of 480, from 372), so that page leaves it off. The cap drops
   pairs often during a pile's landing (counted); no sweep was cut short.
+- **Scope `'particles'` (opt-in, 2026-12-04, STE-3728; branch `ste-3728-pccd-particles` from `main` at `fabd74a`).**
+  `particleCcd: 'particles'` pads only a pair of two particles (cloth against cloth under `selfCollision`); a
+  particle and a rigid body are paired and contacted as with D2-5 alone. It is one line more in `pccdPad`
+  (`particleCcdBroadphaseWGSL(code, 'particles')`, `particleCcdContactsWGSL(code, 'particles')`; type
+  `ParticleCcdScope`); the tube, cap, counts and counter block are those of `true`, whose modules are byte for byte
+  what they were (every variant's text hashes as on `fabd74a`). Compiled only when asked. Measured against off and
+  `true` in [FINDINGS](FINDINGS.md) 2026-12-04 "The particle-pair scope".
+  M4 Max, against off and `true`:
+  - It keeps the 60 Hz pile's and the fold's gains.
+  - With the cloth's `selfCollision` off, the tablecloth pull is identical to off (no props lost).
+  - Standing ragdolls are as off (22 of 100 through; 3 with `true`).
+  - Recorded misses: the tablecloth's strain bound (±2 points of off) is missed with self-collision on, lower than off.
+  - Its cost bound was undecided under load.
 - **Not covered:** particles against meshes and heightfields (`geometryContacts` keeps its D2-5 pad only), rotation
   within the step beyond the turn pad, and sweeps longer than the tube (counted).
 - **Composition.** Broadphase: self-collision, then CCD, then particleCcd. Contacts: CCD, particleCcd, hull vertex

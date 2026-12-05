@@ -7,7 +7,8 @@
 //   - a World without the option compiles none of it and makes the 16-word counter block it did; with it, the
 //     broadphase and contacts variants compile at creation, the self-collision broadphase (compiled later) and the
 //     CCD variants carry it too, and the counter block is 18 words;
-//   - what the option refuses.
+//   - what the option refuses;
+//   - the particle-pair scope (`particleCcd: 'particles'`): one line more in pccdPad, compiled only when asked.
 // That a default World makes, writes, compiles and dispatches exactly what main did is held by the fingerprints of
 // tests/speculative-variant.test.ts and the other module pins, which this change leaves as they were. GPU behaviour
 // is in tests-gpu/particle-ccd.gpu.test.ts.
@@ -125,4 +126,42 @@ test('particleCcd refuses anything but a boolean, and needs maxParticles', async
   const world = await World.create({ device: f.device, maxBodies: 4, maxParticles: 8, particleCcd: false });
   assert.ok(f.log.filter((l) => l.startsWith('module ')).every((l) => !l.includes('pccd')));
   world.destroy();
+});
+
+// The particle-pair scope (`particleCcd: 'particles'`, 2026-12-04): one line more in pccdPad, in every variant; `true`
+// ('all') is the text it was
+const SCOPE_LINE = "  if (!(pi && pj)) { return 0.0; }\n";
+
+test("scope 'particles': every broadphase and contacts variant is the 'all' text with one line more in pccdPad; 'all' is the default", () => {
+  const strip = (code: string) => code.replace("  // Scope 'particles': two particles only (a rigid partner keeps D2-5's pad alone)\n" + SCOPE_LINE, '');
+  for (const [name, code] of broadphases()) {
+    const all = particleCcdBroadphaseWGSL(code);
+    assert.equal(particleCcdBroadphaseWGSL(code, 'all'), all, name);
+    assert.ok(!all.includes(SCOPE_LINE), name);
+    const scoped = particleCcdBroadphaseWGSL(code, 'particles');
+    assert.equal(count(scoped, SCOPE_LINE), 1, name);
+    assert.equal(strip(scoped), all, name);
+  }
+  for (const [name, code] of contacts()) {
+    const all = particleCcdContactsWGSL(code);
+    assert.equal(particleCcdContactsWGSL(code, 'all'), all, name);
+    const scoped = particleCcdContactsWGSL(code, 'particles');
+    assert.equal(count(scoped, SCOPE_LINE), 1, name);
+    assert.equal(strip(scoped), all, name);
+  }
+});
+
+test("a World with particleCcd 'particles' compiles the scoped variants (self-collision and CCD too) and the 18-word counter block; true compiles none of the scope", async () => {
+  for (const ccd of [false, true]) {
+    const scoped = await cloth({ particleCcd: 'particles' }, ccd);
+    assert.deepEqual(scoped.counterBuffers, [PCCD_COUNTER_WORDS * 4], `ccd ${ccd}`);
+    const made = scoped.modules.filter((code) => code.includes('fn pccdPad('));
+    assert.ok(made.length >= 3, `ccd ${ccd}: ${made.length} modules`);
+    assert.ok(made.every((code) => count(code, SCOPE_LINE) === 1), `ccd ${ccd}`);
+    const full = await cloth({ particleCcd: true }, ccd);
+    assert.ok(full.modules.every((code) => !code.includes(SCOPE_LINE)), `ccd ${ccd}: true`);
+  }
+  const f = fakeDevice(8);
+  await assert.rejects(World.create({ device: f.device, maxBodies: 4, maxParticles: 8, particleCcd: 'rigid' as unknown as boolean }), /particleCcd must be true, false or 'particles'/);
+  await assert.rejects(World.create({ device: f.device, maxBodies: 4, particleCcd: 'particles' }), /particleCcd needs maxParticles/);
 });
