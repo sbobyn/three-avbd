@@ -967,6 +967,21 @@ limit, even with no yield. It would not split a single iterate's jump (the chain
 same dual update). It would cut the second case's overrun to one dual update's turn. It costs a rotation difference in
 each dual update of a joint with a finite `breakBend`. On the GPU that is the fracture test in `dualJoint`.
 
+**The `breakBend` guard: considered, not built (2026-12-05, the lead's decision on the STE-3757 worker's
+recommendation).** Kept here so it is findable if a scene ever shows the second case.
+1. Today: `breakBend` tests the rest's turn from `restStart`; the rest moves only when the joint yields, and each rest
+   move is followed by the break test in the same dual update.
+2. The gap: one rest move books every turn the pose made since the last yield. Within one iterate (observed: the
+   chain's 0 to 88.9° at step 1 iteration 0, limit 34.4°, which already breaks in that update), or across steps while
+   the row stays below its yield (described, never observed).
+3. The proposal: in each dual update of a joint with a finite `breakBend`, also test the pose's turn from
+   `restStart`, and break when either turn passes the limit.
+4. Effect and cost: the second case's overrun drops to one dual update's turn; the first is unchanged. One rotation
+   difference per dual update for joints with a finite `breakBend` (on the GPU, `dualJoint`'s fracture test).
+   Opt-in, reference first, since it can break joints that do not break today.
+5. Not scheduled: no observed failure needs it. Schedule it only with a scene showing the second case (a pose past
+   `breakBend` while its row stays below its yield), with bounds stated before that scene's first run.
+
 ## 2026-12-05 — CCD cost on a quiet GPU: the turn check (#293) costs 2.0% a step while the box pour falls and 0.8% on the mesh pour; the mover turn (#296) adds 0.3 points falling (within the A/A control), and its settled rows differ because each arm settles its own pile (STE-3746)
 
 Source: the quiet-slot runner (`scripts/quiet-slot.ts`) on `main` at `fa8b99e`, invocation 1 of 3. The JSON is
@@ -1282,6 +1297,11 @@ reference's, and E − E0 at most the reference's own rise plus 0.002 kJ in the 
   own bend for "yields within its bend limit" (0.05-0.065, the default's 0.0573; with the option the reference bends
   0.0432). GPU and reference agree in every case, and the breaking case still breaks (0.0545 > 0.05). This is a
   default-trajectory pin, not a parity failure.
+  (2026-12-05, STE-3757 worker, at the lead's request.) Making `holdYield` the default would have to retake the
+  avbd3d-gpu "yields within its bend limit" pin (`tests-gpu/avbd3d-gpu.gpu.test.ts:1003`, bend 0.05–0.065 rad; the
+  default bends 0.0573): with the option the reference bends 0.0432, below the pin's range, while the GPU and the
+  reference still agree and the breaking case still breaks. The retake would keep the old range in a dated comment
+  beside the new one.
 - (h) the collapse bench is not run: its current scene's fixed joints have no yields. It would need a scene with
   plastic welds (`yieldTorque`) at current settings.
 
