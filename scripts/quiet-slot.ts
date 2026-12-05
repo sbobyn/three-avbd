@@ -4,10 +4,13 @@
 // section as soon as one appears (the child is killed and the rest of the section skipped), and writes one JSON.
 //
 // Sections, in order:
-//   ccd         scripts/ccd-cost.ts (unchanged; its own off and CCD Worlds in lockstep), once per arm: --ccd-arms
-//               name=checkout,... (default: this checkout only). Each round runs A, B, A', so every B/A pair has an
-//               A'/A control from the same round; with one arm, A and A' only. Its rows are parsed from its table.
-//               Owed: the CCD turn check's falling-phase cost (#293) and the mover-turn change's (#296).
+//   ccd         scripts/ccd-cost.ts (its own off and CCD Worlds in lockstep), once per arm: --ccd-arms name=checkout,...
+//               (default: this checkout only), the first arm A and the others B, C, .... Each round runs A, the other
+//               arms, then A' (A again), the others' order rotated each round (A, B, C, A' then A, C, B, A'), so every
+//               arm's ratio to A has an A'/A control from the same round; with one arm, A and A' only. --ccd-script
+//               names the script inside each checkout (default scripts/ccd-cost.ts), so every arm can run the same
+//               copy against its own library. Its rows are parsed from its table. Owed: the CCD turn check's
+//               falling-phase cost (#293) and the mover-turn change's (#296).
 //   pccd        scripts/cloth-pile.ts, 64 sheets (--json), particleCcd off (A) against 'particles' (B), at 120 Hz × 10
 //               iterations and at 60 Hz × 20; each round off, particles, off.
 //   compaction  scripts/compaction-trace.ts, the eight scenes of STE-3748: per scene the option run (A against D in
@@ -16,7 +19,8 @@
 //               alternating, counting steps over 3× the copy's median.
 //
 //   node --experimental-transform-types --no-warnings scripts/quiet-slot.ts [--sections ccd,pccd,compaction,spikes]
-//     [--ccd-arms name=path,...] [--ccd-args "2 5 box,mesh"] [--rounds 3] [--out file] [--dry [--ignore-load]]
+//     [--ccd-arms name=path,...] [--ccd-script scripts/ccd-cost.ts] [--ccd-args "2 5 box,mesh"] [--rounds 3]
+//     [--out file] [--dry [--ignore-load]]
 //
 // --dry runs every section at tiny sizes, to prove the runner end to end (not numbers). --ignore-load (dry only) still
 // records the other GPU processes but neither refuses, skips nor aborts for them. Without --out, the JSON goes to
@@ -24,7 +28,7 @@
 // GTX 1080.
 
 import { execSync, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -36,6 +40,7 @@ const IGNORE_LOAD = DRY && flag('--ignore-load');
 const SECTIONS = (arg('--sections') ?? 'ccd,pccd,compaction,spikes').split(',');
 const ROUNDS = Number(arg('--rounds') ?? (DRY ? 1 : 3));
 const ARMS = (arg('--ccd-arms') ?? 'here=.').split(',').map((a) => { const [name, path] = a.split('='); return { name, cwd: resolve(ROOT, path) }; });
+const CCD_SCRIPT = arg('--ccd-script') ?? 'scripts/ccd-cost.ts';
 const CCD_ARGS = (arg('--ccd-args') ?? (DRY ? '2 1 box' : '2 5 box,mesh')).split(' ');
 const date = new Date().toISOString().slice(0, 10);
 const OUT = resolve(arg('--out') ?? join(ROOT, 'docs/measurements', `quiet-slot-${DRY ? 'dry-' : ''}${date}.json`));
@@ -122,23 +127,26 @@ const ccdRows = (stdout: string) => stdout.split('\n').filter((l) => /^\| .+ \| 
 const jsonFile = (file: string) => () => JSON.parse(readFileSync(file, 'utf8'));
 
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
-/** Per key: B/A against the round's first A and the A'/A control, per round, and their medians. */
+/** Per key: each other label's ratio to the round's first A (B/A, C/A, ...) and the A'/A control, per round, and their
+ * medians. */
 function pairs(runs: Run[], value: (r: Run) => Record<string, number>) {
-  const out: Record<string, { ratio: number[]; control: number[]; ratioMedian?: number; controlMedian?: number }> = {};
+  const out: Record<string, { ratio: Record<string, number[]>; control: number[]; ratioMedian: Record<string, number>; controlMedian?: number }> = {};
   for (const round of new Set(runs.map((r) => r.round))) {
     const inRound = runs.filter((r) => r.round === round && r.metrics);
-    const a = inRound.find((r) => r.label === 'A'), b = inRound.find((r) => r.label === 'B'), a2 = inRound.find((r) => r.label === "A'");
+    const a = inRound.find((r) => r.label === 'A');
     if (!a) continue;
     const va = value(a);
     // (A key whose A value is 0, such as held steps when none were held, has no ratio: its values stay in each run's metrics)
     for (const key of Object.keys(va).filter((k) => va[k] > 0)) {
-      out[key] ??= { ratio: [], control: [] };
-      if (b) out[key].ratio.push(value(b)[key] / va[key]);
-      if (a2) out[key].control.push(value(a2)[key] / va[key]);
+      out[key] ??= { ratio: {}, control: [], ratioMedian: {} };
+      for (const r of inRound.filter((x) => x.label !== 'A')) {
+        if (r.label === "A'") out[key].control.push(value(r)[key] / va[key]);
+        else (out[key].ratio[r.label] ??= []).push(value(r)[key] / va[key]);
+      }
     }
   }
   for (const v of Object.values(out)) {
-    if (v.ratio.length) v.ratioMedian = median(v.ratio);
+    for (const [label, ratios] of Object.entries(v.ratio)) v.ratioMedian[label] = median(ratios);
     if (v.control.length) v.controlMedian = median(v.control);
   }
   return out;
@@ -182,14 +190,24 @@ if (atStart.length && !IGNORE_LOAD) {
 }
 
 if (SECTIONS.includes('ccd')) {
+  const [a, ...others] = ARMS.map((arm, i) => ({ ...arm, label: String.fromCharCode(65 + i) }));
   await section('ccd', async (add) => {
-    const [a, b] = ARMS;
+    const missing = ARMS.filter((arm) => !existsSync(join(arm.cwd, CCD_SCRIPT)));
+    if (missing.length) throw new Error(`${CCD_SCRIPT} not found in ${missing.map((arm) => `${arm.name} (${arm.cwd})`).join(', ')}`);
     for (let round = 0; round < ROUNDS; round++) {
-      add(await run('ccd', 'A', a.name, round, a.cwd, 'scripts/ccd-cost.ts', CCD_ARGS, ccdRows));
-      if (b) add(await run('ccd', 'B', b.name, round, b.cwd, 'scripts/ccd-cost.ts', CCD_ARGS, ccdRows));
-      add(await run('ccd', "A'", a.name, round, a.cwd, 'scripts/ccd-cost.ts', CCD_ARGS, ccdRows));
+      add(await run('ccd', 'A', a.name, round, a.cwd, CCD_SCRIPT, CCD_ARGS, ccdRows));
+      // The other arms in an order rotated each round, so none always runs right after A
+      for (let i = 0; i < others.length; i++) {
+        const arm = others[(i + round) % others.length];
+        add(await run('ccd', arm.label, arm.name, round, arm.cwd, CCD_SCRIPT, CCD_ARGS, ccdRows));
+      }
+      add(await run('ccd', "A'", a.name, round, a.cwd, CCD_SCRIPT, CCD_ARGS, ccdRows));
     }
-  }, (runs) => pairs(runs, (r) => Object.fromEntries((r.metrics as ReturnType<typeof ccdRows>).flatMap((x) => [[`${x.row} ms`, x.msPerStep], [`${x.row} of off`, x.ofOff]]))));
+  }, (runs) => ({
+    arms: Object.fromEntries([a, ...others].map((arm) => [arm.label, { name: arm.name, checkout: arm.cwd === ROOT ? '.' : arm.cwd }])),
+    script: CCD_SCRIPT,
+    ...pairs(runs, (r) => Object.fromEntries((r.metrics as ReturnType<typeof ccdRows>).flatMap((x) => [[`${x.row} ms`, x.msPerStep], [`${x.row} of off`, x.ofOff]]))),
+  }));
 }
 
 if (SECTIONS.includes('pccd')) {
