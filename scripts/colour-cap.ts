@@ -61,6 +61,13 @@
 //   What the cap protects against: clashes at the readbacks before a growth, in the tens of bodies in the pours
 //      (deferred to the serial colour); their cost cannot be isolated from the windows, only seen as the rules' ratios.
 //
+// First run (2026-12-05), stopped after two compounds seeds for two reporting faults, no rule or scene changed: (1) it
+// listed as growths the shrink branch raising the cap (a shrink sets used + 3, above the cap when the rounds, not the
+// colours, voted for it: 6 → 7 with rounds 12 → 8); readbacks are now split by branch, the growth branch being clashes
+// or fewer than 2 spare colours. (2) host ms by cap counted the first step's pipeline compilation (1.3-2.3 ms a step
+// in the first 60); now steps from 31 only. Its figures so far: control matched; seeds 2000 and 2001 without ccd had
+// no readback with clashes and no growth branch at all.
+//
 //   node --experimental-transform-types --no-warnings scripts/colour-cap.ts [scenes]
 // `scenes`: a comma list of compounds, compoundsCcd, boxes, pile, cloth (default all).
 
@@ -209,7 +216,7 @@ function adaptWith(s: Inner, rule: Rule, counters: GpuCounters3D): void {
   }
 }
 
-interface Read { step: number; used: number; clashes: number; tail: number; cap: [number, number]; rounds: [number, number] }
+interface Read { step: number; branch: 'grow' | 'shrink' | 'none'; used: number; clashes: number; tail: number; cap: [number, number]; rounds: [number, number] }
 interface Watch { reads: Read[]; capAt: number[]; hostByCap: Map<number, { ms: number; n: number }> }
 /** Installs the rule (or wraps the shipped method) and logs every readback and every step's cap and host time. */
 function watch(w: World, rule: Rule | null): Watch {
@@ -220,16 +227,20 @@ function watch(w: World, rule: Rule | null): Watch {
     const before = [s.colorCap, s.colorRounds];
     if (rule) adaptWith(s, rule, c);
     else shipped(c);
-    out.reads.push({ step: w.stepCount, used: c.colors, clashes: c.clashes, tail: c.tailBodies ?? -1, cap: [before[0], s.colorCap], rounds: [before[1], s.colorRounds] });
+    // The branch taken (adaptColors' own tests; a held step's readback adapts nothing)
+    const branch = c.stepHeld ? 'none' : c.clashes > 0 || before[0] - c.colors < 2 ? 'grow' : s.colorCap !== before[0] || s.colorRounds !== before[1] ? 'shrink' : 'none';
+    out.reads.push({ step: w.stepCount, branch, used: c.colors, clashes: c.clashes, tail: c.tailBodies ?? -1, cap: [before[0], s.colorCap], rounds: [before[1], s.colorRounds] });
   };
   const step = w.step.bind(w);
   w.step = (...args: Parameters<World['step']>) => {
     const cap = s.colorCap;
     const t = performance.now();
     const r = step(...args);
-    const h = out.hostByCap.get(cap) ?? { ms: 0, n: 0 };
-    h.ms += performance.now() - t; h.n++;
-    out.hostByCap.set(cap, h);
+    if (w.stepCount >= 31) {
+      const h = out.hostByCap.get(cap) ?? { ms: 0, n: 0 };
+      h.ms += performance.now() - t; h.n++;
+      out.hostByCap.set(cap, h);
+    }
     out.capAt[w.stepCount] = cap;
     return r;
   };
@@ -283,21 +294,21 @@ async function run(label: string, make: () => Promise<World>): Promise<boolean> 
   const aa = ORDER.indexOf('A/A');
   const aaOff = Math.max(Math.abs(median(early.ms[aa]) / base[0] - 1), Math.abs(median(late.ms[aa]) / base[1] - 1));
   console.log(`\n### ${label} (${load()})${aaOff > 0.01 ? ' — A/A off by more than 1%: does not count' : ''}`);
-  console.log('| rule | early | late | settled cap | steps above it (1-330) | growths: step used/clashes/tail cap a→b rounds a→b | shrinks: step cap a→b | readbacks with clashes, clashes | contacts at 330 |');
+  console.log('| rule | early | late | settled cap | steps above it (1-330) | growth branch: step used/clashes/tail cap a→b rounds a→b | shrink branch: step used cap a→b rounds a→b | readbacks with clashes, clashes | contacts at 330 |');
   console.log('|---|---|---|---|---|---|---|---|---|');
   for (const [k, name] of ORDER.entries()) {
     const wt = watches[k];
     const settled = wt.capAt[wt.capAt.length - 1];
     let above = 0;
     for (let st = 1; st < wt.capAt.length; st++) if (wt.capAt[st] > settled) above++;
-    const grows = wt.reads.filter((r) => r.cap[1] > r.cap[0]).map((r) => `${r.step} ${r.used}/${r.clashes}/${r.tail} ${r.cap[0]}→${r.cap[1]} ${r.rounds[0]}→${r.rounds[1]}`);
-    const shrinks = wt.reads.filter((r) => r.cap[1] < r.cap[0]).map((r) => `${r.step} ${r.cap[0]}→${r.cap[1]}`);
+    const grows = wt.reads.filter((r) => r.branch === 'grow').map((r) => `${r.step} ${r.used}/${r.clashes}/${r.tail} ${r.cap[0]}→${r.cap[1]} ${r.rounds[0]}→${r.rounds[1]}`);
+    const shrinks = wt.reads.filter((r) => r.branch === 'shrink').map((r) => `${r.step} ${r.used} ${r.cap[0]}→${r.cap[1]} ${r.rounds[0]}→${r.rounds[1]}`);
     const clashing = wt.reads.filter((r) => r.clashes > 0);
     console.log(`| ${name} | ${f3(median(early.ms[k]) / base[0])} | ${f3(median(late.ms[k]) / base[1])} | ${settled} | ${above} of ${wt.capAt.length - 1} | ${grows.join('; ') || '-'} | ${shrinks.join('; ') || '-'} | ${clashing.length}, ${clashing.reduce((a, r) => a + r.clashes, 0)} | ${contacts[k]} |`);
   }
   // Host ms inside step() by cap, and the shipped World's batches above its settled cap against those at it
   const host = (k: number) => [...watches[k].hostByCap.entries()].sort((a, b) => a[0] - b[0]).map(([cap, h]) => `${cap}: ${f3(h.ms / h.n)} (${h.n})`).join(', ');
-  console.log(`host ms per step() by cap (steps): shipped ${host(0)}; g2 ${host(ORDER.indexOf('g2'))}; fs ${host(ORDER.indexOf('fs'))}`);
+  console.log(`host ms per step() by cap (steps from 31): shipped ${host(0)}; g2 ${host(ORDER.indexOf('g2'))}; fs ${host(ORDER.indexOf('fs'))}`);
   const settled0 = watches[0].capAt[watches[0].capAt.length - 1];
   const hi: number[] = [], at: number[] = [];
   for (const t of [early, late]) t.from.forEach((s0, r) => {
