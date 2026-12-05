@@ -96,6 +96,14 @@ export interface TetOptions {
    * Default: where the particles are now (as the World knows them).
    */
   rest?: ArrayLike<number>;
+  /**
+   * Opt-in, default false (2026-12-04, STE-3658 slice 3): the body collides with other colliding tet bodies and with
+   * self-colliding cloth, particle against particle as spheres of the particles' radii (it collides with rigid
+   * bodies either way). It makes the set self-colliding (World.setSelfCollision) and keeps every two particles that
+   * share a tet apart while that tet acts; removing the tets turns the set's self-collision off. It does not set
+   * the World's `particlePairMarginFraction`, which colliding bodies need (docs/API.md "Tet contact").
+   */
+  collide?: boolean;
 }
 
 export interface AttachOptions {
@@ -435,24 +443,29 @@ export class TetElements {
   readonly lambda: number;
   /** @internal Each tet's particles in the set (4 a tet, positively oriented at rest). */
   readonly tets: Uint32Array;
-  /** @internal Each tet's D_m⁻¹, row-major (9 a tet), and rest volume V₀ (m³), as f32. */
+  /** @internal Each tet's D_m⁻¹, row-major (9 a tet), rest edges X_l − X_0 (9 a tet) and rest volume V₀ (m³), as f32. */
   readonly inverse: Float32Array;
+  readonly edges: Float32Array;
   readonly volume: Float32Array;
+  /** Whether the body collides with other colliding tet bodies and self-colliding cloth (TetOptions.collide). */
+  readonly collide: boolean;
   /** @internal Solver slots once placed (empty until the next step). */
   slots: number[] = [];
   private state: 'held' | 'removed' = 'held';
   private on = true;
 
   /** @internal Made by World.addTets. */
-  constructor(world: World, set: ParticleSet, tets: Uint32Array, inverse: Float32Array, volume: Float32Array, options: TetOptions, material: { mu: number; lambda: number }) {
+  constructor(world: World, set: ParticleSet, tets: Uint32Array, inverse: Float32Array, edges: Float32Array, volume: Float32Array, options: TetOptions, material: { mu: number; lambda: number }) {
     this.world = world;
     this.set = set;
     this.tets = tets;
     this.count = tets.length / 4;
     this.inverse = inverse;
+    this.edges = edges;
     this.volume = volume;
     this.youngs = options.youngs;
     this.poisson = options.poisson;
+    this.collide = options.collide ?? false;
     this.mu = material.mu;
     this.lambda = material.lambda;
   }

@@ -12,11 +12,23 @@
 //   scale      ms a frame (two steps at 120 Hz, the 60 Hz frame FINDINGS uses) of N cubes resting on a fixed
 //              box, at 10 and 20 iterations. Cubes sit in a grid, 5 cm apart: they do not overlap, and would
 //              not collide if they did (contact between particle sets is slice 3).
+//   exclusions the cost of `addTets({ collide })`'s exclusions (slice 3, 2026-12-05): N cubes (default 1,000) of
+//              particles half a cell in radius, floating at rest in zero gravity in a grid 5 cm apart (no two
+//              bodies touch), 10 iterations, particlePairMarginFraction 0.1 in both, without and with collide, run
+//              back to back twice (off, on, off, on): ms a 60 Hz frame of two steps, and the no-collide list's size.
+//              Expected, stated before its first run: the list holds 135 N entries (each tet record's info pair)
+//              + 144 N (the exclusions) = 279,000 at N = 1,000, and ignored() is a binary search over it,
+//              ⌈log2(279,001)⌉ = 19 halvings deep, then a scan of the matching run. With collide the self-collision
+//              broadphase pairs particles of the colliding sets (the default skips particle pairs before any
+//              search), and every particle's lattice neighbours one cell away (2r = one cell, inside the reach)
+//              pay that search: about 4.5 a particle (a cube's 144 lattice edges, 2 × 144 / 64; its 108 face
+//              diagonals, √2 cells, are beyond reach). Expected step time with collide at most 1.3× without; the GPU
+//              must be quiet for the figure to stand (others are recorded).
 // Every step loop lets readbacks land (the World's counters readback every 10 steps adapts storage; an
 // awaited read every 10 steps here) and prints the steps adaptive storage held. M4 Max only, with whatever
 // else is on the GPU (recorded); nothing here is a claim for an M1 or a GTX 1080.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/tet-measure.ts [colours|adjacency|precision|scale]...
+// Run: node --experimental-transform-types --no-warnings scripts/tet-measure.ts [colours|adjacency|precision|scale|exclusions]...
 //        [--cubes 64,256,...] [--iterations 10,20] [--json <file>]
 import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -35,7 +47,7 @@ const option = (name: string) => (args.includes(name) ? args[args.indexOf(name) 
 const values = new Set(['--json', '--cubes', '--iterations'].map((o) => args.indexOf(o) + 1).filter((i) => i > 0));
 const modes = args.filter((a, i) => !a.startsWith('--') && !values.has(i));
 const list = (name: string, fallback: number[]) => option(name)?.split(',').map(Number) ?? fallback;
-const run = (m: string) => modes.length === 0 || modes.includes(m);
+const run = (m: string) => (modes.length === 0 && m !== 'exclusions') || modes.includes(m);
 const info = device.adapterInfo;
 console.log(`adapter: ${[info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown'}`);
 
@@ -233,6 +245,46 @@ if (run('scale')) {
     }
   }
   report.scale = rows;
+}
+
+if (run('exclusions')) {
+  const rows = [];
+  const r = SIDE / CELLS / 2;
+  for (const cubes of list('--cubes', [1000])) {
+    for (const collide of [false, true, false, true]) {
+      const others = otherGpuWork();
+      const side = Math.ceil(Math.sqrt(cubes));
+      const world = await World.create({ device, maxBodies: 4, maxParticles: 64 * cubes, dt: 1 / 120, iterations: 10, gravity: [0, 0, 0], particlePairMarginFraction: 0.1 });
+      for (let c = 0; c < cubes; c++) {
+        const offset = [(c % side) * (SIDE + 2 * r + 0.05), 0.5, Math.floor(c / side) * (SIDE + 2 * r + 0.05)];
+        const rest = Float64Array.from(lattice.positions, (v, i) => v + offset[i % 3]);
+        const set = world.addParticles({ positions: rest, masses, radius: r })!;
+        world.addTets(set, lattice.tets, { youngs: E, poisson: NU, collide });
+      }
+      await steps(world, 120);
+      const samples: number[] = [];
+      for (let b = 0; b < 12; b++) {
+        const t = performance.now();
+        for (let k = 0; k < 5; k++) {
+          world.step();
+          world.step();
+        }
+        await device.queue.onSubmittedWorkDone();
+        samples.push((performance.now() - t) / 5);
+        await world.read();
+      }
+      const counters = await world.solver.readCounters();
+      const held = world.contactStorage.heldSteps ?? 0;
+      // The solver's no-collide list (private; read for this measurement only)
+      const entries = (world.solver as unknown as { noCollideCount: number }).noCollideCount;
+      world.destroy();
+      samples.sort((a, b) => a - b);
+      const ms = samples[samples.length >> 1];
+      rows.push({ cubes, collide, msFrame: ms, min: samples[0], max: samples[samples.length - 1], entries, depth: Math.ceil(Math.log2(entries + 1)), colors: counters.colors, overflow: counters.overflow, held, others });
+      console.log(`exclusions ${String(cubes).padStart(5)} cubes, collide ${collide ? 'on ' : 'off'}: ${ms.toFixed(2)} ms a frame of two steps (min ${samples[0].toFixed(2)}, max ${samples[samples.length - 1].toFixed(2)}); no-collide list ${entries} entries (a search ${Math.ceil(Math.log2(entries + 1))} halvings deep); ${counters.colors} colours, overflow ${counters.overflow}, ${held} steps held; ${others} other GPU processes`);
+    }
+  }
+  report.exclusions = rows;
 }
 
 if (jsonPath) {

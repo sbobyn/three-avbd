@@ -34,7 +34,7 @@ import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts'
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_STEP_HELD, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_AERO_DRAG, J_AERO_ENDS, J_TET_B0, J_TET_B1, J_TET_B2, J_TET_ENDS, J_TET_LAMBDA, J_TET_MU, J_TET_ON, J_TET_VOLUME, T_TET, J_BEND_C, J_BEND_DAMPING, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_DAMPING, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_PULL, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
+  J_AERO_DRAG, J_AERO_ENDS, J_TET_B0, J_TET_B1, J_TET_B2, J_TET_E1, J_TET_E2, J_TET_E3, J_TET_ENDS, J_TET_LAMBDA, J_TET_MU, J_TET_ON, J_TET_VOLUME, T_TET, J_BEND_C, J_BEND_DAMPING, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_DAMPING, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_PULL, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
   T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
@@ -60,7 +60,7 @@ import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { CCD_IMPACT_BIT } from './wgsl-ccd.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
-import { checkParticleMarginFraction } from './wgsl-particle-margin.ts';
+import { checkParticleMarginFraction, checkParticlePairMarginFraction } from './wgsl-particle-margin.ts';
 import { C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle-ccd.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
@@ -316,13 +316,16 @@ export function checkBreakBend(angle: number, what: string): void {
 }
 
 /** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST, T_BEND, T_AERO), in creation order. */
-/** A tet record's words (layout.ts T_TET) other than its ends: acting, D_m⁻¹'s rows, V₀, μ, λ. */
-function writeTetWords(o: Float32Array, inverse: ArrayLike<number>, volume: number, mu: number, lambda: number): void {
+/** A tet record's words (layout.ts T_TET) other than its ends: acting, D_m⁻¹'s rows, the rest edges, V₀, μ, λ. */
+function writeTetWords(o: Float32Array, inverse: ArrayLike<number>, edges: ArrayLike<number>, volume: number, mu: number, lambda: number): void {
   o[J_TET_ON] = 1;
   for (let k = 0; k < 3; k++) {
     o[J_TET_B0 + k] = inverse[k];
     o[J_TET_B1 + k] = inverse[3 + k];
     o[J_TET_B2 + k] = inverse[6 + k];
+    o[J_TET_E1 + k] = edges[k];
+    o[J_TET_E2 + k] = edges[3 + k];
+    o[J_TET_E3 + k] = edges[6 + k];
   }
   o[J_TET_VOLUME] = volume;
   o[J_TET_MU] = mu;
@@ -822,9 +825,11 @@ export interface GpuSolverOptions {
    * of it can be behind the triangle's plane (its extent), instead of once its centre is past its smallest half extent
    * (capped at 10 cm), so a part landing past that in one step is pushed back up instead of let go for good. Meshes
    * and spheres keep the rule of before. False: every geometry module is exactly the one of before.
-   * 'columns' (opt-in, STE-3747, ./wgsl-heightfield-columns.ts, docs/API.md "Heightfields"): true, and a box's or
-   * hull's vertices under a heightfield triangle (in its column, behind its plane) that made no point take its face,
-   * so a part partly or wholly under the ground has a contact pushing it up. True and false compile what they did.
+   * 'columns' (opt-in, STE-3747, ./wgsl-heightfield-columns.ts, docs/API.md "Heightfield columns"): true, and a box's
+   * or hull's vertices, a capsule's segment ends and a sphere's centre (bodies and compound parts, not particles)
+   * under a heightfield triangle (in its column, behind its plane) that made no point take its face, so a part partly
+   * or wholly under the ground has a contact pushing it up (World.addHeightfield deepens the heightfield's box so a
+   * body wholly under is paired). True and false compile what they did.
    */
   solidHeightfields?: boolean | 'columns';
   /**
@@ -835,6 +840,13 @@ export interface GpuSolverOptions {
    * default's. Not with a custom contacts module.
    */
   particleMarginFraction?: number;
+  /**
+   * Opt-in, absent by default (STE-3658 D5 slice 3, ./wgsl-particle-margin.ts, docs/API.md "Tet contact"): a contact
+   * between two particles takes min(params.contactMargin, fraction × the smaller radius) as its margin, every
+   * particle–particle pair in the solver (tet bodies', cloth's). A number in (0, 1], compiled into the contacts
+   * modules and emitStaged; needs a particle region. Absent, every module is what it was. Not with a custom contacts module.
+   */
+  particlePairMarginFraction?: number;
   /**
    * Opt-in, off by default (STE-3728, ./wgsl-particle-ccd.ts, docs/API.md "Particle CCD"): speculative contacts for
    * moving particle pairs. A pair with a dynamic particle whose relative travel this step is more than half the
@@ -1194,6 +1206,8 @@ export class GpuSolver3D {
   readonly solidHeightfields: boolean | 'columns';
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
+  /** GpuSolverOptions.particlePairMarginFraction (undefined: off). */
+  readonly particlePairMarginFraction: number | undefined;
   /** GpuSolverOptions.particleCcd (false: off). */
   readonly particleCcd: boolean | 'particles';
   /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
@@ -1528,6 +1542,8 @@ export class GpuSolver3D {
     this.solidHeightfields = options.solidHeightfields ?? SOLID_HEIGHTFIELDS;
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
+    this.particlePairMarginFraction = checkParticlePairMarginFraction(options.particlePairMarginFraction, 'GpuSolver3D');
+    if (this.particlePairMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particlePairMarginFraction needs the built-in contact shaders');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new Error("GpuSolver3D: particleCcd must be boolean or 'particles'");
     this.particleCcd = options.particleCcd ?? false;
     if (this.particleCcd && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleCcd needs the built-in contact shaders');
@@ -1600,6 +1616,7 @@ export class GpuSolver3D {
           ? Math.ceil((this.bodyCount + 1024) / COLOR_WG) * COLOR_WG + maxParticles
           : Math.max(options.bodyCapacity ?? this.bodyCount + 1024, this.bodyCount, 1);
     if (this.particleMarginFraction !== undefined && maxParticles === 0) throw new Error('GpuSolver3D: particleMarginFraction needs a particle region (maxParticles)');
+    if (this.particlePairMarginFraction !== undefined && maxParticles === 0) throw new Error('GpuSolver3D: particlePairMarginFraction needs a particle region (maxParticles)');
     if (this.particleCcd && maxParticles === 0) throw new Error('GpuSolver3D: particleCcd needs a particle region (maxParticles)');
     if (maxParticles > 0) {
       // At the top of the capacity, from a multiple of COLOR_WG: each colour's particles are then
@@ -1781,6 +1798,7 @@ export class GpuSolver3D {
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       ...(this.solidHeightfields ? { solidHeightfields: this.solidHeightfields } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
+      ...(this.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: this.particlePairMarginFraction } : {}),
       ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
@@ -2245,7 +2263,7 @@ ${particleArgs}    ` }),
       o[J_AERO_ENDS + 1] = -1;
     } else if (f instanceof TetElement) {
       // T_TET (layout.ts): the third and fourth particles as floats of their slots, D_m⁻¹'s rows, V₀, μ, λ
-      writeTetWords(o, f.restInverse, f.restVolume, f.mu, f.lambda);
+      writeTetWords(o, f.restInverse, f.restEdges, f.restVolume, f.mu, f.lambda);
       o[J_TET_ENDS] = index.get(f.bodyC)!;
       o[J_TET_ENDS + 1] = index.get(f.bodyD)!;
     } else {
@@ -3083,18 +3101,20 @@ ${particleArgs}    ` }),
   /**
    * @internal World (STE-3658 D5): Stable Neo-Hookean tet elements (T_TET, ./layout.ts; ../ref/tet.ts
    * TetElement), one per tet on four particle slots `x` (positively oriented at rest), with `inverse` its rest
-   * shape's D_m⁻¹ (row-major, 9 numbers), `volume` its rest volume V₀ and `mu`, `lambda` the energy's
+   * shape's D_m⁻¹ (row-major, 9 numbers), `edges` its rest edges X_l − X_0 (l = 1..3, 9 numbers: D_m's columns,
+   * the f32 differences of the rest positions), `volume` its rest volume V₀ and `mu`, `lambda` the energy's
    * parameters (TetElement's; snhParameters), `on` false to place it disabled. In one upload. The first one
    * compiles the tet variants (enableTets). Checked before any slot is taken. Returns their slots.
    */
-  appendTets(specs: { x: ArrayLike<number>; inverse: ArrayLike<number>; volume: number; mu: number; lambda: number; on?: boolean }[]): number[] {
+  appendTets(specs: { x: ArrayLike<number>; inverse: ArrayLike<number>; edges: ArrayLike<number>; volume: number; mu: number; lambda: number; on?: boolean }[]): number[] {
     if (this.destroyed) throw new Error('Solver is destroyed');
-    for (const [k, { x, inverse, volume, mu, lambda }] of specs.entries()) {
+    for (const [k, { x, inverse, edges, volume, mu, lambda }] of specs.entries()) {
       const ends = Array.from(x ?? []);
       if (ends.length !== 4 || new Set(ends).size !== 4 || !ends.every((i) => this.particleCapacity > 0 && i >= this.particleBase && this.isBlock(i) && i < 2 ** 24)) {
         throw new Error(`appendTets: spec ${k}: x is four different particle slots`);
       }
       if (!(inverse?.length === 9 && Array.from(inverse).every((v) => Number.isFinite(Math.fround(v))))) throw new RangeError(`appendTets: spec ${k}: inverse is nine numbers, finite as f32`);
+      if (!(edges?.length === 9 && Array.from(edges).every((v) => Number.isFinite(Math.fround(v))))) throw new RangeError(`appendTets: spec ${k}: edges are nine numbers, finite as f32`);
       if (!(volume > 0 && Number.isFinite(Math.fround(volume)) && Math.fround(volume) > 0)) throw new RangeError(`appendTets: spec ${k}: volume is finite and above 0 as f32, not ${volume}`);
       for (const [name, v] of [['mu', mu], ['lambda', lambda]] as const) {
         if (!(v > 0 && Number.isFinite(Math.fround(v)) && Math.fround(v) > 0)) throw new RangeError(`appendTets: spec ${k}: ${name} is finite and above 0 as f32, not ${v}`);
@@ -3117,8 +3137,8 @@ ${particleArgs}    ` }),
       this.colorCap = Math.max(this.colorCap, Math.min(MAX_COLORS, maxDegree + 1 + COLOR_SPARE));
     }
     return this.appendConstraints(specs.length, (k, o) => {
-      const { x, inverse, volume, mu, lambda, on } = specs[k];
-      writeTetWords(o, inverse, volume, mu, lambda);
+      const { x, inverse, edges, volume, mu, lambda, on } = specs[k];
+      writeTetWords(o, inverse, edges, volume, mu, lambda);
       if (on === false) o[J_TET_ON] = 0;
       o[J_TET_ENDS] = x[2];
       o[J_TET_ENDS + 1] = x[3];

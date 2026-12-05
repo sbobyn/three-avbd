@@ -221,3 +221,4 @@ removes it.
 - Update 2026-12-04: candidate 3 is built as the opt-in `joints.holdYield` (GPU) and `Solver.holdYield` (reference);
   the bit is `c0Lin.w` of the fixed joint's record, and (g) passes (FINDINGS 2026-12-04 "Hold yield"). (c),
   held-below, (i) and (h) stay open.
+- Update 2026-12-05 (STE-3755): a slack start predicted from statics on the joint graph was tried in the reference in three variants, and none met the bounds; parked (FINDINGS 2026-12-05 "Preloaded joints").

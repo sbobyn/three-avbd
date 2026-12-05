@@ -361,6 +361,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 8 sheets at 120 Hz. Self-collision is between particle spheres, so a fold rests about a particle diameter thick. Mid-fall, particles of two sheets can pass closer than their radius before they settle apart. At 64 sheets a step takes about 8.5 ms of GPU time on an M4 Max at 120 Hz, two steps a frame. Turned back on after sheets have passed through each other, about 12 steps are held while contact storage grows, then the overlapping layers part over a second or more. Not yet checked in a browser.',
   },
   {
+    id: 'jelly-pour', title: 'Jelly pour', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: '64 to 512 soft cubes of Stable Neo-Hookean tets poured in waves into an open box, squashing against each other and the walls; 120 Hz, 10 iterations.',
+    href: './jelly-pour.html', source: 'examples/jelly-pour.ts', thumb: 'jelly-pour.svg', thumbKind: 'illustration',
+    thumbAlt: 'Green soft cubes heaped and squashed in an open box, more falling in from above',
+    limits: 'Starts at 256 cubes. Drawn as particle spheres (no tet surface renderer yet). Contact is particle against particle, found once a step, so waves are placed just above the pile; cubes spawned inside each other may stay interleaved. Its cost at 256 cubes is not measured yet. Not yet checked in a browser.',
+  },
+  {
     id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Ragdolls dropped in layers onto a cloth pinned at its edges like a trampoline, 10 to 450 of them (110 to 4,950 bodies) on one 100 × 100 particle cloth.',
     href: './ragdoll-cloth.html', source: 'examples/ragdoll-cloth.ts', thumb: 'ragdoll-cloth.svg', thumbKind: 'illustration',
