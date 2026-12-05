@@ -7,8 +7,9 @@
 //   hit       the first step the shot's speed is under 10% of its own, its centre not past the wall
 //   passed    its centre more than 1 cm past the wall's plane at any step
 //   begins    begin events for it (a hit should have exactly one)
-//   begin     the begin's impulse over m·v
-//   before    the pair's contacts' Σ|λ|·dt over m·v in the steps before the begin (all speculative, open)
+//   begin     the begin's impulse over m·v (since STE-3732 with CCD's pending pushes: the steps before it included)
+//   before    the pair's contacts' Σ|λ|·dt over m·v in the steps before the begin (all speculative, open), of which
+//             the begin now holds all (before STE-3732 the two summed to the stop; that sum column is gone)
 //   rebound   the most the shot moves back out after the hit (m/s)
 //
 // Exact on the GPU given a device; run alone for repeatable numbers (other GPU work changes nothing here but time).
@@ -63,13 +64,13 @@ async function shot(wall: 'box' | 'mesh', kind: Kind, speed: number, density: nu
 }
 
 const f = (x: number) => (Number.isNaN(x) ? '-' : x.toFixed(3));
-console.log('| density | wall | shot | m/s | hit | passed | begins | begin / m·v | before / m·v | sum | rebound m/s |');
-console.log('|---|---|---|---|---|---|---|---|---|---|---|');
+console.log('| density | wall | shot | m/s | hit | passed | begins | begin / m·v | before / m·v | rebound m/s |');
+console.log('|---|---|---|---|---|---|---|---|---|---|');
 let hits = 0, reported = 0, passes = 0;
 for (const density of densities) for (const wall of ['box', 'mesh'] as const) for (const kind of ['box', 'sphere', 'hull'] as Kind[]) for (const speed of speeds) {
   const r = await shot(wall, kind, speed, density);
   if (r.hit > 0) { hits++; if (r.begins === 1) reported++; }
   if (r.passed) passes++;
-  console.log(`| ${density} | ${wall} | ${kind} | ${speed} | ${r.hit > 0 ? r.hit : '-'} | ${r.passed ? 'yes' : ''} | ${r.begins} | ${f(r.begin)} | ${f(r.before)} | ${f(r.begin + r.before)} | ${r.hit > 0 ? r.rebound.toFixed(3) : '-'} |`);
+  console.log(`| ${density} | ${wall} | ${kind} | ${speed} | ${r.hit > 0 ? r.hit : '-'} | ${r.passed ? 'yes' : ''} | ${r.begins} | ${f(r.begin)} | ${f(r.before)} | ${r.hit > 0 ? r.rebound.toFixed(3) : '-'} |`);
 }
 console.log(`\nhits ${hits}, of them with exactly one begin ${reported}; shots past the wall ${passes}`);

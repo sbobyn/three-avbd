@@ -11,6 +11,13 @@
 // contact stopped it, as without CCD, with that step's impulse, the impact's: in the step that closes the gap the
 // speculative contact pushes only the overshoot (0.43 of a 5 N·s landing). Without CCD nothing of it is compiled or
 // written: the module and its params are what they were.
+//
+// Since STE-3732 (2026-12-04) the begin also carries the pair's speculative pushes since its last closed step: each step
+// a pair's all-open manifolds add their push (|Σ λ.x|·dt) to the pair's entry in this step's pending set (a third table,
+// `contact pending`, the CCD module's eighth storage binding, double-buffered as the pair sets are), `pendingCarry` adds
+// last step's entry to it while the pair is still all open, and a begin adds last step's entry to its own impulse. A
+// pair that misses a step, or touches, drops its entry. The buffer is made with the CCD pass, so a World that never
+// steps with CCD has none.
 
 import { BindGroupCache } from '../avbd3d/gpu/bind-group-cache.ts';
 import { B_INITIAL_POS, B_POS, B_ROT, B_SIZE, BODY_FLOATS, C_MANIFOLDS, LIFECYCLE_FLAGS_WGSL } from '../avbd3d/gpu/layout.ts';
@@ -134,7 +141,80 @@ fn ended(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-/** WGSL with CCD's rule (WC-13 slice 3): params' last word is `open`, and a pair touches once a contact is closed. */
+/** Per slot of a pending set (CCD, STE-3732): a + 1, b, the pair's speculative push so far (f32 bits), unused. */
+const PENDING_WORDS = 4;
+
+const PENDING_WGSL = /* wgsl */ `
+// The pair's speculative pushes since its last closed step (STE-3732): two sets, as the table's
+@group(0) @binding(8) var<storage, read_write> pending: array<atomic<u32>>;
+
+const PENDING_NONE = 0xffffffffu;
+
+/** The pair's slot (its first word) in the pending set at \`base\`, made when \`make\`; PENDING_NONE when none (or full). */
+fn pendingSlot(base: u32, a: u32, b: u32, make: bool) -> u32 {
+  var h = hash32((a * 0x9e3779b1u) ^ hash32(b)) & params.mask;
+  for (var probe = 0u; probe <= 2u * params.mask + 1u; probe++) {
+    let s = ${PENDING_WORDS}u * (base + h);
+    var k = atomicLoad(&pending[s]);
+    if (k == 0u) {
+      if (!make) { return PENDING_NONE; }
+      let r = atomicCompareExchangeWeak(&pending[s], 0u, a + 1u);
+      if (r.exchanged) {
+        atomicStore(&pending[s + 1u], b);
+        return s;
+      }
+      // (A weak exchange can fail with the slot still empty: try it again)
+      if (r.old_value == 0u) { continue; }
+      k = r.old_value;
+    }
+    // (A pair's second manifold can find its slot before its b is written and make another: the sum below takes both)
+    if (k == a + 1u && atomicLoad(&pending[s + 1u]) == b) { return s; }
+    h = (h + 1u) & params.mask;
+  }
+  return PENDING_NONE;
+}
+
+fn pendingAdd(s: u32, push: f32) {
+  var old = atomicLoad(&pending[s + 2u]);
+  loop {
+    let r = atomicCompareExchangeWeak(&pending[s + 2u], old, bitcast<u32>(bitcast<f32>(old) + push));
+    if (r.exchanged) { break; }
+    old = r.old_value;
+  }
+}
+
+/** The pair's push in the pending set at \`base\`, every slot of it. */
+fn pendingSum(base: u32, a: u32, b: u32) -> f32 {
+  var total = 0.0;
+  var h = hash32((a * 0x9e3779b1u) ^ hash32(b)) & params.mask;
+  for (var probe = 0u; probe <= params.mask; probe++) {
+    let s = ${PENDING_WORDS}u * (base + h);
+    let k = atomicLoad(&pending[s]);
+    if (k == 0u) { break; }
+    if (k == a + 1u && atomicLoad(&pending[s + 1u]) == b) { total += bitcast<f32>(atomicLoad(&pending[s + 2u])); }
+    h = (h + 1u) & params.mask;
+  }
+  return total;
+}
+
+/** Per slot of last step's pending set: carried into this step's while its pair is still all open (there, not touching). */
+@compute @workgroup_size(64)
+fn pendingCarry(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x > params.mask) { return; }
+  let s = ${PENDING_WORDS}u * (params.prev + id.x);
+  let k = atomicLoad(&pending[s]);
+  if (k == 0u) { return; }
+  let b = atomicLoad(&pending[s + 1u]);
+  if (has(params.now, k - 1u, b)) { return; }
+  let t = pendingSlot(params.now, k - 1u, b, false);
+  if (t != PENDING_NONE) { pendingAdd(t, bitcast<f32>(atomicLoad(&pending[s + 2u]))); }
+}
+`;
+
+/**
+ * WGSL with CCD's rule (WC-13 slice 3): params' last word is `open`, and a pair touches once a contact is closed. Since
+ * STE-3732 its speculative pushes go to the pending set, and its begin takes them (PENDING_WGSL).
+ */
 function openWGSL(code: string): string {
   const rewrite = (from: string, to: string) => {
     if (code.split(from).length !== 2) throw new Error('contact events: the touching pass changed; update openWGSL in ./contacts.ts');
@@ -149,8 +229,19 @@ function openWGSL(code: string): string {
     '  for (var i = 0u; i < count; i++) {\n' +
     '    if (contacts[mf.ids.z + i].c0x <= params.open) { closed = true; }\n' +
     '  }\n' +
-    '  if (!closed) { return; }\n' +
+    '  if (!closed) {\n' +
+    '    // Its push toward the pair\'s begin (STE-3732)\n' +
+    '    var push = 0.0;\n' +
+    '    for (var i = 0u; i < count; i++) { push += contacts[mf.ids.z + i].lam.x; }\n' +
+    '    let s = pendingSlot(params.now, idA, idB, true);\n' +
+    '    if (s != PENDING_NONE) { pendingAdd(s, abs(push) * params.dt); }\n' +
+    '    return;\n' +
+    '  }\n' +
     '  insert(params.now, idA, idB);\n  if (has(params.prev, idA, idB)) { return; }');
+  rewrite(`  emit(${BEGIN}u, idA, idB, point / f32(count), abs(force) * params.dt, mf.geo.xyz);`,
+    '  // With the pair\'s speculative pushes since its last closed step (STE-3732)\n' +
+    `  emit(${BEGIN}u, idA, idB, point / f32(count), abs(force) * params.dt + pendingSum(params.prev, idA, idB), mf.geo.xyz);`);
+  rewrite('@group(0) @binding(7) var<uniform> params: Params;\n', '@group(0) @binding(7) var<uniform> params: Params;\n' + PENDING_WGSL);
   return code;
 }
 export const OPEN_WGSL = openWGSL(WGSL);
@@ -257,8 +348,12 @@ export interface RawContactEvent {
 export class ContactWatch {
   private readonly device: GPUDevice;
   private readonly pipelines: Record<'touching' | 'ended', GPUComputePipeline>;
-  /** CCD's touching pass (OPEN_WGSL), made the first time a step passes `open`. */
-  private touchingOpen: GPUComputePipeline | null = null;
+  /**
+   * CCD's passes (OPEN_WGSL: touching, and pendingCarry since STE-3732), their layout (the eighth storage binding, the
+   * pending sets), the pending sets and their bind groups, made the first time a step passes `open` (or a restore
+   * brings pending sets).
+   */
+  private ccd: { touching: GPUComputePipeline; carry: GPUComputePipeline; layout: GPUBindGroupLayout; pending: GPUBuffer; groups: BindGroupCache } | null = null;
   private readonly layout: GPUBindGroupLayout;
   /** Per slot: lifetime ID in bits 0..30, reporting in bit 31. */
   private readonly watch: GPUBuffer;
@@ -317,6 +412,30 @@ export class ContactWatch {
     return this.groups.get(this.layout, () => this.layout, buffers);
   }
 
+  /** CCD's passes and pending sets (see `ccd`), made now if they were not. */
+  private ccdPasses(): NonNullable<ContactWatch['ccd']> {
+    if (this.ccd) return this.ccd;
+    const d = this.device;
+    const module = d.createShaderModule({ label: 'contact events (ccd)', code: OPEN_WGSL });
+    const types: GPUBufferBindingType[] = ['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'uniform', 'storage'];
+    const layout = d.createBindGroupLayout({ label: 'contact events (ccd)', entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
+    const pipelineLayout = d.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const make = (entryPoint: string) => d.createComputePipeline({ label: `contact events ${entryPoint} (ccd)`, layout: pipelineLayout, compute: { module, entryPoint } });
+    const pending = d.createBuffer({ label: 'contact pending', size: this.pendingBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+    this.ccd = { touching: make('touching'), carry: make('pendingCarry'), layout, pending, groups: new BindGroupCache(d, 2) };
+    return this.ccd;
+  }
+
+  /** @internal The pending sets' size (bytes): two sets of PENDING_WORDS words a slot. */
+  get pendingBytes(): number { return 2 * this.setSlots * PENDING_WORDS * 4; }
+
+  /** CCD's bind group for a step that left `storage`. */
+  private ccdGroup(storage: { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer }): GPUBindGroup {
+    const ccd = this.ccdPasses();
+    const buffers = [this.bodies, storage.manifolds, storage.contacts, storage.counters, this.watch, this.table, this.events, this.params, ccd.pending];
+    return ccd.groups.get(ccd.layout, () => ccd.layout, buffers);
+  }
+
   /** The held-pairs group for a step that left `storage` (a sleeping World's). */
   private heldGroup(storage: { manifolds: GPUBuffer; counters: GPUBuffer }): GPUBindGroup {
     const held = this.held!;
@@ -360,20 +479,25 @@ export class ContactWatch {
     const [old, now] = this.flip ? [0, this.setSlots] : [this.setSlots, 0];
     const params = new Uint32Array([old, now, this.setSlots - 1, this.capacity, pairs, step, 0, 0]);
     new Float32Array(params.buffer)[6] = dt;
-    if (open !== undefined) {
-      new Float32Array(params.buffer)[7] = open;
-      if (!this.touchingOpen) {
-        const module = d.createShaderModule({ label: 'contact events (ccd)', code: OPEN_WGSL });
-        this.touchingOpen = d.createComputePipeline({ label: 'contact events touching (ccd)', layout: d.createPipelineLayout({ bindGroupLayouts: [this.layout] }), compute: { module, entryPoint: 'touching' } });
-      }
-    }
+    if (open !== undefined) new Float32Array(params.buffer)[7] = open;
+    const ccd = open !== undefined ? { group: this.ccdGroup(storage), ...this.ccdPasses() } : null;
     d.queue.writeBuffer(this.params, 0, params);
     const encoder = d.createCommandEncoder({ label: 'contact events' });
     encoder.clearBuffer(this.table, (HEAD_WORDS + 2 * now) * 4, 2 * this.setSlots * 4);
+    if (ccd) encoder.clearBuffer(ccd.pending, now * PENDING_WORDS * 4, this.setSlots * PENDING_WORDS * 4);
     const pass = encoder.beginComputePass({ label: 'contact events' });
-    pass.setBindGroup(0, group);
-    pass.setPipeline(open !== undefined ? this.touchingOpen! : this.pipelines.touching);
-    pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
+    if (ccd) {
+      // CCD: the touching pass (speculative pushes into this step's pending set), then last step's carried over
+      pass.setBindGroup(0, ccd.group);
+      pass.setPipeline(ccd.touching);
+      pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
+      pass.setPipeline(ccd.carry);
+      pass.dispatchWorkgroups(Math.ceil(this.setSlots / 64));
+    } else {
+      pass.setBindGroup(0, group);
+      pass.setPipeline(this.pipelines.touching);
+      pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
+    }
     if (held) {
       pass.setPipeline(this.held!.pipelines.holdNote);
       pass.setBindGroup(0, held);
@@ -382,6 +506,7 @@ export class ContactWatch {
       pass.dispatchWorkgroups(Math.ceil(this.setSlots / 64));
       pass.setBindGroup(0, group);
     }
+    if (ccd && !held) pass.setBindGroup(0, group);
     pass.setPipeline(this.pipelines.ended);
     pass.dispatchWorkgroups(Math.ceil(this.setSlots / 64));
     pass.end();
@@ -427,11 +552,28 @@ export class ContactWatch {
     return { events, dropped: u[0] - n, full: u[1] !== 0 };
   }
 
-  /** @internal World.save and World.restore: the buffers a step carries forward (the watch, both sets, unread events, held slots). */
-  snapshotBuffers(): { name: string; buffer: GPUBuffer }[] {
+  /**
+   * @internal World.save and World.restore: the buffers a step carries forward (the watch, both sets, unread events,
+   * held slots). CCD's pending sets are saved when made (World.save), and restored apart (restorePending).
+   */
+  snapshotBuffers(pending = true): { name: string; buffer: GPUBuffer }[] {
     const list = [{ name: 'contactWatch', buffer: this.watch }, { name: 'contactSets', buffer: this.table }, { name: 'contactEvents', buffer: this.events }];
     if (this.held) list.push({ name: 'contactHeld', buffer: this.held.slots });
+    if (pending && this.ccd) list.push({ name: 'contactPending', buffer: this.ccd.pending });
     return list;
+  }
+
+  /**
+   * @internal World.restore: CCD's pending sets as saved (`bytes`, pendingBytes long; made here if they were not), or,
+   * from a snapshot without them (one saved by a World that never stepped with CCD, or before STE-3732), empty.
+   */
+  restorePending(bytes: Uint8Array | null): void {
+    if (bytes) this.device.queue.writeBuffer(this.ccdPasses().pending, 0, bytes.slice());
+    else if (this.ccd) {
+      const encoder = this.device.createCommandEncoder({ label: 'contact pending cleared' });
+      encoder.clearBuffer(this.ccd.pending);
+      this.device.queue.submit([encoder.finish()]);
+    }
   }
 
   /** @internal Which set is this step's (World.save, World.restore). */
@@ -442,5 +584,7 @@ export class ContactWatch {
     this.groups.clear();
     for (const b of [this.watch, this.table, this.events, this.params]) b.destroy();
     this.held?.slots.destroy();
+    this.ccd?.groups.clear();
+    this.ccd?.pending.destroy();
   }
 }

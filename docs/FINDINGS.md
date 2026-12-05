@@ -2,6 +2,44 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — CCD begin impulse: a bullet's begin now holds its speculative steps' push (1.000 of m·v at 50-100 m/s, 0.912-0.915 at 200) (STE-3732)
+
+Source: branch `ste-3732-ccd-impulse` from `main` at `96e3217`. M4 Max, Dawn (`apple · metal-3`) only; nothing
+measured on the M1 or GTX 1080. Follows "CCD bullets" (cause 1, the proposed fix 1, as built).
+
+**Change, CCD only.** With CCD on, the contact events' touching pass adds a pair's all-open manifolds' push
+(|Σ λ.x|·dt) to the pair's entry in a pending set each step, `pendingCarry` carries last step's entry while the pair
+stays all open, and a begin adds last step's entry to its own step's impulse (`src/lib/contacts.ts`). The pending sets
+are the CCD events pipeline's eighth storage binding, made with the CCD pass. With CCD off nothing is compiled, made or
+dispatched.
+
+**Bounds** (`tests-gpu/ccd-impulse.gpu.test.ts`, stated before its first run): box, sphere and hull cube bullets into
+the box and mesh walls with gravity, at density 1 at 50-200 m/s, density 1000 at 50 m/s and dense spheres at 100 and
+200 m/s. Each hit has exactly one begin; its impulse is m·v within 2% at 50 and 100 m/s, and 0.9-1.02 of m·v at 200.
+
+| Shots | Begin / m·v, before | Now |
+|---|---|---|
+| Density 1, 50 m/s | 0.84-0.85 | 1.000 |
+| Density 1, 100 m/s | 0.67-0.68 | 1.000 |
+| Density 1, 200 m/s | 0 | 0.912-0.915 |
+| Density 1000, 50 m/s | 0.84-0.85 | 1.000-1.005 |
+| Dense spheres, 100 / 200 m/s | 0.67-0.68 / 0.08-0.09 | 1.000 / 0.997-0.998 |
+
+- At 200 m/s the stopping step's last 17 m/s ends with λ 0 (FINDINGS "CCD bullets"), so 0.085 of m·v is in no final λ
+  and no event.
+- Not asserted: dense boxes and hulls at 100 m/s are spun by the impact step and thrown back at 7.6-7.8 m/s, so their
+  begin is above m·v (1.032-1.102); at 200 m/s they pass (cause 3, parked).
+- The events test's 5 m/s landing begins at 5.069 N·s (m·v = 5; it was 4.64, and is 5.07 without CCD).
+
+**Snapshots.** A snapshot saved between the speculative step and the begin (a 1 g box at 100 m/s) restores into a
+World that never stepped with the begin exactly the uninterrupted run's (1.000 of m·v). The same snapshot without its
+`contactPending` section, as one saved before this change, loads into that World and into one whose pending sets
+exist, with them empty: the begin then holds its own step only (0.670, as before). So an older CCD snapshot loads; it
+is not refused.
+
+- First run of the snapshot test: its scene was a 1 kg box, a shot the impact step spins (begin 1.102, 0.772 without
+  the pending push). It was corrected to the 1 g box that the bounds' figures came from; no bound changed.
+
 ## 2026-12-04 — A sleep World holds its colour cap while bodies sleep, and keeps woken bodies uncoloured until coloured: the cap stays put through wakes, a wake's 4th step is 1.1-1.3 times settled against 5-7 before; the 1.5-times bound is still missed in some wakes (STE-3738)
 
 Source: branch `ste-3738-colour-cap-sleep` from `main` at `a62dd7d`. M4 Max, Dawn/Metal only; nothing measured on the
