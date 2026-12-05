@@ -74,6 +74,13 @@
 //   P12 Dense landing steps 69-70: the 4 and 6 clashing colours hold 2,500-3,328 bodies between them.
 //   P13 The present fallback's cost per serial chunk, (step − median) / (serial chunks × iterations), is 3-15 µs in
 //       all four scenes.
+//   Buckets run (2026-12-05, load averages 5.9-7.6, the 15-minute ones 17-20; one other GPU test process at Brick
+//   Ring 28k's start, whose median was 7% off the earlier runs', so its timing does not count). P9 and P12 held. P10
+//   missed: the clashing colours held 12-42,731 bodies (2-8 lanes), up to 1,336 chunks each, and steps 15-17 had 3, 2
+//   and 1 clashing colours, not 9-11; its tail of at most 6 chunks a colour held (1-2). P11 held on 1-3 colours but
+//   missed on their size (1,130-8,787 bodies). P13 missed: 12-22 µs a chunk in Brick Ring 110k, 6.5-7.9 in Ragdolls on
+//   Cloth, 3.7-4.4 in the dense landing; Brick Ring 110k's step 17 (one clashing colour of 3 chunks, 24 ms) shows its
+//   steps 14-20 cost more than the median for reasons other than the serial chunks.
 //
 //   node --experimental-transform-types --no-warnings scripts/cap-hits.ts [playground|pages|reference|<scene name>,...] [buckets]
 
