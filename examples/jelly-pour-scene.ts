@@ -1,0 +1,111 @@
+// The jelly pour's scene (STE-3658 D5 slice 3 item 3, docs/SOFT_BODY_DESIGN.md): soft cubes of Stable Neo-Hookean
+// tets (World.addTets with `collide`) poured in waves into a fixed open box, through the public World API. Shared by
+// the page (jelly-pour.ts). The physics is tests-gpu/tet-contact.gpu.test.ts (q)'s, at 64 cubes released at once;
+// the page pours waves instead, each placed just above what is already in the box (after a readback), so no cube
+// falls far enough to cross more than about a particle radius a step (detection runs once a step; docs/API.md
+// "Tet contact"). Each cube is 0.1 m, 3 × 3 × 3 cells (64 particles of half a cell's radius, 135 tets, 1 kg),
+// E = 1e5 Pa, ν = 0.3. The World runs 120 Hz with 10 iterations and particlePairMarginFraction 0.1, so two cubes'
+// particles rest 2r − 0.1 r apart (above a lattice face's centre-to-corner distance; the World's 1 cm margin would
+// let a particle through a face).
+
+import { latticeTets, type ParticleSet, type TetElements, type Body, type World } from '../src/lib/index.ts';
+
+/** One cube: cells a side, side (m), Young's modulus (Pa), Poisson's ratio, density (kg/m³). */
+export const JELLY = { cells: 3, side: 0.1, youngs: 1e5, poisson: 0.3, density: 1000 } as const;
+/** Particle radius: half a cell. */
+export const RADIUS = JELLY.side / JELLY.cells / 2;
+export const WORLD = { dt: 1 / 120, iterations: 10, particlePairMarginFraction: 0.1 } as const;
+/** The counts the page offers (`?cubes=` takes any of them) and starts at. */
+export const COUNTS = [64, 128, 256, 512] as const;
+export const START = 256;
+/** Grid pitch of a wave (m), seconds of simulation between waves, gap above the pile a wave is placed at (m). */
+export const POUR = { pitch: 0.18, every: 0.5, gap: 0.05, wall: 0.1, height: 1.4, jitter: 0.01, sideways: 0.2 } as const;
+
+const LATTICE = latticeTets(JELLY.cells, JELLY.cells, JELLY.cells, JELLY.side / JELLY.cells);
+const MASSES = (() => {
+  // A quarter of each tet's mass on each of its corners (volume from the lattice's rest shape)
+  const p = LATTICE.positions;
+  const m = new Float64Array(p.length / 3);
+  for (let t = 0; t < LATTICE.tets.length; t += 4) {
+    const [a, b, c, d] = [0, 1, 2, 3].map((k) => 3 * LATTICE.tets[t + k]);
+    const e = [[p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]], [p[c] - p[a], p[c + 1] - p[a + 1], p[c + 2] - p[a + 2]], [p[d] - p[a], p[d + 1] - p[a + 1], p[d + 2] - p[a + 2]]];
+    const v = (e[0][0] * (e[1][1] * e[2][2] - e[1][2] * e[2][1]) - e[0][1] * (e[1][0] * e[2][2] - e[1][2] * e[2][0]) + e[0][2] * (e[1][0] * e[2][1] - e[1][1] * e[2][0])) / 6;
+    for (let k = 0; k < 4; k++) m[LATTICE.tets[t + k]] += (JELLY.density * v) / 4;
+  }
+  return m;
+})();
+export const PARTICLES_PER_CUBE = LATTICE.positions.length / 3;
+
+/** The box for `count` cubes: waves of `across` × `across`, inner width, and the number of waves. */
+export function layout(count: number) {
+  const across = Math.max(4, Math.ceil(Math.sqrt(count / 8)));
+  const perWave = across * across;
+  return { across, perWave, waves: Math.ceil(count / perWave), inner: across * POUR.pitch + 0.08 };
+}
+
+/** World options for `count` cubes. */
+export function worldOptions(count: number) {
+  return { maxBodies: 8, maxParticles: count * PARTICLES_PER_CUBE, ...WORLD };
+}
+
+export class JellyPour {
+  readonly world: World;
+  readonly count: number;
+  readonly layout: ReturnType<typeof layout>;
+  readonly walls: Body[];
+  readonly cubes: { set: ParticleSet; tets: TetElements }[] = [];
+  private seed = 3658;
+
+  /** The fixed open box in `world` (made with worldOptions(count)); the cubes come with pourWave. */
+  constructor(world: World, count: number) {
+    this.world = world;
+    this.count = count;
+    this.layout = layout(count);
+    const { inner } = this.layout;
+    const { wall, height } = POUR;
+    const floor = world.addBox({ size: [inner + 2 * wall, 0.2, inner + 2 * wall], position: [0, -0.1, 0], fixed: true });
+    const sides = ([[-(inner + wall) / 2, 0, wall, inner], [(inner + wall) / 2, 0, wall, inner], [0, -(inner + wall) / 2, inner + 2 * wall, wall], [0, (inner + wall) / 2, inner + 2 * wall, wall]] as const)
+      .map(([x, z, sx, sz]) => world.addBox({ size: [sx, height, sz], position: [x, height / 2, z], fixed: true }));
+    this.walls = [floor, ...sides].filter((b): b is Body => b !== null);
+    if (this.walls.length !== 5) throw new Error('JellyPour: the World has no room for the box');
+  }
+
+  get remaining(): number {
+    return this.count - this.cubes.length;
+  }
+
+  /** The highest particle centre of the cubes in the box (as last read back), or the floor. */
+  top(): number {
+    let y = 0;
+    for (const { set } of this.cubes) {
+      const p = set.positions;
+      for (let i = 1; i < p.length; i += 3) y = Math.max(y, p[i]);
+    }
+    return y;
+  }
+
+  /** The next wave: up to `across` × `across` cubes, their lowest particles `POUR.gap` above `above` (m). */
+  pourWave(above: number): number {
+    const { across, perWave } = this.layout;
+    const n = Math.min(perWave, this.remaining);
+    const bottom = above + POUR.gap + 2 * RADIUS;
+    for (let k = 0; k < n; k++) {
+      const i = k % across;
+      const j = Math.floor(k / across);
+      const at = [(i - (across - 1) / 2) * POUR.pitch - JELLY.side / 2 + POUR.jitter * (2 * this.random() - 1), bottom, (j - (across - 1) / 2) * POUR.pitch - JELLY.side / 2 + POUR.jitter * (2 * this.random() - 1)];
+      const positions = Float64Array.from(LATTICE.positions, (v, q) => v + at[q % 3]);
+      const v = [POUR.sideways * (2 * this.random() - 1), 0, POUR.sideways * (2 * this.random() - 1)];
+      const velocities = Float64Array.from(positions, (_, q) => v[q % 3]);
+      const set = this.world.addParticles({ positions, masses: MASSES, radius: RADIUS, velocities });
+      if (!set) throw new Error('JellyPour: the World has no room for another cube');
+      const tets = this.world.addTets(set, LATTICE.tets, { youngs: JELLY.youngs, poisson: JELLY.poisson, collide: true });
+      this.cubes.push({ set, tets });
+    }
+    return n;
+  }
+
+  private random(): number {
+    this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
+    return this.seed / 2 ** 32;
+  }
+}

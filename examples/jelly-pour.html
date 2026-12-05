@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Jelly pour · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Jelly pour</h1>
+      <p>Soft cubes poured in waves into an open box, 64 to 512 of them (256 to start; <code>?cubes=</code> picks
+      the count). Each cube is 0.1 m of Stable Neo-Hookean tetrahedra, 3 × 3 × 3 cells (64 particles, 135 tets,
+      1 kg, E = 100 kPa), made with <code>World.addTets</code> and <code>collide: true</code>, so the cubes squash
+      against each other and the box instead of passing through. The World runs at 120 Hz with 10 iterations and
+      <code>particlePairMarginFraction: 0.1</code>. Each wave is placed just above the cubes already in the box,
+      after reading back where they are. Pour again starts over.</p>
+      <div class="row" id="presets" role="group" aria-label="Cube count"></div>
+      <div class="row"><button type="button" id="pour" disabled>Pour again</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption">The cubes are drawn as their particles (spheres of half a cell); there is no tet surface
+      renderer yet. Contact is particle against particle, found once a step: a cube must not cross more than about a
+      particle radius (17 mm) a step, which is why waves are placed close above the pile. Cubes spawned inside each
+      other may stay interleaved. Measured headless on an M4 Max at 64 cubes released at once
+      (<code>tests-gpu/tet-contact.gpu.test.ts</code>): none lost, no two cubes' particles closer than 30.7 mm at rest,
+      every cube within 2% of its volume. The cost at 256 cubes is not measured yet. Not yet checked in a
+      browser.</p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/jelly-pour.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./jelly-pour.ts"></script>
+  </body>
+</html>

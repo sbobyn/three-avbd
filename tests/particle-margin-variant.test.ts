@@ -7,6 +7,9 @@
 //   - with it, every module that writes contacts holds it, through hulls, capsules, meshes, compounds, the witness
 //     and speculative contacts;
 //   - what the option refuses.
+//   - the pair variant (particlePairMarginFraction, STE-3658 D5 slice 3, 2026-12-04): particleMarginFraction alone
+//     is the text it was on main at fa8b99e (a pinned hash); pair alone, and both, hold their constants; a World
+//     with it has every contacts writer with the pair margin and its other modules unchanged; its refusals.
 // GPU behaviour is in tests-gpu/particle-margin.gpu.test.ts.
 
 import assert from 'node:assert/strict';
@@ -16,7 +19,8 @@ import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { contactsWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { makeEmitStagedWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
-import { checkParticleMarginFraction, particleMarginWGSL } from '../src/avbd3d/gpu/wgsl-particle-margin.ts';
+import { createHash } from 'node:crypto';
+import { checkParticleMarginFraction, checkParticlePairMarginFraction, particleMarginWGSL } from '../src/avbd3d/gpu/wgsl-particle-margin.ts';
 import { World } from '../src/lib/world.ts';
 import { L_PARTS } from './helpers/compounds.ts';
 import { gridMesh } from './helpers/meshes.ts';
@@ -87,7 +91,7 @@ test('the rewrite: absent leaves the code, on replaces every default margin of e
 });
 
 /** Particle Worlds through the witness and speculative contacts, with a hull, a capsule, or a mesh and a compound (each refuses the others for now). */
-async function particleWorld(options: { particleMarginFraction?: number }) {
+async function particleWorld(options: { particleMarginFraction?: number; particlePairMarginFraction?: number }) {
   const f = fakeDevice();
   for (const kind of ['hull', 'capsule', 'mesh'] as const) {
     const world = await World.create({ device: f.device, maxBodies: 64, maxParticles: 16, ...options });
@@ -145,4 +149,39 @@ test('refusals: out of range, without particles, or with a custom contacts modul
   assert.throws(() => new GpuSolver3D(f.device, ref, { spatialSort: false, bodyCapacity: 8, particleMarginFraction: 0.1 }), /particleMarginFraction needs a particle region/);
   new Particle(ref, 0.01, 0.01, [0, 1, 0]);
   assert.throws(() => new GpuSolver3D(f.device, ref, { spatialSort: false, bodyCapacity: 8, particleMarginFraction: 0.1, shaders: { contacts: contactsWGSL } }), /particleMarginFraction needs the built-in contact shaders/);
+});
+
+test('pair variant: particleMarginFraction alone is the text it was (pinned on main at fa8b99e); pair alone and both', () => {
+  const sites: [string, number][] = [[makeParticleContactsWGSL(false, false, false, false), 2], [makeCapsuleContactsWGSL(true, true, true, true, true), 2], [makeEmitStagedWGSL(true), 1]];
+  const h = createHash('sha256');
+  for (const [code, n] of sites) for (const f of [0.1, 0.5]) h.update(particleMarginWGSL(code, f, n));
+  assert.equal(h.digest('hex').slice(0, 16), '123bfc116e57465d');
+  for (const [code, n] of sites) {
+    assert.equal(particleMarginWGSL(code, undefined, n, undefined), code);
+    const pair = particleMarginWGSL(code, undefined, n, 0.1);
+    assert.equal(count(pair, DEFAULT), 0);
+    assert.equal(count(pair, '+ particlePairMargin(a, b)'), n);
+    assert.equal(count(pair, MARK), 1);
+    assert.ok(pair.includes('const PARTICLE_PAIR_MARGIN_FRACTION = 0.10000000149011612;'));
+    assert.ok(!pair.includes('PARTICLE_MARGIN_FRACTION ='), 'pair alone: particle–rigid pairs keep contactMargin');
+    const both = particleMarginWGSL(code, 0.5, n, 0.1);
+    assert.equal(count(both, MARK), 1);
+    assert.ok(both.includes('const PARTICLE_PAIR_MARGIN_FRACTION = 0.10000000149011612;') && both.includes('const PARTICLE_MARGIN_FRACTION = 0.5;'));
+  }
+});
+
+test('pair variant in a World: every contacts writer holds it, every other module is the same; refusals', async () => {
+  const off = await particleWorld({});
+  const on = await particleWorld({ particlePairMarginFraction: 0.1 });
+  const writers = on.filter(writesContacts);
+  assert.ok(writers.length >= 6, `${writers.length} modules write contacts`);
+  for (const code of writers) {
+    assert.equal(count(code, DEFAULT), 0, 'no default margin left');
+    assert.ok(code.includes('PARTICLE_PAIR_MARGIN_FRACTION'));
+  }
+  assert.deepEqual(on.filter((m) => !writesContacts(m)), off.filter((m) => !writesContacts(m)));
+  for (const bad of [0, -0.1, 1.5, Number.NaN, '0.1']) assert.throws(() => checkParticlePairMarginFraction(bad, 'x'), /particlePairMarginFraction is a number in \(0, 1\]/);
+  const f = fakeDevice();
+  await assert.rejects(World.create({ device: f.device, maxBodies: 4, particlePairMarginFraction: 0.1 }), /particlePairMarginFraction needs maxParticles/);
+  await assert.rejects(World.create({ device: f.device, maxBodies: 4, maxParticles: 4, particlePairMarginFraction: 2 }), /World.create: particlePairMarginFraction is a number/);
 });

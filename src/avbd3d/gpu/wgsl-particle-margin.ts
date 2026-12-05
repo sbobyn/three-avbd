@@ -14,6 +14,12 @@
 //
 // as its margin: its resting overlap. Every other pair (rigid-rigid, particle-particle) keeps contactMargin.
 // The fraction is compiled into the text, so changing it means another solver.
+//
+// The pair variant (STE-3658 D5 slice 3, GpuSolverOptions.particlePairMarginFraction; opt-in, separately): a pair of
+// two particles takes min(contactMargin, pairFraction · the smaller radius), every particle-particle pair in the
+// solver (tet bodies', cloth's). Two tet bodies' particles of radius r then rest 2r − margin apart: above a lattice
+// face's centre-to-corner distance (cell/√2) for r = cell/2 and a small fraction, which 1 cm is not for cm cells.
+// With both options the one function carries both; with neither, or the first alone, the text is what it was.
 
 import { SHAPE_PARTICLE } from './layout.ts';
 
@@ -37,6 +43,22 @@ fn particlePairMargin(a: u32, b: u32) -> f32 {
 }
 `;
 
+/** particlePairMargin with the pair fraction (and the particle fraction, if given). */
+const pairHelper = (fraction: number | undefined, pairFraction: number): string => /* wgsl */ `
+// Particle contact margins (wgsl-particle-margin.ts): two particles rest at most PARTICLE_PAIR_MARGIN_FRACTION of
+// the smaller radius into each other${fraction !== undefined ? '; a particle against a non-particle at most\n// PARTICLE_MARGIN_FRACTION of its radius into it' : ''}
+const PARTICLE_PAIR_MARGIN_FRACTION = ${wgslFloat(pairFraction)};${fraction !== undefined ? `
+const PARTICLE_MARGIN_FRACTION = ${wgslFloat(fraction)};` : ''}
+fn particlePairMargin(a: u32, b: u32) -> f32 {
+  let pa = bodies[a].angVel.w == ${SHAPE_PARTICLE}.0;
+  let pb = bodies[b].angVel.w == ${SHAPE_PARTICLE}.0;
+  // size is the particle's bounding cube: the radius is half its side
+  if (pa && pb) { return min(params.contactMargin, PARTICLE_PAIR_MARGIN_FRACTION * 0.5 * min(bodies[a].size.x, bodies[b].size.x)); }${fraction !== undefined ? `
+  if (pa != pb) { return min(params.contactMargin, PARTICLE_MARGIN_FRACTION * 0.5 * select(bodies[b].size.x, bodies[a].size.x, pa)); }` : ''}
+  return params.contactMargin;
+}
+`;
+
 /** A finite f32 as a WGSL float literal. */
 function wgslFloat(v: number): string {
   const s = String(Math.fround(v));
@@ -50,14 +72,22 @@ export function checkParticleMarginFraction(fraction: unknown, what: string): nu
   return fraction;
 }
 
+/** Checks GpuSolverOptions.particlePairMarginFraction: absent, or a finite number in (0, 1]. */
+export function checkParticlePairMarginFraction(fraction: unknown, what: string): number | undefined {
+  if (fraction === undefined) return undefined;
+  if (typeof fraction !== 'number' || !(fraction > 0 && fraction <= 1)) throw new RangeError(`${what}: particlePairMarginFraction is a number in (0, 1], not ${String(fraction)}`);
+  return fraction;
+}
+
 /**
- * `code` (a contacts module or emitStaged) with particle pairs' margin capped at `fraction` of the particle's
- * radius, or `code` unchanged when `fraction` is undefined. Throws if the module does not hold the margin
- * expression `expected` times (2 in a contacts module, 1 in emitStaged).
+ * `code` (a contacts module or emitStaged) with a particle–non-particle pair's margin capped at `fraction` of the
+ * particle's radius and a particle–particle pair's at `pairFraction` of the smaller radius, or `code` unchanged when
+ * both are undefined. Throws if the module does not hold the margin expression `expected` times (2 in a contacts
+ * module, 1 in emitStaged).
  */
-export function particleMarginWGSL(code: string, fraction: number | undefined, expected: number): string {
-  if (fraction === undefined) return code;
+export function particleMarginWGSL(code: string, fraction: number | undefined, expected: number, pairFraction?: number): string {
+  if (fraction === undefined && pairFraction === undefined) return code;
   const parts = code.split(MARGIN);
   if (parts.length !== expected + 1) throw new Error(`particleMarginWGSL: the module holds "${MARGIN}" ${parts.length - 1} times, ${expected} expected; update ./wgsl-particle-margin.ts`);
-  return parts.join(PAIR_MARGIN) + helper(fraction);
+  return parts.join(PAIR_MARGIN) + (pairFraction === undefined ? helper(fraction!) : pairHelper(fraction, pairFraction));
 }

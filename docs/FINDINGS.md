@@ -2,6 +2,81 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Tet bodies collide: cubes rest apart, stack, meet head-on and pour without passing through each other; the cloth landing's every-step bound missed (once-a-step detection, not the margin); deep overlap stays interleaved (STE-3658, slice 3 items 2 and 3)
+
+Source: branch `ste-3658-tet-contact` from `main` at `fa8b99e`. M4 Max, Dawn/Metal only; other GPU processes beside
+each figure; no M1 or GTX 1080 claim. Tests: `tests-gpu/tet-contact.gpu.test.ts` (bounds (j)–(r) stated in its header
+before the first run), `tests/tet-contact.test.ts`, `tests/particle-margin-variant.test.ts`; script
+`scripts/tet-measure.ts exclusions`. API: [Tet contact](API.md#tet-contact-d5-slice-3-2026-12-05-ste-3658).
+
+**What it is.** `addTets(set, tets, { …, collide: true })` makes the set self-colliding (the self-collision
+broadphase, as cloth's) and keeps every two particles that share a tet apart through the solver's no-collide list,
+each entry tied to a tet holding both (144 for a 3³ lattice cube; its 108 x0–x1 pairs are already the records' own).
+The list holds an entry while its tet acts, so a disabled body collides with itself; sleep must never disable tet
+records. Opt-in World option `particlePairMarginFraction` caps how far two particles rest into each other at that
+fraction of the smaller radius: with the 1 cm margin two bodies' particles of r = cell/2 on 3.3 cm cells rest
+23.3 mm apart, under a lattice face's centre-to-corner distance (23.6 mm), so a particle can be pressed through a
+face; with 0.1 they rest 31.7 mm apart. It applies to every particle pair, cloth's included. Absent, every module's
+text is main's (pinned hash in `tests/particle-margin-variant.test.ts`).
+
+**Measured** (0.1 m cubes of 3³ cells, r 16.67 mm, E 1e5 Pa, ν 0.3, 20 iterations at 120 Hz, pair fraction 0.1;
+separation bound 2r − m_pp − 1 mm = 30.67 mm; run 1 of 5, 0 other GPU processes):
+
+| Case | Bound | Measured |
+|---|---|---|
+| (j) A cube dropped 2 cm onto another, offset half a cell | cross pairs ≥ 30.67 mm over the last 0.5 s | 31.48 mm (29.94 mm at worst over all steps, logged) |
+| (k) Stack of 4 | gaps within 1 mm of 31.67 mm; top within 5 mm of prediction (8.00 mm sag); volume 3% | 31.67 / 31.69 / 31.70 mm; 0.19 mm off; 1.641% |
+| (l) Cube onto a dynamic rigid box | particle centres ≥ 5.67 mm outside; loss ≤ 3%; J > 0 | 6.95 mm; 0.145%; J ≥ 0.9959 |
+| (m) Rigid box onto a cube | 5.67 mm; box under 1e-2 m/s, tilt under 5°; loss ≤ 3% | 6.81 mm; 3.23e-4 m/s, 0.000°; 0.748% |
+| (n) Head-on at 0.5 m/s each | cross pairs ≥ 30.67 mm after 1 s; momentum ≤ 5e-4 kg·m/s | closest approach 26.67 mm (logged); 34.05 mm; 1.28e-8 |
+| (o) Two cubes spawned half overlapping (limit, logged) | finite | never separated: 29.76 mm at 2 s, centroids 50 → 77.7 mm apart |
+| (q) 64 cubes poured into an open box, 5 s | none lost; cross pairs ≥ 30.67 mm over the last 0.5 s; volume 5% | 0 lost; 31.49 mm; 1.907% |
+| (r) D3-7's crosswise sheets (r 25 mm, 60 Hz), pair fraction 0.1 | every step ≥ 21.5 mm; from 5 s ≥ 45.5 mm; at rest ≥ 5 mm farther than without | **19.07 mm at step 17: missed**; 45.81 mm; 7.02 mm farther (38.79 mm without) |
+| (r) D3-7's bound carried over, both arms | sampled every 15 steps ≥ r − contactMargin − 1 mm = 14 mm | 22.60 mm with, 21.68 mm without |
+
+Every case 0 held steps and 0 contact overflow; 7–9 colours.
+
+**(r)'s every-step bound: missed and recorded** (lead's ruling, 2026-12-05: logged, not asserted). A probe
+(scratch, not committed) ran both arms and gave the same worst, 19.07 mm at step 17 (0.28 s), with and without the
+pair margin: the sheets land closing about 29 mm a step at 60 Hz, more than a radius, before any contact exists, so
+no margin can change it (D3-7's once-a-step detection limit; `particleCcd`, STE-3752, is the remedy). The claim the
+option carries, the resting distance, is met. Asserted instead, dated in the header: D3-7's own bound for this case,
+as D3-7 measured it (sampled every 15 steps, ≥ 14 mm), for both arms; both arms are logged.
+
+| (r) probe, closest non-excluded pair | with 0.1 | without |
+|---|---|---|
+| worst over every step | 19.07 mm (step 17) | 19.07 mm (step 17) |
+| sampled every 15 steps | 22.60 mm | 21.68 mm |
+| from 5 s | 45.81 mm | 38.79 mm |
+
+**Limits** (documented, logged, not asserted): deep overlap (o) stays interleaved, because nothing tells a particle
+which side of the other body it is on; tunnelling when a pair closes more than about a radius in a step (the (r)
+landing; the jelly pour page places each wave just above a read-back pile top for this reason).
+
+**Repeatability.** 5 runs beside 0, 1, 3, 20 and 34 other GPU processes (at each run's start): 8 of 8 passed each
+time, every one of the 9 state hashes identical in all 5 (`b5095b29`, `829800d4`, `21d15e37`, `9b7d9fa2`,
+`a506ce1a`, `0b6a0c24`, `e8ed50fa`, `f4ccbd7a`, `d119ff19` for (r) without), 0 held steps. Longest test: (q),
+7.0 s with 0 others, 22.2 s with 3–20, **31.7 s with 20–34 others, over the 30 s budget** (27.4 s in run 5).
+
+**The exclusions' cost** (`tet-measure.ts exclusions`: 1,000 cubes at rest in zero gravity 5 cm apart, 10
+iterations, ms a 60 Hz frame of two steps, off/on/off/on). Expected, stated before the run: 135,000 + 144,000 =
+279,000 entries, a search 19 halvings deep, about 4.5 searches a particle, at most 1.3× the step time without.
+Measured beside 26–33 other GPU processes, so a ratio only, not a figure:
+
+| collide | entries (depth) | ms a frame | others |
+|---|---|---|---|
+| off | 135,000 (18) | 137.06 | 33 |
+| on | 279,000 (19) | 133.56 | 33 |
+| off | 135,000 (18) | 137.06 | 32 |
+| on | 279,000 (19) | 117.16 | 26 |
+
+Entries and depth as expected. On against off 0.97× and 0.85×, within the 1.3× expectation, but the load moved
+frames by more than the difference (on was not slower), so the cost itself is unresolved. A quiet figure is owed,
+as is cubes-in-16 ms and the jelly pour page's timing.
+
+**The page.** `examples/jelly-pour.html` pours 256 cubes (64, 128, 256 or 512 by `?cubes=`) in waves into an open
+box at 10 iterations, 120 Hz. Typecheck and build only: not seen in a browser.
+
 ## 2026-12-05 — `static-mesh` case 4 times its two rooms alternately: timed one after the other, the gate ran other test files beside one room and not the other (STE-3756)
 
 Source: branch `ste-3756-case4-interleaved` from `main` at `fa8b99e`. M4 Max, Dawn/Metal only. Only

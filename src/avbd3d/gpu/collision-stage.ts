@@ -68,6 +68,8 @@ export interface CollisionStageOptions {
   solidHeightfields?: boolean | 'columns';
   /** Every contacts module and emitStaged cap a particle pair's margin at this fraction of its radius (GpuSolverOptions.particleMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
   particleMarginFraction?: number;
+  /** Every contacts module and emitStaged cap a particle–particle pair's margin at this fraction of the smaller radius (GpuSolverOptions.particlePairMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
+  particlePairMarginFraction?: number;
   /**
    * Speculative contacts for moving particle pairs (GpuSolverOptions.particleCcd, ./wgsl-particle-ccd.ts): the
    * broadphase and every contacts module are their speculative particle variants from the start, rewritten for it.
@@ -134,6 +136,8 @@ export class CollisionStage3D {
   private readonly solidHeightfields: boolean | 'columns';
   /** CollisionStageOptions.particleMarginFraction. */
   private readonly particleMargin: number | undefined;
+  /** CollisionStageOptions.particlePairMarginFraction. */
+  private readonly particlePairMargin: number | undefined;
   /** CollisionStageOptions.particleCcd (false: off). */
   readonly particleCcd: boolean | 'particles';
   /** The particleCcd rewrites' scope. */
@@ -184,6 +188,8 @@ export class CollisionStage3D {
     this.solidHeightfields = options.solidHeightfields ?? false;
     this.particleMargin = options.particleMarginFraction;
     if (this.particleMargin !== undefined && !this.particles) throw new Error('CollisionStage3D: particleMarginFraction needs a particle region');
+    this.particlePairMargin = options.particlePairMarginFraction;
+    if (this.particlePairMargin !== undefined && !this.particles) throw new Error('CollisionStage3D: particlePairMarginFraction needs a particle region');
     if (this.particles && this.customContacts) throw new Error('CollisionStage3D: a caller\'s contacts module does not collide particles');
     this.particleCcd = options.particleCcd ?? false;
     this.particleCcdScope = this.particleCcd === 'particles' ? 'particles' : 'all';
@@ -214,7 +220,7 @@ export class CollisionStage3D {
     // The hull narrowphase costs box scenes a few % of collision time (register pressure): it is
     // compiled when the first hull arrives (useHullNarrowphase). The layout binds the hull buffer anyway.
     this.contactEntries = ['hashInsert', 'narrowphase', ...(!this.customContacts ? ['reuseManifolds'] : [])];
-    const builtIn = this.particleCcd ? this.contactsCode(false, options.sensorProof, false) : this.particles ? particleMarginWGSL(makeParticleContactsWGSL(false, options.sensorProof, false), this.particleMargin, 2) : options.sensorProof ? sensorProofContactsWGSL : contactsWGSL;
+    const builtIn = this.particleCcd ? this.contactsCode(false, options.sensorProof, false) : this.particles ? particleMarginWGSL(makeParticleContactsWGSL(false, options.sensorProof, false), this.particleMargin, 2, this.particlePairMargin) : options.sensorProof ? sensorProofContactsWGSL : contactsWGSL;
     this.make(options.contacts ?? builtIn, [L.contacts], this.contactEntries);
     this.plainNarrowphase = this.pipes.narrowphase;
     this.make(options.argsCode, [L.args], ['argsPrev', 'argsPairs', 'argsContacts', 'argsColors']);
@@ -226,7 +232,7 @@ export class CollisionStage3D {
     // (particleCcd's rewrite follows CCD's: its anchors are the speculative particle lines, which CCD leaves)
     const base = this.contactsBase(hulls, sensors, witness);
     const ccd = this.ccdShaders ? ccdContactsWGSL(base) : base;
-    return particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd, this.particleCcdScope) : ccd, hulls && this.hullVertices), this.particleMargin, 2);
+    return particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd, this.particleCcdScope) : ccd, hulls && this.hullVertices), this.particleMargin, 2, this.particlePairMargin);
   }
 
   /**
@@ -246,7 +252,7 @@ export class CollisionStage3D {
   /** emitStaged (its compound variant with `compounds`), CCD's anchors rule once the CCD variants are on (WC-13), then the particle margin. */
   private emitCode(compounds: boolean): string {
     const code = makeEmitStagedWGSL(compounds);
-    return particleMarginWGSL(this.ccdShaders ? ccdEmitStagedWGSL(code) : code, this.particleMargin, 1);
+    return particleMarginWGSL(this.ccdShaders ? ccdEmitStagedWGSL(code) : code, this.particleMargin, 1, this.particlePairMargin);
   }
 
   private contactsBase(hulls: boolean, sensors: boolean, witness: boolean): string {

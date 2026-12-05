@@ -60,7 +60,7 @@ import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { CCD_IMPACT_BIT } from './wgsl-ccd.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
-import { checkParticleMarginFraction } from './wgsl-particle-margin.ts';
+import { checkParticleMarginFraction, checkParticlePairMarginFraction } from './wgsl-particle-margin.ts';
 import { C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle-ccd.ts';
 import { LARGE_FACTOR, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
@@ -841,6 +841,13 @@ export interface GpuSolverOptions {
    */
   particleMarginFraction?: number;
   /**
+   * Opt-in, absent by default (STE-3658 D5 slice 3, ./wgsl-particle-margin.ts, docs/API.md "Tet contact"): a contact
+   * between two particles takes min(params.contactMargin, fraction × the smaller radius) as its margin, every
+   * particle–particle pair in the solver (tet bodies', cloth's). A number in (0, 1], compiled into the contacts
+   * modules and emitStaged; needs a particle region. Absent, every module is what it was. Not with a custom contacts module.
+   */
+  particlePairMarginFraction?: number;
+  /**
    * Opt-in, off by default (STE-3728, ./wgsl-particle-ccd.ts, docs/API.md "Particle CCD"): speculative contacts for
    * moving particle pairs. A pair with a dynamic particle whose relative travel this step is more than half the
    * particle's radius (another particle of any self-colliding set, or a rigid body, dynamic or fixed) is paired
@@ -1199,6 +1206,8 @@ export class GpuSolver3D {
   readonly solidHeightfields: boolean | 'columns';
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
+  /** GpuSolverOptions.particlePairMarginFraction (undefined: off). */
+  readonly particlePairMarginFraction: number | undefined;
   /** GpuSolverOptions.particleCcd (false: off). */
   readonly particleCcd: boolean | 'particles';
   /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
@@ -1533,6 +1542,8 @@ export class GpuSolver3D {
     this.solidHeightfields = options.solidHeightfields ?? SOLID_HEIGHTFIELDS;
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
+    this.particlePairMarginFraction = checkParticlePairMarginFraction(options.particlePairMarginFraction, 'GpuSolver3D');
+    if (this.particlePairMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particlePairMarginFraction needs the built-in contact shaders');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new Error("GpuSolver3D: particleCcd must be boolean or 'particles'");
     this.particleCcd = options.particleCcd ?? false;
     if (this.particleCcd && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleCcd needs the built-in contact shaders');
@@ -1605,6 +1616,7 @@ export class GpuSolver3D {
           ? Math.ceil((this.bodyCount + 1024) / COLOR_WG) * COLOR_WG + maxParticles
           : Math.max(options.bodyCapacity ?? this.bodyCount + 1024, this.bodyCount, 1);
     if (this.particleMarginFraction !== undefined && maxParticles === 0) throw new Error('GpuSolver3D: particleMarginFraction needs a particle region (maxParticles)');
+    if (this.particlePairMarginFraction !== undefined && maxParticles === 0) throw new Error('GpuSolver3D: particlePairMarginFraction needs a particle region (maxParticles)');
     if (this.particleCcd && maxParticles === 0) throw new Error('GpuSolver3D: particleCcd needs a particle region (maxParticles)');
     if (maxParticles > 0) {
       // At the top of the capacity, from a multiple of COLOR_WG: each colour's particles are then
@@ -1786,6 +1798,7 @@ export class GpuSolver3D {
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       ...(this.solidHeightfields ? { solidHeightfields: this.solidHeightfields } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
+      ...(this.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: this.particlePairMarginFraction } : {}),
       ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
