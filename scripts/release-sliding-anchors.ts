@@ -4,7 +4,7 @@
 // Headless Dawn (M4 Max only) and the reference; poses, no timings. Box: a 0.3 m cube of density 1 (0.027 kg), μ 0.5,
 // g 9.81, rested 60 steps, then 2 m/s with its contact history kept.
 //
-//   node --experimental-transform-types --no-warnings scripts/release-sliding-anchors.ts [trace] [dense] [incline] [ref] [flags] [variants]
+//   node --experimental-transform-types --no-warnings scripts/release-sliding-anchors.ts [trace] [dense] [incline] [ref] [flags] [variants] [pile]
 //
 // Readout line (the box's pair, after each step): s and v along the push; each contact's stick bit (S or .); how far
 // the floor-side anchor has moved since the push (the box-local one cannot move); C0 along the push (the step-start
@@ -33,6 +33,16 @@
 //            rest on 20°, a stack of 10 and a 3 × 3 × 3 pile within 0.1 mm of the default (held, 0.01 mm).
 // Expected of this committed script's first run: every default figure as in scratch to 0.1 mm, and the option's as
 // the scratch rewrite's to 0.01 mm (the same lines, compiled through the option instead of shaders.contacts).
+// First run (2026-12-05): held, every figure as in scratch to 0.01 mm.
+//   pile     added after that run by the lead's request (bound 6's pile, tests-gpu/release-sliding-anchors.gpu.test.ts,
+//            showed other feature keys with the option): which contact of the settling 3 × 3 × 3 pile ends a step at
+//            the cone (|λ_t| ≥ 0.999 μ|λ_n|, released at the next step's start), steps 1-200, both arms. Expected, in
+//            scratch before it ran: some during the first steps of the settle, none from step 60 (MISSED: none at
+//            all, and none within 0.99-0.999). Then, also in scratch before it ran: the option with its test made
+//            never true (0.999 → 1e30 in the compiled slidingAtCone) gives the option's poses and keys bit for bit,
+//            so the pile's difference is the rewritten module's float arithmetic, not a release (held: 0.0000 mm,
+//            no key differences; 0.0029 mm and 11 of 60 reads with other keys against the default for both; the
+//            stack of 10 likewise, 0.0125 mm).
 
 import { World } from '../src/lib/index.ts';
 import type { Body, Quat } from '../src/lib/index.ts';
@@ -310,6 +320,75 @@ if (want('variants')) {
     for (const iterations of [10, 40]) out.push(`incline 20° 1/60 ${iterations} it: ${await push(release, reset, 1 / 60, iterations, 20)}`);
     for (const [name, build] of STILL) out.push(`${name}: moved ${((await still(release, reset, build)) * 1000).toFixed(3)} mm over steps 60-600`);
     console.log(`${release ? 'releaseSlidingAnchors' : 'default'}${reset ? ', frictionPenaltyReset' : ''}:\n  ${out.join('\n  ')}`);
+  }
+}
+
+/** The pile (z up, dt 1/60, 10 it): the contacts at the cone after each step 1-200; then default, option and the option made inert (its test never true), poses and keys every 10th step 10-600. */
+const pileBodies = (s: Solver) => {
+  ground(s);
+  const out: Rigid[] = [];
+  for (let z = 0; z < 3; z++) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) out.push(new Rigid(s, [1, 1, 1], 1, MU, [x * 1.02, y * 1.02, 1 + z]));
+  return out;
+};
+if (want('pile')) {
+  const { GpuSolver3D } = await import('../src/avbd3d/gpu/solver.ts');
+  const { BODY_FLOATS } = await import('../src/avbd3d/gpu/layout.ts');
+  const dev = device!;
+  const create = dev.createShaderModule.bind(dev);
+  let inert = false, made = 0;
+  (dev as unknown as { createShaderModule(d: GPUShaderModuleDescriptor): GPUShaderModule }).createShaderModule = (d) => {
+    if (!inert || !d.code.includes('fn slidingAtCone')) return create(d);
+    made++;
+    return create({ ...d, code: d.code.replace('t >= 0.999 * friction', 't >= 1e30 * friction') });
+  };
+  const solver = (build: (s: Solver) => Rigid[], release: boolean, reset: boolean) => {
+    const s = new Solver();
+    s.dt = 1 / 60;
+    s.gravity = -G;
+    s.iterations = 10;
+    const bodies = build(s);
+    const g = new GpuSolver3D(dev, s, { ...(release ? { releaseSlidingAnchors: true } : {}), ...(reset ? { frictionPenaltyReset: true } : {}) });
+    return { g, slots: bodies.map((b) => g.gpuIndex(s.bodies.indexOf(b))) };
+  };
+  for (const reset of [false, true]) for (const release of [true, false]) {
+    const { g } = solver(pileBodies, release, reset);
+    const hits: string[] = [];
+    let near = 0;
+    for (let k = 1; k <= 200; k++) {
+      g.step();
+      for (const c of await g.readContactList()) {
+        const t = Math.hypot(c.lam[1], c.lam[2]), lim = MU * Math.abs(c.lam[0]);
+        if (t > 0 && t >= Math.fround(0.999) * lim) hits.push(`step ${k} pair ${c.a}-${c.b} key ${c.feature.toString(16)}: |λ_t|/μ|λ_n| ${(t / lim).toFixed(5)}`);
+        else if (t > 0 && t >= 0.99 * lim) near++;
+      }
+    }
+    g.destroy();
+    console.log(`pile, ${reset ? 'frictionPenaltyReset, ' : ''}${release ? 'releaseSlidingAnchors' : 'default'}: ${hits.length} contact-steps at the cone over steps 1-200, ${near} more at 0.99-0.999${hits.length ? `\n  ${hits.slice(0, 40).join('\n  ')}` : ''}`);
+  }
+  for (const [name, build] of [['pile 3 × 3 × 3', pileBodies], ['stack of 10', (s: Solver) => { ground(s); return Array.from({ length: 10 }, (_, i) => new Rigid(s, [1, 1, 1], 1, MU, [0, 0, 1 + i])); }]] as [string, (s: Solver) => Rigid[]][]) {
+    const run = async (release: boolean, off: boolean) => {
+      inert = off; // through the whole run: modules may be compiled at the first step
+      const { g, slots } = solver(build, release, false);
+      const ps: number[][] = [], keys: string[] = [];
+      for (let k = 1; k <= 600; k++) {
+        g.step();
+        if (k % 10 === 0) {
+          const r = await g.readBodies();
+          for (const j of slots) ps.push([r[j * BODY_FLOATS], r[j * BODY_FLOATS + 1], r[j * BODY_FLOATS + 2]]);
+          keys.push((await g.readContactList()).map((c) => `${c.a}-${c.b}:${c.feature.toString(16)}:${c.stick ? 'S' : '.'}`).sort().join());
+        }
+      }
+      g.destroy();
+      inert = false;
+      return { ps, keys };
+    };
+    const base = await run(false, false), on = await run(true, false), dead = await run(true, true);
+    const cmp = (x: typeof base, y: typeof base) => {
+      let d = 0;
+      x.ps.forEach((p, i) => { d = Math.max(d, Math.hypot(p[0] - y.ps[i][0], p[1] - y.ps[i][1], p[2] - y.ps[i][2])); });
+      return `${(d * 1000).toFixed(4)} mm, keys or stick bits differ at ${x.keys.filter((k, i) => k !== y.keys[i]).length} of ${x.keys.length} reads`;
+    };
+    console.log(`${name}: option against default ${cmp(on, base)}; inert option against default ${cmp(dead, base)}; option against inert option ${cmp(on, dead)} (inert modules made so far: ${made})`);
   }
 }
 process.exit(0);

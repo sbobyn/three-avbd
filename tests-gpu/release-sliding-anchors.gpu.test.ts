@@ -49,6 +49,19 @@
 //  10. Logged, not bounded: bound 8 at 99.95% of μ (tan θ = 0.49975).
 // Expected from the scratch run: 1 ≤ 0.21 mm (default 94 and 353 mm at 1/30); 2 ≤ 0.21 mm (default 111-221 mm);
 // 3 the settled 1/30 cells 0.92× (default 0.91×), the 1/60 10-iteration cell +0.007; 4-6 as the default; 8 holds.
+//
+// First run (2026-12-05): every bound held except 6, MISSED as written in both arms: on the 3 × 3 × 3 pile two box
+// pairs (slots 7-5 and 6-5) carry their four contacts on the other box's face (feature keys 0x1020200-3 against
+// 0x20200-3) at the reads of steps 60-160, so "every contact's stick bit equal" fails; on every contact whose pair and
+// key match the stick bit is equal, and poses are within 0.0029 mm. A scratch check found no contact of the settling
+// pile at the cone in steps 1-200, and the option with its test made never true gives the same poses and keys
+// bit for bit: the difference is the rewritten module compiling to other float arithmetic, not a release
+// (docs/FINDINGS.md). Item 9's expectation for the flat case was WRONG: seeded, it agreed (keys match, poses within
+// 1.8e-7).
+// Added after the first run by the lead's ruling (2026-12-05), replacing bound 6's stick-bit comparison (how it is
+// taken, not a threshold; this is not a pass of the original): stick bits equal on every contact whose body pair and
+// feature key match the default's; contacts whose key differs are counted and logged per step (body pair, both
+// keys); the pose bound (0.1 mm) is unchanged and asserted for every scene.
 
 import assert from 'node:assert/strict';
 import { createGpuSim3D, GpuSim3D } from '../src/avbd3d/gpu/sim.ts';
@@ -508,16 +521,35 @@ const REST_20 = (s: Solver) => {
   return [b];
 };
 
-gpuTest('releaseSlidingAnchors: sticking contacts are untouched: poses within 0.1 mm and stick bits equal (bound 6)', async (device) => {
+gpuTest('releaseSlidingAnchors: sticking contacts are untouched: poses within 0.1 mm and stick bits equal on matching contacts (bound 6 as ruled after the first run)', async (device) => {
   const lines: string[] = [];
   const misses: string[] = [];
   const compare = (name: string, arm: Arm, a: { ps: number[][]; sticks: string[][] }, b: { ps: number[][]; sticks: string[][] }) => {
     let d = 0;
     a.ps.forEach((p, i) => { d = Math.max(d, moved(p, b.ps[i])); });
-    const same = a.sticks.every((s, i) => s.join() === b.sticks[i].join());
-    lines.push(`${name}, ${label(arm)}: largest pose difference ${f(d * 1000, 4)} mm, stick bits ${same ? 'equal' : 'DIFFER'}`);
+    // Bound 6 as ruled after the first run: stick bits on the contacts whose pair and key match; other keys logged
+    let matched = 0, differ = 0, unmatched = 0;
+    const keyLog: string[] = [];
+    a.sticks.forEach((list, i) => {
+      const split = (l: string[]) => new Map(l.map((c) => [c.slice(0, c.lastIndexOf(':')), c.endsWith('S')]));
+      const sa = split(list), sb = split(b.sticks[i]);
+      const only = new Map<string, [string[], string[]]>();
+      const note = (key: string, side: 0 | 1) => {
+        const pair = key.slice(0, key.indexOf(':'));
+        if (!only.has(pair)) only.set(pair, [[], []]);
+        only.get(pair)![side].push(key.slice(key.indexOf(':') + 1));
+      };
+      for (const [key, stick] of sa) {
+        if (!sb.has(key)) { unmatched++; note(key, 0); continue; }
+        matched++;
+        if (sb.get(key) !== stick) differ++;
+      }
+      for (const key of sb.keys()) if (!sa.has(key)) { unmatched++; note(key, 1); }
+      for (const [pair, [ka, kb]] of only) keyLog.push(`step ${(i + 1) * 10} pair ${pair}: ${ka.join(',') || '-'} against ${kb.join(',') || '-'}`);
+    });
+    lines.push(`${name}, ${label(arm)}: largest pose difference ${f(d * 1000, 4)} mm, stick bits ${differ ? `DIFFER on ${differ}` : 'equal'} of ${matched} matched contact-reads, ${unmatched} contact-reads under another key${keyLog.length ? `\n    ${keyLog.join('\n    ')}` : ''}`);
     if (!(d <= 1e-4)) misses.push(`${name} ${label(arm)}: ${d} m`);
-    if (!same) misses.push(`${name} ${label(arm)}: stick bits differ`);
+    if (differ) misses.push(`${name} ${label(arm)}: stick bits differ on ${differ} matched contact-reads`);
   };
   for (const [arm, base] of ARMS) {
     compare('World box at rest on 20°', arm, await restWorld(device, arm), await restWorld(device, base));
