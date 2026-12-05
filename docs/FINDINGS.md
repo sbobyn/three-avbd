@@ -2,6 +2,34 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `Solver.stepStartArms` (opt-in, CPU reference): edge and corner landings keep the rigid no-bounce answer; off, the reference is unchanged (STE-3762, slice 1)
+
+Source: `main` at `dd2e68d` plus the `ste-3762-step-start-arms` branch. The option is in `src/avbd3d/ref/solver.ts`
+(`stepStartArms`) and `manifold.ts` (`evaluate`: `this.rolling || this.solver.stepStartArms`, the stick anchors kept
+on `rolling` alone). The evidence for it is the two entries below, "Lever arms at the step start: the safety runs" and
+"A landing on an edge keeps too much energy". The test bounds were fixed before the first run; no bound missed. M4 Max.
+
+- **Off (the default): the same code and values.** The oracle3d fixtures pass unchanged (`tests/avbd3d-ref.test.ts`).
+- **On, held to answers worked out in the test** (`tests/step-start-arms-ref.test.ts`), not read from a run:
+  - Edge and corner landings of the box and the L, at v 2, 5 and 8, 1/30 and 1/60, late and touching, 160 iterations
+    with gravity 0 and bodyFrameInertia on: within 0.005 of the sticking or sliding answer from
+    K = (1/m)1 − [r]× I_w⁻¹ [r]×.
+  - **The two box corners landing late at 1/30 (v 5 and 8)** keep 0.305 against 0.318: **below the answer,
+    unexplained**. They are held only to keep no more than the answer, with no lower bound.
+  - A flat landing keeps ≤ 1e-3.
+  - A cube tipping over from 5° past balance reaches 40° within max(2 dt, 5%) of the rigid pivot's 0.8536 s, at 1/60
+    and 1/30.
+- **The probes now use the option.** `scripts/landing-probe.ts` (parts `arms`, `penalty`, `sweep`) and
+  `scripts/arm-forms-probe.ts` (all four parts) switched from their script override to the option and print
+  byte-identical output.
+- **What it does not fix:**
+  - the extra energy the reference keeps at 10 iterations, which comes from a new contact's penalty starting at
+    `PENALTY_MIN`;
+  - a corner that reaches the floor with no contact at its step start. The L falling over at 30° and 1/30 goes 0.064 m
+    deep with the option, against 0.021 m without; the sweep's count was 15 of 48 falls past 0.05 m, against 26.
+- **Not on the GPU yet.** That is slice 2: `wgsl-step-start-arms.ts` and a `World` option, with its bounds sent for
+  reading first.
+
 ## 2026-12-05 — Lever arms at the step start: the safety runs. Only step-start arms give the impulse answer; on resting, tipping, sliding, spinning and tumbling cases they pass wherever the default passes, except one fall-over depth (STE-3762, no solver change)
 
 Source: `main` at `2851d17`, `scripts/arm-forms-probe.ts` (parts `check`, `landings`, `cases`, `sweep`), branch

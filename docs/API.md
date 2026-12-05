@@ -2491,6 +2491,50 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A deep contact recovers 1% a step"
   body is 0.04 m/s. A lower `speed` does not help: `{ 0.9, 0.05, 0.5 }` still launches at 5.4 m/s, because 2 mm a step
   is under its 8.3 mm cap.
 
+### Step-start lever arms (opt-in, CPU reference only) — 2026-12-05, STE-3762
+
+```ts
+const solver = new Solver();
+solver.stepStartArms = true; // the reference only; the GPU variant and a World option are a later slice
+```
+
+Source: `main` at `dd2e68d` plus the `ste-3762-step-start-arms` branch:
+[`solver.ts`](../src/avbd3d/ref/solver.ts) (`Solver.stepStartArms`) and
+[`manifold.ts`](../src/avbd3d/ref/manifold.ts) (`Manifold.evaluate`). Measured on an M4 Max only.
+[FINDINGS](FINDINGS.md) has the evidence: 2026-12-05 "A landing on an edge keeps too much energy" and "Lever arms at
+the step start: the safety runs".
+
+- **Why.** A contact row is the Taylor form C = C0 (1 − α) + J·Δx. Δx is measured from the step start, but the
+  ported code takes a box contact's lever arms at the current rotation. A body that turns a large angle in one step
+  therefore keeps too much energy as spin. A box landing on an edge at 8 m/s and 1/30 keeps 0.715 of its kinetic energy
+  against the rigid no-bounce answer's 0.330, and the excess about halves as dt halves.
+- **What it does.** `true` takes every manifold contact's lever arms at the step-start rotation (`initialAng`), in the
+  row and in its stamped Jacobian. That is the path capsule and sphere contacts (`rolling`) already take. The stick
+  anchors are kept as without it. Edge and corner landings then keep the no-bounce answer: within 0.005 at 160
+  iterations, except two box corners landing late at 1/30, which are below the answer, unexplained.
+  The safety runs:
+  - **at rest** (a stack, a pile, the L): no worse than the default;
+  - **a cube tipping over:** nearer the rigid pivot time than the default;
+  - **sliding, spinning, tumbling:** as the default.
+- **What it does not fix.**
+  - At 10 iterations the reference still keeps extra energy. That comes from a new contact's penalty starting at
+    `PENALTY_MIN`; the GPU's `massPenalty` starts it at m/dt² instead.
+  - A corner that reaches the floor with no contact at its step start still goes deep. The L falling over at 30° and
+    1/30 goes 0.064 m deep with the option, against 0.021 m without. Over 48 such falls it missed a 0.05 m bound 15
+    times, against the default's 26.
+- **Default path.** With the option off, `evaluate` takes `this.rolling || false`: the same values and the same code.
+  The oracle3d fixtures pass unchanged (`tests/avbd3d-ref.test.ts`).
+- **Checked.** `tests/step-start-arms-ref.test.ts` holds the option to answers worked out in the test, not read from a
+  run:
+  - the sticking or sliding impulse from K = (1/m) 1 − [r]× I_w⁻¹ [r]× for 48 landings;
+  - a flat landing at 0;
+  - the tipping time against the pivot ODE.
+
+  `scripts/landing-probe.ts` and `scripts/arm-forms-probe.ts` use the option for their step-start runs, and print the
+  same figures as their earlier script override.
+- **Not on the GPU yet.** `GpuSolverOptions` and `World` have no such option until the GPU variant
+  (`wgsl-step-start-arms.ts`) lands.
+
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
 ```ts
