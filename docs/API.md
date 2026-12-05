@@ -1829,6 +1829,30 @@ custom solve module (`shaders.solve`: refused). `World.create` validates it befo
     1.95-2.15% in all four, the bound sits at the median, and 8 against 12 is within the count's spread.
     (Reworded by the lead 2026-12-04; the first wording, "settle less often", was not supported.)
   - The settle bound set for it was missed, and it ships as an opt-in by lead decision.
+- **`holdYield`** boolean (2026-12-04, STE-3753; source `main` at `f978350` plus the `ste-3753-hold-yield`
+  branch). A plastic fixed joint (`yieldTorque`) whose torque arm is large next to its bodies gains energy under a
+  sustained overload: once its angle lock has yielded in a step, the iterates after it sit behind the rest the yield
+  moved, the dual unloads λ below the yield, and that weaker λ is the next step's warm start (FINDINGS 2026-12-04
+  "Hold yield").
+  - With the option, a fixed joint that has yielded in the step does not unload in it: a later dual update that would
+    leave |λ_ang| under the yield instead moves the rest to the pose and keeps λ_ang at the yield, in the direction
+    it had before that update. The primal is unchanged.
+  - A joint that never yields, or yields in every iteration of a step, steps bit for bit as without the option.
+  - The reference has the same update: `solver.holdYield = true` (`src/avbd3d/ref/forces.ts`, `Joint.updateDual`).
+  - Data flow: the "yielded in this step" flag is `J_YIELDED_THIS_STEP` = `J_C0_LIN + 3` (`c0Lin.w`) of a fixed
+    joint's record, which nothing else reads on a fixed joint. `warmStartJoints` already writes `c0Lin.w = 0` every
+    step; the variant's dual sets it to 1 when the joint yields. No record field, binding or buffer is added
+    (8 storage buffers). A raw reader of the joint buffer (`readJoints`, a buffer descriptor) sees 1 there after a
+    step the joint yielded in; the constant is in `src/avbd3d/gpu/layout.ts` and not exported from
+    `three-avbd/advanced`.
+  - Only the solve modules that hold the fixed joint's yield are rewritten (two named lines); without the option
+    every module is compiled byte for byte as before.
+  - Tests: `tests/hold-yield.test.ts` (the reference, and `tests/joints.test.ts` run with the option forced on:
+    19 of 19) and `tests-gpu/hold-yield.gpu.test.ts`; seeded single steps match the reference to 1.8e-7.
+  - Measured (FINDINGS 2026-12-04 "Hold yield"), in tonnes: the sustained overload stops at 1.124-1.135 rad
+    (predicted 1.131; 3.09 without the option on the large arm), a hit bends 0.292-0.297 rad (0.300), and E rises
+    at most 0.004 kJ. In kilograms the option changes nothing to 3 decimals: the overload bends 1.255 / 1.376 rad
+    and a hit 0.250-0.385, a miss that comes from the joint rows' slack start, not from this option.
 
 - **Swing-twist limits** (added after the tuning, same ticket): the swing-twist variant is
   compiled through the same rewrite. `alpha` reaches its warm start, primal and dual alike (both

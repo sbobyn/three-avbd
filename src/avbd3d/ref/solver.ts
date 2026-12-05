@@ -129,6 +129,19 @@ export class Solver implements SolverParams {
    */
   alignHinges = false;
   /**
+   * Hold yield (STE-3753, 2026-12-04), not in the demo: false (the default) lets a plastic angle lock (a fixed joint
+   * with a finite `yield`) that has yielded in a step unload in the step's later iterations: once the bodies sit a
+   * little behind the rest a yield moved, its dual update takes λ below the yield, and that weaker λ is the next
+   * step's warm start, whose first iterate turns against too little torque. With a large torque arm the shortfall
+   * repeats every step and a beam under a sustained overload gains energy and spins (docs/FINDINGS.md 2026-12-04 "A
+   * plastic joint gains energy when its torque arm is large", and "Hold yield"). true: after a joint has yielded in
+   * a step, a later dual update that would take its angular force below the yield moves the rest to where the bodies
+   * are instead and keeps λ at the yield, in the direction it yielded in. The primal is untouched, and a joint that
+   * never yields, or yields in every iteration, steps exactly as without it. The GPU solver takes it as
+   * GpuSolverOptions.joints.holdYield. See docs/API.md "Joint tuning".
+   */
+  holdYield = false;
+  /**
    * Exact spin (STE-3698, 2026-12-04), not in the demo: false (the default) reads each body's angular
    * velocity back as the demo does, 2·vec(q·q⁻⁻¹)/h, which is not the inverse of the step's
    * q + ωh = normalize(q + ½(ωh, 0)·q): a free spin reads back ω / √(1 + (ωh)²/4) and decays (×0.9258 of

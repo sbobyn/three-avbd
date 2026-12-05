@@ -16,6 +16,9 @@
 // hit: no gravity, yield 0.5 kN·m, the beam starts turning about the joint with ½ I ω² = Y × 0.3 rad, so it should
 //   bend 0.3 rad and stop. Beams 0.06 and 0.5 m thick on both walls, 3 and 6 substeps.
 // ARM=<m²> (reference only) overrides the torque arm, to show that it, not the wall's size or the anchor, decides.
+// HOLD=1 runs with the opt-in hold yield (2026-12-04, STE-3753: the reference's Solver.holdYield, the GPU's
+// joints.holdYield). UNITS=kg runs the same scene in kilograms (a 200 kg beam: N, N·m and J where the default
+// prints kN, kN·m and kJ), which the solver's absolute penalty floor and ramps make a different run.
 //
 // The GPU solver is made from the reference's bodies and given the joint with appendJoints({ yieldTorque }), as
 // three-destruction does; it is read back every frame. M4 Max only; Dawn.
@@ -29,7 +32,11 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 const which = process.argv[2] ?? 'both';
 const what = process.argv[3] ?? 'all';
 const ARM = process.env.ARM ? Number(process.env.ARM) : undefined;
-const M = 0.2; // t
+const HOLD = process.env.HOLD === '1';
+const KG = process.env.UNITS === 'kg';
+const M = KG ? 200 : 0.2; // t (kg with UNITS=kg)
+const J = KG ? 'J' : 'kJ';
+const UNIT_SCALE = KG ? 1000 : 1; // forces, torques and energies in N, N·m and J with UNITS=kg
 const D = 0.5; // m, the joint to the beam's centre
 const Z = 4; // m, the height of the joint (nothing else is in the scene)
 
@@ -43,6 +50,7 @@ function build(c: Case, withJoint: boolean): { ref: Solver; beam: Rigid; joint?:
   const ref = new Solver();
   ref.dt = 1 / (60 * c.substeps);
   ref.gravity = -c.g;
+  ref.holdYield = HOLD;
   new Rigid(ref, [c.wall, c.wall, c.wall], 0, 0.5, [-c.wall / 2, 0, Z]);
   const beam = new Rigid(ref, [2 * D, c.t, c.t], 1, 0.5, [D, 0, Z]);
   beam.mass = M;
@@ -91,7 +99,7 @@ function runRef(c: Case): Row[] {
 
 async function runGpu(c: Case, device: GPUDevice): Promise<Row[]> {
   const { ref, beam } = build(c, false);
-  const gpu = new GpuSolver3D(device, ref, { spatialSort: false });
+  const gpu = new GpuSolver3D(device, ref, { spatialSort: false, ...(HOLD ? { joints: { holdYield: true } } : {}) });
   const [wall, b] = [gpu.gpuIndex(0), gpu.gpuIndex(1)];
   const [slot] = gpu.appendJoints([{ a: wall, b, rA: [c.wall / 2, 0, 0], rB: [-D, 0, 0], yieldTorque: c.yieldTorque }]);
   const read = async (): Promise<Row> => {
@@ -119,7 +127,7 @@ function report(label: string, c: Case, predicted: number, rows: Row[], every: n
   for (const r of rows.slice(0, at + 1)) rise = Math.max(rise, r.e - e0);
   const shown = rows.map((r, f) => (f % every === 0 ? `${f}:${r.bend.toFixed(2)}` : '')).filter(Boolean).join(' ');
   console.log(`${label} wall ${c.wall} t ${c.t} ${c.substeps} substeps: peak bend ${peak.toFixed(3)} rad (predicted ${predicted.toFixed(3)}, ${((peak / predicted - 1) * 100).toFixed(0)}%), ` +
-    `E − E0 at most ${rise.toFixed(4)} kJ up to the peak (frame ${at}), at the end ${(rows.at(-1)!.e - e0).toFixed(4)} kJ (plastic work predicted ${(c.yieldTorque * predicted).toFixed(3)} kJ)`);
+    `E − E0 at most ${rise.toFixed(4)} ${J} up to the peak (frame ${at}), at the end ${(rows.at(-1)!.e - e0).toFixed(4)} ${J} (plastic work predicted ${(c.yieldTorque * predicted).toFixed(3)} ${J})`);
   console.log(`  frame:bend ${shown}`);
 }
 
@@ -138,12 +146,12 @@ if (what !== 'hit') {
   const g = 9.81, yieldTorque = 0.8 * M * g * D;
   let lo = 0.5, hi = Math.PI / 2 + 1; // the largest root of sin θ = 0.8 θ
   for (let k = 0; k < 60; k++) { const m = (lo + hi) / 2; if (Math.sin(m) > 0.8 * m) lo = m; else hi = m; }
-  console.log(`load: yield ${yieldTorque.toFixed(4)} kN·m (0.8 M g D), gravity −${g}, 120 frames${ARM !== undefined ? `, torque arm ${ARM} m² (ARM)` : ''}`);
+  console.log(`load: yield ${yieldTorque.toFixed(4)} ${KG ? 'N·m' : 'kN·m'} (0.8 M g D), gravity −${g}, 120 frames${ARM !== undefined ? `, torque arm ${ARM} m² (ARM)` : ''}${HOLD ? ', holdYield' : ''}`);
   for (const wall of [1.2, 0.1]) await run({ wall, t: 0.5, substeps: 6, g, yieldTorque, omega: 0, frames: 120 }, lo, 6);
 }
 if (what !== 'load') {
-  const yieldTorque = 0.5, theta = 0.3;
-  console.log(`hit: yield ${yieldTorque} kN·m, no gravity, ½ I ω² = Y × ${theta} rad, 90 frames${ARM !== undefined ? `, torque arm ${ARM} m² (ARM)` : ''}`);
+  const yieldTorque = 0.5 * UNIT_SCALE, theta = 0.3;
+  console.log(`hit: yield ${yieldTorque} ${KG ? 'N·m' : 'kN·m'}, no gravity, ½ I ω² = Y × ${theta} rad, 90 frames${ARM !== undefined ? `, torque arm ${ARM} m² (ARM)` : ''}${HOLD ? ', holdYield' : ''}`);
   for (const substeps of [3, 6]) {
     for (const [t, wall] of [[0.06, 0.1], [0.06, 1.2], [0.5, 0.1], [0.5, 1.2]]) {
       await run({ wall, t, substeps, g: 0, yieldTorque, omega: Math.sqrt((2 * yieldTorque * theta) / momentAboutJoint(t)), frames: 90 }, theta, 10);
