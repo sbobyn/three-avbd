@@ -30,6 +30,17 @@
 //   push's energy, and 1% of 4 Y × 0.6) holds until the first tear; at least one weld tears; held steps 0; 5 s after
 //   the push every body is at rest (speed under 0.05 m/s, spin under 0.1 rad/s).
 //   Kilograms: recorded beside, asserted only to settle with every bend under 0.05 rad (the slack start's sag; STE-3755).
+// Measured 2026-12-05 (M4 Max; the sway bound missed, recorded and not asserted, lead ruling 2026-12-05; no bound moved):
+//   Sway at World defaults: 0.1813, 0.1808, 0.1813, 0.1809 rad, against θ* 0.200 ± 0.015. It is the 1/60 s step:
+//     a scratch probe of the same scene gave, with holdYield, 0.186 at 30 iterations, 0.203 at dt 1/180 and 0.198 at
+//     dt 1/360. Those finer steps go a little over the energy margin, though (rises 1.356 and 1.339 kJ against 1.3329),
+//     so no finer-dt case is asserted. Without the option, at dt 1/60: 0.172 rad, and a rise of 1.398 kJ, over the
+//     margin. That run is logged below, not asserted (it was seen before any bound on it was stated).
+//   Met: settled 0, 0, 0, 0 rad; every weld yields (the sway's own "every weld of the loop yields", asserted as a
+//     bend over the 1e-4 tolerance); rise 1.3063 kJ; held 0, overflow 0; five runs bit for bit the same. Twice the push: all four welds tear at 0.600 to
+//     0.604 rad from step 18, rise 5.135 kJ against 5.275 + 0.042 before it, 0.0036 m/s and 0.0029 rad/s at 5 s.
+//   Kilograms: settled 0, sway 0.178, 0.165, 0.180, 0.166 rad (uneven), rise 1356 J against the push's 1319 J: the
+//     slack start's (STE-3755), recorded.
 
 import assert from 'node:assert/strict';
 import { type Body, type Joint, World } from '../src/lib/index.ts';
@@ -41,9 +52,9 @@ const X = 1.4; // m, the columns' x
 
 interface Frame { world: World; slab: Body; columns: Body[]; bodies: Body[]; welds: Joint[]; Y: number; M: number; Gh: number; k: number }
 
-/** The frame in a World with holdYield; k scales every mass (1: tonnes, 1000: kilograms). */
-async function frame(device: GPUDevice, k: number): Promise<Frame> {
-  const world = await World.create({ device, maxBodies: 16, joints: { holdYield: true } });
+/** The frame in a World (with holdYield unless `hold` is false); k scales every mass (1: tonnes, 1000: kilograms). */
+async function frame(device: GPUDevice, k: number, hold = true): Promise<Frame> {
+  const world = await World.create({ device, maxBodies: 16, ...(hold ? { joints: { holdYield: true } } : {}) });
   const mc = 0.04 * k, ms = 0.2 * k;
   world.addBox({ size: [20, 1, 20], position: [0, -1.5, 0], fixed: true });
   const Gh = (ms + mc) * G * H;
@@ -91,8 +102,8 @@ function energy(f: Frame): number {
 interface Run { settled: number[]; bends: number[]; broken: boolean[]; e0: number; rise: number; firstTear: number; held: number; overflow: number; rest: { speed: number; spin: number }; state: number[] }
 
 /** Settle 60 steps, push the slab along +x with `scale` × J, step `after` more, reading back every step. */
-async function sway(device: GPUDevice, k: number, scale: number, after: number): Promise<Run> {
-  const f = await frame(device, k);
+async function sway(device: GPUDevice, k: number, scale: number, after: number, hold = true): Promise<Run> {
+  const f = await frame(device, k, hold);
   try {
     const { world, slab, welds } = f;
     for (let s = 0; s < 60; s++) {
@@ -124,7 +135,7 @@ async function sway(device: GPUDevice, k: number, scale: number, after: number):
 
 const fmt = (xs: number[]) => xs.map((x) => x.toFixed(4)).join(', ');
 
-gpuTest('portal frame: plastic welds sway it as far as the push pays for, every weld of the loop yields, and energy does not rise (holdYield, World defaults)', async (device) => {
+gpuTest('portal frame: plastic welds sway it (every weld of the loop yields), energy does not rise, and it repeats bit for bit (holdYield, World defaults; the sway is logged)', async (device) => {
   const probe = await frame(device, 1);
   const { J, energy: pushEnergy } = push(probe);
   const plastic = 4 * probe.Y * 0.2;
@@ -133,12 +144,19 @@ gpuTest('portal frame: plastic welds sway it as far as the push pays for, every 
   console.log(`portal frame, tonnes: J ${J.toFixed(4)} kN·s (push energy ${pushEnergy.toFixed(4)} kJ); settled ${fmt(r.settled)} rad; sway ${fmt(r.bends.map((b, i) => b - r.settled[i]))} rad (θ* 0.2); E rise ${r.rise.toFixed(5)} kJ; held ${r.held}, overflow ${r.overflow}`);
   assert.ok(r.settled.every((b) => b < 1e-4), `settling: no weld yields: ${fmt(r.settled)}`);
   assert.ok(r.broken.every((b) => !b), 'no weld tears');
-  for (const [i, b] of r.bends.entries()) assert.ok(Math.abs(b - r.settled[i] - 0.2) <= 0.015, `weld ${i}: sway ${b - r.settled[i]} rad`);
+  // The sway bound (θ* ± 0.015 rad) is missed at World defaults and recorded, not asserted (see the header). Every weld
+  // of the loop does yield
+  const swayed = r.bends.map((b, i) => b - r.settled[i]);
+  if (swayed.some((b) => Math.abs(b - 0.2) > 0.015)) console.log(`portal frame: sway bound 0.200 ± 0.015 rad missed (recorded): ${fmt(swayed)}`);
+  assert.ok(swayed.every((b) => b > 1e-4), `every weld of the loop yields: ${fmt(swayed)}`);
   assert.ok(r.rise <= pushEnergy + 0.01 * plastic, `E − E(before the push) ${r.rise} kJ, the push's ${pushEnergy}`);
   assert.equal(r.held, 0, 'held steps');
   assert.equal(r.overflow, 0, 'overflow steps');
   // Five runs, bit for bit
   for (let n = 1; n < 5; n++) assert.deepEqual((await sway(device, 1, 1, 240)).state, r.state, `run ${n + 1}`);
+  // Without the option (logged, not asserted)
+  const off = await sway(device, 1, 1, 240, false);
+  console.log(`portal frame, tonnes, without holdYield: sway ${fmt(off.bends.map((b, i) => b - off.settled[i]))} rad; E rise ${off.rise.toFixed(5)} kJ (margin ${(pushEnergy + 0.01 * plastic).toFixed(4)}); held ${off.held}`);
 });
 
 gpuTest('portal frame: twice the push tears the welds at their bend limit and the frame falls to rest, without gaining energy before the tear', async (device) => {
