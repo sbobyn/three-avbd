@@ -48,6 +48,12 @@
 //   (src/avbd3d/gpu/sleeping.ts:629) copies its end pose into its step-start pose, so it is drawn at its end pose, and
 //   the gap is (1 − α) times its motion over that step (0.75 x 7.4e-5 m). On each of them the platform's step-start
 //   pose was its pose after the step before. The assertion is now the pin the lead allowed, marked below.
+// Bound 4 missed when it first ran (2026-12-05), and the bound was my error: Body.set({ position }) writes only the
+//   position (solver.ts patchBody, its position and rotation blocks write the fields set), so the position snapped bit
+//   for bit while the step-start rotation stayed the one this step's warm start wrote, 1.03e-4 rad from the rotation
+//   (logged, not asserted): the rider turned in that step. Pinned per field from the code (the lead's ruling), marked
+//   below: a position-only set snaps the position and keeps the rotation's step start; position and rotation together
+//   snap the whole pose.
 
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
@@ -202,11 +208,21 @@ gpuTest('arrival under interpolate: physics bit for bit, the platform blended wi
 
     // (Bound 7 runs in the 'compensated' scene below: with sleep on, World.save refuses after an arrival)
 
-    // 4: a teleport snaps
+    // 4: a teleport snaps. Bound 4 as written (the whole step-start pose is the pose after a position-only set) missed.
+    // Added 2026-12-05 after the first run: per field, as patchBody's position and rotation blocks write them
+    const i = blend.rider.index;
+    const turnBefore = await blend.world.solver.readBodies();
     blend.rider.set({ position: [-4, 2, -4] });
     blend.world.flushCommands();
-    const r = await blend.world.solver.readBodies();
-    assert.ok(same(start(r, blend.rider.index), pose(r, blend.rider.index)), 'bound 4: after Body.set the step-start pose is the pose');
+    let r = await blend.world.solver.readBodies();
+    assert.ok(same(at(r, i, B_INITIAL_POS, 3), at(r, i, B_POS, 3)), 'bound 4 (pinned): a position-only set snaps the position');
+    assert.ok(same(at(r, i, B_INITIAL_ROT, 4), at(turnBefore, i, B_INITIAL_ROT, 4)), 'bound 4 (pinned): a position-only set keeps the rotation\'s step-start value');
+    const dot = Math.min(1, Math.abs(at(r, i, B_INITIAL_ROT, 4).reduce((acc, x, k) => acc + x * at(r, i, B_ROT, 4)[k], 0)));
+    console.log(`bound 4: after a position-only set the rotation's step start is ${(2 * Math.acos(dot)).toExponential(2)} rad from the rotation`);
+    blend.rider.set({ position: [-4, 2.5, -4], rotation: [0, 0, 0, 1] });
+    blend.world.flushCommands();
+    r = await blend.world.solver.readBodies();
+    assert.ok(same(start(r, i), pose(r, i)), 'bound 4 (pinned): a set of position and rotation snaps the whole pose');
   } finally {
     plain.world.destroy();
     blend.world.destroy();

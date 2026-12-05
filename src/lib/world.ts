@@ -217,9 +217,10 @@ export interface WorldOptions {
    * The solver is unchanged; a body added between steps holds its own pose as its step-start pose (else the origin,
    * which only drawing reads). What is drawn is up to one step behind the physics (33 ms at 30 Hz); queries, picking
    * and poses read on the CPU are the steps' poses. Rigid bodies in BodyMesh only (not particles, cloth or tets).
-   * A fixed body moved with moveTo is not blended: when its slide arrives World writes the arrival pose as its
-   * step-start pose too, so it is drawn at its step pose while what rides on it is blended, up to one step's travel
-   * apart (33 mm at 1 m/s and 30 Hz). With positionPrecision 'compensated' (set by default with bending or aero) the
+   * On the step a body falls asleep it is drawn at its end pose (the sleep pass copies it into the step-start pose), up
+   * to that step's motion early (5.55e-5 m seen; bodies are slow by then). A `set` snaps only the fields it sets: after
+   * a position-only teleport the rotation still blends across that step's turn. A fixed body moved with moveTo is
+   * blended as what rides on it is (its arrival keeps the step-start pose; 2026-12-05). With positionPrecision 'compensated' (set by default with bending or aero) the
    * step-start pose is the f32 part of the position only, and drawing with this option is not promised.
    * See docs/API.md "Drawing between steps".
    */
