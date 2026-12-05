@@ -18,6 +18,7 @@ import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
 import { compoundHullVertexContactsWGSL, hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
 import { solidHeightfieldsWGSL } from './wgsl-solid-heightfields.ts';
+import { heightfieldColumnsWGSL } from './wgsl-heightfield-columns.ts';
 import { particleMarginWGSL } from './wgsl-particle-margin.ts';
 import { particleCcdBroadphaseWGSL, particleCcdContactsWGSL, type ParticleCcdScope } from './wgsl-particle-ccd.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
@@ -63,8 +64,8 @@ export interface CollisionStageOptions {
   particles?: boolean;
   /** Every hull contacts module is its hull vertex contacts variant, and so is the geometry module with hull parts (GpuSolverOptions.hullVertexContacts, ./wgsl-hull-vertices.ts). */
   hullVertexContacts?: boolean;
-  /** Every geometry module with heightfields is its solid heightfields variant (GpuSolverOptions.solidHeightfields, ./wgsl-solid-heightfields.ts). */
-  solidHeightfields?: boolean;
+  /** Every geometry module with heightfields is its solid heightfields variant (GpuSolverOptions.solidHeightfields, ./wgsl-solid-heightfields.ts); 'columns': and its heightfield columns variant (./wgsl-heightfield-columns.ts). */
+  solidHeightfields?: boolean | 'columns';
   /** Every contacts module and emitStaged cap a particle pair's margin at this fraction of its radius (GpuSolverOptions.particleMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
   particleMarginFraction?: number;
   /**
@@ -130,7 +131,7 @@ export class CollisionStage3D {
   /** CollisionStageOptions.hullVertexContacts. */
   private readonly hullVertices: boolean;
   /** CollisionStageOptions.solidHeightfields. */
-  private readonly solidHeightfields: boolean;
+  private readonly solidHeightfields: boolean | 'columns';
   /** CollisionStageOptions.particleMarginFraction. */
   private readonly particleMargin: number | undefined;
   /** CollisionStageOptions.particleCcd (false: off). */
@@ -231,13 +232,15 @@ export class CollisionStage3D {
   /**
    * geometryContacts (makeGeometryContactsWGSL's choices): CCD's per-triangle pads once the CCD variants are on (STE-3343
    * WC-13), then hull vertex contacts for hull parts as asked (compoundHullVertexContactsWGSL), the order of the contacts
-   * modules' rewrites (contactsCode); then, with heightfields, solid heightfields as asked (solidHeightfieldsWGSL).
+   * modules' rewrites (contactsCode); then, with heightfields, solid heightfields as asked (solidHeightfieldsWGSL), and
+   * their columns with 'columns' (heightfieldColumnsWGSL, after CCD's rewrites, which it composes with).
    */
   private geometryCode(...choices: Parameters<typeof makeGeometryContactsWGSL>): string {
     const [, heightfields, , , compounds, , compoundHulls] = choices;
     const code = makeGeometryContactsWGSL(...choices);
     const vertices = compoundHullVertexContactsWGSL(this.ccdShaders ? ccdGeometryWGSL(code) : code, (compounds ?? false) && (compoundHulls ?? false) && this.hullVertices);
-    return solidHeightfieldsWGSL(vertices, (heightfields ?? false) && this.solidHeightfields);
+    const solid = solidHeightfieldsWGSL(vertices, (heightfields ?? false) && this.solidHeightfields !== false);
+    return heightfieldColumnsWGSL(solid, (heightfields ?? false) && this.solidHeightfields === 'columns');
   }
 
   /** emitStaged (its compound variant with `compounds`), CCD's anchors rule once the CCD variants are on (WC-13), then the particle margin. */
