@@ -155,8 +155,50 @@
 //     The five: net move per 100 steps falling at least 10× over 600-1,800 for 4 of 5, held (1754 155×, 530 53×, 1112
 //       42×, 260 13× after its slide at 600-700; 998 7.6×). The first run's "turn over 1° in the first chunk", judged
 //       with the corrected net turn: only 260 (0.89°), MISSED.
+//
+// Added 2026-12-05 after the lead's second ruling (the pour's kinetic energy), stated before `energy` and `seeds` first
+// ran (the commit that adds them precedes their runs):
+//
+// energy: the pour of 2,000 (seed 2000, the page's: the same placement as buildCompounds, rebuilt here so other seeds
+//   can be placed) to step 3,000, World.read() every 10 steps to 600 and every step after (as #360's probe), four
+//   Worlds: default; stickByForce; stickByForce and stepStartArms; stepStartArms alone (#360's control, again). seeds:
+//   seeds 2001 and 2002, default and stickByForce. Per run:
+//   - #362's window table (> 1, > 10, > 100 mm, with the largest move's body) and the total KE sampled every 10th
+//     step (median, largest, and its step), as `pour`, plus the largest of every step; for the largest 10th-step
+//     sample, the three compounds with the most KE (KE, |v|, |ω|). Lost bodies at step 3,000.
+//   - Per-body speeds: per 10th-step sample, the per-body median and 95th percentile of |v|, the median |ω|, the top
+//     5 bodies' share of the total KE and the total without them; per window the median of each over its samples; and
+//     at steps 900, 1,500, 2,100 and 2,700 the median, 95th and 99th percentile and largest |v|.
+//   - The compounds gaining more than 1 J in one step after step 600 (#360's count: 24 in the default).
+//   - #360's event readout for the five largest one-step gains, each window's largest mover and the two bodies
+//     holding each window's largest sample: that body's largest one-step gain, its class by #360's rule (fixed there:
+//     (a) the group's energy rising by more than 0.5 J and 1% of its KE over the step and the spin by more than 10
+//     rad/s; (b) not rising so; (c) off the terrain or in flight; (d) rising without the spin jump), steps −3 to +3,
+//     and its KE every 20 steps over its window.
+//   Checks: the default reproduces #360 (largest moves 397.4, 1,024.8, 949.8 mm over 600-2,400; 24 compounds over
+//   1 J; largest one-step gain +509 J); stepStartArms alone reproduces #360's control (> 100 mm 13, 10, 8, 2; largest
+//   gain +9.2 J, the five largest all (b)); the stickByForce run reproduces `pour`'s table (721, 131, 8 over
+//   600-1,200, the largest 2,683.2 mm; KE samples 4.12 J median and 976 J largest), or the difference is reported
+//   (`pour` read every 10 steps throughout; #360 found that cadence change left the default's trajectory alone).
+// Predictions:
+//   1. The 976 J sample and the 2,683 mm move are one event: one compound (a table or a chair, with at most one
+//      neighbour) holds at least 80% of the sample, mostly as spin (|ω| over 10 rad/s), and it, or its neighbour, is
+//      the 2,683 mm mover. Its class: (d), as #360's table 374 and chair 1398 (the group gains energy while the spin
+//      rises under 10 rad/s a step), my guess; (a) if it spins up in one step.
+//   2. Not the option's: the trajectory's. With stickByForce and stepStartArms, the five largest gains all (b) and
+//      the largest one-step gain under 20 J (#360: stepStartArms removed every energy-gaining event). Compounds over
+//      1 J in one step after 600: within 12-48 with the option at seed 2000 (the default's 24 within 2×). Over the
+//      three seeds, the option's largest every-step KE sample above the default's in about half of the 12 windows
+//      (between 3 and 9). The other reading (the option's): (a) or (d) events with stepStartArms too, or the option's
+//      largest above the default's in at least 10 of 12 windows, or its count over 1 J at least twice the default's
+//      at all three seeds.
+//   3. The median: a few fast bodies, not many slightly faster ones. With the option the per-body median |v| is
+//      lower than the default's in every window at every seed, and the 95th percentile lower too; in 600-1,200 at seed
+//      2000 the top 5 bodies hold over half the total KE at the median sample, and the total without them is under
+//      the default's.
+//   4. (Code reading, no run.)
 
-import { buildCompounds, COUNTS, groundHeight, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
+import { buildCompounds, COUNTS, DROP, groundHeight, groundHeights, JITTER, KINDS, MIX, PILE, PITCH, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
 import { type Body, type Quat, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
@@ -594,5 +636,171 @@ if (want('cost')) {
     } finally {
       for (const [, w] of worlds) w.destroy();
     }
+  }
+}
+
+// ---- energy (after bound 7; stated in the header before its run) -------------------------------------------------------
+
+/** The page's placement (buildCompounds with fill()), its generator seeded with `seed` (2000 is the page's own pour). */
+function seeded(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function areaTop(h: ArrayLike<number>, x: number, z: number, r: number): number {
+  const n = TERRAIN.samples, cell = TERRAIN.size / (n - 1);
+  const at = (v: number) => Math.min(Math.max(Math.floor((v + TERRAIN.size / 2) / cell), 0), n - 1);
+  let top = -Infinity;
+  for (let i = at(z - r); i <= Math.min(at(z + r) + 1, n - 1); i++) for (let j = at(x - r); j <= Math.min(at(x + r) + 1, n - 1); j++) top = Math.max(top, h[i * n + j]);
+  return top;
+}
+function placeSeeded(w: World, seed: number): { pile: Body[]; kinds: string[] } {
+  const count = COUNTS.start, { columns, half } = pileLayout(count), n = TERRAIN.samples, heights = groundHeights();
+  w.addHeightfield({ heights, rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction });
+  const rand = seeded(seed), pile: Body[] = [], kinds: string[] = [];
+  for (let k = 0; k < count; k++) {
+    const per = columns * columns, layer = Math.floor(k / per);
+    const x = (k % columns) * PITCH - half + (rand() - 0.5) * JITTER;
+    const z = Math.floor((k % per) / columns) * PITCH - half + (rand() - 0.5) * JITTER;
+    const q = [rand() - 0.5, rand() - 0.5, rand() - 0.5, rand() - 0.5], l = Math.hypot(...q) || 1;
+    const b = w.addCompound({ parts: [...KINDS[MIX[k % MIX.length]]], position: [x, areaTop(heights, x, z, 0.8) + DROP + layer * PITCH, z], rotation: q.map((c) => c / l) as Quat, ...PILE });
+    if (!b) throw new Error(`compound ${k} refused`);
+    pile.push(b);
+    kinds.push(MIX[k % MIX.length]);
+  }
+  return { pile, kinds };
+}
+
+const G = 9.81, FROM = 600, STEPS = 3000;
+/** Per compound: |v|, |ω|, kinetic energy (linear and rotational, principal frame) and m g y. */
+function captureAll(pile: Body[], p: Float64Array, v: Float64Array, wv: Float64Array, ke: Float64Array, pe: Float64Array) {
+  pile.forEach((b, i) => {
+    const c = b.compound!, pos = b.position, vel = b.velocity, w = b.angularVelocity, q = b.rotation;
+    const [x, y, z, s] = [-q[0], -q[1], -q[2], q[3]], tx = 2 * (y * w[2] - z * w[1]), ty = 2 * (z * w[0] - x * w[2]), tz = 2 * (x * w[1] - y * w[0]);
+    const wb = [w[0] + s * tx + (y * tz - z * ty), w[1] + s * ty + (z * tx - x * tz), w[2] + s * tz + (x * ty - y * tx)];
+    for (let k = 0; k < 3; k++) p[3 * i + k] = pos[k];
+    v[i] = len(vel);
+    wv[i] = len(w);
+    ke[i] = 0.5 * c.mass * dot(vel, vel) + 0.5 * (c.moments[0] * wb[0] * wb[0] + c.moments[1] * wb[1] * wb[1] + c.moments[2] * wb[2] * wb[2]);
+    pe[i] = c.mass * G * pos[1];
+  });
+}
+const quantile = (xs: ArrayLike<number>, q: number) => { const s = Array.from(xs).sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : NaN; };
+
+async function energy(name: string, seed: number, extra: Record<string, unknown>) {
+  const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)), ...extra });
+  const { pile, kinds } = placeSeeded(w, seed);
+  const n = pile.length, T = STEPS - FROM + 1;
+  // Per step from FROM (index step - FROM): every compound's KE, PE, |v|, |ω| and position
+  const KE = new Float32Array(T * n), PE = new Float32Array(T * n), SP = new Float32Array(T * n), WS = new Float32Array(T * n);
+  const P = new Float32Array(T * n * 3);
+  const p = new Float64Array(3 * n), v = new Float64Array(n), wv = new Float64Array(n), ke = new Float64Array(n), pe = new Float64Array(n);
+  const at = new Map<number, V[]>();
+  try {
+    for (let step = 1; step <= STEPS; step++) {
+      w.step();
+      if (step < FROM) { if (step % 10 === 0) await w.read(); continue; }
+      await w.read();
+      captureAll(pile, p, v, wv, ke, pe);
+      const o = (step - FROM) * n;
+      KE.set(ke, o); PE.set(pe, o); SP.set(v, o); WS.set(wv, o); P.set(p, 3 * o);
+      if (step % WIN === 0) at.set(step, positions(pile));
+    }
+    const heldNote = await held(w);
+    const keAt = (step: number, i: number) => KE[(step - FROM) * n + i];
+    const eAt = (step: number, i: number) => KE[(step - FROM) * n + i] + PE[(step - FROM) * n + i];
+    const pos = (step: number, i: number) => Array.from(P.subarray(3 * ((step - FROM) * n + i), 3 * ((step - FROM) * n + i) + 3));
+    const total = (step: number) => { let s = 0; for (let i = 0; i < n; i++) s += keAt(step, i); return s; };
+    const end = at.get(STEPS)!;
+    const lost = end.filter((q) => !q.every(Number.isFinite) || Math.abs(q[0]) > HALF || Math.abs(q[2]) > HALF || q[1] < groundHeight(q[0], q[2]) - 1).length;
+    console.log(`${name}, seed ${seed} (${heldNote}; lost at step 3,000: ${lost}):`);
+    console.log('  | Window | > 1 mm | > 10 mm | > 100 mm (largest: body) | KE every 10th step: median, largest (step) | KE every step: largest (step) |');
+    console.log('  |---|---|---|---|---|---|');
+    const named = new Map<number, string>();
+    for (let w0 = FROM; w0 < STEPS; w0 += WIN) {
+      const d = at.get(w0 + WIN)!.map((q, i) => len(sub(q, at.get(w0)![i])));
+      const big = d.indexOf(Math.max(...d));
+      const s10: number[] = [], st10: number[] = [];
+      for (let s = w0 + 10; s <= w0 + WIN; s += 10) { s10.push(total(s)); st10.push(s); }
+      let maxAll = -1, maxStep = 0;
+      for (let s = w0 + 1; s <= w0 + WIN; s++) { const t = total(s); if (t > maxAll) { maxAll = t; maxStep = s; } }
+      const k10 = s10.indexOf(Math.max(...s10));
+      console.log(`  | ${w0}–${w0 + WIN} | ${d.filter((x) => x > 0.001).length} | ${d.filter((x) => x > 0.01).length} | ${d.filter((x) => x > 0.1).length} (${mm(d[big], 1)} mm: ${big} ${kinds[big]}) | ${median(s10).toExponential(2)} J, ${s10[k10].toExponential(2)} J (${st10[k10]}) | ${maxAll.toExponential(2)} J (${maxStep}) |`);
+      named.set(big, `largest move ${w0}–${w0 + WIN}`);
+      // Who holds the largest every-10th sample
+      const s = st10[k10], order = Array.from({ length: n }, (_, i) => i).sort((a, b) => keAt(s, b) - keAt(s, a)).slice(0, 3);
+      console.log(`    the largest 10th-step sample (step ${s}, ${s10[k10].toFixed(1)} J): ${order.map((i) => `${i} ${kinds[i]} ${keAt(s, i).toFixed(1)} J (|v| ${f(SP[(s - FROM) * n + i], 2)} m/s, |ω| ${f(WS[(s - FROM) * n + i], 1)} rad/s)`).join('; ')}`);
+      for (const i of order.slice(0, 2)) if (!named.has(i)) named.set(i, `holds the largest sample ${w0}–${w0 + WIN}`);
+    }
+    // Speed distribution: per sample (every 10th step) the per-body median and 95th percentile of |v| and median |ω|,
+    // and the share of the total KE held by the 5 bodies with the most; per window the median of each over its samples
+    console.log('  per-body speeds, the median over each window\'s 10th-step samples of: median |v|, 95th percentile |v|, median |ω|, the top 5 bodies\' share of the total KE, and the total KE without those 5:');
+    for (let w0 = FROM; w0 < STEPS; w0 += WIN) {
+      const med: number[] = [], p95: number[] = [], wm: number[] = [], top: number[] = [], rest: number[] = [];
+      for (let s = w0 + 10; s <= w0 + WIN; s += 10) {
+        const o = (s - FROM) * n, sp = SP.subarray(o, o + n), k = Array.from(KE.subarray(o, o + n)).sort((a, b) => b - a);
+        const t = k.reduce((a, b) => a + b, 0), t5 = k.slice(0, 5).reduce((a, b) => a + b, 0);
+        med.push(median(sp)); p95.push(quantile(sp, 0.95)); wm.push(median(WS.subarray(o, o + n))); top.push(t5 / t); rest.push(t - t5);
+      }
+      console.log(`    ${w0}–${w0 + WIN}: median |v| ${(1000 * median(med)).toFixed(2)} mm/s, 95th ${(1000 * median(p95)).toFixed(1)} mm/s, median |ω| ${median(wm).toFixed(4)} rad/s; top 5 share ${pc(median(top))}; total without them ${median(rest).toExponential(2)} J`);
+    }
+    for (const s of [900, 1500, 2100, 2700]) {
+      const o = (s - FROM) * n, sp = SP.subarray(o, o + n);
+      console.log(`    step ${s}: median |v| ${(1000 * median(sp)).toFixed(2)} mm/s, 95th ${(1000 * quantile(sp, 0.95)).toFixed(1)} mm/s, 99th ${(1000 * quantile(sp, 0.99)).toFixed(1)} mm/s, largest ${f(Math.max(...sp), 2)} m/s, total KE ${total(s).toFixed(2)} J`);
+    }
+    // Events (#360's: scripts/pour-unrest-probe.ts, its classes): per compound its largest one-step KE gain after FROM
+    const best = new Float64Array(n).fill(-Infinity), bestStep = new Int32Array(n);
+    for (let s = FROM + 1; s <= STEPS; s++) for (let i = 0; i < n; i++) { const g = keAt(s, i) - keAt(s - 1, i); if (g > best[i]) { best[i] = g; bestStep[i] = s; } }
+    const over1 = Array.from(best).filter((g) => g > 1).length;
+    const sumOver = (s: number) => { let a = 0; for (let i = 0; i < n; i++) { const g = keAt(s, i) - keAt(s - 1, i); if (g > 1) a++; } return a; };
+    let maxPerStep = 0; for (let s = FROM + 1; s <= STEPS; s++) maxPerStep = Math.max(maxPerStep, sumOver(s));
+    console.log(`  compounds gaining more than 1 J in one step after step ${FROM}: ${over1} (most in one step: ${maxPerStep})`);
+    const classify = (i: number, s: number) => {
+      const c = pos(s - 1, i), group = [i];
+      for (let j = 0; j < n; j++) if (j !== i && len(sub(pos(s - 1, j), c)) <= 1.5) group.push(j);
+      const before = group.reduce((a, j) => a + eAt(s - 1, j), 0), after = group.reduce((a, j) => a + eAt(s, j), 0);
+      const keBefore = group.reduce((a, j) => a + keAt(s - 1, j), 0), dE = after - before;
+      const dw = WS[(s - FROM) * n + i] - WS[(s - 1 - FROM) * n + i];
+      const q = pos(s, i), off = Math.abs(q[0]) > HALF || Math.abs(q[2]) > HALF || q[1] < groundHeight(q[0], q[2]) - 1;
+      const flying = group.length === 1 && q[1] - groundHeight(q[0], q[2]) > 1;
+      const rises = dE > 0.5 && dE > 0.01 * keBefore;
+      const cls = off || flying ? '(c) left the ground or the scene' : rises && dw > 10 ? '(a) spin and energy gain' : rises ? '(d) energy gain without a spin jump' : '(b) slide or roll';
+      return `${cls}; the group of ${group.length} (it and the compounds within 1.5 m): energy ${before.toFixed(2)} → ${after.toFixed(2)} J (${dE >= 0 ? '+' : ''}${dE.toFixed(2)} J, kinetic before ${keBefore.toFixed(2)} J)`;
+    };
+    const line = (i: number, s: number) => {
+      const q = pos(s, i), o = (s - FROM) * n + i;
+      return `step ${s}: |v| ${f(SP[o], 3)} m/s, |ω| ${f(WS[o], 2)} rad/s, KE ${f(KE[o], 2)} J, PE ${f(PE[o], 2)} J, centre ${f(q[1] - groundHeight(q[0], q[2]), 3)} m above the ground at (${f(q[0])}, ${f(q[2])})`;
+    };
+    const top5 = Array.from({ length: n }, (_, i) => i).filter((i) => best[i] > 1).sort((a, b) => best[b] - best[a]).slice(0, 5);
+    for (const i of top5) if (!named.has(i)) named.set(i, 'among the five largest gains');
+    for (const [i, why] of named) {
+      const s = bestStep[i];
+      console.log(`  body ${i} (${kinds[i]}, ${pile[i].compound!.mass.toFixed(1)} kg; ${why}): largest one-step gain +${best[i].toFixed(2)} J at step ${s}: ${classify(i, s)}`);
+      for (let d = -3; d <= 3; d++) if (s + d >= FROM && s + d <= STEPS) console.log(`    ${line(i, s + d)}`);
+      // Its KE every 20 steps over its window, for the event's course
+      const w0 = Math.max(FROM, Math.floor((s - 1) / WIN) * WIN), series: string[] = [];
+      for (let t = w0; t <= Math.min(STEPS, w0 + WIN); t += 20) series.push(`${t} ${keAt(t, i).toFixed(1)}`);
+      console.log(`    its KE (J) every 20 steps over ${w0}–${w0 + WIN}: ${series.join(', ')}`);
+    }
+  } finally {
+    w.destroy();
+  }
+}
+
+if (want('energy')) {
+  await energy('default', 2000, {});
+  await energy('stickByForce', 2000, { stickByForce: true });
+  await energy('stickByForce and stepStartArms', 2000, { stickByForce: true, stepStartArms: true });
+  await energy('default, stepStartArms', 2000, { stepStartArms: true });
+}
+if (want('seeds')) {
+  for (const seed of [2001, 2002]) {
+    await energy('default', seed, {});
+    await energy('stickByForce', seed, { stickByForce: true });
   }
 }
