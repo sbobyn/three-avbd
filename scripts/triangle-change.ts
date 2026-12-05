@@ -86,6 +86,20 @@
 //       vertex's rA stays the same body point, so the nearest-point match finds it across a triangle change.
 //     - Fresh keys in at least 90% of events.
 //     - Of the movers over 10 mm, 20-60% have at least one event per 100 steps; of the bodies under 1 mm, under 10%.
+//
+// Added 2026-12-05 after the first run of match and census, before their one rerun (readouts only; the first run's
+// other figures stand):
+//   - census's reference label was wrong: it called a terrain point's reference "the terrain's face" only when its
+//     manifold's normal was within 1e-3 rad of the point's own triangle's normal, but a slot's normal is its first
+//     triangle's, and the slot holds other triangles within 5°, so triangle-referenced points were labelled "the body's
+//     face" (969,934 shape-vertex contact-steps, a feature only polyTriFace and polyTriVertices make). Now: the body's
+//     face when the normal is within 1e-3 rad of one of the compound's box axes (KINDS' box parts are unturned in the
+//     parts frame, so their face normals are its axes), else the terrain's; and the count of shape-vertex points so
+//     labelled is printed (expected 0).
+//   - match's "agrees" counted (matched and carried) plus (unmatched and restarted), but a point with no match whose
+//     nearest world predecessor was also soft does not show as restarted, so that count mixes the two. Now the 2 × 2
+//     tally (recomputed match: matched or not) × (penalty: restarted or not), and for 1166's restarted points the
+//     largest share of the table's load the point (its key) reaches while it persists.
 
 import { buildCompounds, COUNTS, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
@@ -197,6 +211,13 @@ type Pick = { i: number; p: V; q: V; pourMove: number };
 let picked: Pick[] = [], controls: Pick[] = [];
 
 type Cls = { steps: number; events: number; fresh: number; dist: number[] };
+/** Each kind's principal-frame turn (a compound added unturned): its parts frame's axes are q0⁻¹ of the body's. */
+const KIND_Q0 = new Map<string, V>();
+{
+  const w = await World.create({ device: gpu, maxBodies: 8 });
+  for (const kind of Object.keys(KINDS) as (keyof typeof KINDS)[]) KIND_Q0.set(kind, Array.from(w.addCompound({ parts: [...KINDS[kind]], position: [0, 10 * KIND_Q0.size, 0], ...PILE })!.rotation));
+  w.destroy();
+}
 async function pour(census: boolean) {
   const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)) });
   const built = buildCompounds(w, COUNTS.start, groundHeights());
@@ -245,7 +266,11 @@ async function pour(census: boolean) {
           if (terrainPair) {
             const ft = featureOf(pt.key);
             const tri = triangle(triOf(pt.key));
-            const ref = lineAngle(m.n, tri.n) < 1e-3 ? "terrain's face" : "body's face";
+            const dyn = m.a === T ? m.b : m.a, di = indexOf.get(dyn);
+            const q = poseOf(buf, dyn).q, q0 = di !== undefined ? KIND_Q0.get(kinds[di]) : undefined;
+            const axes = q0 ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((ax) => qrot(q, qrot([-q0[0], -q0[1], -q0[2], q0[3]], ax))) : [];
+            const ref = axes.some((ax) => lineAngle(m.n, ax) < 1e-3) ? "body's face" : "terrain's face";
+            void tri;
             const kind = (pt.key & SDF_ROLLING_BIT) !== 0 ? 'rolling' : ft >= 1 && ft <= 15 ? 'shape vertex (1-15)' : ft >= 16 && ft <= 29 ? 'clipped point (16-29)' : ft === 30 ? 'edge pair (30)' : `feature ${ft}`;
             cls = `terrain, ${(pt.key & SDF_ROLLING_BIT) !== 0 ? 'rolling' : `${ref} reference`}, ${kind}`;
           } else {
@@ -297,6 +322,7 @@ async function pour(census: boolean) {
     if (census) {
       console.log('census, steps 601-1,200: loaded contact-steps (a point over 10% of a dynamic body\'s load, its pair and child in contact the step before); events (its tangential penalty under a fifth of the nearest same-pair, same-child point\'s the step before):');
       const all = [...classes.values()].reduce((a, c) => a + c.events, 0);
+      console.log(`  shape-vertex points labelled the body's face: ${[...classes].filter(([k]) => k.includes("body's face") && k.includes('shape vertex')).reduce((a, [, c]) => a + c.steps, 0)} contact-steps (expected 0)`);
       for (const [k, c] of [...classes].sort((x, y) => y[1].events - x[1].events)) {
         console.log(`  ${k}: loaded contact-steps ${c.steps}, events ${c.events} (${pc(c.events, all)} of all; ${pc(c.events, c.steps)} of its contact-steps), fresh key ${pc(c.fresh, c.events)}, counterpart distance median ${mm(median(c.dist), 1)} mm`);
       }
@@ -337,7 +363,7 @@ let TOP_Y: V = [0, 1, 0];
   w.destroy();
 }
 
-type Ev = { step: number; line: string; verdict: string; restarted: boolean; codeMatched: boolean; ref: string; normalTurn: number };
+type Ev = { step: number; line: string; verdict: string; restarted: boolean; codeMatched: boolean; ref: string; normalTurn: number; key: number };
 if (want('match') && picked.length) {
   const list = [...picked, ...controls];
   const { w, terrain, bodies } = await terrainWith(list);
@@ -349,6 +375,7 @@ if (want('match') && picked.length) {
     let prevBuf: Float32Array | null = null;
     const events: Ev[][] = list.map(() => []);
     const counts: number[][] = list.map(() => []);
+    const shares: Map<number, number>[][] = list.map(() => []);
     for (let step = 1; step <= 2400; step++) {
       w.step();
       if (step % 10 === 0) await w.read();
@@ -359,6 +386,7 @@ if (want('match') && picked.length) {
         const mine = ms.filter((m) => (m.a === slot && m.b === T) || (m.b === slot && m.a === T));
         const total = mine.reduce((a, m) => a + m.points.reduce((x, pt) => x + Math.abs(pt.lam[0]), 0), 0);
         counts[k].push(mine.reduce((a, m) => a + m.points.filter((pt) => Math.abs(pt.lam[0]) > 0).length, 0));
+        shares[k].push(new Map(mine.flatMap((m) => m.points.map((pt) => [pt.key, total > 0 ? Math.abs(pt.lam[0]) / total : 0] as [number, number]))));
         const pose = poseOf(buf, slot), before = prevMs[k], oldPose = prevBuf ? poseOf(prevBuf, slot) : null;
         const top = qrot(pose.q, TOP_Y);
         for (const m of mine) {
@@ -396,7 +424,7 @@ if (want('match') && picked.length) {
             const ns = nearestSample(here);
             const turn = best ? (Math.atan2(len(cross(best.n, m.n)), dot(best.n, m.n)) * 180) / Math.PI : NaN;
             events[k].push({
-              step, restarted, codeMatched, verdict, ref, normalTurn: turn,
+              step, restarted, codeMatched, verdict, ref, normalTurn: turn, key: pt.key,
               line: `step ${step}: ${child}/${triOf(pt.key)}/${featureOf(pt.key)} (cell ${tri.cell.join(',')}) λn ${f(l, 0)} N (${pc(l, total)}), penalty ${e(penT(pt))} against ${near ? e(penT(near)) : '-'} (${near ? `${childOf(near.key)}/${triOf(near.key)}/${featureOf(near.key)}` : '-'}, ${mm(nd, 1)} mm away in the world); previous manifolds of child ${child}: ${angles.map((a) => `${f(a, 3)}°`).join(', ') || 'none'}; chosen ${best ? `(${best.points.length} points; turn ${f(turn, 3)}°)` : 'none'}; |rA_prev − rA| ${dists.map((d) => mm(d, 1)).join(', ') || '-'} mm, threshold ${mm(thr, 1)} mm; table is ${tableIsA ? 'A' : 'B'}; normal to its triangle ${e(toTri)} rad, to the top face ${e(toTop)} rad (${ref}); at (${f(here[0], 3)}, ${f(here[1], 3)}, ${f(here[2], 3)}), ${mm(ns.d, 1)} mm from sample (${ns.i}, ${ns.j}); verdict: ${verdict}; ${restarted ? 'penalty restarted' : 'penalty carried'}`,
             });
           }
@@ -412,7 +440,8 @@ if (want('match') && picked.length) {
       const restarted = evs.filter((x) => x.restarted);
       const tally = (xs: Ev[], by: (x: Ev) => string) => { const m = new Map<string, number>(); for (const x of xs) m.set(by(x), (m.get(by(x)) ?? 0) + 1); return [...m].map(([a, b]) => `${a} ${b}`).join(', ') || '-'; };
       const agree = evs.filter((x) => x.codeMatched !== x.restarted).length;
-      console.log(`  ${k < picked.length ? 'picked' : 'control'} table ${r.i}: |d| ${win.map((x) => mm(x, 1)).join(', ')} mm per window; fresh loaded points ${evs.length}, penalty restarted ${restarted.length}; at the restarts: ${tally(restarted, (x) => x.verdict)}; reference ${tally(restarted, (x) => x.ref)}; the recomputed match agrees with the buffers at ${agree} of ${evs.length}`);
+      const cell = (m: boolean, r: boolean) => evs.filter((x) => x.codeMatched === m && x.restarted === r).length;
+      console.log(`  ${k < picked.length ? 'picked' : 'control'} table ${r.i}: |d| ${win.map((x) => mm(x, 1)).join(', ')} mm per window; fresh loaded points ${evs.length}, penalty restarted ${restarted.length}; at the restarts: ${tally(restarted, (x) => x.verdict)}; reference ${tally(restarted, (x) => x.ref)}; the recomputed match agrees with the buffers at ${agree} of ${evs.length}; matched and carried ${cell(true, false)}, matched and restarted ${cell(true, true)}, unmatched and restarted ${cell(false, true)}, unmatched and not restarted ${cell(false, false)}`);
     });
     const k = list.findIndex((r) => r.i === 1166);
     if (k < 0) console.log('  1166 not in the pick');
@@ -427,6 +456,8 @@ if (want('match') && picked.length) {
         console.log(`  1166, ${w0}-${w0 + 600}: fresh loaded points ${inW.length}, restarted ${r.length}; verdicts at the restarts: ${[...new Set(r.map((x) => x.verdict))].map((v) => `${v} ${r.filter((x) => x.verdict === v).length}`).join(', ') || '-'}; the chosen manifold's normal turn at the restarts: median ${f(median(r.map((x) => x.normalTurn).filter(Number.isFinite)), 3)}°; landings ${landings.length}, interval median ${median(gaps)} (${Math.min(...gaps)}-${Math.max(...gaps)})`);
       }
       console.log(`  1166, loaded points per step 1,150-1,185: ${counts[k].slice(1149, 1185).join(' ')}`);
+      const peak = evs.filter((x) => x.restarted).map((x) => { let best = 0; for (let s = x.step - 1; s < shares[k].length; s++) { const v = shares[k][s].get(x.key); if (v === undefined) break; best = Math.max(best, v); } return best; });
+      console.log(`  1166, its restarted points' largest share of the table's load while their key persists: median ${pc(median(peak), 1)}, range ${pc(Math.min(...peak), 1)}-${pc(Math.max(...peak), 1)}`);
       console.log('  1166, the fresh loaded points of steps 1,150-1,185:');
       for (const x of evs.filter((x) => x.step >= 1150 && x.step <= 1185)) console.log(`    ${x.line}`);
     }
