@@ -169,9 +169,9 @@ export interface WorldOptions {
    * not also when they point opposite ways, so a hinge flipped at a hard landing is turned back (about 1% of
    * its error a step) instead of held flipped, where its angle and its limit mean nothing. Within 90° of
    * aligned the rows are the default's. 0 hinges flipped and 0 guard breaks on the ragdoll stairs, 24 runs
-   * with and without exactSpin (docs/FINDINGS.md 2026-12-04 "Aligned hinges"). Known limit: with exactSpin,
-   * ragdoll piles settle less often within 2% moving (12 of 24 runs missed against 8 without; cause not
-   * established).
+   * with and without exactSpin (docs/FINDINGS.md 2026-12-04 "Aligned hinges"). The stairs settle bound (2%
+   * moving) is missed about as often with the option as without (12 and 8 of 24 with exactSpin, 14 and 14
+   * by default; the mean share moving is the same in all four).
    * `initialPenalty` (N/m, 0 to 1e10; STE-3664, 2026-12-04): fixed and ball joints (not hinges, springs or
    * swing-twist limits) are placed with their pull rows at this penalty instead of the demo's 1 N/m, so a
    * load hanging on a joint made at rest is caught at once instead of falling for a few steps while the
