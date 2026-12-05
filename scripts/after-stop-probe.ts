@@ -2,7 +2,7 @@
 // entries of #351, #354, #355). Measurement only: no solver change, every run is the default solver. Headless Dawn on
 // the M4 Max only; poses, velocities and contact records, no timings.
 //
-//   node --experimental-transform-types --no-warnings scripts/after-stop-probe.ts [drift] [depth] [settle] [heavy] [pile]
+//   node --experimental-transform-types --no-warnings scripts/after-stop-probe.ts [drift] [depth] [settle] [gap] [heavy] [pile]
 //
 // Each part's candidate mechanisms and what each predicts for its readout were written in this header before that part
 // first ran (the commit that adds a part precedes its run); results and misses are in docs/FINDINGS.md 2026-12-05
@@ -58,6 +58,14 @@
 //     tilt (my unverified reading in #351): the box tilts while it slides and settles flat after the stop: predicts a
 //       tilt at the stop of order (settle / 0.15 m) rad, about 1.5°, falling to 0 as the centre moves.
 //   My guess: margin, and the dt 1/30 cells of the mesh and heightfield are deeper at the stop than the box floor's.
+//
+// gap (item 1, added 2026-12-05 after settle's first run, where every flush-placed cell settled 3.77-4.57 mm and none
+//   showed #354's 0.05 mm at dt 1/30): #354 placed its bodies 1 mm above the floor (tests-gpu/release-sliding-anchors-
+//   geometry place: at(0.151)), #351 and settle flush. The same World cells with the box 1 mm above the floor's top.
+//   Prediction (margin, stated before this run): the 1 mm fall lands the box deeper than a flush placement does, more
+//   at dt 1/30 (a step's fall g·dt² is 10.9 mm) than at 1/60 (2.7 mm): at 1/30 the stop depth within 0.1 mm of 10 mm
+//   and a settle under 0.1 mm (#354: 0.05); at 1/60 a stop depth of 6.3-6.7 mm and a settle of 3.1-3.5 mm, (10 − d_stop)
+//   × 0.951 within 0.25 mm in every cell.
 
 import type { GpuContact } from '../src/avbd3d/gpu/solver.ts';
 import { BODY_FLOATS, B_POS, B_VEL } from '../src/avbd3d/gpu/layout.ts';
@@ -249,14 +257,14 @@ type Settle = { d1: number; d60: number; dStop: number; dAfter: number; normal: 
 const deg = (r: number) => ((r * 180) / Math.PI).toFixed(3);
 const showSettle = (name: string, r: Settle) => `${name}: depth (mm) step 1 ${mm(r.d1)}, step 60 ${mm(r.d60)}, stop (step ${r.stop}) ${mm(r.dStop)}, 300 after ${mm(r.dAfter)}; centre into the floor over those 300 ${mm(r.normal)} (margin predicts ${(0.951 * (10 - r.dStop * 1000)).toFixed(2)}); tilt ${deg(r.tiltStop)}° at the stop, ${deg(r.tiltAfter)}° after`;
 
-async function settleWorld(floor: Floor, dt: number, iterations: number): Promise<Settle> {
+async function settleWorld(floor: Floor, dt: number, iterations: number, gap = 0): Promise<Settle> {
   const w = await World.create({ device: gpu, maxBodies: 8, sleep: false, dt, iterations, gravity: [0, -G, 0] });
   try {
     let top = 0;
     if (floor === 'box floor') { w.addBox({ size: [30, 1, 4], position: [0, 10, 0], fixed: true, friction: MU }); top = 10.5; }
     else if (floor === 'heightfield') w.addHeightfield({ heights: new Float32Array(129 * 129), rows: 129, columns: 129, size: [64, 64], friction: MU });
     else w.addStaticMesh(gridMesh(32, 0.5), { friction: MU });
-    const box = w.addBox({ size: [SIDE, SIDE, SIDE], position: [-5, top + SIDE / 2, 0.13], friction: MU })!;
+    const box = w.addBox({ size: [SIDE, SIDE, SIDE], position: [-5, top + SIDE / 2 + gap, 0.13], friction: MU })!;
     const depth = () => { const c = corners(box.position, box.rotation, SIDE / 2, 1); return { d: top - c.low, tilt: c.tilt }; };
     const out: Settle = { d1: 0, d60: 0, dStop: 0, dAfter: 0, normal: 0, tiltStop: 0, tiltAfter: 0, stop: 0 };
     for (let k = 1; k <= 60; k++) {
@@ -310,6 +318,12 @@ if (want('settle')) {
     const cell = `dt 1/${Math.round(1 / dt)}, ${it} it`;
     for (const floor of ['box floor', 'heightfield', 'mesh'] as Floor[]) console.log(showSettle(`settle, World ${floor}, ${cell}`, await settleWorld(floor, dt, it)));
     console.log(showSettle(`settle, CPU reference box floor, ${cell}`, settleRef(dt, it)));
+  }
+}
+
+if (want('gap')) {
+  for (const [dt, it] of [[1 / 30, 10], [1 / 30, 40], [1 / 60, 10], [1 / 60, 40]]) {
+    for (const floor of ['box floor', 'heightfield', 'mesh'] as Floor[]) console.log(showSettle(`gap, World ${floor} 1 mm above, dt 1/${Math.round(1 / dt)}, ${it} it`, await settleWorld(floor, dt, it, 0.001)));
   }
 }
 
