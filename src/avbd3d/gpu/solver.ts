@@ -56,6 +56,7 @@ import { tetTopologyWGSL } from './wgsl-tet.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
+import { frictionPenaltyResetWGSL } from './wgsl-friction-reset.ts';
 import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { CCD_IMPACT_BIT } from './wgsl-ccd.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
@@ -795,6 +796,16 @@ export interface GpuSolverOptions {
    */
   exactSpin?: boolean;
   /**
+   * Opt-in, default false (STE-3763, 2026-12-05; ./wgsl-friction-reset.ts, docs/FINDINGS.md 2026-12-05
+   * "`frictionPenaltyReset`"): the contact dual sets a contact's tangential penalties back to PENALTY_MIN in an
+   * iteration where the friction cone clamped its force, so a sliding row carries no stiffness ramped in a brief
+   * in-cone spell (the first step of a slide from a resting contact, a platform's first step) and its slide converges
+   * as a fresh contact's does. A row inside the cone is untouched; a contact that clamps and later sticks again
+   * re-ramps from PENALTY_MIN. GPU only (no reference counterpart). Absent or false, the solve modules are exactly the
+   * default's. Not with a custom solve module.
+   */
+  frictionPenaltyReset?: boolean;
+  /**
    * Opt-in, default false (STE-3761, 2026-12-05; ./wgsl-moving-support.ts, docs/FINDINGS.md 2026-12-05
    * "startAtRestMovingSupport"): a dynamic body touching a fixed body that moves by its velocity this step (its record's
    * vel or angVel nonzero when the step starts: a moveTo platform, a conveyor, a turntable) is not started at rest. With
@@ -1250,6 +1261,8 @@ export class GpuSolver3D {
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.exactSpin. */
   readonly exactSpin: boolean;
+  /** GpuSolverOptions.frictionPenaltyReset. */
+  readonly frictionPenaltyReset: boolean;
   /** GpuSolverOptions.startAtRestMovingSupport. */
   readonly startAtRestMovingSupport: boolean;
   /** GpuSolverOptions.rotatingCompaction. */
@@ -1582,6 +1595,9 @@ export class GpuSolver3D {
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new Error('GpuSolver3D: exactSpin must be boolean');
     if (options.exactSpin && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: exactSpin needs the built-in solve shaders');
     this.exactSpin = options.exactSpin ?? false;
+    if (options.frictionPenaltyReset !== undefined && typeof options.frictionPenaltyReset !== 'boolean') throw new Error('GpuSolver3D: frictionPenaltyReset must be boolean');
+    if (options.frictionPenaltyReset && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: frictionPenaltyReset needs the built-in solve shaders');
+    this.frictionPenaltyReset = options.frictionPenaltyReset ?? false;
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new Error('GpuSolver3D: startAtRestMovingSupport must be boolean');
     if (options.startAtRestMovingSupport && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: startAtRestMovingSupport needs the built-in solve shaders');
     this.startAtRestMovingSupport = options.startAtRestMovingSupport ?? false;
@@ -1888,7 +1904,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -3071,7 +3087,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(built) : built;
     const code = this.servo && hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts);
+    return frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset);
   }
 
   /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */

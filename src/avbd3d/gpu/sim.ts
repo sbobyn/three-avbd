@@ -14,7 +14,7 @@ import { type LabelView3D, loadReference3D, type RopeView3D, type SceneData3D, s
 import { clothsOf, cutsOf, labelsOf, ropesOf, type Visual, visualOf } from '../visuals.ts';
 import { jointBend } from './joints.ts';
 import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, J_PEN_ANG, J_PEN_LIN, J_RA, J_RB, JOINT_FLOATS, T_JOINT } from './layout.ts';
-import { type GpuParams3D, GpuSolver3D, REF_UP, type StepProfile } from './solver.ts';
+import { type GpuParams3D, GpuSolver3D, type GpuSolverOptions, REF_UP, type StepProfile } from './solver.ts';
 
 /** Steps between asynchronous readbacks of body poses and stats. */
 const READBACK_EVERY = 10;
@@ -308,13 +308,15 @@ export function createGpuSim3D(
   allocateBodyBuffer?: (capacity: number) => GPUBuffer,
   options?: SceneOptions,
   data: SceneData3D = sceneData3D(name, options),
+  /** Solver options beyond the scene's (tests of opt-in variants: tests-gpu/friction-reset.gpu.test.ts). */
+  solverOptions: GpuSolverOptions = {},
 ): GpuSim3D {
   const scene = sceneByName3D(name);
   const opts = { ...scene.options, ...options };
   const ref = loadReference3D(data);
   // Room for the scene's spawned bodies and bodies shot at runtime
   const capacity = ref.bodies.length + (data.spec.bodies.length - initialBodyCount(data.spec)) + 4096;
-  const solver = new GpuSolver3D(device, ref, { bodyBuffer: allocateBodyBuffer?.(capacity), bodyCapacity: capacity, capacity: scene.capacity?.(opts) });
+  const solver = new GpuSolver3D(device, ref, { ...solverOptions, bodyBuffer: allocateBodyBuffer?.(capacity), bodyCapacity: capacity, capacity: scene.capacity?.(opts) });
   // The scenes are built by the reference, z-up, whatever the caller's defaults say
   Object.assign(solver.params, params, { up: REF_UP });
   // The viewer's tags, moved into the solver's (spatially sorted) body order

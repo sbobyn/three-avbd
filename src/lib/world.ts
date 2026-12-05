@@ -211,6 +211,14 @@ export interface WorldOptions {
    */
   exactSpin?: boolean;
   /**
+   * Opt-in, default false (STE-3763, 2026-12-05; absent or false: the World compiles exactly what it did). A friction
+   * row whose force the cone clamps drops back to its least stiffness (GpuSolverOptions.frictionPenaltyReset), so a
+   * slide that starts from a resting contact, or a rider whose platform starts moving, slows at Coulomb's rate instead
+   * of carrying a stiffness ramped in its first step (at 10 iterations such a slide ran 1.25× Coulomb's distance and the
+   * rider's effective μ was 0.235 of 0.5). Measured on an M4 Max only; docs/API.md "Friction penalty reset".
+   */
+  frictionPenaltyReset?: boolean;
+  /**
    * Opt-in, default false (STE-3761, 2026-12-05; absent or false: the World compiles exactly what it did). A body
    * touching a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a
    * turntable) is then never started at rest (GpuSolverOptions.startAtRestMovingSupport). Without it a body riding a
@@ -1840,6 +1848,7 @@ export class World {
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.exactSpin ? { exactSpin: true } : {}),
+      ...(options.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}),
       ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
@@ -1981,6 +1990,7 @@ export class World {
     if (options.contactOverflowGuard === 'rewind' && growth === 'fixed') throw new Error("World.create: contactOverflowGuard 'rewind' needs adaptive storage (fixed storage counts an overflowing step and never holds it)");
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
+    if (options.frictionPenaltyReset !== undefined && typeof options.frictionPenaltyReset !== 'boolean') throw new TypeError(`World.create: frictionPenaltyReset must be true or false, not ${String(options.frictionPenaltyReset)}`);
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
