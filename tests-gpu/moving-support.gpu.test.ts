@@ -20,22 +20,34 @@
 //   Ruling, "moving": a fixed partner moves if its record's vel or angVel is nonzero when warmStartBodies runs. Probe:
 //      0 iterations and no gravity, so a dynamic body's step is its first guess and its velocity after the step tells
 //      which guess it took (x− + v·dt keeps v; x− gives 0, and stays 0). The rider is given 0.05 m/s along x on the
-//      platform. Bound: with the option on, its velocity is 0.05 m/s (within 1e-6) after every step of 60 while the
+//      platform. Bound: with the option on, its velocity is 0.05 m/s (within 1e-6; missed, see below) after every step of 60 while the
 //      platform is moved by: moveTo every step; back-to-back multi-step slides by update() (5, 3, 1, 4 and 2 steps,
 //      each retargeted before the next update, so the step after a slide ends is a new slide's first step); set({
 //      velocity }) (a conveyor); set({ angularVelocity }) (a turntable). With the option off (moveTo every step) it is 0
 //      after step 1; with the option on and the platform still, 0 after step 1. Any step where the platform moves but
 //      the probe reads a rest start is reported.
+//      Missed on the first run (2026-12-05), an error in the stated measure: the every mode read 0.05 within 3.52e-6,
+//      not 1e-6, on all 60 steps (no read near 0). Replacement, added 2026-12-05 after the first run, derived from
+//      arithmetic, not from that run: a rest start reads exactly 0; f32 near x = −4 has an ulp of 4.8e-7 m, which over
+//      dt 1/30 is 1.4e-5 m/s, so with the option on every read is within 1e-4 of 0.05; separately, the option off and
+//      the still platform read exactly 0 at every step.
 //   Ruling, does nothing with startAtRest off: drive (c), startAtRest off, option on and off: byte-identical for 300
 //      steps.
 //   Row, a platform that stops (bounds stated now): the gentle drive x(k) = −3 − cos(k/30) (from rest, acceleration at
 //      most 1 m/s²), the platform's last moveTo before step 94 (its speed there 0.008 m/s), then still. Option on: the
 //      rider − platform changes by at most 2 mm over steps 1-200, and the rider is slower than 1e-3 m/s from step 100 on
 //      (no jolt where the exemption switches off). Option off: logged.
+//      Missed on the first run (2026-12-05), an error in the stated measure: the speed was the rider's whole velocity,
+//      1.11e-3 m/s at step 100 against 1e-3, all of it vertical (the settling sink of docs/FINDINGS.md 2026-12-05 "A
+//      rider left behind", which the option-off run shows the same). Replacement, added 2026-12-05 after the first run:
+//      the number stays 1e-3 m/s and the measure becomes the rider's horizontal speed relative to the platform; and the
+//      rider's vertical velocity with the option on equals the option-off run's at every step from 94 (to the three
+//      figures the first run printed: within 1e-5 m/s; exact equality is logged, not claimed).
 //   Row, a rider that sleeps on a platform: World with sleep, the platform still until the rider is asleep (at most 300
 //      steps), then the gentle drive for 200 steps. Option on: the rider − platform changes by at most 2 cm over the
 //      200 steps and the rider keeps contact. Option off: logged. (The lead's expectation: it stays put relative to the
-//      platform.)
+//      platform.) Logged with it, added 2026-12-05 after the first run: the drive steps on which the rider reads asleep,
+//      and the first drive step at which rider − platform has changed by more than 2 cm (the gentle drive turns at 94).
 
 import assert from 'node:assert/strict';
 import { World, type Body, type WorldOptions } from '../src/lib/index.ts';
@@ -111,6 +123,9 @@ async function rideSine(device: GPUDevice, drive: 'c' | 'b', options: Partial<Wo
   }
 }
 
+/** Step numbers as runs: 1-3, 7. */
+const runs = (ks: number[]) => ks.length ? ks.reduce<[number, number][]>((o, k) => (o.length && o[o.length - 1][1] === k - 1 ? (o[o.length - 1][1] = k) : o.push([k, k]), o), []).map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(', ') : 'none';
+
 const same = (a: Uint32Array[], b: Uint32Array[]) => a.length === b.length && a.every((r, i) => r.length === b[i].length && r.every((w, j) => w === b[i][j]));
 
 gpuTest('moving support: the probe sees a moving fixed partner on every step it moves (0 iterations, no gravity)', async (device) => {
@@ -147,16 +162,16 @@ gpuTest('moving support: the probe sees a moving fixed partner on every step it 
   };
   for (const mode of ['every', 'slides', 'conveyor', 'turntable'] as const) {
     const vs = await probe(mode, true);
-    const off = vs.map((v, i) => [i + 1, v] as const).filter(([, v]) => Math.abs(v - 0.05) > 1e-6);
-    console.log(`  probe ${mode}, option on: ${vs.length} reads, rest starts at ${off.length ? off.map(([k, v]) => `${k} (${v.toExponential(2)})`).join(', ') : 'none'}`);
+    const off = vs.map((v, i) => [i + 1, v] as const).filter(([, v]) => Math.abs(v - 0.05) > 1e-4);
+    const gap = Math.max(...vs.map((v) => Math.abs(v - 0.05)));
+    console.log(`  probe ${mode}, option on: ${vs.length} reads, largest |v − 0.05| ${gap.toExponential(2)}, reads beyond 1e-4 ${off.length ? off.map(([k, v]) => `${k} (${v.toExponential(2)})`).join(', ') : 'none'}`);
     assert.equal(off.length, 0, `${mode}: a rest start while the platform moved`);
   }
   const offEvery = await probe('every', false);
-  console.log(`  probe every, option off: v after step 1 ${offEvery[0].toExponential(2)}, after 60 ${offEvery[59].toExponential(2)}`);
-  assert.ok(Math.abs(offEvery[0]) < 1e-6 && Math.abs(offEvery[59]) < 1e-6, 'option off: started at rest');
   const still = await probe('still', true);
-  console.log(`  probe still, option on: v after step 1 ${still[0].toExponential(2)}`);
-  assert.ok(Math.abs(still[0]) < 1e-6, 'a still platform: started at rest');
+  console.log(`  probe every, option off: ${offEvery.filter((v) => v !== 0).length} of 60 reads not exactly 0; still platform, option on: ${still.filter((v) => v !== 0).length} of 60`);
+  assert.ok(offEvery.every((v) => v === 0), 'option off: started at rest');
+  assert.ok(still.every((v) => v === 0), 'a still platform: started at rest');
 });
 
 gpuTest('moving support: bound 1, the rider on drives (c) and (b); bound 5 logged', async (device) => {
@@ -225,26 +240,34 @@ gpuTest('moving support: a platform that stops, and a rider that sleeps on a pla
     const { world, platform, rider } = await platformWorld(device, option ? { startAtRestMovingSupport: true } : {}, GENTLE(0));
     try {
       let worst = 0, fast = 0;
+      const vy: number[] = [];
       for (let k = 1; k <= 200; k++) {
         if (k < 94) platform.moveTo([GENTLE(k), 1, -4]);
         world.step();
         await world.read();
         worst = Math.max(worst, Math.abs(rider.position[0] - platform.position[0]));
-        if (k >= 100) fast = Math.max(fast, Math.hypot(...rider.velocity));
+        const v = rider.velocity, p = platform.velocity;
+        if (k >= 100) fast = Math.max(fast, Math.hypot(v[0] - p[0], v[2] - p[2]));
+        vy.push(v[1]);
       }
-      return { worst, fast };
+      return { worst, fast, vy };
     } finally {
       world.destroy();
     }
   };
-  for (const option of [true, false]) {
-    const r = await stop(option);
-    console.log(`  platform that stops, option ${option ? 'on' : 'off'}: rider − platform moved at most ${(r.worst * 1000).toFixed(3)} mm over steps 1-200; rider speed from step 100 at most ${r.fast.toExponential(2)} m/s`);
-    if (option) {
-      assert.ok(r.worst <= 0.002, `${r.worst} m`);
-      assert.ok(r.fast < 1e-3, `${r.fast} m/s`);
-    }
+  const stops = [await stop(true), await stop(false)];
+  for (const [n, r] of stops.entries()) {
+    console.log(`  platform that stops, option ${n ? 'off' : 'on'}: rider − platform moved at most ${(r.worst * 1000).toFixed(3)} mm over steps 1-200; horizontal speed relative to the platform from step 100 at most ${r.fast.toExponential(2)} m/s`);
   }
+  let dvy = 0, exact = true;
+  for (let k = 94; k <= 200; k++) {
+    dvy = Math.max(dvy, Math.abs(stops[0].vy[k - 1] - stops[1].vy[k - 1]));
+    exact &&= stops[0].vy[k - 1] === stops[1].vy[k - 1];
+  }
+  console.log(`  platform that stops: vertical velocity, option on against off, steps 94-200: largest difference ${dvy.toExponential(2)} m/s, exactly equal ${exact}`);
+  assert.ok(stops[0].worst <= 0.002, `${stops[0].worst} m`);
+  assert.ok(stops[0].fast < 1e-3, `${stops[0].fast} m/s`);
+  assert.ok(dvy <= 1e-5, `vertical velocity differs from the option-off run by ${dvy} m/s`);
 
   // A rider that sleeps on a platform, then the gentle drive
   const sleeps = async (option: boolean) => {
@@ -258,22 +281,26 @@ gpuTest('moving support: a platform that stops, and a rider that sleeps on a pla
         if (rider.sleeping) asleepAt = k;
       }
       const rel0 = rider.position[0] - platform.position[0];
-      let worst = 0, lost = 0;
+      let worst = 0, lost = 0, beyond = 0;
+      const asleep: number[] = [];
       for (let k = 1; k <= 200; k++) {
         platform.moveTo([GENTLE(k), 1, -4]);
         world.step();
         await world.read();
+        await world.readSleep();
+        if (rider.sleeping) asleep.push(k);
         worst = Math.max(worst, Math.abs(rider.position[0] - platform.position[0] - rel0));
+        if (!beyond && worst > 0.02) beyond = k;
         if (!lost && (await touching(world, rider, platform)) === 0) lost = k;
       }
-      return { asleepAt, worst, lost };
+      return { asleepAt, worst, lost, asleep, beyond };
     } finally {
       world.destroy();
     }
   };
   for (const option of [true, false]) {
     const r = await sleeps(option);
-    console.log(`  rider asleep on a platform, option ${option ? 'on' : 'off'}: asleep at step ${r.asleepAt || 'never (300)'}; over the drive rider − platform moved at most ${(r.worst * 1000).toFixed(3)} mm, contact lost ${r.lost || 'never'}`);
+    console.log(`  rider asleep on a platform, option ${option ? 'on' : 'off'}: asleep at step ${r.asleepAt || 'never (300)'}; over the drive rider − platform moved at most ${(r.worst * 1000).toFixed(3)} mm, beyond 2 cm from step ${r.beyond || 'never'}, contact lost ${r.lost || 'never'}; drive steps read asleep: ${runs(r.asleep)}`);
     if (option) {
       assert.ok(r.asleepAt > 0, 'asleep before the drive');
       assert.ok(r.worst <= 0.02, `${r.worst} m`);

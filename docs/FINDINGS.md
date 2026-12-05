@@ -2,6 +2,74 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `startAtRestMovingSupport`: a rider is no longer left behind where its platform turns back (the same records as `startAtRest` off), still scenes and the 40-course ring byte-identical, 1.004× a step on the 110k ring; two of my stated measures were wrong (STE-3761, opt-in)
+
+Source: `main` at `795bb7b` plus the `ste-3761-moving-support` branch; `tests-gpu/moving-support.gpu.test.ts` (whose
+header holds the bounds, committed before the first run, and the two replacements, dated) and
+`scripts/moving-support.ts` (parts `ring`, `cost`). Headless Dawn, M4 Max only. The option is described in
+docs/API.md "Moving support"; the cause it answers is "A rider left behind on a reversing platform" below.
+
+| Bound (stated before the first run) | Result |
+|---|---|
+| 1. Rider on drives (c) and (b), 10 iterations: within 0.12 m of the Coulomb block, steps 1-300, no contact lost | (c) 0.0856 m (step 222), (b) 0.0990 m (step 261), never lost; the records bit-identical to `startAtRest` off, as predicted |
+| 2. 40-course radius-40 ring (9,842 bodies), 4 iterations, ball stopped, 3,600 steps, on and off | byte-identical at every 100th step and at the end (the small ring in the test: 600 steps, the same) |
+| 3. A box at rest and a resting 3 × 3 × 3 stack, 300 steps | byte-identical |
+| 4. Defaults: module pins and fingerprints unchanged | the gate (counts in the PR) |
+| 5. Third-turning-point residual (slip beyond the block, steps 200-300) | (c) 0.0842 m, (b) 0.1585 m; over 45→105 −0.0001 m and 0.0777 m |
+| 6. The 110k ring, 30 interleaved rounds of 10 steps each | 8.038 against 8.010 ms a step: 1.004× (medians), 1.004× paired (0.989-1.018); load average 3.91 at the start and 3.83 at the end, no other node GPU job; no quiet slot |
+| With `startAtRest` off, the option does nothing (drive (c), 300 steps) | byte-identical |
+
+**"Moving" is what the record holds when `warmStartBodies` runs.** Probe: 0 iterations, no gravity, the rider given
+0.05 m/s along x on the platform; a rest start reads exactly 0 and stays 0. With the option on, every read was within
+3.52e-6 of 0.05 and none was 0: `moveTo` every step (60 reads), back-to-back slides by `update` of 5, 3, 1, 4 and 2
+steps (20 reads, each after its update: a rest start on any step between would have left 0), a conveyor (`set({
+velocity })`, 60) and a turntable (`set({ angularVelocity })`, 60). The option off and a still platform read exactly 0
+at all 60 steps. No step was found where the platform moved and the record said zero, including the step after a
+multi-step slide ends and a new slide's first step.
+
+**My two missed measures** (errors in the stated measure, recorded in the test header, dated):
+- The probe's bound said within 1e-6 of 0.05; the reads were within 3.52e-6. f32 near x = −4 has an ulp of 4.8e-7 m,
+  1.4e-5 m/s over dt 1/30, so 1e-6 was below what a velocity there can resolve. Replaced (from that arithmetic, not the
+  run) by within 1e-4, and exactly 0 for the option off and the still platform.
+- The platform that stops: its bound said the rider is slower than 1e-3 m/s from step 100; it read 1.11e-3 at step 100,
+  all of it vertical, the settling sink below ("Not investigated"). Replaced by the rider's horizontal speed relative to
+  the platform (read 0 with the option on, 7.15e-6 m/s off), with a check that the vertical velocity with the option
+  on is the option-off run's from step 94: the largest difference is 3.58e-6 m/s (within the 1e-5 stated); not
+  bit-equal.
+
+**A platform that stops** (the gentle drive x = −3 − cos(k/30) from rest, last `moveTo` before step 94, then still):
+with the option on the rider stays within 0.000 mm of the platform over 200 steps; its x velocity goes from 0.0582 m/s
+after step 93 to exactly 0 after step 94, the step the platform arrives and stops. No jolt. Option off: 0.13 mm behind
+at step 93 (a rest start), 0.149 mm by step 200.
+
+**A rider that sleeps on a platform** (World with `sleep: true`, the platform still until the rider reads asleep, at
+step 15 in both rows; then the gentle drive by `moveTo` every step for 200 steps). The rider reads awake after every
+drive step in both rows: it is woken, not carried. By reading (`src/avbd3d/gpu/sleeping.ts`, `src/lib/world.ts`
+`slide`): a sleeping body's record holds mass 0 and zero velocity, so `warmStartBodies` cannot move it with its
+support. The World's `slide()` asks the solver to wake each sliding fixed body (R_WAKE with R_PROBE), so the drive's
+first step runs the request pass; `probeMovers` flags the rider's island and `wakeApply` gives its mass back before
+that step's collision. While the platform moves, `sleepEdges` marks an awake body against a moving fixed one held, so
+its island cannot fall asleep. With the option on the rider stays within 0.000 mm of the platform and keeps contact.
+With it off it is 1.644 m behind at most, past 2 cm from step 102 and off at step 157: the figures of #333's gentle
+start without sleep (1.646 m, first past 0.02 m at 102, contact lost at 157). So the row shows the same reversal, at
+the gentle drive's turning point (step 94), and no part for sleep; there is no separate sleep defect in it. Not
+investigated beyond this.
+
+**Option E, not built: the sliding row keeps its tangential penalty while clamped.** In the primal, a friction row at
+its bound adds a constant force but still adds its tangential penalty to the body's Hessian (120-386 here, against
+m/dt² 24). Each iteration then moves the sliding body by a fraction of what its force would move it, which is why 10
+iterations give 0.063 of μg·dt from a step-3 snapshot and 0.163 at 160 ("effective μ 0.19", below). It is also the
+likely cause of the third-reversal residual (bound 5: 0.0842 m with the option on, the same as with `startAtRest` off),
+where the penalty is 240-386. This is unconfirmed. A reference-first ticket would measure: whether the CPU reference
+(3D, and avbd-demo2d's oracle) keeps the penalty in the Hessian of a clamped row; in the reference, one step from a
+sliding state at N iterations with the clamped row's Hessian as is and with it dropped or capped (opt-in), Δv against
+μg·dt; the effect on the third turning point; and what it does to resting stacks, the stick-to-slide transition and
+the Stage 8m wall, before any GPU change.
+
+**Not settled.**
+- The settling sink (the rider's vertical velocity −1.1e-3 m/s at step 100, falling to −4.0e-4 by 200) is still not
+  investigated; it is the same with the option on and off.
+
 ## 2026-12-05 — Deep arrivals, follow-up: `ccd`'s settling cost on the pour was a pile that fell asleep later, not `ccd`'s work (1.00-1.04× at equal state); no existing first-contact setting brings the boxes past 0.10 m down (STE-3760, no solver change)
 
 Source: `main` at `af4c24b`; scratch runs first, then `scripts/deep-arrivals.ts` parts `switch` and `first-contact`
