@@ -133,6 +133,10 @@ The pattern is the bending variant's: named rewrites, each failing loudly if its
   - The variant is chosen when the first tet is added, as bending's is (`solver.ts:1573`).
   - A World without tets compiles what it did.
 - **Damping.** `wgsl-damping.ts` gains the tet's term: `(β/dt) · H_ii` on the Hessian and `(β/dt) · H_ii Δx_i` on the gradient. That is stiffness-proportional damping on the vertex's own block, the same lumping the variant uses for distance and bending.
+  - **Correction (2026-12-05, STE-3658, the soft-body roadmap; lead accepted).** The own-block force above is wrong: `(β/dt) · H_ii Δx_i` resists each corner's own motion, so it damps a rigid translation, which Rayleigh damping must never do (the cloth API promises it). Nor is it what distance and bending do: a distance row's force is −β k (n·(v_a − v_b)) and bending's −β k c K_i Σ K_l v_l, both over all the element's ends.
+  - The tet's force on corner `i` must be `−β Σ_l H_il v_l` (v_l = Δx_l / dt), zero for a translation because Σ_l H_il = 0. The Hessian still gains `(β/dt) · H_ii`.
+  - The off-diagonal blocks `H_il` are not computed today. Proposed: the Gauss–Newton blocks `V₀(μ (g_i·g_l) I + λ d_i d_lᵀ)`, without the `(J − α)` curvature term: symmetric, and translation-invariant exactly.
+  - The CPU reference (`TetElement`, "No damping yet") comes first: opt-in `damping` β with the oracle unchanged at 0, a finite-difference test of the force, and a one-tet oscillator whose added damping ratio matches backward Euler's prediction. Bounds are in the roadmap note (lead thread, 2026-12-05).
 - **Precision.** Particles far from the origin already use the position-precision variant (the default with bending, `wgsl-damping.ts:13-16`). `F` built from edge vectors `x_l − x_0`, as `bendS` does (`wgsl-bending.ts:31-39`), keeps f32 from cancelling metre-scale positions.
 
 ## 2. Sharing buffers and colouring with cloth
