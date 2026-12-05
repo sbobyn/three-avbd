@@ -65,6 +65,75 @@ No sphere passed.
    centre, as a sphere's is, so the stopping push makes no torque. The next step's closed contacts keep the full
    manifold.
 
+## 2026-12-04 — A free spin decays in upstream AVBD too: the velocity update is not the inverse of the rotation step; an opt-in exact read-back keeps the rate (STE-3698)
+
+Source: branch `ste-3698-free-spin` from `main` at `fabd74a`. M4 Max only (Dawn/Metal for the GPU, Node for the
+reference, Apple clang `-O2` f32 build of upstream avbd-demo3d for the C++); nothing measured on the M1 or GTX 1080.
+Question: a free body spinning with no contacts and no damping loses angular speed. By how much at 60 and 120 Hz
+and 1 to 20 iterations, on the GPU and in the CPU reference, and is it upstream's or ours?
+
+**Upstream's, inherited exactly.** Upstream steps a rotation by `quat + float3`, `normalize(q + ½ (ωh, 0) q)`
+(`maths.h`; `solver.cpp` lines 171 and 186), and reads the angular velocity back by `quat - quat`,
+`2 vec(q q⁻⁻¹) / h` (line 239). The reference (`qaddv`, `qsub`) and the GPU (`qadd`, `qsub` in `layout.ts`) are the
+same functions. The step turns by `Δq ∝ (½ωh, 1)`, so the read-back is `ω / √(1 + (ωh)²/4)`: after `n` steps
+`1/ω² − 1/ω0² = n h²/4`, a loss of `|ω|` and `|L|` of about `ω² h / 8` a second relative, and of energy `ω² h / 4`.
+The iteration count does not enter (the primal leaves a free body at its inertial target).
+
+Rig: a 1 m cube of density 1, spinning at ω0 along (1, 2, 3); no contacts. The C++ build is in free fall from
+z = 100 (`reference/` is the upstream checkout, gitignored); the reference and the GPU have no gravity. `|ω|/ω0`
+(∝ `|L|`; the energy is its square):
+
+| Rate, ω0 | Upstream C++ 1 s / 10 s | Reference 1 s / 10 s | GPU 1 s / 10 s | Analytic 1 s / 10 s |
+|---|---|---|---|---|
+| 60 Hz, 2 rad/s | 0.99176 / 0.92580–0.92584 | 0.991769 / 0.925820 | 0.99179 / 0.92585 | 0.991769 / 0.925820 |
+| 60 Hz, 10 rad/s | 0.84017 / 0.43994 | 0.840168 / 0.439941 | 0.84017 / 0.43995 | 0.840168 / 0.439941 |
+| 120 Hz, 2 rad/s | 0.99582–0.99585 / 0.96065–0.96073 | 0.995859 / 0.960769 | 0.99586 / 0.96076 | 0.995859 / 0.960769 |
+| 120 Hz, 10 rad/s | 0.90972 / 0.56949 | 0.909718 / 0.569495 | 0.90972 / 0.56951 | 0.909718 / 0.569495 |
+
+1, 4, 10 and 20 iterations: the C++ within the ranges shown; the reference identical to 8 digits; the GPU within
+2e-6 (the full sweep measured once, 115 s; the gate sweeps 60 Hz, 10 rad/s). ω's direction stays put in all three
+(1e-13 in the reference). The energy after 10 s at 60 Hz: 0.857 at 2 rad/s, 0.194 at 10 rad/s.
+
+Bounds were stated in the tests before measuring: the reference within 1e-9 of the analytic value, the GPU within
+2e-3 of it, and with the option within 1e-9 (reference) and 1e-3 (GPU) of 1. All held.
+
+**Fix: opt-in `exactSpin` (World, GpuSolver3D, reference Solver).** The read-back becomes the step's exact inverse,
+`2 vec(Δq) / (Δq.w h)` with `Δq = q q⁻⁻¹`, taken with `Δq.w ≥ 0` and `Δq.w` floored at ½. The floor is a turn of
+120° in a step, 208 rad/s at 60 Hz; it bounds the read-back at `4/h` and avoids a division by zero. With it the free
+cube keeps `|ω|/ω0` at 1 to 1e-9 in the reference and to 3e-5 on the GPU (f32) at every rate, ω0 and iteration count
+above. Seeded single steps against the reference with the option (a tumbling plank, turned planks dropped on the
+ground, a hinge pendulum, a ball-joint pair): ≤ 5.8e-6; the default module from the same seeds is up to 1.3e-3 away.
+
+- The body still turns `2 atan(ωh/2)` per step, not `ωh`: a constant phase lag of about `(ωh)²/12` (0.23 % at 10 rad/s,
+  60 Hz), not a decay.
+- Alternative not taken: an exponential map in the step and the read-back (exact turn `ωh`). It removes the lag too,
+  but changes the inertial target, the warm start and the read-back (three sites in both solvers instead of one).
+- Default unchanged: every module, write and dispatch is the same without the option (fake-device logs; the pinned
+  fingerprints of `tests/body-frame-inertia-variant.test.ts` hold); the oracle and its fixtures are untouched.
+
+World (y up, g 9.81, 60 Hz, 10 iterations): a thrown cube at 6 rad/s, 10 s of flight: 6.0001 rad/s with the option;
+3.7949 without (analytic 3.7947). A sphere (r 0.2, friction 0.8) down 10° for 2 s: 1.2269 m/s² with the option
+(+0.83 %, ω r / v 1.005), 1.2064 without (−0.85 %; its spin is read back slower each step), 5/7 g sin θ = 1.2168. A
+six-box stack after 5 s: identical with and without the option.
+
+Two bounds I stated before measuring failed and were restated after; both are recorded in the test.
+- "Within 1 % of the default's acceleration": 1.7 %, because the default is itself 0.85 % under the analytic value.
+  Now both are held to within 2 % of the analytic value.
+- "Every box within 1 cm of its start": 5.9 cm, with and without the option alike. Each layer settles about 1 cm (the
+  0.01 m contact margin). Now: horizontal drift under 1 cm, and within 1e-4 m of the default.
+
+**Adjacent, not changed (STE-3696).** With `bodyFrameInertia` and its gyroscopic term, a 1 × 2 × 3 box spinning at
+3 rad/s off a principal axis loses `|L|` and energy even with `exactSpin`, in the reference:
+
+| `exactSpin` | 60 Hz `|L|` / energy after 10 s | 120 Hz `|L|` / energy after 10 s |
+|---|---|---|
+| on | 0.898 / 0.856 | 0.946 / 0.922 |
+| off | 0.782 / 0.643 | 0.874 / 0.784 |
+
+- Without the gyroscopic term (`gyroscopic = false`), or about a principal axis, `exactSpin` keeps both to 1e-5.
+  What remains is implicit Euler's dissipation in the gyroscopic step.
+- The body-frame inertia default (world axes) is unchanged.
+
 ## 2026-12-04 — Continuous collision against moving fixed bodies: mesh, box and hull walls push a resting box at 40 and 100 m/s; no measurable cost when nothing fixed moves fast (STE-3734)
 
 Source: branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`, merged with `main` at `fabd74a`. M4 Max, Dawn
@@ -231,6 +300,61 @@ Medians of 5. The boxes' and hulls' +1.3% (0.02-0.04 ms a step) is the `select` 
   resting 26 mm in at 2,000 and 89 mm at 10,000 (read before this change). This is what the 2 lost at 10,000 are now.
 - table 5607 at 10,000, lost only with `ccd: true` (on `main` before `ea61d28`): its top sinks 50 mm a step from step
   56 at 1.4-3 m/s; not yet traced.
+
+## 2026-12-04 — A sleeping pile's colour cap shrinks to its spare, so a wake runs 7 times slower for 10 steps and depends on readback timing (STE-3738, open)
+
+Source: branch `ste-3738-second-wake` from `main` at `fabd74a`. M4 Max, Dawn/Metal only; nothing measured on the M1 or
+GTX 1080. No behaviour changes on this branch: it adds a test that reproduces the issue, and this entry. It explains
+the paragraph "Not the guard: repeated wakes depend on which World runs first" in the STE-3729 entry below.
+
+**Cause.** `adaptColors` sets the colour cap from counters readbacks: colours in use plus a spare of 3 (`COLOR_SPARE`),
+shrinking after three readbacks with room to spare. A sleeping body is not coloured, so a readback taken while the
+pile is asleep whole finds 0 colours in use, and three of them shrink the cap to 3. A World keeps reading counters
+every 10 steps while it sleeps, including the steps the quiet skip does not encode. After a wake, the pile is coloured
+under that cap until the next readback, up to 10 steps later, raises it. Bodies the cap does not fit stay pending in
+its last colour, and that colour's chunks run one after another.
+
+**The cost**: `_wake2.ts`, a scratch script (not committed). The pile is `scripts/sleep-world.ts`'s pile, 10,000 boxes,
+with room for 6 pairs, 4 manifolds and 12 contacts a body. It is stepped until asleep whole, then woken with
+`solver.wakeAll`. Between wakes it is left to re-sleep, then stepped 30 more times with the event loop yielded. Each
+step is timed to the queue's completion. Ranges are over 4 runs, each started with no other GPU test process running.
+
+| | colour cap at the wake | wake step | steps 2-10 | steps 11-20 (cap after the readback) |
+|---|---|---|---|---|
+| first wake (no readback landed while asleep) | 17 | 11-29 ms | 3.6-11.9 ms | 4.3-5.2 ms (22) |
+| later wakes (4 runs, 3 wakes each) | 3 | 24-39 ms | 21.7-25.5 ms (one step a wake at 35-43) | 2.6-5.3 ms, mostly 2.8-3.3 (8) |
+
+So the 5-8 times slower World of the STE-3729 bench was the one whose readbacks had landed while it slept.
+
+**Readback timing decides it.** Readbacks land only when the host yields. A World stepped while asleep in a burst never
+lands them, and wakes with the cap it fell asleep with. Two Worlds stepped alternately land them at different steps,
+and colour the woken pile differently. Gauss-Seidel order then differs, and the chaotic pile diverges. In a paired run
+with no stepping while asleep (the wake right after the re-sleep is seen), the two Worlds stayed identical to the bit
+through 4 wakes, at the same cap and speed. The new test reproduces this on 64 boxes (`tests-gpu/world-sleeping.gpu.test.ts`,
+"STE-3738, open"):
+- The same pile is stepped 40 steps asleep, in a burst or awaiting `readSleep` after each step.
+- Cap 8 when it fell asleep. At the wake, 8 after the burst and 3 after yielding.
+- 433 of 448 pose words differ 30 steps after the wake.
+- Each run repeats to the bit. That colour adaptation depends on readback timing is not new (`sim.ts`'s `deterministic`
+  skips `adapt`). Sleep makes the change large.
+
+**Two candidate fixes, measured as uncommitted patches** (the test above with the patch, and `_wake2.ts` on the 10,000-box pile):
+1. **No shrink vote while the last sleep read found bodies asleep.** The test's two runs agree to the bit. Later wakes
+   (2 runs): wake step 11.7-24.2 ms, the next 8.6-11.6 ms, then 3.6-5.2 ms, as on the first wake.
+2. **A sleep World ignores a readback with no body coloured (asleep whole).** Narrower: a partly asleep pile still
+   shrinks. The test's two runs agree to the bit. Later wakes: wake step 12.7-16.6 ms, the next 9.5-10.8 ms, then
+   3.6-4.5 ms (one run; a second was disturbed by load).
+
+Settling, mean ms a step over 2,760 steps: `main` 5.41 and 5.31, candidate 1 5.28 and 5.45, candidate 2 3.08 (5.98
+in its loaded run). No cost seen, within run-to-run noise that large.
+
+**Both expose a second effect, which predates this.** After every wake, the first readback found colours in use equal
+to the cap: `colorCount` counts a body left uncoloured in the cap's last colour (`src/core/wgsl-topology.ts`). So the
+cap grows by 5 each wake (17, 22, 27, 32, 37). With waking every 20 steps it never gets three readbacks with room to
+spare. At cap 37 a step took 6.0-7.4 ms, against mostly 2.8-3.3 ms at cap 8. On `main` this shows on the first wake (17 to
+22) and is otherwise hidden by the shrink to 3. A fix should take both into account.
+
+Limits: one machine. One seeded pile per size. The probe's step times are single samples.
 
 ## 2026-12-04 — Speculative contacts for moving particle pairs (`particleCcd`): the 60 Hz cloth pile meets its bounds at 32 and 64 sheets, the fold at 60 Hz keeps apart, standing ragdolls through drop from 22 of 100 to 3; the tablecloth's fast pull loses more props (STE-3728)
 
