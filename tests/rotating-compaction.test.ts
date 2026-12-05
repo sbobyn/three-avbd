@@ -27,8 +27,15 @@ fn compactionBeats(i: u32, j: u32) -> bool {
   return pi > pj || (pi == pj && i > j);
 }
 
+// A neighbour still pending or uncoloured when the last step's colouring ended: no compaction next to it
+// (rotatingCompaction), which leaves its colours to the Jones-Plassmann rounds
+fn unsettled(j: u32) -> bool {
+  let s = state(0u, j);
+  return (s & PENDING) != 0u || (s & 0xffu) == NO_COLOR;
+}
+
 fn neighbour(b: u32, e: u32) -> i32 {`],
-  ['      if (j >= 0 && !beats(b, u32(j))) { isMax = false; }', '      if (j >= 0 && !compactionBeats(b, u32(j))) { isMax = false; }'],
+  ['      if (j >= 0 && !beats(b, u32(j))) { isMax = false; }', '      if (j >= 0 && (!compactionBeats(b, u32(j)) || unsettled(u32(j)))) { isMax = false; }'],
 ];
 const rotate = (code: string): string => {
   for (const [from, to] of ROTATING) {
