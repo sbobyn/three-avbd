@@ -149,6 +149,10 @@
 //   runs, and each run ends when the stick bit clears (R2: |C_t| reaches 1e-5 m, the lock-out again; A+R2: the rows
 //   reach the cone), not because the local point moved ε; the kept anchors' tangential C0 stays under 0.1 mm, so the
 //   creep is re-anchoring between runs.
+// diag3 outcome (2026-12-05): MISSED. Under R2 and A+R2 no anchor is kept after step 600 (0 of 3,600 contact-steps):
+//   the capsule's local point moves at least ε = 0.167 mm every step. No run, no cone, no bit: the roll again.
+// diag2 for R2 (written before it ran): R2's capsule rolls sideways at over 0.167 mm a step (over 100 mm a window),
+//   R2's kept anchors having started it as R's did; its last kept contact-step before step 600.
 
 import { COLLISION_MARGIN, Rigid, STICK_THRESH } from '../src/avbd3d/ref/body.ts';
 import { Capsule, isCapsule } from '../src/avbd3d/ref/capsule.ts';
@@ -508,7 +512,7 @@ if (want('diag')) {
 }
 
 if (want('diag2')) {
-  for (const n of ['default', 'R']) under(RULES[n], () => {
+  for (const [n, rule] of [['default', null], ['R', RULES.R], ['R2', R2.R2]] as const) under(rule, () => {
     const s = solver(10);
     const { tilt, at } = tilted(s, 6, 0.6);
     const capsule = new Capsule(s, 0.04, 0.15, 500, 0.6, at(0.041, -2), qmul(tilt, aboutZ(-Math.PI / 2)));
