@@ -4261,6 +4261,24 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - FINDINGS 2026-12-04 "Continuous collision against moving fixed bodies" has the figures.
   - Cost on the M4 Max at `minSpeed` 4.8: nothing measurable on WC-6's mesh pour and on 10,000 boxes on a moving mesh
     platform. The on-to-off ratios moved by under 1% against `main`.
+- **No rebound from an impact's warm start** (STE-3732, 2026-12-04; branch `ste-3732-ccd-rebound` from `main` at
+  `58b0634`; tests in [`tests-gpu/ccd-rebound.gpu.test.ts`](../tests-gpu/ccd-rebound.gpu.test.ts)). The step that
+  stops a fast body ends with a normal force of about m·v/dt. Before this, the next step warm-started it at α·γ =
+  0.98, and with nothing left to stop it pushed the body back out.
+  - A padded (sweeping) pair's closed contacts are marked in that step: contact key bit 30, `CCD_IMPACT_BIT` in
+    [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts). The next step warm-starts a marked contact's λ at 0 (its
+    penalty as before) and marks it again only if its pair is still padded and the contact closed.
+  - Every warm-start path does this: the narrowphase, contact reuse (`copyContacts`) and `emitStaged` (meshes,
+    heightfields, a compound's reused contacts). Key matching ignores the bit. `readContactList` leaves it out of
+    `feature`; the raw `contacts` buffer has it.
+  - Bit 30 is free under CCD: only SDF point ids use it, and CCD refuses an SDF backend.
+  - Not marked: sphere contacts (`SPHERE_FEATURE`) and rolling contacts against meshes. The solve tells them by their
+    whole key, and it has no CCD variant, so spheres rebound as before.
+  - Measured on the M4 Max, 10 cm boxes and hull cubes: density 1 at 50-200 m/s and density 1000 at 50 m/s rebound
+    0-0.051 m/s (on `main`: 0.053-0.138 at density 1, 1.79-1.82 at density 1000, with gravity). Dense boxes and hulls
+    at 100 m/s still leave the wall at 7.6-7.8 m/s; the impact step itself spins them (FINDINGS).
+  - Unchanged: no pair sweeps in a resting stack, so nothing is marked; 10 boxes for 2 s are bit for bit the same with
+    `ccd` on and off. With `ccd` off no module changes.
 - **Meshes, heightfields and compounds** (WC-13 slice 2, 2026-12-04; branch `ste-3343-wc13-ccd-geometry` from `main`
   at `578b71c`, merged with `main` at `e377947`; `ccdGeometryWGSL` and `ccdEmitStagedWGSL` in
   [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts); tests in
