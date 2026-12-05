@@ -58,6 +58,8 @@
 //      thread timing, so they may move or change count, but each scene has some.
 //   P8 At most half of these scenes' medians agree within 1% between the runs; the ratios of the steps that repeat
 //      agree within 20%.
+// Second run (2026-12-05, load averages 3.2-4.7): P7 and P8 held. Every listed step repeated with the same counts,
+// the rounds' later steps too; 5 of the 12 medians agreed within 1% (docs/FINDINGS.md).
 //
 //   node --experimental-transform-types --no-warnings scripts/cap-hits.ts [playground|pages|reference|<scene name>,...]
 
