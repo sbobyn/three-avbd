@@ -20,6 +20,8 @@
 //   over 600-1,800 for all three.
 // Expectation, written before this file first ran: the same code on the same solver, so the figures repeat to the
 // printed digits.
+// First run (2026-12-05, M4 Max): bounds 1-4 held and the expectation held; every figure repeats #375's to the printed
+// digits (the stick bit on 100% of |λ_n| at step 1,200 for all three with the option; by default the valley 0%).
 
 import assert from 'node:assert/strict';
 import { B_POS, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';

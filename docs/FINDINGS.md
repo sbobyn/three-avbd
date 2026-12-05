@@ -301,6 +301,30 @@ smaller events.**
   - Either must respect the 2026-12-04 note in `polyTriKey`: a key that moves to another point keeps the first
     point's anchors.
 
+**Added 2026-12-05, the creased-cell slabs as a test (after #375).** #375 (STE-3769, on main; FINDINGS 2026-12-05
+"Why a slab slides on a creased cell") found that a slab on a creased heightfield cell creeps by default through #366's
+lock-out. It moves 11–14 µm a step, over the 10 µm stick threshold, so its anchors are re-taken every step. Friction
+stays at 0.2 of the cone. In its comparison run on this branch, the option stopped the ridge and the valley.
+- The three slabs are now `tests-gpu/stick-by-force-creased-cell.gpu.test.ts`: coplanar, ridge and valley at 1.13° on
+  the 6° cell, default and with the option, through World at dt 1/60 and 10 iterations, as `scripts/valley-slab.ts`
+  runs them.
+- Its bounds were **set 2026-12-05 after the scratch figures of #375 were seen** (the lead's):
+  - With the option, the ridge and the valley move ≤ 0.5 mm over 600–1,200 and ≤ 0.1 mm over 1,200–1,800.
+  - The coplanar slab moves ≤ 0.1 mm in both windows, with and without the option.
+  - By default, the ridge and the valley move ≥ 3 mm a window, so the test fails if the scene stops testing anything.
+  - With the option, the stick bit is on at least 90% of |λ_n| at step 1,200.
+- First run (M4 Max), all held, and #375's figures repeat to the printed digits:
+
+| Slab | default, mm a window | option, mm a window | stick bit at step 1,200 (default; option) |
+|---|---|---|---|
+| coplanar | 0.02, 0.00 | 0.02, 0.00 | 100%; 100% |
+| ridge | 5.94, 6.62 | 0.02, 0.01 | 100%; 100% |
+| valley | 8.44, 7.81 | 0.29, 0.05 | 0%; 100% |
+
+- The ridge's default has the bit on 100% of the load at step 1,200, against 43% over 600–1,800 in #375. Its two
+  clipped points change key every step, so one step is not its average. This is logged, not asserted.
+- Bound 6's record above is unchanged.
+
 ## 2026-12-05 — Stick by force and carried round slip in the reference: two opt-ins, `stickByForce` (A) and `carryRoundSlip` (D); the capsule holds with D, the 20° slide-back is gone with A; the lead's ruling on #368's bounds 2 and 4 (STE-3767)
 
 Source: `main` at `54a0fce` plus this branch. `src/avbd3d/ref/` gains two options, both off by default. No GPU

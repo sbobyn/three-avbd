@@ -2776,6 +2776,7 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-05 "`stickByForce` on the GPU"). No co
   - 35° slides at Coulomb −0.22%. A flat push stops +0.002% from the default.
   - The 20° slide-back after a push up the slope is 0.03 mm, against 113.7 mm, without `releaseSlidingAnchors`.
   - The stack and the pile end within 0.004 mm of the default. A sphere and a capsule roll within 0.0004%.
+  - On a creased heightfield cell (a slab over two triangles meeting at 1.13°), the default's creep, kept above the 10 µm stick threshold so the bit is never set, stops with the option: ridge and valley 0.01–0.05 mm over 1,200–1,800 against 6.6–7.8 mm (`tests-gpu/stick-by-force-creased-cell.gpu.test.ts`; FINDINGS 2026-12-05 "Why a slab slides on a creased cell", #375).
 - **Limits.**
   - **Bound 6 missed.** It does not stop every tipped table on the pour's terrain.
     - Of #366's eight, alone: five hold to 0.07–0.39 mm a window once settled (default 5–24 mm), but only from step
