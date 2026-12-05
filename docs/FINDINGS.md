@@ -2,6 +2,199 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Why a chair creeps on a heightfield: round parts' contacts take fresh anchors every step, on any surface; the box plane holds only because `reuseContacts` keeps its manifolds; the keys persist (STE-3767, measurement only, no solver change)
+
+Source: `main` at `4ea85cf`; `src/` and `tests/` unchanged.
+
+The record is `scripts/creep-mechanism-probe.ts`, parts `reduce`, `trace`, `disc`, `hold17`, `pile` and `ref`. Each
+part's candidates and predictions are in its header, committed before its first run. `hold17`, `pile` and `ref` were
+added after the first three had run. `pile`'s per-kind count, its second read cadence and the held-step counts in
+every part were added after `pile`'s first run, with dated notes. They carry no predictions.
+
+Headless Dawn on the M4 Max (`apple · metal-3`), plus the CPU reference for `ref`: poses and contact records, no
+timings. **No M1 or GTX 1080 figures.** Every figure below is a measurement, not a bound.
+
+The scene is #362's `small`: single bodies 4 m apart on a surface tilted 6°, μ 0.6, density 500, default `World`. The
+surface is a fixed 40 × 40 × 1 box ("box plane") or a flat 64 m heightfield of 129² samples. Moves are downhill per
+600-step window (600–1,200 / 1,200–1,800 / 1,800–2,400).
+
+**1. The mechanism.**
+- What the code does:
+  - A round part's contact keeps no static-friction anchors. That covers a capsule or sphere body, and a compound's
+    capsule or sphere part. Every step its two points are taken fresh from the narrowphase, even with the stick bit
+    set (`wgsl-geometry.ts` emitStaged, `(key & SDF_ROLLING_BIT) == 0u`; `wgsl-collision.ts`, `!anySphere`;
+    reference `manifold.ts`, `keep = !this.rolling`).
+  - Its friction rows therefore start every step at C0_t ≈ 0. Only the warm-started λ_t, decayed by α·γ = 0.989,
+    holds the body.
+  - The body gives up a little ground every step, and the rate is constant.
+- Why the box plane holds:
+  - A compound child against another body keeps its last manifold whole (`reuseContacts`, on by default). That keeps
+    the points, keys and anchors for as long as neither body has moved more than 2 mm or turned more than 0.002 since
+    its reference pose.
+  - A plain capsule against a box gets the same from the contacts module.
+  - Against a mesh or heightfield, the manifold is never kept: emitStaged's `childPair` excludes
+    STAGED_COMPOUND_MESH, and the plain geometry path has no reuse at all.
+- So on the box plane the anchors stay pinned, and the friction row acts as a spring that holds a fixed offset. On
+  the heightfield the anchors are re-taken every step.
+
+**`reduce`** (smallest body):
+
+| Body | Box plane | Heightfield |
+|---|---|---|
+| 0.3 m box | under 0.02 mm, decaying | under 0.02 mm, decaying |
+| capsule, lying along the fall line | under 0.004 mm | **0.745, 0.711, 0.701 mm** |
+| sphere | rolls off the surface | rolls off the surface |
+| two spheres (compound) | under 0.002 mm | **0.243, 0.226, 0.221 mm** |
+| three spheres, a tripod (compound) | under 0.002 mm | **0.243, 0.226, 0.221 mm** |
+| two capsules, a sled (compound) | under 0.004 mm | **0.744, 0.710, 0.700 mm** |
+| box and one capsule (compound) | under 0.02 mm, decaying | under 0.05 mm, decaying |
+| the chair's four legs (compound) | under 0.01 mm | **1.475, 1.427, 1.413 mm** |
+| chair | under 0.01 mm | **4.621, 4.570, 4.556 mm** |
+
+- The smallest body that creeps is a **plain capsule**, so the effect is not specific to compounds.
+- The smallest compounds that creep are the sled (0.70–0.74 mm) and the two-sphere and tripod compounds. Neither of
+  the latter can roll downhill. They move a steady 0.22–0.24 mm a window, which is under the creep threshold I wrote
+  down (0.5 mm), so the script prints "no creep" for them.
+- Any body with one box part on the ground holds.
+- Nothing creeps on the box plane.
+
+**`trace`**, steps 1,201–1,320, every step. Each row is a ground contact; the figures are per step.
+
+| | Heightfield | Box plane |
+|---|---|---|
+| Keys | all persist: 0 fresh in 238 (capsule), 357 (tripod) and 476 (chair) contact-steps | all persist: 0 fresh |
+| Manifold made | in its own step, every step (0 of 240/360/480 older) | at step 320 (capsule), 362 (tripod), 183 (chair) and kept since |
+| \|C0_t\| (anchor offset at step start) | 0.0000 mm (max 0.0001) | capsule 0.120 mm, tripod 0.039 mm, chair legs 0.56–0.88 mm, fixed |
+| Stick bit | set on every contact | set on every contact |
+| \|λ_t\| / μ\|λ_n\| | capsule 0.18, tripod 0.17–0.18, chair legs 0.12–0.39 | the same, to 0.01 |
+| Normal against the plane's | 0 rad (dot exactly 1) | 0, and 2.8e-4 rad on one leg (f32 round-off; see below) |
+| Body's downhill move | capsule 1.2 µm (1.0–1.4), tripod 0.4 µm, chair 7.6 µm (min = max to 0.1 µm); no step over 5× the median | 0.0 µm |
+
+- So the warm start and the keys are kept on the heightfield, and the contact stays well inside the cone with its
+  stick bit set.
+- What is lost is the anchor. Each step the body moves the same small amount, and the next step's anchor starts at
+  zero offset from there.
+- The λ_t values are the same on both surfaces. Both carry the same tangential load: on the box plane through a held
+  spring offset, and on the heightfield through the warm start.
+
+**`disc`** (the capsule and the chair; downhill per window):
+
+| Variant | Capsule | Chair |
+|---|---|---|
+| heightfield (u16 heights) | 0.745, 0.711, 0.701 mm | 4.621, 4.569, 4.556 mm |
+| precision `'f32'` | 0.744, 0.711, 0.701 | 4.621, 4.569, 4.556 |
+| `solidHeightfields: 'columns'` | 0.745, 0.711, 0.701 | 4.621, 4.569, 4.556 |
+| cells halved (257², 0.25 m) | 0.745, 0.710, 0.701 | 4.621, 4.570, 4.556 |
+| cells doubled (65², 1 m) | 0.745, 0.711, 0.701 | 4.621, 4.569, 4.556 |
+| fall line along the cell diagonal | 0.975, 0.936, 0.916 | 5.450, 5.384, 5.350 |
+| static mesh, two triangles | 0.745, 0.711, 0.701 | 4.621, 4.569, 4.556 |
+| static mesh, 0.5 m grid | 0.744, 0.710, 0.701 | 4.621, 4.569, 4.556 |
+| heightfield, `reuseContacts` off | 0.745, 0.711, 0.701 | 4.621, 4.569, 4.556 |
+| box plane | under 0.004 mm | under 0.007 mm |
+| **box plane, `reuseContacts` off** | **0.745, 0.711, 0.701** | **4.621, 4.569, 4.556** |
+
+- With `reuseContacts` off, the box plane creeps exactly as the heightfield does, to 0.001 mm.
+- Quantisation, cell size, triangle crossings, the mesh path and 'columns' change nothing.
+- The diagonal fall line is the one variant that differs: +31% for the capsule, which also turns 0.5–0.8 rad a window,
+  and +18% for the chair. It was not explained further. One possibility is the contact basis's tangent axes against
+  the fall line; that was not measured.
+
+**`ref`**, the CPU reference:
+- It cannot build a heightfield or a static mesh. It has capsules and compounds, but it has no contact reuse.
+- Its capsule on a 6° fixed box, lying along the fall line, creeps **0.748, 0.712, 0.703 mm**. The GPU's heightfield
+  gives 0.745, 0.711, 0.701 mm. The reference runs with gravity −10.
+- Its 0.3 m box does not creep: −0.057, −0.015, −0.004 mm, decaying.
+- So the creep is in the reference algorithm itself, as ported (no kept anchors for rolling pairs). It is not a GPU,
+  f32 or geometry-path effect.
+
+**Is it a plain bug?** By the Lead's test, no:
+- No key that should persist fails to.
+- The anchors are dropped by design, for round parts that roll; the GPU code's comment is "their contact point moves
+  over both surfaces as they roll".
+- The design's consequence: a round part that is held rather than rolling never gets a static anchor. Examples are a
+  compound's legs, a sled's rails, or a capsule lying along the fall line.
+- On a box (or any body pair) it is masked by `reuseContacts` until the body moves 2 mm. On meshes and heightfields
+  it is never masked.
+
+No fix was designed.
+
+**2. Why the chair holds at 17° (`hold17`).**
+- It tips 90° onto its downhill side before step 600 (tilt 90.01°) and lies on the seat and the back. Each of those
+  has a four-point face contact: not rolling, stuck, 49.7% and 50.3% of |λ_n|, |λ_t| / μ|λ_n| 0.34–0.71.
+- Legs 3 and 5 touch with zero load.
+- It moves 0.137, 0.082 and 0.028 mm, decaying. Box parts keep their anchors, so it holds.
+- So #362's "holds at 17°" was a chair lying on its side.
+
+**3. The tables in the pour (`pile`).** The pour of 2,000 with #362's default `World`. Contacts were read at step 1,800 and moves
+measured over 1,800–2,400. A manifold's support is Σ|λ_n| times the up component of its normal onto the table.
+
+| | Moving tables (> 10 mm) | Still tables (< 1 mm) |
+|---|---|---|
+| Count (of 333) | 155 | 10 |
+| ≥ 20% of support through round parts | 6 (4%) | 0 |
+| Median share through round parts | 0.000 | 0.000 |
+| Supported by the terrain alone | 95 (61%) | 9 (90%) |
+| Main supporter the terrain | 138 (89%) | 10 (100%) |
+| Main supporter itself a mover (> 10 mm) | 11 (7%) | 0 |
+
+- 323 of the 333 tables move more than 1 mm in the window (median 9.7 mm).
+- The moving tables stand mostly on the terrain, through their box legs, which keep anchors. They are not on round
+  parts or on moving neighbours.
+- So the Lead's guess does not explain the pour's tables. Neither does mechanism 1 directly: a table alone on a flat
+  tilted field holds (#362).
+- **Still unexplained:** what moves a box-legged table on the pour's hilly terrain. One possibility: the terrain is
+  not planar under the legs (box contacts' keys hold the triangle, so a corner crossing into the next triangle gets a
+  fresh anchor). That was not measured; the Lead asked for one run here.
+
+**A read-cadence trap (found on the way, not a solver change):**
+- The same pour stepped with no `await` between steps freezes. Its counters at step 1,800 show 1,758 overflowing and
+  1,758 held steps. Manifolds and contacts are 2,763 of 7,098 and 6,889 of 17,696, overflow bit 8.
+- Every compound moves 0.000 mm over 1,800–2,400.
+- This is the overflow guard's documented 'hold' (`overflow-guard.ts`). Storage grows only from a counters readback
+  that lands between steps, and a loop that never yields never lets it land.
+- Read every 10 steps, as #362's `drift` was, the pour has 8 held steps by step 1,800 and reproduces #362: 155 tables
+  over 10 mm, against #362's 155.
+- Each of this probe's small scenes prints 0 overflowing and 0 held steps. Re-run with that count, their outputs are
+  identical.
+
+**Results against the predictions written before the runs (2026-12-05):**
+- Held:
+  - `trace` (C), my guess: every prediction except one, which has a missed half (below).
+  - `disc` (C): `reuseContacts` off changes nothing on the heightfield and makes the box plane creep at the
+    heightfield's rate. Every heightfield and mesh variant but one is within 30%.
+  - `reduce`: the box and the box-and-capsule hold on both surfaces, nothing creeps on the box plane, and the sphere
+    rolls.
+  - `hold17`: box parts carry the load and the legs' share falls below 100%.
+  - `pile` (iii), the moving tables on the terrain alone: held for 61%, and the terrain is the main supporter for
+    89%. The prediction gave no share.
+  - `ref` (C): the reference capsule creeps within 2× of the GPU's (within 0.5%), and its box does not.
+- Missed:
+  - `reduce`, my guess, "every body whose ground contacts are all round parts creeps, 1–10 mm a window":
+    - the capsule and the sled move 0.70–0.75 mm;
+    - the two-sphere and tripod compounds move 0.22–0.24 mm, under my 0.5 mm creep threshold, although they are
+      steady.
+  - `reduce`, the alternative, compound-specific: missed, since the plain capsule creeps.
+  - `trace` (A), the leading question, contacts re-created: 0 fresh contacts on either surface.
+  - `trace` (B), normal flicker: heightfield normals equal the plane's exactly.
+  - `trace` (D), a biased fresh pair: |C0_t| is 0.0000 mm at creation.
+  - `trace` (F), the margin approach: the normal move is 0.0000 mm a step.
+  - `trace` (C), the half that missed: "|C0_t| at most a few times the per-step slip". It held in the sense that
+    |C0_t| is below the slip, at about 0.
+  - `disc` (C), "within 30% on every variant": the capsule along the diagonal is +31%.
+  - `disc` (A), (E): no change with cells, f32 or meshes.
+  - `hold17`, "tipped backwards onto the back's edge": it tipped 90° onto its downhill side, on the seat and the back
+    together.
+  - `pile` (i), the Lead's guess and mine, "at least 80% of the moving tables take ≥ 20% of their support through
+    round parts": 4%.
+  - `pile` (ii), carried by a mover: 7%.
+
+**Readout errors (the script is kept as run):**
+- `trace` prints "surface point moved −299.86 mm" for the capsule. That compares the first and the last of a child's
+  points, and the capsule's two contacts are 0.3 m apart. It is not a measurement.
+- The normal angles are acos of f32 dot products, which resolves only about 3e-4 rad. The box plane's 2.8e-4 rad and
+  4.0e-4 rad are round-off. (B)'s 1e-4 rad threshold was below what that readout can show; the heightfield read
+  exactly 0, and `disc`'s f32 and mesh runs rule out (E) independently.
+
 ## 2026-12-05 — The colour cap's overshoot: its `used + 5` term sets it 2 colours above where the next shrink leaves it, for 90 steps after each growth; growth in 1 of 6 compound pour seeds, 3 of 3 box pours, 1 of 2 piles and the cloth pile; costs 1.5-2% a step per extra colour in the pours and about 12% in the cloth pile; no readback counted a clash under any rule, a one-spare rule included (STE-3766, measurement only, no solver change)
 
 Source: branch `ste-3766-colour-cap-measure` from `main` at `4202dbc`: `scripts/colour-cap.ts` only. The solver's
