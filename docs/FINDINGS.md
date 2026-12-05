@@ -2,6 +2,69 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A sleep World holds its colour cap while bodies sleep, and keeps woken bodies uncoloured until coloured: the cap stays put through wakes, a wake's 4th step is 1.1-1.3 times settled against 5-7 before; the 1.5-times bound is still missed in some wakes (STE-3738)
+
+Source: branch `ste-3738-colour-cap-sleep` from `main` at `a62dd7d`. M4 Max, Dawn/Metal only; nothing measured on the
+M1 or GTX 1080. This follows the entry "A sleeping pile's colour cap shrinks to its spare" below. Lead decisions:
+option 1 below, with the fix for uncoloured bodies; the recovery bound is reported as missed, not asserted.
+
+**Change (sleep Worlds only).**
+- `adaptColors` casts no shrink vote while the last sleep read found any body asleep. The colours in use then are only
+  the awake bodies', and a wake needs the sleepers' too.
+- A body not yet coloured (just woken, or added) is solved in the cap's last colour as before. It no longer keeps that
+  colour for the next step's colouring, and it counts neither as a colour in use nor as a clash. This is
+  `makeTopologyWGSL`'s `uncolouredApart`, which only sleep solvers turn on. On `main` such a body kept the last colour:
+  `colorCompact` and `colorMark` then treat it as settled, so it stayed there unless it was a local maximum. So every
+  wake left bodies in the top colour, the readback found the cap full, and the cap grew by 5.
+- A World without sleep compiles byte-identical modules. The generated WGSL was compared with `main`'s for every
+  argument combination, and every pin is unchanged. `sim.ts`'s `deterministic` mode is not affected: `createGpuSim3D`
+  makes its solver without sleep, and that mode skips `adapt` anyway.
+
+**Option 2 dropped.** It ignored only readbacks with no body coloured (a pile asleep whole). With the uncoloured fix the
+cap shrinks while islands fall asleep one by one, so by the time the pile was asleep whole it was 4. Over 10 wakes the
+cap went up to 10, and a wake's 4th step was 0.68-3.91 times settled.
+
+**Bounds** (stated before measuring): the burst and yielding runs agree bit for bit 30 steps after the wake; after 10
+wakes 20 steps apart, the cap is at most the cap the pile fell asleep with plus 5; settling costs within 2%; a wake
+step is back under 1.5 times settled within 3 steps, at 10,000 boxes.
+
+**Method.** `_fix.ts`, a scratch script (not committed), compares the fix (F) with the same build with the fix off
+(O, a scratch toggle, which is `main`'s behaviour). Scene: `scripts/sleep-world.ts`'s pile, 10,000 boxes, with room
+for 6 pairs, 4 manifolds and 12 contacts a body.
+- Settle: both Worlds are stepped alternately in blocks of 10, each block timed to completion, until both are asleep
+  whole. The result is the paired median ratio.
+- Wakes, 10 for each World: `wakeAll`; 20 steps, each timed and yielded; stepped until asleep whole, then 30 more.
+- "Settled" is the median of steps 11-20 after the same wake. The 4th-step ratio is one step over that median.
+- Both orders. The F-first run had 0 other GPU test processes at its start and 13 by its end; the O-first run, 0 and 2.
+
+| | F (fix) | O (`main`'s behaviour) |
+|---|---|---|
+| cap when the pile fell asleep whole | 12 | 17 |
+| cap at the 10 wakes | 12 throughout (8 at the last two in one run) | 3 (5 once): shrunk while asleep |
+| wake step ÷ settled, median (range) | 4.23 (4.07-8.60) and 3.49 (2.69-4.07) | 7.73 (3.31-8.14) and 5.73 (3.69-6.43) |
+| 4th step after the wake ÷ settled, median (range) | 1.31 (1.26-2.26) and 1.14 (0.94-2.13) | 7.16 (2.39-8.70) and 5.02 (2.81-6.04) |
+| settled ms a step | 2.48-2.67 and 3.32-4.30 | 3.01-5.51 and 4.14-7.23 |
+| settling, F ÷ O, paired median | 0.906 and 0.898 (last third 0.896, 0.885) | |
+
+- **Cap: met.** At most 12, against the cap the pile fell asleep with, 12. The committed test checks this on a 64-box
+  pile through 10 wakes, and it fails with the uncoloured fix off (13, 18, … 58).
+- **Bit for bit: met.** The test "World sleep (STE-3738): readbacks landing while a pile sleeps leave its colour cap…"
+  has its last two assertions re-recorded (lead-authorised).
+- **Settling: met.** F was faster. The two Worlds fall asleep at different steps (2,460 and 2,760), so this is not a
+  like-for-like cost.
+- **Recovery: missed.** The median 4th step is 1.31 and 1.14 times settled, but single wakes reach 2.13-2.26. The rest
+  is the woken bodies' colouring: they start uncoloured, sit pending in the last colour, and run serially until
+  Jones-Plassmann (4 rounds a step) colours them. 32 rounds after a wake (scratch) did no better: 0.93-1.91. Follow-up
+  on STE-3738: keep a body's colour through sleep.
+
+**Re-recorded** (lead-authorised): the three composition cases in `tests/sleeping-gpu-host.test.ts`. They asserted
+the sleep solver's and sleep World's logs, without the sleep stage, equal to the logs without sleep. They now assert
+them equal after `UNCOLOURED_APART`, which applies exactly two text rewrites, each matching once, to the no-sleep
+topology module. Any other difference fails. No other pin, fixture or bound changed.
+
+Limits: one machine, one seeded pile. Wake ratios are single steps over a 10-step median. A restored World starts with
+no sleep read, so it may cast one shrink vote before its first read lands (three are needed).
+
 ## 2026-12-04 — Body-frame inertia's gyroscopic step damps every spin off a principal axis; the implicit midpoint rule keeps |L| and energy, at no measurable cost (STE-3696 follow-on)
 
 Source: branch `ste-3696-gyro-damping` from `main` at `e427901`. M4 Max only (Dawn/Metal for the GPU, Node for the
