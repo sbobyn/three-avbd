@@ -9,6 +9,13 @@ export const PENALTY_MIN = 1.0; // Minimum penalty parameter
 export const PENALTY_MAX = 10000000000.0; // Maximum penalty parameter
 export const COLLISION_MARGIN = 0.01; // Margin to avoid flickering contacts
 export const STICK_THRESH = 0.00001; // Position threshold for sticking contacts (static friction)
+/**
+ * Release sliding anchors (Solver.releaseSlidingAnchors, the GPU's releaseSlidingAnchors; not in the demo): the share of
+ * the friction cone at which a contact's last tangential force counts as sliding. A contact held at or above 0.999 of
+ * its friction limit (a box on a slope within 0.1% of tan⁻¹ μ) is treated as sliding: its anchors follow it each step,
+ * so it holds only by its λ and creeps if that falls short.
+ */
+export const SLIDING_CONE_FRACTION = 0.999;
 
 export class Rigid {
   readonly solver: Solver;

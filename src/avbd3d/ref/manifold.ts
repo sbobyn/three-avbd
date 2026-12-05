@@ -2,7 +2,7 @@
 // avbd-demo3d manifold.cpp. Each contact has three rows (normal, two tangents) evaluated in
 // the manifold basis, with Taylor-expanded constraints (Sec. 4) and a friction cone.
 
-import { COLLISION_MARGIN, Force, PENALTY_MAX, PENALTY_MIN, STICK_THRESH, type BodySystem, type Rigid } from './body.ts';
+import { COLLISION_MARGIN, Force, PENALTY_MAX, PENALTY_MIN, SLIDING_CONE_FRACTION, STICK_THRESH, type BodySystem, type Rigid } from './body.ts';
 import { isCapsule } from './capsule.ts';
 import { collide } from './collide.ts';
 import { childCount, childFriction, childRolls, childSphere, collideChildren, isCompound } from './compound.ts';
@@ -44,6 +44,12 @@ export interface Contact {
 }
 
 // Scratch shared by the (single-threaded) primal/dual updates
+/** Release sliding anchors (Solver.releaseSlidingAnchors): the last tangential force at the cone, not zero. */
+function slidingAtCone(lambda: V3, friction: number): boolean {
+  const t = Math.sqrt(lambda[1] * lambda[1] + lambda[2] * lambda[2]);
+  return t > 0 && t >= SLIDING_CONE_FRACTION * friction * Math.abs(lambda[0]);
+}
+
 const dqALin = vec3();
 const dqAAng = vec3();
 const dqBLin = vec3();
@@ -128,15 +134,17 @@ export class Manifold extends Force {
     this.contacts = (children ? collideChildren(bodyA, this.childA, bodyB, this.childB, this.basis) : collide(bodyA, bodyB, this.basis)).map((c) => {
       const prev = old.find((o) => o.feature === c.feature);
       if (!prev) return { feature: c.feature, rA: c.rA, rB: c.rB, C0: vec3(), penalty: vec3(), lambda: vec3(), stick: false };
+      // Opt-in (Solver.releaseSlidingAnchors): a contact whose last tangential force was at the cone was sliding
+      const stick = prev.stick && !(solver.releaseSlidingAnchors && slidingAtCone(prev.lambda, this.friction));
       // Keep the old anchors only while static friction held them in place
       return {
         feature: c.feature,
-        rA: prev.stick && keep ? prev.rA : c.rA,
-        rB: prev.stick && keep ? prev.rB : c.rB,
+        rA: stick && keep ? prev.rA : c.rA,
+        rB: stick && keep ? prev.rB : c.rB,
         C0: vec3(),
         penalty: prev.penalty.slice(),
         lambda: prev.lambda.slice(),
-        stick: prev.stick,
+        stick,
       };
     });
 
