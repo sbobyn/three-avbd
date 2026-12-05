@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
 import { type Body, type ContactEvent, World, type WorldOptions } from '../src/lib/index.ts';
 import { buildScale, scaleLayout, worldOptions } from '../examples/showcase-scale-scene.ts';
+import { NO_COLOR } from '../src/core/gpu-layout.ts';
 import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
 import { gridMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
@@ -293,6 +294,39 @@ gpuTest('World sleep (STE-3738): through 10 wakes with readbacks landing, the co
     caps.push(world.solver.colorCap);
   }
   assert.ok(Math.max(...caps) <= fell + 5, `cap ${fell} as it fell asleep; after each wake ${caps.join(' ')}`);
+  world.destroy();
+});
+
+/** The solver's colour words (each body slot's colour state first). */
+async function colourWords(device: GPUDevice, world: World): Promise<Uint32Array> {
+  const buffer = (world.solver as unknown as { storage: { colorBuffer: GPUBuffer } }).storage.colorBuffer;
+  const staging = device.createBuffer({ size: buffer.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const encoder = device.createCommandEncoder();
+  encoder.copyBufferToBuffer(buffer, 0, staging, 0, buffer.size);
+  device.queue.submit([encoder.finish()]);
+  await staging.mapAsync(GPUMapMode.READ);
+  const out = new Uint32Array(staging.getMappedRange().slice(0));
+  staging.destroy();
+  return out;
+}
+
+// STE-3738: a sleeping body keeps its colour, so a wake does not colour the pile afresh. Colours at or above the cap
+// are never dispatched, so a kept colour the cap has since dropped below must count as none, or the body would not be
+// solved. Here the cap is forced below the colours the pile slept with.
+gpuTest('World sleep (STE-3738): a sleeping body keeps its colour, and one kept at or above a cap lowered since counts as none on waking', async (device) => {
+  const { world, boxes } = await pileWorld(device);
+  assert.ok((await settle(world)) > 0, 'asleep whole');
+  const n = world.solver.bodyCount;
+  const kept = (await colourWords(device, world)).slice(0, n).map((w) => w & 0xff);
+  const coloured = kept.filter((c) => c !== NO_COLOR);
+  assert.equal(coloured.length, boxes.length, 'every box asleep with its colour');
+  assert.ok(Math.max(...coloured) >= 2, `kept colours up to ${Math.max(...coloured)}`);
+  world.solver.colorCap = 2;
+  world.solver.wakeAll();
+  world.step();
+  const after = (await colourWords(device, world)).slice(0, n).map((w) => w & 0xff);
+  const over = [...after].filter((c) => c !== NO_COLOR && c >= 2);
+  assert.deepEqual(over, [], 'no woken body kept a colour at or above the cap');
   world.destroy();
 });
 
