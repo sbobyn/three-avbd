@@ -446,6 +446,17 @@ export interface TargetGroupSpec {
 export interface ParticleSetSpec {
   first: number;
   count: number;
+  /**
+   * Version 4 (STE-3737): the set's particles collide with each other and with every other self-colliding set's
+   * (World.setSelfCollision). Pairs joined by a distance or bending element never do. Absent: they do not.
+   */
+  selfCollision?: true;
+  /**
+   * Version 4 (STE-3737): `[element, a, b]` triples (World.excludeWhileHeld): particles a and b (particle indices, both
+   * in this set, different) do not collide while distance element `element` holds; a hinge's opposite vertices, kept
+   * apart by its interior edge. Omitted when empty.
+   */
+  excludeWhileHeld?: [number, number, number][];
 }
 
 /**
@@ -497,7 +508,8 @@ export interface SceneSpec3D {
    * Version 3 (absent otherwise, never empty arrays). Sets partition `particles` in order and
    * groups are runs of `targets`: how the World is asked for them, with no effect on the solver's
    * result (slots are given in order either way). Without `particleSets` the World loader makes
-   * a set of each run of particles that share a radius and friction.
+   * a set of each run of particles that share a radius and friction. A set's version 4 fields
+   * (`selfCollision`, `excludeWhileHeld`) do change the result: they are the set's collisions.
    */
   particleSets?: ParticleSetSpec[];
   targetGroups?: TargetGroupSpec[];
@@ -589,6 +601,11 @@ export function worldFeatures(spec: SceneSpec): string[] {
     if (i >= 0) found.push(`elements[${i}].type (${type})`);
   }
   if (spec.wind !== undefined) found.push('wind');
+  // Self-collision per particle set (STE-3737)
+  for (const k of ['selfCollision', 'excludeWhileHeld'] as const) {
+    const i = Array.isArray(spec.particleSets) ? spec.particleSets.findIndex((p) => has(p, k)) : -1;
+    if (i >= 0) found.push(`particleSets[${i}].${k}`);
+  }
   return found;
 }
 
@@ -731,7 +748,7 @@ export function validateSceneSpec(value: unknown): SceneSpec {
   const world = worldFeatures(spec);
   if (!v4 && world.length) throw new Error(`scene spec: ${world.join(', ')} need version ${SCENE_SPEC_VERSION_WORLD}`);
   if (spec.dimension === '3d' && Array.isArray(spec.gravity) && !isVec3(spec.gravity)) throw new Error('scene spec: gravity must be a number or [x, y, z]');
-  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (gravity as a vector; mesh, heightfield and compound bodies; a body's group, collidesWith, gravityScale, damping, allowSleep or sensor; a joint's fractureTorque, yieldTorque, swingTwist or worldAnchorPolicy; a hinge position motor; a distance element's strainLimit or damping; bending and aero elements; wind); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
+  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (gravity as a vector; mesh, heightfield and compound bodies; a body's group, collidesWith, gravityScale, damping, allowSleep or sensor; a joint's fractureTorque, yieldTorque, swingTwist or worldAnchorPolicy; a hinge position motor; a distance element's strainLimit or damping; bending and aero elements; wind; a particle set's selfCollision or excludeWhileHeld); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   if (v2 && !hasDeformables(spec)) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_DEFORMABLES} is for a 3D spec with particles, elements, materials or targets; write version ${SCENE_SPEC_VERSION}`);
   if (v3 && !skeleton.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_SKELETON} is for a 3D spec that uses a version 3 feature (capsule bodies, hinges, target tracks, particleSets, targetGroups, drives, pin or skinned attachments, particleContactDistance); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   for (const k of ['particleSets', 'targetGroups', 'drives'] as const) {
@@ -892,6 +909,25 @@ function checkWorldFeatures(spec: SceneSpec3D): void {
     if (geometry >= 0) throw new Error(`scene spec: bodies[${geometry}] is a ${spec.bodies[geometry].shape} in a spec with sensors (bodies[${sensor}]); the World holds no meshes, heightfields or compounds with sensors`);
   }
   checkWorldElements(spec);
+  checkSelfCollision(spec);
+}
+
+/** A particle set's self-collision and its pairs kept apart while a distance element holds (version 4, STE-3737). */
+function checkSelfCollision(spec: SceneSpec3D): void {
+  const elements = spec.elements ?? [];
+  spec.particleSets?.forEach((s, i) => {
+    const at = `scene spec: particleSets[${i}]`;
+    if (s.selfCollision !== undefined && (s.selfCollision as unknown) !== true) throw new Error(`${at}.selfCollision is true or absent`);
+    if (s.excludeWhileHeld === undefined) return;
+    const list = s.excludeWhileHeld as unknown;
+    if (!Array.isArray(list) || !list.length) throw new Error(`${at}.excludeWhileHeld must be a non-empty array (omit it when empty)`);
+    const inSet = (p: unknown) => Number.isInteger(p) && (p as number) >= s.first && (p as number) < s.first + s.count;
+    list.forEach((t: unknown, k) => {
+      const ok = Array.isArray(t) && t.length === 3 && Number.isInteger(t[0]) && t[0] >= 0 && t[0] < elements.length && inSet(t[1]) && inSet(t[2]) && t[1] !== t[2];
+      if (!ok) throw new Error(`${at}.excludeWhileHeld[${k}] must be [element, a, b]: an element index (of ${elements.length}) and two different particles of the set (${s.first} to ${s.first + s.count - 1})`);
+      if (elements[t[0]].type !== 'distance') throw new Error(`${at}.excludeWhileHeld[${k}]: elements[${t[0]}] is a ${elements[t[0]].type} element; a pair is held apart by a distance element`);
+    });
+  });
 }
 
 /** Version 4 elements: a distance element's strain limit and damping, bending and aero elements; and the wind they feel. */

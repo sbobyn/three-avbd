@@ -30,6 +30,11 @@
 // excludeWhileHeld pairs, ignored pairs). The counts are two more words in the counter buffer (18, not 16, with
 // the option), cumulative from creation (GpuSolver3D.readCounters: particleCcdReachCapped, particleCcdCapped).
 // Not covered: particles against meshes and heightfields (geometryContacts keeps its D2-5 pad only).
+//
+// Scope 'particles' (STE-3728, opt-in `particleCcd: 'particles'`): pccdPad gives a pad only to a pair of two
+// particles (both self-colliding: the broadphase pairs no other two), so a particle and a rigid body are paired and
+// contacted exactly as with D2-5 alone. One line more in pccdPad; everything else (tube, cap, counts) as for `true`,
+// whose text is unchanged.
 
 import { COUNTER_WORDS } from '../../core/gpu-layout.ts';
 
@@ -51,8 +56,11 @@ function rewrite(code: string, from: string | RegExp, to: string, what: string, 
   return typeof from === 'string' ? code.split(from).join(to) : code.replace(new RegExp(from.source, 'g'), to);
 }
 
+/** Which pairs particleCcd pads: every pair with a dynamic particle ('all', the option's `true`), or two particles. */
+export type ParticleCcdScope = 'all' | 'particles';
+
 /** Shared by both modules: the pair's relative velocity and pad. */
-const PAD_WGSL = /* wgsl */ `
+const makePadWGSL = (scope: ParticleCcdScope): string => /* wgsl */ `
 /** particleCcd (./wgsl-particle-ccd.ts): body i's velocity relative to j's, gravity's dt added against a fixed body. */
 fn pccdRel(i: u32, j: u32) -> vec3f {
   let g = params.up.xyz * (params.gravity * params.dt);
@@ -72,7 +80,7 @@ fn pccdPad(i: u32, j: u32) -> f32 {
   let di = bodies[i].size.w > 0.0;
   let dj = bodies[j].size.w > 0.0;
   if (!((pi && di) || (pj && dj))) { return 0.0; }
-  var s = length(pccdRel(i, j)) * params.dt;
+${scope === 'particles' ? "  // Scope 'particles': two particles only (a rigid partner keeps D2-5's pad alone)\n  if (!(pi && pj)) { return 0.0; }\n" : ''}  var s = length(pccdRel(i, j)) * params.dt;
   if (!pi && di) { s += length(bodies[i].angVel.xyz) * bodies[i].moment.w * params.dt; }
   if (!pj && dj) { s += length(bodies[j].angVel.xyz) * bodies[j].moment.w * params.dt; }
   let r = select(select(bodies[j].moment.w, bodies[i].moment.w, pi), min(bodies[i].moment.w, bodies[j].moment.w), pi && pj);
@@ -180,12 +188,13 @@ fn pccdTubeWalk(P: Probe, c: vec3i, level: u32, ownLevel: u32, box: array<vec3i,
 
 /**
  * The particle broadphase `code` (makeBroadphaseWGSL with `particles` and `speculative`, any geometry variant,
- * after the self-collision and CCD rewrites if any) with particleCcd's pads, closing test, cap and tube walk.
+ * after the self-collision and CCD rewrites if any) with particleCcd's pads, closing test, cap and tube walk, for
+ * `scope`'s pairs.
  */
-export function particleCcdBroadphaseWGSL(code: string): string {
+export function particleCcdBroadphaseWGSL(code: string, scope: ParticleCcdScope = 'all'): string {
   const m = 'broadphase';
   const ccd = code.includes('fn ccdReach(');
-  let s = rewrite(code, 'fn testPair(P: Probe, j: u32) {', PAD_WGSL + 'fn testPair(P: Probe, j: u32) {', 'testPair', m);
+  let s = rewrite(code, 'fn testPair(P: Probe, j: u32) {', makePadWGSL(scope) + 'fn testPair(P: Probe, j: u32) {', 'testPair', m);
   s = rewrite(
     s,
     '  let pad = speculativePad(P.index, P.dynamic, j);\n',
@@ -218,11 +227,11 @@ export function particleCcdBroadphaseWGSL(code: string): string {
 /**
  * A particle contacts module `code` (makeParticleContactsTemplate or the capsule variant, with `speculative`, any
  * hull, sensor and witness variant, after the CCD rewrite if any) with particleCcd's pads in narrowphase and
- * copyContacts.
+ * copyContacts, for `scope`'s pairs.
  */
-export function particleCcdContactsWGSL(code: string): string {
+export function particleCcdContactsWGSL(code: string, scope: ParticleCcdScope = 'all'): string {
   const m = 'contacts';
-  let s = rewrite(code, '@compute @workgroup_size(64)\nfn reuseManifolds(', PAD_WGSL + '\n@compute @workgroup_size(64)\nfn reuseManifolds(', 'reuseManifolds', m);
+  let s = rewrite(code, '@compute @workgroup_size(64)\nfn reuseManifolds(', makePadWGSL(scope) + '\n@compute @workgroup_size(64)\nfn reuseManifolds(', 'reuseManifolds', m);
   s = rewrite(
     s,
     '  let speculative = speculativeParticle(a, b) || speculativeParticle(b, a);',

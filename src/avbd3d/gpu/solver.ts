@@ -810,8 +810,9 @@ export interface GpuSolverOptions {
    * pairs a step; readCounters counts what each bound cut (particleCcdReachCapped, particleCcdCapped). Needs a
    * particle region; compiles the speculative particle modules, rewritten, from the start, and the counter buffer
    * holds two more words. Off, every module and buffer is exactly the default's. Not with a custom contacts module.
+   * 'particles' (opt-in): pads only a pair of two particles; a particle and a rigid body are as without.
    */
-  particleCcd?: boolean;
+  particleCcd?: boolean | 'particles';
   /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
@@ -1151,8 +1152,8 @@ export class GpuSolver3D {
   readonly solidHeightfields: boolean;
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
-  /** GpuSolverOptions.particleCcd. */
-  readonly particleCcd: boolean;
+  /** GpuSolverOptions.particleCcd (false: off). */
+  readonly particleCcd: boolean | 'particles';
   /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
   private readonly precisionOption: PositionPrecision | 'f32' | undefined;
   /** The precision variant the modules hold (null: plain f32); changes once, when bending turns 'compensated' on. */
@@ -1289,6 +1290,8 @@ export class GpuSolver3D {
   /** GpuSolverOptions.capacity.staging (0: absent): the staging buffer's least size once the geometry path is in use. */
   private readonly leastStaging: number;
   private shrinkVotes = 0;
+  /** Bodies asleep at the last readSleep (with sleep: no colour-cap shrink while any is, STE-3738). */
+  private sleepingAtLastRead = 0;
   /** Jones-Plassmann rounds per step (even); adapted to the clash count by `adapt`. */
   colorRounds: number;
 
@@ -1410,6 +1413,8 @@ export class GpuSolver3D {
   private islandSlots = 0;
   /** The sleep passes (./sleeping.ts), only with GpuSolverOptions.sleep. */
   private sleepStage: SleepStage3D | null = null;
+  /** With sleep, the topology counts a body not yet coloured apart (makeTopologyWGSL uncolouredApart, STE-3738). */
+  private readonly uncolouredApart: boolean;
   /** Host changes since the solver was made that sleeping must see (wakes, writes, structure, targets). */
   private sleepEpoch = 0;
   /** The epoch and parameters of the last encoded step, and steps skipped while quiescent. */
@@ -1477,7 +1482,7 @@ export class GpuSolver3D {
     this.solidHeightfields = options.solidHeightfields ?? SOLID_HEIGHTFIELDS;
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
-    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean') throw new Error('GpuSolver3D: particleCcd must be boolean');
+    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new Error("GpuSolver3D: particleCcd must be boolean or 'particles'");
     this.particleCcd = options.particleCcd ?? false;
     if (this.particleCcd && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleCcd needs the built-in contact shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
@@ -1520,6 +1525,7 @@ export class GpuSolver3D {
     if (options.islands !== undefined && typeof options.islands !== 'boolean') throw new TypeError(`GpuSolver3D: islands is true or false, not ${String(options.islands)}`);
     if (options.islands && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no island labels: islands need adaptive storage');
     const sleep = options.sleep === undefined ? null : checkSleepParams(options.sleep, 'GpuSolver3D');
+    this.uncolouredApart = sleep !== null;
     if (sleep) {
       if (options.fixed) throw new Error('GpuSolver3D: sleep is refused with fixed storage (it budgets no sleep state, and its colours are the host\'s)');
       if (options.shaders !== undefined) throw new Error('GpuSolver3D: sleep needs the built-in shaders (a custom module may not treat a sleeping body as fixed)');
@@ -1728,7 +1734,7 @@ export class GpuSolver3D {
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       ...(this.solidHeightfields ? { solidHeightfields: true } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
-      ...(this.particleCcd ? { particleCcd: true } : {}),
+      ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
@@ -1740,7 +1746,7 @@ export class GpuSolver3D {
       }
 ${particleArgs}    ` }),
     });
-    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles);
+    this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart);
     this.topology = new TopologyStage(d, this.storage, {
       label: 'topology 3d',
       code: this.topologyCode(this.bending, this.aero),
@@ -4078,6 +4084,7 @@ ${particleArgs}    ` }),
       skipped: words[H_SKIPPED],
     };
     if (options.states) out.states = words.slice(o.state, o.state + slots);
+    this.sleepingAtLastRead = out.sleeping;
     if (step > 0 && out.awake === 0 && out.movers === 0 && out.woke === 0 && epoch === this.sleepEpoch && !stage.pending) this.quietEpoch = epoch;
     // The store holds what is parked plus a whole step's manifolds and contacts (all of them can
     // fall asleep at once): grow it when it does not (as adapt grows contact storage)
@@ -4956,6 +4963,10 @@ ${particleArgs}    ` }),
     if (counters.clashes > 0) this.colorRounds = Math.min(32, this.colorRounds * 2);
     if (counters.clashes > 0 || this.colorCap - used < 2) {
       this.colorCap = Math.min(MAX_COLORS, Math.max(used + COLOR_SPARE + 2, this.colorCap + 4));
+      this.shrinkVotes = 0;
+    } else if (this.sleepStage && this.sleepingAtLastRead > 0) {
+      // While bodies sleep, the colours in use are the awake ones': a wake needs the colours the sleepers had. Shrinking
+      // on them left a woken pile coloured under the spare alone, 7 times slower until the next readback (STE-3738)
       this.shrinkVotes = 0;
     } else if (used + COLOR_SPARE + 2 < this.colorCap || this.colorRounds > 4) {
       if (++this.shrinkVotes >= 3) {

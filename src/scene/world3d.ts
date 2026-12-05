@@ -513,6 +513,26 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
     attachments.push(handle);
   });
 
+  // Self-collision per set and its pairs kept apart while a distance element holds (version 4, STE-3737), after the
+  // elements: each element is its own one-record DistanceConstraints, so record 0 of it
+  (spec.particleSets ?? []).forEach((s, i) => {
+    if (s.selfCollision) {
+      try {
+        world.setSelfCollision(particleSets[i], true);
+      } catch (error) {
+        refuse(`particleSets[${i}].selfCollision`, `is refused by this World: ${(error as Error).message}`);
+      }
+    }
+    if (!s.excludeWhileHeld) return;
+    const byElement = new Map<number, number[]>();
+    for (const [e, a, b] of s.excludeWhileHeld) {
+      let list = byElement.get(e);
+      if (!list) byElement.set(e, (list = []));
+      list.push(0, a - s.first, b - s.first);
+    }
+    for (const [e, list] of byElement) world.excludeWhileHeld(particleSets[i], distances[e]!, Uint32Array.from(list));
+  });
+
   // The clock: one frame clock for every track (the validator requires it)
   const tracked = specTargets.map((t, i) => (t.track ? i : -1)).filter((i) => i >= 0);
   const clock = tracked.length ? specTargets[tracked[0]].track!.stepsPerFrame : 0;

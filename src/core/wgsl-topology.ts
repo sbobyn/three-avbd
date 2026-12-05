@@ -55,8 +55,12 @@ fn particleBucket(c: u32) -> vec2u {
  * docs/DEFORMABLES_DESIGN.md §2.3) lays the colour histogram out as every colour's rigid
  * workgroups, then every colour's particle workgroups (PARTICLE_HISTOGRAM_WGSL); off, the output
  * is unchanged.
+ * uncolouredApart (3D solvers with sleep, STE-3738): a body not yet coloured (just woken, or added) is solved in
+ * the cap's last colour as before, but keeps no colour for the next step's colouring (it had kept the last one, so
+ * every wake left bodies there) and is counted neither as a colour in use nor as a clash, so a wake's readback does
+ * not grow the cap; off, the output is unchanged.
  */
-export const makeTopologyWGSL = (prelude: string, accessors: string, colorStats = '', clashingColors?: number, particleHistogram = false): string => /* wgsl */ `
+export const makeTopologyWGSL = (prelude: string, accessors: string, colorStats = '', clashingColors?: number, particleHistogram = false, uncolouredApart = false): string => /* wgsl */ `
 ${prelude}
 ${accessors}
 ${particleHistogram ? PARTICLE_HISTOGRAM_WGSL : ''}
@@ -293,11 +297,16 @@ fn colorCount(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
   if (b < params.bodyCount && dynamicBody(i32(b))) {
     let s = state(0u, b);
     col = s & 0xffu;
-    if ((s & PENDING) != 0u) { atomicAdd(&counters[C_CLASHES], 1u); }
+${uncolouredApart ? `    let uncoloured = col == NO_COLOR;
+    if ((s & PENDING) != 0u && !uncoloured) { atomicAdd(&counters[C_CLASHES], 1u); }
+    if (uncoloured) { col = params.colorCap - 1u; }
+    atomicStore(&color[b], select(col, NO_COLOR, uncoloured)${clashingColors === undefined ? '' : ' | (s & PENDING)'});
+    if (!uncoloured) { atomicMax(&counters[C_NUM_COLORS], col + 1u); }
+` : `    if ((s & PENDING) != 0u) { atomicAdd(&counters[C_CLASHES], 1u); }
     if (col == NO_COLOR) { col = params.colorCap - 1u; }
     atomicStore(&color[b], col${clashingColors === undefined ? '' : ' | (s & PENDING)'});
     atomicMax(&counters[C_NUM_COLORS], col + 1u);
-  }
+`}  }
   chunkColors[lid.x] = col;
   workgroupBarrier();
   if (col != NO_COLOR) {
@@ -333,8 +342,10 @@ fn colorStarts(@builtin(local_invocation_id) lid: vec3u) {
 fn colorScatter(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) wid: vec3u) {
   let b = gid.x;
   if (b >= params.bodyCount || !dynamicBody(i32(b))) { return; }
-  let col = state(0u, b) & 0xffu;
-  let slot = atomicLoad(&color[params.colorHistOffset + ${particleHistogram ? 'histIndex(col, wid.x)' : 'col * params.colorGroups + wid.x'}]) + state(params.stateBOffset, b);
+${uncolouredApart ? `  var col = state(0u, b) & 0xffu;
+  if (col == NO_COLOR) { col = params.colorCap - 1u; }
+` : `  let col = state(0u, b) & 0xffu;
+`}  let slot = atomicLoad(&color[params.colorHistOffset + ${particleHistogram ? 'histIndex(col, wid.x)' : 'col * params.colorGroups + wid.x'}]) + state(params.stateBOffset, b);
   atomicStore(&color[params.colorBodiesOffset + slot], b);${clashingColors === undefined ? '' : `
   if ((state(0u, b) & PENDING) != 0u) { atomicOr(&counters[${clashingColors}u + (col >> 5u)], 1u << (col & 31u)); }`}
 }
