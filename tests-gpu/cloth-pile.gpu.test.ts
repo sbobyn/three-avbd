@@ -18,11 +18,17 @@
 // - the page's self-collision toggle (setPileSelfCollision, the public World.setSelfCollision): 4 sheets at 120 Hz
 //   turned off at 0.25 s (before the first lands) pass through each other: within 2 s some pair the option would keep
 //   apart is closer than r − margin − 1 mm; turned on again, every sheet reads self-colliding and 1 s more stays
-//   finite with no contact overflow. First run: the overflow bound was missed. Every step after turning it on again
-//   overflowed manifold storage (bit 4) and was held, with demand below capacity (about 12,000 of 17,408 manifolds).
-//   The closest pair was 0.7 mm after 1 s on here; in a scratch run reading every 0.25 s, the layers parted slowly
-//   (0.7 mm to 12.3 mm over 3 s, every step still overflowing). Turned off for one step only, nothing overflows.
-//   Recorded, not moved: the counts are logged and not asserted, pending a decision on the cause.
+//   finite with no contact overflow. First run (STE-3737): missed, read as every step after turning it on again
+//   overflowing manifold storage and held. The cause (STE-3749, docs/FINDINGS.md "Re-enabling self-collision"): the
+//   test stepped that second in one synchronous loop, so no counters readback landed and adaptive storage, which
+//   grows only from a landed readback, held all 120 steps (manifold demand about 12,259 against 4,352). The 17,408
+//   it read was the capacity after the final readback grew it, and World.contactStorage's overflowSteps counts since
+//   creation (not per readback), so a scratch run misread one burst as every step. No library bug.
+//   Since STE-3749 the test steps that second as the page does, two steps a frame with the GPU work awaited after
+//   each frame (so readbacks land between frames), and holds the stated bound. Stated before that first ran: the
+//   last step overflows nothing, every particle finite, and at most 30 steps (a quarter second; the World reads its
+//   counters every 10 steps) held after turning it on again.
+
 import assert from 'node:assert/strict';
 import { buildClothPile, closestPair, MARGIN, pileOverBox, setPileSelfCollision, START, worldOptions } from '../examples/cloth-pile-scene.ts';
 import { World } from '../src/lib/index.ts';
@@ -103,16 +109,25 @@ gpuTest('cloth pile: the page\'s self-collision toggle (public World.setSelfColl
       closest = Math.min(closest, closestPair(pile.sheets, 2 * r, r).min);
     }
     assert.ok(closest < r - MARGIN - 1e-3, `off: closest pair ${closest} < r − margin − 1 mm`);
+    const heldBefore = (await world.readContactStorage()).heldSteps!;
     assert.equal(setPileSelfCollision(world, pile, true), true);
-    for (let k = perSecond; k > 0; k--) world.step();
+    // As the page steps (world.update in its frame loop): two steps a frame, and the frame's GPU work done before the
+    // next, so the World's counters readback (every 10 steps) lands and adaptive storage grows to the new demand
+    for (let frame = perSecond / 2; frame > 0; frame--) {
+      world.step();
+      world.step();
+      await device.queue.onSubmittedWorkDone();
+    }
     await world.read();
     const counters = await world.solver.readCounters();
     const storage = await world.readContactStorage();
     if (world.error) throw world.error;
     const after = closestPair(pile.sheets, 2 * r, r);
-    // The overflow bound was missed (header): logged, not asserted
-    console.log(`cloth pile toggle: off from 0.25 s, closest pair ${(1e3 * closest).toFixed(1)} mm (r ${(1e3 * r).toFixed(1)}); on again for 1 s: closest ${(1e3 * after.min).toFixed(1)} mm, overflow bits ${counters.overflow}, ${storage.overflowSteps} steps overflowed and ${storage.heldSteps} held of ${storage.step}, manifolds ${storage.demand?.manifolds} of ${storage.capacity.manifolds}`);
+    const held = storage.heldSteps! - heldBefore;
+    console.log(`cloth pile toggle: off from 0.25 s, closest pair ${(1e3 * closest).toFixed(1)} mm (r ${(1e3 * r).toFixed(1)}); on again for 1 s: closest ${(1e3 * after.min).toFixed(1)} mm, ${held} steps held then, last step's overflow bits ${counters.overflow}, manifolds ${storage.demand?.manifolds} of ${storage.capacity.manifolds}`);
     assert.ok(after.finite, 'finite after turning it on again');
+    assert.equal(counters.overflow, 0, 'no contact overflow');
+    assert.ok(held <= 30, `${held} steps held after turning it on again`);
   } finally {
     world.destroy();
   }
