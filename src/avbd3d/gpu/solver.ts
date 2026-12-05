@@ -46,6 +46,7 @@ import { compoundKey } from './compound-keys.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
+import { checkDeepContacts, deepContactsWGSL, type DeepContacts } from './wgsl-deep-contacts.ts';
 import { limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { servoSolveWGSL, servoWords } from './wgsl-hinge-servo.ts';
 import { pullSolveWGSL } from './wgsl-joint-pull.ts';
@@ -721,6 +722,14 @@ export interface GpuSolverOptions {
    */
   joints?: JointTuning;
   /**
+   * Opt-in deep-contact recovery (STE-3739, ./wgsl-deep-contacts.ts; the reference's deepAlpha, deepDepth and
+   * depenetrationSpeed): `alpha`, the stabilization of a contact's step-start depth past `depth` (m past the margin,
+   * default 0.01); `speed` (m/s), a cap of speed·dt on the correction a normal row asks for in a step. Absent (or with
+   * neither alpha nor speed), the solve and particle modules are exactly the default's. Not with a custom solve module.
+   * Measured on an M4 Max only (docs/FINDINGS.md 2026-12-04, STE-3739).
+   */
+  deepContacts?: DeepContacts;
+  /**
    * Opt-in, default false (STE-3696, ./wgsl-body-inertia.ts, docs/API.md "Body-frame inertia"): the
    * primal's inertial block uses each body's principal moments about its own axes, R diag(I) Rᵀ at
    * the step-start rotation, and the predicted rotation takes the implicit gyroscopic term, as the
@@ -1129,6 +1138,8 @@ export class GpuSolver3D {
   private topologyBase = '';
   /** GpuSolverOptions.joints, checked; null: the default modules. */
   private readonly jointTuning: Readonly<JointTuning> | null;
+  /** GpuSolverOptions.deepContacts, checked; null: the default modules. */
+  readonly deepContacts: ReturnType<typeof checkDeepContacts>;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.exactSpin. */
@@ -1445,6 +1456,8 @@ export class GpuSolver3D {
     }
     this.jointTuning = checkJointTuning(options.joints, 'GpuSolver3D');
     if (this.jointTuning && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: joints (joint tuning) needs the built-in solve shaders');
+    this.deepContacts = checkDeepContacts(options.deepContacts, 'GpuSolver3D');
+    if (this.deepContacts && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: deepContacts needs the built-in solve shaders');
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
     if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
@@ -1744,7 +1757,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.damping ? { damping: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2898,7 +2911,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(built) : built;
     const code = this.servo && hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin);
+    return deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts);
   }
 
   /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */

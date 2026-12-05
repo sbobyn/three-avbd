@@ -65,6 +65,105 @@ topology module. Any other difference fails. No other pin, fixture or bound chan
 Limits: one machine, one seeded pile. Wake ratios are single steps over a 10-step median. A restored World starts with
 no sleep read, so it may cast one shrink vote before its first read lands (three are needed).
 
+
+## 2026-12-04 — A deep contact recovers 1% a step: the contacts' α (0.99) alone, on every floor, shape and iteration count; the reference's deep-contact opt-in on the GPU (`deepContacts`, opt-in) loses none of the compounds page's pour (STE-3739)
+
+Source: branch `ste-3739-deep-pushout` from `main` at `619cd06`. Measured on Dawn (`apple · metal-3`), M4 Max;
+nothing here is for the M1 or the GTX 1080. Script: `scripts/deep-contacts.ts` (`isolation`, `pour`, `cost`). Code:
+[`wgsl-deep-contacts.ts`](../src/avbd3d/gpu/wgsl-deep-contacts.ts); API: [API.md](API.md) "Deep contacts". No default
+changes.
+
+**The question.** A compound part kept 0.2 m deep in the compounds page's pour (chair 9394 at 10,000, "Compounds sink
+through terrain" above) came back out at about 1.5 mm a step (203 to 187 mm in 13 steps), and the page test counts a
+part 0.2 m under the ground as lost. Candidates: the penalty ramp, a depth clamp, the update guard, the α
+regularisation, or the push-out shared across a compound's parts.
+
+Bounds stated before the first run (one body at rest, its lowest point D under a flat floor at y = 0, gravity on, the
+excess depth past the 1 cm contact margin read each step): if α is the cause, the excess shrinks by 0.99 a step
+(within [0.985, 0.995]) on a heightfield, a static mesh (the same triangles) and a fixed box alike (within 0.002 of
+each other); the same factor at D 50, 100 and 400 mm (within 0.003: a clamp or cap would show constant mm a step);
+α 0.95 gives [0.94, 0.96] and 0.9 [0.88, 0.92]; gravity off within 0.003; at dt 1/120 0.99 a step. A penalty-limited
+recovery would move with 30 iterations by more than 0.003; push-out shared across parts would make a chair slower than
+a lone leg by more than 0.003. The update guard acts only on moves over 1 km (`MAX_ITERATION_MOVE`).
+
+| case (D 200 mm unless noted) | excess at steps 0 / 1 / 10 / 30 / 60 (mm) | factor a step | first step (mm) |
+|---|---|---|---|
+| 0.4 m box: heightfield, mesh, box (each) | 190.0 / 188.1 / 171.8 / 140.5 / 104.0 | 0.9900 | 1.90 |
+| chair's leg (capsule r 0.04): heightfield, mesh, box | 190.0 / 188.1 / 171.8 / 140.6 / 104.1 | 0.9900 | 1.90-1.92 |
+| chair, level (four legs in): heightfield, mesh, box | 190.0 / 188.1 / 171.8 / 140.5 / 103.9 | 0.9900 | 1.90 |
+| chair, one leg lowest (the rest 0.19 m higher) | 190.0 / 188.1 / 171.8 / 140.5 / 103.9 | 0.9900 | 1.89-1.92 |
+| table: heightfield, mesh, box | 190.0 / 188.1 / 171.8 / 140.5 / 104.0 | 0.9900 | 1.90 |
+| box, D 50 / 100 / 400 mm | 40.0, 90.0, 390.0 at 0; 21.9, 49.2, 213.4 at 60 | 0.9900 | 0.40 / 0.90 / 3.90 |
+| box and chair, 30 iterations | as with 10 | 0.9900 | 1.90 |
+| box, gravity off | 190.0 / 188.1 / 170.6 / 131.6 / 73.1 | 0.9893 | 1.90 |
+| box, dt 1/120 | as at 1/60, step for step | 0.9900 | 1.90 |
+| box, α 0.95 / 0.9 (`solver.params.alpha`) | 113.8 / 66.3 at 10; 8.8 / 0.3 at 60 | 0.9500 / 0.9001 | 9.50 / 19.00 |
+
+**The cause is the α regularisation, and only it.** A contact's normal row is solved against C = C0 (1 − α) + J Δx
+(Eq. 18, `evalContact` in `wgsl-solve.ts`; the 3D reference's `manifold.ts` evaluate is the same): each step asks for
+(1 − α) of the step-start depth past the margin, and gets it (the factor is 0.9900 to four digits wherever the body is
+free to move). At α 0.99 that is 1% of what is left: a time constant of 100 steps, 1.7 s at 60 Hz (0.83 s at 1/120).
+Not the penalty ramp (30 iterations change nothing), not a clamp (the first step's correction is proportional to the
+depth), not per-body sharing (a lone leg, a level chair, a chair on one leg and a table recover exactly as the box),
+not the floor (heightfield, mesh and box are identical). The chair in the pour recovered slower (0.9937 a step) under
+the pile's load. The 3D reference and the GPU have no post-stabilisation (the 2D reference's default), so nothing else
+removes the error.
+
+**The opt-in.** STE-3702 gave the 3D reference `deepAlpha`, `deepDepth` and `depenetrationSpeed` (box contacts; FINDINGS
+"Friction anisotropy and deep-contact recovery" B) and prototyped them on the GPU (reverted). `World.create({
+deepContacts: { alpha, depth, speed } })` now compiles the same lines into `evalContact` (the primal, the dual and the
+particle primal): the depth past `depth` is corrected at (1 − alpha) a step, the first `depth` at the step's α, and the
+correction asked in a step is at most speed·dt. Absent, every module is the default's
+(`tests/deep-contacts-variant.test.ts`). Bounds stated before the first run of `tests-gpu/deep-contacts.gpu.test.ts`
+(all met):
+
+- one seeded step against the reference with the same opt-in (four boxes 2-30 cm into a box, at frames 0, 5 and 20):
+  poses within 3.4e-8, 4.6e-8 and 2.2e-8 (bound 1e-5); the GPU without the opt-in is 1.5e-2, 2.4e-3 and 2.0e-3 from it;
+- `{ alpha: 0.9, depth: 0.05, speed: 1 }`, a box, a capsule and a chair 0.2 m into a heightfield, a mesh and a box: the
+  first step corrects 14.49-14.51 mm (the formula: 0.05 m at 1% and 0.14 m at 10%, 14.50; the default 1.90), 105.6 mm in
+  after 10 steps (default 181.8); a box 0.4 m in rises at 1.0000 m/s (the cap); one 4 cm in (within `depth`) is within
+  4.5e-8 m of the default over 60 steps.
+
+With it (`isolation`): factor 0.9336 a step over the first 10, 37.7 mm left after 60 steps (default 104.0), fastest rise
+0.87 m/s; the chair on one leg 22.9-27.3 mm.
+
+**The compounds page's pour** (`pour`: the page test's scene and criteria, a part point 0.2 m under the ground at a read
+every 60 steps; one run each, deterministic since the rewinding guard):
+
+| pour | default | `deepContacts` | default, `ccd: true` | `deepContacts`, `ccd: true` |
+|---|---|---|---|---|
+| 2,000 for 10 s: lost; deepest kept part point | 0; 22 mm | 0; 14 mm | 0; 22 mm | 0; 19 mm |
+| 10,000 for 3 s | 2 (5923, 7473); 72 mm | 0; 45 mm | 1 (table 5607); 74 mm | 0; 49 mm |
+
+Read every 5 steps (the STE-3730 diagnostic), the default loses 3 at 10,000 (9394, 5923, 7473) and `deepContacts` 0
+(deepest kept 56 mm). Table 5607 (STE-3740), lost only with CCD: still lost on `main` at `619cd06`, at both read rates;
+its leg goes from 110 mm at step 60 to 323 mm at step 180, sinking at 1.7 then 0.5 m/s. That is not slow recovery (it
+moves the wrong way); with `deepContacts` it is kept, but why it sinks under CCD is not traced (STE-3740).
+
+**Cost** (`cost`: the pour of 2,000 with and without, in turns, 5 rounds, no other GPU job running): median 4.637 against
+4.894 ms a step (−5.3%); both settings spread 4.36-5.29 ms, so no measurable cost.
+
+**As a default (not proposed yet).** A trial with `{ alpha: 0.9, depth: 0.05, speed: 1 }` as every solver's default
+(local, not committed): CPU 43 of 1,315 fail, every one a module-text pin, a fake-device fingerprint or a custom solve
+module refused (expected of any default change). GPU 18 of 774 fail:
+
+- expected (12): 6 custom-module tests (the option refuses a custom solve module); the seeded single step against the
+  reference's defaults (`avbd3d-gpu`); sleeping against the reference (two tests: Stack asleep at step 274 against
+  369); the frozen sensor flight (`sensors`); this change's own negative control; and the Breakable scene with the
+  demo's SAT rule (`faceBias: false`), whose jittering box the test expects as its control and which now settles
+  (1.2e-6 J);
+- behaviour to look at (6): compounds on a mesh 145 mm deep against 111 mm on a box (`compound-mesh`, bound: no deeper
+  than on the box); 2,304 hulls on smooth terrain 78 mm deep (`heightfield-box-hull`, bound 2 cm past the margin);
+  4,096 spheres on the 513² field 24.2 mm against the mesh's 14.1 (`heightfield`, bound the mesh's + 1 mm); the
+  released chair pile's kinetic energy 0.0107 J (`sdf-released`, bound 0.01); a 1,000-compound pile overflowing
+  storage on its second run (`compounds`); the showcase ball's farthest body 9.66 m (`showcase-scale`, bound 6.5 m; a
+  chaotic bound that 1 of 10 perturbed runs of the default passed in STE-3702).
+- So a faster push-out changes how piles land and settle, not only how deep parts recover: some end deeper than with
+  the default, which needs tracing before any default.
+
+Follow-ups: trace the deeper settled depths above (a faster correction feeding later impacts, as STE-3702 saw with
+`deepDepth` 5 mm?); a narrower default (a larger `depth`, a lower `speed`) measured against those tests; STE-3740's
+table under CCD.
 ## 2026-12-04 — Body-frame inertia's gyroscopic step damps every spin off a principal axis; the implicit midpoint rule keeps |L| and energy, at no measurable cost (STE-3696 follow-on)
 
 Source: branch `ste-3696-gyro-damping` from `main` at `e427901`. M4 Max only (Dawn/Metal for the GPU, Node for the
