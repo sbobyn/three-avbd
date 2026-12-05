@@ -28,6 +28,10 @@ test('advanced exports the contact and counter layout and hull shapes', () => {
   const body = advanced.hull(new advanced.Solver(), h, 2, 0.5, [0, 0, 5]);
   assert.ok(Math.abs(body.mass - 2) < 1e-9);
   assert.equal(advanced.NO_COLOR, 255);
+  // A sail is a marked box, tagged SHAPE_SAIL in the body record (STE-3750)
+  const box = new advanced.Rigid(new advanced.Solver(), [1, 1, 0.05], 1, 0.5, [0, 0, 5]);
+  assert.equal(advanced.sail(box), box);
+  assert.equal(advanced.SHAPE_SAIL, 2);
 });
 
 test('advanced exports the joint record layout (40 floats since 0.3) and decodes a joint read back', () => {
