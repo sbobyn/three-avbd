@@ -59,8 +59,11 @@ fn particleBucket(c: u32) -> vec2u {
  * the cap's last colour as before, but keeps no colour for the next step's colouring (it had kept the last one, so
  * every wake left bodies there) and is counted neither as a colour in use nor as a clash, so a wake's readback does
  * not grow the cap; off, the output is unchanged.
+ * keepColours (3D solvers with sleep, STE-3738): a body that is not dynamic (asleep, or disabled) keeps its colour, so
+ * a woken body is checked against its awake neighbours and recoloured only on a clash, not coloured afresh; a kept
+ * colour at or above the cap (shrunk since) counts as none. Off, the output is unchanged.
  */
-export const makeTopologyWGSL = (prelude: string, accessors: string, colorStats = '', clashingColors?: number, particleHistogram = false, uncolouredApart = false): string => /* wgsl */ `
+export const makeTopologyWGSL = (prelude: string, accessors: string, colorStats = '', clashingColors?: number, particleHistogram = false, uncolouredApart = false, keepColours = false): string => /* wgsl */ `
 ${prelude}
 ${accessors}
 ${particleHistogram ? PARTICLE_HISTOGRAM_WGSL : ''}
@@ -218,9 +221,10 @@ fn colorCompact(@builtin(global_invocation_id) gid: vec3u) {
   let b = gid.x;
   if (b >= params.bodyCount) { return; }
   let dst = params.stateBOffset;
-  if (!dynamicBody(i32(b))) { atomicStore(&color[dst + b], NO_COLOR); return; }
+  if (!dynamicBody(i32(b))) { atomicStore(&color[dst + b], ${keepColours ? 'state(0u, b) & 0xffu' : 'NO_COLOR'}); return; }
   var col = state(0u, b) & 0xffu;
-  if (col != NO_COLOR) {
+${keepColours ? `  if (col >= params.colorCap) { col = NO_COLOR; }
+` : ''}  if (col != NO_COLOR) {
     var isMax = true;
     for (var e = atomicLoad(&adj[b]); e < atomicLoad(&adj[b + 1u]) && isMax; e++) {
       let j = neighbour(b, e);
@@ -238,7 +242,7 @@ fn colorMark(@builtin(global_invocation_id) gid: vec3u) {
   if (b >= params.bodyCount) { return; }
   let src = params.stateBOffset;
   let col = state(src, b) & 0xffu;
-  if (!dynamicBody(i32(b))) { atomicStore(&color[b], NO_COLOR); return; }
+  if (!dynamicBody(i32(b))) { atomicStore(&color[b], ${keepColours ? 'col' : 'NO_COLOR'}); return; }
   var pending = col == NO_COLOR;
   for (var e = atomicLoad(&adj[b]); e < atomicLoad(&adj[b + 1u]) && !pending; e++) {
     let j = neighbour(b, e);

@@ -2298,6 +2298,11 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
   Before, readbacks landing while a pile slept shrank the cap to its spare (3), so a wake ran about 7 times slower
   until the next readback and its trajectory depended on whether the host had yielded, and every wake grew the cap by
   5. Without `sleep`, the topology module and the cap's adaptation are unchanged (docs/FINDINGS.md 2026-12-04).
+  Since the `ste-3738-colour-through-sleep` branch (from `main` at `96e3217`), a sleeping body also keeps its colour
+  (`keepColours`): a woken body is checked against its awake neighbours and recoloured only on a clash, and a kept
+  colour at or above the cap counts as none. The wake step on 10,000 boxes fell from about 4.3 times a settled step
+  to 1.2. The steps after it cost about 9% more: the pile keeps the 7 colours it fell asleep with, where recolouring
+  from none found 5.
 - **What wakes an island** (each tested in `tests-gpu/world-sleeping.gpu.test.ts`): contact with
   an awake body; `wake`; impulses, forces and torques (a sleeping body's record holds mass 0, so the
   pushes read its kept mass and the push is not lost; a body under a standing force stays awake);

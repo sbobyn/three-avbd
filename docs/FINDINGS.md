@@ -2,6 +2,365 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-04 — A pile that never sleeps also uses 7 colours: keeping colours through sleep preserves the awake colouring, and a wake coloured afresh gets 5 as a side benefit (STE-3738)
+
+Source: `main` at `c0107e3` (#284 merged); measured on the #284 branch before it merged. M4 Max, Dawn/Metal only;
+nothing measured on the M1 or GTX 1080. Script: `scripts/sleep-wake-colours.ts`. This answers the two questions the
+entry below left open: what a pile that never slept uses, and how long the extra cost after a wake lasts.
+
+**Baseline: the same seeded pile of 10,000 boxes, never asleep.** Colours in use, cap and the median of the 10
+steps up to each point, from step 3,400 (where the wake runs' saved state is taken) to 200 steps later. No other GPU
+test process was running at either end.
+
+| World | colours in use | cap | ms a step |
+|---|---|---|---|
+| sleep, `allowSleep` off for every body (#284's modules; 10,000 awake) | 7 throughout | 12 | 2.35-2.40 |
+| no sleep | 7 throughout | 12 | 3.12-3.17 |
+
+- The kept-colours World after a wake matches the first row: 7 colours, about 2.4-2.5 ms. So keeping colours
+  preserves the awake colouring. The 5 colours of a wake coloured afresh are a side benefit of colouring from none,
+  not something keeping colours loses.
+- The World without sleep has the same 7 colours. Its step time is not comparable: no body in it ever freezes, so
+  it follows another trajectory. I did not look into why it is slower.
+
+**After a wake: kept against coloured afresh.** The method is the like-for-like one in the entry below: one saved
+asleep pile, restored into both Worlds each round, and the afresh World's colour words set to none. 5 rounds, steps
+alternated, quiet GPU. Colours in use (all rounds) and kept ÷ afresh (median over rounds of the 10-step medians):
+
+| steps after the wake | 20 | 50 | 100 | 200 | 500 |
+|---|---|---|---|---|---|
+| sleep allowed: colours, kept / afresh | 7 / 5 | 7 / 5 | asleep | asleep | asleep |
+| sleep allowed: awake bodies | 10,000 | 9,584 | 0 | 0 | 0 |
+| sleep allowed: kept ÷ afresh | 1.09 | 0.98 | about 1 (0.02 ms) | about 1 | about 1 |
+| `allowSleep` off: colours, kept / afresh | 7 / 5 | 7 / 5 | 7 / 5 | 7 / 5 | 7 / 6 |
+| `allowSleep` off: kept ÷ afresh | 1.08 | 1.16 | 1.18 | 1.17 | 1.13 |
+
+- **With sleep allowed,** the woken pile is asleep again by step 100, so the extra cost lasts under 100 steps.
+- **With sleep off,** it lasts the 500 steps: 2.38-2.47 ms kept against 2.03-2.31 ms afresh. The kept World never
+  compacts toward 5 on its own. That is the never-slept pile's cost too.
+- The committed script reproduces these colour counts on `main` without the scratch toggle the measurement used:
+  the afresh World there is a kept-colours World with its colour words set to none, which is equivalent for the
+  woken bodies (an awake body ignores a sleeping neighbour's colour either way).
+- Colouring a settled pile from none finds fewer colours than the step-by-step colouring keeps. That is STE-3748,
+  measured on its own.
+
+Limits: one machine, one seeded pile. Typecheck only for this docs change; the script ran once on `main` with 2
+other GPU test processes at its start, so only its colour counts are quoted from that run.
+
+## 2026-12-04 — The elbow that jumps past its limit is a flipped hinge: its off-axis rows gave at the landing and now hold it with its axis reversed, where the limit's angle is ill-conditioned; holding the limit row does not help, and a stiffer off-axis floor stopped every flip (STE-3745, cause; no fix in code)
+
+Source: `main` at `ca95d6c`, branch `ste-3745-limit-hold`. M4 Max, Dawn (`apple · metal-3`) only. Measured with
+`scripts/hinge-limit-contact.ts`. Nothing in the library, no default, no shader and no pin changed. The limit hold,
+the off-axis floor and the hold band below were scratch edits, all reverted; none is in the PR.
+
+Question (lead): build the closed-loop small scene; then, as an opt-in, keep a hinge limit row stamped for the rest
+of the step once it engages; bounds first; trace why the 0.1 rad hold band made the stairs worse.
+
+**Bounds** (stated before measuring, none restated):
+- The reproduction: the elbow within 5° past its limit and the forearm under 10 rad/s, default World and `exactSpin`.
+- Stairs, 8 perturbed gravity runs × 2 modes: both guards (anchor separation < 0.1 m, no hinge 30° past).
+- The stairs and capsule-ragdoll settle bounds no worse than today's default over the same runs.
+- No existing test changes.
+
+**The limit hold, built and measured: it fails.** The opt-in kept the limit row's stiffness for the rest of the step
+once its λ was not 0, with the flag in the sign of the limit's penalty and the reference given the same opt-in.
+- On the saved state, ragdoll 124's elbow still goes 30.23° past with the forearm at 44.7 rad/s in a default World,
+  and 81.66° and 204.0 rad/s with `exactSpin`.
+- At step 1503 the iterations still diverge (default: −143.17° at n 1, −180.23° at n 7, −28.02° at n 8).
+- On the stairs with `exactSpin`, runs 1 and 2 both break a guard (116.06° past in run 1).
+- So it is not delivered, and the earlier entry's cause was wrong (correction beneath it).
+
+**The cause: a flipped hinge.**
+- **The elbow is flipped.** Ragdoll 124's left elbow has a swing of 173.75-179.37° through the blow-up step. Swing is
+  how far the forearm's hinge axis is turned off the upper arm's; 180° means the two axes point opposite ways.
+- **Flipped is a state the joint holds.** The two off-axis rows measure nA·u and nA·v (u, v across B's axis), and both
+  are 0 when the axes are opposite as well as when they are aligned. So a flipped hinge stays flipped.
+- **Its angle is then ill-conditioned.** The hinge angle is the twist, 2·atan2(d·axis, d.w). Both terms scale with
+  cos(swing/2), so a small wobble of the swing axis moves the angle by about 1/cos(swing/2) as much: 57× at 178°.
+  At step 1503 the reported angle moves 7° in one iteration while both arm bodies turn under 0.2 rad/s.
+- **The limit then acts on a meaningless angle.**
+  - Without the limit row (its lower bound removed in the restored state, a scratch write), the same state is calm:
+    the elbow folds 0.11° a step and ends 6.77° past the old bound after 120 steps, with the forearm at 0.1 rad/s.
+  - With the limit, it launches the forearm whatever its penalty, floor, iterations or hold.
+  - So the limit triggers the blow-up, and the contacts alone do not.
+- **When it flipped: at the landing, about 24 s before the blow-up.** `exactSpin` stairs run read every step:
+
+| Step | Swing | Elbow angle | Limit λ, penalty | Off-axis penalties | Forearm, upper arm \|ω\| |
+|---|---|---|---|---|---|
+| 30 | 0.0° | −8.9° | 0, 245 | 4.0e2, 4.0e2 | 0.3, 1.1 |
+| 38 | 34.9° | +6.6° (past the 0 bound) | 332, 358 | 4.5e2, 4.3e2 | 29.2, 12.8 |
+| 39 | 127.1° | −102.3° | 0, 495 | 6.0e2, 5.0e2 | 87.7, 81.9 |
+| 80 | 140.9° | −115.0° | 0, 555 | 7.0e2, 5.6e2 | 4.6, 3.5 |
+
+  - At the landing the elbow hyperextends against its upper bound (0) with the limit carrying 332.
+  - The off-axis rows, at their default floor (the larger end moment over (dt L)², about 4e2), give: the swing goes
+    from 35° to 127° in one step.
+  - Past 90° the rows pull towards the flipped state; the swing creeps to 178° by step 1495.
+  - With `exactSpin` and `limitFloor` 0.25 the landing differs, and the swing peaks at 2.6°. In a default World this
+    elbow never reaches its limit (entry "Exact spin in contact scenes").
+- **How common.** Hinges seen flipped (swing past 90°, every 30th step) over gravity runs 1 and 2:
+  - `exactSpin`: ragdoll 124's elbow, by step 60, in both runs.
+  - Default, `limitFloor` 0.25, and the default with the hold: none.
+  - With the 0.1 rad hold band: ragdoll 82's right elbow and joint 543 (run 1).
+
+**Small scenes: none reproduces it.**
+- The closed loops, built from ragdoll 124's own parts at their saved poses: the whole ragdoll; or it with the pelvis
+  fixed; or the pelvis and thigh fixed with the torso, upper arm and forearm free, with or without the head and shin.
+  All blow up within 2-10 steps under `exactSpin`, with diverging iteration sweeps, even with `limitFloor` 0.25. They
+  inherit the flipped elbow and start without warm start, so they are not a clean test.
+- A flipped elbow alone: a fixed upper arm and its forearm turned 175°, 178° or 180° about its length, folded 120° or
+  135°, with or without a 1 rad/s spin (`flipped`). It is calm in every variant: at most 0.54° past and 4.0 rad/s, the
+  same as the unflipped control. The swing settles at 180°, which confirms the flipped state holds.
+- So the blow-up needs the flip, the limit and the ragdoll's free loop (ball shoulder, torso, the two pinching
+  contacts). The fixture-free test the lead allowed would rerun the stairs to step 1495 with `exactSpin`. It is not
+  added: with no fix to pin, it would only pin the defect, at the cost of 1,495 steps of the 200-ragdoll scene.
+
+**Why the 0.1 rad hold band made the stairs worse.**
+- The ragdolls start straight, and angle 0 is the elbow's upper bound and the knee's lower bound. So the band stamped
+  the limit's stiffness on every elbow and knee from the first step.
+- In run 1, ragdoll 82's right elbow (joint 825) then lands on its upper bound: 12.8° past, limit λ 371.
+- Its off-axis rows (4.8e2, 4.5e2) give: the swing goes from 36.9° to 168.9° in one step. The joint thrashes for the
+  next 15 steps: limit λ up to 8,870, both arm parts above 100 rad/s, swing between 53° and 137°.
+- It ends 153.38° past, with separation 399.3 mm.
+- Without the band the same elbow lands at −33° with at most 15.1° of swing.
+- So it is the same failure, a hinge flipped at a landing, which the band reached on another ragdoll.
+
+**A stiffer off-axis floor stopped every flip** (scratch: warmStartHinge's off-axis floor ×4 and ×10, all hinges, not
+opt-in; stairs, 8 gravity runs):
+
+| Off-axis floor | Mode | Runs breaking a guard | Worst past a limit | Hinges flipped | Settle missed |
+|---|---|---|---|---|---|
+| Today's | Default | 4 of 8 | 66.31° | 0 in runs 1-2 | 5 of 8 |
+| Today's | `exactSpin` | 7 of 8 | 225.83° | 1 in runs 1-2 | 3 of 8 |
+| ×4 (about 1.6e3) | Default | 0 of 8 | 16.72° | 0 | 5 of 8 (moving 2.09-3.05%, fastest 12.58) |
+| ×4 | `exactSpin` | 0 of 8 | 16.80° | 0 | 4 of 8 (moving 2.45-3.23%) |
+| ×10 (about 4e3) | Default | 0 of 8 | 13.38° | 0 | 8 of 8 (moving 2.05-3.95%) |
+| ×10 | `exactSpin` | 0 of 8 | 18.14° | 0 | 7 of 8 (moving 2.05-4.50%) |
+
+- ×4 keeps both guards in all 16 runs. Settle is missed in 5 of 8 runs (the default's count) and 4 of 8.
+- ×10 also keeps the guards, but settle gets worse.
+- The capsule ragdolls and the reference comparisons were not run, so ×4's cost is not known.
+
+**Verdict.** STE-3745 is a hinge that flips at a landing:
+- the off-axis rows give under a limit loaded by the impact;
+- the rows' error also has its zero at the flipped state, so the joint stays flipped;
+- the angle the limit uses is ill-conditioned there.
+
+It is not the limit row's activation, its penalty start or the contact rows: those only decide where the flipped
+elbow blows up. The limit hold is not delivered. `limitFloor` 0.25 keeps the guards because it changes the landings;
+no flips were seen with it.
+
+**Proposals** (none built; each opt-in, defaults and the oracle unchanged):
+1. **Off-axis rows that only vanish when aligned.** Past 90° of swing, drive the axes back together, not apart: for
+   example, rows on the swing part of the relative rotation. This is the root fix; a flipped hinge could not hold.
+2. **An off-axis floor**, as `limitFloor` is for the limit: ×4 the current floor, or a mass floor s·m/dt². It stopped
+   every flip in 16 runs. Measure the capsule ragdolls, the box ragdolls and the reference comparisons first.
+3. **A guard on the limit**: no limit row while the swing is past 90°, where its angle means nothing. It stops the
+   launch but leaves the elbow flipped.
+
+The ticket's title ("hinge limit jumps past its angle under contact pressure") describes the symptom.
+
+## 2026-12-04 — A hinge limit under contact pressure: the limit row swings within the step when its own ragdoll's contacts pinch the forearm; `limitFloor` 0.25 holds the stairs' guards in 16 of 16 runs but not the pinch, and a hold band holds the pinch but breaks the stairs (STE-3745, cause only, no fix)
+
+Source: `main` at `96e3217`; the restored-state runs (`iters`, `swap`) repeated on `1300009` with the same numbers.
+Branch `ste-3745-hinge-limit-contact`. M4 Max, Dawn
+(`apple · metal-3`) only. Measured with `scripts/hinge-limit-contact.ts`. Nothing in the library, no default, no shader
+and no pin changed. The hold band below was a scratch shader edit, reverted; it is not in the PR.
+
+Question (lead): reproduce ragdoll 124's elbow (entry "Exact spin in contact scenes") in a small scene, default World
+and `exactSpin`. Is the cause the limit row's activation step, its penalty start (`joints.limitFloor`,
+`joints.initialPenalty`), or the contact rows in the same colour pass? Does `limitFloor` 0.25 already prevent it, and
+at what cost?
+
+**Bounds** (stated before measuring):
+- Restored state and small scene: the elbow at most 5° past its limit, and the forearm under 10 rad/s, over 120 steps
+  (small scene: 600).
+- Stairs: the test's own guards (anchor separation < 0.1 m, no hinge 30° past) and settle bounds (at most 2% of bodies
+  faster than 0.1 over the last second, none faster than 10), over gravity runs k 1-8 (`perturbedGravity`).
+- None was restated.
+
+**Reproduction.**
+- **The saved state reproduces it.** The `exactSpin` stairs run, saved at step 1495 (`World.save`) and restored into
+  Worlds built the same way. There, ragdoll 124's left forearm has two contacts, with its own torso and its own left
+  thigh (Σλn ≈ −20, penalties 4.6e3 and 5.2e3). The elbow is at −136.8°, 0.7° inside its −137.5° limit; the limit row's
+  penalty is 1.77e3, λ 0.
+- **Not reproduced in a small scene.** A fixed upper arm, its forearm level at the elbow's limit with gravity closing it,
+  and boxes set down on the forearm: 24 kg; 24 + 3.6 kg; 50 + 10 kg (`small`). The limit holds in every variant: at most
+  0.73° past (0.03° with `limitFloor` 0.25). The forearm peaks at 9.0-11.8 rad/s in every variant alike, as the loads
+  settle (not traced), so that bound fails for all and tells nothing apart. A load pressed into the limit from outside
+  does not do it.
+- **Not the same event when rebuilt.** Ragdoll 124 rebuilt alone from its saved poses (`replica`, no warm start) also
+  blows up (default 91.24°, `exactSpin` 28.60° past). It does so through the limit's cold-start penalty (245) while the
+  ragdoll rolls, which is the STE-3702 impact case, not this one.
+- So no small-scene test is added. The saved state is 2.5 MB; it is not committed. The script regenerates it in about
+  a minute.
+
+**The step, restored into a default World** (`swap`; the same in `exactSpin`, larger):
+
+| Step | Elbow | Limit λ | Limit penalty | Forearm \|ω\| | Forearm contacts Σλn |
+|---|---|---|---|---|---|
+| 1500 | −137.13° (0.38° inside) | 0 | 1.77e3 | 0.08 | −20.3 |
+| 1501 | −137.58° (0.07° past) | −0.77 | 1.77e3 | 0.36 | −21.9 |
+| 1502 | −137.86° (0.35° past) | −9.6 | 1.77e3 | 0.37 | −26.5 |
+| 1503 | −169.61° (32.10° past) | −340 | 1.84e3 | 1.27 | −245 |
+| 1504 | −88.92° (48.6° inside) | 0 | 1.94e3 | 25.7 | −588 |
+
+**The cause: the limit row swings within the step.** Step 1503, taken at n = 1-12 iterations after the same 7 steps
+(`iters`, default World): the elbow ends at −144.85° (n 1), −96.41° (n 3), −200.31° (n 7), −246.12° (n 12). λ goes
+between 0 and growing values (−82 at n 1, −655 at n 7, −1,170 at n 12). `exactSpin` gives nearly the same (−144.95°,
+−95.25°, −205.93°, −216.07°). The error grows with the step's own iterations, so the step does not start wrong; its
+iterations diverge. With `limitFloor` 0.25 the default still swings (−92.36° to −155.73°); `exactSpin` with it stays
+within −135.21° and −139.49°.
+- A one-sided limit row is stamped only while its force is unclamped or its λ is nonzero (`wgsl-solve.ts`, as the
+  reference). An iteration that clamps it to 0 drops its stiffness from the next primal solve.
+- The forearm's two contact rows, stiffer than the limit (4.6e3 and 5.2e3 against 1.77e3), then drive the elbow back
+  through. The row re-engages with a larger violation, and the swing grows.
+- The two contacts are the ragdoll's own torso and thigh, and the torso reaches the upper arm through the shoulder. A
+  closed loop through the ragdoll's joints seems needed: the small scene's outside loads do not do it (inference).
+- **Not the penalty start.** `joints.initialPenalty` applies to fixed and ball pull rows only; it compiles nothing for
+  a hinge. The elbow's penalty is 1.77e3 in the default and with `limitFloor` 0.25, above that floor (0.25 m/dt² =
+  1.14e3, m the forearm's 1.27 kg). `limitFloor` 1 and 2 (4.6e3, 9.1e3) still launch the forearm. With 2 the limit no
+  longer engages, and the contacts explode instead (Σλn −11,236).
+- **No existing opt-in stops the pinch.** Restored, 120 steps, worst past the limit and the forearm's peak:
+
+| Variant | Default World | `exactSpin` |
+|---|---|---|
+| As is | 51.01°, 100.8 rad/s | 295.50°, 238.5 |
+| `limitFloor` 0.25 | 0.16°, 112.2 | 0.00°, 0.4 |
+| Iterations 20 | 63.55°, 104.1 | 197.53°, 238.0 |
+| Iterations 40 | 162.87°, 119.7 | 0.01°, 221.7 |
+| `limitFloor` 1 | 0.07°, 115.7 | 3.87°, 233.8 |
+| `limitFloor` 2 | 0.00°, 119.9 | 37.66°, 197.9 |
+| Joint `alpha` 0.9 | 48.58°, 119.2 | 20.00°, 215.3 |
+| `loadPenalty` 1 | 134.23°, 118.4 | 128.08°, 238.6 |
+| Trust region 0.25 (rotation and translation) | 144.58°, 120.0 | 240.81°, 199.8 |
+
+With `limitFloor` 0.25 in a default World the limit holds, but the pinch throws the elbow open instead: −137.56° to
+−92.36° in step 1503, and the forearm reaches 112 rad/s. Its trajectory parts from the default's from step 1498 (by
+0.01°) while the elbow's penalty is the same, so the floor acts through the ragdoll's other limits. The right knee is
+0.7° past its limit at the saved step (not traced).
+
+**`limitFloor` 0.25 on the stairs** (`stairs`, 1,800 steps, k 1-8):
+
+| Variant | Runs outside a bound | Guards broken | Worst past a limit | Settle bounds missed | Peak \|ω\| |
+|---|---|---|---|---|---|
+| Default | 5 of 8 | 4 (k even: 66.31°, ragdoll 131's elbow) | 66.31° | 5 (moving 2.23-2.91%, or fastest 10.5-12.4) | 33-62 |
+| `exactSpin` | 7 of 8 | 7 (ragdoll 124's elbow in 6) | 225.83° | 3 (moving 3.64-5.59%, or fastest 10.9-195) | 34-231 |
+| Default, `limitFloor` 0.25 | 3 of 8 | 0 | 6.79° | 3 (moving 2.09-2.59%) | 29-32 |
+| `exactSpin`, `limitFloor` 0.25 | 3 of 8 | 0 | 10.34° | 3 (moving 2.32-4.64%) | 34 |
+
+- `limitFloor` 0.25 holds both guards in all 16 runs, in both modes.
+- Its cost, here: the settle bound, missed in 3 of 8 runs either way, against 5 of 8 for the default (mixed with guard
+  failures). Its cost before (entry "A hinge limit gives under its ragdoll's weight"): the capsule ragdolls miss settle
+  (2.36% moving against 2%, fastest 10.2 against 10), and 7 reference comparisons would fail if it were the default.
+- It does not stop the pinch itself (above): it prevents this test's guard failures, not the defect.
+
+**A hold band, tried and rejected** (scratch, reverted). The clamped limit row was stamped while within band·L of its
+bound (C = L(θ − bound), so band 0.1 is 5.7°), keeping its stiffness through an iteration's clamp.
+- On the saved state it works. At band 0.1 the n = 1-12 sweep converges (−137.1° to −137.6°), and `exactSpin` holds
+  (0.11°, 0.7 rad/s). The default fails: 5.24° past, 112.6 rad/s. Its limit engages at 1508, then snaps open with
+  neighbours 83 and 123 in contact. Band 0.25 gives the default 0.79°, 63.4; band 0.5, 19.18°, 120. With `limitFloor`
+  0.25 every band holds: 0.00°, 0.1.
+- On the stairs, band 0.1 is much worse:
+
+| Variant | Runs outside a bound | Guards broken | Worst past a limit | Peak \|ω\| |
+|---|---|---|---|---|
+| Default | 8 of 8 | 8 (ragdoll 82's right elbow in all 8) | 380.26° | 117-119 |
+| `exactSpin` | 5 of 8 | 2 | 46.43° | 32-240 |
+| Default, `limitFloor` 0.25 | 7 of 8 | 7 | 174.88° | 67-118 |
+| `exactSpin`, `limitFloor` 0.25 | 8 of 8 | 8 | 180.04° | 127-235 |
+
+  Why it breaks them is not traced. One candidate: it applies the limit's grown penalty while the joint is still free
+  inside the band, stiffening an elbow that is not at its limit.
+
+**Verdict.** The defect is a one-sided limit row whose stiffness comes and goes between iterations while two stiffer
+contact rows pinch the same body, inside a loop through the ragdoll's own joints. It is not the penalty start. No
+existing opt-in fixes it. `limitFloor` 0.25 keeps this test's guards (16 of 16 runs), at the settle cost above. No fix
+is proposed in code.
+
+Correction (2026-12-04, STE-3745): the cause above is wrong. The elbow is a flipped hinge, with swing 174-179°. Its
+off-axis rows gave at the landing (step 39) and now hold its axis reversed, where the limit's angle is
+ill-conditioned. Keeping the limit stamped (proposal 1) was built and fails (entry "The elbow that jumps past its
+limit is a flipped hinge", above).
+
+**Proposals** (none built or measured):
+1. **Keep the limit stamped for the rest of the step once it engages** (per-step hysteresis) instead of a distance
+   band. It targets the swing without stiffening a free joint. It needs one flag per joint for the step; the joint
+   record is full at 40 floats, so the flag would go in λ's sign or a spare word. Measure it against the saved state,
+   the stairs (k 1-8) and the capsule ragdolls.
+2. **A small scene with the loop**: a torso, a ball-jointed upper arm and a forearm folded back onto the torso, before
+   building (1). The outside-load scene does not reproduce it.
+3. If the stairs test's guards are wanted now: `limitFloor` 0.25 on that test only. That is a test change; the settle
+   cost above applies.
+
+## 2026-12-04 — A sleeping body keeps its colour: a wake's first step falls from 4.3 to 1.2 times a settled step; steps 4-6 are 1.3 times either way (STE-3738)
+
+Source: branch `ste-3738-colour-through-sleep`, measured on `ste-3738-colour-cap-sleep` (#278) and moved onto `main`
+at `96e3217` after #278 merged. M4 Max, Dawn/Metal only; nothing measured on the M1 or GTX 1080. This is the follow-up the entry below names: keep a body's
+colour through sleep.
+
+**Change (sleep Worlds only, `makeTopologyWGSL`'s `keepColours`).**
+- `colorCompact` and `colorMark` reset a body that is not dynamic (a sleeping body's record holds mass 0) to no
+  colour. With sleep, such a body now keeps its colour.
+- A woken body is then checked against its awake neighbours by `colorMark`, as every body is each step, and recoloured
+  only on a clash.
+- Colours at or above the cap are never dispatched. So a kept colour at or above the cap counts as none: the cap could
+  have shrunk after the body fell asleep but before a sleep read saw it.
+- A World without sleep compiles byte-identical modules. With `keepColours` off, the generated WGSL is #278's for every
+  argument combination.
+
+**Bounds** (stated before measuring, at 10,000 boxes):
+- For each wake, the median of steps 4-6 after it divided by the median of steps 11-20 is under 1.5, as a median over 10
+  wakes, in both orders. This replaces the single 4th step that #278 missed.
+- The cap stays within 5 of the cap the pile fell asleep with.
+- Settling costs within 2%.
+- The two-run test stays bit for bit.
+
+**Method.** `_keep.ts`, a scratch script (not committed): #278's `_fix.ts` with the toggle on `keepColours` only. F is
+colours kept; O is #278's behaviour. Both orders, with 0 other GPU test processes at each run's start and end.
+
+| | F (colours kept) | O (#278) |
+|---|---|---|
+| wake step ÷ settled, median (range) | 1.24 (1.16-1.41) and 1.22 (1.18-1.41) | 4.27 (3.96-8.87) and 4.35 (4.12-5.82) |
+| steps 4-6 ÷ settled, median over 10 wakes (range) | 1.34 (1.30-1.39) and 1.34 (1.26-1.36) | 1.31 (1.26-1.40) and 1.28 (1.11-1.35) |
+| cap at the 10 wakes | 12 throughout, in both | 12 throughout; 12, then 8 from the 4th wake |
+| settled ms a step | 2.75-3.02 and 2.81-2.96 | 2.52-2.75 and 2.38-2.77 |
+| settling, F ÷ O, paired median | 0.990 and 1.003 (last third 0.999, 1.011) | |
+
+- **Recovery: met in both builds** by the multi-sample measure. #278's miss was single steps: its 4th step alone reached
+  2.26. Keeping colours removes most of the wake step itself, about 3.5 ms against 11 ms.
+- **The remaining 1.3 is not colouring.** Steps 4-6 cost the same with colours kept or not. Steps 11-20 are cheaper,
+  presumably because the woken pile has come to rest; I did not measure what changed.
+- **Settled steps were 5-10% slower with colours kept** (2.75-3.02 against 2.38-2.77 ms). F's piles fell asleep later
+  (step 3,390 against 2,460), so that comparison is a different trajectory at the same cap, not a measured cost.
+- **Like for like, keeping colours costs about 9% a settled step.** Measured with `_lfl.ts` (scratch, not committed):
+  one pile settles asleep under F and is saved (`World.save`). Each of 10 rounds restores it into an F World and an O
+  World. O's colour words are set to none, which is what #278 leaves a sleeping body. Both are woken, and their steps
+  alternate, each timed to completion. The ratio is F ÷ O, the median over rounds of each round's step-median ratio:
+
+  | run | GPU | wake step | steps 2-3 | steps 4-6 | steps 11-20 | steps 21-30 |
+  |---|---|---|---|---|---|---|
+  | 1 | under load | 0.30 | 0.98 | 1.09 | 1.09 (0.80-1.31) | 1.09 |
+  | 2 | quiet | 0.27 | 0.94 | 1.09 | 1.10 (1.08-1.12) | 1.11 |
+  | 3 | quiet | 0.28 | 0.93 | 1.07 | 1.09 (1.06-1.13) | 1.10 |
+  | 4 | under load | 0.27 | 0.96 | 1.08 | 1.09 (1.02-1.11) | 1.10 |
+
+  The cause is the colouring. After 30 steps, F uses 7 colours and O uses 5, in every round, with no clashes and 4
+  Jones-Plassmann rounds in both. F keeps the colouring the pile fell asleep with, because `colorMark` recolours only
+  on a clash. O colours the woken pile from none and finds fewer colours. Each colour below the cap costs a dispatch
+  per iteration. The cap was 12 in both, except O's in two rounds (8).
+  So the wake step saves about 10 ms once, and each later step costs about 0.2 ms (2.5 against 2.3 ms) until the
+  colouring changes. I did not measure how long that lasts, or whether a World that never slept has the same 7.
+- **Cap and bit for bit: met.** Both STE-3738 tests pass.
+- **New test**: "a sleeping body keeps its colour, and one kept at or above a cap lowered since counts as none on
+  waking". It forces the cap to 2 below the kept colours. It fails without the cap check: a woken body keeps colour 2.
+
+**Composition cases** (`tests/sleeping-gpu-host.test.ts`): they need a second named rewrite, `KEEP_COLOURS`, of two
+more exact hunks in the no-sleep topology module. The lead authorised it, and a dated comment records that the
+three cases applied `UNCOLOURED_APART` alone before.
+
+Limits: one machine, one seeded pile. Steps 11-20 stand in for "settled".
+
 ## 2026-12-04 — `deepContacts` as a default: what the six tests measure; one launch from stored force, the rest chaos or round-off; the opt-in now steps bit for bit as the default where it does not act (STE-3739)
 
 Source: branch `ste-3739-evidence` from `main` at `1300009` (the new row, the round-off table, the six tests with the
@@ -641,6 +1000,10 @@ the working tree only, never committed, and both suites run.
 | 2,304 hulls on a heightfield | Deepest within 2 cm | 7.8 cm |
 | One-part compound sphere landing on a slab at 3 m/s | Follows the native sphere (spread 1.6e-5 m) | 1.4 cm away |
 | 200 ragdolls on stairs, with `bodyFrameInertia` | Anchor separation < 0.1 m | 0.132 m |
+
+Correction (2026-12-04, STE-3745): the last row's test is `hinges-scene.gpu.test.ts` at World defaults, without
+`bodyFrameInertia`. It broke both guards: anchor separation 0.132 m, and a hinge 3.83 rad (219.67°) past its limit
+(entry "Exact spin in contact scenes", above).
 
 The read-back decay is `ω² h / 8` of `|ω|` a second, a damping that grows with spin (a free
 body at 30 rad/s and 60 Hz is down to 14 rad/s after 1 s). These contact scenes have been relying on it. Before the default changes they need their own fix or an
