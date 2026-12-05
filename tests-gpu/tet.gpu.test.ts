@@ -128,8 +128,9 @@ async function particleDiff(gpu: GpuSolver3D, ref: Solver): Promise<number> {
 }
 
 gpuTest('tet: seeded single steps of a deformed cube, one tet inverted, match the CPU reference', async (device) => {
-  const { ref, tets } = referenceCube();
-  assert.ok(tets[0].volumeRatio() < 0, `the corner tet starts inverted (J ${tets[0].volumeRatio()})`);
+  const { ref, particles, tets } = referenceCube();
+  const corner = tets.find((t) => t.bodies.includes(particles[0]))!;
+  assert.ok(corner.volumeRatio() < 0, `the corner tet starts inverted (J ${corner.volumeRatio()})`);
   let frame = 0;
   let worst = 0;
   let worstOne = 0;
@@ -155,7 +156,7 @@ gpuTest('tet: seeded single steps of a deformed cube, one tet inverted, match th
     worst = Math.max(worst, pose);
     gpu.destroy();
   }
-  console.log(`tet parity: pose ≤ ${worstOne.toExponential(2)} m after one step, ≤ ${worst.toExponential(2)} m over two; corner tet J ${tets[0].volumeRatio().toFixed(4)} at frame ${frame}`);
+  console.log(`tet parity: pose ≤ ${worstOne.toExponential(2)} m after one step, ≤ ${worst.toExponential(2)} m over two; corner tet J ${corner.volumeRatio().toFixed(4)} at frame ${frame}`);
 });
 
 // World envelopes ---------------------------------------------------------------------------------
