@@ -2,6 +2,118 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — Preloaded joints: the static prediction is exact at step 1, but no variant meets the table: alone it drains through the warm start, kept through it a cut-back prediction slams the lightest body, and with the load floor a plastic joint stops yielding (STE-3755, reference only; parked, nothing ships)
+
+Source: the local hold branch `ste-3755-preload-joints`, on `main` at `f978350` plus #314 (`holdYield`, not yet on
+`main`). It is not pushed. Its three variants are commits `aa97732`, `a855269` (after `3bf69ab`) and `ef60365`, and
+this entry is `f3126f3` there. Reference only, M4 Max. The scene is `scripts/plastic-yield-energy.ts`'s, in tonnes
+and in kilograms, and `holdYield` is on in every row. Bounds are in that branch's `tests/preload-joints.test.ts`
+header, stated before each run. STE-3755 is parked here by lead decision. Nothing from the branch is on `main`: no
+`preloadJoints`, no reference `loadPenalty`, no test.
+
+**Idea A** (`Solver.preloadJoints`, `src/avbd3d/ref/preload.ts`; commit `aa97732`):
+- A joint's first warm start takes λ from statics on the joint graph: the force and the torque about its anchor that
+  hold up the bodies hanging beyond it.
+- The bodies beyond a joint come from a breadth-first spanning tree from ground.
+- A group with no joint to ground, or with a force other than a joint or a contact, keeps 0.
+- Each prediction is cut back to just below the joint's yield and fracture thresholds.
+- The prediction is exact. At step 1 the beam's λ_ang and λ_lin are 1.0000 × the load and the beam does not move.
+  On the cantilever chain the five joints' predicted torques are 45, 195.45, 346.8, 499.05 and 652.2 N·m; the last is
+  cut back to the yield, 442.8.
+
+**Option (1)** (commit `a855269`): a predicted row keeps its λ through the warm start while
+n·K·(1 − α)·|C0| < |λ|·(1 − αγ).
+- The left side is the most the step's dual updates can rebuild from the error the row starts with. The right side is
+  what the decay takes.
+- A row leaves this state for good at the first warm start where no axis meets the condition, or when it breaks.
+- My first build of it still wrote λ0/(αγ), so every prediction started 1.1% over its load. The fixed build is the
+  one measured here.
+
+**Option (2)** (commit `ef60365`): idea A with `Solver.loadPenalty` 2.
+- `Solver.loadPenalty` is the GPU's `joints.loadPenalty` floor, s·|λ|/(|g| dt²), ported to the reference.
+- 2 is the documented operating value, not chosen for this case.
+
+| Row (bound) | Default | A | Option (1) | Option (2) |
+|---|---|---|---|---|
+| (c) 1.25 × the load, tonnes, 1.2 / 0.1 m (< 1e-4) | 0.0064 / 0.0218 | 0 / **0.0036** | 0 / 0 | 0 / 0 |
+| (c), kg | 0.290 / 0.630 | **0.099 / 0.356** | 0 / 0 | 0 / 0 |
+| Held, 1.02 × the load, tonnes (< 1e-4) | 0.077 / 0.178 | **0.0039 / 0.0181** | 0 / 0 | 0 / 0 |
+| Held, kg | 0.685 / 0.944 | **0.399 / 0.685** | 0 / 0 | 0 / 0 |
+| (a) overload, tonnes (1.131 ± 0.02; rise ≤ 0.01 kJ) | 1.128 / 1.134 | 1.125 / 1.125 | 1.124 / 1.125 | **0.0078 / 0.107** |
+| (a), kg (rise ≤ 10 J) | 1.255 / 1.376 | **1.159 / 1.173** | 1.138 / **1.210**, rise **57.5 J** | **0.0078 / 0.107** |
+| (i) kg against tonnes, (c), held and (a) (≤ 0.005 rad) | missed | missed | missed in (a) | met (identical) |
+| (b) hits (0.300 ± 0.015) | tonnes met; kg 0.250–0.385 | as default, bit for bit | as default, bit for bit | as default, bit for bit |
+| Loop: no bend after step 1; < 1e-4 over 120 frames | 0; 0 | **1.2e-4**; **8.1e-4** (kg **0.032**) | **1.2e-4**; **8.4e-4** (kg **0.042**) | **2.9e-5**; 8.6e-5 (kg **2.2e-4**) |
+| Cut loose: tip ≤ 1 mm above level | never above level (sags 11 / 380 mm) | — | **3.2 / 93 mm** | 5e-8 m |
+| `tests/joints.test.ts` forced on (maxBend pin declared) | 19 / 19 | 15 / 19 (maxBend 11.7°) | 15 / 19 (maxBend 0°) | 13 / 19 (maxBend 0°) |
+
+Missed rows are in bold. In the cut-loose row, a dash means not run: the row was added after A's run.
+
+Notes on the table:
+- **Unexpected `joints.test.ts` failures with A and with (1):**
+  - The plastic hinge swings 116.8° (ideal 82.8°).
+  - breakBend tears at 88.9° (limit 34.4°).
+  - Plastic Beam medium bends 45.1° (A) and 46.6° (1) (window 12–40°).
+- **Unexpected `joints.test.ts` failures with (2):**
+  - The swing reaches only 19.4°.
+  - breakBend never breaks.
+  - Plastic Beam medium bends 1.2°.
+  - "Past its yield a joint bends" fails, and so does the short-way-round quaternion test. That test has no yield; the
+    floor changes its trajectory.
+- **The maxBend pin:** my written expectation for it (under 1° with A) was wrong for A, which read 11.7°. It held for
+  (1) and (2).
+
+**What each variant shows.**
+- **A drains.** From step 2 the warm start scales λ by αγ. At the floor penalty (K = 1) the dual cannot rebuild it,
+  so the beam sags, the ramp catches it late, and λ overshoots to the yield. The beam's λ is 0.946 × the load at step 6
+  and 0.886 at step 12; in kg it reaches the yield (1.25 × the load) by step 120.
+- **(1) fixes the drain.** Below the yield it holds in both units.
+- **(1) and A both slam the lightest body when a prediction is cut back.** On the cantilever chain the root's 652 N·m
+  is cut to its 442.8 N·m yield. The 209 N·m deficit lands on the 0.09 kg link next to it, which every row at K = 1
+  holds only softly. The first iterate of step 1 throws that link about 89°.
+  - In the breakBend case, the first dual update yields there and tears at once: step 1, iteration 0, bend 88.9°.
+    Without the option it tears at step 61 at 34.5°.
+  - In the swing, the link rebounds to −2.44° (bent up) and then falls faster than the default.
+- **(1) keeps a stale λ when the load goes.** Kept λ is what forgets slowly: when the load is removed the beam springs
+  up on the force it was carrying (cut loose).
+- **(2) makes K far larger than the beam's I/dt².** The floor stiffens every carried row: r ≈ 30 on the 1.2 m wall.
+  - Before the run I expected (a) to overshoot. It does the opposite: the primal force K·C + λ, which is not capped,
+    holds the beam, and a plastic joint barely yields (0.0078 rad).
+  - Kilograms and tonnes become identical, because the floor scales with the load, and cut loose is met.
+- **None meets the table.** The kg hit (b) is untouched by all three variants (no static load), as declared before
+  the runs.
+
+**A retraction.** Before the probe, from reading alone, I put the unexpected chain failures down to the drain. That
+was wrong. Specifically: breakBend tearing at 88.9° was explained as a pose lagging 54.5° behind a rest that had not
+yielded across steps. The probe (break step and bend at each dual update of step 1, with and without the option) shows
+the cut-back slam instead. The joint tears at step 1, iteration 0, at 88.9°; without the option it tears at step 61,
+at 34.5°. The swing's step-1 rebound to −2.44° is the same slam.
+
+**Open ideas, not tried.** Both reach into STE-3753's uncapped primal, which is why the work stopped here rather than
+take a fourth round:
+- **A cut-back prediction that accounts for its deficit.** When a joint's prediction is cut back, the bodies beyond it
+  accelerate as one about it, at the deficit over their moment of inertia about the joint. The joints beyond it would
+  then be predicted for that motion (static loads less the inertial ones), so the deficit is spread over the subtree
+  and not left on the lightest body next to the joint.
+- **The load floor with the primal force capped at the yield.** This is option (2) with STE-3753's option A (clamp
+  K·C + λ while a row yields). Option (2) stopped plastic joints from yielding only because the uncapped primal held
+  them.
+
+**breakBend is measured on the rest (2026-12-05).**
+- A joint's bend is the turn from the rest it started with to the rest it holds. The rest moves only when the joint
+  yields. Both rest moves are followed by the break test in the same dual update (`Joint.updateDual`; with
+  `holdYield`, the hold branch as well as the yield branch). So a joint passes `breakBend` by at most one rest move.
+- One rest move can be large, though. It books every turn the pose made since the last yield: within a single
+  iterate, as in the chain above (0 to 88.9° in iteration 0 of step 1), or across iterations and steps in which the
+  row stays below its yield while the pose runs on. I described the second case after A's run but have not observed
+  it; every observed overrun was the first.
+
+A guard is proposed here and not built: test the pose's turn from `restStart`, the rest the row would take if it
+yielded now, beside the rest's own turn. The break would then fire in the dual update where the pose first passes the
+limit, even with no yield. It would not split a single iterate's jump (the chain's 89°, which already breaks in the
+same dual update). It would cut the second case's overrun to one dual update's turn. It costs a rotation difference in
+each dual update of a joint with a finite `breakBend`. On the GPU that is the fracture test in `dualJoint`.
+
 ## 2026-12-05 — CCD cost on a quiet GPU: the turn check (#293) costs 2.0% a step while the box pour falls and 0.8% on the mesh pour; the mover turn (#296) adds 0.3 points falling (within the A/A control), and its settled rows differ because each arm settles its own pile (STE-3746)
 
 Source: the quiet-slot runner (`scripts/quiet-slot.ts`) on `main` at `fa8b99e`, invocation 1 of 3. The JSON is

@@ -215,3 +215,4 @@ removes it.
   cleared at the step's warm start. Where that bit would live in the record is not checked.
 - (g) `breakOnPull` forced on.
 - (h) the collapse bench with a current scene: its fixed joints have no yields.
+- Update 2026-12-05 (STE-3755): a slack start predicted from statics on the joint graph was tried in the reference in three variants, and none met the bounds; parked (FINDINGS 2026-12-05 "Preloaded joints").
