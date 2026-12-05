@@ -82,6 +82,22 @@ import type { SleepParams } from '../ref/sleep.ts';
 
 export { PHASES, type StepProfile };
 
+/**
+ * GpuSolver3D.patchBody's options form (2026-12-05, STE-3757): the positional flags by name. Each is what the
+ * positional parameter it names was; an omitted one takes that parameter's default.
+ */
+export interface PatchBodyOptions {
+  /** The positional `fixed` (default false): the mass or fixedness changed, so also write mass and moments and
+   * refresh radii and colour. */
+  mass?: boolean;
+  /** The positional `marker` (default true): the body's contacts start afresh next step (sets the dirty lifecycle
+   * flag, so the next collision keeps no contact history for it). */
+  freshContacts?: boolean;
+  /** The positional `writeStart` (default true): a patched position or rotation is also written as the step-start
+   * pose (a teleport); false for the end of a motion the solver performed. */
+  writeStart?: boolean;
+}
+
 /** Options for an explicitly managed substep sequence. */
 export interface GpuStepOptions {
   /**
@@ -2031,8 +2047,22 @@ ${particleArgs}    ` }),
    * performed (a kinematic body landing on its target after sliding there): the step-start pose stays the one this
    * step's warm start wrote, so the body is drawn blended across that step. No solver pass reads the step-start pose
    * before the next step's warm start rewrites it, so the choice changes drawing and readbacks only, not the physics.
+   *
+   * Options form (2026-12-05, STE-3757): the fourth argument may instead be a PatchBodyOptions object, `{ mass,
+   * freshContacts, writeStart }`, the positional `fixed`, `marker` and `writeStart` by name, with the same defaults
+   * (`{}` is the same as passing none). An undefined fourth argument is the positional form with today's defaults.
+   * Any other fourth argument that is neither an object nor a boolean (null, a number) throws a TypeError.
    */
-  patchBody(index: number, fields: ReadonlySet<BodyField>, body: Rigid, fixed = false, marker = true, writeStart = true): void {
+  patchBody(index: number, fields: ReadonlySet<BodyField>, body: Rigid, options?: PatchBodyOptions): void;
+  patchBody(index: number, fields: ReadonlySet<BodyField>, body: Rigid, fixed?: boolean, marker?: boolean, writeStart?: boolean): void;
+  patchBody(index: number, fields: ReadonlySet<BodyField>, body: Rigid, fixedOrOptions: boolean | PatchBodyOptions = false, markerArg = true, writeStartArg = true): void {
+    if (typeof fixedOrOptions !== 'boolean' && (typeof fixedOrOptions !== 'object' || fixedOrOptions === null)) {
+      throw new TypeError(`GpuSolver3D.patchBody: the fourth argument must be a boolean (fixed) or an options object ({ mass, freshContacts, writeStart }), not ${fixedOrOptions === null ? 'null' : typeof fixedOrOptions}`);
+    }
+    const options = typeof fixedOrOptions === 'object' ? fixedOrOptions : null;
+    const fixed = options ? options.mass ?? false : fixedOrOptions;
+    const marker = options ? options.freshContacts ?? true : markerArg;
+    const writeStart = options ? options.writeStart ?? true : writeStartArg;
     const f = new Float32Array(BODY_FLOATS);
     const info = this.pack(body, f, 0, this.bodies[index]?.hull, this.bodies[index]);
     const write = (offset: number, count: number) => this.device.queue.writeBuffer(this.bodyBuffer, (index * BODY_FLOATS + offset) * 4, f, offset, count);
