@@ -136,6 +136,7 @@ The pattern is the bending variant's: named rewrites, each failing loudly if its
   - **Correction (2026-12-05, STE-3658, the soft-body roadmap; lead accepted).** The own-block force above is wrong: `(β/dt) · H_ii Δx_i` resists each corner's own motion, so it damps a rigid translation, which Rayleigh damping must never do (the cloth API promises it). Nor is it what distance and bending do: a distance row's force is −β k (n·(v_a − v_b)) and bending's −β k c K_i Σ K_l v_l, both over all the element's ends.
   - The tet's force on corner `i` must be `−β Σ_l H_il v_l` (v_l = Δx_l / dt), zero for a translation because Σ_l H_il = 0. The Hessian still gains `(β/dt) · H_ii`.
   - The off-diagonal blocks `H_il` are not computed today. Proposed: the Gauss–Newton blocks `V₀(μ (g_i·g_l) I + λ d_i d_lᵀ)`, without the `(J − α)` curvature term: symmetric, and translation-invariant exactly.
+  - **Withdrawn (2026-12-05, STE-3658; lead approved).** The Gauss–Newton blocks damp a rigidly spinning, unstretched cube: the dropped term is what cancels the μ term's response to rotation (at rest λ(J − α) = −μ), and the torque per tet is −2βμV₀ω. Built instead: strain-rate damping (§8, item 2), in the reference `TetElement` (`damping`).
   - The CPU reference (`TetElement`, "No damping yet") comes first: opt-in `damping` β with the oracle unchanged at 0, a finite-difference test of the force, and a one-tet oscillator whose added damping ratio matches backward Euler's prediction. Bounds are in the roadmap note (lead thread, 2026-12-05).
 - **Precision.** Particles far from the origin already use the position-precision variant (the default with bending, `wgsl-damping.ts:13-16`). `F` built from edge vectors `x_l − x_0`, as `bendS` does (`wgsl-bending.ts:31-39`), keeps f32 from cancelling metre-scale positions.
 
@@ -275,3 +276,30 @@ Smallest first; each is its own PR; defaults byte-identical throughout.
 | 5 | Mesh input | **Lattice mesher in the library; `{ positions, tets }` for anything else**; no tetrahedraliser dependency |
 | 6 | First slice | **CPU reference element and its tests only** (§5.1) |
 | 7 | Demo | **Jelly pour, about 1,000 cubes**, 2,000+ after measurement |
+
+## 8. Roadmap after slice 3 (2026-12-05, STE-3658; order and bounds lead-accepted)
+
+Slice 3 shipped tet contact (#319) and the jelly pour page; `TetMesh` (#322) is item 1's first step. The order:
+
+1. **Rendering.** Step one, `TetMesh` (the tets' boundary faces drawn from the particles), is built; not yet seen in a
+   browser. Step two: a visual mesh embedded in the tets by barycentric weights. Split normals wait until someone
+   has seen the page.
+2. **Damping** (corrected 2026-12-05). Not Rayleigh on the Hessian: the Gauss–Newton blocks damp rigid spin (a 0.1 m,
+   1 kg cube's at 46,154·β per second: an 11 ms e-folding at β = 2 ms), and the full Hessian damps a stressed body's
+   spin and is indefinite under compression. Built in the CPU reference: strain-rate (Kelvin–Voigt) damping, the
+   gradient of Φ = (βV₀/dt)[μ|ΔE|² + λ_L/2 (tr ΔE)²], ΔE = ½(FᵀF − F⁻ᵀF⁻): zero for any rigid motion of a step,
+   Rayleigh (β times the stiffness) about rest, no net force or torque. Its block's geometric term is stamped by
+   magnitude for now; |γ| against signed against none is a decision before the GPU slice (it sets how far the
+   solve leaks momentum: FINDINGS 2026-12-05). For the GPU slice: β in `restStart.z` (`J_TET_DAMPING`, as distance
+   and bending damping), x⁻ from `initialPos`, and **ΔC formed from the displacement gradients H and H⁻, not from
+   FᵀF − F⁻ᵀF⁻**, so f32 does not cancel it near identity. Off in the VBD comparison mode, as distance and bending.
+3. **Attachments.** `attach` already takes any particle; to prove with bounds (a cube hung by its top layer, a cube
+   ball-jointed to a dynamic box, a skinned layer on a bending two-bone group). Known gap: a particle attached to a
+   `Body` by a ball joint does not collide with that body (its joint's no-collide entry), but a `'pin'` to a bone's
+   `Target`, a world point and a `Skin` attachment make no entry, so a particle pinned to a bone's target still
+   collides with that bone's proxy body (`world.ts` attachment flush; `solver.ts` `noCollide` returns for a < 0).
+4. **Painted softness per tet** (Steven, 2026-12-03): each record already holds its own μ and λ; a per-particle paint,
+   each tet the mean of its corners, and `repaint` rewriting μ and λ in place.
+5. **Arbitrary tet meshes.** `addTets` takes any positively oriented list; missing are quality reporting, an
+   optional orientation repair, a measured colour count on irregular meshes, a mass helper and a scene-spec
+   element. No tetrahedraliser (TetGen, fTetWild) in this repo: a `.node`/`.ele` reader and a voxel path at most.

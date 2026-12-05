@@ -31,6 +31,12 @@ const c1 = vec3();
 const c2 = vec3();
 const g = vec3();
 const d = vec3();
+const q0 = vec3();
+const q1 = vec3();
+const q2 = vec3();
+const y = vec3();
+const fg = vec3();
+const strain = new Float64Array(9);
 
 /**
  * One linear tetrahedron on particles x0..x3, with the Stable Neo-Hookean energy without its origin
@@ -52,7 +58,20 @@ const d = vec3();
  * for μ, λ ≥ 0 whatever F is, inverted or flat (docs/SOFT_BODY_DESIGN.md §1.3).
  *
  * In AVBD terms it is an energy element: no λ, no penalty, no ramp, no dual update (§1.4). The VBD
- * comparison mode leaves it as it is (it is a VBD element). No damping yet.
+ * comparison mode leaves it as it is (it is a VBD element).
+ *
+ * Opt-in damping (`damping` β in seconds > 0; STE-3658, 2026-12-05, docs/SOFT_BODY_DESIGN.md "Roadmap after
+ * slice 3", item 2): strain-rate (Kelvin–Voigt) damping, the gradient of the dissipation
+ *   Φ = (β V₀ / dt) [ μ |ΔE|² + λ_L/2 (tr ΔE)² ],  ΔE = ½(FᵀF − F⁻ᵀF⁻),  λ_L = λ − μ (≥ 0 for ν ≥ 0),
+ * with F⁻ the deformation at the step's start (x⁻). Corner i's force is ∂Φ/∂x_i = (β V₀/dt) F S′ g_i,
+ * S′ = 2μ ΔE + λ_L tr(ΔE) I: zero for any rigid motion of the step (translation, and rotation of any angle,
+ * stretched or not, since FᵀF is unchanged), with no net force or torque (S′ symmetric). About rest it is
+ * Rayleigh damping, β times the stiffness (S′/dt is the linearised stress of the strain rate). Its exact
+ * block is (β V₀/dt) [μ |g_i|² F Fᵀ + λ (F g_i)(F g_i)ᵀ + (g_iᵀ S′ g_i) I]; the stamp takes |g_iᵀ S′ g_i| for the
+ * last term (as DistanceConstraint's damping joins its geometric stiffness by magnitude), so it stays positive
+ * semi-definite. Not in the VBD comparison mode (as distance and bending damping). Default 0: none, and every
+ * result is what it was without the field. Rayleigh damping on the Hessian's Gauss–Newton blocks was
+ * withdrawn: it damps a rigidly spinning cube (docs/FINDINGS.md 2026-12-05).
  */
 export class TetElement extends Force {
   readonly bodyC: Rigid;
@@ -66,6 +85,8 @@ export class TetElement extends Force {
   /** μ and λ of the energy (Pa); see `snhParameters`. */
   mu: number;
   lambda: number;
+  /** Strain-rate damping β (s; 0: none): see the class comment. */
+  damping = 0;
 
   constructor(solver: Solver, x0: Rigid, x1: Rigid, x2: Rigid, x3: Rigid, material: { mu: number; lambda: number }) {
     const bodies = [x0, x1, x2, x3];
@@ -186,6 +207,66 @@ export class TetElement extends Force {
     }
   }
 
+  /** ΔE = ½(FᵀF − F⁻ᵀF⁻) into `strain` (row-major, symmetric), F's columns left in c0..c2 (scratch). */
+  private strainChange(strain: Float64Array): void {
+    const [x0, x1, x2, x3] = this.bodies;
+    const p0 = x0.initialLin;
+    const B = this.restInverse;
+    // F⁻'s columns from the step-start edges
+    for (let r = 0; r < 3; r++) {
+      d1[r] = x1.initialLin[r] - p0[r];
+      d2[r] = x2.initialLin[r] - p0[r];
+      d3[r] = x3.initialLin[r] - p0[r];
+    }
+    for (let r = 0; r < 3; r++) {
+      q0[r] = d1[r] * B[0] + d2[r] * B[3] + d3[r] * B[6];
+      q1[r] = d1[r] * B[1] + d2[r] * B[4] + d3[r] * B[7];
+      q2[r] = d1[r] * B[2] + d2[r] * B[5] + d3[r] * B[8];
+    }
+    this.deformation();
+    const now = [c0, c1, c2];
+    const before = [q0, q1, q2];
+    for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) strain[3 * a + b] = 0.5 * (dot(now[a], now[b]) - dot(before[a], before[b]));
+  }
+
+  /** Φ at the current positions (J): the dissipation whose gradient is the damping force. 0 without damping. */
+  dissipation(): number {
+    if (!(this.damping > 0)) return 0;
+    this.strainChange(strain);
+    let sq = 0;
+    for (let k = 0; k < 9; k++) sq += strain[k] * strain[k];
+    const tr = strain[0] + strain[4] + strain[8];
+    return ((this.damping * this.restVolume) / this.solver.dt) * (this.mu * sq + 0.5 * (this.lambda - this.mu) * tr * tr);
+  }
+
+  /**
+   * Particle `corner`'s damping force ∂Φ/∂x_i (into `grad`) and block (into `hess`, row-major): the stamp, with
+   * |g_iᵀ S′ g_i| in the last term, or with `exact` its signed value (the derivative of the force).
+   */
+  dampingBlock(corner: number, grad: V3, hess: Float64Array, exact = false): void {
+    this.strainChange(strain);
+    const B = this.restInverse;
+    if (corner === 0) for (let k = 0; k < 3; k++) g[k] = -(B[k] + B[3 + k] + B[6 + k]);
+    else for (let k = 0; k < 3; k++) g[k] = B[(corner - 1) * 3 + k];
+    const w = (this.damping * this.restVolume) / this.solver.dt;
+    const lambdaL = this.lambda - this.mu;
+    const tr = strain[0] + strain[4] + strain[8];
+    // y = S′ g, S′ = 2μ ΔE + λ_L tr(ΔE) I; the force is w F y, F y = Σ_k c_k y_k
+    for (let a = 0; a < 3; a++) y[a] = 2 * this.mu * (strain[3 * a] * g[0] + strain[3 * a + 1] * g[1] + strain[3 * a + 2] * g[2]) + lambdaL * tr * g[a];
+    for (let r = 0; r < 3; r++) grad[r] = w * (c0[r] * y[0] + c1[r] * y[1] + c2[r] * y[2]);
+    // F g, F Fᵀ and gᵀ S′ g
+    for (let r = 0; r < 3; r++) fg[r] = c0[r] * g[0] + c1[r] * g[1] + c2[r] * g[2];
+    const geometric = dot(g, y);
+    const iso = w * (exact ? geometric : Math.abs(geometric));
+    const gg = this.mu * dot(g, g);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        const ffT = c0[r] * c0[c] + c1[r] * c1[c] + c2[r] * c2[c];
+        hess[r * 3 + c] = w * (gg * ffT + this.lambda * (fg[r] * fg[c])) + (r === c ? iso : 0);
+      }
+    }
+  }
+
   initialize(): boolean {
     return true;
   }
@@ -195,6 +276,11 @@ export class TetElement extends Force {
     this.block(corner, grad, hess);
     for (let i = 0; i < 9; i++) sys.lhsLin[i] += hess[i];
     for (let i = 0; i < 3; i++) sys.rhsLin[i] += grad[i];
+    if (this.damping > 0 && !this.solver.vbd) {
+      this.dampingBlock(corner, grad, hess);
+      for (let i = 0; i < 9; i++) sys.lhsLin[i] += hess[i];
+      for (let i = 0; i < 3; i++) sys.rhsLin[i] += grad[i];
+    }
   }
 
   updateDual(): void {}

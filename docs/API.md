@@ -49,6 +49,7 @@ flowchart TD
   Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
   Solver --> SDF
   Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
+  Solver -. "opt-in gridLevels 'median', 2026-12-05 STE-3757 (branch ste-3757-grid-levels): uploadStatics picks the fine grid level from the median moving radius; params only, no module changes" .-> Collision
   Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
   Commands -. "WorldOptions.particleIterations, 2026-12-04 STE-3653: split duals compiled at the first unequal step" .-> Solve
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
@@ -1169,7 +1170,7 @@ device, settings and provenance must accompany performance claims.
 | `src/lib/skeleton-binding.ts` | Skeleton binding (D2-6, STE-3655, 2026-12-03): `SkeletonBinding` (`World.bindSkeleton`), bound bones to a target group, capsule/sphere/box proxies driven by their bones, pins and attachments of particles to bones or to a SkinnedMesh's skin weights remapped to the bound targets; public World API only |
 | `src/lib/cloth.ts`, `cloth-topology.ts` | Cloth (D3-1, STE-3653, 2026-12-03): `World.addCloth` and the `Cloth` handle (`cloth.ts`: option checks, painted attributes, masses, constraint groups, pins, `repaint`), and the pure host extraction behind it (`cloth-topology.ts`: weld, degenerate triangles, edges, hinges and bend pairs, area, one-rings for normals); public World API only, no solver, WGSL, buffer or descriptor row. Since D3-4 (2026-12-03) `bending` makes `World.addBending` elements on the hinges (`ClothBending` groups); the bending record, its WGSL variants (`avbd3d/gpu/wgsl-bending.ts`) and the CPU reference (`avbd3d/ref/bending.ts`) are the solver's. Since D3-5 (2026-12-04) `aero` makes `World.addAero` elements on the triangles (`cloth.aero`); the record, `avbd3d/gpu/wgsl-aero.ts` and `avbd3d/ref/aero.ts` are the solver's. Since D3-6 (2026-12-04) `damping` passes Rayleigh damping to its finite distance groups and bending groups; the record word, `avbd3d/gpu/wgsl-damping.ts` and the reference's `damping` fields are the solver's. Since 2026-12-04 (STE-3653) `tethers` makes one strain-limited `addDistanceConstraints` group from the anchors (`cloth.tethers`), its pairs from `cloth-tethers.ts` (a multi-source shortest path over the edges, host side, plain arrays); no solver change |
 | `src/avbd3d/ref/hinge.ts`, the hinge text of `src/avbd3d/gpu/wgsl-solve.ts` | Hinges (STE-3336/3337/3338, 2026-12-03): the reference `Hinge` (opt-in: the oracle's forces are untouched) and the GPU variant it validates; `examples/hinges-scene.ts` (20-link chain, 200 ragdolls on stairs) through `World` |
-| `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package |
+| `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package. Since 2026-12-05 (branch `ste-3658-tet-damping`) opt-in `TetElement.damping` β: strain-rate (Kelvin–Voigt) damping, reference only (no World option or GPU term yet), validated by `tests/tet-damping-ref.test.ts` (SOFT_BODY_DESIGN §8 item 2) |
 | `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts` |
 | `World.addTets({ collide })`, `tetExclusions` (`src/lib/world.ts`), `particlePairMarginFraction` (`wgsl-particle-margin.ts`) | Tet contact (D5 slice 3, STE-3658, 2026-12-05): colliding tet bodies through the self-collision broadphase, the pairs sharing a tet kept apart through `excludeParticlePairs` (tied to the tet's slot), and the opt-in pair margin; validated by `tests/tet-contact.test.ts`, `tests-gpu/tet-contact.gpu.test.ts` and `tests/particle-margin-variant.test.ts`; the exclusions' cost in `scripts/tet-measure.ts exclusions`; page `examples/jelly-pour.html` (`jelly-pour-scene.ts`) |
 | `src/lib/tet-surface.ts`, `src/lib/mesh.ts` `TetMesh`, `tetGeometry` | Tet bodies drawn (STE-3658, 2026-12-05, soft-body roadmap item 1 step one): `tetSurface` (boundary faces of any tet list, wound outward) and `TetMesh` (one mesh for any number of `TetElements`, each surface particle placed at its slot in the vertex shader, one-ring normals as `ClothMesh`'s, optional `offset` along the normal); validated by `tests/tet-mesh.test.ts`; used by `examples/jelly-pour.html` |
@@ -2093,6 +2094,43 @@ about what colouring afresh finds. Jones-Plassmann's order and the pending test 
   counts are exact, times indicative): settled step time ÷ the default 0.73 on the jointed drop, 0.92 on ragdolls on
   cloth 24k, 0.96 to 1.02 elsewhere; FINDINGS has the table, the bounds and the traces. Not measured on the M1,
   M1 Pro or GTX 1080. Stays opt-in.
+
+### Grid levels (opt-in) — 2026-12-05, STE-3757
+
+```ts
+const world = await World.create({ device, maxBodies, gridLevels: 'median' });
+// on the solver: new GpuSolver3D(device, ref, { gridLevels: 'median' }); 3D only. Default 'largest'.
+```
+
+Source: `main` at `6631fce` plus the `ste-3757-grid-levels` branch. The 3D broadphase sorts bodies by radius when a
+radius or a mass changes (`uploadStatics`, [`radii.ts`](../src/avbd3d/gpu/radii.ts)):
+
+- **Large bodies.** Bodies above 2 × the median radius are tested against every body, up to the 64 largest
+  (`LARGE_FACTOR`, `MAX_LARGE`). Fixed bodies and particles count in that median and among the 64: a ground counts.
+  With more than 64 above it, the largest left is small and sizes the grid's cells (2 × its radius).
+- **Two levels.** The grid has a fine level with smaller cells for the bodies up to a radius bound; the rest of the
+  small bodies are in the cells above, and each body probes its own level and the coarser one. By default
+  (`'largest'`) the bound is 2 × the moving bodies' own largest small radius, so with more than 64 large movers the
+  largest left sets it too and there is one level. A building whose 72 slabs are left among 1,836 pieces puts every
+  piece in 5.66 m cells (about 30 bodies a cell).
+- **`'median'`.** The bound is 2 × the median radius of the bodies with mass (`fineLevel` in `radii.ts`), so the
+  pieces get a fine level (1.34 m cells) and only the slabs stay in the coarse one. The large-body list and the coarse
+  cells are the default's. Particles count in that median too: many particles with a few rigid bodies put the
+  particles alone in the fine level. Fixed bodies do not.
+- **When it does nothing.** No useful split means the default's levels exactly: when the largest radius up to the
+  bound is not under half the largest small radius (one size; a few small bodies among many large ones).
+- **What changes.** Three host-written words of the params (`fineGrid.xyz`: the fine cell, its radius bound, whether
+  a moving body is in the coarse level), which the broadphase already reads each step. No module, binding, buffer,
+  pass or dispatch changes; absent or `'largest'`, every write is the default's (`tests/grid-levels.test.ts`, on a
+  recording device). Re-picked whenever a radius or a mass changes (bodies added, removed, resized, fixed or freed),
+  not when a joint breaks or a body sleeps.
+- **The same pairs.** Every pair of the default is found, so contacts and bodies are too: equal to the bit at every
+  step for 300 steps on the collapse building standing, a 2,000-box pile, a mixed-size pour and the compounds pour,
+  though the pair buffers are written in another order (`scripts/grid-levels.ts`; `tests-gpu/grid-levels-median.gpu.test.ts`
+  for 120 steps of a smaller pour).
+- **Measured** on the M4 Max only, at load 23-34 in two runs (`scripts/step-fixed-cost.ts grid`, interleaved, ratios; the same in both): the
+  collapse's collision GPU time 0.50× the default's and its step 0.82×; the three box piles 1.00× (no split). Not
+  measured on the M1, M1 Pro or GTX 1080. Opt-in.
 
 ### Gyroscopic midpoint (opt-in) — 2026-12-04, STE-3696 follow-on
 
@@ -3487,6 +3525,9 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
     (`particleMarginFraction` changes that), and a body landing faster than about one radius a step sinks in on
     impact (no particle CCD): a 5 cm drop of 8.3 mm particles reaches 9.9 mm into a box before settling.
   - Bodies collide with each other only with `collide` ([Tet contact](#tet-contact-d5-slice-3-2026-12-05-ste-3658)).
+  - No damping on the World yet. The CPU reference has strain-rate damping (`TetElement.damping`, 2026-12-05):
+    with it on, a body keeps whatever rigid motion the solve leaks, since that damping never damps rigid motion
+    ([FINDINGS](FINDINGS.md) 2026-12-05; the leak itself is STE-3758).
   - Cost (indicative, not yet measured on a quiet GPU): in a 60 Hz frame of two 120 Hz steps, about 1,000 cubes of
     64 particles at 10 iterations and 128 to 256 at 20 fit in 16 ms on an M4 Max ([FINDINGS](FINDINGS.md); no M1 or
     GTX 1080 figure).

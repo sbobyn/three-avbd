@@ -54,6 +54,133 @@ arrival and the next warm start, and collision and sensors read only its flags w
 Not measured: any frame time or cost (two fewer buffer writes per arrival under the option); nothing on the M1 or
 GTX 1080.
 
+## 2026-12-05 — Grid levels from the median moving radius: the collapse building's collision 0.50× and its step 0.82×, with the default's pairs, contacts and bodies to the bit at every step (STE-3757, opt-in `gridLevels: 'median'`)
+
+Source: branch `ste-3757-grid-levels` from `main` at `6631fce`. Ranked change 1 of the entry below, built as stated in
+the design note: `GpuSolverOptions.gridLevels` and `WorldOptions.gridLevels`, `'largest'` (the default) or `'median'`.
+- **The rule.** The fine grid level's bound is 2 × the median radius of the bodies with mass (`fineLevel`, `radii.ts`)
+  instead of 2 × their largest small radius. The 64-large limit, the large-body list, the coarse cells and the split
+  guard are the default's. Only three host-written params words change (`fineGrid.xyz`); no module, binding, buffer or
+  dispatch. Absent or `'largest'`, every write is the default's (`tests/grid-levels.test.ts`, recording device).
+- **The question by reading: does the large-body rule count fixed bodies?** Yes. `largestSmall` runs over every body
+  and particle, fixed ones included: the ground is in the median that sets the large threshold and is one of the 64.
+  In the collapse that is 72 slabs + the ground = 73 above 2 × the median, so the slabs stay small and size the cells.
+  With 9 slabs removed (three-destruction's M1 Pro run), 63 slabs + the ground = 64: all of them become large and the
+  cells shrink to the pieces'. The fine level's median (both rules) counts only bodies with mass: no ground.
+
+**The same pairs, and the same bits** (`scripts/grid-levels.ts`, 300 steps, storage sized for the worst case, no adapt,
+no overflow in any run). Counts equal at every step and the state hash (bodies, and joints where there are any) equal
+at every step, in each scene:
+
+| Scene | levels, default → `'median'` (fine / coarse cells) | peak pairs | counts equal | states equal |
+|---|---|---|---|---|
+| collapse building, standing (1,909 bodies, 3,954 joints, 7 iterations) | 5.663 / 5.663 → 1.336 / 5.663 m | 4,521 | 300 / 300 | 300 / 300 |
+| 2,000-box pile (7 iterations) | 2.022 / 2.022, no split | 4,871 | 300 / 300 | 300 / 300 |
+| mixed pour: 1,500 boxes of 0.3-0.5 m onto 150 of 1.5-2.5 m (7 iterations) | 3.640 / 3.640 → 0.865 / 3.640 m | 1,965 | 300 / 300 | 300 / 300 |
+| compounds pour of 2,000 (World, 10 iterations) | 1.480 / 1.480, no split | (manifolds 5,608) | 300 / 300 | 300 / 300 |
+
+- **Pair order does not reach the state.** At steps 100, 200 and 300 the sorted pair sets were equal and the buffers
+  written in another order, in every rigid scene, the pile included (its params are identical, so that is the atomics'
+  order alone). As the solver documents, a run without overflow is the same bits every time.
+- The compounds World reads 0 in the pair counter after its steps (its manifolds and contacts are counted); it is
+  compared on those and the state. Neither of the two scenes without a split exercises the option; they check it does
+  nothing there.
+- `tests-gpu/grid-levels-median.gpu.test.ts` (committed): a smaller mixed pour (400 + 72), 120 steps, counts and body
+  hash equal at every step. Run 5 times: passed 5 of 5.
+
+**Time** (`scripts/step-fixed-cost.ts grid`, 7 iterations, `bodyCapacity` 16384, interleaved, ratios; two runs at load
+23-34, no other GPU jobs, the same in both):
+
+| Scene | step, `'median'` ÷ default | collision GPU, ÷ default |
+|---|---|---|
+| collapse | 0.82, 0.82 | 0.852 / 1.704 = 0.50, 0.50 |
+| pile500 | 1.00, 1.00 (0.980 / 0.979, 0.984 / 0.987 ms) | no split |
+| pile | 1.00, 1.00 (1.282 / 1.286, 1.291 / 1.287 ms) | no split |
+| pile8000 | 1.00, 1.00 (1.638 / 1.637, 1.628 / 1.628 ms) | no split |
+
+Bounds stated before building: collapse collision at most 0.6× and step at most 0.9× (met); no scene slower by more
+than 2% (largest +0.3%, a scene whose params are identical). The GPU phase times move by one tick of the timer (65.5 µs)
+where nothing changed.
+
+**Held steps: the stated bound (0 held steps in the compound scene) was missed and is recorded as missed** (lead's ruling, 2026-12-05; the bound is not reworded). The fixed-storage runs above overflow 0 times. The compounds pour in a World as its page makes it
+(adaptive storage, the default guard, read every 10 steps): 8 held steps under both rules, the same 8 (the pour
+outgrows its starting storage between reads; the option does not split there). With storage started at 16 pairs and
+64 contacts a body: 0 under both.
+
+**Particles and cloth, the option forced on** (a local edit, not committed): the 15 GPU test files with particles,
+cloth or tets pass, 76 of 76. Three of them split under `'median'` where the default does not (the cape crowd,
+ragdolls on cloth, the tablecloth: the particles become the fine level); the rest have no useful split.
+
+**Not shown.** No M1, M1 Pro or GTX 1080 numbers. three-destruction's own scene runs with destruction (impulses,
+joints breaking); only the standing building was compared here. The ranked change 1 risk below ("mixed-size
+trajectories move") did not happen: the trajectories are bit-identical.
+
+## 2026-12-05 — Tet damping in the CPU reference: Rayleigh on the Gauss–Newton blocks withdrawn (it damps rigid spin); strain-rate damping built and checked; D6 and D8 compressed missed, from the solve's convergence, not the force (STE-3658, roadmap item 2)
+
+Source: branch `ste-3658-tet-damping` from `main` at `58db4b9`. CPU reference only (`src/avbd3d/ref/tet.ts`,
+`TetElement.damping`); nothing on the GPU or the World. Test: `tests/tet-damping-ref.test.ts` (bounds D1–D8 stated in
+its header before the first run). Cube: 0.1 m, 3 × 3 × 3 cells, 1 kg, E = 1e5 Pa, ν = 0.3; gravity 0; 60 Hz; 20
+iterations unless stated. Design: SOFT_BODY_DESIGN §8 item 2.
+
+**Withdrawn before building: Rayleigh damping on the Gauss–Newton blocks** V₀(μ (g_i·g_l) I + λ d_i d_lᵀ) (my roadmap
+proposal). The force −β Σ_l G_il v_l is −βV₀(μ Ḟ + λ J̇ cof F) g_i: zero for a translation, but for a rigid spin of an
+unstretched cube (Ḟ = [ω]_× at rest, J̇ = 0) it is −βV₀μ [ω]_× g_i, a torque of −2βμV₀ω a tet. The dropped term
+λ(J − α)K_il is what cancels it (at rest λ(J − α) = −μ). For the cube (μ = 38,462 Pa, V = 1e-3 m³, I = 1.667e-3 kg·m²)
+the spin decays at 2βμV/I = 46,154·β per second: an 11 ms e-folding at β = 2 ms, 2.2 ms at 10 ms. The full Hessian is
+exact for an unstretched spin but damps a stressed body's spin (its torque ε_abc ([ω]_× P Fᵀ)_cb ≠ 0) and is indefinite
+under compression.
+
+**Built: strain-rate (Kelvin–Voigt) damping,** the gradient of Φ = (βV₀/dt)[μ|ΔE|² + λ_L/2 (tr ΔE)²],
+ΔE = ½(FᵀF − F⁻ᵀF⁻), λ_L = λ − μ: corner i's force (βV₀/dt) F S′ g_i with S′ = 2μΔE + λ_L tr(ΔE) I; exact block
+(βV₀/dt)[μ|g_i|² FFᵀ + λ(Fg_i)(Fg_i)ᵀ + (g_iᵀS′g_i) I], stamped with |g_iᵀS′g_i| (as distance damping's geometric term).
+Zero for any rigid motion of a step (FᵀF unchanged), no net force or torque (S′ symmetric), β times the stiffness about
+rest. Off in the VBD comparison mode, as distance and bending damping; the only recorded reason for those is "Not done"
+(CLOTH_DESIGN D3-6 note, `:1283`), while the VBD paper puts Rayleigh damping in its local system (`:109`); kept off by
+the lead's ruling, the decision visible here.
+
+| Bound (stated first) | Measured |
+|---|---|
+| D1 force against ∂Φ/∂x (finite differences), 1e-6 relative | 4.73e-9 at worst over 50 random tets |
+| D1 exact block against ∂force/∂x, 1e-5 | 2.73e-9 |
+| D1 stamp against its formula (computed independently), 1e-12; symmetric | 3.23e-16; bit for bit |
+| D2 rigid motion (rotation up to π, stretch up to 30%): ≤ 1e-9 of a 1% stretch's force | 4.47e-13 |
+| D3 net force / net torque, 1e-12 of the sums | 1.39e-16 / 1.25e-16 |
+| D4 one-tet oscillator, added ζ against backward Euler's prediction, within 0.5% | under 0.001% for β 2, 5, 10 ms, both modes (along g: ωh 0.250, 0.071875 against 0.071875 at 10 ms; βω/2 0.074893) |
+| D5 translating cube: positions against undamped 1e-12 m; momentum 1e-12 | 4.01e-15 m; 4.23e-15 |
+| **D6 spinning cube (1 rad/s): angular momentum against undamped, 1e-3** | **1.43e-2: missed** (undamped ‖L‖ 2.0370e-3 → 2.0176e-3, damped → 2.0430e-3) |
+| **D6 linear momentum, 1e-12 of M ω L** | **0.28 (2.82e-2 kg·m/s): missed; my bound was wrong to state** (the undamped 20-iteration solve leaks 2.38e-2 for the same spin) |
+| D7 β = 0 bit-identical; β acts; VBD mode unchanged | yes |
+| D8 stretched 30% released: step-to-step rise ≤ 1e-6 of the start; ends below undamped | 3.01e-7; 1.19e-2 against 6.28e-2 J |
+| **D8 compressed 30%: rise ≤ 1e-6** | **1.70e-6 at step 8: missed**; ends 8.43e-3 against 6.16e-2 J (met) |
+
+The three misses are recorded and logged beside their stated bounds, not asserted (lead's ruling); no threshold was
+chosen from these numbers. D6's centrifugal transient was small: |J − 1| at most 1.27e-5 damped, 1.31e-5 undamped.
+
+**Why: the solve's convergence, not the force** (a scratch probe, the lead's five questions; stretched 30% release
+unless stated):
+- *When.* At 400 iterations the momentum leaks in steps 1–6 (step 1: |Δp| 2.74e-2 kg·m/s damped, 9.3e-5 undamped;
+  Σ|Δp| over steps 7–120: 7.9e-6 and 1.7e-9); afterwards the motion persists, since nothing damps rigid motion. At 20
+  iterations both keep leaking after step 6 (Σ|Δp| over steps 7–120: 1.67e-2 damped, 3.82e-2 undamped), the
+  undamped more. |p| after 2 s: 20 it 0.151 damped / 0.350 undamped; 100 it 0.120 / 0.058; 400 it 2.46e-2 / 7.3e-5.
+- *Force or block.* Same force, other stamps, 400 iterations, β 10 ms, retained centroid speed / spin: |γ| (as built)
+  2.46e-2 m/s / 3.62e-2 rad/s; no geometric term 8.87e-3 / 3.73e-2; signed γ 2.54e-4 / 1.65e-3; block × 2 4.13e-2 /
+  1.74e-2. The retained motion moves about 100-fold with the stamp: convergence, not the force.
+- *Residual* (largest per-particle force residual / largest elastic force) at the end of step 1, the worst: damped
+  2.0e-2 at 20 iterations, 1.3e-3 at 400, 9.6e-5 at 800, 5.0e-7 at 1600; undamped 6.4e-1 at 20, 1.4e-4 at 400,
+  1.7e-8 at 800. Between 200 and 400 iterations the damped residual falls about 0.7% an iteration, the undamped
+  about 2.2%. A reading, not measured: replacing a negative g_iᵀS′g_i by its magnitude overstates each particle's
+  curvature by 2w|γ| on the release step, where the strain rate is large, so every local Newton step falls short.
+- *x⁻.* In all 216,000 `updatePrimal` calls of the worst step, each tet's step-start positions matched a copy taken
+  before the step bit for bit (0 stale).
+- *What is retained, and β.* Translation and spin together; the deforming rest is negligible (rms 5e-7 m/s). At 400
+  iterations (centroid m/s, spin rad/s): β 0: 7.3e-5, 3.3e-4; 2 ms: 2.0e-3, 9.6e-3; 5 ms: 9.9e-3, 3.2e-2; 10 ms:
+  2.46e-2, 3.62e-2. At 20 iterations damping lowers it: β 0: 0.35, 1.19; 10 ms: 0.15, 0.71.
+
+**For users:** with damping on, a cube keeps whatever rigid motion the solve leaks, because this damping never damps
+rigid motion. The undamped reference solve leaks more at 20 iterations (a cube released from a 30% stretch drifts at
+0.35 m/s and spins at 1.19 rad/s); that leak is STE-3758. Which geometric term to stamp (|γ|, signed, none or a clamped
+form) is a decision before the GPU slice.
+
 ## 2026-12-05 — Drawing between steps: the body record already holds the step-start pose; BodyMesh blends it at world.alpha with no new buffer, and the physics is the same bit for bit (STE-3757, opt-in `interpolate`, rigid bodies only)
 
 Source: the `ste-3757-interpolate` branch, on `main` at `6631fce`. M4 Max, headless Dawn; BodyMesh on a stub
