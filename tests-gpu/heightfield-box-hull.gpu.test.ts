@@ -97,9 +97,9 @@ function surfaceY(hf: Heightfield, x: number, z: number): number | null {
 
 /**
  * The heightfield's triangles for the oracle: every sample a vertex, triangle t its id (the walk's order), holes skipped;
- * `solidBelow`: the World's solidHeightfields (OracleMesh.solidBelow).
+ * `solidBelow`: the World's solidHeightfields (OracleMesh.solidBelow); `columns`: 'columns' (OracleMesh.columns).
  */
-function fieldMesh(hf: Heightfield, solidBelow: boolean): OracleMesh {
+function fieldMesh(hf: Heightfield, solidBelow: boolean, columns = false): OracleMesh {
   const vertices = new Float64Array(4 * hf.rows * hf.columns);
   for (let i = 0; i < hf.rows; i++) for (let j = 0; j < hf.columns; j++) vertices.set(corner(hf, [i, j]), 4 * (i * hf.columns + j));
   const triangleCount = 2 * (hf.rows - 1) * (hf.columns - 1);
@@ -112,7 +112,7 @@ function fieldMesh(hf: Heightfield, solidBelow: boolean): OracleMesh {
     const c = t >> 1;
     return heightfieldSolid(hf, Math.floor(c / (hf.columns - 1)), c % (hf.columns - 1));
   };
-  return { vertices, triangles, triangleCount, doubleSided: false, solid, solidBelow };
+  return { vertices, triangles, triangleCount, doubleSided: false, solid, solidBelow, ...(columns ? { columns } : {}) };
 }
 
 /** Grow storage until a step fits (the first ones overflow the initial staging and contact storage). */
@@ -132,10 +132,12 @@ interface Placed { hf: Heightfield; mesh: OracleMesh; body: Body; q: Quat; origi
 // and `solidHeightfields: false` against the rule of before
 gpuTest('case 2: box- and hull-heightfield contacts agree with WC-6\'s f64 oracle on 3,000 random boxes and hulls (faces, edges, corners; lying flat, tilted, any way)', async (device) => {
   for (const solidBelow of [true, false]) await boxHullOracle(device, solidBelow);
+  // And the opt-in 'columns' (STE-3747, 2026-12-04) against the oracle's columns, with the same bounds
+  await boxHullOracle(device, true, true);
 });
 
-async function boxHullOracle(device: GPUDevice, solidBelow: boolean) {
-  const world = await World.create({ device, maxBodies: 4096, gravity: [0, 0, 0], iterations: 0, ...(solidBelow ? {} : { solidHeightfields: false }) });
+async function boxHullOracle(device: GPUDevice, solidBelow: boolean, columnsRule = false) {
+  const world = await World.create({ device, maxBodies: 4096, gravity: [0, 0, 0], iterations: 0, ...(columnsRule ? { solidHeightfields: 'columns' as const } : solidBelow ? {} : { solidHeightfields: false }) });
   try {
     assert.ok(world.hullsEnabled, 'native hulls on this device');
     const bias = world.solver.params.faceBias;
@@ -147,7 +149,7 @@ async function boxHullOracle(device: GPUDevice, solidBelow: boolean) {
       const heights = grid(rows, columns, size, bumps(0.4, seed));
       const hf = prepareHeightfield({ heights, rows, columns, size, holes });
       const body = world.addHeightfield({ heights, rows, columns, size, holes, position, rotation: q, group: 1 })!;
-      return { hf, mesh: fieldMesh(hf, solidBelow), body, q, origin: add(position, turn(q, hf.center)) };
+      return { hf, mesh: fieldMesh(hf, solidBelow, columnsRule), body, q, origin: add(position, turn(q, hf.center)) };
     };
     const fields = [field(3, [1.5, -0.5, 2], axisAngle([1, 0, 1], 0.35)), field(5, [-6, 1, -3], axisAngle([0.2, 1, -0.4], 1.1))];
     const points = Object.values(hullPoints());
@@ -261,7 +263,7 @@ async function boxHullOracle(device: GPUDevice, solidBelow: boolean) {
         stats.point = Math.max(stats.point, norm(sub(h.onMesh, x.onMesh)));
       }
     }
-    console.log(`case 2 (box and hull against the oracle, heightfield, ${solidBelow ? 'solid heightfields' : 'solidHeightfields false'}): ${JSON.stringify(stats)}`);
+    console.log(`case 2 (box and hull against the oracle, heightfield, ${columnsRule ? "solidHeightfields 'columns'" : solidBelow ? 'solid heightfields' : 'solidHeightfields false'}): ${JSON.stringify(stats)}`);
     // Bounds stated before measuring: WC-6's case 2 bounds, unchanged (its oracle, its pose generator, the same
     // terrain amplitude): normal 1e-3 rad, depth and the deepest contact 5e-5 m, point 1e-3 m; other features than
     // the oracle's at most 2% of the matched contacts, other contact counts at most 2% of the compared bodies; at

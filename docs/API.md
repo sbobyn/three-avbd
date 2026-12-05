@@ -90,6 +90,7 @@ flowchart TD
   GeoBuf --> HfWalk["wgsl-heightfield.ts cell walk, on-the-fly edges (heightfields variant of the walk)"]
   HfWalk -- "spheres, particles; capsules (capsule + heightfield variant, WC-8 2026-12-04); boxes, hulls (box/hull + heightfield variants, WC-8 2026-12-04, PR 2)" --> GeoContacts
   HfWalk --> MeshRays
+  Columns["wgsl-heightfield-columns.ts: a shape's vertices under a triangle that made no point take its face (opt-in solidHeightfields 'columns', 2026-12-04 STE-3747, branch ste-3747-columns)"] -.-> GeoContacts
   HfPrep -. "first snapshot: query mesh" .-> Snapshot
   Oracle[Upstream C++ oracle fixtures] --> Tests[Reference parity and metric envelopes]
   Solver -. validation .-> Tests
@@ -1231,6 +1232,9 @@ preparation API also include the reference utilities they depend on.
 - **`three-avbd/advanced`**: the escape hatch. It exports `GpuSolver3D` (with the reference
   `Solver`, `Rigid` and `sphere` it's seeded from), the body and joint buffer layout, the contact and manifold record layout and the counters, hull shapes (`hull`, `convexHull`, `hullFromTriangles`), a decoder for a joint read back (`decodeJoint`), and the device and buffers of a `World`, for people writing their own compute
   passes over the bodies (the voxel city's blast shader). No stability promise in 0.x.
+  **Sails (unreleased, 2026-12-04, STE-3750; additive):** `sail(body)` marks a thin reference box as a sail, which the
+  solver's wind (`params.windSpeed`, `windAngle`, `windGust`) pushes on its local z faces, and `SHAPE_SAIL` (2) is
+  that body's `angVel.w` tag in the body record.
   **Buffer descriptor (added after 0.4.0, 2026-12-03, STE-3648; additive, no existing name
   changed):** `SOLVER_BUFFERS_3D` (one row per solver buffer: GPU label, record fields, size
   formula, usage, ping-pong, replaced-on-growth, stage access, `stable` or `internal`), the record
@@ -1525,7 +1529,7 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   `capacity`; manifolds are capped at the pairs). It is a starting size only: `adapt` still grows storage past it, and
   absent, the World allocates and runs exactly as before. `perBody.staged` (2026-12-04, STE-3702) does the same for the
   geometry staging buffer (manifolds staged a step by static meshes, heightfields and compounds; default 1,024, or 1.5 a
-  body in use). A run in which no step overflows holds none, and is then the same every time on a device: a held
+  body in use). A run in which no step overflows holds none, and is then the same every time on a device (except where `particleCcd`'s cap drops pairs: "Particle CCD", Repeatability, since STE-3751): a held
   step keeps the contact records that fitted, which depend on thread timing (FINDINGS 2026-12-04 "Two chaotic tests
   made deterministic"). The scale showcase page uses `{ manifolds: 4, contacts: 6 }`
   (its `STORAGE`): no step held at 10,000 or 100,000 in any of the three loops, and no reallocation. Cost against
@@ -4074,6 +4078,45 @@ World.create({ solidHeightfields: false }); // default true since 2026-12-04: th
 - **Not changed.** Static meshes, spheres, particles; the slow push-out of a deep contact (about 1.5 mm a step; a
   part landing deep stays up to 0.2 m in for a while). Step time: within ±1.3% on the heightfield pours.
 
+### Heightfield columns (opt-in, 2026-12-04, STE-3747)
+
+Source: branch `ste-3747-columns` from `main` at `f6d8fd5`, `main` at `70b4083` and `ca297b3` merged in:
+[`wgsl-heightfield-columns.ts`](../src/avbd3d/gpu/wgsl-heightfield-columns.ts) (`heightfieldColumnsWGSL`),
+[`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`geometryCode`), [`solver.ts`](../src/avbd3d/gpu/solver.ts)
+and [`world.ts`](../src/lib/world.ts) (`solidHeightfields: 'columns'`). Measured on the M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-04 "Heightfield columns").
+
+```ts
+World.create({ solidHeightfields: 'columns' }); // opt-in; true (the default) and false compile what they did
+```
+
+- **What it does.** Solid heightfields (above), and: each heightfield triangle owns the column of ground under it
+  (its corners' plan along the heightfield's up). A triangle that gave a box, hull or capsule no point, for any reason
+  (its box missed the part's, the separating-axis test separated, the part was past its thickness), gives its face's
+  contact to the shape's vertices in its column and behind its plane (a capsule's segment ends within its radius of
+  the plane), pushed out along the triangle's normal; and the walk also visits the triangles above the part (its box
+  raised to the heightfield's top). Bodies and compound parts alike.
+- **Why.** Before, a box's contacts came only from triangles its surface crosses: a foot partly buried under
+  triangles it does not cross had no point there (59 of 1,862 partly buried legs on the pose grid; capsules 106), and
+  a part wholly under the surface had none at all. The compounds page's pour of 10,000 without CCD lost two bodies
+  that way with the default (a table's box leg, a chair's capsule leg); none with `'columns'`.
+- **Data flow.** A text rewrite of the geometry module, after CCD's, hull vertex contacts' and solid heightfields'
+  rewrites, in modules with heightfields only: `PolySlots` counts its points; in `polyContacts` and
+  `childPolyContacts` the walk is raised and the loop's `continuing` block calls `polyColumn` when the triangle made
+  none; in `capsuleContacts` and `childCapsuleContacts` the walk is raised, the box filter passes a triangle with a
+  `capsuleColumn` point and the capsule test falls back to it. The column point is the one `capsuleTriangle` gives an
+  end over the face (same key, depth `r - s`), and a triangle gives one or the other, never both. It reads CCD's lines
+  whatever their arguments and does not edit [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts). No binding, buffer or
+  layout is added. Only the run-time branch on `walk.hf.on` separates heightfield records from mesh records.
+- **Not covered.** A body wholly under the surface: the heightfield's broadphase box is its heights' range, so the
+  body is never paired (on a flat field, every lone leg wholly buried; a table wholly under at 85°). Spheres (no
+  column point yet). Static meshes are unchanged.
+- **Checked.** `tests/heightfield-columns-variant.test.ts` (every module variant with and without CCD and hull vertex
+  contacts; `true`/`false` unchanged; pins), `tests-gpu/heightfield-columns.gpu.test.ts` (the pose grid: no partly
+  buried foot without a point, boxes, capsules, tables and chairs), and case 2 of
+  `tests-gpu/heightfield-box-hull.gpu.test.ts` and `tests-gpu/heightfield-capsule.gpu.test.ts`, which also run
+  `'columns'` against their f64 oracles with the rule (`columnHit` in `tests-gpu/poly-oracle.ts`, `capsuleColumn`).
+
 ### Compounds on meshes, heightfields and particles (WC-10 slice 3, 2026-12-04, STE-3343)
 
 Source: `main` at `e173375` plus the `ste-wc10-compound-geometry` branch (`main` at `66b31bb` merged in):
@@ -4679,6 +4722,12 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
 - **Counts.** The counter block is 18 words with the option (two more than `COUNTER_WORDS`). `readCounters()`
   returns `particleCcdReachCapped` (probes whose sweep was cut short) and `particleCcdCapped` (padded pairs dropped
   past the cap), cumulative since creation, not carried by snapshots.
+- **Repeatability (2026-12-04, STE-3751; source `main` at `c6978c8`).** A step in which the cap drops a pair is not
+  the same from run to run. The pairs kept are the first `PCCD_CAP` a probe walks over, and the order of particles
+  within a grid cell depends on thread timing. So a run with the option can differ between runs on one device even
+  when no step overflows. The 4-sheet cloth pile at 60 Hz differs from step 14 on; with it off, the same pile is
+  bit-identical. Steps that drop nothing are unaffected. Measured in [FINDINGS](FINDINGS.md) 2026-12-04 "The 60 Hz
+  cloth pile does not repeat".
 - **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean or `'particles'` (below;
   `TypeError` otherwise); on only
   with `maxParticles` (`Error` otherwise) and the built-in contacts module. A step with it throws `RangeError` when

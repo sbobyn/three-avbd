@@ -3,6 +3,7 @@
 // use the same one; plus the hulls those tests drop. Not a test file (the GPU tests are *.gpu.test.ts).
 // Changed with the shader 2026-12-04 (STE-3343): a triangle face with no point takes the shape's vertices behind it
 // and inside its side planes, and triangle-face points are keyed by identity (triKey), not by clip index.
+// Heightfield columns (STE-3747, 2026-12-04, ../src/avbd3d/gpu/wgsl-heightfield-columns.ts): OracleMesh.columns.
 
 import { convexHull, type HullShape } from '../src/avbd3d/hull.ts';
 import type { CookedMesh } from '../src/queries/mesh-cook.ts';
@@ -309,9 +310,42 @@ export const tangents = (n: Vec3): [Vec3, Vec3] => {
  * The triangles the oracle walks: a cooked mesh's, or a heightfield's in id order (solid: not a hole). `solidBelow`: a
  * heightfield in a World with solidHeightfields (the default since 2026-12-04, STE-3730, wgsl-solid-heightfields.ts):
  * a shape is let go only once its centre is past its half diagonal behind a triangle; absent (meshes, and heightfields
- * with `solidHeightfields: false`), past its smallest half extent capped at THICKNESS.
+ * with `solidHeightfields: false`), past its smallest half extent capped at THICKNESS. `columns`: a heightfield (up its
+ * +y) in a World with `solidHeightfields: 'columns'` (with `solidBelow`): the walk's box reaches the heightfield's top,
+ * and a triangle that gave no point (its box missing the shape's included) gives its face to the shape's vertices in
+ * its column and behind its plane (columnHit).
  */
-export type OracleMesh = Pick<CookedMesh, 'triangleCount' | 'doubleSided'> & { vertices: ArrayLike<number>; triangles: ArrayLike<number>; solid?: (t: number) => boolean; solidBelow?: boolean };
+export type OracleMesh = Pick<CookedMesh, 'triangleCount' | 'doubleSided'> & { vertices: ArrayLike<number>; triangles: ArrayLike<number>; solid?: (t: number) => boolean; solidBelow?: boolean; columns?: boolean };
+
+/** polyColumn: the shape's vertices in the column of triangle (a, b, c) along `up` and behind its plane (shape frame). */
+export function columnHit(P: Poly, a: Vec3, b: Vec3, c: Vec3, up: Vec3, tri: number): TriHit | null {
+  const cr = cross(sub(b, a), sub(c, a));
+  if (!(norm(cr) > 0)) return null;
+  const nf = unit(cr);
+  const tv = [a, b, c];
+  let near = false;
+  const sides: { m: Vec3; d: number }[] = [];
+  for (let k = 0; k < 3; k++) {
+    const o = tv[k];
+    const m0 = cross(sub(tv[(k + 1) % 3], o), up);
+    if (!(norm(m0) > 0)) return null;
+    let m = unit(m0);
+    if (dot(m, sub(tv[(k + 2) % 3], o)) > 0) m = scale(m, -1);
+    sides.push({ m, d: dot(m, o) });
+  }
+  const off = dot(a, nf);
+  const points: TriPoint[] = [];
+  const used = new Set<number>();
+  for (const [v, p] of P.verts.entries()) {
+    const dist = dot(p, nf) - off;
+    if (Math.abs(dist - PLANE_EPS) < 1e-6) near = true;
+    if (dist > PLANE_EPS) continue;
+    if (sides.some(({ m, d }) => Math.abs(dot(m, p) - d - PLANE_EPS) < 1e-6)) near = true;
+    if (sides.some(({ m, d }) => dot(m, p) - d > PLANE_EPS)) continue;
+    points.push({ q: p, w: sub(p, scale(nf, dist)), key: (tri << 5) | triKey(true, v, used) });
+  }
+  return points.length ? { n: nf, points, near } : null;
+}
 
 export function oracle(mesh: OracleMesh, P: Poly, c: Vec3, q: Quat, bias: boolean) {
   const v = (i: number): Vec3 => unturn(q, sub([mesh.vertices[4 * i], mesh.vertices[4 * i + 1], mesh.vertices[4 * i + 2]], c));
@@ -322,21 +356,29 @@ export function oracle(mesh: OracleMesh, P: Poly, c: Vec3, q: Quat, bias: boolea
   // The walk's box: the padded box turned into the mesh's frame
   const ext = [0, 1, 2].map((k) => [0, 1, 2].reduce((sum, j) => sum + Math.abs(turn(q, [j === 0 ? he[0] : 0, j === 1 ? he[1] : 0, j === 2 ? he[2] : 0])[k]), 0));
   const raw = (i: number): Vec3 => [mesh.vertices[4 * i], mesh.vertices[4 * i + 1], mesh.vertices[4 * i + 2]];
+  // Columns: the walk's box up to the heightfield's top; its up in the shape's frame
+  let top = -Infinity;
+  if (mesh.columns) for (let i = 1; i < mesh.vertices.length; i += 4) top = Math.max(top, mesh.vertices[i]);
+  const up = unturn(q, [0, 1, 0]);
   for (let t = 0; t < mesh.triangleCount; t++) {
     if (mesh.solid && !mesh.solid(t)) continue;
     const m = [0, 1, 2].map((k) => raw(mesh.triangles[4 * t + k]));
     let inWalk = true;
     for (let k = 0; k < 3; k++) {
-      const gap = Math.max(Math.min(m[0][k], m[1][k], m[2][k]) - (c[k] + ext[k]), c[k] - ext[k] - Math.max(m[0][k], m[1][k], m[2][k]));
+      const hi = k === 1 && mesh.columns ? Math.max(c[k] + ext[k], top) : c[k] + ext[k];
+      const gap = Math.max(Math.min(m[0][k], m[1][k], m[2][k]) - hi, c[k] - ext[k] - Math.max(m[0][k], m[1][k], m[2][k]));
       if (gap > 0) inWalk = false;
       if (Math.abs(gap) < 1e-5) near = true;
     }
     if (!inWalk) continue;
     const [a, b, cc] = [0, 1, 2].map((k) => v(mesh.triangles[4 * t + k]));
-    if (!obbTouches(a, b, cc, he)) continue;
-    if (tested >= CAP) { truncated = true; break; }
-    tested++;
-    const hit = polyTriangle(P, a, b, cc, mesh.triangles[4 * t + 3], mesh.doubleSided, thickness, t, bias);
+    let hit: TriHit | null = null;
+    if (obbTouches(a, b, cc, he)) {
+      if (tested >= CAP) { truncated = true; break; }
+      tested++;
+      hit = polyTriangle(P, a, b, cc, mesh.triangles[4 * t + 3], mesh.doubleSided, thickness, t, bias);
+    }
+    if (!hit && mesh.columns) hit = columnHit(P, a, b, cc, up, t);
     if (!hit) continue;
     near ||= hit.near;
     let best = 0, bestDot = -2;
