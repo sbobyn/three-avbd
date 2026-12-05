@@ -37,7 +37,7 @@ import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3
 import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
 import { heightfieldRecordVec4s, meshRecordVec4s, packHeightfieldRecord, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
 import { HEIGHTFIELD_U16_QUANTUM, prepareHeightfield } from '../queries/heightfield.ts';
-import { checkHeightfieldOptions, heightfieldInfo, type HeightfieldInfo, type HeightfieldOptions } from './heightfield.ts';
+import { checkHeightfieldOptions, heightfieldColumnsDepth, heightfieldInfo, type HeightfieldInfo, type HeightfieldOptions } from './heightfield.ts';
 import { sceneAssetHash } from '../scene/asset-hash.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
@@ -261,8 +261,11 @@ export interface WorldOptions {
    * of it can be under the surface, instead of once its centre is past its smallest half extent (capped at 10 cm). A
    * part landing past that in one step (a thin leg at 3-7.5 m/s) is pushed back up instead of let go and carried
    * through the ground. Meshes and spheres are unchanged. Measured on an M4 Max only; docs/API.md "Heightfields".
-   * 'columns' (opt-in, STE-3747): also, a box's, hull's or compound box/hull part's vertices under a heightfield
-   * triangle that made no contact take its face, so a part partly or wholly under the ground is pushed back up.
+   * 'columns' (opt-in, STE-3747): also, a box's, hull's, capsule's or sphere's vertices (a capsule's segment ends, a
+   * sphere's centre; bodies and compound parts, not particles) under a heightfield triangle that made no contact take
+   * its face, so a part partly or wholly under the ground is pushed back up; and addHeightfield's box reaches
+   * heightfieldColumnsDepth (4 cells, at most 2 m) below the lowest sample, so a body wholly under is paired (one
+   * deeper than that is lost, as before). docs/API.md "Heightfield columns".
    */
   solidHeightfields?: boolean | 'columns';
   /**
@@ -2378,7 +2381,9 @@ export class World {
    * `size` metres (row i along z, column j along x, centred on the heightfield's own origin, up +y), cells split
    * on the diagonal from sample (i, j) to (i + 1, j + 1), optional hole cells, stored once in the geometry
    * buffer as u16 quanta (or f32) with a hole bitset; no cook. A fixed body at its box's centre (the
-   * heightfield's own frame is placed by `position` and `rotation`). Spheres, capsules, boxes, hulls and particles
+   * heightfield's own frame is placed by `position` and `rotation`; with `solidHeightfields: 'columns'` the box
+   * reaches heightfieldColumnsDepth below the lowest sample and as far above the highest, so a body wholly under is
+   * paired). Spheres, capsules, boxes, hulls and particles
    * collide with its triangles from above (one-sided, as a mesh's front), raycasts hit
    * it (both sides) and query snapshots answer for it. Null when the world is full. Throws, changing nothing, on
    * a bad grid (rows or columns outside 2..1025, a heights length other than rows × columns, a non-finite height,
@@ -2411,7 +2416,9 @@ export class World {
     try {
       this.solver.prepareHeightfields();
       this.solver.writeGeometry(offset, packHeightfieldRecord(hf));
-      body = this.add('heightfield', staticMeshSize(hf.boxMin, hf.boxMax), {
+      // 'columns': the box reaches below the lowest sample (and as far above the highest), so a body wholly under is paired
+      const depth = this.solver.solidHeightfields === 'columns' ? heightfieldColumnsDepth(hf) : 0;
+      body = this.add('heightfield', staticMeshSize([hf.boxMin[0], hf.boxMin[1] - depth, hf.boxMin[2]], hf.boxMax), {
         position, rotation: q as Quat, fixed: true,
         ...(options.friction !== undefined ? { friction: options.friction } : {}),
         ...(options.group !== undefined ? { group: options.group } : {}),
@@ -3622,23 +3629,27 @@ export class World {
     const positions = given !== undefined ? Float32Array.from(given) : this.particleState(set, 'positions');
     const at = (i: number) => positions.subarray(3 * i, 3 * i + 3);
     const inverse = new Float32Array(9 * count);
+    const edges = new Float32Array(9 * count);
     const volume = new Float32Array(count);
     for (let e = 0; e < count; e++) {
       const q = flat.slice(4 * e, 4 * e + 4);
       if (new Set(q).size !== 4) throw new Error(`${what}: tet ${e}: four different particles`);
-      let rest: { inverse: Float64Array; volume: number };
+      let rest: { inverse: Float64Array; volume: number; edges: Float64Array };
       try {
         rest = TetElement.rest(at(q[0]), at(q[1]), at(q[2]), at(q[3]));
       } catch {
         throw new Error(`${what}: tet ${e}: inverted or degenerate where its particles are (it must be positively oriented)`);
       }
       inverse.set(rest.inverse, 9 * e);
+      // The f32 differences of the f32 rest positions (exact in f64, rounded once): at rest the shader's
+      // x_l − x_0 − E_l is 0 to the bit
+      edges.set(rest.edges, 9 * e);
       volume[e] = rest.volume;
       if (!(inverse.subarray(9 * e, 9 * e + 9).every(Number.isFinite) && volume[e] > 0)) throw new Error(`${what}: tet ${e}: its rest shape is not finite and above 0 as f32`);
     }
     // The variant now, so a World that cannot hold it says so at the call
     this.solver.enableTets();
-    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, volume, { youngs, poisson }, material);
+    const elements = new TetElements(this, set, Uint32Array.from(flat), inverse, edges, volume, { youngs, poisson }, material);
     this.pendingTets.push(elements);
     return elements;
   }
@@ -4246,6 +4257,7 @@ export class World {
         const specs = Array.from({ length: t.count }, (_, e) => ({
           x: Array.from(t.tets.subarray(4 * e, 4 * e + 4), (i) => slot(t.set, i)),
           inverse: t.inverse.subarray(9 * e, 9 * e + 9),
+          edges: t.edges.subarray(9 * e, 9 * e + 9),
           volume: t.volume[e],
           mu: t.mu,
           lambda: t.lambda,
@@ -4663,7 +4675,7 @@ export class World {
       f.add(`aero ${a.set.offset} ${a.drag} ${a.enabled}`).addWords(bits(a.slots)).addWords(bits(a.triangles));
     }
     for (const t of [...this.tetSets].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
-      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.volume));
+      f.add(`tet ${t.set.offset} ${t.mu} ${t.lambda} ${t.enabled}`).addWords(bits(t.slots)).addWords(bits(t.tets)).addWords(bits(t.inverse)).addWords(bits(t.edges)).addWords(bits(t.volume));
     }
     for (const a of [...this.attachments].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
       const to = a.to instanceof Target ? `target ${a.to.index}` : a.to ? `body ${a.to.index}` : a.skin ? `skin ${a.skin.targets.map((t) => t.index).join(',')}` : 'world';
