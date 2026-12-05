@@ -382,6 +382,9 @@ export const PARAMS_FLAG_BITS_3D = Object.freeze({
  * capsule–particle, which are SPHERE_FEATURE, set `sdfRolling` (bit 29) with the sphere tag 3 << 24
  * and their own low bits (16-63: capsule–box face, edge and point; 64-66: capsule–capsule), so the
  * solve evaluates them at the step-start rotation; a solver without capsules never sets bit 29 itself.
+ * With CCD on (2026-12-04, STE-3732) built-in contacts may also carry bit 30, CCD_IMPACT_BIT (wgsl-ccd.ts): a closed
+ * contact of a sweeping pair in the step that stopped it, warm-started at λ 0 the next step. CCD refuses SDF backends,
+ * whose ids use the bit. Like the compound bits 27-28, it is not listed below.
  */
 export const CONTACT_KEY_BITS_3D = bits([
   { name: 'feature', mask: STANDARD_CONTACT_FEATURE_MASK, note: 'Built-in feature id (bits 0-25).' },

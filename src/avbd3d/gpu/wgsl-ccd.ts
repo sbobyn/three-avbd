@@ -49,6 +49,16 @@ export const CCD_REACH_CAPPED = 2 ** 31;
  */
 export const CCD_FIXED_REACH_SHIFT = 27;
 export const CCD_FIXED_REACH_MASK = 0xf << CCD_FIXED_REACH_SHIFT;
+/**
+ * Contact key bit 30 (STE-3732): a closed contact of a padded (sweeping) pair, set in the step that stops it. The next
+ * step warm-starts its λ at 0, not at α·γ of the impact's push (which, with nothing left to stop, pushed the body back
+ * out: the rebound). Free under CCD: only SDF vertex ids use it, and CCD refuses SDF backends. Key matching ignores it.
+ * Sphere contacts (and rolling ones against meshes) are not marked: the solve tells them by their whole key.
+ */
+export const CCD_IMPACT_BIT = 2 ** 30;
+const IMPACT = `0x${CCD_IMPACT_BIT.toString(16)}u`;
+/** The impact step's push is not carried into the step after it (STE-3732). */
+const IMPACT_COMMENT = '      // CCD (STE-3732): an impact\'s push is not carried into the step after it (CCD_IMPACT_BIT)\n';
 
 /** Replace `from` (a string, or a pattern) in `code` by `to`, exactly `times` times (`what` names the site). */
 function rewrite(code: string, from: string | RegExp, to: string, what: string, module: string, times = 1): string {
@@ -317,6 +327,24 @@ export function ccdContactsWGSL(code: string): string {
     m,
   );
   s = rewrite(s, '      if (stick != 0u && !anySphere', '      if (stick != 0u && ccd == 0.0 && !anySphere', 'the static-friction anchors', m);
+  s = rewrite(s, 'if ((prevContacts[c].key & ', `if ((prevContacts[c].key & ~${IMPACT} & `, 'the warm start\'s key match', m);
+  s = rewrite(s, '      lam = prev.lam;\n', IMPACT_COMMENT + `      lam = select(prev.lam, vec3f(0.0), (prev.key & ${IMPACT}) != 0u);\n`, 'the warm start', m);
+  s = rewrite(
+    s,
+    'Contact(rA, found.feature[i] | stick, rB,',
+    `Contact(rA, found.feature[i] | stick | select(0u, ${IMPACT}, ccd > 0.0 && dot(basis[0], d) <= 0.0 && found.feature[i] != SPHERE_FEATURE), rB,`,
+    'the contact\'s key',
+    m,
+  );
+  s = rewrite(
+    s,
+    '    k.lam = k.lam * params.alpha * params.gamma;\n',
+    '    // CCD (STE-3732): an impact\'s push is not carried into the step after it; this step\'s impact marked\n' +
+      `    k.lam = select(k.lam, vec3f(0.0), (k.key & ${IMPACT}) != 0u) * params.alpha * params.gamma;\n` +
+      `    k.key = (k.key & ~${IMPACT}) | select(0u, ${IMPACT}, max(ccdPad(a, b), ccdPad(b, a)) > 0.0 && dot(basis[0], d) <= 0.0 && (k.key & ~STICK_BIT) != SPHERE_FEATURE);\n`,
+    'copyContacts\' warm start',
+    m,
+  );
   s = rewrite(
     s,
     /    (let|var) c0 = vec3f\(dot\(basis\[0\], d\) \+ params\.contactMargin, dot\(basis\[1\], d\), dot\(basis\[2\], d\)\);/,
@@ -674,11 +702,28 @@ export function ccdGeometryWGSL(code: string): string {
 
 /** An emitStaged module `code` (makeEmitStagedWGSL, any variant): a speculative manifold's contacts pin no static-friction anchors (WC-13). */
 export function ccdEmitStagedWGSL(code: string): string {
-  return rewrite(
+  const m = 'emitStaged';
+  const compounds = code.includes('const STAGED_COMPOUND =');
+  let s = rewrite(
     code,
     '      if (stick != 0u && (key & SDF_ROLLING_BIT) == 0u) {\n',
     '      // CCD (WC-13): a speculative contact\'s points are found afresh each step\n      if (stick != 0u && !speculative && (key & SDF_ROLLING_BIT) == 0u) {\n',
     'the static-friction anchors',
-    'emitStaged',
+    m,
   );
+  // STE-3732: CCD_IMPACT_BIT, as the contacts module's (a compound's reused contacts too)
+  s = rewrite(s, '(prevContacts[c].key & ~STICK_BIT) == key', `(prevContacts[c].key & ~(STICK_BIT | ${IMPACT})) == key`, 'the warm start\'s key match', m);
+  s = rewrite(s, '      lam = prev.lam;\n', IMPACT_COMMENT + `      lam = select(prev.lam, vec3f(0.0), (prev.key & ${IMPACT}) != 0u);\n`, 'the warm start', m);
+  if (compounds) {
+    s = rewrite(s, '      key = k.key & ~STICK_BIT;\n', `      key = k.key & ~(STICK_BIT | ${IMPACT});\n`, 'the reused key', m);
+    s = rewrite(s, '      lam = k.lam;\n', IMPACT_COMMENT + `      lam = select(k.lam, vec3f(0.0), (k.key & ${IMPACT}) != 0u);\n`, 'the reused warm start', m);
+  }
+  s = rewrite(
+    s,
+    'Contact(rA, key | stick, rB,',
+    `Contact(rA, key | stick | select(0u, ${IMPACT}, speculative && dot(basis[0], d) <= 0.0 && (key & SDF_ROLLING_BIT) == 0u), rB,`,
+    'the contact\'s key',
+    m,
+  );
+  return s;
 }

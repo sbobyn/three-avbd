@@ -131,9 +131,14 @@ test('a rewrite whose anchor is missing throws instead of compiling the default 
  * one change, checked by diffing the two texts: pads against a fixed body that moves are its relative sweep
  * (ccdSurface, ccdSweepTo, ccdTurnTo and ccdMoverTo in place of ccdSweep, ccdTurn and ccdMover at each pair; each the
  * same number when the fixed body is still), and a fast fixed body in the grid marks its reach in C_STAGED bits 27-30
- * (gridCount's ccdMarkFixed, beginFrame's clear, ccdReach's and findFixedLarge's wider walk).
+ * (gridCount's ccdMarkFixed, beginFrame's clear, ccdReach's and findFixedLarge's wider walk). Retaken on 2026-12-04
+ * (STE-3732, the rebound) from 502ffe89eca9f69add47b0b8dcaa2ac150d5b11f42e43819dcc37ea113dfe720 (59 texts), checked by
+ * diffing each text against origin/main's (58b0634): the 10 broadphases are unchanged, and each of the 49 contacts
+ * modules differs at four sites only, all CCD_IMPACT_BIT (key bit 30): copyContacts warm-starts a marked contact's λ at
+ * 0 and marks this step's (a padded pair's closed, non-sphere contact); the narrowphase's key match ignores the bit, its
+ * warm start takes λ 0 from a marked contact, and its new contact is marked as copyContacts'.
  */
-const CCD_TEXT = ['502ffe89eca9f69add47b0b8dcaa2ac150d5b11f42e43819dcc37ea113dfe720', 59];
+const CCD_TEXT = ['ef954524517a115b10a95cb38c4492fe27676fbf98e52f20b5f4869483f16232', 59];
 
 test('the CCD variants alone are the text they were before particleMarginFraction was merged (but for ccdMover\'s compounds)', () => {
   const texts = [...broadphases().map(([, code]) => ccdBroadphaseWGSL(code)), ...contacts().map(([, code]) => ccdContactsWGSL(code)), hullVertexContactsWGSL(ccdContactsWGSL(contactsHullWGSL), true)];

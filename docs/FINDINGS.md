@@ -149,6 +149,270 @@ Bold: within the bound with `exactSpin`. The ragdolls already damp at 1/s, so c 
 broke both guards: anchor separation 0.132 m, and a hinge 3.83 rad (219.67°) past its limit. The earlier report gave
 the second number without its unit. Measured again here: 132.0 mm and 219.67°.
 
+
+## 2026-12-04 — CCD rebound: an impact's push is no longer warm-started (boxes and hulls 0-0.05 m/s); three ways to stop dense bullets evenly each broke a CCD bound, so that fix is parked (STE-3732)
+
+Source: branch `ste-3732-ccd-rebound` from `main` at `58b0634` (the rebound), and the local hold branches
+`ste-3732-ccd-one-point` and `ste-3732-ccd-equal-gaps` from `main` at `d0c82f0` (dense passes, not merged). M4 Max,
+Dawn (`apple · metal-3`) only; nothing measured on the M1 or GTX 1080. Follows "CCD bullets" (below), causes 2 and 3.
+
+**Rebound (cause 2), built, CCD only.** A padded pair's closed contacts are marked in the step that stops the body
+(contact key bit 30, `CCD_IMPACT_BIT`), and the next step warm-starts their λ at 0. With `ccd` off no module changes.
+- Bounds were stated in `tests-gpu/ccd-rebound.gpu.test.ts` before its first run: 10 cm boxes and hull cubes into
+  the box and mesh walls, gravity on and off, density 1 at 50-200 m/s and density 1000 at 50 m/s, all stop and none
+  moves back out at 0.1 m/s or more. A resting stack is bit for bit the same with `ccd` on and off.
+- Fastest back out, with gravity (`scripts/ccd-bullets.ts`; the same on both walls within 0.002 unless shown):
+
+  | Shot | `main` | Marked |
+  |---|---|---|
+  | Box, hull, density 1, 50 m/s | 0.136-0.138 | 0.003 |
+  | Box, hull, density 1, 100 m/s | 0.053-0.055 | 0.001 |
+  | Box, hull, density 1, 200 m/s | 0.001-0.002 | 0.001-0.002 |
+  | Box, hull, density 1000, 50 m/s | 1.79-1.82 | 0.002-0.051 |
+  | Box, hull, density 1000, 100 m/s | 7.55-7.75 | 7.55-7.75 |
+  | Sphere, density 1000, 50 / 100 m/s | 1.37-1.40 / 2.70-2.73 | the same |
+
+  Without gravity every marked shot is at most 0.002.
+- **Not fixed:**
+  - Dense boxes and hulls at 100 m/s are thrown out by the impact step itself. Its closed points take uneven pushes
+    (−1716 N at the top, −607 at the bottom, with −335 of friction), which spin the box 77° within the step. That is
+    cause 3, not the warm start.
+  - Spheres are not marked. The solve finds a sphere's contact by comparing its whole key to `SPHERE_FEATURE`. A CCD
+    variant of the solve would need it rebuilt when CCD turns on, which nothing does yet.
+  - Another way, not built: mark a sphere's contact `SPHERE_FEATURE | SDF_ROLLING_BIT` (which is `CAPSULE_FEATURE`)
+    plus bit 30. The solve treats rolling keys alike, but it gives the rolling bit a second meaning.
+- The begin's impulse and the passes are unchanged (31 hits, each with exactly one begin; 5 dense shots pass).
+
+**Dense passes (cause 3), parked.** The new bounds: all 72 shots stop (box, sphere and hull cube; 50, 100 and 200 m/s;
+density 1 and 1000; box and mesh wall; gravity on and off). Dense boxes at 120 and 150 m/s and the dense hull at
+100 m/s stop too. Every existing CCD bound holds. On `main` 6 of the 72 fail, as do the box at 150 m/s on both walls and
+the hull at 100 m/s on the box wall. Three ways of stopping a fully open (speculative) manifold were tried:
+
+| Variant | Of 72 failing | 120/150/hull 100 failing | Existing CCD bounds missed |
+|---|---|---|---|
+| One point at the body's centre; the next step's closed points share its push 1/N | 0 | 0 | 2 |
+| Every point at the nearest point's gap | 6 (as `main`) | 3 (as `main`) | 0 |
+| The same, with the points moved along the normal into the plane through the body's centre | 2 | 1 | 2 |
+
+- **Why `main` spins dense bullets.** The four points' gaps are equal in a flat shot. Gravity's downward drift brings
+  in friction at the face, 5 cm from the centre along the normal, so friction tips the box. The normal rows' pushes
+  then differ (−4051 N at the top two points, −2427 at the bottom two at 150 m/s), and the box turns about 220° in one
+  step. Equal gaps alone therefore changes nothing.
+- **One point at the surface** (the first form of the first variant) had no rotational stiffness and still had that
+  lever: with gravity a box at 50 m/s spun at −94 rad/s and passed. Moving the point to the centre removed the lever.
+- **One point at the centre**, though, leaves the wall no resistance to tipping. The existing head-on test (a 0.5 m box
+  sliding at 40 m/s into a mesh moving at 40 m/s) failed: ground friction (0.5) at the base tipped it about 36° in the
+  impact step, and its corner ended 140 mm behind the wall (bound 20 mm). With ground friction 0 it stays square. The
+  bullets test's 10 cm box at 50 m/s also crept down the wall at 1.93 cm/s (bound 2).
+- **Points in the centre plane** keep the wall's tipping resistance and lose friction's lever: the dense box at
+  150 m/s took four equal pushes (−1620 N) and stopped. The mesh wall still failed. Dense boxes and hulls at 100 m/s
+  passed it, a hull at 200 m/s went 15.8 mm into a double-sided mesh (bound 12), and the raised mesh wall turned its
+  box 9.7° (bound 5). Untested guess: the box meets the grid at a vertex and takes one manifold per triangle, each at
+  its own gap.
+- **Not a CCD effect:** a dense box landing flat on the wall at 50 m/s with gravity tumbles 110-168° after the wall
+  contact closes, on `main` and every variant alike. Without gravity it stays square (0.13-0.21°).
+
+
+## 2026-12-04 — CCD begin impulse: a bullet's begin now holds its speculative steps' push (1.000 of m·v at 50-100 m/s, 0.912-0.915 at 200) (STE-3732)
+
+Source: branch `ste-3732-ccd-impulse` from `main` at `96e3217`. M4 Max, Dawn (`apple · metal-3`) only; nothing
+measured on the M1 or GTX 1080. Follows "CCD bullets" (cause 1, the proposed fix 1, as built).
+
+**Change, CCD only.** With CCD on, the contact events' touching pass adds a pair's all-open manifolds' push
+(|Σ λ.x|·dt) to the pair's entry in a pending set each step, `pendingCarry` carries last step's entry while the pair
+stays all open, and a begin adds last step's entry to its own step's impulse (`src/lib/contacts.ts`). The pending sets
+are the CCD events pipeline's eighth storage binding, made with the CCD pass. With CCD off nothing is compiled, made or
+dispatched.
+
+**Bounds** (`tests-gpu/ccd-impulse.gpu.test.ts`, stated before its first run): box, sphere and hull cube bullets into
+the box and mesh walls with gravity, at density 1 at 50-200 m/s, density 1000 at 50 m/s and dense spheres at 100 and
+200 m/s. Each hit has exactly one begin; its impulse is m·v within 2% at 50 and 100 m/s, and 0.9-1.02 of m·v at 200.
+
+| Shots | Begin / m·v, before | Now |
+|---|---|---|
+| Density 1, 50 m/s | 0.84-0.85 | 1.000 |
+| Density 1, 100 m/s | 0.67-0.68 | 1.000 |
+| Density 1, 200 m/s | 0 | 0.912-0.915 |
+| Density 1000, 50 m/s | 0.84-0.85 | 1.000-1.005 |
+| Dense spheres, 100 / 200 m/s | 0.67-0.68 / 0.08-0.09 | 1.000 / 0.997-0.998 |
+
+- At 200 m/s the stopping step's last 17 m/s ends with λ 0 (FINDINGS "CCD bullets"), so 0.085 of m·v is in no final λ
+  and no event.
+- Not asserted: dense boxes and hulls at 100 m/s are spun by the impact step and thrown back at 7.6-7.8 m/s, so their
+  begin is above m·v (1.032-1.102); at 200 m/s they pass (cause 3, parked).
+- The events test's 5 m/s landing begins at 5.069 N·s (m·v = 5; it was 4.64, and is 5.07 without CCD).
+
+**Snapshots.** A snapshot saved between the speculative step and the begin (a 1 g box at 100 m/s) restores into a
+World that never stepped with the begin exactly the uninterrupted run's (1.000 of m·v). The same snapshot without its
+`contactPending` section, as one saved before this change, loads into that World and into one whose pending sets
+exist, with them empty: the begin then holds its own step only (0.670, as before). So an older CCD snapshot loads; it
+is not refused.
+
+- First run of the snapshot test: its scene was a 1 kg box, a shot the impact step spins (begin 1.102, 0.772 without
+  the pending push). It was corrected to the 1 g box that the bounds' figures came from; no bound changed.
+
+## 2026-12-04 — A sleep World holds its colour cap while bodies sleep, and keeps woken bodies uncoloured until coloured: the cap stays put through wakes, a wake's 4th step is 1.1-1.3 times settled against 5-7 before; the 1.5-times bound is still missed in some wakes (STE-3738)
+
+Source: branch `ste-3738-colour-cap-sleep` from `main` at `a62dd7d`. M4 Max, Dawn/Metal only; nothing measured on the
+M1 or GTX 1080. This follows the entry "A sleeping pile's colour cap shrinks to its spare" below. Lead decisions:
+option 1 below, with the fix for uncoloured bodies; the recovery bound is reported as missed, not asserted.
+
+**Change (sleep Worlds only).**
+- `adaptColors` casts no shrink vote while the last sleep read found any body asleep. The colours in use then are only
+  the awake bodies', and a wake needs the sleepers' too.
+- A body not yet coloured (just woken, or added) is solved in the cap's last colour as before. It no longer keeps that
+  colour for the next step's colouring, and it counts neither as a colour in use nor as a clash. This is
+  `makeTopologyWGSL`'s `uncolouredApart`, which only sleep solvers turn on. On `main` such a body kept the last colour:
+  `colorCompact` and `colorMark` then treat it as settled, so it stayed there unless it was a local maximum. So every
+  wake left bodies in the top colour, the readback found the cap full, and the cap grew by 5.
+- A World without sleep compiles byte-identical modules. The generated WGSL was compared with `main`'s for every
+  argument combination, and every pin is unchanged. `sim.ts`'s `deterministic` mode is not affected: `createGpuSim3D`
+  makes its solver without sleep, and that mode skips `adapt` anyway.
+
+**Option 2 dropped.** It ignored only readbacks with no body coloured (a pile asleep whole). With the uncoloured fix the
+cap shrinks while islands fall asleep one by one, so by the time the pile was asleep whole it was 4. Over 10 wakes the
+cap went up to 10, and a wake's 4th step was 0.68-3.91 times settled.
+
+**Bounds** (stated before measuring): the burst and yielding runs agree bit for bit 30 steps after the wake; after 10
+wakes 20 steps apart, the cap is at most the cap the pile fell asleep with plus 5; settling costs within 2%; a wake
+step is back under 1.5 times settled within 3 steps, at 10,000 boxes.
+
+**Method.** `_fix.ts`, a scratch script (not committed), compares the fix (F) with the same build with the fix off
+(O, a scratch toggle, which is `main`'s behaviour). Scene: `scripts/sleep-world.ts`'s pile, 10,000 boxes, with room
+for 6 pairs, 4 manifolds and 12 contacts a body.
+- Settle: both Worlds are stepped alternately in blocks of 10, each block timed to completion, until both are asleep
+  whole. The result is the paired median ratio.
+- Wakes, 10 for each World: `wakeAll`; 20 steps, each timed and yielded; stepped until asleep whole, then 30 more.
+- "Settled" is the median of steps 11-20 after the same wake. The 4th-step ratio is one step over that median.
+- Both orders. The F-first run had 0 other GPU test processes at its start and 13 by its end; the O-first run, 0 and 2.
+
+| | F (fix) | O (`main`'s behaviour) |
+|---|---|---|
+| cap when the pile fell asleep whole | 12 | 17 |
+| cap at the 10 wakes | 12 throughout (8 at the last two in one run) | 3 (5 once): shrunk while asleep |
+| wake step ÷ settled, median (range) | 4.23 (4.07-8.60) and 3.49 (2.69-4.07) | 7.73 (3.31-8.14) and 5.73 (3.69-6.43) |
+| 4th step after the wake ÷ settled, median (range) | 1.31 (1.26-2.26) and 1.14 (0.94-2.13) | 7.16 (2.39-8.70) and 5.02 (2.81-6.04) |
+| settled ms a step | 2.48-2.67 and 3.32-4.30 | 3.01-5.51 and 4.14-7.23 |
+| settling, F ÷ O, paired median | 0.906 and 0.898 (last third 0.896, 0.885) | |
+
+- **Cap: met.** At most 12, against the cap the pile fell asleep with, 12. The committed test checks this on a 64-box
+  pile through 10 wakes, and it fails with the uncoloured fix off (13, 18, … 58).
+- **Bit for bit: met.** The test "World sleep (STE-3738): readbacks landing while a pile sleeps leave its colour cap…"
+  has its last two assertions re-recorded (lead-authorised).
+- **Settling: met.** F was faster. The two Worlds fall asleep at different steps (2,460 and 2,760), so this is not a
+  like-for-like cost.
+- **Recovery: missed.** The median 4th step is 1.31 and 1.14 times settled, but single wakes reach 2.13-2.26. The rest
+  is the woken bodies' colouring: they start uncoloured, sit pending in the last colour, and run serially until
+  Jones-Plassmann (4 rounds a step) colours them. 32 rounds after a wake (scratch) did no better: 0.93-1.91. Follow-up
+  on STE-3738: keep a body's colour through sleep.
+
+**Re-recorded** (lead-authorised): the three composition cases in `tests/sleeping-gpu-host.test.ts`. They asserted
+the sleep solver's and sleep World's logs, without the sleep stage, equal to the logs without sleep. They now assert
+them equal after `UNCOLOURED_APART`, which applies exactly two text rewrites, each matching once, to the no-sleep
+topology module. Any other difference fails. No other pin, fixture or bound changed.
+
+Limits: one machine, one seeded pile. Wake ratios are single steps over a 10-step median. A restored World starts with
+no sleep read, so it may cast one shrink vote before its first read lands (three are needed).
+
+
+## 2026-12-04 — A deep contact recovers 1% a step: the contacts' α (0.99) alone, on every floor, shape and iteration count; the reference's deep-contact opt-in on the GPU (`deepContacts`, opt-in) loses none of the compounds page's pour (STE-3739)
+
+Source: branch `ste-3739-deep-pushout` from `main` at `619cd06`. Measured on Dawn (`apple · metal-3`), M4 Max;
+nothing here is for the M1 or the GTX 1080. Script: `scripts/deep-contacts.ts` (`isolation`, `pour`, `cost`). Code:
+[`wgsl-deep-contacts.ts`](../src/avbd3d/gpu/wgsl-deep-contacts.ts); API: [API.md](API.md) "Deep contacts". No default
+changes.
+
+**The question.** A compound part kept 0.2 m deep in the compounds page's pour (chair 9394 at 10,000, "Compounds sink
+through terrain" above) came back out at about 1.5 mm a step (203 to 187 mm in 13 steps), and the page test counts a
+part 0.2 m under the ground as lost. Candidates: the penalty ramp, a depth clamp, the update guard, the α
+regularisation, or the push-out shared across a compound's parts.
+
+Bounds stated before the first run (one body at rest, its lowest point D under a flat floor at y = 0, gravity on, the
+excess depth past the 1 cm contact margin read each step): if α is the cause, the excess shrinks by 0.99 a step
+(within [0.985, 0.995]) on a heightfield, a static mesh (the same triangles) and a fixed box alike (within 0.002 of
+each other); the same factor at D 50, 100 and 400 mm (within 0.003: a clamp or cap would show constant mm a step);
+α 0.95 gives [0.94, 0.96] and 0.9 [0.88, 0.92]; gravity off within 0.003; at dt 1/120 0.99 a step. A penalty-limited
+recovery would move with 30 iterations by more than 0.003; push-out shared across parts would make a chair slower than
+a lone leg by more than 0.003. The update guard acts only on moves over 1 km (`MAX_ITERATION_MOVE`).
+
+| case (D 200 mm unless noted) | excess at steps 0 / 1 / 10 / 30 / 60 (mm) | factor a step | first step (mm) |
+|---|---|---|---|
+| 0.4 m box: heightfield, mesh, box (each) | 190.0 / 188.1 / 171.8 / 140.5 / 104.0 | 0.9900 | 1.90 |
+| chair's leg (capsule r 0.04): heightfield, mesh, box | 190.0 / 188.1 / 171.8 / 140.6 / 104.1 | 0.9900 | 1.90-1.92 |
+| chair, level (four legs in): heightfield, mesh, box | 190.0 / 188.1 / 171.8 / 140.5 / 103.9 | 0.9900 | 1.90 |
+| chair, one leg lowest (the rest 0.19 m higher) | 190.0 / 188.1 / 171.8 / 140.5 / 103.9 | 0.9900 | 1.89-1.92 |
+| table: heightfield, mesh, box | 190.0 / 188.1 / 171.8 / 140.5 / 104.0 | 0.9900 | 1.90 |
+| box, D 50 / 100 / 400 mm | 40.0, 90.0, 390.0 at 0; 21.9, 49.2, 213.4 at 60 | 0.9900 | 0.40 / 0.90 / 3.90 |
+| box and chair, 30 iterations | as with 10 | 0.9900 | 1.90 |
+| box, gravity off | 190.0 / 188.1 / 170.6 / 131.6 / 73.1 | 0.9893 | 1.90 |
+| box, dt 1/120 | as at 1/60, step for step | 0.9900 | 1.90 |
+| box, α 0.95 / 0.9 (`solver.params.alpha`) | 113.8 / 66.3 at 10; 8.8 / 0.3 at 60 | 0.9500 / 0.9001 | 9.50 / 19.00 |
+
+**The cause is the α regularisation, and only it.** A contact's normal row is solved against C = C0 (1 − α) + J Δx
+(Eq. 18, `evalContact` in `wgsl-solve.ts`; the 3D reference's `manifold.ts` evaluate is the same): each step asks for
+(1 − α) of the step-start depth past the margin, and gets it (the factor is 0.9900 to four digits wherever the body is
+free to move). At α 0.99 that is 1% of what is left: a time constant of 100 steps, 1.7 s at 60 Hz (0.83 s at 1/120).
+Not the penalty ramp (30 iterations change nothing), not a clamp (the first step's correction is proportional to the
+depth), not per-body sharing (a lone leg, a level chair, a chair on one leg and a table recover exactly as the box),
+not the floor (heightfield, mesh and box are identical). The chair in the pour recovered slower (0.9937 a step) under
+the pile's load. The 3D reference and the GPU have no post-stabilisation (the 2D reference's default), so nothing else
+removes the error.
+
+**The opt-in.** STE-3702 gave the 3D reference `deepAlpha`, `deepDepth` and `depenetrationSpeed` (box contacts; FINDINGS
+"Friction anisotropy and deep-contact recovery" B) and prototyped them on the GPU (reverted). `World.create({
+deepContacts: { alpha, depth, speed } })` now compiles the same lines into `evalContact` (the primal, the dual and the
+particle primal): the depth past `depth` is corrected at (1 − alpha) a step, the first `depth` at the step's α, and the
+correction asked in a step is at most speed·dt. Absent, every module is the default's
+(`tests/deep-contacts-variant.test.ts`). Bounds stated before the first run of `tests-gpu/deep-contacts.gpu.test.ts`
+(all met):
+
+- one seeded step against the reference with the same opt-in (four boxes 2-30 cm into a box, at frames 0, 5 and 20):
+  poses within 3.4e-8, 4.6e-8 and 2.2e-8 (bound 1e-5); the GPU without the opt-in is 1.5e-2, 2.4e-3 and 2.0e-3 from it;
+- `{ alpha: 0.9, depth: 0.05, speed: 1 }`, a box, a capsule and a chair 0.2 m into a heightfield, a mesh and a box: the
+  first step corrects 14.49-14.51 mm (the formula: 0.05 m at 1% and 0.14 m at 10%, 14.50; the default 1.90), 105.6 mm in
+  after 10 steps (default 181.8); a box 0.4 m in rises at 1.0000 m/s (the cap); one 4 cm in (within `depth`) is within
+  4.5e-8 m of the default over 60 steps.
+
+With it (`isolation`): factor 0.9336 a step over the first 10, 37.7 mm left after 60 steps (default 104.0), fastest rise
+0.87 m/s; the chair on one leg 22.9-27.3 mm.
+
+**The compounds page's pour** (`pour`: the page test's scene and criteria, a part point 0.2 m under the ground at a read
+every 60 steps; one run each, deterministic since the rewinding guard):
+
+| pour | default | `deepContacts` | default, `ccd: true` | `deepContacts`, `ccd: true` |
+|---|---|---|---|---|
+| 2,000 for 10 s: lost; deepest kept part point | 0; 22 mm | 0; 14 mm | 0; 22 mm | 0; 19 mm |
+| 10,000 for 3 s | 2 (5923, 7473); 72 mm | 0; 45 mm | 1 (table 5607); 74 mm | 0; 49 mm |
+
+Read every 5 steps (the STE-3730 diagnostic), the default loses 3 at 10,000 (9394, 5923, 7473) and `deepContacts` 0
+(deepest kept 56 mm). Table 5607 (STE-3740), lost only with CCD: still lost on `main` at `619cd06`, at both read rates;
+its leg goes from 110 mm at step 60 to 323 mm at step 180, sinking at 1.7 then 0.5 m/s. That is not slow recovery (it
+moves the wrong way); with `deepContacts` it is kept, but why it sinks under CCD is not traced (STE-3740).
+
+**Cost** (`cost`: the pour of 2,000 with and without, in turns, 5 rounds, no other GPU job running): median 4.637 against
+4.894 ms a step (−5.3%); both settings spread 4.36-5.29 ms, so no measurable cost.
+
+**As a default (not proposed yet).** A trial with `{ alpha: 0.9, depth: 0.05, speed: 1 }` as every solver's default
+(local, not committed): CPU 43 of 1,315 fail, every one a module-text pin, a fake-device fingerprint or a custom solve
+module refused (expected of any default change). GPU 18 of 774 fail:
+
+- expected (12): 6 custom-module tests (the option refuses a custom solve module); the seeded single step against the
+  reference's defaults (`avbd3d-gpu`); sleeping against the reference (two tests: Stack asleep at step 274 against
+  369); the frozen sensor flight (`sensors`); this change's own negative control; and the Breakable scene with the
+  demo's SAT rule (`faceBias: false`), whose jittering box the test expects as its control and which now settles
+  (1.2e-6 J);
+- behaviour to look at (6): compounds on a mesh 145 mm deep against 111 mm on a box (`compound-mesh`, bound: no deeper
+  than on the box); 2,304 hulls on smooth terrain 78 mm deep (`heightfield-box-hull`, bound 2 cm past the margin);
+  4,096 spheres on the 513² field 24.2 mm against the mesh's 14.1 (`heightfield`, bound the mesh's + 1 mm); the
+  released chair pile's kinetic energy 0.0107 J (`sdf-released`, bound 0.01); a 1,000-compound pile overflowing
+  storage on its second run (`compounds`); the showcase ball's farthest body 9.66 m (`showcase-scale`, bound 6.5 m; a
+  chaotic bound that 1 of 10 perturbed runs of the default passed in STE-3702).
+- So a faster push-out changes how piles land and settle, not only how deep parts recover: some end deeper than with
+  the default, which needs tracing before any default.
+
+Follow-ups: trace the deeper settled depths above (a faster correction feeding later impacts, as STE-3702 saw with
+`deepDepth` 5 mm?); a narrower default (a larger `depth`, a lower `speed`) measured against those tests; STE-3740's
+table under CCD.
 ## 2026-12-04 — Body-frame inertia's gyroscopic step damps every spin off a principal axis; the implicit midpoint rule keeps |L| and energy, at no measurable cost (STE-3696 follow-on)
 
 Source: branch `ste-3696-gyro-damping` from `main` at `e427901`. M4 Max only (Dawn/Metal for the GPU, Node for the
