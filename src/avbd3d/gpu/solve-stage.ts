@@ -25,6 +25,7 @@ import { DIRECT_DUAL_WGSL, DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, solveWGSLF
 import { tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
+import { clashChunksParticlesWGSL, clashChunksSolveWGSL } from './wgsl-clash-chunks.ts';
 import { frictionPenaltyResetWGSL } from './wgsl-friction-reset.ts';
 import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { type PositionPrecision, positionPrecisionParticlesWGSL, positionPrecisionWGSL } from './wgsl-position-precision.ts';
@@ -219,6 +220,12 @@ export interface SolveStageOptions {
    * false: the stage compiles and binds exactly what it did. Not with a custom solve module.
    */
   movingSupport?: boolean;
+  /**
+   * Whether `code` was made with the chunk fallback for clashing colours (./wgsl-clash-chunks.ts; GpuSolverOptions.clashFallback
+   * 'chunks'), which primalParticles and the native-sensor variant get too. Default false. Not with a custom solve
+   * module nor with directPrimal.
+   */
+  clashChunks?: boolean;
 }
 
 export class SolveStage3D {
@@ -278,6 +285,7 @@ export class SolveStage3D {
   private damping: boolean;
   private readonly bodyFrameInertia: boolean;
   private readonly exactSpin: boolean;
+  private readonly clashChunks: boolean;
   private readonly frictionPenaltyReset: boolean;
   private readonly gyroscopicMidpoint: boolean;
   private positionPrecision: PositionPrecision | null;
@@ -305,6 +313,7 @@ export class SolveStage3D {
     this.damping = options.damping ?? false;
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
     this.exactSpin = options.exactSpin ?? false;
+    this.clashChunks = options.clashChunks ?? false;
     this.frictionPenaltyReset = options.frictionPenaltyReset ?? false;
     this.gyroscopicMidpoint = options.gyroscopicMidpoint ?? false;
     this.positionPrecision = options.positionPrecision ?? null;
@@ -312,6 +321,7 @@ export class SolveStage3D {
     this.movingSupport = options.movingSupport ?? false;
     if (this.movingSupport && options.custom) throw new Error('SolveStage3D: a custom solve module has no moving-support warmStartBodies');
     if (this.directPrimal && options.custom) throw new Error('SolveStage3D: a custom solve module has no direct primal');
+    if (this.clashChunks && (options.custom || this.directPrimal)) throw new Error('SolveStage3D: the chunk fallback needs the built-in solve module and no direct primal');
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
     const U: GPUBufferBindingType = 'uniform';
@@ -394,7 +404,7 @@ export class SolveStage3D {
     const bent = this.bending ? bendParticlesWGSL(limited) : limited;
     const damped = this.damping ? dampParticlesWGSL(bent, this.bending) : bent;
     const aired = this.aero ? aeroParticlesWGSL(damped) : damped;
-    return stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms);
+    return clashChunksParticlesWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashChunks);
   }
 
   /** The world-anchor preparation's pipeline (null until prepareWorldAnchors). */
@@ -425,7 +435,7 @@ export class SolveStage3D {
     const d = this.device;
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    const code = stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms);
+    const code = clashChunksSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.clashChunks);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });

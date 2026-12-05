@@ -8,6 +8,7 @@
 import { ARGS_WORDS, COLOR_WG, COUNTER_WORDS, C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, C_PREV_CONTACTS, MAX_COLORS, PASS_STRIDE, PHASES } from '../../core/gpu-layout.ts';
 import { bufferLabels, bufferUsage, f32, i32, pow2AtLeast, record, scanBytes, u32, type BufferAccess, type BufferSpec as CoreBufferSpec, type BufferUsageKind, type RecordField, type RecordLayout, type SolverStage } from '../../core/buffer-spec.ts';
 import { STANDARD_CONTACT_FEATURE_MASK, STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
+import { clashChunkWords } from './wgsl-clash-chunks.ts';
 import {
   FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_SPARSE_COLORS, FLAG_START_AT_REST,
   SDF_ROLLING_BIT, STICK_BIT,
@@ -52,6 +53,11 @@ export interface BufferCapacities3D {
   readonly jointArity?: number;
   /** Words of the counter block: two more than COUNTER_WORDS with particleCcd's counts (STE-3728), else absent. */
   readonly counterWords?: number;
+  /**
+   * The colour buffer ends in the dirty-chunk bitmap (GpuSolverOptions.clashFallback 'chunks', STE-3768;
+   * ./wgsl-clash-chunks.ts): one bit per bucket slot, after the histogram. Else absent (no bitmap).
+   */
+  readonly clashChunks?: boolean;
 }
 export type CapacityName = keyof BufferCapacities3D;
 
@@ -197,7 +203,7 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
     note: 'Indirect dispatch triples (core/gpu-layout.ts IA_*), written only by the args kernels; a particle solver\'s per-colour particle triples follow (layout.ts IA_PCOLOR).',
   }),
   colors: spec({
-    name: 'colors', label: 'colours', capacity: ['bodies'], bytes: (c) => (3 * c.bodies + 65 + MAX_COLORS * colorGroups(c.bodies) + 1) * 4,
+    name: 'colors', label: 'colours', capacity: ['bodies'], bytes: (c) => (3 * c.bodies + 65 + MAX_COLORS * colorGroups(c.bodies) + 1 + (c.clashChunks ? clashChunkWords(colorGroups(c.bodies)) : 0)) * 4,
     usage: 'storage', pingPong: false, replacedOnGrowth: false, access: { host: 'write', topology: 'write', solve: 'read' }, stability: 'internal',
     note: 'u32 regions (offsets in Params): colours and state per body, colour starts, histogram, sorted bodies.',
   }),

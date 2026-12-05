@@ -82,6 +82,8 @@ export class SolverStorage3D {
   jointArity = 2;
   /** Counter words: COUNTER_WORDS, or two more with particleCcd (BufferCapacities3D.counterWords). */
   readonly counterWords: number;
+  /** The colour buffer holds the dirty-chunk bitmap (BufferCapacities3D.clashChunks; clashFallback 'chunks'). */
+  readonly clashChunks: boolean;
   targetLinkBuffer: GPUBuffer | null = null;
 
   /**
@@ -106,9 +108,10 @@ export class SolverStorage3D {
    * The body buffer (the caller's `bodyBuffer` if given) and the buffers that never grow, in the
    * order GpuSolver3D has always made them. A throw releases what was made, never a caller's buffer.
    */
-  constructor(device: GPUDevice, fixed: FixedStoragePlan | null, bodyCapacity: number, bodyBuffer?: GPUBuffer, particleCapacity = 0, counterWords = COUNTER_WORDS) {
+  constructor(device: GPUDevice, fixed: FixedStoragePlan | null, bodyCapacity: number, bodyBuffer?: GPUBuffer, particleCapacity = 0, counterWords = COUNTER_WORDS, clashChunks = false) {
     this.device = device;
     this.counterWords = counterWords;
+    this.clashChunks = clashChunks;
     this.fixed = fixed;
     this.bodyCapacity = bodyCapacity;
     this.particleCapacity = particleCapacity;
@@ -165,6 +168,8 @@ export class SolverStorage3D {
       ...(this.jointArity !== 2 ? { jointArity: this.jointArity } : {}),
       // (Only with particleCcd's two counts: a solver without them has the counter block it had before)
       ...(this.counterWords !== COUNTER_WORDS ? { counterWords: this.counterWords } : {}),
+      // (Only with the chunk fallback's bitmap: a solver without it has the colour buffer it had before)
+      ...(this.clashChunks ? { clashChunks: true } : {}),
     };
   }
 

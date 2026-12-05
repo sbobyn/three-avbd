@@ -57,6 +57,7 @@ import { tetTopologyWGSL } from './wgsl-tet.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
+import { clashChunkWords, clashChunksParticleArgs, clashChunksRigidArgs, clashChunksSolveWGSL, clashChunksTopologyWGSL } from './wgsl-clash-chunks.ts';
 import { frictionPenaltyResetWGSL } from './wgsl-friction-reset.ts';
 import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { CCD_IMPACT_BIT } from './wgsl-ccd.ts';
@@ -854,6 +855,18 @@ export interface GpuSolverOptions {
    */
   rotatingCompaction?: boolean;
   /**
+   * Opt-in, absent by default (STE-3768, ./wgsl-clash-chunks.ts, docs/API.md "Clash fallback"): how a clashing colour
+   * (one whose colouring left a pending body: no free colour under the cap, or left by the rounds) is solved. Absent,
+   * the whole colour runs in one workgroup, its chunks one after another. 'chunks': only the chunks holding a pending
+   * body or a pending body's neighbour in that colour run one after another, in one workgroup and in the same order;
+   * the other chunks run in parallel beside them. The results are the absent option's to the bit (the colouring
+   * leaves every same-colour edge with a pending end, so a clean chunk shares no constraint within its colour);
+   * only the time differs. The topology, the solve and particle primals and the args kernel get variants, and the
+   * colour buffer one bit per body slot more. Absent, every module and buffer is exactly the default's. Not with a
+   * custom solve module nor with directPrimal (refused); the fused sparse tail (fuseSparseColors) is unchanged.
+   */
+  clashFallback?: 'chunks';
+  /**
    * Opt-in, default false, with `bodyFrameInertia` only (STE-3696 follow-on, ./wgsl-gyroscopic-midpoint.ts, docs/API.md
    * "Gyroscopic midpoint"): the gyroscopic term predicts the angular velocity by the implicit midpoint rule (three
    * Newton steps) instead of one Newton step of implicit Euler, so a spin off a principal axis keeps |L| and its
@@ -1301,6 +1314,8 @@ export class GpuSolver3D {
   readonly startAtRestMovingSupport: boolean;
   /** GpuSolverOptions.rotatingCompaction. */
   readonly rotatingCompaction: boolean;
+  /** GpuSolverOptions.clashFallback: true for 'chunks'. */
+  readonly clashChunks: boolean;
   /** GpuSolverOptions.gyroscopicMidpoint. */
   readonly gyroscopicMidpoint: boolean;
   /** GpuSolverOptions.hullVertexContacts. */
@@ -1642,6 +1657,10 @@ export class GpuSolver3D {
     this.startAtRestMovingSupport = options.startAtRestMovingSupport ?? false;
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new Error('GpuSolver3D: rotatingCompaction must be boolean');
     this.rotatingCompaction = options.rotatingCompaction ?? false;
+    if (options.clashFallback !== undefined && options.clashFallback !== 'chunks') throw new Error("GpuSolver3D: clashFallback must be 'chunks' or absent");
+    if (options.clashFallback && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: clashFallback needs the built-in solve shaders');
+    if (options.clashFallback && options.directPrimal) throw new Error("GpuSolver3D: clashFallback 'chunks' is not yet built for directPrimal (pass directPrimal: false)");
+    this.clashChunks = options.clashFallback === 'chunks';
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new Error('GpuSolver3D: gyroscopicMidpoint must be boolean');
     if (options.gyroscopicMidpoint && !this.bodyFrameInertia) throw new Error('GpuSolver3D: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
     if (options.gyroscopicMidpoint && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: gyroscopicMidpoint needs the built-in solve shaders');
@@ -1756,7 +1775,7 @@ export class GpuSolver3D {
     this.sensorFlags = new Uint8Array(this.sensorProof ? this.bodyCapacity : 0);
     if (this.bodyCapacity < this.bodyCount) throw new Error('body buffer too small');
     // The body buffer and the buffers that never grow (a throw there releases what it made)
-    this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer, this.particleCapacity, this.particleCcd ? PCCD_COUNTER_WORDS : COUNTER_WORDS);
+    this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer, this.particleCapacity, this.particleCcd ? PCCD_COUNTER_WORDS : COUNTER_WORDS, this.clashChunks);
     if (this.bending) this.storage.jointArity = 4;
     this.bodyBuffer = this.storage.bodyBuffer;
     // From here on a throw releases what this solver made (never a caller's body buffer or device)
@@ -1912,7 +1931,7 @@ export class GpuSolver3D {
     const histRow = particles ? 'particleGroup()' : 'params.colorGroups';
     const particleArgs = particles ? `
       let pn = particleBucket(c).y;
-      setArgs(${IA_PCOLOR}u + 3u * c, select(colorThreads(pn), 64u, clashing && pn > 0u));
+      setArgs(${IA_PCOLOR}u + 3u * c, ${clashChunksParticleArgs(this.clashChunks)});
 ` : '';
     this.collision = new CollisionStage3D(d, this.storage, {
       hulls: this.hulls,
@@ -1929,7 +1948,7 @@ export class GpuSolver3D {
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
       let clashing = (counters[C_CLASHING_COLORS + (c >> 5u)] & (1u << (c & 31u))) != 0u;
-      setArgs(IA_COLOR + 3u * c, select(n, 64u, clashing));
+      setArgs(IA_COLOR + 3u * c, ${clashChunksRigidArgs(this.clashChunks)});
       if (c == 0u) {
         let total = color[params.colorStartOffset + max(params.colorCap, SPARSE_COLOR_START)] - color[params.colorStartOffset + SPARSE_COLOR_START];
         setArgs(${ARGS_WORDS}u, select(0u, 64u, sparse && total > 0u));
@@ -1947,7 +1966,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? clashChunksSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.clashChunks), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.clashChunks ? { clashChunks: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -3130,7 +3149,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(built) : built;
     const code = this.servo && hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms);
+    return clashChunksSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.clashChunks);
   }
 
   /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */
@@ -3205,10 +3224,12 @@ ${particleArgs}    ` }),
 
   /** The topology kernels: the default, or the four-endpoint (bending) variant, with the aero records' three endpoints and the tet records' four. */
   private topologyCode(bending: boolean, aero: boolean, tet: boolean): string {
-    if (!bending) return this.topologyBase;
+    // The chunk fallback's bitmap goes in last: it walks neighbours as the bending variant does
+    const particles = this.particleCapacity > 0;
+    if (!bending) return clashChunksTopologyWGSL(this.topologyBase, this.clashChunks, particles);
     const four = bendTopologyWGSL(this.topologyBase);
     const aired = aero ? aeroTopologyWGSL(four) : four;
-    return tet ? tetTopologyWGSL(aired) : aired;
+    return clashChunksTopologyWGSL(tet ? tetTopologyWGSL(aired) : aired, this.clashChunks, particles);
   }
 
   /**
@@ -4759,9 +4780,12 @@ ${particleArgs}    ` }),
    * (uniforms, from CPU state), the sleep stage's dispatch arguments, scan sums, the overflow
    * guard's latch, staging buffers and the body mover's and reset's command lists. Particles, and
    * their distance, bending, aero and attachment elements, are records in the bodies and joints. The
-   * geometry (hull) buffer is not a section: only the host writes it (readGeometry).
+   * geometry (hull) buffer is not a section: only the host writes it (readGeometry). `bytes`, where present, is the
+   * section's length when it is less than the buffer's: the colour buffer's dirty-chunk bitmap (clashFallback
+   * 'chunks', ./wgsl-clash-chunks.ts) is left out, as each step's colorCount clears it before colorScatter marks it, so
+   * a snapshot is the same with the option on or off and restores into a solver with either.
    */
-  snapshotBuffers(): { name: string; buffer: GPUBuffer }[] {
+  snapshotBuffers(): { name: string; buffer: GPUBuffer; bytes?: number }[] {
     const s = this.storage;
     const list: [string, GPUBuffer | null][] = [
       ['bodies', this.bodyBuffer], ['filters', s.filterBuffer], ['bodyAux', s.auxBuffer], ['grid', s.gridBuffer],
@@ -4774,9 +4798,10 @@ ${particleArgs}    ` }),
     if (this.sleepStage) list.push(['sleepState', this.sleepStage.sleepBuffer], ['parked', this.sleepStage.parkedBuffer]);
     // Kinematic targets (maxTargets): the records (this and the previous pose) and their links
     if (s.targetBuffer) list.push(['targets', s.targetBuffer], ['targetLinks', s.targetLinkBuffer]);
+    const bitmap = this.clashChunks ? clashChunkWords(s.colorGroups) * 4 : 0;
     return list.map(([name, buffer]) => {
       if (!buffer) throw new Error(`GpuSolver3D: no ${name} buffer to snapshot`);
-      return { name, buffer };
+      return name === 'colors' && bitmap > 0 ? { name, buffer, bytes: buffer.size - bitmap } : { name, buffer };
     });
   }
 
@@ -4863,7 +4888,7 @@ ${particleArgs}    ` }),
       ranges.set('parked', parked);
     }
     const rest = list.filter(({ name }) => name !== 'counters' && name !== 'sleepState');
-    const plan = rest.map(({ name, buffer }) => ({ name, buffer, ranges: (ranges.get(name) ?? [[0, buffer.size]]).filter(([, n]) => n > 0) }));
+    const plan = rest.map(({ name, buffer, bytes }) => ({ name, buffer, ranges: (ranges.get(name) ?? [[0, bytes ?? buffer.size]]).filter(([, n]) => n > 0) }));
     const second = await this.readRanges(plan);
     const read = new Map<string, { bytes: Uint8Array; ranges?: [number, number][] }>();
     head.forEach(({ name }, i) => read.set(name, { bytes: first[i] }));

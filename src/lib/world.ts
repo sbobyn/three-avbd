@@ -264,6 +264,17 @@ export interface WorldOptions {
    */
   rotatingCompaction?: boolean;
   /**
+   * Opt-in, absent by default (STE-3768; absent: the World compiles exactly what it did). How a clashing colour (one
+   * whose colouring left a pending body, as at a dense landing) is solved: absent, the whole colour in one workgroup,
+   * its chunks one after another; 'chunks', only the chunks holding a pending body or one of its neighbours in that
+   * colour one after another, in the same order, and the colour's other chunks in parallel beside them. The results are
+   * the same to the bit; only the time differs. Not with the direct primal (refused): a World made with `sleep` uses it
+   * by default, so pass `dispatch: { directPrimal: false }` there. Not part of what a snapshot checks: a snapshot
+   * restores into a World with either setting and continues with that World's. Measured on an M4 Max only;
+   * docs/API.md "Clash fallback".
+   */
+  clashFallback?: 'chunks';
+  /**
    * Opt-in, default false, with `bodyFrameInertia` only (STE-3696 follow-on; absent or false: the World compiles
    * exactly what it did). The gyroscopic term then predicts each turned body's spin by the implicit midpoint rule
    * instead of one step of implicit Euler, which damps a spin off a principal axis (a 1 x 2 x 3 box at 3 rad/s keeps
@@ -1881,6 +1892,7 @@ export class World {
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
+      ...(options.clashFallback ? { clashFallback: options.clashFallback } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
       ...(options.stability ? { stability: options.stability } : {}),
@@ -2027,6 +2039,10 @@ export class World {
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
+    if (options.clashFallback !== undefined && options.clashFallback !== 'chunks') throw new TypeError(`World.create: clashFallback must be 'chunks' or absent, not ${String(options.clashFallback)}`);
+    if (options.clashFallback && (options.dispatch?.directPrimal ?? worldSleep(options) !== null)) {
+      throw new Error("World.create: clashFallback 'chunks' is not yet built for the direct primal, which a World with sleep uses by default: pass dispatch: { directPrimal: false }");
+    }
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new TypeError(`World.create: gyroscopicMidpoint must be true or false, not ${String(options.gyroscopicMidpoint)}`);
     if (options.gyroscopicMidpoint && !options.bodyFrameInertia) throw new Error('World.create: gyroscopicMidpoint needs bodyFrameInertia (the gyroscopic term is part of it)');
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new TypeError(`World.create: hullVertexContacts must be true or false, not ${String(options.hullVertexContacts)}`);
@@ -4629,9 +4645,9 @@ export class World {
       if (this.solver.params.gravity === 0) this.windUp = [...this.solver.params.up] as Vec3;
       this.solver.prepareRestore(header.solver, need('statics', sections.get('statics')?.byteLength ?? 0).byteLength);
       const ranged = new Map(header.sections.filter((e) => e.ranges).map((e) => [e.name, e.ranges!]));
-      for (const { name, buffer } of this.solver.snapshotBuffers()) {
+      for (const { name, buffer, bytes } of this.solver.snapshotBuffers()) {
         const ranges = ranged.get(name);
-        if (!ranges) need(name, buffer.size);
+        if (!ranges) need(name, bytes ?? buffer.size);
         else if (ranges.some(([offset, n]) => offset + n > buffer.size)) throw new WorldSnapshotError(`World.restore: section ${name} reaches past this World's ${buffer.size}-byte buffer`);
       }
       this.solver.restoreBuffers(header.solver, new Map([...sections].map(([name, bytes]) => [name, { bytes, ranges: ranged.get(name) }])));
