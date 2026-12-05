@@ -24,14 +24,20 @@
 //           read (sinking in), the deepest, and props ending with their centre more than 10 cm below it (through:
 //           every prop is under 9 cm from its centre to its farthest point), props off the floor, the fastest prop.
 //           Recorded, not bounded: the question is whether ccd stops flung props passing through the floor.
+//   pccd    (2026-12-04, STE-3728) The fast pull at 16 tables for 2 s, read every 2nd step, with World particleCcd off
+//           and on (speculative contacts for moving particle pairs: here the cloth against the props and tops), without
+//           tethers (the page) and with tethers 0.02: the largest edge strain, the far end's overshoot (the peak, over
+//           the reads, of the far row's mean speed along −x over the grip's; 1: none), props off their table and
+//           through the floor, and particleCcd's two counts. Recorded against today's numbers, not bounded: the
+//           question is whether the tethers and the strain limit fight a padded row on a cloth pulled fast.
 //
 // M4 Max numbers only (nothing here is a claim for the M1 or the GTX 1080); other GPU work seen on the
 // machine is recorded with the results.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/tablecloth.ts [accept,cost,flung] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/tablecloth.ts [accept,cost,flung,pccd] [--json <file>]
 import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { buildTablecloth, CLOTH_RADIUS, PROPS_PER_TABLE, PULL, type Pull, TABLE, tableAt, type Tablecloth, worldOptions } from '../examples/tablecloth-scene.ts';
+import { buildTablecloth, CLOTH, CLOTH_RADIUS, PROPS_PER_TABLE, PULL, type Pull, TABLE, tableAt, type Tablecloth, vertexAt, worldOptions } from '../examples/tablecloth-scene.ts';
 import { type Body, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
@@ -102,10 +108,14 @@ function sample(scene: Tablecloth, worst: { below: number; strain: number; bad: 
   }
 }
 
-async function pullRun(count: number, speed: number, seconds: number, every = 1): Promise<Measured & { overflow: number | null; held: number | null; seconds: number; speed: number; count: number }> {
-  const world = await World.create({ device: gpu, ...worldOptions(count) });
+async function pullRun(count: number, speed: number, seconds: number, every = 1, extra: { particleCcd?: boolean; tethers?: number } = {}): Promise<Measured & { overflow: number | null; held: number | null; seconds: number; speed: number; count: number; overshoot: number; particleCcdReachCapped?: number; particleCcdCapped?: number }> {
+  const world = await World.create({ device: gpu, ...worldOptions(count), ...(extra.particleCcd ? { particleCcd: true } : {}) });
   try {
-    const scene = buildTablecloth(world, count);
+    const scene = buildTablecloth(world, count, extra.tethers ? { tethers: extra.tethers } : {});
+    // The far row of each cloth (i = n − 1, opposite the grip), as particle indices
+    const far: number[] = [];
+    for (let t = 0; t < count; t++) for (let j = 0; j < CLOTH.n; j++) far.push(scene.cloth.topology.renderToParticle[vertexAt(t, CLOTH.n - 1, j)]);
+    let overshoot = 0;
     const pull: Pull = { start: PULL.settle, speed };
     const worst = { below: -Infinity, strain: 0, bad: 0 };
     const steps = Math.round(seconds * 120);
@@ -120,6 +130,10 @@ async function pullRun(count: number, speed: number, seconds: number, every = 1)
       await world.read();
       sample(scene, worst);
       for (const b of scene.props) fastest = Math.max(fastest, Math.hypot(...b.velocity));
+      if (s > startStep) {
+        const v = scene.cloth.set.velocities;
+        overshoot = Math.max(overshoot, -far.reduce((a, i) => a + v[3 * i], 0) / far.length / speed);
+      }
       if (s === startStep) {
         start = scene.props.map((b) => [...b.position]);
         turned = scene.props.map((b) => [...b.rotation]);
@@ -145,8 +159,9 @@ async function pullRun(count: number, speed: number, seconds: number, every = 1)
     const underFloor = scene.props.filter((b) => onFloor(b) && b.position[1] < -(MARGIN + 0.002)).length;
     const offFloor = scene.props.filter((b) => !onFloor(b)).length;
     const { overflowSteps, heldSteps } = await world.readContactStorage();
+    const counters = await world.solver.readCounters();
     if (world.error) throw world.error;
-    return { count, speed, seconds, ...worst, moved, alongX, tipped, off, underFloor, offFloor, fastest, overflow: overflowSteps, held: heldSteps };
+    return { count, speed, seconds, ...worst, moved, alongX, tipped, off, underFloor, offFloor, fastest, overshoot, overflow: overflowSteps, held: heldSteps, ...(extra.particleCcd ? { particleCcdReachCapped: counters.particleCcdReachCapped, particleCcdCapped: counters.particleCcdCapped } : {}) };
   } finally {
     world.destroy();
   }
@@ -237,5 +252,16 @@ if (parts.includes('flung')) {
     }
   }
   record.flung = rows;
+}
+if (parts.includes('pccd')) {
+  const rows = [];
+  for (const tethers of [0, 0.02]) {
+    for (const particleCcd of [false, true]) {
+      const r = await pullRun(16, PULL.fast, 2, 2, { particleCcd, tethers });
+      rows.push({ particleCcd, tethers, strain: r.strain, overshoot: r.overshoot, off: r.off, underFloor: r.underFloor, offFloor: r.offFloor, tipped: r.tipped, props: r.moved.length, below: r.below, bad: r.bad, fastest: r.fastest, overflow: r.overflow, held: r.held, particleCcdReachCapped: r.particleCcdReachCapped ?? null, particleCcdCapped: r.particleCcdCapped ?? null });
+      console.log(`pccd, 16 tables, fast pull, tethers ${tethers || 'none'}, particleCcd ${particleCcd ? 'on' : 'off'}: largest edge strain ${(100 * r.strain).toFixed(2)}%; far end peak ${r.overshoot.toFixed(3)}× grip; props off their table ${r.off}, through the floor ${r.underFloor}, off its edge ${r.offFloor}, tipped ${r.tipped} of ${r.moved.length}; deepest below resting contact on a top ${mm(r.below)}; non-finite ${r.bad}; overflow/held ${r.overflow}/${r.held}${particleCcd ? `; particleCcd: sweeps cut short ${r.particleCcdReachCapped}, pairs capped ${r.particleCcdCapped}` : ''}`);
+    }
+  }
+  record.pccd = rows;
 }
 if (jsonPath) writeFileSync(jsonPath, JSON.stringify(record, null, 1));

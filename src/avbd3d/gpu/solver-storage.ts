@@ -4,7 +4,7 @@
 // GpuSolver3D holds one and keeps everything else: bind groups, pipelines, the CPU-side scene,
 // the step encoding and the capacity policy (when to grow, and by how much).
 
-import { NO_COLOR, PHASES } from '../../core/gpu-layout.ts';
+import { COUNTER_WORDS, NO_COLOR, PHASES } from '../../core/gpu-layout.ts';
 import { PrefixScan } from '../../core/scan.ts';
 import { BODY_AUX_DEFAULT, BODY_AUX_FLOATS, CONTACT_WORDS, JOINT_FLOATS, MANIFOLD_WORDS } from './layout.ts';
 import { GEOMETRY_ARGS_WORDS, STAGED_VEC4S } from './wgsl-geometry.ts';
@@ -80,6 +80,8 @@ export class SolverStorage3D {
   targetLinkCapacity = 0;
   /** Adjacency entries a joint slot may make: 4 once the solver holds bending elements (GpuSolver3D.enableBending). */
   jointArity = 2;
+  /** Counter words: COUNTER_WORDS, or two more with particleCcd (BufferCapacities3D.counterWords). */
+  readonly counterWords: number;
   targetLinkBuffer: GPUBuffer | null = null;
 
   /**
@@ -104,8 +106,9 @@ export class SolverStorage3D {
    * The body buffer (the caller's `bodyBuffer` if given) and the buffers that never grow, in the
    * order GpuSolver3D has always made them. A throw releases what was made, never a caller's buffer.
    */
-  constructor(device: GPUDevice, fixed: FixedStoragePlan | null, bodyCapacity: number, bodyBuffer?: GPUBuffer, particleCapacity = 0) {
+  constructor(device: GPUDevice, fixed: FixedStoragePlan | null, bodyCapacity: number, bodyBuffer?: GPUBuffer, particleCapacity = 0, counterWords = COUNTER_WORDS) {
     this.device = device;
+    this.counterWords = counterWords;
     this.fixed = fixed;
     this.bodyCapacity = bodyCapacity;
     this.particleCapacity = particleCapacity;
@@ -160,6 +163,8 @@ export class SolverStorage3D {
       ...(this.targetCapacity > 0 ? { targets: this.targetCapacity, targetLinks: this.targetLinkCapacity } : {}),
       // (Only with bending elements: a solver without them has the adjacency it had before)
       ...(this.jointArity !== 2 ? { jointArity: this.jointArity } : {}),
+      // (Only with particleCcd's two counts: a solver without them has the counter block it had before)
+      ...(this.counterWords !== COUNTER_WORDS ? { counterWords: this.counterWords } : {}),
     };
   }
 

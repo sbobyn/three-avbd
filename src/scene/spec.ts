@@ -219,9 +219,15 @@ export interface JointSpec3D {
   /**
    * Version 4: the break threshold as a torque (N·m, at least 0; JointOptions.breakTorque), with `fracture`
    * null and `fractureLinear` false. On a ball joint only with `swingTwist` (a plain one has no angle lock).
+   * On a fixed joint, also with `fracture` above 0 and `fractureLinear` true: `fracture` is then the
+   * pull alone, in newtons (STE-3338, 2026-12-04; JointOptions.breakOnPull).
    */
   fractureTorque?: number;
-  /** Version 4: a fixed joint's yield as a torque (N·m, at least 0; JointOptions.yieldTorque), with `yield` and `fracture` null. */
+  /**
+   * Version 4: a fixed joint's yield as a torque (N·m, at least 0; JointOptions.yieldTorque), with `yield`
+   * null and `fracture` null, or `fracture` above 0 with `fractureLinear` true: the pull alone, in newtons
+   * (STE-3338, 2026-12-04), so a joint can bend at a torque, tear past `breakBend` and tear on a pull.
+   */
   yieldTorque?: number;
   /** Version 4: a ball joint's (`stiffnessAng` 0) swing-twist limits; `rest` is then their pose with no swing and no twist. */
   swingTwist?: SwingTwistSpec;
@@ -849,7 +855,10 @@ function checkWorldFeatures(spec: SceneSpec3D): void {
       if (v !== undefined && !(typeof v === 'number' && v >= 0)) throw new Error(`${at}.${k} must be a torque of at least 0 (N·m)`);
     };
     torque('fractureTorque', c.fractureTorque);
-    if (c.fractureTorque !== undefined && (c.fracture !== null || c.fractureLinear)) throw new Error(`${at}.fractureTorque replaces fracture: give fracture null and fractureLinear false (a pull is in newtons; the joint holds one threshold)`);
+    // A fixed joint's fracture with fractureLinear beside a torque threshold is its pull alone, in newtons (JointOptions.breakOnPull)
+    const pull = c.type === 'joint' && c.stiffnessAng === null && c.swingTwist === undefined && c.fractureLinear && c.fracture !== null && (c.fractureTorque !== undefined || c.yieldTorque !== undefined);
+    if (pull && !(typeof c.fracture === 'number' && c.fracture > 0)) throw new Error(`${at}.fracture with fractureLinear beside a torque threshold is the pull that breaks the joint, a force above 0 (N)`);
+    if (c.fractureTorque !== undefined && !pull && (c.fracture !== null || c.fractureLinear)) throw new Error(`${at}.fractureTorque replaces fracture: give fracture null and fractureLinear false (a pull is in newtons: only a fixed joint holds one beside a torque, as fracture with fractureLinear)`);
     if (c.type === 'hinge') {
       for (const k of ['yieldTorque', 'swingTwist']) if ((c as unknown as Record<string, unknown>)[k] !== undefined) throw new Error(`${at}.${k} does not apply to a hinge`);
       return;
@@ -858,7 +867,7 @@ function checkWorldFeatures(spec: SceneSpec3D): void {
     torque('yieldTorque', c.yieldTorque);
     if (c.yieldTorque !== undefined) {
       if (ball) throw new Error(`${at}.yieldTorque is for a fixed joint (stiffnessAng null); a ball joint has no angle lock to bend`);
-      if (c.yield !== null || c.fracture !== null) throw new Error(`${at}.yieldTorque replaces yield: give yield null, and fracture null (mixed units: give fractureTorque)`);
+      if (c.yield !== null || (c.fracture !== null && !pull)) throw new Error(`${at}.yieldTorque replaces yield: give yield null, and fracture null (mixed units: give fractureTorque), or fracture with fractureLinear for the pull in newtons`);
     }
     if (c.swingTwist !== undefined) checkSwingTwist(c, at);
     else if (ball && c.fractureTorque !== undefined) throw new Error(`${at}.fractureTorque on a ball joint needs swingTwist (a plain ball joint has no angle lock to carry a torque)`);

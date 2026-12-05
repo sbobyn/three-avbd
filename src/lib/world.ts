@@ -235,6 +235,17 @@ export interface WorldOptions {
    */
   particleIterations?: number;
   /**
+   * Opt-in, off by default (2026-12-04, STE-3728; off: the World compiles and allocates exactly what it did).
+   * Speculative contacts for moving particle pairs: a pair with a dynamic particle (cloth against cloth of the same
+   * or another self-colliding set, or a particle against a rigid body) whose relative travel this step is more than
+   * half the particle's radius is found within that travel when closing, and its contacts push only if the step
+   * would close the gap; so a fast pair meets a contact row during the step instead of passing it. Slower pairs,
+   * and pairs already touching, are as without. Bounded per particle a step (a sweep longer than the cells walked is
+   * cut short, and at most 8 such pairs are kept); `solver.readCounters()` counts both (particleCcdReachCapped,
+   * particleCcdCapped). Needs `maxParticles`. Measured on an M4 Max only; docs/API.md "Particle CCD".
+   */
+  particleCcd?: boolean;
+  /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
    * or thresholds of your own (SleepParams: linear and angular speed limits, the time an island must
@@ -454,6 +465,12 @@ export interface JointOptions {
    * its two anchors together, in **newtons** (a 1 kg box hanging from it pulls 9.81). It is one
    * number for both: choose it for the pull (a joint carrying a weight is what this is for), and
    * the angular force then breaks the joint at that same value.
+   *
+   * On a fixed joint with a torque threshold (`yieldTorque` or `breakTorque`, STE-3338, 2026-12-04),
+   * `breakForce` is the pull alone, in newtons, whatever size the bodies are, and the torques keep
+   * their own units: such a joint bends at `yieldTorque`, tears once bent past `breakBend`, breaks at
+   * `breakTorque` (if given) and tears on a pull of `breakForce`. The first such joint compiles a
+   * variant of the solve shaders (a joint without one runs the shaders it did).
    */
   breakOnPull?: boolean;
   /**
@@ -494,14 +511,16 @@ export interface JointOptions {
    * so one number means a different torque on bigger bodies; this one is divided by the arm when the
    * joint is placed, and the joint breaks when its angle lock (a hinge's off-axis and limit rows, a
    * ball joint's swing-twist limits) carries this torque. Not with `breakForce` (the same limit), nor
-   * `breakOnPull` (the record holds one threshold, and a pull is in newtons), nor on a ball joint
-   * without `swingTwist` (no angle lock, no torque).
+   * on a ball joint without `swingTwist` (no angle lock, no torque). With `breakOnPull`: only on a
+   * fixed joint, with `breakForce` as the pull in newtons (see `breakOnPull`); a hinge's or ball
+   * joint's record holds one threshold, so they refuse it.
    */
   breakTorque?: number;
   /**
    * Opt-in (STE-3338): `yieldForce` as a torque (N·m, at least 0), divided by the torque arm when the
    * joint is placed: the fixed joint gives past this torque. Not with `yieldForce`, nor with a
-   * `breakForce` (mixed units: give `breakTorque`). `breakBend` takes it as it takes `yieldForce`.
+   * `breakForce` alone (mixed units: give `breakTorque`); with `breakOnPull` the `breakForce` is the
+   * pull in newtons (see `breakOnPull`). `breakBend` takes it as it takes `yieldForce`.
    */
   yieldTorque?: number;
 }
@@ -665,12 +684,34 @@ function checkInitialPenalty(joints: WorldOptions['joints'], what: string): numb
 }
 
 function checkTorqueOptions(o: JointOptions): void {
+  if (pullApart(o)) {
+    // breakForce is the pull alone, in newtons: the solver's breakPull, beside the torque thresholds
+    if (!(o.breakForce! > 0)) throw new Error(`addJoint: breakForce with breakOnPull beside a torque threshold is the pull that breaks the joint, a force above 0 (N), not ${o.breakForce}`);
+    checkTorqueThresholds({ yield: o.yieldForce, breakTorque: o.breakTorque, yieldTorque: o.yieldTorque }, 'addJoint');
+    return;
+  }
   checkTorqueThresholds({ fracture: o.breakForce, linear: o.breakOnPull, yield: o.yieldForce, breakTorque: o.breakTorque, yieldTorque: o.yieldTorque }, 'addJoint');
+}
+
+/**
+ * Whether a fixed joint's breakForce is its pull alone (STE-3338, 2026-12-04): a finite `breakForce`
+ * with `breakOnPull` beside a finite torque threshold (`yieldTorque` or `breakTorque`). The record's
+ * fracture word then holds the torque threshold (or none) and the pull goes to a word of its own
+ * (GpuSolver3D.appendJoints `breakPull`).
+ */
+function pullApart(o: { type?: string; swingTwist?: unknown; breakForce?: number; breakOnPull?: boolean; breakTorque?: number; yieldTorque?: number }): boolean {
+  return (o.type ?? 'fixed') === 'fixed' && o.swingTwist == null && !!o.breakOnPull && (o.breakForce ?? Infinity) < Infinity && ((o.breakTorque ?? Infinity) < Infinity || (o.yieldTorque ?? Infinity) < Infinity);
 }
 
 /** A joint's break threshold as a solver spec takes it: a torque (N·m), a force, or none (the solver's default, never: the same word). */
 function torqueSpec(j: Joint): { fracture?: number; breakTorque?: number } {
   return j.breakTorque < Infinity ? { breakTorque: j.breakTorque } : j.breakForce < Infinity ? { fracture: j.breakForce } : {};
+}
+
+/** A fixed or ball joint's break thresholds as appendJoints takes them: torqueSpec and `linear`, or with pullApart the pull on its own. */
+function breakSpec(j: Joint): { fracture?: number; breakTorque?: number; breakPull?: number; linear: boolean } {
+  if (!pullApart(j)) return { ...torqueSpec(j), linear: j.breakOnPull };
+  return { ...(j.breakTorque < Infinity ? { breakTorque: j.breakTorque } : {}), breakPull: j.breakForce, linear: false };
 }
 
 /** A motor as GpuSolver3D's HingeSpec takes it. */
@@ -1675,6 +1716,7 @@ export class World {
       ...(options.stability ? { stability: options.stability } : {}),
       ...(options.hullVertexContacts !== undefined ? { hullVertexContacts: options.hullVertexContacts } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
+      ...(options.particleCcd ? { particleCcd: true } : {}),
       ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
@@ -1805,6 +1847,8 @@ export class World {
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
+    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean') throw new TypeError(`World.create: particleCcd must be true or false, not ${String(options.particleCcd)}`);
+    if (options.particleCcd && !(options.maxParticles! > 0)) throw new Error('World.create: particleCcd needs maxParticles');
     if (options.particleIterations !== undefined) {
       checkIterations(options.particleIterations, 'World.create: particleIterations');
       if (!(options.maxParticles! > 0)) throw new Error('World.create: particleIterations needs maxParticles');
@@ -4306,6 +4350,8 @@ export class World {
       for (const { placed, observed } of w.joints) byPlaced.get(placed)!.restoreObserved(observed);
       // Position motors set since the build: their records come with the snapshot, and the rows with them
       if ([...this.joints].some((j) => j.motor?.type === 'position')) this.solver.enableHingeServo();
+      // A fixed joint's pull apart (STE-3338) is placed with its joint, so the build compiled it; kept certain here as well
+      if ([...this.joints].some(pullApart)) this.solver.enablePullThreshold();
       const worldJoints = new Map([...this.worldJoints].map((j) => [j.slot, j]));
       for (const { slot, anchorWorld } of w.worldJoints) worldJoints.get(slot)?.setTarget([...anchorWorld]);
       this.coldBodies.clear();
@@ -4803,8 +4849,7 @@ export class World {
                 rA: j.anchorA,
                 rB: j.anchorB,
                 angular: j.type === 'ball' ? 0 : undefined,
-                ...torqueSpec(j),
-                linear: j.breakOnPull,
+                ...breakSpec(j),
                 rest: j.restRotation ?? undefined,
                 yield: j.yieldForce < Infinity ? j.yieldForce : undefined,
                 ...(j.yieldTorque < Infinity ? { yieldTorque: j.yieldTorque } : {}),
