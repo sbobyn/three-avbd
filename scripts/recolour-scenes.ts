@@ -9,8 +9,7 @@
 //   D  rotatingCompaction (GpuSolverOptions, World.create), from creation
 // Scenes: box piles (10k, 32k), ragdolls on a cloth (24k, jointed), a jointed drop (34k), brick rings (28k, 110k; the
 // ball stopped, so the wall stands), boxes, spheres and hulls in a bin (10k), and a pour of L-block and dumbbell
-// compounds (10k). The reference scenes run GpuSolver3D, adapting every 10 steps after an awaited readback, so they
-// are the same every run; the last two run in a World, which adapts on its own readbacks.
+// compounds (10k), from ./compaction-scenes.ts.
 // Reported per scene: colours in use, the colour histograms, the steps that end with bodies pending (A and D, read
 // every step), the recolour step's cost, settled medians (steps 11-100) and worst steps, bodies that changed colour
 // (A and D), and the other GPU test processes at the scene's start and end. Timing means something only when those
@@ -19,13 +18,10 @@
 //   node --experimental-transform-types --no-warnings scripts/recolour-scenes.ts [scene prefix,...] [rounds]
 
 import { execSync } from 'node:child_process';
-import { boxPile, brickRing, jointedDrop, ragdollCloth } from '../src/avbd3d/bench-scenes.ts';
-import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
-import { convexHull } from '../src/avbd3d/hull.ts';
-import { Solver } from '../src/avbd3d/ref/solver.ts';
+import type { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { NO_COLOR } from '../src/core/gpu-layout.ts';
-import { type CompoundPart, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
+import { compactionScenes } from './compaction-scenes.ts';
 
 if (skip || !device) {
   console.log(`skipped: ${skip}`);
@@ -35,88 +31,8 @@ const gpu = device;
 const only = process.argv[2]?.split(',');
 const ROUNDS = Number(process.argv[3] ?? 3);
 const WINDOW = 100;
-const pause = () => new Promise((r) => setTimeout(r, 0));
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
 const others = () => { try { return Number(execSync("pgrep -f 'node.*(--test|bench)' | wc -l").toString().trim()); } catch { return NaN; } };
-const axisAngle = (axis: number[], a: number): Quat => {
-  const l = Math.hypot(axis[0], axis[1], axis[2]), s = Math.sin(a / 2) / l;
-  return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(a / 2)];
-};
-// tests/helpers/compounds.ts's L-block and dumbbell
-const L_PARTS: CompoundPart[] = [
-  { shape: 'box', size: [0.6, 0.2, 0.2], position: [0, 0, 0] },
-  { shape: 'box', size: [0.2, 0.2, 0.4], position: [-0.2, 0, 0.3] },
-];
-const DUMBBELL_PARTS: CompoundPart[] = [
-  { shape: 'sphere', radius: 0.15, position: [-0.35, 0, 0] },
-  { shape: 'sphere', radius: 0.15, position: [0.35, 0, 0] },
-  { shape: 'capsule', radius: 0.05, halfLength: 0.25, rotation: axisAngle([0, 0, 1], Math.PI / 2) },
-];
-
-interface Sim { solver: GpuSolver3D; step(): void; after(i: number): Promise<void>; destroy(): void }
-type Make = (rotatingCompaction: boolean) => Promise<Sim>;
-
-const refSim = (build: (s: Solver) => void, params: Record<string, number> = {}, tweak?: (s: Solver) => void): Make => async (rotatingCompaction) => {
-  const s = new Solver();
-  build(s);
-  tweak?.(s);
-  const solver = new GpuSolver3D(gpu, s, rotatingCompaction ? { rotatingCompaction } : {});
-  Object.assign(solver.params, params);
-  return {
-    solver,
-    step: () => solver.step(),
-    after: async (i) => { if (i % 10 === 0) solver.adapt(await solver.readCounters()); },
-    destroy: () => solver.destroy(),
-  };
-};
-const worldSim = (n: number, fill: (w: World) => void, storage: object): Make => async (rotatingCompaction) => {
-  const w = await World.create({ device: gpu, maxBodies: n + 8, storage: { growth: 'adaptive', ...storage }, ...(rotatingCompaction ? { rotatingCompaction } : {}) });
-  fill(w);
-  return { solver: w.solver, step: () => w.step(), after: async () => { await pause(); }, destroy: () => w.destroy() };
-};
-const bin = (w: World, half: number) => {
-  w.addBox({ size: [2 * half, 1, 2 * half], position: [0, -0.5, 0], fixed: true });
-  for (const [x, z, sx, sz] of [[half + 0.5, 0, 1, 2 * half], [-half - 0.5, 0, 1, 2 * half], [0, half + 0.5, 2 * half, 1], [0, -half - 0.5, 2 * half, 1]]) w.addBox({ size: [sx, 30, sz], position: [x, 15, z], fixed: true });
-};
-const lcg = (seed: number) => () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32);
-const stopBall = (s: Solver) => { const b = s.bodies[s.bodies.length - 1]; b.velocityLin.fill(0); b.velocityAng.fill(0); };
-
-const SCENES: { name: string; settle: number; make: Make }[] = [
-  { name: 'box pile 10k', settle: 1500, make: refSim((s) => boxPile(s, 25, 16)) },
-  { name: 'box pile 32k', settle: 1500, make: refSim((s) => boxPile(s, 40, 20)) },
-  { name: 'ragdolls on cloth 24k', settle: 1500, make: refSim((s) => ragdollCloth(s)) },
-  { name: 'jointed drop 34k', settle: 1500, make: refSim((s) => jointedDrop(s)) },
-  { name: 'brick ring 28k', settle: 300, make: refSim((s) => brickRing(s, 40, 20, 2, 10), { iterations: 4 }, stopBall) },
-  { name: 'brick ring 110k', settle: 300, make: refSim((s) => brickRing(s), { iterations: 4 }, stopBall) },
-  {
-    // No capsules: a World does not collide capsules with hulls
-    name: 'mixed shapes 10k', settle: 1500, make: worldSim(10_000, (w) => {
-      bin(w, 16);
-      const rand = lcg(7);
-      const hulls = Array.from({ length: 8 }, () => convexHull(Array.from({ length: 30 }, () => (rand() - 0.5) * 0.7))!);
-      for (let i = 0; i < 10_000; i++) {
-        const position: Vec3 = [((i % 25) - 12) * 1.2 + (rand() - 0.5) * 0.2, 1 + Math.floor(i / 625) * 1.1, ((Math.floor(i / 25) % 25) - 12) * 1.2 + (rand() - 0.5) * 0.2];
-        const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], rand() * Math.PI);
-        const k = i % 3;
-        if (k === 0) w.addBox({ size: [0.4 + 0.4 * rand(), 0.4 + 0.4 * rand(), 0.4 + 0.4 * rand()], position, rotation });
-        else if (k === 1) w.addSphere({ radius: 0.2 + 0.2 * rand(), position });
-        else w.addHull({ shape: hulls[i % 8], position, rotation });
-      }
-    }, { perBody: { pairs: 6, manifolds: 4, contacts: 12 } }),
-  },
-  {
-    name: 'compounds pour 10k', settle: 1500, make: worldSim(10_000, (w) => {
-      bin(w, 13);
-      const rand = lcg(29);
-      for (let i = 0; i < 10_000; i++) {
-        const position: Vec3 = [((i % 25) - 12) + (rand() - 0.5) * 0.1, 1 + Math.floor(i / 625) * 1.1, ((Math.floor(i / 25) % 25) - 12) + (rand() - 0.5) * 0.1];
-        const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], rand() * Math.PI);
-        w.addCompound({ parts: i % 2 ? DUMBBELL_PARTS : L_PARTS, position, rotation, density: 500 });
-      }
-    }, { perBody: { staged: 4 } }),
-  },
-];
-
 const colorBuffer = (s: GpuSolver3D) => (s as unknown as { storage: { colorBuffer: GPUBuffer } }).storage.colorBuffer;
 const internals = (s: GpuSolver3D) => s as unknown as { colorRounds: number; colorCap: number };
 async function readColours(s: GpuSolver3D): Promise<Uint32Array<ArrayBuffer>> {
@@ -158,7 +74,7 @@ class Pending {
 }
 
 console.log(`other GPU test processes at start: ${others()}`);
-for (const scene of SCENES) {
+for (const scene of compactionScenes(gpu)) {
   if (only && !only.some((o) => scene.name.startsWith(o))) continue;
   const quietAtStart = others();
   const t0 = performance.now();
