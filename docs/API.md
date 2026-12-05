@@ -2160,6 +2160,13 @@ fingerprint pinned before S3, with `sleep` absent, undefined or false).
 - **Quiescence.** A read that finds every body asleep, nothing moving and nothing changed lets
   `World.step` encode no solver step until a command changes something (`world.solver.skippedSteps`
   counts them). The World's own readbacks go on.
+- **Colour cap through sleep** (2026-12-04, STE-3738; `main` at `a62dd7d` plus the `ste-3738-colour-cap-sleep`
+  branch). With `sleep`, the colour cap does not shrink while the last sleep read found any body asleep (the colours
+  in use then are only the awake ones'), and a body not yet coloured (just woken, or added) is solved in the cap's
+  last colour without keeping it or counting as a colour in use or a clash (`makeTopologyWGSL`'s `uncolouredApart`).
+  Before, readbacks landing while a pile slept shrank the cap to its spare (3), so a wake ran about 7 times slower
+  until the next readback and its trajectory depended on whether the host had yielded, and every wake grew the cap by
+  5. Without `sleep`, the topology module and the cap's adaptation are unchanged (docs/FINDINGS.md 2026-12-04).
 - **What wakes an island** (each tested in `tests-gpu/world-sleeping.gpu.test.ts`): contact with
   an awake body; `wake`; impulses, forces and torques (a sleeping body's record holds mass 0, so the
   pushes read its kept mass and the push is not lost; a body under a standing force stays awake);

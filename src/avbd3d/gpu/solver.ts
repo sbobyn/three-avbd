@@ -1267,6 +1267,8 @@ export class GpuSolver3D {
   /** GpuSolverOptions.capacity.staging (0: absent): the staging buffer's least size once the geometry path is in use. */
   private readonly leastStaging: number;
   private shrinkVotes = 0;
+  /** Bodies asleep at the last readSleep (with sleep: no colour-cap shrink while any is, STE-3738). */
+  private sleepingAtLastRead = 0;
   /** Jones-Plassmann rounds per step (even); adapted to the clash count by `adapt`. */
   colorRounds: number;
 
@@ -4053,6 +4055,7 @@ ${particleArgs}    ` }),
       skipped: words[H_SKIPPED],
     };
     if (options.states) out.states = words.slice(o.state, o.state + slots);
+    this.sleepingAtLastRead = out.sleeping;
     if (step > 0 && out.awake === 0 && out.movers === 0 && out.woke === 0 && epoch === this.sleepEpoch && !stage.pending) this.quietEpoch = epoch;
     // The store holds what is parked plus a whole step's manifolds and contacts (all of them can
     // fall asleep at once): grow it when it does not (as adapt grows contact storage)
@@ -4920,9 +4923,6 @@ ${particleArgs}    ` }),
     // Only a scheduling hint. A stale readback can cost time, never omit a colour or body.
     this.tailBodies = counters.tailBodies ?? Infinity;
     if (this.fixedColors) return;
-    // A sleep World whose pile is asleep whole colours no body: such a readback says nothing of the colours a wake
-    // needs, and three of them shrank the cap to its spare, so the woken pile was coloured under 3 (STE-3738)
-    if (this.sleepStage && counters.colors === 0) return;
     // Colour cap: colours in use + COLOR_SPARE. Each colour below the cap costs a dispatch per
     // iteration. Pending bodies share a colour, whose chunks must then run serially. Grow
     // at once when a spare runs out or the colouring clashes to restore parallelism; shrink
@@ -4934,6 +4934,10 @@ ${particleArgs}    ` }),
     if (counters.clashes > 0) this.colorRounds = Math.min(32, this.colorRounds * 2);
     if (counters.clashes > 0 || this.colorCap - used < 2) {
       this.colorCap = Math.min(MAX_COLORS, Math.max(used + COLOR_SPARE + 2, this.colorCap + 4));
+      this.shrinkVotes = 0;
+    } else if (this.sleepStage && this.sleepingAtLastRead > 0) {
+      // While bodies sleep, the colours in use are the awake ones': a wake needs the colours the sleepers had. Shrinking
+      // on them left a woken pile coloured under the spare alone, 7 times slower until the next readback (STE-3738)
       this.shrinkVotes = 0;
     } else if (used + COLOR_SPARE + 2 < this.colorCap || this.colorRounds > 4) {
       if (++this.shrinkVotes >= 3) {

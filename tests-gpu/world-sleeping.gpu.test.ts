@@ -270,6 +270,32 @@ gpuTest('World sleep (STE-3738): readbacks landing while a pile sleeps leave its
   assert.deepEqual(yielded.poses, burst.poses, 'so the two trajectories after the wake agree to the bit');
 });
 
+// STE-3738: a woken body not yet coloured used to keep the cap's last colour, so the first readback after every wake
+// found the cap full and grew it by 5 (17, 22, 27, 32, 37 on the 10,000-box pile, docs/FINDINGS.md 2026-12-04). Bound
+// stated before measuring: through 10 wakes, each left 20 steps and let fall asleep again with readbacks landing, the
+// cap stays within 5 of the cap the pile fell asleep with.
+gpuTest('World sleep (STE-3738): through 10 wakes with readbacks landing, the colour cap stays within 5 of the cap the pile fell asleep with', async (device) => {
+  const { world } = await pileWorld(device);
+  const yielded = async (n: number) => {
+    for (let k = 0; k < n; k++) {
+      world.step();
+      await world.readSleep();
+    }
+  };
+  assert.ok((await settle(world)) > 0, 'asleep whole');
+  const fell = world.solver.colorCap;
+  const caps: number[] = [];
+  for (let wake = 0; wake < 10; wake++) {
+    world.solver.wakeAll();
+    await yielded(20);
+    assert.ok((await settle(world)) > 0, `asleep whole again after wake ${wake}`);
+    await yielded(30);
+    caps.push(world.solver.colorCap);
+  }
+  assert.ok(Math.max(...caps) <= fell + 5, `cap ${fell} as it fell asleep; after each wake ${caps.join(' ')}`);
+  world.destroy();
+});
+
 // --- Static meshes -----------------------------------------------------------------------------
 
 /** Spheres resting on a triangulated floor (a static mesh), each alone, and a box column. */
