@@ -58,6 +58,7 @@ export default defineConfig({
         exampleClothPile: 'examples/cloth-pile.html',
         exampleRagdollCloth: 'examples/ragdoll-cloth.html',
         exampleGarmentCrowd: 'examples/garment-crowd.html',
+        exampleJellyPour: 'examples/jelly-pour.html',
       },
     },
   },
