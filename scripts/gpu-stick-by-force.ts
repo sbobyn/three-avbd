@@ -2,7 +2,7 @@
 // lead's list (2026-12-05), the ones that need the pour. Bounds 1-5: tests-gpu/stick-by-force.gpu.test.ts. Headless
 // Dawn on the M4 Max only: no M1 or GTX 1080 figures, and every timing is the M4 Max's and labelled so.
 //
-//   node --experimental-transform-types --no-warnings scripts/gpu-stick-by-force.ts [tables] [pour] [cost] [runs]
+//   node --experimental-transform-types --no-warnings scripts/gpu-stick-by-force.ts [tables] [pour] [cost] [runs] [trace]
 //
 // The bounds, expectations and readouts below were written before the script first ran (the commit that adds it
 // precedes its run); results and misses are in docs/FINDINGS.md 2026-12-05 "`stickByForce` on the GPU".
@@ -59,9 +59,47 @@
 //   missed (none in 600-1,200; 5 of 8 from 1,200); the settle under the default's, missed for 530 (104.00 against
 //   100.32); the controls at most 0.5 mm a window after 600, held. Stopped there under the lead's rule (a miss of 1-6):
 //   `pour` (bound 7, lost bodies) and `cost` (bound 8) not run; no retry.
+//
+// Added 2026-12-05 after the lead's ruling on bound 6 (missed, 0 of 8, recorded as written; no replacement): `pour` and
+// `cost` run as logged figures (lost bodies still bounded at 0), and a trace, stated before its first run:
+//
+// trace: the `tables` alone World again (the same pick, the same 12 tables, both rules, 2,400 steps, World.read() every
+//   10 steps as there), its last step's contact buffers and the bodies read after every step (reads only). Check: each
+//   table's |d| per window reproduces `tables` to 0.01 mm, or the difference is reported. Per table and step, for each
+//   contact of the table with the terrain:
+//     key persistence: the same key (child and triangle feature) among the table's terrain contacts the step before;
+//     kept: its anchors bit-equal to that contact's (else taken fresh this step), and why not: a fresh key, or the
+//       previous bit clear, or other; anchor age: steps since its anchors were last taken fresh;
+//     the stick bit as the step left it; the force rule's bit (λ_n < 0, |λ_t| < 0.99 μ|λ_n|); the default rule's bit
+//       recomputed: inside the cone (|λ_t| < (1 − 1e-4) μ|λ_n|) and |C_t| < 1e-5 m, else the bit before (C_t =
+//       P_t(d_end) − α P_t(d_start), d the anchor points' separation at the step's end and start poses, P_t onto the
+//       contact plane: the dual's Taylor C with exact rotations; checked against the default run's own bits);
+//     |λ_t| / μ|λ_n|, |C0_t|, and the slope of the manifold's normal from vertical (the local slope under the point).
+//   Shares are |λ_n|-weighted. Per 100-step chunk and table: path Σ|d| and turn Σθ, the shares at the cone (|λ_t| ≥
+//   0.99 μ|λ_n|), stuck (as left), force-rule and recomputed default bits, kept, not kept by reason, kept with |C0_t|
+//   ≥ 1 mm, the mean anchor age, the load-weighted slope and the largest slope of a loaded point (over 1% of the
+//   load). For 1166 and 224 with the option, per 600-step window the five steps of largest |d| with every loaded
+//   contact.
+//   The lead's four cases for 1166 (worse than the default in every window) and 224 (worse late, 1,800-2,400), judged
+//   over the steps where the table moves more than 1e-5 m, with the option:
+//     (i) fresh keys: at least half the load on contacts not kept, and at least half of that on fresh keys (then what
+//       makes the key change: the triangle, the feature or the child, from the keys before and after);
+//     (ii) at the cone on a slope: at least half the load at the cone, and the load-weighted slope over atan 0.6 =
+//       31.0° (correct behaviour: the bound was wrong for that table); at the cone on a slope under 31.0° is not (ii);
+//     (iii) the option's kept anchors pull: at the five largest steps of a window, at least half the load on contacts
+//       kept 60 steps or more with |C0_t| ≥ 1 mm, or released (not kept, the previous bit clear) after such an age;
+//     (iv) something else (said what, from the readout).
+//   Predictions: 1166 (i): #366's trace found its top's heaviest point switching between two triangles with fresh
+//   keys; the triangle part of the key changes, the child's (the top) does not. 224 (iii): it held to 1.55 mm over
+//   1,200-1,800 and then moved 31.3 mm, which reads as tangential offsets built under kept anchors until the cone,
+//   then a release; the slope under it under 31.0°. Not confident in either (about even against (iv)).
+//   The five that hold only from 1,800 (260, 1754, 530, 1112, 998), over 600-1,800 with the option, my guess: still
+//   settling from being placed, as the 12° slab was: Σ|d| per chunk falling at least 10× from the first chunk after
+//   600 to the last before 1,800, the turn a large part early (over 1° a chunk in the first), not a steady creep (a
+//   steady rate then a sudden stop would be a lock that ended).
 
 import { buildCompounds, COUNTS, groundHeight, groundHeights, KINDS, PILE, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
-import { CONTACT_WORDS, K_LAM, K_RA, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
+import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
 import { type Body, type Quat, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 import { advance, assertFewHeld } from './held-guard.ts';
@@ -214,6 +252,173 @@ if (want('tables')) {
     console.log(`  ${k < picked.length ? 'picked' : 'control'} table ${r.i}: default ${off[k].map((x) => mm(x)).join(', ')}; stickByForce ${on[k].map((x) => mm(x)).join(', ')}${k < picked.length ? (ok ? ' (≤ 1 mm a window after 600)' : ' (OVER 1 mm in a window after 600)') : ''}`);
   });
   console.log(`bound 6: ${holds} of ${picked.length} picked tables at most 1 mm in each window after 600 with the option (bound: at least 6 of 8): ${holds >= 6 && picked.length === 8 ? 'held' : 'MISSED'}`);
+}
+
+// ---- trace (after the lead's ruling) --------------------------------------------------------------------------------------
+
+type Pt = { key: number; child: number; rA: V; rB: V; c0t: number; lam: V; stick: boolean };
+type Mf = { a: number; b: number; n: V; mu: number; points: Pt[] };
+/** The last step's manifolds with every point's anchors, C0, λ and stick bit. */
+async function readFull(world: World): Promise<Mf[]> {
+  const s = world.solver as unknown as Internals;
+  const c = await world.solver.readCounters();
+  const pairs = Math.min(c.manifolds, s.manifoldCapacity), count = Math.min(c.contacts, s.contactCapacity);
+  const last = 1 - s.storage.parity;
+  const [mw, cw] = await Promise.all([s.read(s.storage.manifoldBuffers[last], Math.max(1, pairs) * MANIFOLD_WORDS * 4), s.read(s.storage.contactBuffers[last], Math.max(1, count) * CONTACT_WORDS * 4)]);
+  const mu = new Uint32Array(mw), mf = new Float32Array(mw), cf = new Float32Array(cw), cu = new Uint32Array(cw);
+  const out: Mf[] = [];
+  for (let m = 0; m < pairs; m++) {
+    const o = m * MANIFOLD_WORDS;
+    const points: Pt[] = [];
+    for (let k = mu[o + 2]; k < mu[o + 2] + (mu[o + 3] & 15) && k < count; k++) {
+      const wd = k * CONTACT_WORDS, key = cu[wd + K_RA + 3];
+      points.push({
+        key: (key & ~STICK_BIT) >>> 0, child: (key >>> 22) & 15, stick: (key & STICK_BIT) !== 0,
+        rA: Array.from(cf.subarray(wd + K_RA, wd + K_RA + 3)), rB: Array.from(cf.subarray(wd + K_RB, wd + K_RB + 3)),
+        c0t: Math.hypot(cf[wd + K_PEN + 3], cf[wd + K_LAM + 3]), lam: Array.from(cf.subarray(wd + K_LAM, wd + K_LAM + 3)),
+      });
+    }
+    out.push({ a: mu[o], b: mu[o + 1], n: Array.from(mf.subarray(o + M_GEO, o + M_GEO + 3)), mu: mf[o + M_GEO + 3], points });
+  }
+  return out;
+}
+function qrot(q: ArrayLike<number>, v: ArrayLike<number>): V {
+  const [x, y, z, w] = [q[0], q[1], q[2], q[3]], tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+}
+type PoseT = { p: V; q: V };
+const poseOf = (b: Float32Array, i: number): PoseT => ({ p: Array.from(b.subarray(i * BODY_FLOATS + B_POS, i * BODY_FLOATS + B_POS + 3)), q: Array.from(b.subarray(i * BODY_FLOATS + B_ROT, i * BODY_FLOATS + B_ROT + 4)) });
+const turn = (q0: V, q1: V) => 2 * Math.acos(Math.min(1, Math.abs(q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3])));
+const tangential = (v: V, n: V) => { const d = dot(v, n); return [v[0] - d * n[0], v[1] - d * n[1], v[2] - d * n[2]]; };
+
+/** One loaded point of a table against the terrain, with what the trace derives. */
+type Row = { key: number; child: number; w: number; ratio: number; stick: boolean; force: boolean; dflt: boolean; persisted: boolean; kept: boolean; why: 'kept' | 'fresh key' | 'bit clear' | 'other'; age: number; c0t: number; slope: number; prevAge: number };
+type StepRec = { d: number; th: number; rows: Row[]; prevKeys: number[] };
+
+async function traceAlone(list: Pick[], on: boolean) {
+  const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)), maxBodies: list.length + 1, ...option(on) });
+  try {
+    const n = TERRAIN.samples;
+    const terrain = w.addHeightfield({ heights: groundHeights(), rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction })!;
+    const bodies = list.map((r, k) => {
+      const b = w.addCompound({ parts: [...KINDS.table], position: [0, 40 + 3 * k, 0], ...PILE })!;
+      b.reset({ position: r.p as [number, number, number], rotation: r.q as Quat, velocity: [0, 0, 0], angularVelocity: [0, 0, 0] });
+      return b;
+    });
+    const alpha = (w.solver.params as unknown as { alpha: number }).alpha;
+    const slots = bodies.map((b) => b.index), T = terrain.index;
+    const recs: StepRec[][] = list.map(() => []);
+    const prev: Map<number, { rA: V; rB: V; stick: boolean; age: number }>[] = list.map(() => new Map());
+    let poses = await w.solver.readBodies().then((b) => [...slots, T].map((i) => poseOf(b, i)));
+    const at = new Map<number, V[]>([[0, positions(bodies)]]);
+    let checked = 0, agree = 0, c0worst = 0;
+    for (let step = 1; step <= 2400; step++) {
+      w.step();
+      if (step % 10 === 0) await w.read();
+      if (step % WIN === 0) at.set(step, positions(bodies));
+      const [b, ms] = await Promise.all([w.solver.readBodies(), readFull(w)]);
+      const now = [...slots, T].map((i) => poseOf(b, i));
+      const world = (pose: PoseT, r: V) => { const x = qrot(pose.q, r); return [x[0] + pose.p[0], x[1] + pose.p[1], x[2] + pose.p[2]]; };
+      list.forEach((_, k) => {
+        const rows: Row[] = [];
+        const next = new Map<number, { rA: V; rB: V; stick: boolean; age: number }>();
+        for (const m of ms) {
+          const tableIsA = m.a === slots[k] && m.b === T, tableIsB = m.b === slots[k] && m.a === T;
+          if (!tableIsA && !tableIsB) continue;
+          const up = tableIsA ? m.n : m.n.map((x) => -x);
+          const slope = (Math.acos(Math.max(-1, Math.min(1, up[1]))) * 180) / Math.PI;
+          const iA = tableIsA ? k : list.length, iB = tableIsA ? list.length : k;
+          for (const pt of m.points) {
+            const old = prev[k].get(pt.key);
+            const kept = !!old && old.rA.every((x, j) => x === pt.rA[j]) && old.rB.every((x, j) => x === pt.rB[j]);
+            const age = kept ? old!.age + 1 : 0;
+            next.set(pt.key, { rA: pt.rA, rB: pt.rB, stick: pt.stick, age });
+            const ln = Math.abs(pt.lam[0]), lt = Math.hypot(pt.lam[1], pt.lam[2]);
+            const ratio = ln > 0 ? lt / (m.mu * ln) : 0;
+            // The default rule recomputed: C_t = P_t(d_end) − α P_t(d_start)
+            const dEnd = sub(world(now[iA], pt.rA), world(now[iB], pt.rB)), dStart = sub(world(poses[iA], pt.rA), world(poses[iB], pt.rB));
+            const tS = tangential(dStart, m.n), tE = tangential(dEnd, m.n);
+            const ct = len([tE[0] - alpha * tS[0], tE[1] - alpha * tS[1], tE[2] - alpha * tS[2]]);
+            const inCone = pt.lam[0] < 0 && lt < (1 - 1e-4) * m.mu * ln;
+            const dflt = inCone ? ct < 1e-5 : (old?.stick ?? false);
+            if (!on && ln > 0) { checked++; if (dflt === pt.stick) agree++; c0worst = Math.max(c0worst, Math.abs(len(tS) - pt.c0t)); }
+            if (ln <= 0) continue;
+            rows.push({
+              key: pt.key, child: pt.child, w: ln, ratio, stick: pt.stick, force: pt.lam[0] < 0 && lt < 0.99 * m.mu * ln, dflt,
+              persisted: !!old, kept, why: kept ? 'kept' : !old ? 'fresh key' : !old.stick ? 'bit clear' : 'other', age, c0t: pt.c0t, slope, prevAge: old?.age ?? -1,
+            });
+          }
+        }
+        recs[k].push({ d: len(sub(now[k].p, poses[k].p)), th: turn(poses[k].q, now[k].q), rows, prevKeys: [...prev[k].keys()] });
+        prev[k] = next;
+      });
+      poses = now;
+    }
+    const windows = list.map((_, k) => [0, 600, 1200, 1800].map((w0) => len(sub(at.get(w0 + WIN)![k], at.get(w0)![k]))));
+    console.log(`  (${label(on)}: ${await held(w)}${on ? '' : `; the default rule recomputed equals the bit on ${agree} of ${checked} loaded contact-steps; |P_t(d_start)| against |C0_t| at worst ${e(c0worst)} m`})`);
+    return { recs, windows };
+  } finally {
+    w.destroy();
+  }
+}
+const e = (x: number) => (Number.isFinite(x) ? x.toExponential(1) : String(x));
+const pc = (x: number) => (Number.isFinite(x) ? `${(100 * x).toFixed(0)}%` : '-');
+
+/** Load-weighted shares over a set of steps. */
+function shares(steps: StepRec[]) {
+  const rows = steps.flatMap((s) => s.rows);
+  const W = rows.reduce((a, r) => a + r.w, 0) || NaN;
+  const sh = (f: (r: Row) => boolean) => rows.filter(f).reduce((a, r) => a + r.w, 0) / W;
+  const notKept = sh((r) => !r.kept);
+  return {
+    cone: sh((r) => r.ratio >= 0.99), stick: sh((r) => r.stick), force: sh((r) => r.force), dflt: sh((r) => r.dflt), kept: sh((r) => r.kept),
+    notKept, fresh: sh((r) => r.why === 'fresh key'), bitClear: sh((r) => r.why === 'bit clear'), other: sh((r) => r.why === 'other'),
+    stale: sh((r) => r.kept && r.age >= 60 && r.c0t >= 0.001), released: sh((r) => r.why === 'bit clear' && r.prevAge >= 60),
+    age: rows.reduce((a, r) => a + r.w * r.age, 0) / W, slope: rows.reduce((a, r) => a + r.w * r.slope, 0) / W,
+    maxSlope: Math.max(0, ...steps.flatMap((s) => { const t = s.rows.reduce((a, r) => a + r.w, 0); return s.rows.filter((r) => r.w > 0.01 * t).map((r) => r.slope); })),
+  };
+}
+function chunkLine(steps: StepRec[], from: number) {
+  const s = shares(steps);
+  return `    ${from}-${from + steps.length}: Σ|d| ${mm(steps.reduce((a, x) => a + x.d, 0))} mm, Σθ ${f((steps.reduce((a, x) => a + x.th, 0) * 180) / Math.PI, 2)}°; cone ${pc(s.cone)}, stuck ${pc(s.stick)} (force rule ${pc(s.force)}, default rule ${pc(s.dflt)}), kept ${pc(s.kept)}, not kept: fresh key ${pc(s.fresh)}, bit clear ${pc(s.bitClear)}, other ${pc(s.other)}; kept ≥ 60 steps with |C0_t| ≥ 1 mm ${pc(s.stale)}, released after ≥ 60 ${pc(s.released)}; age ${f(s.age, 0)}; slope ${f(s.slope, 1)}° (largest ${f(s.maxSlope, 1)}°)`;
+}
+const hex = (x: number) => `0x${(x >>> 0).toString(16)}`;
+
+if (want('trace')) {
+  const { picked, controls } = await pick();
+  const list = [...picked, ...controls];
+  const byId = new Map(list.map((r, k) => [r.i, k]));
+  const off = await traceAlone(list, false), on = await traceAlone(list, true);
+  console.log('trace: check against `tables` (|d| per window, mm):');
+  for (const [k, r] of list.entries()) console.log(`  ${r.i}: default ${off.windows[k].map((x) => mm(x)).join(', ')}; stickByForce ${on.windows[k].map((x) => mm(x)).join(', ')}`);
+  const atan = (Math.atan(0.6) * 180) / Math.PI;
+  for (const id of [1166, 224, 260, 1754, 530, 1112, 998]) {
+    const k = byId.get(id);
+    if (k === undefined) { console.log(`table ${id}: not picked`); continue; }
+    for (const [name, run] of [['default', off], ['stickByForce', on]] as const) {
+      console.log(`table ${id}, ${name}, per 100 steps:`);
+      for (let c = 0; c < 2400; c += 100) console.log(chunkLine(run.recs[k].slice(c, c + 100), c));
+    }
+    if (id !== 1166 && id !== 224) continue;
+    for (let w0 = 600; w0 < 2400; w0 += WIN) {
+      const steps = on.recs[k].slice(w0, w0 + WIN);
+      const moving = steps.filter((s) => s.d > 1e-5);
+      const s = shares(moving);
+      const top = steps.map((x, j) => ({ x, step: w0 + j + 1 })).sort((a, b) => b.x.d - a.x.d).slice(0, 5);
+      const t = shares(top.map((y) => y.x));
+      const cases = [
+        s.notKept >= 0.5 && s.fresh >= 0.5 * s.notKept ? '(i)' : '',
+        s.cone >= 0.5 ? (s.slope > atan ? '(ii)' : 'at the cone under 31.0°, not (ii)') : '',
+        t.stale + t.released >= 0.5 ? '(iii)' : '',
+      ].filter(Boolean);
+      console.log(`table ${id}, stickByForce, ${w0}-${w0 + WIN}: moving steps ${moving.length} of ${steps.length}; over them not kept ${pc(s.notKept)} (fresh key ${pc(s.fresh)}, bit clear ${pc(s.bitClear)}, other ${pc(s.other)}), cone ${pc(s.cone)}, slope ${f(s.slope, 1)}° (largest ${f(s.maxSlope, 1)}°, atan 0.6 ${f(atan, 1)}°); at the five largest steps kept ≥ 60 with |C0_t| ≥ 1 mm ${pc(t.stale)}, released after ≥ 60 ${pc(t.released)}: ${cases.join(', ') || '(iv) by these tests'}`);
+      for (const { x, step } of top) {
+        const fresh = x.rows.filter((r) => r.why === 'fresh key');
+        const was = (r: Row) => { const near = x.prevKeys.filter((q) => ((q >>> 22) & 15) === r.child).map(hex); return near.length ? near.join(' ') : '-'; };
+        console.log(`    step ${step}: |d| ${mm(x.d, 3)} mm, θ ${f((x.th * 180) / Math.PI, 3)}°; ${x.rows.map((r) => `[child ${r.child} key ${hex(r.key)} ${r.why}${r.why === 'kept' ? ` age ${r.age}` : r.prevAge >= 0 ? ` (was ${r.prevAge})` : ''} λn ${f(r.w, 1)} N ratio ${f(r.ratio, 3)} bit ${r.stick ? 1 : 0}/${r.dflt ? 1 : 0} |C0_t| ${mm(r.c0t, 3)} mm slope ${f(r.slope, 1)}°]`).join(' ')}${fresh.length ? `; the child's keys the step before: ${[...new Set(fresh.map((r) => `child ${r.child}: ${was(r)}`))].join('; ')}` : ''}`);
+      }
+    }
+  }
 }
 
 // ---- pour (bound 7) -----------------------------------------------------------------------------------------------------
