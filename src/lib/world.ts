@@ -4897,16 +4897,30 @@ export class World {
       this.contactWatch.run(this.sdfBridge?.contactEventStorage() ?? this.solver.contactStorage, this.solver.manifoldCapacity, this.steps, this.dt, open);
       this.contactsLive = this.reporting.size > 0;
     }
+    if (this.solver.sleeping && this.steps % ADAPT_EVERY === 0 && !this.sleepReading) {
+      // Sleep states with the counters (ADAPT_EVERY steps): Body.sleeping, and quiescence engages
+      const reading = this.readSleep();
+      this.sleepReading = reading;
+      void reading.then(() => { this.sleepReading = null; }, (error) => {
+        this.sleepReading = null;
+        if (!this.destroyed) this.gpuError ??= error instanceof Error ? error : new Error(String(error));
+      });
+    }
+    // The colour cap's adaptation reads the sleeping count (GpuSolver3D.adaptColors): it waits for the sleep read in
+    // flight (on an ADAPT_EVERY step, the one just issued), so it sees that read's count whichever readback lands first
+    // (STE-3759, 2026-12-05: the two raced, and a restored World's cap could differ from the saved one's, run by run)
+    const sleepGate = this.sleepReading ? this.sleepReading.then(() => {}, () => {}) : null;
     if ((this.steps % ADAPT_EVERY === 0 || this.adaptSoon) && !this.adapting) {
       this.adapting = true;
       this.adaptSoon = false;
       const bridge=this.sdfBridge;
       const readStep = this.steps;
-      const counters=this.solver.readCounters();
-      void counters.then(counters => this.noteCounters(counters, readStep), () => {});
-      void counters.catch(error=>{
+      const read=this.solver.readCounters();
+      void read.then(counters => this.noteCounters(counters, readStep), () => {});
+      void read.catch(error=>{
         if(!this.destroyed)this.gpuError ??= error instanceof Error?error:new Error(String(error));
       });
+      const counters=sleepGate ? read.then(counters => sleepGate.then(() => counters)) : read;
       const adaptation=bridge
         ? counters.then(counters=>{
           if(this.destroyed||this.sdfBridge!==bridge)return false;
@@ -4925,15 +4939,6 @@ export class World {
       });
       const done = settled.finally(()=>{this.adapting=false;this.adaptation=null;});
       this.adaptation = done;
-    }
-    if (this.solver.sleeping && this.steps % ADAPT_EVERY === 0 && !this.sleepReading) {
-      // Sleep states with the counters (ADAPT_EVERY steps): Body.sleeping, and quiescence engages
-      const reading = this.readSleep();
-      this.sleepReading = reading;
-      void reading.then(() => { this.sleepReading = null; }, (error) => {
-        this.sleepReading = null;
-        if (!this.destroyed) this.gpuError ??= error instanceof Error ? error : new Error(String(error));
-      });
     }
     if (this.readbackEvery > 0 && this.steps % this.readbackEvery === 0 && !this.reading) {
       // A listener's error is the application's, not the GPU's: reported, and the world goes on

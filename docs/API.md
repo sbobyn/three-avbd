@@ -5605,6 +5605,9 @@ flowchart LR
   sleeping World resume bit-identically over 100 steps. The format stays version 2, so a build before this change
   reads such a snapshot without complaint and drops the queue silently: its reader ignores header fields it does
   not name. Restored there, a box asleep on a removed shelf stays in the air (the test shows it).
+  In a sleeping World the colour cap's adaptation (every 10 steps) waits for the sleep read issued with it
+  (2026-12-05, same branch): the two readbacks raced, and the cap a restored World reached could differ from the
+  saved World's run by run (docs/FINDINGS.md, same entry).
 - **Not done (out of scope):** rollback networking, partial or delta snapshots, migration from another
   version (any other version throws), `World.load` without the build code, other devices.
 - **Size and time** (`tools/snapshot-measure.ts`, M4 Max, other agents' jobs on the machine, 60 steps

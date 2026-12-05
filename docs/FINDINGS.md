@@ -25,6 +25,18 @@ those, so a build before this change accepts the snapshot and drops the queue wi
 only, with the records bit-identical, because World B read its bodies before its save and World A after; a readback
 adapts the colour capacity (a scratch run gave 5 against 8 from that alone).
 
+**The lead's gate: bound 2 failed once more, by a race in the World, now fixed** (2026-12-05, the branch merged with
+`main` at `9b440a5`). In the lead's gate the step-300 snapshots again differed in `colorCap` alone. Alone, the test
+file failed 1 run in 8. Every `adaptColors` call was logged in both Worlds over 12 repeats; 2 differed, both at
+step 230. World A's call saw `sleepingAtLastRead` 3 and kept the cap at 8; World B's saw 0 and shrank it to 5. At
+every 10th step the World starts its counters readback (which adapts the colour cap) and its sleep readback (which
+sets the sleeping count the adaptation reads) together, and which lands first varies from run to run. This was already
+on `main`, in any sleeping World; neither the merge nor what save and restore carry caused it. Fix (`World.step`): the
+adaptation waits for the sleep read in flight, so it sees that read's count. After it: 0 of 12 repeats differ, and the
+file passes 20 of 20 runs alone and 20 of 20 run four at a time. Still not saved: `sleepingAtLastRead` itself. It
+matters only to an adaptation before the restored World's first sleep read, which is an `adaptSoon` one (an overflow
+off the 10-step cadence); carrying it would add a field to the sleep record, which bound 3 holds at its old five.
+
 ## 2026-12-05 — The tet damping stamp is now clamped, max(wγ, −λ_min(P)): D beat |γ| on two fresh scenes by a rule fixed before the run, both near its margins, and tied on the drop (STE-3658, roadmap item 2)
 
 Source: a scratch comparison (CPU reference, the stamp replaced per row by an `updatePrimal` override; the force is
