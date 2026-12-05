@@ -2129,8 +2129,10 @@ radius or a mass changes (`uploadStatics`, [`radii.ts`](../src/avbd3d/gpu/radii.
   though the pair buffers are written in another order (`scripts/grid-levels.ts`; `tests-gpu/grid-levels-median.gpu.test.ts`
   for 120 steps of a smaller pour).
 - **Measured** on the M4 Max only, at load 23-34 in two runs (`scripts/step-fixed-cost.ts grid`, interleaved, ratios; the same in both): the
-  collapse's collision GPU time 0.50× the default's and its step 0.82×; the three box piles 1.00× (no split). Not
-  measured on the M1, M1 Pro or GTX 1080. Opt-in.
+  collapse's collision GPU time 0.50× the default's and its step 0.82×; the three box piles 1.00× (no split). On an
+  M1 Pro (three-destruction's run of `scripts/step-fixed-cost.ts` at `43791e3`, their committed collapse, one run, load
+  4.1-5.0; [FINDINGS](FINDINGS.md) 2026-12-05): collision 0.55×, the step 0.85× pipelined. Not measured on the M1 or
+  GTX 1080. Opt-in.
 
 ### Gyroscopic midpoint (opt-in) — 2026-12-04, STE-3696 follow-on
 
