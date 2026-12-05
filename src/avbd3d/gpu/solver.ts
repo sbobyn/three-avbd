@@ -775,8 +775,9 @@ export interface GpuSolverOptions {
    * pairs a step; readCounters counts what each bound cut (particleCcdReachCapped, particleCcdCapped). Needs a
    * particle region; compiles the speculative particle modules, rewritten, from the start, and the counter buffer
    * holds two more words. Off, every module and buffer is exactly the default's. Not with a custom contacts module.
+   * 'particles' (opt-in): pads only a pair of two particles; a particle and a rigid body are as without.
    */
-  particleCcd?: boolean;
+  particleCcd?: boolean | 'particles';
   /**
    * Opt-in island sleeping (docs/SLEEPING_AND_DISPATCH_DESIGN.md §4, S3; ./sleeping.ts), with the
    * reference's thresholds (../ref/sleep.ts SleepParams: defaultSleep() is the recommended rule).
@@ -1108,8 +1109,8 @@ export class GpuSolver3D {
   readonly hullVertexContacts: boolean;
   /** GpuSolverOptions.particleMarginFraction (undefined: off). */
   readonly particleMarginFraction: number | undefined;
-  /** GpuSolverOptions.particleCcd. */
-  readonly particleCcd: boolean;
+  /** GpuSolverOptions.particleCcd (false: off). */
+  readonly particleCcd: boolean | 'particles';
   /** GpuSolverOptions.positionPrecision as given (undefined: decided by bending, see there). */
   private readonly precisionOption: PositionPrecision | 'f32' | undefined;
   /** The precision variant the modules hold (null: plain f32); changes once, when bending turns 'compensated' on. */
@@ -1423,7 +1424,7 @@ export class GpuSolver3D {
     this.hullVertexContacts = options.hullVertexContacts ?? (options.shaders?.contacts === undefined && HULL_VERTEX_CONTACTS);
     this.particleMarginFraction = checkParticleMarginFraction(options.particleMarginFraction, 'GpuSolver3D');
     if (this.particleMarginFraction !== undefined && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleMarginFraction needs the built-in contact shaders');
-    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean') throw new Error('GpuSolver3D: particleCcd must be boolean');
+    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new Error("GpuSolver3D: particleCcd must be boolean or 'particles'");
     this.particleCcd = options.particleCcd ?? false;
     if (this.particleCcd && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleCcd needs the built-in contact shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
@@ -1673,7 +1674,7 @@ export class GpuSolver3D {
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
-      ...(this.particleCcd ? { particleCcd: true } : {}),
+      ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);

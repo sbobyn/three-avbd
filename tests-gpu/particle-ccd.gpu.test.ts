@@ -4,7 +4,8 @@
 //   non-excluded pair closer than r − margin − 1 mm at any sample; without it this misses at 60 Hz (printed only;
 //   tests-gpu/self-collision.gpu.test.ts runs it at 120 Hz for that reason);
 // - two sheets of different sets dropped crosswise from 1 m (sheet on sheet): the same bound with the option, and the
-//   counts of both bounds read back, finite.
+//   counts of both bounds read back, finite;
+// - (2026-12-04) the fold with the particle-pair scope, `particleCcd: 'particles'`: the same bound.
 
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
@@ -83,5 +84,27 @@ gpuTest('particleCcd: two sheets of different sets dropped crosswise from 1 m ke
   console.log(`particleCcd crosswise from 1 m: closest non-excluded pair ${(1e3 * worst).toFixed(1)} mm (r ${(1e3 * r).toFixed(1)} mm); sweeps cut short ${counters.particleCcdReachCapped}, pairs capped ${counters.particleCcdCapped}`);
   assert.equal(counters.overflow, 0);
   assert.ok(Number.isSafeInteger(counters.particleCcdReachCapped) && Number.isSafeInteger(counters.particleCcdCapped));
+  assert.ok(worst >= r - MARGIN - 1e-3, `worst ${worst} against r − margin − 1 mm`);
+});
+
+// The particle-pair scope (`particleCcd: 'particles'`, 2026-12-04; bound stated before the first run): the fold at
+// 60 Hz holds the same bound as `true`, since its pairs are two particles of one set
+gpuTest("particleCcd 'particles': a sheet folding onto itself at 60 Hz keeps apart", async (device) => {
+  const world = await World.create({ device, maxBodies: 4, maxParticles: 441, dt: 1 / 60, iterations: 10, particleCcd: 'particles' });
+  world.addBox({ size: [3, 0.2, 3], position: [0, -0.1, 0], fixed: true, friction: 0.5 });
+  const m = new THREE.Matrix4().makeTranslation(0, 0.52, 0).multiply(new THREE.Matrix4().makeRotationX((5 * Math.PI) / 180));
+  const sheet = world.addCloth(new THREE.PlaneGeometry(1, 1, 20, 20), { matrix: m, density: 0.2, friction: 0.5, selfCollision: true })!;
+  const r = sheet.set.radius;
+  let worst = Infinity;
+  for (let f = 1; f <= 240; f++) {
+    world.update(1 / 60);
+    if (f % 15) continue;
+    await world.read();
+    worst = Math.min(worst, closest([sheet]));
+  }
+  const counters = await world.solver.readCounters();
+  world.destroy();
+  console.log(`particleCcd 'particles' fold at 60 Hz: closest non-excluded pair ${(1e3 * worst).toFixed(1)} mm (r ${(1e3 * r).toFixed(1)} mm); sweeps cut short ${counters.particleCcdReachCapped}, pairs capped ${counters.particleCcdCapped}`);
+  assert.equal(counters.overflow, 0);
   assert.ok(worst >= r - MARGIN - 1e-3, `worst ${worst} against r − margin − 1 mm`);
 });

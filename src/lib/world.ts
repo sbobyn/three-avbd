@@ -243,8 +243,11 @@ export interface WorldOptions {
    * and pairs already touching, are as without. Bounded per particle a step (a sweep longer than the cells walked is
    * cut short, and at most 8 such pairs are kept); `solver.readCounters()` counts both (particleCcdReachCapped,
    * particleCcdCapped). Needs `maxParticles`. Measured on an M4 Max only; docs/API.md "Particle CCD".
+   *
+   * 'particles' (opt-in): the same for a pair of two particles only (cloth against cloth under self-collision); a
+   * particle and a rigid body are as without the option.
    */
-  particleCcd?: boolean;
+  particleCcd?: boolean | 'particles';
   /**
    * Opt-in island sleeping (STE-3332, docs/SLEEPING_AND_DISPATCH_DESIGN.md §5; absent or false: the
    * World compiles and encodes exactly what it did). `true` is the recommended rule, defaultSleep();
@@ -1716,7 +1719,7 @@ export class World {
       ...(options.stability ? { stability: options.stability } : {}),
       ...(options.hullVertexContacts !== undefined ? { hullVertexContacts: options.hullVertexContacts } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
-      ...(options.particleCcd ? { particleCcd: true } : {}),
+      ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
       ...(sleep ? { sleep } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
@@ -1847,7 +1850,7 @@ export class World {
     if (options.positionPrecision !== undefined && options.positionPrecision !== 'compensated' && options.positionPrecision !== 'displacement' && options.positionPrecision !== 'f32') throw new TypeError(`World.create: positionPrecision must be 'compensated', 'displacement' or 'f32', not ${String(options.positionPrecision)}`);
     checkStability(options.stability, 'World.create');
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
-    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean') throw new TypeError(`World.create: particleCcd must be true or false, not ${String(options.particleCcd)}`);
+    if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);
     if (options.particleCcd && !(options.maxParticles! > 0)) throw new Error('World.create: particleCcd needs maxParticles');
     if (options.particleIterations !== undefined) {
       checkIterations(options.particleIterations, 'World.create: particleIterations');
