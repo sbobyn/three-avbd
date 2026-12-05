@@ -2480,10 +2480,14 @@ the whole rule:
 
 ```ts
 World.create({ device, maxBodies, sleep: { linear: 0.05, angular: 0.05, time: 0.5, smooth: 16, depth: 0.002, quorum: 0.05, warm: true, spinners: 0.5 } });
-// the dropped box sleeps 1.7 mm past the margin (14.5 s after landing, against 9.1 s); a 2,000-box pile is 99% asleep at 23 s (15 s by default)
+// the dropped box sleeps 1.7 mm past the margin (14.5 s after landing, against 9.1 s); a 2,000-box pile is 99% asleep at 23 s (14 s by default)
 ```
 
-`depth: 0` keeps a pile awake (6 of 2,000 asleep after 120 s). Measured on an M4 Max only (`scripts/rest-depth.ts`).
+What was measured is a single dropped box and a 2,000-box pile; 2 mm is not free elsewhere. With it, a 20-box tower
+tapped after falling asleep toppled further than one that never slept, and a chain lying on a stack of slabs did not
+fall asleep in 1,200 steps (`tests/sleeping-warm.test.ts`; [FINDINGS](FINDINGS.md) 2026-12-05, "What a 2 mm default
+sleep `depth` would move"). `depth: 0` keeps a pile awake (13 of 1,981 asleep after 120 s). Measured on an M4 Max only
+(`scripts/rest-depth.ts`).
 
 - **New:** `WorldOptions.sleep` (`boolean | SleepParams`), `Body.sleeping`, `Body.wake()`,
   `Body.allowSleep`, `World.readSleep()` and `World.sleepStats` (type `SleepStats`: the solver's

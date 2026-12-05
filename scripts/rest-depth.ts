@@ -27,8 +27,12 @@
 //     about the same height.
 //   Pile: with the default it gets to 99% asleep (the 1,000-box pile does, FINDINGS 2026-12-03/04). A smaller d
 //     takes longer or never gets there; reported as counts (asleep at each 10 s), not timings.
+//   Corrected 2026-12-05: the pile's 48 m floor is smaller than the pour, and some boxes leave it (over its edge, or
+//     one down through it) and fall for good, awake. The shares (first asleep, 90%, 99%) now count only the boxes on
+//     the floor (centre above y = −1, the floor's underside), and the run prints how many left and when. The scene
+//     and its steps are unchanged, so the earlier runs' bodies are these. Part `pile` runs the options' pile alone.
 //
-//   node --experimental-transform-types --no-warnings scripts/rest-depth.ts [cases,options] [case names]
+//   node --experimental-transform-types --no-warnings scripts/rest-depth.ts [cases,options,pile] [case names]
 import { B_POS, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { type Body, type SleepParams, World, type WorldOptions } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
@@ -130,7 +134,7 @@ if (parts.includes('cases')) {
   }
 }
 
-if (parts.includes('options')) {
+if (parts.includes('options') || parts.includes('pile')) {
   const DOCUMENTED = { alpha: 0.9, depth: 0.05, speed: 1 };
   const rows: [string, Partial<WorldOptions>][] = [
     ['sleep depth 0.01 (default)', { sleep: sleepWith(0.01) }],
@@ -144,7 +148,7 @@ if (parts.includes('options')) {
   for (const [label, options] of rows) {
     if (only && !only.some((o) => label.includes(o))) continue;
     const drops: string[] = [];
-    for (const hz of [30, 60]) {
+    for (const hz of parts.includes('options') ? [30, 60] : []) {
       const t = await trace({ ...options, dt: 1 / hz }, drop(1), 60 * hz);
       // Landing: the first step the box is within its half size of the floor (touching)
       const landed = t.ys.findIndex((y) => y <= 0.15) + 1;
@@ -169,25 +173,34 @@ if (parts.includes('options')) {
         }
       }
     }
-    const asleepAt: number[] = [];
+    const asleepAt: number[] = [], onFloorAt: number[] = [], left = new Map<number, string>();
     let first = 0, ninety = 0, all99 = 0;
     try {
       for (let s = 1; s <= 3600; s++) {
         world.step();
         if (s % 10 === 0) {
           const st = await world.readSleep();
-          const share = st.sleeping / Math.max(1, st.sleeping + st.awake);
+          // Boxes that left the floor (centre below its underside) never come back: counted out of the shares
+          const b = await world.solver.readBodies();
+          for (let i = 1; i < world.bodies.length; i++) {
+            const p = world.bodies[i].index * BODY_FLOATS + B_POS;
+            if (!left.has(i) && b[p + 1] < -1) left.set(i, `#${world.bodies[i].index} step ${s} at (${b[p].toFixed(1)}, ${b[p + 1].toFixed(1)}, ${b[p + 2].toFixed(1)})`);
+          }
+          const share = st.sleeping / Math.max(1, 2000 - left.size);
           if (!first && st.sleeping > 0) first = s;
           if (!ninety && share >= 0.9) ninety = s;
           if (!all99 && share >= 0.99) all99 = s;
-          if (s % 300 === 0) asleepAt.push(st.sleeping);
+          if (s % 300 === 0) {
+            asleepAt.push(st.sleeping);
+            onFloorAt.push(2000 - left.size);
+          }
         }
       }
     } finally {
       world.destroy();
     }
     const sec = (s: number) => (s ? `${(s / 30).toFixed(0)} s` : 'never');
-    console.log(`  ${label}:\n    drop ${drops.join('; ')}\n    pile: first asleep ${sec(first)}, 90% ${sec(ninety)}, 99% ${sec(all99)}; asleep at 10, 20, ... 120 s: ${asleepAt.join(', ')} of 2000`);
+    console.log(`  ${label}:${drops.length ? `\n    drop ${drops.join('; ')}` : ''}\n    pile (shares of the boxes on the floor): first asleep ${sec(first)}, 90% ${sec(ninety)}, 99% ${sec(all99)}; asleep / on the floor at 10, 20, ... 120 s: ${asleepAt.map((a, k) => `${a}/${onFloorAt[k]}`).join(', ')}\n    left the floor: ${left.size} (${[...left.values()].join('; ') || '-'})`);
   }
 }
 process.exit(0);
