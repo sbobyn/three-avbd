@@ -104,6 +104,15 @@ export interface TetOptions {
    * the World's `particlePairMarginFraction`, which colliding bodies need (docs/API.md "Tet contact").
    */
   collide?: boolean;
+  /**
+   * Opt-in strain-rate damping β (2026-12-05, STE-3658 roadmap item 2), in seconds, finite and at least 0: each tet
+   * resists its rate of strain with β times its stiffness about rest (Kelvin–Voigt; the CPU reference is
+   * TetElement.damping, docs/SOFT_BODY_DESIGN.md §8 item 2), so a jiggling body settles. It never damps rigid
+   * motion: with damping on, a body keeps whatever rigid drift the solve leaks, because the damping never damps
+   * rigid motion (STE-3758). The World compiles the damping variant at the first damped call. Default 0: none
+   * (exactly as without the option).
+   */
+  damping?: number;
 }
 
 export interface AttachOptions {
@@ -449,6 +458,8 @@ export class TetElements {
   readonly volume: Float32Array;
   /** Whether the body collides with other colliding tet bodies and self-colliding cloth (TetOptions.collide). */
   readonly collide: boolean;
+  /** Strain-rate damping β (s; TetOptions.damping; 0: none). */
+  readonly damping: number;
   /** @internal Solver slots once placed (empty until the next step). */
   slots: number[] = [];
   private state: 'held' | 'removed' = 'held';
@@ -466,6 +477,7 @@ export class TetElements {
     this.youngs = options.youngs;
     this.poisson = options.poisson;
     this.collide = options.collide ?? false;
+    this.damping = options.damping ?? 0;
     this.mu = material.mu;
     this.lambda = material.lambda;
   }

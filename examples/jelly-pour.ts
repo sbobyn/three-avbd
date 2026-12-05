@@ -3,8 +3,9 @@
 // jelly-pour-scene.ts; this file draws it and handles the controls. Each wave of cubes is one TetMesh (their tets'
 // boundary surfaces, drawn from the solver's buffers and set out by the particle radius), or with `?debug=particles`
 // the particles are one ParticleMesh instead; the box is a BodyMesh. A wave is placed after a readback of where the
-// cubes are. The count comes from `?cubes=` or a button; Pour again rebuilds the World. Not yet checked in a browser:
-// typecheck and build only.
+// cubes are. The count comes from `?cubes=` or a button; Pour again rebuilds the World. `?damping=` gives every cube's
+// tets a strain-rate damping β in ms (TetOptions.damping; default 0: none, the page as it was). Not yet checked in a
+// browser: typecheck and build only.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -27,6 +28,11 @@ const requested = (() => {
 })();
 /** `?debug=particles`: draw the particles (spheres of their radius) instead of the cubes' surfaces. */
 const drawParticles = new URLSearchParams(location.search).get('debug') === 'particles';
+/** `?damping=`: the cubes' tet damping β in ms (above 0 and finite as f32; anything else: none), in seconds. */
+const damping = (() => {
+  const s = Number(new URLSearchParams(location.search).get('damping')) / 1000;
+  return s > 0 && Number.isFinite(Math.fround(s)) ? s : 0;
+})();
 
 interface Run {
   world: World;
@@ -88,7 +94,7 @@ try {
     const world = await World.create({ renderer, ...worldOptions(count) });
     if (startup.stopped) { world.destroy(); return; }
     world.maxSubsteps = MAX_STEPS;
-    const pour = new JellyPour(world, count);
+    const pour = new JellyPour(world, count, damping > 0 ? { damping } : {});
     const first = pour.pourWave(0);
     const glass = new THREE.MeshStandardNodeMaterial({ color: 0xb9ada0, roughness: 0.9, transparent: true, opacity: 0.35 });
     const materials: THREE.Material[] = [glass];
@@ -158,7 +164,7 @@ try {
     const { pour, world, shown } = run;
     return [
       `Cubes:        ${fmt(pour.cubes.length)} of ${fmt(pour.count)} poured (${fmt(pour.cubes.length * PARTICLES_PER_CUBE)} particles, ${fmt(pour.cubes.length * 135)} tets)`,
-      `World:        ${(1 / world.dt).toFixed(0)} Hz, ${world.iterations} iterations`,
+      `World:        ${(1 / world.dt).toFixed(0)} Hz, ${world.iterations} iterations${damping > 0 ? `, tet damping β ${(1e3 * damping).toFixed(1)} ms (?damping=)` : ''}`,
       `Drawn:        ${drawParticles ? 'the particles (?debug=particles)' : `cube surfaces, ${fmt(run.meshes.reduce((n, m) => n + (m instanceof TetMesh ? m.triangles : 0), 0))} triangles`}`,
       `Frame time:   ${shown.frameMs.toFixed(1)} ms (${(shown.frameMs > 0 ? 1000 / shown.frameMs : 0).toFixed(0)} fps), drawing included`,
       `Steps/s:      ${shown.stepsPerSecond.toFixed(0)} of ${(1 / world.dt).toFixed(0)}: simulation at ×${shown.speed.toFixed(2)} real time`,
