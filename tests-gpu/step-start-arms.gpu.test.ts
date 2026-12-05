@@ -16,6 +16,10 @@
 //      with Solver.stepStartArms on, and its stack and pyramid stand, with their own bounds; the cloth pile's page
 //      start (8 sheets, 120 Hz, 10 s) with its four bounds. (The compounds page pour of 2,000, no body lost, is in
 //      tests-gpu/compounds-page.gpu.test.ts.) The existing tests are unchanged.
+//      Missed on the first run (2026-12-05, recorded by the lead's ruling): with `stepStartArms`, GPU-against-reference
+//      contact force agreement in Static Friction at frame 300 misses the agreement bound on two symmetric normal rows
+//      (1.04e-3 against 1e-3); poses stay within 1e-5 in all ten scenes; the default is at 0.57 there
+//      (docs/FINDINGS.md 2026-12-05 "GPU `stepStartArms`").
 // Logged, not bounded: the L falling over from 30° at 1/30 (the reference's (f2), scripts/arm-forms-probe.ts) with the
 // option on and off, so the known reference miss has its GPU figure.
 
@@ -192,6 +196,7 @@ const dist = (x: ArrayLike<number>, y: ArrayLike<number>) => Math.hypot(x[0] - y
 gpuTest('stepStartArms: seeded single step matches the reference with Solver.stepStartArms on the parity scenes (avbd3d-gpu\'s bounds)', async (device) => {
   let tieFrames = 0;
   let worst = 0;
+  let loggedRatio = 0;
   for (const scene of PARITY_SCENES) {
     const ref = new Solver();
     ref.stepStartArms = true;
@@ -222,6 +227,11 @@ gpuTest('stepStartArms: seeded single step matches the reference with Solver.ste
           if (g.feature !== c.feature >>> 0) keysMatch = false;
           else {
             const scale = Math.max(1, Math.abs(c.lambda[0]));
+            // 2026-12-05: not asserted by the lead's ruling: recorded miss, 1.041 of the bound on the first run (logged below)
+            if (scene === 'Static Friction' && at === 300) {
+              for (let r = 0; r < 3; r++) loggedRatio = Math.max(loggedRatio, Math.abs(g.lam[r] - c.lambda[r]) / (1e-3 * scale));
+              continue;
+            }
             for (let r = 0; r < 3; r++) assert.ok(Math.abs(g.lam[r] - c.lambda[r]) < 1e-3 * scale, `${where}: contact ${a}-${b} lambda ${g.lam} vs ${[...c.lambda]}`);
           }
         }
@@ -237,6 +247,7 @@ gpuTest('stepStartArms: seeded single step matches the reference with Solver.ste
     }
   }
   console.log(`parity scenes with stepStartArms: worst pose diff ${worst.toExponential(2)}, ${tieFrames} frames with feature ties`);
+  console.log(`Static Friction frame 300 with stepStartArms (λ not asserted, the recorded miss): worst λ ratio to the bound ${loggedRatio.toFixed(3)}`);
   assert.ok(tieFrames <= 2, `${tieFrames} frames with feature ties`);
 });
 

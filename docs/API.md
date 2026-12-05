@@ -384,6 +384,11 @@ flowchart TD
   [`wgsl-deep-contacts.ts`](../src/avbd3d/gpu/wgsl-deep-contacts.ts), a fifth text rewrite: `evalContact`'s normal
   row and three constants before it. Without it every module is unchanged, and it adds no buffer, binding or pass
   ([Deep contacts](#deep-contacts-opt-in--2026-12-04-ste-3739)).
+  Since STE-3762 slice 2 (2026-12-05, source `main` at `5bf4740` plus the `ste-3762-gpu-step-start-arms` branch) an
+  opt-in `stepStartArms` compiles every solve module and the particle primal (last, after the deep-contacts rewrite)
+  through [`wgsl-step-start-arms.ts`](../src/avbd3d/gpu/wgsl-step-start-arms.ts): `evalContact`'s lever arms at the
+  step-start rotation. Without it every module is unchanged, and it adds no buffer, binding or pass
+  ([Step-start lever arms](#step-start-lever-arms-opt-in--2026-12-05-ste-3762)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -2491,11 +2496,13 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A deep contact recovers 1% a step"
   body is 0.04 m/s. A lower `speed` does not help: `{ 0.9, 0.05, 0.5 }` still launches at 5.4 m/s, because 2 mm a step
   is under its 8.3 mm cap.
 
-### Step-start lever arms (opt-in, CPU reference only) — 2026-12-05, STE-3762
+### Step-start lever arms (opt-in) — 2026-12-05, STE-3762
 
 ```ts
 const solver = new Solver();
-solver.stepStartArms = true; // the reference only; the GPU variant and a World option are a later slice
+solver.stepStartArms = true; // the CPU reference (slice 1)
+
+const world = await World.create({ stepStartArms: true }); // the GPU (slice 2); GpuSolverOptions.stepStartArms too
 ```
 
 Source: `main` at `dd2e68d` plus the `ste-3762-step-start-arms` branch:
@@ -2532,8 +2539,25 @@ the step start: the safety runs".
 
   `scripts/landing-probe.ts` and `scripts/arm-forms-probe.ts` use the option for their step-start runs, and print the
   same figures as their earlier script override.
-- **Not on the GPU yet.** `GpuSolverOptions` and `World` have no such option until the GPU variant
-  (`wgsl-step-start-arms.ts`) lands.
+- **On the GPU (slice 2, 2026-12-05).** Source: `main` at `5bf4740` plus the `ste-3762-gpu-step-start-arms` branch:
+  [`wgsl-step-start-arms.ts`](../src/avbd3d/gpu/wgsl-step-start-arms.ts), `GpuSolverOptions.stepStartArms`
+  ([`solver.ts`](../src/avbd3d/gpu/solver.ts)), `SolveStage3D` ([`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts))
+  and `WorldOptions.stepStartArms` ([`world.ts`](../src/lib/world.ts)). Boolean, default false.
+  - A text rewrite of `evalContact`'s lever arms in the solve and particle modules (and their native-sensor and
+    direct variants), last in the chain after `deepContactsWGSL`. Every contact solved through `evalContact` takes
+    the step-start rotation (`initialRot`): bodies, compound parts, meshes, heightfields, SDFs, and particles against
+    bodies. Particle contacts have no reference counterpart for this option. Stick anchors are untouched. Rolling
+    contacts (sphere, capsule, SDF-rolling) compute what they did. The rewrite throws unless it finds its text once.
+  - Off (absent or false), the modules are the default's byte for byte. No storage binding is added (`bodies` is
+    already bound). Refused with a custom solve module.
+  - Not in the World's snapshot fingerprint: a snapshot restores into a World with either setting and continues with
+    that World's setting.
+  - Checked in [`step-start-arms.gpu.test.ts`](../tests-gpu/step-start-arms.gpu.test.ts) and
+    [`compounds-page.gpu.test.ts`](../tests-gpu/compounds-page.gpu.test.ts); results in FINDINGS 2026-12-05
+    "GPU `stepStartArms`".
+  - **Limit.** With `stepStartArms`, GPU-against-reference contact force agreement in Static Friction at frame 300
+    misses the agreement bound on two symmetric normal rows (1.04e-3 against 1e-3); poses stay within 1e-5 in all ten
+    scenes; the default is at 0.57 there. The test logs that frame's λ instead of asserting it.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 

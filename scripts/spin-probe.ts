@@ -13,10 +13,16 @@
 //         (the variants stay compiled, minSpeed 0). `readFrom`: World.read() every step from that step (the read
 //         cadence decides when contact storage grows, so which steps are held, so the step numbers; the trace of
 //         body 1550 read every step from step 40).
-//   count [seeds]
+//   count [seeds] [arms]
 //         the pour of 10,000, ccd off and on, steps 1-300, World.read() every step: how many bodies ever gain more
 //         than 10 rad/s in one step, and how many of those have a part point more than 0.10 m under the ground in that
-//         step or the next; of those, how many were already more than 0.02 m deep the step before.
+//         step or the next; of those, how many were already more than 0.02 m deep the step before. `arms`: with
+//         WorldOptions.stepStartArms (STE-3762 slice 2).
+//   twin count seed ccd body step [readFrom]
+//         (STE-3762 slice 2) trace's run and reads up to step − 1, then World.save; step `step` in the original, in a
+//         default World restored from the snapshot (the control) and in one with stepStartArms restored from it: the
+//         body's |ω|, |v| and deepest part point after it, and the energy over it of the body and the compounds it
+//         touches. A snapshot restores into a World with either setting and continues with that World's.
 //
 // Expectations, stated before each run (2026-12-05):
 //   trace 10000 10002 on 2208 43: another compound, falling fast, lands on one end of the L-block and levers its other
@@ -27,10 +33,21 @@
 //     as a lever, and the body loses energy overall. (Right but for the energy: +2.3 J of 590.)
 //   count: hundreds of bodies gain more than 10 rad/s in a step without ccd (edge landings), a few tens of them end
 //     more than 0.10 m deep; with ccd fewer deep, not 0. (The deep counts right; the gain count wrong: 3,148-3,513.)
+// STE-3762 slice 2 (bounds fixed with the lead, 2026-12-05):
+//   count 10000,10002 (the control, on main with the option compiled out): reproduces the table above exactly, or stop.
+//   count 10000,10002 arms: the gain counts 10-40% lower, the ccd-off deep counts about halved (guesses). The rule for
+//     the link to 2208 and 1550, fixed before the run: both ccd-off deep counts ≤ 60 supports it; both ≥ 95 refutes it;
+//     otherwise inconclusive; the ccd-on cells no higher than the default's.
+//   twin: the control restored step reproduces the recorded one (2208: 22.48 rad/s, 0.163 m deep; 1550: +2.30 J), or
+//     the twins are not used; with stepStartArms, 2208 well below 22.48 rad/s and its deepest part point less than
+//     0.10 m deep, 1550's energy change over the step ≤ 0.
 //
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 10000 10002 on 2208 43
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts trace 2000 2002 off 1550 56 40
 //   node --experimental-transform-types --no-warnings scripts/spin-probe.ts count 10000,10002
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts count 10000,10002 arms
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts twin 10000 10002 on 2208 43
+//   node --experimental-transform-types --no-warnings scripts/spin-probe.ts twin 2000 2002 off 1550 56 40
 import { DROP, JITTER, KINDS, MIX, PILE, PITCH, pileLayout, TERRAIN, groundHeights, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_RA, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
@@ -119,8 +136,8 @@ function partPoints(body: Body): number[][] {
   return out;
 }
 
-async function make(count: number, seed: number, ccd: string, heights: Float32Array) {
-  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), solidHeightfields: 'columns', ...(ccd === 'on' ? { ccd: true } : {}) });
+async function make(count: number, seed: number, ccd: string, heights: Float32Array, arms = false) {
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), solidHeightfields: 'columns', ...(ccd === 'on' ? { ccd: true } : {}), ...(arms ? { stepStartArms: true } : {}) });
   return { world, ...place(world, count, seed, heights) };
 }
 
@@ -241,9 +258,51 @@ if (part === 'trace') {
   }
 }
 
+if (part === 'twin') {
+  // trace's run and reads up to step at − 1, World.save; then step `at` in the original, in a default World restored from
+  // the snapshot (the control: must give the original's step) and in a World with stepStartArms restored from it
+  const [count, seed, ccd, target, at] = [Number(process.argv[3]), Number(process.argv[4]), process.argv[5], Number(process.argv[6]), Number(process.argv[7])];
+  const readFrom = Number(process.argv[8] ?? Infinity);
+  const main = await make(count, seed, ccd, heights);
+  for (let s = 1; s <= at - 3; s++) {
+    main.world.step();
+    if (s >= readFrom) await main.world.read();
+  }
+  for (let s = at - 2; s <= at - 1; s++) {
+    main.world.step();
+    const b = await main.world.solver.readBodies();
+    await main.world.read();
+    await contactsOf(main.world, target, b);
+  }
+  const snapshot = await main.world.save();
+  /** Step `at` in `w`: the target's spin, speed and deepest part point after it, and the energy over it of the target and the compounds it then touches. */
+  const stepAt = async (w: Awaited<ReturnType<typeof make>>, label: string) => {
+    const before = await w.world.solver.readBodies();
+    w.world.step();
+    const after = await w.world.solver.readBodies();
+    await w.world.read();
+    const set = [...new Set([target, ...(await contactsOf(w.world, target, after)).map((c) => c.other).filter((o) => o !== w.terrain.index)])];
+    const sum = (b: Float32Array) => set.reduce((a, i) => { const st = state(b, i); return a + st.ke + st.m * 9.81 * st.y; }, 0);
+    const hf = w.terrain.heightfield!.heightfield;
+    let deepest = -Infinity;
+    for (const p of partPoints(w.pile.find((p) => p.index === target)!)) { const g = groundY(hf, p[0], p[2]); if (g !== null) deepest = Math.max(deepest, g - p[1]); }
+    const st = state(after, target);
+    console.log(`${label}: after step ${at} body ${target} |ω| ${f(len(st.w))} rad/s, |v| ${f(len(st.v))}, deepest part point ${f(deepest, 3)} m; KE + PE change over the step of bodies ${set.join(' ')} ${f(sum(after) - sum(before))} J`);
+  };
+  await stepAt(main, 'original (saved after step ' + (at - 1) + ')');
+  main.world.destroy();
+  for (const arms of [false, true]) {
+    const t = await make(count, seed, ccd, heights, arms);
+    await t.world.restore(snapshot);
+    await stepAt(t, arms ? 'restored into a World with stepStartArms' : 'restored into a default World (control)');
+    t.world.destroy();
+  }
+}
+
 if (part === 'count') {
+  const arms = process.argv[4] === 'arms';
   for (const seed of (process.argv[3] ?? '10000,10002').split(',').map(Number)) for (const ccd of ['off', 'on']) {
-    const { world, terrain, pile } = await make(10000, seed, ccd, heights);
+    const { world, terrain, pile } = await make(10000, seed, ccd, heights, arms);
     const hf = terrain.heightfield!.heightfield;
     const deep = (body: Body) => {
       let w = -Infinity;
@@ -277,7 +336,7 @@ if (part === 'count') {
       const deepOnes = [...gained.keys()].filter((body) => (deepAfter.get(body) ?? 0) > 0.1);
       const already = deepOnes.filter((body) => gained.get(body)!.before > 0.02).length;
       const steps = [...gained.values()].map((g) => g.step).sort((a, c) => a - c);
-      console.log(`seed ${seed}, ccd ${ccd}: bodies gaining > 10 rad/s in a step ${gained.size} (steps ${steps[0]}-${steps.at(-1)}; the largest to ${f(Math.max(...[...gained.values()].map((g) => g.to)))} rad/s); of them > 0.10 m deep in that step or the next ${deepOnes.length}, of which already > 0.02 m deep the step before ${already}; the deepest ${f(Math.max(0, ...deepOnes.map((body) => deepAfter.get(body)!)), 3)} m; for example ${deepOnes.slice(0, 6).map((body) => `#${body.index} step ${gained.get(body)!.step} ${f(gained.get(body)!.from)} → ${f(gained.get(body)!.to)} rad/s, ${f(gained.get(body)!.before, 3)} → ${f(deepAfter.get(body)!, 3)} m`).join('; ')}`);
+      console.log(`seed ${seed}, ccd ${ccd}${arms ? ', stepStartArms' : ''}: bodies gaining > 10 rad/s in a step ${gained.size} (steps ${steps[0]}-${steps.at(-1)}; the largest to ${f(Math.max(...[...gained.values()].map((g) => g.to)))} rad/s); of them > 0.10 m deep in that step or the next ${deepOnes.length}, of which already > 0.02 m deep the step before ${already}; the deepest ${f(Math.max(0, ...deepOnes.map((body) => deepAfter.get(body)!)), 3)} m; for example ${deepOnes.slice(0, 6).map((body) => `#${body.index} step ${gained.get(body)!.step} ${f(gained.get(body)!.from)} → ${f(gained.get(body)!.to)} rad/s, ${f(gained.get(body)!.before, 3)} → ${f(deepAfter.get(body)!, 3)} m`).join('; ')}`);
     } finally {
       world.destroy();
     }
