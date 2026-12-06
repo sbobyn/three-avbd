@@ -567,6 +567,9 @@ if (want('offsets')) {
 if (want('limit')) {
   type Rule = { name: string; on: boolean; limit: number };
   const rules: Rule[] = [{ name: 'default', on: false, limit: Infinity }, { name: 'stickByForce', on: true, limit: Infinity }, { name: 'limit 10 mm', on: true, limit: 0.01 }, { name: 'limit 3 mm', on: true, limit: 0.003 }, { name: 'limit 1 mm', on: true, limit: 0.001 }];
+  // limits=<m>,<m> (2026-12-06, scripts/stick-throws.ts `limits`): the rules are then stickByForce with each of those limits
+  const given = parts.find((x) => x.startsWith('limits='))?.slice(7);
+  if (given) rules.splice(0, rules.length, ...given.split(',').map((x) => ({ name: `limit ${Number(x) * 1000} mm`, on: true, limit: Number(x) })));
   const set = (s: Solver, r: Rule) => { s.stickByForce = r.on; s.stickSlipLimit = r.limit; };
   const mean = (xs: number[]) => xs.reduce((a, x) => a + x, 0) / xs.length;
   if (!parts.includes('nobridge')) {
