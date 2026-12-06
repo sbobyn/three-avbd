@@ -321,6 +321,23 @@
 //              stiffness). (d, about 75%) as built at 100.5 with `frictionPenaltyReset` (STE-3763's opt-in): within
 //              6% of Coulomb. (e, about 60%) top at 0, dropped from 10 mm with 2 m/s: over +50% (any landing that
 //              slides).
+//
+// `push2` outcome (2026-12-06, GPU, load 31-46). Distance from the start of the first step with a contact, against
+// Coulomb for the speed there:
+//   top at 0, as built                         contact in step 1, stops at 25, 392.361 mm (−3.77%), largest penalty 24.4
+//   (a) top at 0, built 1 µm above             contact in step 2, stops at 45, 694.596 mm (+70.35%), penalty 318: held
+//   top at 100.5, as built                     contact in step 2, stops at 45, 694.536 mm (+70.33%), penalty 318
+//   (b) top at 100.5, built 0.1 mm into it     contact in step 1, stops at 25, 393.301 mm (−3.54%): held; "penalty at
+//                                              most 2": MISSED (19.6; the as-built run at 0 reaches 24.4 as well)
+//   (c) as built at 100.5, 20 / 50 iterations  468.104 mm (+14.80%) / 369.091 mm (−9.48%), penalty 318 in both: held
+//   (d) as built at 100.5, frictionPenaltyReset 360.218 mm (−11.66%), penalty 21.4: "within 6%": MISSED
+//   (e) top at 0, dropped from 10 mm           contact in step 4, stops at 45, 632.751 mm (+55.18%), penalty 318: held;
+//       the same with frictionPenaltyReset     stops at 25, 299.727 mm (−26.49%)
+// So the +78.5% is not the floor and not the height as such: a box whose first contact comes after a free step (1 µm
+// of air is enough; at y = 100.65 f32 leaves it not touching) gets a tangential penalty of 3.3 × m/dt² in its landing
+// step and then slides at about half of μg at 10 iterations, with the row's reported force at the cone throughout. 50
+// iterations bring it to −9.5%. (The drop's Coulomb figure leaves out the landing's own friction impulse, so (e)'s
+// −26.49% is not a like-for-like error.)
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
