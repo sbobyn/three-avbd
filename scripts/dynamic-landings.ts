@@ -136,6 +136,10 @@
 // 7.81 mm (Box Pile (4k)), outside 8-12 by 0.13 and 0.19 mm; compounds 9.52 and ragdolls 9.95 held. By the rule as
 // written those two scenes are "not measured by this readout"; their figures are recorded beside that, for the lead
 // to rule on (the convention the control was there to check, compound and capsule anchors, is the part that held).
+// RULING (lead, 2026-12-06): the Pyramid's and the Box Pile's figures below are NOT MEASURED: "read, control out of
+// bound". Not rerun. Likely why, not measured separately: the control assumed pairs 60 steps old are at rest; a
+// Pyramid brick's depth takes 260-340 steps to recover (`drop`), and the Box Pile still tumbles at step 250-300. The
+// output line now says so itself when the control is outside 8-12 mm.
 // S2 held (240 landings; 546 and 125 per 1,000). S3 MISSED three times: closing speed median 2.92 m/s (a new pair
 // in a tumbling pile is mostly a slow one), FIRST over 50 / 100 mm in 188 / 57 per 1,000. S4 held (4.06 m/s; 196; 4).
 // S5: speed held (1.42 m/s), "over 50 mm under 100" held (0), "over 20 mm in 100-400" MISSED (44). S6 held (100, 96.7,
@@ -351,7 +355,7 @@ if (want('scenes')) {
     const r = await make();
     const out = await landings(r);
     r.destroy();
-    console.log(`  ${r.name}, ${r.steps} steps, dt 1/${Math.round(1 / r.dt)}: control (points of pairs 60+ steps old, last 50 steps) median depth ${f(out.dd.control * 1000, 2)} mm over ${out.dd.controlPoints} points; peak ${out.pairsPeak} pairs, ${out.contactsPeak} points`);
+    console.log(`  ${r.name}, ${r.steps} steps, dt 1/${Math.round(1 / r.dt)}: control (points of pairs 60+ steps old, last 50 steps) median depth ${f(out.dd.control * 1000, 2)} mm over ${out.dd.controlPoints} points${out.dd.control >= 0.008 && out.dd.control <= 0.012 ? '' : ' (CONTROL OUT OF BOUND, 8-12 mm: this scene is NOT MEASURED; its figures are read, control out of bound)'}; peak ${out.pairsPeak} pairs, ${out.contactsPeak} points`);
     console.log(landingLine('dynamic-dynamic', out.dd, r.dt));
     console.log(landingLine('dynamic-fixed', out.df, r.dt));
   }

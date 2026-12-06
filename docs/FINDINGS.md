@@ -90,6 +90,14 @@ the next 10 steps, both past rest (less the 10 mm margin). Each scene at its own
   run the Pyramid's and Box Pile's rows are "not measured by this readout"; they are recorded here beside that
   statement for the lead to rule on. The thing the control was written to catch, compound and capsule anchors not
   following the boxes' convention, is the part that held.
+- **Ruling (lead, 2026-12-06): the Pyramid's and the Box Pile's rows are NOT MEASURED.** Their figures in the table
+  above, in the three bullets on them, in "missed besides" and in the Pyramid paragraph below stay as shown and are
+  to be read as "read, control out of bound", not as measurements; the compounds' and ragdolls' rows are measured.
+  The runs were not repeated. Why the control missed is likely but not measured separately: it assumed pairs 60
+  steps old are at rest, and neither scene is at step 250–300. A Pyramid brick's landing depth takes 260–340 steps
+  to recover (the controlled case above), so its old pairs still read deeper than rest (12.13); the Box Pile is
+  still tumbling, and a rocking box's manifold carries points shallower than rest (7.81). The controlled case, which
+  the option was designed from, does not use this readout.
 - A sleeping body reads as fixed, so with sleep on a landing on a sleeper counts as dynamic-fixed.
 - Missed besides: Box Pile's closing speed (median 2.92 m/s against a predicted 6–12) and its counts (188 and 57
   against over 500 and over 250); ragdolls over 20 mm (44 against 100–400).
