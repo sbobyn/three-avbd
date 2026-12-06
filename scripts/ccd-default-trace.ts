@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [ragdolls2] [ragdolls3] [pile-steps]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [ragdolls2] [ragdolls3] [ragdolls4] [pile-steps]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -193,6 +193,24 @@
 //     R8 (unsure) the difference survives: the default's share is above `ccd: false`'s in at least 5 of the 6 pairs,
 //        and over the 6 runs it has at least 1.5 times the ragdolls with a moving part. If the shares interleave,
 //        the test's 1.77% and 3.77% were two draws of one distribution.
+//
+// ragdolls4: `ragdolls3` found R8 missed: with every ragdoll perturbed the two settings interleave, `ccd: false`
+//   1.64, 2.77, 2.27, 2.23, 4.32, 2.91% and the default 2.68, 1.32, 2.64, 2.18, 2.18, 1.59% (65 and 73 ragdolls with
+//   a moving part over the 6 runs). The test's 1.77% and 3.77% are two draws, and the old default is over the 2%
+//   bound in 5 of its 6. The lead's question of 2026-12-06 was what CCD does in the fall that leaves twice as many
+//   parts moving; there is no "twice" to explain, but which path acts and how the ragdolls end is still answered:
+//   (1) The default's first 5 s read every step: body-steps passing the sweep test by kind of part, split by whether
+//       the part has a contact with a step or the floor after that step (a padded pair that met) or none (in the
+//       air: the test passes and nothing is padded); open turn gates by kind; each push (part, step, distance).
+//       CCD pads no pair of two dynamic bodies (wgsl-ccd.ts), so limb against limb is never CCD's.
+//   (2) How they end, the 6 perturbed runs of each setting again: of the moving parts at 30 s, the share touching
+//       neither a step nor the floor (hanging), and the share with one of their limited hinges within 0.02 rad of
+//       a limit or past it; the same hinge share over all parts, for scale.
+//   Predictions (stated before the first run, 2026-12-06):
+//     R9  at least 70% of the body-steps passing the sweep test are limbs' (arms, forearms, thighs, shins), and at
+//         least half of all of them have no contact with the stairs in that step.
+//     R10 the two settings end alike: the hanging share of the moving parts within 15 points of each other, and
+//         the at-a-limit share within 15 points.
 
 import { buildRagdollStairs, WORLD as HINGE_WORLD } from '../examples/hinges-scene.ts';
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
@@ -697,6 +715,7 @@ async function ragdollLong(extra: Partial<WorldOptions>, seconds: number, switch
     const floorTop = floor.position[1] + 0.5;
     const speed = (b: Body) => Math.max(Math.hypot(...b.velocity), Math.hypot(...b.angularVelocity));
     const shares: number[] = [];
+    const figures = { moving: 0, hanging: 0, movingAtLimit: 0, allAtLimit: 0, parts: 0 };
     let moving = 0, text = '';
     for (let s = 1; s <= seconds * 60; s++) {
       if (switchAt && s === switchAt) world.ccd = world.ccd ? null : true;
@@ -715,6 +734,9 @@ async function ragdollLong(extra: Partial<WorldOptions>, seconds: number, switch
         }
         const kinds: Record<string, number> = {};
         let dolls = 0, pelvisFloor = 0, movingOnStepDolls = 0, total = 0, touchStep = 0, touchFloor = 0, touchNeither = 0;
+        const atLimit = (b: Body, d: typeof scene.ragdolls[number]) => d.joints.some((j) => (j.a === b || j.b === b) && j.type === 'hinge' && j.limits && (j.angle < j.limits[0] + 0.02 || j.angle > j.limits[1] - 0.02));
+        for (const d of scene.ragdolls) for (const b of d.bodies) if (atLimit(b, d)) figures.allAtLimit++;
+        figures.parts = bodies.length;
         for (const d of scene.ragdolls) {
           const low = d.bodies[0].position[1] < floorTop + 0.5;
           if (low) pelvisFloor++;
@@ -725,13 +747,16 @@ async function ragdollLong(extra: Partial<WorldOptions>, seconds: number, switch
             total++;
             if (!low) movingOnStepDolls++;
             if (onStep.has(b.index)) touchStep++; else if (onFloor.has(b.index)) touchFloor++; else touchNeither++;
+            if (atLimit(b, d)) figures.movingAtLimit++;
           }
         }
+        figures.moving = total;
+        figures.hanging = touchNeither;
         text = `at 30 s: ${total} moving parts (${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join(', ')}) in ${dolls} ragdolls; pelvis on the floor ${pelvisFloor}, on the steps ${scene.ragdolls.length - pelvisFloor}; moving parts of ragdolls on the steps ${movingOnStepDolls}; moving parts touching a step ${touchStep}, the floor only ${touchFloor}, neither ${touchNeither}; parts touching a step ${bodies.filter((b) => onStep.has(b.index)).length}`;
       }
     }
     if (world.error) throw world.error;
-    return { shares, text };
+    return { shares, text, figures };
   } finally {
     world.destroy();
   }
@@ -744,6 +769,56 @@ async function ragdolls2() {
   for (const [name, extra] of [['ccd: false', { ccd: false }], ['the default', {}]] as [string, Partial<WorldOptions>][]) {
     const r = await ragdollLong(extra, 60);
     console.log(`${name}: ${pct(r.shares[0])} at 30 s, ${pct(r.shares[1])} at 60 s; ${r.text}`);
+  }
+}
+
+async function ragdolls4() {
+  console.log('\n== ragdolls4: which CCD path acts in the fall, and how the ragdolls end');
+  {
+    const world = await World.create({ device: gpu, maxBodies: HINGE_WORLD.maxBodies });
+    try {
+      const scene = buildRagdollStairs(world);
+      const fixed = new Set(scene.stairs.map((b) => b.index));
+      const kind = new Map<number, string>();
+      for (const d of scene.ragdolls) d.bodies.forEach((b, k) => kind.set(b.index, PARTS[k]));
+      const dt = world.dt, minSpeed = world.ccd!.minSpeed;
+      const met: Record<string, number> = {}, air: Record<string, number> = {}, gates: Record<string, number> = {};
+      const pushes: string[] = [];
+      let previous: Float32Array | null = null;
+      for (let s = 1; s <= 300; s++) {
+        world.step();
+        const b = await world.solver.readBodies();
+        const touching = new Set<number>();
+        for (const c of await world.solver.readContactList()) {
+          if (fixed.has(c.a)) touching.add(c.b);
+          if (fixed.has(c.b)) touching.add(c.a);
+        }
+        for (const [slot, name] of kind) {
+          const o = slot * BODY_FLOATS;
+          const pos = v3(b, o + B_POS), vel = v3(b, o + B_VEL), start = v3(b, o + B_INITIAL_POS);
+          const speed = previous ? len(v3(previous, o + B_VEL)) : 0, spin = previous ? len(v3(previous, o + B_ANGVEL)) * previous[o + B_MOMENT + 3] : 0;
+          if (speed > minSpeed || (spin > 0 && speed + spin > minSpeed)) { const into = touching.has(slot) ? met : air; into[name] = (into[name] ?? 0) + 1; }
+          const q = [b[o + B_ROT], b[o + B_ROT + 1], b[o + B_ROT + 2], b[o + B_ROT + 3]], p0 = [b[o + B_INITIAL_ROT], b[o + B_INITIAL_ROT + 1], b[o + B_INITIAL_ROT + 2], b[o + B_INITIAL_ROT + 3]];
+          if (2 * Math.acos(Math.min(Math.abs(q[3] * p0[3] + q[0] * p0[0] + q[1] * p0[1] + q[2] * p0[2]), 1)) * b[o + B_MOMENT + 3] > minSpeed * dt) gates[name] = (gates[name] ?? 0) + 1;
+          const moved = len(pos.map((v, a) => v - start[a] - vel[a] * dt));
+          if (moved > 1e-5) pushes.push(`${name} at step ${s}, ${(moved * 1000).toFixed(1)} mm`);
+        }
+        previous = b;
+      }
+      const list = (r: Record<string, number>) => Object.entries(r).sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}`).join(', ') || 'none';
+      const sum = (r: Record<string, number>) => Object.values(r).reduce((x, y) => x + y, 0);
+      console.log(`the default's first 5 s: body-steps passing the sweep test ${sum(met) + sum(air)}: with a contact on the stairs after the step ${sum(met)} (${list(met)}); with none ${sum(air)} (${list(air)}); open turn gates ${sum(gates)} (${list(gates)}); pushes: ${pushes.join('; ') || 'none'}`);
+    } finally {
+      world.destroy();
+    }
+  }
+  for (const [name, extra] of [['ccd: false', { ccd: false }], ['the default', {}]] as [string, Partial<WorldOptions>][]) {
+    const t = { moving: 0, hanging: 0, movingAtLimit: 0, allAtLimit: 0, parts: 0 };
+    for (let k = 1; k <= 6; k++) {
+      const r = await ragdollLong({ ...extra, gravity: [0, -9.81 * (1 + k * 1e-6), 0] }, 30);
+      for (const key of Object.keys(t) as (keyof typeof t)[]) t[key] += r.figures[key];
+    }
+    console.log(`${name}, 6 perturbed runs at 30 s: ${t.moving} moving parts; hanging (touching neither a step nor the floor) ${t.hanging} (${f((100 * t.hanging) / t.moving, 0)}%); with a hinge at a limit ${t.movingAtLimit} (${f((100 * t.movingAtLimit) / t.moving, 0)}%); all parts with a hinge at a limit ${t.allAtLimit} of ${t.parts} (${f((100 * t.allAtLimit) / t.parts, 0)}%)`);
   }
 }
 
@@ -848,6 +923,7 @@ if (want('scale')) await scale();
 if (want('ragdolls')) await ragdolls();
 if (want('ragdolls2')) await ragdolls2();
 if (want('ragdolls3')) await ragdolls3();
+if (want('ragdolls4')) await ragdolls4();
 if (want('pile-steps')) await pileSteps();
 if (want('press')) await press();
 if (want('strike')) await strike();
