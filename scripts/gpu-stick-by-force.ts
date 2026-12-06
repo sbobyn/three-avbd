@@ -231,6 +231,20 @@
 //   (its rocking cycle); 1244 stops between 2,400 and 4,800 (1.65 mm over 1,800-2,400 and falling); 224 has not (it
 //   started moving again at 1,800); the controls have stopped by 2,400 with the option.
 //   Check: the first four windows reproduce `tables` to 0.01 mm, or the difference is reported.
+//   First run (2026-12-06, M4 Max, held steps 0 of 4,800): the bound MISSED, 4 of 5. With the option 260, 1754, 530 and
+//   1112 stop at steps 1,800, 1,200, 1,300 and 900 and move at most 0.09 mm in any window after 2,400; 998 moves
+//   0.03, 0.02, 0.03, 0.09 mm in those windows (inside the 0.5 mm half) but has one 100-step chunk of 0.119 mm, so by
+//   the criterion it stops only at 4,600. By default each of the five moves at least 5.14 mm in every window (260 up
+//   to 132.58, 1754 195.38 in the last): that half held. Logged: 1166 14.45, 4.14, 3.72, 1.82 mm with the option
+//   (default 9.88, 2.31, 2.70, 3.42); "has not stopped by 4,800": the criterion reads step 4,600, with a 4.220 mm
+//   chunk inside the window, so the reading is of the last 200 steps only. 1244 stops at 2,600: held. 224 has not
+//   (15-18 mm a window; default 16-30): held. The controls stop at 700, 400, 400, 400: held; by default controls 2,
+//   338 and 548 creep (0.7-1.2 mm per 100 steps). The first four windows reproduce `tables`.
+//   `limit=0.003` (2026-12-06, the option with stickSlipLimit 3 mm; scripts/stick-default-gpu.ts `again`): 260, 1754,
+//   530 and 1112 stop at 1,900, 1,000, 800 and 900 and move at most 0.10 mm a window after 2,400. 998 does NOT hold:
+//   14.13, 14.07, 17.00, 14.39 mm a window (the option alone 0.03-0.09; the default 19.49-26.24). 1166 12.63, 1.75,
+//   0.54, 1.10; 1244 stops at 2,300; 224 17-27 mm a window; controls stop at 100, 200, 200 and (548) 3,500, 548
+//   moving 0.05-0.38 mm a window.
 
 import { buildCompounds, COUNTS, DROP, groundHeight, groundHeights, JITTER, KINDS, MIX, PILE, PITCH, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';

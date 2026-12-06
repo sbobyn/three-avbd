@@ -127,6 +127,56 @@
 //            10 mm. tables2: the five tables' windows after 2,400 all at most 0.2 mm and at least four of the five
 //            stopped by 2,400 by that part's criterion; the four controls stop.
 
+//
+// Outcomes (2026-12-06, headless Dawn on the M4 Max, load averages 4-100 while these ran, printed beside each scene;
+// the full figures are in docs/FINDINGS.md 2026-12-06). Predictions as written above; a MISSED one stays as written.
+// `cost`'s outcome is in FINDINGS.
+//   friction  Slopes to 26.45°: both hold, 300-600 within 0.02 mm of each other: held. "Accelerations within 0.1% of
+//             each other": MISSED (the option is −0.78% to +0.67% from the default, and nearer Coulomb at every
+//             angle: +0.01%, −0.00%, −0.85%, −0.51%, −0.26% against +0.80%, −0.60%, −1.51%, −0.58%, −0.54%). Stop
+//             distances within 0.6%: held. After the stop the default slides back 111.657 mm (up 20°), 71.352 (up
+//             26°) and 1,495.238 (down 20°), the option 0.027, 0.018 and 0.032: held. "Flat, both under 0.5 mm":
+//             MISSED for the default (−0.599, −1.073, −1.403 mm at 0.2, 1 and 2 m/s; the option −0.002, −0.115,
+//             −0.203). The fresh flat push reads 727.814 mm in both rules, +78.5% of Coulomb: not explained here
+//             (tests-gpu/stick-by-force.gpu.test.ts reads 392.37 mm for its fresh push on a 40 m floor); equal in
+//             both rules to the digit.
+//   scenes    The GPU repeats itself exactly (default against default again 0.000 mm on all 46), so
+//             DIFFERENT-CHAOTIC never applies by the rule. "No scene WORSE": MISSED (Box Pile (4k), Jointed Drop
+//             (34k), pages: ragdoll-cloth, each on its kinetic energy at step 600; `ensemble` reads them). BETTER:
+//             Brick Walls (27k), Wall Smash (2k), Breakable Wall (600), pages: compounds, pages: showcase-scale.
+//             "pages: terrain BETTER": MISSED (movers 3,382 against 3,407: still pouring at 600). SAME as predicted:
+//             Empty, Rope, Spring, Spring Ratio, flag-field, particle-sheet; "Heavy Pendulum, flag-pole, cape-crowd,
+//             garment-crowd SAME": MISSED (51.6 mm, and bodies in contact). Particles differ where the rule's bodies
+//             do not (cloth-pile 100 mm, jelly-pour 328 mm).
+//   pyramid   MISSED, as written above.
+//   brick     Slot 113, built at 11.55 m (row 13 of 16): "over 12 m": MISSED; top three rows: held. It passes 5, 10,
+//             25 and 50 mm at steps 63, 63, 64 and 66 with the option (within 30 steps, during its landing: held).
+//             Without it the option's RMS is 8.22 against 8.76 mm and its largest 28.95 against 25.80: held.
+//   ensemble  Chaotic under every rule (the perturbed runs end 0.6-12 m from run 0): held. "The option's largest
+//             kinetic-energy sample over 2× the default's in at least two of three": MISSED, in none (Box Pile 81.1
+//             against 70.0 J, Jointed Drop 708 against 695, ragdoll-cloth 224 against 229); so the sweep's three
+//             WORSE were one instant on one path. With the 10 mm limit within 2×: held. What the option does show:
+//             Box Pile's fastest body is 8.4-9.7 m/s in all five runs against 4.0-7.7 by default (5.3-7.2 at 10 mm,
+//             5.7-7.9 at 3 mm). Pyramid: a brick over 40 mm in 4 of the option's 5 runs (228 mm in two) and in none
+//             of the default's: held; "at most 1 with the 10 mm limit": MISSED (4); with 3 mm, none (largest
+//             26.2-27.7 mm, RMS 7.66-8.00 against the default's 8.54-8.77). compounds: movers 112 against 538:
+//             held; 115 at 10 mm, 128 at 3 mm: held; its largest sample 976 J with the option (76.0 by default),
+//             111 and 110 J with the limits. pages: basic: one of the option's five runs has a body at 2.2 m/s (a
+//             1.98 J sample; every default run under 4.2e-4 J); the same at 10 mm; at 3 mm one run with 0.40 m/s
+//             (0.071 J). The check: run 0 reproduces `scenes`' step-600 energy except Jointed Drop's default (23.7
+//             against 45.8 J), not explained.
+//   again     (`limit=0.003`.) friction: equal to the option's to the digit shown: held. scenes: Box Pile (4k) and
+//             Jointed Drop (34k) and ragdoll-cloth still WORSE by the step-600 rule, and Mona Lisa Tower (50k) too
+//             (25.5 against 7.62 J; the option alone 12.7): "at most one of the three": MISSED; "no scene SAME
+//             with the option becomes WORSE": held (Mona Lisa was DIFFERENT). Of the five BETTER, Brick Walls and
+//             showcase-scale stay, Wall Smash and Breakable Wall read DIFFERENT (movers 1,112 and 5 against 1,120 and
+//             9) and compounds reads mixed (movers 191 against 616, 53 J against 5.96 at that step): "at least
+//             four": MISSED. pyramid: largest 26.74 and 26.85 mm at 600 and 1,800, RMS 7.67 and 7.65, at rest: held.
+//             brick: the furthest brick is now slot 23 (26.74 mm; the default's own furthest, 25.80); slot 113 is not
+//             among the five largest (under 17.6 mm), its 10 mm mark not read. tables2: in
+//             scripts/gpu-stick-by-force.ts: four of five stop by 2,400: held; "all windows after 2,400 at most
+//             0.2 mm": MISSED for 998 (14-17 mm a window); controls: held but for 548 (stops at 3,500).
+
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
 import { buildCrowd, COUNTS as CAPE_COUNTS, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';

@@ -1225,7 +1225,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
-| `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). |
+| `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). Added 2026-12-06: `stickSlipLimitWGSL`, the opt-in `stickSlipLimit` beside it (the bit is also cleared when the anchors are that far apart along the plane; one line of the dual; `tests/stick-slip-limit.test.ts`, `tests-gpu/stick-slip-limit.gpu.test.ts`). |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -2845,6 +2845,42 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-05 "`stickByForce` on the GPU"). No co
     - The 976 J sample is one of #360's energy-gaining spin events. With `stepStartArms` as well, none gains energy.
     - Over three seeds the option has fewer compounds gaining over 1 J in a step (16, 3, 8 against 24, 18, 14).
     - Each compound moves slower with the option: median body speed 0.12–0.13 mm/s against 0.69–0.72 mm/s.
+
+### Stick slip limit (opt-in beside `stickByForce`, reference and GPU) — 2026-12-06, STE-3767
+
+```ts
+const world = await World.create({ device, maxBodies, stickByForce: true, stickSlipLimit: 0.003 }); // metres
+// on the solver: new GpuSolver3D(device, ref, { stickByForce: true, stickSlipLimit: 0.003 }); fixed at construction
+// in the reference: solver.stickByForce = true; solver.stickSlipLimit = 0.003; // Infinity (default) is stickByForce as merged
+```
+
+Source: `main` at `b63697c` plus the `ste-3767-stick-by-force-default` branch:
+[`manifold.ts`](../src/avbd3d/ref/manifold.ts) (`updateDual`), [`solver.ts`](../src/avbd3d/ref/solver.ts)
+(`Solver.stickSlipLimit`), [`wgsl-stick-by-force.ts`](../src/avbd3d/gpu/wgsl-stick-by-force.ts)
+(`stickSlipLimitWGSL`), applied after `stickByForceSolveWGSL` in [`solver.ts`](../src/avbd3d/gpu/solver.ts) and
+[`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts); `GpuSolverOptions.stickSlipLimit`,
+`WorldOptions.stickSlipLimit` ([`world.ts`](../src/lib/world.ts)). Not a default, and `stickByForce: true` alone is
+unchanged. Measured on an M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-06 "`stickByForce` as a default").
+
+- **Why.** `stickByForce` keeps a contact's anchors while its force is inside the cone, however far apart the anchors
+  have come. On landings and in piles that sometimes throws a body: the playground Pyramid's brick thrown 50–230 mm
+  on the GPU, and the reference Bridge dropping 3 boxes off the deck in 14 of 20 runs against none by default.
+- **What it does.** After the force test, the bit is also cleared when the anchors are at or over the limit apart
+  along the contact plane (|C_t + α·C0_t| ≥ limit, the dual's own linearised error). The contact then takes fresh
+  anchors the next step, as an unstuck contact does. Nothing else changes.
+- **Default path.** Absent (or `Infinity` in the reference), every module is `stickByForce`'s text and the reference
+  runs `stickByForce` bit for bit. With a limit, one line of the solve module's dual changes; no buffer, binding,
+  layout or pass is added (`tests/stick-slip-limit.test.ts`). Refused without `stickByForce`, and unless a positive
+  finite number.
+- **Measured** (3 mm unless said; FINDINGS for the tables).
+  - A seeded step agrees with the reference with the same limit in both (`tests-gpu/stick-slip-limit.gpu.test.ts`).
+  - It keeps `stickByForce`'s creep fixes: slopes, stop distances and the moves after a stop are the option's own;
+    the reference's slab on 12° holds (−0.087 mm over 1,200 steps; 1.196 mm by default).
+  - The GPU Pyramid's thrown brick is gone at 3 mm (largest 26–28 mm in 5 of 5 runs, as the default's), not at 10 mm.
+  - The reference Bridge: late departures in 3 of 20 runs at 10 mm and 3 mm and 1 of 20 at 1 mm, against 14 with
+    `stickByForce` alone and 0 by default. It reduces that fault and does not remove it.
+- **Limits.** Only 10, 3 and 1 mm were tried, and 1 mm only in the reference. Not measured on SDF contacts. No M1 or
+  GTX 1080 figures.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
