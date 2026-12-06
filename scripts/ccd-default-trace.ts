@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -54,6 +54,22 @@
 //        above 5 m/s. If it stays near 2 m/s, CCD's contacts in that one step made the kick.
 //     K2 one of its contacts at step 240 is with the ball or with a pile body that started the step above 4.8 m/s.
 //     K3 with CCD off from step 232 the body does not end past the wall face (the run has diverged by 300).
+//
+// more: follows `kick` (the kick is an ordinary squeeze between pile body 941 and the wall: it happens with CCD turned
+//   off just before that step too, and the body still ends on the wall's top). Two things left open by `scale`:
+//   its 8 nudged runs put no body past the wall in either arm, and the default's largest one-step energy rise was
+//   1.96% (S4 missed) against 0.62%.
+//   (1) 40 more runs of each arm, the ball's start moved 9..48 µm along x: runs with a pile body past 6.50 m, and for
+//       each such body whether it is on or over the wall's top (y above 4 m less 0.3) or inside the wall.
+//   (2) both arms read every step from 181: the sum of the one-step energy rises after the ball's first contact, the
+//       steps rising by more than 0.5%, and at each arm's largest rise the share of it in the ball and the three
+//       pile bodies that gained most (slot, gain, |v| before and after, whether it began the step above minSpeed).
+//   Predictions (stated before the first run, 2026-12-06):
+//     M1 each arm has between 0 and 4 runs of 40 with a body past the wall face, the arms differ by at most 3 runs,
+//        and every such body is on or over the top, none inside a wall.
+//     M2 the sums of the energy rises differ by less than a factor of 2 between the arms.
+//     M3 at the default's largest rise more than half of the gain is the ball's (a deep overlap of the 84 kg ball
+//        being pushed out), not a pile body's.
 
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
 import { B_ANGVEL, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -242,6 +258,71 @@ async function kick() {
   }
 }
 
+// ---- more -------------------------------------------------------------------------------------------------------------
+
+async function more() {
+  const count = COUNTS.min, layout = scaleLayout(count);
+  const arms: [string, Partial<WorldOptions>][] = [['ccd: false', { ccd: false }], ['the default', {}]];
+  console.log(`\n== more: 40 nudged runs of each arm (9..48 µm), then the energy rises`);
+  for (const [name, extra] of arms) {
+    let runs = 0;
+    const found: string[] = [];
+    for (let k = 9; k <= 48; k++) {
+      const r = await scaleRun(extra, false, k * 1e-6);
+      if (r.past.length) runs++;
+      for (const p of r.past) found.push(`${k} µm: slot ${p.slot} at (${p.position.map((v) => f(v, 2)).join(', ')}), ${p.position[1] > layout.wallHeight - 0.3 ? 'on or over the top' : 'INSIDE a wall'}`);
+    }
+    console.log(`${name}: runs with a body past ${layout.half} m: ${runs} of 40${found.length ? `\n  ${found.join('\n  ')}` : ''}`);
+  }
+  for (const [name, extra] of arms) {
+    const world = await World.create({ device: gpu, ...scaleOptions(layout), ...extra });
+    try {
+      const scene = buildScale(world, count);
+      scene.fill();
+      const dt = world.dt, g = Math.hypot(...world.gravity), minSpeed = world.ccd?.minSpeed ?? Infinity;
+      let ball: Body | null = null, previous: Float32Array | null = null, touched = false;
+      const energyOf = (b: Float32Array, slot: number) => {
+        const o = slot * BODY_FLOATS, m = b[o + B_SIZE + 3];
+        const q = [b[o + B_ROT], b[o + B_ROT + 1], b[o + B_ROT + 2], b[o + B_ROT + 3]];
+        const w = v3(b, o + B_ANGVEL);
+        const t = [2 * (-q[1] * w[2] + q[2] * w[1]), 2 * (-q[2] * w[0] + q[0] * w[2]), 2 * (-q[0] * w[1] + q[1] * w[0])];
+        const wb = [w[0] + q[3] * t[0] + (-q[1] * t[2] + q[2] * t[1]), w[1] + q[3] * t[1] + (-q[2] * t[0] + q[0] * t[2]), w[2] + q[3] * t[2] + (-q[0] * t[1] + q[1] * t[0])];
+        return 0.5 * m * len(v3(b, o + B_VEL)) ** 2 + 0.5 * (b[o + B_MOMENT] * wb[0] ** 2 + b[o + B_MOMENT + 1] * wb[1] ** 2 + b[o + B_MOMENT + 2] * wb[2] ** 2) + m * g * b[o + B_POS + 1];
+      };
+      let sum = 0, over = 0, top = { step: 0, rise: 0, of: 0, text: '' };
+      for (let step = 1; step <= SETTLE + AFTER; step++) {
+        if (step === SETTLE + 1) ball = scene.fire([0, layout.wallHeight + 6, layout.half * 0.7], [0, layout.latticeHeight * 0.25, 0]);
+        world.step();
+        if (step % AWAIT === 0) await gpu.queue.onSubmittedWorkDone();
+        if (step <= SETTLE || !ball) continue;
+        const b = await world.solver.readBodies();
+        if (previous) {
+          const slots = [...scene.pile.map((p) => p.index), ball.index];
+          const o = ball.index * BODY_FLOATS;
+          if (!touched) touched = Math.abs(len(v3(b, o + B_VEL)) - len(v3(previous, o + B_VEL))) > 2 * g * dt;
+          else {
+            const gains = slots.map((slot) => ({ slot, gain: energyOf(b, slot) - energyOf(previous!, slot) }));
+            const before = slots.reduce((e, slot) => e + energyOf(previous!, slot), 0);
+            const rise = gains.reduce((e, x) => e + x.gain, 0);
+            if (rise > 0) sum += rise;
+            if (rise > 0.005 * before) over++;
+            if (rise > top.rise) {
+              const pileGains = gains.filter((x) => x.slot !== ball!.index).sort((x, y) => y.gain - x.gain).slice(0, 3);
+              const speed = (buf: Float32Array, slot: number) => len(v3(buf, slot * BODY_FLOATS + B_VEL));
+              top = { step, rise, of: before, text: `ball ${f(gains[gains.length - 1].gain, 2)} J (|v| ${f(speed(previous, ball.index), 2)} -> ${f(speed(b, ball.index), 2)}); pile bodies ${pileGains.map((x) => `slot ${x.slot} ${f(x.gain, 2)} J (|v| ${f(speed(previous!, x.slot), 2)} -> ${f(speed(b, x.slot), 2)}${speed(previous!, x.slot) > minSpeed ? ', sweeping' : ''})`).join(', ')}` };
+            }
+          }
+        }
+        previous = b;
+      }
+      console.log(`${name}: one-step energy rises after the ball's first contact sum to ${f(sum, 1)} J; ${over} steps rise by more than 0.5%; the largest ${f(top.rise, 2)} J of ${f(top.of, 1)} J at step ${top.step}: ${top.text}`);
+    } finally {
+      world.destroy();
+    }
+  }
+}
+
 if (want('scale')) await scale();
+if (want('more')) await more();
 if (want('kick')) await kick();
 process.exit(0);
