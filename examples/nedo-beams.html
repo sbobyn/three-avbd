@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Banded beams · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Banded beams</h1>
+      <p>Two soft beams of tetrahedra, each in eight bands that alternate two materials and pinned at one end. The
+      left one hangs: its bands differ in density (light and heavy). The right one is a cantilever: its bands differ
+      in stiffness (soft and stiff), so it folds at the soft band by the wall, falls and swings. The slider sets the
+      ratio between the two materials for both. Scenes after NeDO's examples
+      (<a href="https://github.com/zhojyu/nedo">github.com/zhojyu/nedo</a>, Apache-2.0), rebuilt from its published
+      parameters and run by this library's solver; no code or assets of theirs are used.</p>
+      <div class="row" id="presets" role="group" aria-label="Pairs of beams"></div>
+      <div class="row"><label for="ratio">Ratio</label> <input type="range" id="ratio" min="0" max="300" step="1" value="200" aria-describedby="ratioValue" /> <span id="ratioValue">100:1</span></div>
+      <div class="row"><button type="button" id="again" disabled>Run again</button> <button type="button" id="rest" disabled aria-pressed="false">Start at rest: off</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption">Each beam is 16 × 2 × 2 cells of 0.025 m, 6 tets a cell: one particle set, with one
+      <code>World.addTets</code> call for each material's bands and each band's density in the particle masses.
+      Against NeDO's values: the same beams, materials and step (1/120 s); 30 iterations against 15; tet
+      strain-rate damping (5 ms) where they damp every velocity at 8 /s, so their beams are at rest in 2 s and this
+      cantilever swings for longer. The status line compares the first pair with a bar's theory (the hanging beam's
+      stretch) and with where the CPU reference solver rests (docs/FINDINGS.md, "NeDO beams"; headless on an M4
+      Max). <b>Start at rest</b> is a rule of the solver, on in every other page, that this page turns off: turn it
+      on to see the cantilever creep instead of falling.</p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/nedo-beams.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./nedo-beams.ts"></script>
+  </body>
+</html>

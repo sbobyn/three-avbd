@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cooked props · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Cooked props</h1>
+      <p>Rocks, brackets, rings, cups, crates, barrels, bottles, wedges and stars poured into a yard, from 250 to
+      10,000. Each model is a triangle mesh made in code and cooked once by <code>three-avbd/cook</code> into a box, a
+      sphere, a capsule or a convex hull; every body of a model shares that one cooked shape and draws the model's own
+      mesh. Pick a level and see what the collider loses, in the report and with the preview.
+      <strong>Not yet checked in a browser.</strong></p>
+      <div class="row"><label for="count">Props</label><output id="countText" for="count"></output>
+        <input type="range" id="count" min="0" max="1000" step="1" disabled /></div>
+      <div class="row" id="presets" role="group" aria-label="Prop count presets"></div>
+      <div class="row"><label for="level">Collider, every model</label>
+        <select id="level" disabled><option value="box">box</option><option value="sphere">sphere</option><option value="capsule">capsule</option><option value="hull" selected>hull</option><option value="mixed" disabled>mixed</option></select></div>
+      <div class="row" id="levels" role="group" aria-label="Collider level of each model"></div>
+      <div class="row"><label for="preview">Collider preview</label>
+        <select id="preview"><option value="off" selected>off</option><option value="wireframe">wireframe over the mesh</option><option value="translucent">translucent over the mesh</option><option value="only">colliders only</option></select></div>
+      <div class="row"><button type="button" id="pour" disabled>Pour again (R)</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <div class="status" id="report" aria-label="What each collider loses"></div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/cooked-props.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./cooked-props.ts"></script>
+  </body>
+</html>

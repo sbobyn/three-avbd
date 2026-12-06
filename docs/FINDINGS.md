@@ -163,6 +163,281 @@ Reproduce: `node --experimental-transform-types --no-warnings scripts/clash-para
 `… scripts/slow-quiet-steps.ts 'Brick Ring (110k),Brick Ring (28k)' 3 base,overrides,dose`;
 `… scripts/ccd-default-cost.ts cost`.
 
+## 2026-12-06 — NeDO beams: one tet body takes two materials today (two `addTets` calls on one set, density in the masses); the hanging beam stretches within 1.2% of a bar's theory at 1:1 to 1,000:1; the cantilever rests within 3.2% of the CPU reference at 100:1 but only with the solver's start-at-rest rule off (on, it creeps: 26 mm where it should hang 444 mm) and 30 iterations (at NeDO's 15 its swing gains energy), and it swings for seconds because particles have no velocity damping (STE-3658, a page, no library change)
+
+Source: branch `ste-3658-nedo-beams` from `main` at `7a7c801`. Scene `examples/nedo-beams-scene.ts` (page
+`examples/nedo-beams.html`), scenes after NeDO's examples (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
+its published parameters (`examples/configs/beam-mass-ratio.yaml`, `beam-stiffness-ratio.yaml`); no code or assets of
+theirs. Measured headless on Dawn on the M4 Max only, with other workers' GPU tests running throughout (load average 30
+to 100); frame times are indicative. Nothing was viewed: no browser may run on this machine. Scripts
+`scripts/nedo-beams.ts` (World) and `scripts/nedo-beams-reference.ts` (CPU reference, f64); scale rows in
+`docs/measurements/nedo-beams-2026-12-06.json`.
+
+**Can the public API give bands their own density and stiffness? Yes, with what is there.** No per-tet material
+exists. A beam is one `ParticleSet`; each material's bands are one `addTets` call on that set (two `TetElements`
+sharing the set's particles, each with its own `youngs`), and a band's density is in the particle masses (a quarter
+of each tet's mass on each corner, `addParticles({ masses })`). The pinned face is `ParticleSet.pin`. A `TetMesh`
+over one material's handles draws that material's bands.
+
+## 2026-12-06 — NeDO sheets on a sphere: five 51 × 51 sheets on a turning sphere wind up by friction alone (lowest 221°, top 166° of the sphere's 360°) with the layers in order, but only with a cloth as soft as NeDO's, 300 Hz and at least 10 iterations; a frame of five steps took 26 ms at one sphere under load, so real time is not shown (STE-3691, a page, no library change)
+
+Source: branch `ste-3691-nedo-sheets` from `main` at `5160081`. Scene `examples/nedo-sheets-scene.ts` (page
+`examples/nedo-sheets.html`), a scene after NeDO's example (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
+its published parameters (`examples/configs/sphere.yaml`, `config.yaml`); no code or assets of theirs. Public API only.
+Measured headless on Dawn on the M4 Max only, with other workers' GPU tests and scripts running throughout (9 to 30
+node processes listed beside each run); frame times are indicative. Nothing was viewed: no browser may run on this
+machine. Script `scripts/nedo-sheets.ts`; scale rows in `docs/measurements/nedo-sheets-2026-12-06.json`.
+
+**The scene and what was chosen against NeDO's values.**
+
+| | NeDO | Here | Why |
+|---|---|---|---|
+| Beam | 16 × 2 × 2 cells of 0.025 m, 6 tets a cell, 8 bands of two materials, one end face pinned | the same (153 particles, 384 tets) | |
+| (a) Mass ratio, hanging | densities 10 and 1,000 kg/m³, E 100 kPa, ν 0.3 | the same at 100:1; the slider sets the light bands' density, 1:1 to 1,000:1 | |
+| (b) Stiffness ratio, cantilever | E 10 kPa and 1 MPa, 1,000 kg/m³, ν 0.3 | the same at 100:1; the slider sets the stiff bands' E | |
+| Step | 1/120 s | 1/120 s | |
+| Iterations | 15 | 30 | at 15 the cantilever's swing gains energy (below) |
+| Damping | every velocity at 8 /s | tet strain-rate damping β 5 ms | no velocity damping for particles exists; more β made the swing worse (below) |
+| Duration | 2 s, at rest by then | runs on; read at 2 s and averaged over 5 to 6 s | the cantilever is still swinging at 2 s |
+| Start-at-rest rule | (none) | off, by `world.solver.params.startAtRest` | on, the cantilever creeps (below) |
+
+**References.** The hanging beam: a bar's theory, the free end moving (g / E) ∫ ρ(s) s ds. Both beams: where the same
+beam rests in the CPU reference solver (f64), 100 iterations at 1/120 s, with every velocity damped at 8 /s after
+each step (in the script, on the reference's particles) so that it comes to rest; the fastest particle was under
+4e-4 m/s at the end, and 300 iterations gave 444.365 mm for the cantilever at 100:1 against 444.360.
+
+| Ratio | Hanging stretch, mm: World over 5–6 s / bar theory / reference | Cantilever tip below the wall, mm: World over 5–6 s / reference at rest | World's deepest read, mm | World at 2 s, mm |
+|---|---|---|---|---|
+| 1:1 | 7.819 / 7.848 / 7.833 | 490.3 / 491.7 | 601.6 | 486.3 |
+| 10:1 | 4.713 / 4.758 / 4.722 | 437.1 / 449.5 | 475.3 | not read |
+| 100:1 (NeDO's) | 4.398 / 4.449 / 4.414 | 430.1 / 444.4 | 785.1 | 785.1 |
+| 1,000:1 | 4.367 / 4.418 / 4.383 | 513.6 / none (the reference was still moving at 5 s: 314.9 mm, 0.05 m/s) | 1,799.9 | 1,517.9 |
+
+The World is at the page's settings (120 Hz, 30 iterations, β 5 ms, start-at-rest off), one pair, 6 s, read every
+0.25 s. The beam is 0.4 m long: the cantilever folds at the soft band by the wall and hangs nearly straight down,
+its soft bands stretched.
+
+**Bounds** (`tests-gpu/nedo-beams.gpu.test.ts`; stated and committed at `15d072e` before the test first ran, after
+the script's sweeps had chosen the settings, so the script's readings at 100:1 were known): all held on the first
+run. Nothing non-finite at 1:1, 100:1 and 1,000:1; the hanging stretch within 3% of the bar theory (read: −0.4% at
+1:1, −1.1% at 100:1) and within 2% of the reference at 100:1 (−0.4%); the cantilever's tip over 5 to 6 s within 15%
+of the reference (−0.3% at 1:1, −3.2% at 100:1) and never over twice it at 100:1 (1.77 times).
+
+**What does not work.**
+
+1. **With the World's default start-at-rest rule the cantilever creeps instead of falling.** The rule starts each
+   step's solve of a body slower than 0.1 m/s from where it was. At 100:1 after 6 s the tip was 26 mm down at 15
+   iterations, 62 at 30, 151 at 60 and 317 at 120; 44 mm at 240 Hz × 15 and 69 at 480 Hz × 15; with β 0, 47 mm and
+   with β 20 ms, 11 mm (all against 444 mm). The beam never passes 0.1 m/s, so it never leaves the rule. The hanging
+   beam is unaffected (4.41 mm). With the rule off the World falls as the CPU reference does (which has no such
+   rule). It is not a World option: the scene sets `world.solver.params.startAtRest = false`, the route
+   `docs/API.md` gives, and the page has a switch to show the difference.
+2. **At NeDO's 15 iterations the swing gains energy at 100:1** (rule off): the tip reached 1,002 mm (β 5 ms) and
+   1,105 mm (β 0) within 4 s, on a beam that hangs 444 mm. The CPU reference does the same at 15 iterations (947 mm
+   at 2.25 s). At 30 iterations the deepest read is 785 mm and it settles toward the reference; at 60, 645 mm; 240 Hz
+   × 15, 761 mm.
+3. **No velocity damping for particles**, so the cantilever is still swinging at 2 s where NeDO's is at rest (at 6 s
+   its fastest particle moves 0.8 m/s at 100:1). The tets' β damps deformation only, and more of it made things
+   worse here: at 30 iterations β 20 ms still had the tip up at 90 mm in the last second (deepest read 830 mm), and
+   β 50 ms had it 95 mm above the wall (deepest 822 mm); in the CPU reference β 0.2 s at 60 iterations swung to 1.0
+   to 1.5 m.
+4. **1,000:1 runs and stays finite, and is wrong in the cantilever**: its tip swings to 1.8 m (4 times where it
+   should hang) at 30 iterations and to 1.1 m at 100. The hanging beam at 1,000:1 is within 1.2% of the theory.
+5. **Not real time here under load.** A frame of two steps took 40 ms at 1 pair, 103 at 16, 134 at 64, 84 at 256
+   and 1,363 at 1,024 pairs (313,344 particles, 786,432 tets), with 25 other node processes on the GPU and a load
+   average of 42 to 70; the order of those figures shows the noise. The page offers 1 to 256 pairs. No quiet-GPU
+   figure was taken.
+
+**Small public additions that would close the gaps** (proposals; nothing added here):
+- a velocity damping rate for a particle set (as `BodyOptions.damping.linear` for bodies): NeDO's `damping_rate`,
+  and the swing would die in 2 s;
+- `startAtRest` as a World option, or the rule left off for particles that tets (or cloth) hold, so a soft body
+  under a small load falls without reaching into `world.solver.params`.
+
+| Sheets, sphere, density, friction, timeline | 5 × 1.1 m, 51 × 51, 18° apart; R 0.2 m on the ground; 0.4 kg/m²; 0.6; settle 2 s, one turn in 2 s (smootherstep), hold 2 s | the same | |
+| Step | 1/300 s | 1/300 s | 240 Hz lets the sphere slip, 120 Hz also puts particles under the ground (below) |
+| Iterations | 15 | 12 | 10, 12, 15 and 40 wind the sheets alike; 5 and 8 slip |
+| Contact radius | 2 mm | particles of 11 mm (half the 22 mm spacing) | cloth contact here is sphere against sphere at the vertices; under 0.36 × spacing a vertex passes between another layer's |
+| Layer gap at the start | 8 mm | 22 mm (two radii) | so the layers start touching, not overlapped |
+| Margins | | `particleMarginFraction` and `particlePairMarginFraction` 0.1 | with the default 1 cm margin, 11 mm particles would rest 12 mm apart |
+| Cloth | membrane `tri_ke` 20, `tri_ka` 40, bending `edge_ke` 0.003 (their units) | a spring on each triangle edge, 40 N/m; quadratic bending 1e-4 N·m; no strain limit | below |
+
+**How the turn reaches the cloth.** The sphere is a fixed body moved by `Body.moveTo` each frame (the frame's steps
+slide it to the new angle), so its surface moves within each step and the contacts' friction rows drag the particles
+on it; each sheet drags the next through the particle pairs' friction. Checked apart from the scene: loose particles
+on a box or sphere turned 1 rad by `moveTo` (or by `set({ angularVelocity })`) go round 55.9 to 59.4° of its 57.3°.
+
+**The winding is a threshold** (one sphere, 6 s, read every 0.1 s; turn of each sheet's patch on the sphere's cap at
+4 s, lowest sheet first; the sheets keep that turn through the hold):
+
+| Edge spring, N/m | Hz × iterations | Turn at 4 s, ° | Notes |
+|---|---|---|---|
+| 2e4 (the library's usual), 2% strain limit | 300 × 5 | 2, 1, 0, 0, 0 | the sheet is too stiff in shear to wind; the sphere slips under it |
+| 2,000 | 300 × 5; 300 × 15 | 1, 0, 0, 0, 0; 0, 0, 0, 0, 0 | |
+| 200 | 300 × 5 | 6, 4, 3, 2, 2 | |
+| 100 | 300 × 15 | 25, 21, 18, 16, 14 | |
+| 40 | 300 × 5 | 19, 16, 13, 11, 10 | friction not converged |
+| 40 | 300 × 8 | 26, 22, 19, 16, 14 | |
+| 40 | 300 × 10 | 217, 195, 182, 171, 163 | |
+| 40 | **300 × 12 (the page)** | **221, 198, 185, 174, 166** | |
+| 40 | 300 × 15; 300 × 40 | 218, 195, 182, 171, 164; 217, 193, 180, 168, 161 | the same answer with more iterations |
+| 40 | 240 × 10; 240 × 8 | 24, 20, 17, 14, 13; 20, 16, 14, 12, 10 | slips; a particle 0.6 and 1.5 mm under the ground |
+| 40 | 180 × 12 | 18, 15, 14, 12, 11 | a particle 9.5 mm under the ground; an edge stretched 85% |
+| 40 | 180 × 15, `particleCcd: true` | 166, 150, 138, 129, 123 | winds; 88 padded pairs dropped |
+| 40 | 120 × 15; with `particleCcd: 'particles'` | 16, 13, 11, 10, 9; 16, 14, 12, 11, 10 | a particle 14 mm under the ground; an edge stretched 90% |
+| 40 | 60 × 30, `particleCcd: true` | 12, 10, 8, 6, 6 | a particle 9 mm under the ground; an edge doubled |
+| 20 | 300 × 15 | 171, 151, 138, 126, 117 | edges up to 48% |
+| 40, bending 0.003 N·m | 300 × 10, 12, 15 | 1; 2; 25 (lowest) | far too stiff in this library's bending: at 10 and 12 the sheets had not reached the ground at 6 s |
+
+So the outcome is one of two: the sheets wind about 220° (lowest) or the sphere slips and they turn 10 to 26°. It
+takes the soft cloth, 300 Hz and 10 or more iterations (or 180 Hz with 15 and `particleCcd`). The page's 12 is two
+above the fewest that held. A stiffer cloth not winding is at least partly physical (the sheet lying on the ground
+has far more grip, at a longer arm, than the patch on the sphere); how far NeDO's own run turns its sheets was not
+measured (their solver was not run).
+
+**Bounds** (`tests-gpu/nedo-sheets.gpu.test.ts`, stated and committed at `edbec35` before the test or the script
+first ran; first run of the test at the page's settings): all six held.
+
+| Bound | Read |
+|---|---|
+| 1. Nothing non-finite | held |
+| 2. No centre inside the sphere or under the ground, ever; from 1 s none nearer either than r/2 (5.5 mm) | nearest the sphere 8.4 mm ever, 8.7 mm from 1 s; nearest the ground 1.7 mm ever, 8.5 mm from 1 s |
+| 3. Layer order at 6 s: at least half the vertices measured, 95% of those in order | 5,923 of 10,404 measured, 5,884 in order (99.3%) |
+| 4. Turn at 4 s: lowest at least π, top at least 1 rad | 221° and 166° |
+| 5. Closest pair from 5 s at least r (11 mm) | 20.8 mm (11.7 mm over the whole run, during the landing) |
+| 6. No contact overflow | held; 0 of 1,800 steps held |
+
+**What does not work, or is not shown.**
+- Layer order is measured only where the vertical line through a vertex crosses the layer below once: 57% of the
+  vertices. The wound folds near the sphere are not measured by it; the 39 vertices out of order are 0.7% of those
+  measured. No vertex–triangle contact exists, so a vertex can pass between another layer's particles where the
+  cloth stretches (edges reach 30% at the peak, 25% at 6 s; mean 0.5%).
+- The layers rest about 21 mm apart, not NeDO's few millimetres: the stack is visibly thicker than theirs.
+- Real time. Stepped as the page steps (one `moveTo` and one `update` of five steps a frame, `--page`; the same turns,
+  224 to 228° at 2 to 9 spheres), the wall time of a frame, GPU work awaited, with 9 to 11 other node processes on
+  the GPU: 26 ms at 1 sphere (13,005 particles), 37 at 2, 66 at 4, 163 at 9 (117,045 particles). So one sphere ran at
+  about 0.65 of real time there, and the page offers 1 to 9 spheres, not hundreds. A quiet-GPU figure was not
+  taken. The cost follows iterations a second (300 × 12 = 3,600); the cheaper settings above do not wind the sheets.
+- With `particleCcd` a run is not repeatable run to run (dropped padded pairs); the page leaves it off.
+
+## 2026-12-06 — `three-avbd/cook`, first slice: a box, sphere, capsule or hull from a mesh, with its error measured. A 32-vertex hull holds 0.90 to 1.05 times the volume of the convex-ish meshes (rock, barrel, bottle) and 1.2 to 3.6 times a ring's, a cup's or an L's; cooks take under 0.1 s; 10,000 props step in 1.1 to 3.5 ms run alone (9 to 24 ms inside the loaded gate) and none is lost (STE-3770)
+
+**What was built.** The entry `three-avbd/cook` ([API](API.md#colliders-from-a-mesh-three-avbdcook-mi-1-2026-12-06-ste-3770)),
+the first slice of [the mesh ingest design](MESH_INGEST_DESIGN.md): `cookCollider`, mass from the mesh, an error
+report with every cook, a preview, a sidecar, `scripts/cook-collider.ts` and the page `examples/cooked-props.html`.
+No solver or shader change, no new dependency, no new name in the main entry, no default changed.
+
+**How it was measured.** `scripts/cook-collider.ts --json docs/measurements/cook-collider-2026-12-06.json`, nine
+meshes made in code, default options (1024 surface samples a side, seed 1), one run on an Apple M4 Max with load
+averages of 6 to 17 from other work. Distances are a share of the mesh's bounding diagonal. Moment error is the
+worst principal moment of the collider against the mesh's at equal mass. Times are indicative only and say nothing
+about an M1 or a GTX 1080.
+
+| model | triangles | level (hull vertices) | volume × | moment error | centre of mass shift | mesh → collider max / mean | collider → mesh max / mean | mesh outside collider | cook ms | report ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| rock | 3380 | box | 2.306 | 93.0% | 1.6% | 14.6% / 5.8% | 23.6% / 9.2% | 0.0% | 11.6 | 23.8 |
+| rock | 3380 | sphere | 1.976 | 75.8% | 0.3% | 14.9% / 6.3% | 14.5% / 6.5% | 0.0% | 10.7 | 16.7 |
+| rock | 3380 | capsule | 1.971 | 60.5% | 2.2% | 13.0% / 6.3% | 12.7% / 6.4% | 0.0% | 8.4 | 11.1 |
+| rock | 3380 | hull (32 of 416) | 0.968 | 4.8% | 0.2% | 4.2% / 1.0% | 4.3% / 0.9% | 3.2% | 87.5 | 17.0 |
+| bracket | 20 | box | 2.857 | 51.7% | 2.6% | 13.5% / 3.5% | 34.0% / 10.4% | 0.0% | 0.2 | 1.0 |
+| bracket | 20 | sphere | 9.498 | 317.8% | 15.5% | 32.8% / 16.1% | 52.0% / 22.5% | 0.0% | 0.2 | 0.9 |
+| bracket | 20 | capsule | 7.213 | 116.0% | 2.6% | 31.5% / 15.7% | 37.2% / 18.2% | 0.0% | 0.2 | 0.8 |
+| bracket | 20 | hull (10) | 1.643 | 22.7% | 6.1% | 13.5% / 1.5% | 25.5% / 3.6% | 0.0% | 0.3 | 1.5 |
+| ring | 1536 | box | 2.143 | 14.3% | 0.0% | 9.2% / 2.5% | 17.9% / 4.7% | 0.0% | 3.7 | 7.3 |
+| ring | 1536 | sphere | 4.239 | 32.2% | 0.0% | 18.4% / 6.7% | 33.8% / 10.5% | 0.0% | 3.9 | 6.1 |
+| ring | 1536 | capsule | 4.239 | 32.2% | 0.0% | 18.4% / 6.7% | 33.9% / 10.6% | 0.0% | 3.9 | 6.4 |
+| ring | 1536 | hull (32 of 432) | 1.222 | 36.2% | 0.0% | 9.2% / 2.4% | 17.9% / 3.1% | 3.3% | 63.5 | 8.5 |
+| cup | 384 | box | 5.261 | 12.4% | 5.2% | 12.1% / 4.6% | 25.6% / 5.5% | 0.0% | 0.8 | 2.3 |
+| cup | 384 | sphere | 7.202 | 10.2% | 6.7% | 15.5% / 9.0% | 26.2% / 8.2% | 0.0% | 1.1 | 2.5 |
+| cup | 384 | capsule | 7.202 | 10.2% | 6.7% | 15.5% / 9.0% | 26.8% / 8.1% | 0.0% | 0.8 | 2.1 |
+| cup | 384 | hull (32 of 96) | 3.596 | 36.5% | 6.3% | 5.1% / 1.5% | 25.6% / 1.4% | 0.5% | 6.7 | 2.5 |
+| crate | 12 | box | 1.000 | 0.0% | 0.0% | 0.0% / 0.0% | 0.0% / 0.0% | 0.0% | 0.1 | 0.6 |
+| crate | 12 | sphere | 2.834 | 110.4% | 0.0% | 25.4% / 13.5% | 25.4% / 13.3% | 0.0% | 0.1 | 0.5 |
+| crate | 12 | capsule | 2.811 | 172.1% | 0.0% | 35.7% / 10.2% | 37.7% / 14.3% | 0.0% | 0.0 | 0.6 |
+| crate | 12 | hull (8) | 1.000 | 0.0% | 0.0% | 0.0% / 0.0% | 0.0% / 0.0% | 0.0% | 0.1 | 0.9 |
+| barrel | 240 | box | 1.530 | 57.4% | 0.0% | 10.0% / 3.1% | 16.5% / 5.5% | 0.0% | 0.6 | 1.9 |
+| barrel | 240 | sphere | 1.951 | 91.3% | 0.0% | 11.8% / 6.7% | 11.8% / 7.7% | 0.0% | 0.6 | 1.7 |
+| barrel | 240 | capsule | 1.256 | 26.3% | 0.0% | 10.5% / 2.3% | 10.5% / 2.3% | 0.0% | 0.5 | 1.6 |
+| barrel | 240 | hull (32 of 120) | 0.897 | 9.3% | 0.0% | 3.8% / 1.0% | 3.3% / 1.0% | 3.8% | 6.4 | 12.6 |
+| bottle | 192 | box | 1.836 | 60.8% | 11.9% | 12.8% / 3.1% | 18.1% / 5.7% | 0.0% | 0.4 | 1.7 |
+| bottle | 192 | sphere | 6.860 | 510.9% | 10.4% | 28.2% / 16.5% | 28.2% / 21.4% | 0.0% | 0.4 | 1.5 |
+| bottle | 192 | capsule | 1.559 | 81.5% | 3.8% | 17.4% / 2.5% | 17.2% / 3.8% | 0.0% | 0.5 | 1.4 |
+| bottle | 192 | hull (32 of 72) | 1.053 | 15.8% | 3.0% | 5.0% / 0.8% | 5.0% / 0.9% | 1.2% | 3.2 | 1.9 |
+| wedge | 8 | box | 2.128 | 77.3% | 9.7% | 18.0% / 4.4% | 23.7% / 6.7% | 0.0% | 0.1 | 0.8 |
+| wedge | 8 | sphere | 6.563 | 259.6% | 14.4% | 49.8% / 17.5% | 50.0% / 21.8% | 0.0% | 0.1 | 0.6 |
+| wedge | 8 | capsule | 4.393 | 208.2% | 1.8% | 30.3% / 11.7% | 38.6% / 15.2% | 0.0% | 0.1 | 0.6 |
+| wedge | 8 | hull (6) | 1.000 | 0.0% | 0.0% | 0.0% / 0.0% | 0.0% / 0.0% | 0.0% | 0.1 | 0.6 |
+| star | 36 | box | 2.661 | 122.3% | 3.6% | 9.3% / 2.3% | 25.8% / 7.2% | 0.0% | 0.1 | 0.8 |
+| star | 36 | sphere | 7.095 | 183.4% | 0.0% | 29.1% / 15.0% | 29.2% / 15.4% | 0.0% | 0.1 | 0.8 |
+| star | 36 | capsule | 10.384 | 390.4% | 3.6% | 31.5% / 17.9% | 31.2% / 19.5% | 0.0% | 0.1 | 0.8 |
+| star | 36 | hull (10) | 1.839 | 49.0% | 0.0% | 9.3% / 2.1% | 11.7% / 3.3% | 0.0% | 0.2 | 0.9 |
+
+**What the table says.**
+
+- **Hull is the only level that is close**, and only for meshes that are nearly convex: rock 0.968, barrel 0.897,
+  bottle 1.053 times the volume, with moments within 5 to 16%. Crate and wedge are exact (they are convex and under
+  32 vertices). A ring (1.222), an L bracket (1.643), a star (1.839) and a cup (3.596) are filled in: their error
+  is the shape of a convex collider, not of the cook, and is what the later `'parts'` and decomposition slices are for.
+- **What simplifying to 32 vertices costs.** The hull keeps a spread subset of the full hull's vertices, which lies
+  inside the full hull: rock keeps 0.881 of the full hull's volume (32 of 416 vertices), ring 0.824 (of 432),
+  barrel 0.897 (of 120), bottle 0.943 (of 72), cup 0.977 (of 96). So the mesh pokes out of its own collider: by
+  3.2% of the diagonal for the rock, 3.3% the ring, 3.8% the barrel, 1.2% the bottle, 0.5% the cup. A hull that
+  encloses the mesh at 32 vertices would need a different simplification (planes pushed outward); not built.
+- **Box, sphere and capsule enclose the mesh** (0 outside) and hold 1.3 to 10 times its volume. With the mesh's
+  mass a body weighs what the mesh does whatever the level; with the collider's it would weigh that many times more.
+- **Centre of mass.** The body sits at the collider's centre (design decision 7): up to 6% of the diagonal from the
+  mesh's centre of mass as a hull (bracket, cup), up to 15% as a sphere (bracket, wedge). The report carries the
+  shift for every cook; it is not corrected in this slice.
+- **Cook time** is under 1 ms for the small meshes and 60 to 110 ms for a hull of the 1,536 and 3,380 triangle
+  meshes (the full hull is built first); the report adds 1 to 25 ms. A page that cooks nine models at start pays
+  about 0.2 s once. Run to run these moved by tens of percent under the load above.
+- The box figures for the rock and the bracket (2.306, 2.857) and the hull figures equal the design document's
+  measurements of the same meshes (`docs/measurements/mesh-ingest-2026-12-06.json`), which used separate code.
+
+**10,000 props** (`tests-gpu/cooked-props.gpu.test.ts`, headless Dawn on the M4 Max, the GPU shared with other
+work; nine models in rotation, one level for all, 10 iterations, 1/60 s). Bounds were written in the test's header
+before its first run and all held on that run.
+
+| level | 2,000 props, 10 s: lost | moving over 0.5 m/s (bound) | ms a step | 10,000 props, 3 s: lost | moving over 0.5 m/s (no bound) | ms a step |
+|---|---|---|---|---|---|---|
+| box | 0 | 0% (2%) | 0.93 | 0 | 0.84% | 1.30 |
+| sphere | 0 | 3.05% (10%) | 0.97 | 0 | 40.84% | 1.10 |
+| capsule | 0 | 0.15% (10%) | 1.01 | 0 | 19.18% | 1.10 |
+| hull | 0 | 0.05% (2%) | 2.31 | 0 | 2.80% | 3.48 |
+
+- Step times are the mean of the last 120 steps, wall clock, one run each, the test file run by itself: indicative,
+  and not an M1 or GTX 1080 figure. Inside the full gate, with the other GPU test files running beside it, the same
+  test printed 6.7 to 10.8 ms at 2,000 and 9.1 (sphere), 9.2 (capsule), 10.1 (box) and 24.1 ms (hull) at 10,000:
+  the load decides the number, the order of the levels held. Hulls cost about two to three times a box at 10,000. No frame time was measured: the page was not run in a
+  browser (no browser automation on this machine), so drawing cost is unknown.
+- Spheres and capsules are still rolling at 3 s at 10,000 (41% and 19% over 0.5 m/s): nothing resists rolling.
+  There was no rest bound at 10,000, only "none lost"; this is recorded, not tuned.
+- With every model a hull, the bodies of a pour hold 9 distinct hull objects at any count (one GPU record per
+  model). Steps that overflowed contact storage (9 to 11 at 10,000) were all held. A `BodyPool` of 64 cooked hull
+  rocks settles with none lost (`poolTemplate`).
+
+**What the design did not foresee** (reported, not worked around in the library):
+
+1. `BodyOptions.massProperties` takes principal moments only, so a body whose axes are not the mesh's principal axes
+   loses the products of inertia (`report.mass.productsDropped`); a sphere therefore takes the mesh's principal
+   frame as its rotation.
+2. A mesh whose tensor is already diagonal along its own axes (most made in code, and any with equal moments) has no
+   unique principal frame; the fit then uses the mesh's own axes, which also keeps it repeatable.
+3. A simplified hull does not enclose the mesh (above).
+4. Capsules and hulls cannot be live in one World, so the page's per-model level control refuses a mix of the two
+   and a capsule level applies to every model. Pools take no capsule and need fixed storage, so the page pours with
+   `add*` calls sharing one hull record per model; the pool path is covered by `poolTemplate` and a GPU test.
+5. The gallery's pins of the package's entry list and of the page count each had to gain the new entry
+   (`tests/gallery.test.ts`, dated comments keep the old values). No other existing test changed.
+6. Self-intersecting meshes pass the closed test and their overlaps count twice; not detected.
+
+**Not built in this slice:** `'auto'`, `'parts'` and decomposition, a `World.addCollider` method (it is a function
+of the cook entry, so the main entry gains nothing), a worker, glTF file reading (the script cooks code-made meshes;
+a later slice needs a reader of the glTF JSON chunk and its accessors).
+
+**Not verified:** the page in a browser. To look at first: `examples/cooked-props.html` at its start count with the
+collider preview on, hull against box for the ring and the cup; then 10,000 at each level.
+
 ## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 51 tests that pin the old default, the serial path or exact equality over pending bodies now ask for `'serial'`, pins unchanged; the gate is green 5 times in 5 (STE-3768, default change)
 
 **Default change.** Roll back by reverting this commit or by passing `clashFallback: 'serial'`.

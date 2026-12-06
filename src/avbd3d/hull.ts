@@ -54,18 +54,45 @@ export const MAX_HULL_VERTICES = 32;
  * The convex hull of xyz points and its mass properties, or null when the points span no volume
  * (fewer than four, or all on a plane or line). Points closer together than 1e-5 of their size (or
  * of their distance from the origin, if greater) count as one, and the hull holds every point to
- * about that. A hull of more than MAX_HULL_VERTICES vertices is
+ * about that. A hull of more than `maxVertices` vertices (4 to MAX_HULL_VERTICES, the default) is
  * replaced by the hull of that many of them, spread out (farthest-point sampling): slightly smaller,
  * much cheaper to collide.
  */
-export function convexHull(points: ArrayLike<number>): HullShape | null {
-  const full = buildHull(points);
-  if (!full || full.vertices.length / 3 <= MAX_HULL_VERTICES) return full;
-  return buildHull(spreadVertices(full, MAX_HULL_VERTICES));
+export function convexHull(points: ArrayLike<number>, maxVertices = MAX_HULL_VERTICES): HullShape | null {
+  return simplifiedHull(points, maxVertices)?.hull ?? null;
 }
 
-/** `count` of a hull's vertices, spread out, in the input points' frame. */
-function spreadVertices(h: HullShape, count: number): number[] {
+/**
+ * `convexHull` with what its simplification started from: the full hull's vertex count and volume
+ * (the hull returned is inside the full one, since it is the hull of some of its vertices).
+ */
+export function simplifiedHull(points: ArrayLike<number>, maxVertices = MAX_HULL_VERTICES): { hull: HullShape; full: { vertices: number; volume: number } } | null {
+  if (!Number.isInteger(maxVertices) || maxVertices < 4 || maxVertices > MAX_HULL_VERTICES) throw new RangeError(`convexHull: maxVertices must be a whole number from 4 to ${MAX_HULL_VERTICES}`);
+  const full = buildHull(points);
+  if (!full) return null;
+  const info = { vertices: full.vertices.length / 3, volume: full.volume };
+  if (info.vertices <= maxVertices) return { hull: full, full: info };
+  let hull = buildHull(spreadVertices(full, maxVertices));
+  // A small budget's spread vertices can lie on one plane (4 corners of a box): swap the last for the
+  // full hull's vertex farthest off the plane of the first three. Never at the default budget.
+  if (!hull && maxVertices < MAX_HULL_VERTICES) {
+    const kept = spreadVertices(full, maxVertices - 1);
+    const a: V3 = [kept[0], kept[1], kept[2]];
+    const n = cross(sub([kept[3], kept[4], kept[5]], a), sub([kept[6], kept[7], kept[8]], a));
+    const all = spreadVertices(full, 1, true);
+    let far = 0;
+    let best = -1;
+    for (let i = 0; i < all.length; i += 3) {
+      const d = Math.abs(dot(n, sub([all[i], all[i + 1], all[i + 2]], a)));
+      if (d > best) { best = d; far = i; }
+    }
+    hull = buildHull([...kept, all[far], all[far + 1], all[far + 2]]);
+  }
+  return hull ? { hull, full: info } : null;
+}
+
+/** `count` of a hull's vertices, spread out, in the input points' frame (`every`: all of them, in their own order). */
+function spreadVertices(h: HullShape, count: number, every = false): number[] {
   const [x, y, z, w] = h.rotation;
   const back = (v: V3): V3 => {
     const t: V3 = [2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])];
@@ -73,6 +100,7 @@ function spreadVertices(h: HullShape, count: number): number[] {
   };
   const verts: V3[] = [];
   for (let i = 0; i < h.vertices.length; i += 3) verts.push(back([h.vertices[i], h.vertices[i + 1], h.vertices[i + 2]]));
+  if (every) return verts.flat();
   // Farthest-point sampling from the vertex farthest from the centre of mass
   let first = 0;
   verts.forEach((v, i) => { if (len(sub(v, h.center)) > len(sub(verts[first], h.center))) first = i; });
