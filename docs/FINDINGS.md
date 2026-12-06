@@ -2,19 +2,27 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
-## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 36 CPU and 10–13 GPU tests that pin the old default fail and are left unedited for the lead's ruling (STE-3768, default change)
+## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 51 tests that pin the old default, the serial path or exact equality over pending bodies now ask for `'serial'`, pins unchanged; the gate is green 5 times in 5 (STE-3768, default change)
 
 **Default change.** Roll back by reverting this commit or by passing `clashFallback: 'serial'`.
 
-**Ruling (lead's, 2026-12-06; the owner can reverse it).** The measurement is the entry "Is `clashFallback: 'parallel'`
-safe as the default?" (same date, PR #385). Flag-pole's growing swing is the scene's own instability: nothing is pending
-after step 10, so `'parallel'` only changes the first ten steps, and 2 of 12 serial runs nudged by 1 µm show the same
-growth. `'parallel'` is a perturbation that lands on it more often, not its cause. The other 12 shipped and reference
-scenes are clean. The owner's condition (nothing catastrophic, negligible to an observer) is judged met for the solver,
-with flag-pole kept on `'serial'`. The instability has its own issue and trace.
+**Rulings (lead's, 2026-12-06; the owner can reverse them).**
 
-**What changed.** `GpuSolver3D`, `World.create` and the playground now take `'parallel'` when the option is absent.
-A solver given a custom solve module still defaults to `'serial'` (`'parallel'` with one throws, as before).
+- *The default.* The measurement is the entry "Is `clashFallback: 'parallel'` safe as the default?" below (PR #385).
+  Flag-pole's growing swing is the scene's own instability: nothing is pending after step 10, so `'parallel'` only
+  changes the first ten steps, and 2 of 12 serial runs nudged by 1 µm show the same growth. `'parallel'` is a
+  perturbation that lands on it more often, not its cause. The other 12 shipped and reference scenes are clean. The
+  owner's condition (nothing catastrophic, negligible to an observer) is judged met for the solver, with flag-pole
+  kept on `'serial'`. The instability has its own issue and trace.
+- *Scene spec.* No new key and no version bump. `describe()` records no solver setting by contract, and
+  `clashFallback` is one, like `stepStartArms` and `stickByForce`. `World.load` follows the World default exactly as
+  `World.create` does (now `'parallel'`); a caller who needs a repeatable load passes `clashFallback: 'serial'`.
+- *Tests.* A test that pins the pre-2026-12-06 default or the serial path, or that asserts exact equality over a scene
+  that can leave bodies pending, passes `clashFallback: 'serial'`, with a dated comment at the site. No pin, hash,
+  digest or fixture changed.
+
+**What changed.** `GpuSolver3D`, `World.create`, `World.load` and the playground take `'parallel'` when the option is
+absent. A solver given a custom solve module still defaults to `'serial'` (`'parallel'` with one throws, as before).
 
 **Kept on `'serial'`, each with a test (`tests/clash-fallback-default.test.ts`):**
 
@@ -23,7 +31,6 @@ A solver given a custom solve module still defaults to `'serial'` (`'parallel'` 
 | Starry Night (20k), Mona Lisa Tower (50k) | `createGpuSim3D` passes `'serial'` for a scene with `capacity` (the picture scenes) |
 | Harness backends (`avbdGpu3D`, `avbdWorld3D`) | `'serial'` in `src/harness/backend.ts` |
 | `tools/determinism.ts`, `tools/world-determinism.ts`, `tools/painting-preview.ts` | `'serial'` in their solver or World options |
-| `World.load` (scene spec) | `'serial'` unless its options say `'parallel'`: a spec holds no `clashFallback`, and every existing document was written under `'serial'` |
 | Flag-pole (`examples/flag-pole-scene.ts`, `WORLD`) | `'serial'` in the scene's World options, which the page and its scene test both spread; the page's caption says so |
 
 **Snapshots.** `World.save` records the World's `clashFallback` (`WorldSnapshotState.clashFallback`, optional; no
@@ -32,45 +39,51 @@ fingerprint and is not checked, and the restored World continues with its own se
 restores as before. `tests-gpu/clash-fallback-snapshot.gpu.test.ts`: a `'serial'` snapshot restored into a `'serial'`
 and into a `'parallel'` World continues bit for bit in a scene with nothing pending.
 
-**Not done, open for a ruling: the scene spec.** `describe()` does not yet record `clashFallback`. A new key changes the
-bytes and hash of every described document unless it goes behind a new spec version (docs/SCENE_SPEC.md: "every
-existing document keeps its version, bytes and hash"), and `describe()` by contract records no solver setting. Stopped
-before bumping. The interim rule is the `World.load` row above.
+**Tests given `'serial'`.**
 
-**Gate** (`env -u COLLAPSE_BUILDING pnpm check`, its steps run one by one; headless Dawn on the M4 Max, machine shared,
-load average 39 falling to 22): typecheck passes; CPU 1,449 tests, 1,413 pass, 36 fail; GPU 943 tests, 933 pass, 10 fail,
-0 skipped (an earlier run of the same solver code: 13 fail, see below); `pnpm build` and `pnpm build:lib` pass. No
-existing test, pin, hash, digest or fixture was edited. The CPU reference and the 2D solver are untouched.
+*CPU, 36 tests in 23 files: pins of the compiled module text or its sha256 "as origin/main did".* The option is at the
+helper that builds the test's World or solver (two sites added inside tests: `particle-collision.test.ts`'s sensor-proof
+solver and `sensor-preparation.test.ts`'s opted-out solver): `aero`, `bending`, `body-frame-inertia-variant`,
+`capsule-variant`, `clash-parallel-variant` (its "absent" baseline is now `'serial'`), `cloth-strain-limit`,
+`cloth-tethers`, `gpu-particles`, `heightfield`, `hinge-servo`, `islands`, `mesh-variant`, `particle-collision`,
+`rayleigh-damping`, `self-collision`, `sensor-preparation`, `sleeping-gpu-host` (through
+`tests/helpers/sleep-scenarios.ts`, which other sleep tests share), `speculative-variant`, `strain-limit`,
+`tet-damping-variant`, `world-hinge`, `world-particles`, `world-swing-twist`.
 
-**The 36 CPU failures are all pins of the old default's module text** (sha256 or text of the compiled modules "as
-origin/main did", on the recording fake device; every length is unchanged, only `clashingColor`'s body and the colour
-arguments differ). Files: `aero` (1), `bending` (1), `body-frame-inertia-variant` (1), `capsule-variant` (1),
-`clash-parallel-variant` (2; its "absent" case is the old default by construction), `cloth-strain-limit` (1),
-`cloth-tethers` (1), `gpu-particles` (1), `heightfield` (1), `hinge-servo` (1), `islands` (1), `mesh-variant` (1),
-`particle-collision` (3), `rayleigh-damping` (1), `self-collision` (1), `sensor-preparation` (2), `sleeping-gpu-host`
-(3), `speculative-variant` (2), `strain-limit` (3), `tet-damping-variant` (1), `world-hinge` (1), `world-particles` (2),
-`world-swing-twist` (4). The PR lists each with its line and old and new value.
+*GPU, 15 tests in 9 files.*
 
-**The GPU failures are all exact-equality or dispatch pins of the serial path; no physics bound moved.**
+| Test file | Tests | Reason |
+| --- | --- | --- |
+| `direct-primal.gpu.test.ts` | wall smash with clashing colours; direct dual and sleep; skipRigidPrimal | exact equality between launches over scenes with pending bodies (the third failed 1 run in 2) |
+| `overflow-rewind.gpu.test.ts` | held three steps against one; with sleep; with sleep, direct passes | exact equality between two runs (the first failed 1 run in 2) |
+| `particles.gpu.test.ts` | every colour lists its rigid bodies apart from its particles | pins the serial path's dispatch arguments |
+| `pending-colors.gpu.test.ts` | round budget; masks clear; within-chunk Jacobi | pins the serial path's chunks and workgroups |
+| `target-uploads.gpu.test.ts` | cape crowd, coalesced uploads against one per group | exact equality |
+| `world-load-self-collision.gpu.test.ts` | loaded World against hand-built | exact equality; both Worlds |
+| `strain-limit.gpu.test.ts` | a sheet that never reaches its limit | exact equality; failed 1 gate run in 5 (1,238 words) |
+| `body-frame-inertia.gpu.test.ts` | direct primal against indirect, Wall smash 2k | exact equality; failed 1 gate run in 5 (counters after step 10) |
+| `playground-spec.gpu.test.ts` | spec-loaded sim against builder-built | exact equality; Custom failed 2 sweep runs in 10; both sims |
 
-| Test | Pins | Old | New |
-| --- | --- | --- | --- |
-| `direct-primal.gpu.test.ts:123` wall smash, clashing colours | body words differing between launches | 0 | 4,072 |
-| `direct-primal.gpu.test.ts:157` direct dual and sleep | same | 0 | 4,072 |
-| `overflow-rewind.gpu.test.ts:251` with sleep (two tests) | poses and velocities differing between two runs | 0 | 12,828 and 12,846 |
-| `particles.gpu.test.ts:256` colour split | clashing colour 1 particle dispatch args | 1 | 4 |
-| `pending-colors.gpu.test.ts:116`, `:131`, `:160` | clashing colour workgroups | 1 | 12, 12, 2 |
-| `target-uploads.gpu.test.ts:106` cape crowd | joint words differing | 0 | 8,260 (1,372 in the earlier run) |
-| `world-load-self-collision.gpu.test.ts:58` | loaded World against hand-built, bit for bit | equal | differ at word 13 (the loaded World is `'serial'`, the hand-built one `'parallel'`) |
+**How the timing-dependent ones were found.** With a body pending, two `'parallel'` runs of one scene need not agree,
+so an exact-equality test over such a scene passes or fails by timing. The full gate was run 5 times on three
+successive heads, and the 132 of 180 GPU test files that mention exact or deep equality 10 more times between the second and third:
 
-**Three of them come and go.** An earlier run of the same solver code failed three more:
-`direct-primal.gpu.test.ts:318` (skipRigidPrimal, 68,753 joint words), `overflow-rewind.gpu.test.ts:131` (3,367 words)
-and the flag-pole scene test (then on `'parallel'`, since fixed by the scene's options). The first two passed in the
-final run. That is the race itself: with a body pending, two `'parallel'` runs of one scene need not agree, so an
-exact-equality test over such a scene passes or fails by timing.
+| Head | Runs | Result |
+| --- | --- | --- |
+| `7685227` | gate × 5 | 4 green; run 3 failed `strain-limit.gpu.test.ts:239` |
+| `9650ab9` | gate × 5 | 4 green; run 3 failed `body-frame-inertia.gpu.test.ts:493` |
+| `9650ab9` + body-frame-inertia fix | 132 files × 10 | 8 green; runs 1 and 3 failed `playground-spec.gpu.test.ts:97` (Custom) |
+| `e9b8c24` | gate × 5 | **5 green**: each run typecheck, CPU 1,452 of 1,452, GPU 946 of 946 with 0 skipped, both builds |
+
+No test failed intermittently that is not an exact-equality test; no timing-bound test failed. This is a sample:
+another exact-equality test whose scene leaves bodies pending rarely may still fail once in many runs.
+
+**Gate conditions.** `env -u COLLAPSE_BUILDING pnpm check`, headless Dawn on the M4 Max, machine shared (load
+average 7–22 over the final five runs, up to 68 during the sweep). The CPU reference and the 2D solver are untouched.
 
 **Limits.** One machine (M4 Max, headless Dawn); nothing is claimed for an M1 or a GTX 1080. No browser run. The 2D
 solver has no serial path and is not part of this.
+
 ## 2026-12-06 — Is `clashFallback: 'parallel'` safe as the default? 12 of 13 shipped and reference scenes are clean over 1,800 steps (no NaN, nothing through the ground, body-against-body depth no deeper than serial's); the flag pole is not: its flag ends swinging where serial's hangs still, and gains energy with no ball thrown. The default is not changed (STE-3768, measurement only, no solver change)
 
 Source: branch `ste-3768-parallel-default` from `main` at `8a6fa99`: `scripts/clash-parallel-safety.ts` only (no `src/`
