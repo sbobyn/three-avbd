@@ -1,0 +1,178 @@
+// STE-3760, deep landings between two moving bodies: how deep, how long, what it costs in energy, and how common.
+// Headless Dawn on the M4 Max only: nothing here says anything about an M1 or a GTX 1080. `ccd` covers a moving body
+// against FIXED geometry; two dynamic bodies meet discretely (docs/API.md "Which pairs"). docs/FINDINGS.md 2026-12-06
+// "Why `stickByForce` throws" read the GPU Pyramid's bricks 130-180 mm inside the row below at 10 m/s.
+//
+//   node --experimental-transform-types --no-warnings scripts/dynamic-landings.ts [drop] [stack] [margin] [first] [scenes]
+//
+// Parts, definitions and predictions, each written before its run (the commit that adds it precedes the run). A miss
+// is recorded below with its date, never reworded.
+//
+// The controlled case (World defaults: dt 1/60, 10 iterations, contact margin 0.01 m, sleep off, gravity 9.81, y up).
+// A fixed floor (top y = 0). The target: a Pyramid brick B, 1 × 0.5 × 1 m lying flat (0.5 m thick), settled 60
+// steps. Then the mover A, the same brick, is added over it, level, moving down at v with its underside g0 above
+// B's top. g0 = (p + 0.5) / 8 × v·dt for the phases p = 0..7, so the first overlap is sampled evenly over the step.
+// Readouts, from the bodies' poses read after every step (A over B, both level, so the overlap is geometric):
+//   overlap   0.5 − (y_A − y_B) (m). At rest it is the margin, 10 mm.
+//   first     the overlap at the end of the step before the first step that has an A-B contact: the depth already
+//             made when the contact first exists.
+//   max       the largest overlap over the 600 steps after A is added, and the step it is reached (from first).
+//   recover   steps from the first contact step until the overlap is within 5 mm of the margin and stays there for
+//             30 steps (600: not recovered in the run).
+//   energy    A's and B's kinetic energy (linear; both stay level) at the start of the first contact step, and the
+//             largest sum over steps 3-60 after it; A's largest upward speed over those steps (the rebound); B's
+//             largest overlap with the floor (it is driven down).
+//   floor     B's largest overlap with the fixed floor.
+//
+//   drop     closing speeds v = 1, 2, 5, 10, 15, 20, 30 m/s × mass ratios m_A / m_B = 0.1, 1, 10 (A's density; B's is
+//            1) × 8 phases. And three controls at ratio 1: B fixed (a brick-sized fixed box), `ccd` off and
+//            `ccd: true`; and B dynamic with `ccd: true` (the pair `ccd` does not cover).
+//            Predicted:
+//            P1 (95%). first is kinematic: over the 8 phases its largest is within v·dt / 8 + 3 mm of v·dt and its
+//               mean within 15% of v·dt / 2 (+ the margin's share is nil: overlap counts from touching), at every
+//               speed, ratio and control without ccd; the mass ratio does not change it by more than 2 mm.
+//            P2 (60%). The first contact step does not stop the mover: at ratio 1 and v ≥ 5 m/s the largest overlap
+//               (max, worst phase) is between 1.0 and 2.5 × v·dt, reached 1-3 steps after first. (Deep arrivals,
+//               2026-12-05: a box at 17 m/s on a fixed floor at 1/30 went 0.26 → 0.70 → 0.92 m.)
+//            P3 (60%). Ratio 10 (heavy on light) is deeper than ratio 1 by at least 30% of v·dt at 10 m/s, and B is
+//               driven over 50 mm into the floor; ratio 0.1 is within 10% of v·dt of first.
+//            P4 (70%). Recovery is α's 1% a step: at ratio 1 and 10 m/s the overlap is still over 15 mm 200 steps
+//               after first contact for the worst phase (ln(150 / 5) / 0.01 ≈ 340 steps).
+//            P5 (65%). No rebound: A's largest upward speed is under 0.5 m/s at every speed at ratio 1, and the
+//               largest kinetic energy over steps 3-60 is under 5% of the incoming.
+//            P6 (90%). Controls: fixed B without ccd reads first as dynamic B does (within 2 mm); fixed B with
+//               `ccd: true` (v ≥ 5 m/s, over its 4.8 m/s) has max ≤ 15 mm; dynamic B with `ccd: true` reads max
+//               within 20% of dynamic B without (ccd does not cover the pair).
+//            At 30 m/s (0.5 m a step, the brick's thickness) A may pass through B: reported as "through" when A's
+//            centre ends a step below B's.
+//   stack    the same drop on a stack of 5 settled bricks (B is the top one), v = 2, 5, 10, 20, ratio 1 and 10,
+//            8 phases. Also the largest overlap between any two neighbours in the stack and the largest horizontal
+//            move of any stack brick over the run.
+//            Predicted: P7 (60%) max within 20% of the single target's at ratio 1; (50%) at ratio 10 the stack is
+//            deeper than the single target (five soft contacts in series), and no brick moves over 5 mm sideways.
+//   margin   v = 2, 5, 10 m/s, ratio 1, 8 phases, solver.params.contactMargin 0.0025, 0.005, 0.01, 0.02, 0.05
+//            (B settled at each; overlap read against that margin).
+//            Predicted: P8 (85%) first is unchanged by the margin (within 2 mm, largest and mean), since contacts
+//            are made on overlap and the margin enters C0 only; max less the margin changes by under 10% of v·dt
+//            between 0.0025 and 0.05.
+//   first    option (b)'s probes, v = 5 and 10 m/s, ratio 1 and 10, 8 phases, one change at a time: 20 and 40
+//            iterations; dt 1/120 and 1/240 (substeps for all, the limit of option (c)); `frictionPenaltyReset`;
+//            `stepStartArms`; `deepContacts` { alpha 0.9, depth 0.05, speed 1 } (2026-12-05's); `massPenalty` off
+//            (a new contact's penalty then starts at PENALTY_MIN, not m / dt²); betaLin × 10 and × 100 (the ramp);
+//            alpha 0.9 (recovery).
+//            Predicted: P9 (90%) none of them but dt changes first (kinematic); dt 1/120 halves it and 1/240
+//            quarters it (per step of the same closing speed). P10 (60%) max: 20 / 40 iterations bring the worst
+//            phase's max to within 15% of v·dt of first (the contact stops the mover in its first step when
+//            converged) where 10 leave more; `massPenalty` off is deeper than the default by over 20% of v·dt
+//            (the default already starts the normal penalty high, so "start it higher" is spent); betaLin × 10
+//            and × 100 change max by under 10% of v·dt at ratio 1 (the start, not the ramp, carries a brick);
+//            `frictionPenaltyReset` and `stepStartArms` change nothing by more than 2 mm (a level plumb drop has
+//            no tangential load and no lever-arm change). P11 (75%) recover: alpha 0.9 and deepContacts cut the
+//            steps to recover by over 5×, and change max by under 5 mm.
+//   scenes   see below (added after `drop`'s outcome).
+
+import { World, type Body, type WorldOptions } from '../src/lib/index.ts';
+import { device, skip } from '../tests-gpu/device.ts';
+import { execSync } from 'node:child_process';
+
+const parts = process.argv.slice(2);
+const want = (p: string) => parts.length === 0 || parts.includes(p);
+const load = () => { try { return execSync('uptime').toString().trim().replace(/.*load averages?:?\s*/, 'load '); } catch { return 'load unavailable'; } };
+const f = (x: number, d = 1) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
+if (skip || !device) { console.log(`skipped: ${skip}`); process.exit(0); }
+const gpu = device;
+const info = gpu.adapterInfo;
+console.log(`adapter: ${[info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown'} (headless Dawn; ${load()})`);
+
+const G = 9.81, T = 0.5, SIZE: [number, number, number] = [1, T, 1], PHASES = 8, RUN = 600;
+type Params = { contactMargin: number; massPenalty: boolean; betaLin: number; alpha: number };
+interface Case { v: number; ratio: number; stack?: number; fixedTarget?: boolean; world?: Partial<WorldOptions>; params?: Partial<Params>; dt?: number }
+interface Drop { first: number; max: number; maxAfter: number; recover: number; keIn: number; keOut: number; rebound: number; floor: number; through: boolean; stackOverlap: number; stackSide: number; firstStep: number }
+
+/** One drop: the readouts of the header. */
+async function drop(c: Case, phase: number): Promise<Drop> {
+  const dt = c.dt ?? 1 / 60;
+  const world = await World.create({ device: gpu, maxBodies: 16, sleep: false, dt, iterations: 10, gravity: [0, -G, 0], ...c.world } as WorldOptions);
+  const params = world.solver.params as unknown as Params;
+  Object.assign(params, c.params ?? {});
+  const margin = params.contactMargin;
+  world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true, friction: 0.5 });
+  const n = c.stack ?? 1;
+  const stack: Body[] = [];
+  for (let k = 0; k < n; k++) stack.push(world.addBox({ size: SIZE, position: [0, T / 2 + k * T - (k + 1) * margin, 0], friction: 0.5, fixed: c.fixedTarget === true })!);
+  const settle = Math.round(1 / dt);
+  for (let k = 0; k < settle; k++) world.step();
+  await world.read();
+  const B = stack[n - 1], built = stack.map((b) => [b.position[0], b.position[2]]);
+  const gap = ((phase + 0.5) / PHASES) * c.v * dt;
+  const A = world.addBox({ size: SIZE, position: [0, B.position[1] + T + gap, 0], friction: 0.5, density: c.ratio, velocity: [0, -c.v, 0] })!;
+  const mA = c.ratio * T, mB = T;
+  const out: Drop = { first: NaN, max: -Infinity, maxAfter: 0, recover: RUN, keIn: NaN, keOut: 0, rebound: 0, floor: 0, through: false, stackOverlap: 0, stackSide: 0, firstStep: 0 };
+  let overlap = -gap, vA = -c.v, vB = 0, within = 0;
+  for (let k = 1; k <= RUN; k++) {
+    world.step();
+    await world.read();
+    if (!out.firstStep) {
+      const cs = await world.solver.readContactList();
+      if (cs.some((x) => (x.a === A.index && x.b === B.index) || (x.b === A.index && x.a === B.index))) { out.firstStep = k; out.first = overlap; out.keIn = 0.5 * mA * vA * vA + 0.5 * mB * vB * vB; }
+    }
+    overlap = T - (A.position[1] - B.position[1]);
+    vA = A.velocity[1]; vB = B.velocity[1];
+    if (A.position[1] < B.position[1]) out.through = true;
+    if (overlap > out.max) { out.max = overlap; out.maxAfter = out.firstStep ? k - out.firstStep : -1; }
+    out.floor = Math.max(out.floor, T / 2 - stack[0].position[1]);
+    for (let i = 1; i < n; i++) out.stackOverlap = Math.max(out.stackOverlap, T - (stack[i].position[1] - stack[i - 1].position[1]));
+    stack.forEach((b, i) => { out.stackSide = Math.max(out.stackSide, Math.hypot(b.position[0] - built[i][0], b.position[2] - built[i][1])); });
+    if (out.firstStep) {
+      const since = k - out.firstStep;
+      if (since >= 3 && since <= 60) { out.keOut = Math.max(out.keOut, 0.5 * mA * vA * vA + (c.fixedTarget ? 0 : 0.5 * mB * vB * vB)); out.rebound = Math.max(out.rebound, vA); }
+      if (Math.abs(overlap - margin) <= 0.005) { within++; if (within === 30 && out.recover === RUN) out.recover = since - 29; } else { within = 0; if (out.recover !== RUN && since - out.recover < 30) out.recover = RUN; }
+    }
+  }
+  world.destroy();
+  return out;
+}
+
+/** A case over its phases: one line. */
+async function row(name: string, c: Case): Promise<void> {
+  const dt = c.dt ?? 1 / 60, rs: Drop[] = [];
+  for (let p = 0; p < PHASES; p++) rs.push(await drop(c, p));
+  const mm = (x: number) => f(x * 1000, 1), worst = rs.reduce((a, b) => (b.max > a.max ? b : a)), mean = (g: (r: Drop) => number) => rs.reduce((t, r) => t + g(r), 0) / rs.length;
+  const stack = c.stack ? `; stack: neighbours ${mm(Math.max(...rs.map((r) => r.stackOverlap)))} mm, sideways ${mm(Math.max(...rs.map((r) => r.stackSide)))} mm` : '';
+  console.log(
+    `  ${name}: v·dt ${mm(c.v * dt)} mm | first: mean ${mm(mean((r) => r.first))}, largest ${mm(Math.max(...rs.map((r) => r.first)))} | max: mean ${mm(mean((r) => r.max))}, worst ${mm(worst.max)} (${f(worst.max / (c.v * dt), 2)} × v·dt, ${worst.maxAfter} steps after first)` +
+      ` | recover: median ${rs.map((r) => r.recover).sort((a, b) => a - b)[PHASES >> 1]}, worst ${Math.max(...rs.map((r) => r.recover))} steps | KE after / before: worst ${f(Math.max(...rs.map((r) => r.keOut / r.keIn)) * 100, 1)}%, rebound ${f(Math.max(...rs.map((r) => r.rebound)), 2)} m/s` +
+      ` | floor ${mm(Math.max(...rs.map((r) => r.floor)))} mm${rs.some((r) => r.through) ? ` | THROUGH in ${rs.filter((r) => r.through).length} of ${PHASES}` : ''}${stack}`,
+  );
+}
+
+if (want('drop')) {
+  console.log(`\n### drop: one brick on one resting brick (${load()})`);
+  for (const ratio of [0.1, 1, 10]) for (const v of [1, 2, 5, 10, 15, 20, 30]) await row(`dynamic B, m_A/m_B ${ratio}, ${v} m/s`, { v, ratio });
+  for (const v of [1, 2, 5, 10, 15, 20, 30]) await row(`control: FIXED B, ccd off, ${v} m/s`, { v, ratio: 1, fixedTarget: true });
+  for (const v of [1, 2, 5, 10, 15, 20, 30]) await row(`control: FIXED B, ccd: true, ${v} m/s`, { v, ratio: 1, fixedTarget: true, world: { ccd: true } });
+  for (const v of [1, 2, 5, 10, 15, 20, 30]) await row(`control: dynamic B, ccd: true, ${v} m/s`, { v, ratio: 1, world: { ccd: true } });
+}
+
+if (want('stack')) {
+  console.log(`\n### stack: one brick on a stack of 5 (${load()})`);
+  for (const ratio of [1, 10]) for (const v of [2, 5, 10, 20]) await row(`stack of 5, m_A/m_B ${ratio}, ${v} m/s`, { v, ratio, stack: 5 });
+}
+
+if (want('margin')) {
+  console.log(`\n### margin: the contact margin (${load()})`);
+  for (const contactMargin of [0.0025, 0.005, 0.01, 0.02, 0.05]) for (const v of [2, 5, 10]) await row(`margin ${contactMargin * 1000} mm, ${v} m/s`, { v, ratio: 1, params: { contactMargin } });
+}
+
+if (want('first')) {
+  console.log(`\n### first: one change at a time (${load()})`);
+  const changes: [string, Partial<Case>][] = [
+    ['default', {}], ['20 iterations', { world: { iterations: 20 } }], ['40 iterations', { world: { iterations: 40 } }], ['dt 1/120', { dt: 1 / 120 }], ['dt 1/240', { dt: 1 / 240 }],
+    ['frictionPenaltyReset', { world: { frictionPenaltyReset: true } }], ['stepStartArms', { world: { stepStartArms: true } }],
+    ['deepContacts 0.9 / 0.05 / 1', { world: { deepContacts: { alpha: 0.9, depth: 0.05, speed: 1 } } }], ['massPenalty off', { params: { massPenalty: false } }],
+    ['betaLin × 10', { params: { betaLin: 1e5 } }], ['betaLin × 100', { params: { betaLin: 1e6 } }], ['alpha 0.9', { params: { alpha: 0.9 } }],
+  ];
+  for (const ratio of [1, 10]) for (const v of [5, 10]) for (const [name, change] of changes) await row(`m_A/m_B ${ratio}, ${v} m/s, ${name}`, { v, ratio, ...change });
+}
+
+process.exit(0);
