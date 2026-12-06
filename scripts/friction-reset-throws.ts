@@ -1,0 +1,221 @@
+// STE-3763, why `frictionPenaltyReset` throws bricks (docs/FINDINGS.md 2026-12-06 "`frictionPenaltyReset` against the
+// default": a body lost in 5 of 5 nudged runs of Brick Ring (110k) and Brick Walls (27k), none by default). Headless
+// Dawn on the M4 Max only; nothing here says anything about an M1 or a GTX 1080. No timings. Nothing in `src` is
+// changed by this file: variants rewrite the solve module's text as the device compiles it.
+//
+//   node --experimental-transform-types --no-warnings scripts/friction-reset-throws.ts find
+//   node --experimental-transform-types --no-warnings scripts/friction-reset-throws.ts trace [case=<name part>]
+//   node --experimental-transform-types --no-warnings scripts/friction-reset-throws.ts arms [case=<name part>]
+//
+// Cases (src/avbd3d/bench-scenes.ts), at the playground's parameters for Brick Walls (3 iterations) unless said:
+//   one wall        brickGables(s, 1, 1, 20, [0])   210 bricks, one ball
+//   four walls      brickGables(s, 1, 4, 20, [0])   840 bricks, one ball
+//   gables 6.7k     brickGables(s, 4, 8, 20)        the bench case
+//   Brick Walls 27k brickGables(s, 8, 16, 20, [2, 5])
+//   Wall Smash 2k   wallSmash(s)                    10 iterations (the playground's)
+// A run: 900 steps, bodies read every 10. THROWN: a dynamic body not finite, over 1 km from the origin, or faster
+// than 100 m/s at a read (the balls enter at 30 m/s; the default's fastest body in Brick Walls is 78 m/s).
+// Runs k > 0 have one brick built further along x by 1 µm (doubled until its f32 position changes).
+// `clashFallback: 'serial'` throughout unless an arm says otherwise, so a run repeats.
+//
+// Part `find` (the smallest case that reproduces): every case, the default and the option, runs k = 0..2.
+// Predictions (2026-12-06, before the first run):
+//   A1 the default throws in no run of any case.
+//   A2 the option throws in at least 2 of 3 runs of Brick Walls 27k (it lost bodies in 5 of 5 with 'parallel').
+//   A3 the option throws in at least 1 of 3 runs of gables 6.7k. One wall and four walls: unknown, about even.
+//
+// Part `trace`, on the smallest case `find` shows thrown (or `case=`): the option, run k of the first throw, bodies
+// read every step. The first step a brick's speed rises by more than 20 m/s in one step: that brick, its speed before
+// and after, its contacts as written by that step and the one before (partner, normal, penalties, forces, stick),
+// and for the same step of the default run the same brick's contacts. Then per step from 20 before to that step, for
+// both rules: contacts, contacts whose two tangential penalties are at the floor (1.0), contacts sticking, the
+// largest normal penalty and the largest tangential one.
+// Predictions (2026-12-06, before the first run):
+//   B1 the brick that gains speed has, the step before, a contact with a normal penalty over 1e4 and a normal force
+//      over 100× its weight (it is squeezed), and its tangential penalties at the floor.
+//   B2 the default's same brick on that step has no row with tangential penalties at the floor among its sticking
+//      contacts.
+//   B3 with the option at least a third of all contacts have floor tangential penalties in the 20 steps before;
+//      by default under a tenth.
+//
+// Part `arms`, on the same case, 5 runs each (k = 0..4), thrown runs counted:
+//   the option with 'serial'; with 'parallel'; with startAtRest off; with 10 iterations; and the default with
+//   10 iterations.
+// Predictions (2026-12-06, before the first run):
+//   C1 'parallel' and 'serial' both throw (within 2 runs of each other): the throw is not the clash path.
+//   C2 startAtRest off still throws (within 2 runs): not startAtRest.
+//   C3 10 iterations throws in fewer runs than 3 iterations.
+//
+// Outcomes: docs/FINDINGS.md 2026-12-06 "Why `frictionPenaltyReset` throws". Predictions stay as written.
+
+import { brickGables, wallSmash } from '../src/avbd3d/bench-scenes.ts';
+import { B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { type GpuContact, gpuParams3D, GpuSolver3D, type GpuSolverOptions, REF_UP } from '../src/avbd3d/gpu/solver.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { backendParams3D } from '../src/ui/viewer-ui.ts';
+import { device, skip } from '../tests-gpu/device.ts';
+
+if (!device) {
+  console.log(`skipped: ${skip}`);
+  process.exit(0);
+}
+const gpu: GPUDevice = device;
+const info = (gpu as unknown as { adapterInfo?: GPUAdapterInfo }).adapterInfo;
+console.log(`adapter: ${info?.vendor ?? '?'} · ${info?.architecture ?? '?'} · ${info?.description ?? '?'}`);
+
+const args = process.argv.slice(2);
+const part = args[0];
+const arg = (name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
+
+// ---- Script-only variants of the reset (part `variants`; none until the trace is read) -------------------------------------
+const RESET = '      pen.y = PENALTY_MIN;\n      pen.z = PENALTY_MIN;\n';
+let variant = '';
+const VARIANTS: Record<string, string> = {};
+const applied: Record<string, number> = {};
+const real = gpu.createShaderModule.bind(gpu);
+gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
+  let code = d.code;
+  if (variant && code.includes(RESET)) {
+    if (code.split(RESET).length !== 2) throw new Error(`the reset is not there once in ${d.label}`);
+    if (!(variant in VARIANTS)) throw new Error(`no variant ${variant}`);
+    code = code.replace(RESET, VARIANTS[variant]);
+    applied[variant] = (applied[variant] ?? 0) + 1;
+  }
+  return real({ ...d, code });
+};
+
+// ---- Cases -------------------------------------------------------------------------------------------------------------------
+type Case = { name: string; build: (s: Solver) => void; iterations: number };
+const CASES: Case[] = [
+  { name: 'one wall', build: (s) => brickGables(s, 1, 1, 20, [0]), iterations: 3 },
+  { name: 'four walls', build: (s) => brickGables(s, 1, 4, 20, [0]), iterations: 3 },
+  { name: 'gables 6.7k', build: (s) => brickGables(s, 4, 8, 20), iterations: 3 },
+  { name: 'Brick Walls 27k', build: (s) => brickGables(s, 8, 16, 20, [2, 5]), iterations: 3 },
+  { name: 'Wall Smash 2k', build: (s) => wallSmash(s), iterations: 10 },
+];
+type Arm = { on: boolean; clash?: 'serial' | 'parallel'; startAtRest?: boolean; iterations?: number; variant?: string };
+const nudgeBy = (x: number) => { let d = 1e-6; while (Math.fround(x + d) === Math.fround(x)) d *= 2; return d; };
+const RUNS = 5;
+
+function make(c: Case, arm: Arm, k: number): { solver: GpuSolver3D; step: () => void; weight: (i: number) => number } {
+  const ref = new Solver();
+  c.build(ref);
+  const dyn = ref.bodies.filter((b) => b.mass > 0);
+  if (k > 0) { const b = dyn[Math.floor((k * dyn.length) / RUNS)]; const d = nudgeBy(b.positionLin[0]); b.positionLin[0] += d; b.initialLin[0] += d; }
+  variant = arm.variant ?? '';
+  const options: GpuSolverOptions = { bodyCapacity: ref.bodies.length + 16, clashFallback: arm.clash ?? 'serial', ...(arm.on ? { frictionPenaltyReset: true } : {}) };
+  const solver = new GpuSolver3D(gpu, ref, options);
+  variant = '';
+  const params = { ...gpuParams3D(), ...backendParams3D('gpu'), iterations: arm.iterations ?? c.iterations, up: REF_UP, ...(arm.startAtRest === false ? { startAtRest: false } : {}) };
+  const masses = ref.bodies.map((b) => b.mass);
+  return { solver, step: () => { Object.assign(solver.params, params); solver.step(); }, weight: (i) => masses[i] * 9.81 };
+}
+
+const speedOf = (b: Float32Array, i: number) => Math.hypot(b[i * BODY_FLOATS + B_VEL], b[i * BODY_FLOATS + B_VEL + 1], b[i * BODY_FLOATS + B_VEL + 2]);
+const dynamic = (b: Float32Array, i: number) => b[i * BODY_FLOATS + B_SIZE + 3] > 0;
+const gone = (b: Float32Array, i: number) => { const o = i * BODY_FLOATS; return ![b[o], b[o + 1], b[o + 2]].every(Number.isFinite) || Math.hypot(b[o], b[o + 1], b[o + 2]) > 1000; };
+
+/** One run to `steps`: thrown bodies (the set over all reads), the fastest, and the first read with one thrown. */
+async function run(c: Case, arm: Arm, k: number, steps = 900): Promise<{ thrown: number; fastest: number; first: number }> {
+  const { solver, step } = make(c, arm, k);
+  try {
+    const thrown = new Set<number>();
+    let fastest = 0, first = -1;
+    for (let s = 1; s <= steps; s++) {
+      step();
+      if (s % 10) continue;
+      solver.adapt(await solver.readCounters());
+      const b = await solver.readBodies();
+      for (let i = 0; i < Math.floor(b.length / BODY_FLOATS); i++) {
+        if (!dynamic(b, i)) continue;
+        const v = speedOf(b, i);
+        if (Number.isFinite(v)) fastest = Math.max(fastest, v);
+        if (gone(b, i) || !(v <= 100)) { thrown.add(i); if (first < 0) first = s; }
+      }
+    }
+    return { thrown: thrown.size, fastest, first };
+  } finally {
+    solver.destroy();
+  }
+}
+
+const picked = (name: string) => { const only = arg('case'); return !only || name.toLowerCase().includes(only.toLowerCase()); };
+const summary = (rs: { thrown: number; fastest: number; first: number }[]) =>
+  `thrown in ${rs.filter((r) => r.thrown > 0).length} of ${rs.length} runs (bodies ${rs.map((r) => r.thrown).join(', ')}; first read ${rs.map((r) => r.first).join(', ')}; fastest ${rs.map((r) => r.fastest.toFixed(1)).join(', ')} m/s)`;
+
+if (part === 'find') {
+  for (const c of CASES) {
+    if (!picked(c.name)) continue;
+    for (const on of [false, true]) {
+      const rs = [];
+      for (let k = 0; k < 3; k++) rs.push(await run(c, { on }, k));
+      console.log(`find, ${c.name} (${c.iterations} iterations), ${on ? 'frictionPenaltyReset' : 'default'}: ${summary(rs)}`);
+    }
+  }
+}
+
+if (part === 'arms') {
+  const c = CASES.find((x) => picked(x.name))!;
+  const arms: [string, Arm][] = [
+    ["the option, 'serial'", { on: true }],
+    ["the option, 'parallel'", { on: true, clash: 'parallel' }],
+    ['the option, startAtRest off', { on: true, startAtRest: false }],
+    ['the option, 10 iterations', { on: true, iterations: 10 }],
+    ['the default, 10 iterations', { on: false, iterations: 10 }],
+    ...(args.filter((a) => a.startsWith('variant=')).map((a) => [`variant ${a.slice(8)}`, { on: true, variant: a.slice(8) }] as [string, Arm])),
+  ];
+  for (const [name, arm] of arms) {
+    const rs = [];
+    for (let k = 0; k < RUNS; k++) rs.push(await run(c, arm, k));
+    console.log(`arms, ${c.name}, ${name}: ${summary(rs)}`);
+  }
+}
+
+if (part === 'trace') {
+  const c = CASES.find((x) => picked(x.name))!;
+  const k = Number(arg('k') ?? 0);
+  const fmt = (x: number) => (Math.abs(x) >= 1e4 || (x !== 0 && Math.abs(x) < 1e-2) ? x.toExponential(2) : x.toFixed(2));
+  const row = (k: GpuContact, me: number) => `      with ${k.a === me ? k.b : k.a}: normal ${k.normal.map((x) => x.toFixed(2)).join(' ')}; pen ${k.pen.map(fmt).join(' ')}; force ${k.lam.map(fmt).join(' ')}; ${k.stick ? 'stick' : 'slide'}`;
+  const stats = (list: GpuContact[]) => {
+    const floor = list.filter((x) => x.pen[1] === 1 && x.pen[2] === 1).length, stick = list.filter((x) => x.stick).length;
+    return `contacts ${list.length}, tangential at the floor ${floor} (${(100 * floor / Math.max(1, list.length)).toFixed(1)}%), sticking ${stick}, largest normal pen ${fmt(Math.max(0, ...list.map((x) => x.pen[0])))}, largest tangential ${fmt(Math.max(0, ...list.map((x) => Math.max(x.pen[1], x.pen[2]))))}`;
+  };
+  // Pass 1: the option, every step, to the first jump of over 20 m/s in one step
+  let jump = -1, who = -1, before = 0, after = 0;
+  {
+    const { solver, step } = make(c, { on: true }, k);
+    let prev = await solver.readBodies();
+    for (let s = 1; s <= 900 && jump < 0; s++) {
+      step();
+      if (s % 10 === 0) solver.adapt(await solver.readCounters());
+      const b = await solver.readBodies();
+      for (let i = 0; i < Math.floor(b.length / BODY_FLOATS); i++) {
+        if (!dynamic(b, i)) continue;
+        const gain = speedOf(b, i) - speedOf(prev, i);
+        if (!(gain <= 20) && (jump < 0 || gain > after - before)) { jump = s; who = i; before = speedOf(prev, i); after = speedOf(b, i); }
+      }
+      prev = b;
+    }
+    solver.destroy();
+  }
+  if (jump < 0) { console.log(`trace, ${c.name}, run ${k}: no body gains 20 m/s in one step in 900 steps`); process.exit(0); }
+  console.log(`trace, ${c.name}, run ${k}: body ${who} goes from ${before.toFixed(2)} to ${after.toFixed(2)} m/s at step ${jump}`);
+  // Pass 2: both rules to that step, with contacts
+  for (const on of [true, false]) {
+    const { solver, step, weight } = make(c, { on }, k);
+    console.log(`  ${on ? 'frictionPenaltyReset' : 'default'} (body ${who} weighs ${weight(who).toFixed(2)} N):`);
+    for (let s = 1; s <= jump; s++) {
+      step();
+      if (s % 10 === 0) solver.adapt(await solver.readCounters());
+      if (s < jump - 20) continue;
+      const list = await solver.readContactList();
+      const b = await solver.readBodies();
+      console.log(`    step ${s}: ${stats(list)}; body ${who} at ${speedOf(b, who).toFixed(2)} m/s, fastest ${Math.max(...Array.from({ length: Math.floor(b.length / BODY_FLOATS) }, (_, i) => (dynamic(b, i) ? speedOf(b, i) : 0))).toFixed(2)}`);
+      if (s >= jump - 1) for (const x of list) if (x.a === who || x.b === who) console.log(row(x, who));
+    }
+    solver.destroy();
+  }
+}
+
+if (Object.keys(applied).length) console.log(`modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
+process.exit(0);
