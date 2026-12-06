@@ -60,6 +60,11 @@
 //            Pyramid 16 / 22 mm (#370); Soft Body, Bridge and Breakable differ by millimetres or more (piles of
 //            jointed boxes landing: a guess, no earlier figure), with no rule ending with more than twice the
 //            other's movers.
+//
+// First run (2026-12-06, slopes, push, friction): outcomes in docs/FINDINGS.md 2026-12-06. A READOUT ERROR in
+// `friction`'s Static part: its "down the ramp" vector was (−cos 30°, 0, −sin 30°), not the scene's downhill
+// (cos 30°, 0, −sin 30°), so its Static accelerations and moves were a mix of −½ the downhill move and the normal's.
+// Corrected below before the one rerun of `friction`; the prediction stands as written. The Dynamic part was right.
 
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { rotate, vec3 } from '../src/avbd3d/ref/math.ts';
@@ -169,7 +174,8 @@ if (want('friction')) {
     }
   }
   {
-    const th = rad(30), down = [-Math.cos(th), 0, -Math.sin(th)];
+    // Down the ramp: the scene turns the ramp +30° about y, so its downhill tangent is (cos 30°, 0, −sin 30°)
+    const th = rad(30), down = [Math.cos(th), 0, -Math.sin(th)];
     const runs = [false, true].map((on) => {
       const s = build('Static Friction', on);
       const at: V[][] = [];
