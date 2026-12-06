@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4] [brick5]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -223,11 +223,28 @@
 // (gaps 1.6-5.6 mm) has no contact in step 61 and falls on at 10.17 m/s; with the option every other pair (0.9-6.4
 // mm) does the same. At the end of step 62 rows 13 are 172-174 mm over row 12 under both rules, except over the
 // option's slot 112: 13 mm inside it, in contact, and slowed to 5.7 m/s in a step where the default's fall on at 10.5.
+//
+// Added 2026-12-06 after `brick4` ran, before `brick5` ran:
+//   brick5     is the caught brick the rule, over the ensemble? The ensemble of stick-default-gpu.ts (the playground's
+//              Pyramid, run 0 as built and runs 1-4 with one brick built 10 µm along x), under the default,
+//              stickByForce, and stickByForce with stickSlipLimit 3 mm; 900 steps, bodies read every step to 150.
+//              A brick LANDS at the first step its vertical speed rises by over 2 m/s. Its depth at landing: the
+//              largest overlap (brick height minus the centres' height difference) with a brick of the row below
+//              built within 1 m along x, at the end of that step. CAUGHT: depth under 40 mm; TUNNELLED: over 100 mm.
+//              ODD ONE OUT: a caught brick in a row where another brick tunnelled, or the reverse where the row's
+//              majority is caught. THROWN run (phase 1's criterion): a brick over 40 mm from its built place,
+//              horizontally, at step 900.
+//              Predicted: (a, about 70%) thrown runs and runs with an odd one out are the same runs, in at least 13
+//              of 15; (b, about 60%) odd ones out: none in the default's 5, at least one in at least 4 of the
+//              option's 5, none in at least 4 of the 3 mm limit's 5; (c, about 50%) the first odd one out of each
+//              option run was under 1 mm from the brick it lands on at the end of the step before (gap as in brick4).
+//              If (a) holds but the limit's runs have odd ones out as often as the option's, the limit works after
+//              the catch, not before it, and that is where to look next.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
-import { gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
+import { GpuSolver3D, gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
 import { allScenes3D } from '../src/avbd3d/sim.ts';
 import { backendParams3D } from '../src/ui/viewer-ui.ts';
 import { Manifold } from '../src/avbd3d/ref/manifold.ts';
@@ -244,7 +261,7 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4'];
+const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4', 'brick5'];
 if ((parts.length === 0 || parts.some((p) => gpuParts.includes(p))) && (skip || !device)) { console.log(`skipped: ${skip}`); process.exit(0); }
 const gpu = device!;
 
@@ -629,6 +646,60 @@ if (want('brick4')) {
         lines.push(`${i} over ${j}: gap ${f(gap * 1000, 3)} mm, ${pairs.get(at + 1)!.has(`${i}:${j}`) ? 'CONTACT' : 'no contact'} in step ${at + 1}, ${tracks[at + 1][i * BODY_FLOATS + B_VEL + 2] > -1 ? 'STOPPED' : 'falls on'} (v_z ${f(tracks[at + 1][i * BODY_FLOATS + B_VEL + 2], 2)})`);
       }
       console.log(`  rows built at ${upper} over ${lower} m, gaps at the end of step ${at}:\n    ${lines.join('\n    ')}`);
+    }
+  }
+}
+
+// ---- caught and tunnelled landings over the ensemble (stated in the header before its run) ----------------------------------
+
+if (want('brick5')) {
+  const rules: [string, object][] = [['default', {}], ['stickByForce', { stickByForce: true }], ['stickByForce, limit 3 mm', { stickByForce: true, stickSlipLimit: 0.003 }]];
+  const opts = pyramidScene.options ?? {};
+  const own = typeof pyramidScene.params === 'function' ? pyramidScene.params(opts) : pyramidScene.params;
+  const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
+  for (const [name, ruleOpts] of rules) {
+    console.log(`\n### brick5, ${name} (${load()})`);
+    for (let k = 0; k < 5; k++) {
+      const ref = new Solver();
+      pyramidScene.build(ref, opts);
+      const dyn = ref.bodies.filter((b) => b.mass > 0);
+      if (k > 0) { const b = dyn[Math.floor((k * dyn.length) / 5)]; b.positionLin[0] += 1e-5; b.initialLin[0] += 1e-5; }
+      const solver = new GpuSolver3D(gpu, ref, { bodyCapacity: ref.bodies.length + 16, capacity: pyramidScene.capacity?.(opts), ...ruleOpts });
+      const read = async () => { await gpu.queue.onSubmittedWorkDone(); return new Float32Array(await solver.readBodies()); };
+      const built = await read();
+      const n = ref.bodies.length, at = (b: Float32Array, i: number, j: number) => b[i * BODY_FLOATS + j];
+      const bricks = Array.from({ length: n }, (_, i) => i).filter((i) => ref.bodies[i].mass > 0);
+      const levels = [...new Set(bricks.map((i) => Math.round(at(built, i, 2) * 100)))].sort((a, b) => a - b);
+      const rowOf = (i: number) => levels.indexOf(Math.round(at(built, i, 2) * 100));
+      const under = (i: number) => bricks.filter((j) => rowOf(j) === rowOf(i) - 1 && Math.abs(at(built, i, 0) - at(built, j, 0)) < 1 && Math.abs(at(built, i, 1) - at(built, j, 1)) < 0.3);
+      const landed = new Map<number, { step: number; depth: number; gapBefore: number; on: number }>();
+      let prev = built;
+      for (let step = 1; step <= 900; step++) {
+        Object.assign(solver.params, params, { up: REF_UP });
+        solver.step();
+        if (step > 150) continue;
+        const b = await read();
+        for (const i of bricks) {
+          if (landed.has(i) || rowOf(i) === 0 || !(at(b, i, B_VEL + 2) - at(prev, i, B_VEL + 2) > 2)) continue;
+          const height = at(built, i, B_SIZE + 2);
+          let depth = -Infinity, on = -1, gapBefore = NaN;
+          for (const j of under(i)) { const d = height - (at(b, i, 2) - at(b, j, 2)); if (d > depth) { depth = d; on = j; gapBefore = at(prev, i, 2) - at(prev, j, 2) - height; } }
+          landed.set(i, { step, depth, gapBefore, on });
+        }
+        prev = b;
+      }
+      const end = await read();
+      solver.destroy();
+      const far = bricks.filter((i) => fromBuilt(end, built, i) > 0.04);
+      const odd: string[] = [];
+      let caught = 0, tunnelled = 0, between = 0;
+      for (let r = 1; r < levels.length; r++) {
+        const row = bricks.filter((i) => rowOf(i) === r && landed.has(i));
+        const c = row.filter((i) => landed.get(i)!.depth < 0.04), t = row.filter((i) => landed.get(i)!.depth > 0.1);
+        caught += c.length; tunnelled += t.length; between += row.length - c.length - t.length;
+        if (c.length && t.length) for (const i of c.length <= t.length ? c : t) { const l = landed.get(i)!; odd.push(`row ${r} slot ${i} (step ${l.step}, depth ${f(l.depth * 1000, 1)} mm on ${l.on}, gap before ${f(l.gapBefore * 1000, 3)} mm)`); }
+      }
+      console.log(`  run ${k}: thrown ${far.length ? `YES (${far.length} over 40 mm, largest ${f(Math.max(...far.map((i) => fromBuilt(end, built, i))) * 1000, 0)} mm)` : 'no'}; landings caught ${caught}, tunnelled ${tunnelled}, between ${between}, none seen ${bricks.filter((i) => rowOf(i) > 0 && !landed.has(i)).length}; odd ones out ${odd.length}${odd.length ? `: ${odd.slice(0, 4).join('; ')}${odd.length > 4 ? '; ...' : ''}` : ''}`);
     }
   }
 }
