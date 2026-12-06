@@ -25,6 +25,13 @@
 //   P3 with `ccd` the most wanted is at most 8 a slot in every scene, and above today's floor of 4 a slot in at
 //      least 3 of the 15 (storage grows in time on the pages).
 //   P4 the smallest start that never overflows is the same with and without `ccd` in at least 13 of the 15.
+//
+// Added 2026-12-06 after the first run (P1, P2 and P4 held; P3 half held: at most 7.66 a slot, but above 4 a slot in
+// one page only, showcase-mass-ratio, at step 1): no page comes near its pair buffer, so the scene that did overflow
+// is added, `test pile`: the 1,000 compounds of tests-gpu/compounds.gpu.test.ts in its run 2 (its pileRun, copied,
+// lines 178-190 and its storage), 1,100 slots.
+//   Q1 (stated before its first run) the test pile's smallest start that never overflows is 5 a slot with `ccd` and
+//      4 without; its most wanted is under 6 a slot in both.
 
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
@@ -159,6 +166,23 @@ const PAGES: Record<string, (extra: Extra) => Promise<Runner>> = {
     buildParticleSheet(world);
     return { world };
   },
+};
+
+PAGES['test pile'] = async (extra) => {
+  const { axisAngle, DUMBBELL_PARTS, L_PARTS } = await import('../tests/helpers/compounds.ts');
+  const { perturbedGravity } = await import('../tests-gpu/chaotic-counts.ts');
+  const world = await World.create({ device: gpu, maxBodies: 1100, storage: { growth: 'adaptive', perBody: { staged: 4 } }, gravity: perturbedGravity(2), ...extra });
+  world.addBox({ size: [12, 1, 12], position: [0, -0.5, 0], fixed: true });
+  for (const [x, z, sx, sz] of [[6.5, 0, 1, 12], [-6.5, 0, 1, 12], [0, 6.5, 12, 1], [0, -6.5, 12, 1]]) world.addBox({ size: [sx, 14, sz], position: [x, 7, z], fixed: true });
+  let seed = 29;
+  const rand = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32);
+  for (let i = 0; i < 1000; i++) {
+    const position: [number, number, number] = [(i % 10) - 4.5 + (rand() - 0.5) * 0.1, 1 + Math.floor(i / 100) * 1.1, (Math.floor(i / 10) % 10) - 4.5 + (rand() - 0.5) * 0.1];
+    const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], rand() * Math.PI) as [number, number, number, number];
+    world.addCompound({ parts: i % 2 ? DUMBBELL_PARTS : L_PARTS, position, rotation, density: 500 });
+  }
+  // The test reads the bodies every 10 steps
+  return { world, step: async (n) => { world.step(); if (n % 10 === 0) await world.read(); } };
 };
 
 // ---- The measurement ----------------------------------------------------------------------------------------------------
