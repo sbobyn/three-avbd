@@ -2,6 +2,85 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — NeDO sheets on a sphere: five 51 × 51 sheets on a turning sphere wind up by friction alone (lowest 221°, top 166° of the sphere's 360°) with the layers in order, but only with a cloth as soft as NeDO's, 300 Hz and at least 10 iterations; a frame of five steps took 26 ms at one sphere under load, so real time is not shown (STE-3691, a page, no library change)
+
+Source: branch `ste-3691-nedo-sheets` from `main` at `5160081`. Scene `examples/nedo-sheets-scene.ts` (page
+`examples/nedo-sheets.html`), a scene after NeDO's example (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
+its published parameters (`examples/configs/sphere.yaml`, `config.yaml`); no code or assets of theirs. Public API only.
+Measured headless on Dawn on the M4 Max only, with other workers' GPU tests and scripts running throughout (9 to 30
+node processes listed beside each run); frame times are indicative. Nothing was viewed: no browser may run on this
+machine. Script `scripts/nedo-sheets.ts`; scale rows in `docs/measurements/nedo-sheets-2026-12-06.json`.
+
+**The scene and what was chosen against NeDO's values.**
+
+| | NeDO | Here | Why |
+|---|---|---|---|
+| Sheets, sphere, density, friction, timeline | 5 × 1.1 m, 51 × 51, 18° apart; R 0.2 m on the ground; 0.4 kg/m²; 0.6; settle 2 s, one turn in 2 s (smootherstep), hold 2 s | the same | |
+| Step | 1/300 s | 1/300 s | 240 Hz lets the sphere slip, 120 Hz also puts particles under the ground (below) |
+| Iterations | 15 | 12 | 10, 12, 15 and 40 wind the sheets alike; 5 and 8 slip |
+| Contact radius | 2 mm | particles of 11 mm (half the 22 mm spacing) | cloth contact here is sphere against sphere at the vertices; under 0.36 × spacing a vertex passes between another layer's |
+| Layer gap at the start | 8 mm | 22 mm (two radii) | so the layers start touching, not overlapped |
+| Margins | | `particleMarginFraction` and `particlePairMarginFraction` 0.1 | with the default 1 cm margin, 11 mm particles would rest 12 mm apart |
+| Cloth | membrane `tri_ke` 20, `tri_ka` 40, bending `edge_ke` 0.003 (their units) | a spring on each triangle edge, 40 N/m; quadratic bending 1e-4 N·m; no strain limit | below |
+
+**How the turn reaches the cloth.** The sphere is a fixed body moved by `Body.moveTo` each frame (the frame's steps
+slide it to the new angle), so its surface moves within each step and the contacts' friction rows drag the particles
+on it; each sheet drags the next through the particle pairs' friction. Checked apart from the scene: loose particles
+on a box or sphere turned 1 rad by `moveTo` (or by `set({ angularVelocity })`) go round 55.9 to 59.4° of its 57.3°.
+
+**The winding is a threshold** (one sphere, 6 s, read every 0.1 s; turn of each sheet's patch on the sphere's cap at
+4 s, lowest sheet first; the sheets keep that turn through the hold):
+
+| Edge spring, N/m | Hz × iterations | Turn at 4 s, ° | Notes |
+|---|---|---|---|
+| 2e4 (the library's usual), 2% strain limit | 300 × 5 | 2, 1, 0, 0, 0 | the sheet is too stiff in shear to wind; the sphere slips under it |
+| 2,000 | 300 × 5; 300 × 15 | 1, 0, 0, 0, 0; 0, 0, 0, 0, 0 | |
+| 200 | 300 × 5 | 6, 4, 3, 2, 2 | |
+| 100 | 300 × 15 | 25, 21, 18, 16, 14 | |
+| 40 | 300 × 5 | 19, 16, 13, 11, 10 | friction not converged |
+| 40 | 300 × 8 | 26, 22, 19, 16, 14 | |
+| 40 | 300 × 10 | 217, 195, 182, 171, 163 | |
+| 40 | **300 × 12 (the page)** | **221, 198, 185, 174, 166** | |
+| 40 | 300 × 15; 300 × 40 | 218, 195, 182, 171, 164; 217, 193, 180, 168, 161 | the same answer with more iterations |
+| 40 | 240 × 10; 240 × 8 | 24, 20, 17, 14, 13; 20, 16, 14, 12, 10 | slips; a particle 0.6 and 1.5 mm under the ground |
+| 40 | 180 × 12 | 18, 15, 14, 12, 11 | a particle 9.5 mm under the ground; an edge stretched 85% |
+| 40 | 180 × 15, `particleCcd: true` | 166, 150, 138, 129, 123 | winds; 88 padded pairs dropped |
+| 40 | 120 × 15; with `particleCcd: 'particles'` | 16, 13, 11, 10, 9; 16, 14, 12, 11, 10 | a particle 14 mm under the ground; an edge stretched 90% |
+| 40 | 60 × 30, `particleCcd: true` | 12, 10, 8, 6, 6 | a particle 9 mm under the ground; an edge doubled |
+| 20 | 300 × 15 | 171, 151, 138, 126, 117 | edges up to 48% |
+| 40, bending 0.003 N·m | 300 × 10, 12, 15 | 1; 2; 25 (lowest) | far too stiff in this library's bending: at 10 and 12 the sheets had not reached the ground at 6 s |
+
+So the outcome is one of two: the sheets wind about 220° (lowest) or the sphere slips and they turn 10 to 26°. It
+takes the soft cloth, 300 Hz and 10 or more iterations (or 180 Hz with 15 and `particleCcd`). The page's 12 is two
+above the fewest that held. A stiffer cloth not winding is at least partly physical (the sheet lying on the ground
+has far more grip, at a longer arm, than the patch on the sphere); how far NeDO's own run turns its sheets was not
+measured (their solver was not run).
+
+**Bounds** (`tests-gpu/nedo-sheets.gpu.test.ts`, stated and committed at `edbec35` before the test or the script
+first ran; first run of the test at the page's settings): all six held.
+
+| Bound | Read |
+|---|---|
+| 1. Nothing non-finite | held |
+| 2. No centre inside the sphere or under the ground, ever; from 1 s none nearer either than r/2 (5.5 mm) | nearest the sphere 8.4 mm ever, 8.7 mm from 1 s; nearest the ground 1.7 mm ever, 8.5 mm from 1 s |
+| 3. Layer order at 6 s: at least half the vertices measured, 95% of those in order | 5,923 of 10,404 measured, 5,884 in order (99.3%) |
+| 4. Turn at 4 s: lowest at least π, top at least 1 rad | 221° and 166° |
+| 5. Closest pair from 5 s at least r (11 mm) | 20.8 mm (11.7 mm over the whole run, during the landing) |
+| 6. No contact overflow | held; 0 of 1,800 steps held |
+
+**What does not work, or is not shown.**
+- Layer order is measured only where the vertical line through a vertex crosses the layer below once: 57% of the
+  vertices. The wound folds near the sphere are not measured by it; the 39 vertices out of order are 0.7% of those
+  measured. No vertex–triangle contact exists, so a vertex can pass between another layer's particles where the
+  cloth stretches (edges reach 30% at the peak, 25% at 6 s; mean 0.5%).
+- The layers rest about 21 mm apart, not NeDO's few millimetres: the stack is visibly thicker than theirs.
+- Real time. Stepped as the page steps (one `moveTo` and one `update` of five steps a frame, `--page`; the same turns,
+  224 to 228° at 2 to 9 spheres), the wall time of a frame, GPU work awaited, with 9 to 11 other node processes on
+  the GPU: 26 ms at 1 sphere (13,005 particles), 37 at 2, 66 at 4, 163 at 9 (117,045 particles). So one sphere ran at
+  about 0.65 of real time there, and the page offers 1 to 9 spheres, not hundreds. A quiet-GPU figure was not
+  taken. The cost follows iterations a second (300 × 12 = 3,600); the cheaper settings above do not wind the sheets.
+- With `particleCcd` a run is not repeatable run to run (dropped padded pairs); the page leaves it off.
+
 ## 2026-12-06 — `three-avbd/cook`, first slice: a box, sphere, capsule or hull from a mesh, with its error measured. A 32-vertex hull holds 0.90 to 1.05 times the volume of the convex-ish meshes (rock, barrel, bottle) and 1.2 to 3.6 times a ring's, a cup's or an L's; cooks take under 0.1 s; 10,000 props step in 1.1 to 3.5 ms run alone (9 to 24 ms inside the loaded gate) and none is lost (STE-3770)
 
 **What was built.** The entry `three-avbd/cook` ([API](API.md#colliders-from-a-mesh-three-avbdcook-mi-1-2026-12-06-ste-3770)),

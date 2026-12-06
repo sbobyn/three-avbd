@@ -375,6 +375,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 256 cubes. Drawn as particle spheres (no tet surface renderer yet). Contact is particle against particle, found once a step, so waves are placed just above the pile; cubes spawned inside each other may stay interleaved. Its cost at 256 cubes is not measured yet. Not yet checked in a browser.',
   },
   {
+    id: 'nedo-sheets', title: 'Sheets on a spinning sphere', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Five 51 × 51 cloth sheets fall onto a sphere, which then turns once and winds them up by friction alone; 1 to 9 spheres. A scene after NeDO\'s example (github.com/zhojyu/nedo), rebuilt from its published parameters.',
+    href: './nedo-sheets.html', source: 'examples/nedo-sheets.ts', thumb: 'nedo-sheets.svg', thumbKind: 'illustration',
+    thumbAlt: 'Five coloured sheets of cloth draped over a blue sphere on the ground, wound into a spiral around it',
+    limits: 'Starts at one sphere, 300 Hz with 12 iterations. Not NeDO\'s cloth model or contact: particles of 11 mm radius, so layers rest about 21 mm apart where theirs start 8 mm apart, and edges stretch up to 30% where the sheets wind up. The winding needs the soft cloth, 300 Hz and at least 10 iterations; below that the sphere slips under the sheets. Headless on an M4 Max with other work on the GPU a frame took 26 ms at one sphere and 163 ms at nine, so it may run slower than real time. Not yet checked in a browser.',
+  },
+  {
     id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Ragdolls dropped in layers onto a cloth pinned at its edges like a trampoline, 10 to 450 of them (110 to 4,950 bodies) on one 100 × 100 particle cloth.',
     href: './ragdoll-cloth.html', source: 'examples/ragdoll-cloth.ts', thumb: 'ragdoll-cloth.svg', thumbKind: 'illustration',
