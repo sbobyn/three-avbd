@@ -73,13 +73,55 @@
 // Bounds: a ratio between settings counts only where the same setting's runs agree within 1%; the load averages and
 // other GPU test processes at each run's start are printed.
 //
+// First run (2026-12-06, Brick Ring 110k; load averages 2.2-4.4 through the base and profiled runs, then 9-10: another
+// worker's GPU script (scripts/clash-parallel-safety.ts, from another worktree) started three minutes in and ran through
+// everything after the base runs. So the overrides, the dose and Brick Ring 28k of this run do not count for timing
+// (the override controls' medians ran 10.8-53 ms, the dose's control drifted 12.7%); they are run again below.)
+//   R1  Profiles landed on 600 of 600 steps. MISSED (2026-12-06) on "the rest under 1 ms": 1.12-1.13 ms.
+//   R2  held: 16 through step 20, 32 over 21-50, 4 from step 231, in every base run of both builds.
+//   R3  Colouring is 4-6% of the slow quiet steps' excess: held. MISSED (2026-12-06) on the largest share: it is
+//       neither solve's (3-11%) nor collision's (0-1%) but ADJACENCY's, 77-87% (0.33-0.39 ms on a normal step, up to
+//       15-17 ms on steps 14-23 and 392-405).
+//   R6  MISSED (2026-12-06): storage never grew in any run (pairs 1,766,810, manifolds 345,301, contacts 1,726,504
+//       from step 1 to 600), so `presized` allocates what is already there and tests nothing.
+//   R7  MISSED (2026-12-06): on steps 21-27 the contacts are 1.00-1.01 times the median of steps 31-60 and the colours
+//       counted are the same 14.
+//   R8  held: with 'parallel', adjacency is the largest share of steps 14-20's excess (65%; colouring 31%, on steps
+//       18-20) as of steps 21-30's (86%).
+//   R10 held: 280-310 steps with more than 4 rounds under 'parallel', 310 under serial.
+//   R11 held on the A/A (0.7-0.8% a build; medians 11.2-11.4 ms, against 9.2-9.4 ms in clash-parallel.ts' runs of
+//       2026-12-05: not explained, the split's phases sum to 10.2 ms). noposes: see the second run.
+//   R4, R5, R9: the second run.
+//
+// Second run, predictions before it (2026-12-06). The adjacency phase ends with sortAdjacency (src/core/
+// wgsl-topology.ts): one thread a body insertion-sorts that body's constraint list, which costs the square of the
+// list's length, and its comment allows "a few dozen constraints at most". The scene's ball (8 m radius in Brick Ring
+// 110k, 4 m in 28k) is a dynamic body touching many bricks at once as it goes through the near wall (steps 11-30) and
+// the far wall (about 387-415). Added: the `degree` part (the adjacency's head read after every step of a profiled
+// run: the longest constraint list, and the ball's; the ball's colour word; a fit of the adjacency phase's excess
+// against the square of the ball's constraints), the `noball` setting (script-only: the scene's ball starts at rest 1
+// km off the slab, so nothing is smashed), and the colouring phase's median by rounds on the profiled runs.
+//   R12 On every slow quiet step of 21-30 and 385-410 (Brick Ring 110k, both builds) the longest constraint list is
+//       the ball's, 300-5,000 constraints; over steps 101-380 (the ball crossing the arena) it has under 50; no other
+//       body's list is ever over 64.
+//   R13 The adjacency phase's excess over its median is k × (the ball's constraints)²: over the steps with at least
+//       100, R² at least 0.9 in each run, and Brick Ring 28k's k within 30% of 110k's.
+//   R14 noball, both scenes, both builds: no quiet step over 1.5 times the median in 21-30 or 385-410, no pending step
+//       after step 10, and the means of steps 14-20, 21-27 and 391-405 within 10% of the run's median.
+//   R15 The steps with colouring over 3 ms (18-20 in the first run, 13.6-14.0 ms at 16 rounds) are the steps the
+//       rounds leave the ball itself pending: a pending body walks its whole list twice a round.
+//   R16 A round costs under 20 µs in Brick Ring 110k: the colouring phase's median on quiet steps at 32 rounds less
+//       that at 4 rounds, over 28 (profiled runs; the ball's constraints under 100).
+//   R4, R5, R9 and R11's noposes stand as stated, for this run: the overrides, the dose and Brick Ring 28k again,
+//   counting only if no other GPU test process is running (printed with each run).
+//
 //   node --experimental-transform-types --no-warnings scripts/slow-quiet-steps.ts [scene name,...] [runs] [parts]
-//   parts: base,profile,overrides,dose (default all). SLOW_QUIET_OUT=<dir> also writes every run's rows as JSON.
+//   parts: base,profile,overrides,dose,degree (default all). SLOW_QUIET_OUT=<dir> also writes every run's rows as JSON.
 
 import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
 import { C_MANIFOLDS, C_STEP_HELD } from '../src/avbd3d/gpu/layout.ts';
 import { type ClashFallback, gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
-import { allScenes3D } from '../src/avbd3d/sim.ts';
+import { allScenes3D, sceneData3D } from '../src/avbd3d/sim.ts';
 import { C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PAIRS, COUNTER_WORDS, PHASES, type StepProfile } from '../src/core/gpu-layout.ts';
 import { backendParams3D } from '../src/ui/viewer-ui.ts';
 import { device, skip } from '../tests-gpu/device.ts';
@@ -94,7 +136,7 @@ const gpu = device;
 const STEPS = 600;
 const SCENES = (process.argv[2] || 'Brick Ring (110k),Brick Ring (28k)').split(',');
 const RUNS = Number(process.argv[3] || 3);
-const PARTS = (process.argv[4] || 'base,profile,overrides,dose').split(',');
+const PARTS = (process.argv[4] || 'base,profile,overrides,dose,degree').split(',');
 const OUT = process.env.SLOW_QUIET_OUT;
 const BUILDS: ClashFallback[] = ['serial', 'parallel'];
 /** The windows the question names (Brick Ring 110k), and the rest. */
@@ -110,10 +152,13 @@ type Inner = {
   colorCap: number; colorRounds: number; pairCapacity: number; manifoldCapacity: number; contactCapacity: number;
   adaptColors(c: unknown): void; allocateContacts(contacts: number, pairs: number, manifolds: number, exact?: boolean): void;
   profileNextStep(cb: (p: StepProfile) => void): void;
-  read(b: GPUBuffer, size: number, offset?: number): Promise<ArrayBuffer>; storage: { counterBuffer: GPUBuffer; timing: unknown };
+  read(b: GPUBuffer, size: number, offset?: number): Promise<ArrayBuffer>; storage: { counterBuffer: GPUBuffer; adjBuffer: GPUBuffer; colorBuffer: GPUBuffer; timing: unknown };
+  bodyCount: number; bodies: { dynamic: boolean; sphere: boolean; size: ArrayLike<number> }[];
 };
-interface Setting { name: string; build: ClashFallback; rounds?: number; cap?: number; presize?: [number, number, number]; noPoses?: boolean; profile?: boolean }
-interface Row { step: number; ms: number; cap: number; rounds: number; caps: [number, number, number]; grew: boolean; pairs: number; manifolds: number; contacts: number; pending: number; colours: number; overflow: number; held: boolean; profile?: StepProfile }
+interface Setting { name: string; build: ClashFallback; rounds?: number; cap?: number; presize?: [number, number, number]; noPoses?: boolean; profile?: boolean; degree?: boolean; noBall?: boolean }
+/** The adjacency after a step: the longest constraint list and its body, the ball's list, whether the rounds left the ball pending. */
+interface Degree { most: number; body: number; ball: number; ballPending: boolean }
+interface Row { step: number; ms: number; cap: number; rounds: number; caps: [number, number, number]; grew: boolean; pairs: number; manifolds: number; contacts: number; pending: number; colours: number; overflow: number; held: boolean; profile?: StepProfile; degree?: Degree }
 interface Run { setting: Setting; rows: Row[]; med: number; load: string; jobs: number; bodies: number; profiles: number }
 
 function makeSim(name: string, setting: Setting) {
@@ -121,7 +166,17 @@ function makeSim(name: string, setting: Setting) {
   if (!scene) throw new Error(`no playground scene named ${name}`);
   const own = typeof scene.params === 'function' ? scene.params(scene.options ?? {}) : scene.params;
   const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
-  const sim = createGpuSim3D(gpu, name, params, undefined, undefined, undefined, setting.build === 'serial' ? {} : { clashFallback: setting.build });
+  // noball: the scene's ball (its one dynamic sphere) starts at rest 1 km off the slab, so nothing is smashed
+  let data: ReturnType<typeof sceneData3D> | undefined;
+  if (setting.noBall) {
+    data = sceneData3D(name);
+    const ball = data.spec.bodies.find((b) => b.shape === 'sphere' && b.mass > 0);
+    if (!ball) throw new Error(`${name} has no ball`);
+    ball.position = [ball.position[0] + 1000, ball.position[1], ball.position[2]];
+    ball.velocity = [0, 0, 0];
+    ball.angularVelocity = [0, 0, 0];
+  }
+  const sim = createGpuSim3D(gpu, name, params, undefined, undefined, data, setting.build === 'serial' ? {} : { clashFallback: setting.build });
   const s = sim.solver as unknown as Inner;
   // Script-only overrides (the header's list)
   if (setting.rounds !== undefined || setting.cap !== undefined) {
@@ -139,7 +194,24 @@ function makeSim(name: string, setting: Setting) {
 }
 
 /** One step, awaited: its row. `profiled`: with the solver's timestamp split (the sim's own request passed on). */
-async function stepRow(sim: ReturnType<typeof makeSim>['sim'], s: Inner, params: object, n: number, prev: Row | undefined, profiled: boolean): Promise<Row> {
+const PENDING_BIT = 256; // src/core/gpu-layout.ts PENDING
+/** The scene's ball: its largest dynamic sphere. */
+function ballOf(s: Inner): number {
+  let ball = -1;
+  for (let i = 0; i < s.bodyCount; i++) if (s.bodies[i]?.dynamic && s.bodies[i].sphere && (ball < 0 || s.bodies[i].size[0] > s.bodies[ball].size[0])) ball = i;
+  return ball;
+}
+async function degreeOf(s: Inner): Promise<Degree> {
+  // The adjacency's head: each body's list start (src/core/wgsl-topology.ts: start[bodies + 1] | fill | list)
+  const start = new Uint32Array(await s.read(s.storage.adjBuffer, (s.bodyCount + 1) * 4));
+  let most = 0, body = -1;
+  for (let i = 0; i < s.bodyCount; i++) if (start[i + 1] - start[i] > most) { most = start[i + 1] - start[i]; body = i; }
+  const ball = ballOf(s);
+  const word = ball < 0 ? 0 : new Uint32Array(await s.read(s.storage.colorBuffer, 4, ball * 4))[0];
+  return { most, body, ball: ball < 0 ? 0 : start[ball + 1] - start[ball], ballPending: (word & PENDING_BIT) !== 0 };
+}
+
+async function stepRow(sim: ReturnType<typeof makeSim>['sim'], s: Inner, params: object, n: number, prev: Row | undefined, profiled: boolean, degree = false): Promise<Row> {
   const cap = s.colorCap, rounds = s.colorRounds;
   const caps: [number, number, number] = [s.pairCapacity, s.manifoldCapacity, s.contactCapacity];
   let landed: Promise<StepProfile | undefined> = Promise.resolve(undefined);
@@ -168,6 +240,7 @@ async function stepRow(sim: ReturnType<typeof makeSim>['sim'], s: Inner, params:
   return {
     step: n, ms, cap, rounds, caps, grew: !!prev && caps.some((x, i) => x !== prev.caps[i]),
     pairs: c[C_PAIRS], manifolds: c[C_MANIFOLDS], contacts: c[C_CONTACTS], pending: held ? 0 : c[C_CLASHES], colours: c[C_NUM_COLORS], overflow: c[C_OVERFLOW], held, profile,
+    degree: degree ? await degreeOf(s) : undefined,
   };
 }
 
@@ -175,7 +248,7 @@ async function one(name: string, setting: Setting): Promise<Run> {
   const at = load(), jobs = gpuJobs();
   const { sim, s, params } = makeSim(name, setting);
   const rows: Row[] = [];
-  for (let n = 1; n <= STEPS; n++) rows.push(await stepRow(sim, s, params, n, rows[rows.length - 1], !!setting.profile));
+  for (let n = 1; n <= STEPS; n++) rows.push(await stepRow(sim, s, params, n, rows[rows.length - 1], !!setting.profile, !!setting.degree));
   const bodies = sim.solver.bodyCount;
   sim.destroy();
   return { setting, rows, med: median(rows.slice(10).map((r) => r.ms)), load: at, jobs, bodies, profiles: rows.filter((r) => r.profile).length };
@@ -220,6 +293,8 @@ function describe(r: Run): void {
         console.log(`    ${label} slow ${kind} (${rows.length} steps): excess ${f2(total)} ms = ${SPLIT.map((p, i) => `${p} ${f2(ex[i])} (${((100 * ex[i]) / total).toFixed(0)}%)`).join(', ')}`);
       }
     }
+    const calm = have.filter((x) => x.pending === 0 && !(x.degree && x.degree.ball >= 100) && phaseOf(x, 'adjacency') < 2 * base.adjacency);
+    console.log(`  colouring by rounds, quiet steps with a normal adjacency phase (rounds: steps, median ms): ${[...new Set(calm.map((x) => x.rounds))].sort((a, b) => a - b).map((n) => `${n}: ${calm.filter((x) => x.rounds === n).length}, ${median(calm.filter((x) => x.rounds === n).map((x) => phaseOf(x, 'coloring'))).toFixed(3)}`).join('; ')}`);
     const show = r.rows.filter((x) => x.profile && ((x.step >= 11 && x.step <= 32) || (x.step >= 385 && x.step <= 410) || x.step % 50 === 0));
     console.log(`  per step (step[*pending][^grew] wall = ${SPLIT.join(' + ')}; cap/rounds colours contacts):`);
     for (const x of show) console.log(`    ${x.step}${x.pending ? `*${x.pending}` : ''}${x.grew ? '^' : ''} ${f2(x.ms)} = ${SPLIT.map((p) => f2(phaseOf(x, p))).join(' + ')}; ${x.cap}/r${x.rounds} ${x.colours} ${x.contacts}`);
@@ -266,6 +341,56 @@ async function dose(name: string): Promise<void> {
   for (const r of [8, 16, 32]) if (r !== rounds0 && at(r, 0).length) console.log(`  a round: rounds ${r} against ${rounds0}: ${at(r, 0).map((m) => `${((1000 * (m - ctl)) / (r - rounds0)).toFixed(1)} µs`).join(', ')} a round`);
   for (const e of [4, 8]) if (at(rounds0, e).length) console.log(`  an empty colour: cap +${e}: ${at(rounds0, e).map((m) => `${((1000 * (m - ctl)) / e).toFixed(1)} µs`).join(', ')} a colour`);
   if (at(32, 8).length) console.log(`  rounds 32 and cap +8 together: +${f2(at(32, 8)[0] - ctl)} ms on ${f2(ctl)} ms`);
+}
+
+/** Least squares through the origin of y = k x² over (x, y). */
+const fitK = (p: [number, number][]) => sum(p.map(([x, y]) => x * x * y)) / sum(p.map(([x]) => x ** 4));
+const r2Of = (p: [number, number][], k: number) => {
+  const mean = sum(p.map(([, y]) => y)) / p.length;
+  return 1 - sum(p.map(([x, y]) => (y - k * x * x) ** 2)) / sum(p.map(([, y]) => (y - mean) ** 2));
+};
+interface Fit { label: string; k: number; r2: number; points: [number, number][] }
+const fits: Fit[] = [];
+
+/**
+ * The second run: the constraint lists behind the adjacency phase (profiled runs with the adjacency's head read after
+ * every step), and the scene without its ball.
+ */
+async function degrees(name: string): Promise<Fit[]> {
+  const out: Fit[] = [];
+  console.log(`\n## ${name}: the longest constraint list a step (profiled, one run a build), and the scene without its ball`);
+  for (const build of BUILDS) {
+    const r = await one(name, { name: 'degree', build, profile: true, degree: true });
+    describe(r);
+    save(name, `-degree-${build}`, r);
+    const have = late(r).filter((x) => x.profile && x.degree);
+    const base = Object.fromEntries(SPLIT.map((p) => [p, median(have.map((x) => phaseOf(x, p)))]));
+    const slow = [...slowQuiet(r, 21, 30), ...slowQuiet(r, 385, 410)].filter((x) => x.degree);
+    console.log(`  the ball's constraints on the slow quiet steps of 21-30 and 385-410: ${slow.length ? range(slow.map((x) => x.degree!.ball)) : '-'}; the longest list is the ball's on ${slow.filter((x) => x.degree!.body >= 0 && x.degree!.most === x.degree!.ball).length} of ${slow.length}; the ball's constraints over steps 101-380: ${range(inWindow(r, 101, 380).map((x) => x.degree!.ball))}; the longest list of any other body, steps 11-${STEPS}: ${Math.max(...have.map((x) => (x.degree!.most === x.degree!.ball ? 0 : x.degree!.most)))}`);
+    const points = have.filter((x) => x.degree!.ball >= 100).map((x): [number, number] => [x.degree!.ball, phaseOf(x, 'adjacency') - base.adjacency]);
+    if (points.length > 2) {
+      const k = fitK(points);
+      out.push({ label: `${name} ${build}`, k, r2: r2Of(points, k), points });
+      console.log(`  adjacency excess = k × (the ball's constraints)², steps with at least 100: k ${(k * 1e6).toFixed(2)} ns, R² ${r2Of(points, k).toFixed(3)} over ${points.length} steps`);
+    }
+    const col = have.filter((x) => phaseOf(x, 'coloring') > 3);
+    console.log(`  steps with colouring over 3 ms: ${col.map((x) => `${x.step}${x.degree!.ballPending ? ' (ball pending)' : ''}`).join(', ') || '-'}; the ball pending on ${have.filter((x) => x.degree!.ballPending).length} steps of 11-${STEPS}: ${have.filter((x) => x.degree!.ballPending).map((x) => x.step).join(' ') || '-'}`);
+    const show = r.rows.filter((x) => x.profile && x.degree && ((x.step >= 9 && x.step <= 34) || (x.step >= 383 && x.step <= 416) || x.step % 50 === 0));
+    console.log(`  per step (step[*pending] the ball's constraints[!: the ball pending] adjacency ms (k × constraints²) colouring ms rounds):`);
+    const k = out.length ? out[out.length - 1].k : 0;
+    for (const x of show) console.log(`    ${x.step}${x.pending ? `*${x.pending}` : ''} ${x.degree!.ball}${x.degree!.ballPending ? '!' : ''} ${f2(phaseOf(x, 'adjacency'))} (${f2(base.adjacency + k * x.degree!.ball ** 2)}) ${f2(phaseOf(x, 'coloring'))} r${x.rounds}`);
+  }
+  for (let k = 0; k < 2; k++) {
+    for (const build of BUILDS) {
+      for (const setting of [{ name: 'control', build }, { name: 'noball', build, noBall: true }] as Setting[]) {
+        const r = await one(name, setting);
+        describe(r);
+        save(name, `-${setting.name}2-${build}-${k + 1}`, r);
+        console.log(`  ${setting.name} ${build}: quiet steps over 1.5× in 21-30 and 385-410: ${named(r).length}; pending steps after step 10: ${late(r).filter((x) => x.pending > 0).length}; steps 14-20 mean ${f2(sum(inWindow(r, 14, 20).map((x) => x.ms)) / 7)} ms, 21-27 mean ${f2(sum(inWindow(r, 21, 27).map((x) => x.ms)) / 7)} ms, 391-405 mean ${f2(sum(inWindow(r, 391, 405).map((x) => x.ms)) / 15)} ms against the median ${f2(r.med)}`);
+      }
+    }
+  }
+  return out;
 }
 
 for (const name of SCENES) {
@@ -339,6 +464,12 @@ for (const name of SCENES) {
     }
   }
   if (PARTS.includes('dose')) await dose(name);
+  if (PARTS.includes('degree')) fits.push(...(await degrees(name)));
+}
+if (fits.length) {
+  console.log(`\n### The ball's constraints against the adjacency phase: one k for every run (ms = k × constraints²)`);
+  const k = fitK(fits.flatMap((f) => f.points));
+  for (const f of fits) console.log(`  ${f.label}: own k ${(f.k * 1e6).toFixed(2)} ns, R² ${f.r2.toFixed(3)}; with the common k ${(k * 1e6).toFixed(2)} ns: R² ${r2Of(f.points, k).toFixed(3)} (${f.points.length} steps)`);
 }
 console.log(`\nend: ${load()}, other GPU jobs ${gpuJobs()}`);
 process.exit(0);
