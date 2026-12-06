@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -134,7 +134,27 @@
 //   The predictions stand as written; this run's figures replace the first run's.
 //     T3 one step at a time, CCD's part is small and of no fixed sign: in each arm its sum is under 10% of that run's
 //        sum of rises in size, and neither "higher" nor "lower" has over 80% of the steps that differ.
+//
+// ragdolls: tests-gpu/hinges-scene.gpu.test.ts:85. 200 ragdolls (2,200 bodies) dropped on stairs, World defaults, 30 s;
+//   the test bounds the largest share of bodies faster than 0.1 (m/s or rad/s, the larger) at its reads in the last
+//   second at 2%: 1.77% under the old default, 3.77% under the new. Built, stepped and read as the test does.
+//   (1) The share per arm, the unmoved run and 5 runs with the first ragdoll's first body moved k µm along x (k = 1..5).
+//   (2) The default again with every body read after every step: body-steps on a CCD path (pad: the solver's sweep
+//       test at the step's start, |v| or |v| + |ω|·r above minSpeed, any contact or none; an open turn gate; a push),
+//       per 5 s and in the last second, and how many bodies are still on a path in the last second.
+//   (3) The default with `world.ccd = null` from step 1741 (the last second without CCD), and `ccd: false` with
+//       `world.ccd = true` from step 1741: the share each ends with.
+//   Predictions (stated before the first run, 2026-12-06):
+//     R1 the unmoved runs reproduce 1.77% and 3.77%.
+//     R2 CCD paths are busy in the fall (over 1,000 body-steps in the first 5 s) and idle at the end: no push and
+//        under 20 body-steps with pad or an open gate in the last second.
+//     R3 so the last second is not where the difference is made: the default with CCD off for the last second stays
+//        above 2%, and `ccd: false` with CCD on for it stays below.
+//     R4 the two arms' ranges over the 6 runs overlap, and `ccd: false` is above 2% in at least 1 of its 6 (the old
+//        default's 1.77% was close to the bound). If the default's lowest is above `ccd: false`'s highest, the
+//        default leaves more ragdolls unsettled and that is its cost here, not chance.
 
+import { buildRagdollStairs, WORLD as HINGE_WORLD } from '../examples/hinges-scene.ts';
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
 import { B_ANGVEL, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { type Body, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -574,7 +594,78 @@ async function strike() {
   }
 }
 
+// ---- ragdolls ---------------------------------------------------------------------------------------------------------
+
+async function ragdollRun(extra: Partial<WorldOptions>, nudge: number, switchAt = 0, every = false) {
+  const world = await World.create({ device: gpu, maxBodies: HINGE_WORLD.maxBodies, ...extra });
+  try {
+    const scene = buildRagdollStairs(world);
+    const bodies = scene.ragdolls.flatMap((d) => d.bodies);
+    if (nudge) {
+      const p = bodies[0].position;
+      bodies[0].set({ position: [p[0] + nudge, p[1], p[2]] });
+    }
+    const steps = 30 * 60, dt = world.dt;
+    let moving = 0, fastest = 0, previous: Float32Array | null = null;
+    const windows = Array.from({ length: 7 }, () => ({ pad: 0, gate: 0, pushed: 0 }));
+    const late = new Set<number>();
+    for (let s = 1; s <= steps; s++) {
+      if (switchAt && s === switchAt) world.ccd = world.ccd ? null : true;
+      world.step();
+      if (every) {
+        const minSpeed = world.ccd?.minSpeed ?? Infinity;
+        const b = await world.solver.readBodies();
+        const w = windows[s > steps - 60 ? 6 : Math.min(Math.floor((s - 1) / 300), 5)];
+        for (const body of bodies) {
+          const o = body.index * BODY_FLOATS;
+          const pos = v3(b, o + B_POS), vel = v3(b, o + B_VEL), start = v3(b, o + B_INITIAL_POS);
+          const speed = previous ? len(v3(previous, o + B_VEL)) : 0, spin = previous ? len(v3(previous, o + B_ANGVEL)) * previous[o + B_MOMENT + 3] : 0;
+          const q = [b[o + B_ROT], b[o + B_ROT + 1], b[o + B_ROT + 2], b[o + B_ROT + 3]], p0 = [b[o + B_INITIAL_ROT], b[o + B_INITIAL_ROT + 1], b[o + B_INITIAL_ROT + 2], b[o + B_INITIAL_ROT + 3]];
+          const turn = 2 * Math.acos(Math.min(Math.abs(q[3] * p0[3] + q[0] * p0[0] + q[1] * p0[1] + q[2] * p0[2]), 1));
+          const pad = speed > minSpeed || (spin > 0 && speed + spin > minSpeed), gate = turn * b[o + B_MOMENT + 3] > minSpeed * dt, pushed = len(pos.map((v, a) => v - start[a] - vel[a] * dt)) > 1e-5;
+          if (pad) w.pad++;
+          if (gate) w.gate++;
+          if (pushed) w.pushed++;
+          if (s > steps - 60 && (pad || gate || pushed)) late.add(body.index);
+        }
+        previous = b;
+      }
+      if (s % 10 === 0 || (s > steps - 60 && s % 6 === 0)) {
+        await world.read();
+        if (s > steps - 60) {
+          const v = bodies.map((b) => Math.max(Math.hypot(...b.velocity), Math.hypot(...b.angularVelocity))).sort((x, y) => y - x);
+          fastest = Math.max(fastest, v[0]);
+          moving = Math.max(moving, v.filter((x) => x > 0.1).length / bodies.length);
+        }
+      }
+    }
+    if (world.error) throw world.error;
+    return { moving, fastest, windows, late: late.size };
+  } finally {
+    world.destroy();
+  }
+}
+
+async function ragdolls() {
+  console.log('\n== ragdolls: 200 ragdolls on stairs, 30 s; the largest share of bodies faster than 0.1 at the reads of the last second (the bound: 2%)');
+  const arms: [string, Partial<WorldOptions>][] = [['ccd: false', { ccd: false }], ['the default', {}]];
+  const pct = (x: number) => `${f(100 * x, 2)}%`;
+  for (const [name, extra] of arms) {
+    const shares: string[] = [];
+    for (let k = 0; k <= 5; k++) {
+      const r = await ragdollRun(extra, k * 1e-6);
+      shares.push(`${pct(r.moving)} (fastest ${f(r.fastest, 1)})`);
+    }
+    console.log(`${name}: ${shares.join(', ')} (unmoved, then 1..5 µm)`);
+  }
+  const r = await ragdollRun({}, 0, 0, true);
+  console.log(`the default read every step: share ${pct(r.moving)}; body-steps with pad / an open gate / a push: ${r.windows.slice(0, 6).map((w, k) => `${5 * k}-${5 * k + 5} s ${w.pad}/${w.gate}/${w.pushed}`).join(', ')}; the last second ${r.windows[6].pad}/${r.windows[6].gate}/${r.windows[6].pushed}, on ${r.late} bodies`);
+  const offLate = await ragdollRun({}, 0, 1741), onLate = await ragdollRun({ ccd: false }, 0, 1741);
+  console.log(`the default with CCD off from step 1741: ${pct(offLate.moving)}; ccd: false with CCD on from step 1741: ${pct(onLate.moving)}`);
+}
+
 if (want('scale')) await scale();
+if (want('ragdolls')) await ragdolls();
 if (want('press')) await press();
 if (want('strike')) await strike();
 if (want('more')) await more();
