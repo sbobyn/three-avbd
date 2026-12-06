@@ -30,7 +30,7 @@ export function checkOutputTarget(out: string): void {
 /** Makes real Worlds on the caller's device. Returning them as ProbeWorld is the compile-time check that the public World satisfies the probe's structural view of it. */
 export async function worldFactory(device: GPUDevice): Promise<(setup: WorldSetup) => Promise<ProbeWorld>> {
   const { World } = await import('../src/lib/index.ts');
-  return async (setup) => World.create({ device, maxBodies: setup.maxBodies, dt: setup.dt, iterations: setup.iterations, gravity: [...setup.gravity], storage: setup.storage });
+  return async (setup) => World.create({ device, clashFallback: 'serial', maxBodies: setup.maxBodies, dt: setup.dt, iterations: setup.iterations, gravity: [...setup.gravity], storage: setup.storage });
 }
 
 async function main() {

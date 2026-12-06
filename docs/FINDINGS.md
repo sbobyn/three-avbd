@@ -2,6 +2,76 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 36 CPU and 10–13 GPU tests that pin the old default fail and are left unedited for the lead's ruling (STE-3768, default change)
+
+**Default change.** Roll back by reverting this commit or by passing `clashFallback: 'serial'`.
+
+**Ruling (lead's, 2026-12-06; the owner can reverse it).** The measurement is the entry "Is `clashFallback: 'parallel'`
+safe as the default?" (same date, PR #385). Flag-pole's growing swing is the scene's own instability: nothing is pending
+after step 10, so `'parallel'` only changes the first ten steps, and 2 of 12 serial runs nudged by 1 µm show the same
+growth. `'parallel'` is a perturbation that lands on it more often, not its cause. The other 12 shipped and reference
+scenes are clean. The owner's condition (nothing catastrophic, negligible to an observer) is judged met for the solver,
+with flag-pole kept on `'serial'`. The instability has its own issue and trace.
+
+**What changed.** `GpuSolver3D`, `World.create` and the playground now take `'parallel'` when the option is absent.
+A solver given a custom solve module still defaults to `'serial'` (`'parallel'` with one throws, as before).
+
+**Kept on `'serial'`, each with a test (`tests/clash-fallback-default.test.ts`):**
+
+| Path | How |
+| --- | --- |
+| Starry Night (20k), Mona Lisa Tower (50k) | `createGpuSim3D` passes `'serial'` for a scene with `capacity` (the picture scenes) |
+| Harness backends (`avbdGpu3D`, `avbdWorld3D`) | `'serial'` in `src/harness/backend.ts` |
+| `tools/determinism.ts`, `tools/world-determinism.ts`, `tools/painting-preview.ts` | `'serial'` in their solver or World options |
+| `World.load` (scene spec) | `'serial'` unless its options say `'parallel'`: a spec holds no `clashFallback`, and every existing document was written under `'serial'` |
+| Flag-pole (`examples/flag-pole-scene.ts`, `WORLD`) | `'serial'` in the scene's World options, which the page and its scene test both spread; the page's caption says so |
+
+**Snapshots.** `World.save` records the World's `clashFallback` (`WorldSnapshotState.clashFallback`, optional; no
+snapshot version bump). Restore follows the rule of `stepStartArms` and `stickByForce`: the value is not in the
+fingerprint and is not checked, and the restored World continues with its own setting. A snapshot without the field
+restores as before. `tests-gpu/clash-fallback-snapshot.gpu.test.ts`: a `'serial'` snapshot restored into a `'serial'`
+and into a `'parallel'` World continues bit for bit in a scene with nothing pending.
+
+**Not done, open for a ruling: the scene spec.** `describe()` does not yet record `clashFallback`. A new key changes the
+bytes and hash of every described document unless it goes behind a new spec version (docs/SCENE_SPEC.md: "every
+existing document keeps its version, bytes and hash"), and `describe()` by contract records no solver setting. Stopped
+before bumping. The interim rule is the `World.load` row above.
+
+**Gate** (`env -u COLLAPSE_BUILDING pnpm check`, its steps run one by one; headless Dawn on the M4 Max, machine shared,
+load average 39 falling to 22): typecheck passes; CPU 1,449 tests, 1,413 pass, 36 fail; GPU 943 tests, 933 pass, 10 fail,
+0 skipped (an earlier run of the same solver code: 13 fail, see below); `pnpm build` and `pnpm build:lib` pass. No
+existing test, pin, hash, digest or fixture was edited. The CPU reference and the 2D solver are untouched.
+
+**The 36 CPU failures are all pins of the old default's module text** (sha256 or text of the compiled modules "as
+origin/main did", on the recording fake device; every length is unchanged, only `clashingColor`'s body and the colour
+arguments differ). Files: `aero` (1), `bending` (1), `body-frame-inertia-variant` (1), `capsule-variant` (1),
+`clash-parallel-variant` (2; its "absent" case is the old default by construction), `cloth-strain-limit` (1),
+`cloth-tethers` (1), `gpu-particles` (1), `heightfield` (1), `hinge-servo` (1), `islands` (1), `mesh-variant` (1),
+`particle-collision` (3), `rayleigh-damping` (1), `self-collision` (1), `sensor-preparation` (2), `sleeping-gpu-host`
+(3), `speculative-variant` (2), `strain-limit` (3), `tet-damping-variant` (1), `world-hinge` (1), `world-particles` (2),
+`world-swing-twist` (4). The PR lists each with its line and old and new value.
+
+**The GPU failures are all exact-equality or dispatch pins of the serial path; no physics bound moved.**
+
+| Test | Pins | Old | New |
+| --- | --- | --- | --- |
+| `direct-primal.gpu.test.ts:123` wall smash, clashing colours | body words differing between launches | 0 | 4,072 |
+| `direct-primal.gpu.test.ts:157` direct dual and sleep | same | 0 | 4,072 |
+| `overflow-rewind.gpu.test.ts:251` with sleep (two tests) | poses and velocities differing between two runs | 0 | 12,828 and 12,846 |
+| `particles.gpu.test.ts:256` colour split | clashing colour 1 particle dispatch args | 1 | 4 |
+| `pending-colors.gpu.test.ts:116`, `:131`, `:160` | clashing colour workgroups | 1 | 12, 12, 2 |
+| `target-uploads.gpu.test.ts:106` cape crowd | joint words differing | 0 | 8,260 (1,372 in the earlier run) |
+| `world-load-self-collision.gpu.test.ts:58` | loaded World against hand-built, bit for bit | equal | differ at word 13 (the loaded World is `'serial'`, the hand-built one `'parallel'`) |
+
+**Three of them come and go.** An earlier run of the same solver code failed three more:
+`direct-primal.gpu.test.ts:318` (skipRigidPrimal, 68,753 joint words), `overflow-rewind.gpu.test.ts:131` (3,367 words)
+and the flag-pole scene test (then on `'parallel'`, since fixed by the scene's options). The first two passed in the
+final run. That is the race itself: with a body pending, two `'parallel'` runs of one scene need not agree, so an
+exact-equality test over such a scene passes or fails by timing.
+
+**Limits.** One machine (M4 Max, headless Dawn); nothing is claimed for an M1 or a GTX 1080. No browser run. The 2D
+solver has no serial path and is not part of this.
+
 ## 2026-12-06 — The compounds page runs `stepStartArms` and `stickByForce`: over 40 s the pour of 2,000 loses none, its largest spin is 6.7 rad/s against 28.4, and 566 compounds still move more than 1 mm in the last 10 s against 1,872; it is not at rest (STE-3765)
 
 Source: `main` at `b63697c` plus the `ste-3765-compounds-page-options` branch. The page (`examples/compounds.ts`)

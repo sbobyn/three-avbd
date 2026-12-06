@@ -794,13 +794,15 @@ export interface GpuSolverOptions {
   stepStartArms?: boolean;
   /**
    * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768,
-   * ./wgsl-clash-parallel.ts; docs/API.md "Clashing-colour fallback"). `'serial'` (default, STE-2858): the
-   * colour's workgroup chunks one after another in one workgroup, in a defined order; repeatable, and its cost
-   * grows with the colour's size, not with the pending bodies. `'parallel'` (opt-in): the colour is launched and
-   * solved like any other, as before STE-2858, in the rigid primal, the sparse tail, the particle colours and
-   * the direct variants; clashing neighbours in different workgroups then race within the colour's pass, so the
-   * clashing bodies' results are not repeatable from run to run. Absent or 'serial', the modules are exactly
-   * the default's. Not with a custom solve module. Measured on an M4 Max only.
+   * ./wgsl-clash-parallel.ts; docs/API.md "Clashing-colour fallback"). `'parallel'` (the default since
+   * 2026-12-06; with a custom solve module the default stays 'serial'): the colour is launched and solved like any
+   * other, as before STE-2858, in the rigid primal, the sparse tail, the particle colours and the direct variants;
+   * clashing neighbours in different workgroups then race within the colour's pass, so the clashing bodies' results
+   * are not repeatable from run to run. `'serial'` (STE-2858; the default until 2026-12-06): the colour's workgroup
+   * chunks one after another in one workgroup, in a defined order; repeatable, and its cost grows with the colour's
+   * size, not with the pending bodies (steps of 6-44 times the median in 11 of 47 shipped scenes). Pass 'serial'
+   * where a run must repeat bit for bit; with it the modules are exactly what they were before the option existed.
+   * 'parallel' is refused with a custom solve module. Measured on an M4 Max only.
    */
   clashFallback?: ClashFallback;
   /**
@@ -1659,7 +1661,8 @@ export class GpuSolver3D {
     this.stepStartArms = options.stepStartArms ?? false;
     if (options.clashFallback !== undefined && options.clashFallback !== 'serial' && options.clashFallback !== 'parallel') throw new Error("GpuSolver3D: clashFallback must be 'serial' or 'parallel'");
     if (options.clashFallback === 'parallel' && options.shaders?.solve !== undefined) throw new Error("GpuSolver3D: clashFallback 'parallel' needs the built-in solve shaders");
-    this.clashFallback = options.clashFallback ?? 'serial';
+    // Default 'parallel' since 2026-12-06 (STE-3768; docs/FINDINGS.md 2026-12-06); a custom solve module keeps the serial path it must hold
+    this.clashFallback = options.clashFallback ?? (options.shaders?.solve !== undefined ? 'serial' : 'parallel');
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new Error('GpuSolver3D: ccdTurnCompounds must be boolean');
     this.ccdTurnCompounds = options.ccdTurnCompounds ?? false;
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');

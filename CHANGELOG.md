@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **Default change.** `clashFallback` is `'parallel'` by default in `World.create`, `GpuSolver3D` and the playground (it was `'serial'`). A colour holding bodies the colouring left clashing is now solved like any other colour instead of chunk after chunk in one workgroup, which removes the stalled steps the serial path caused (6-44 times the median step in 11 of 47 shipped scenes on an M4 Max; Brick Ring 110k's worst step 404-408 ms against 38-41 ms). What it gives up: a run with clashing bodies is no longer repeatable bit for bit. Roll back by passing `clashFallback: 'serial'`, or by reverting this one commit. Kept on `'serial'` without being asked: the picture scenes, the harness backends, `World.load`, the determinism tools, the flag-pole page and solvers with a custom solve module. A `World.save` snapshot now records the value (not checked at restore). Measured on an M4 Max only (STE-3768; docs/FINDINGS.md 2026-12-06).
+
 ### Added
 
 - `World.create({ releaseSlidingAnchors: true })` (opt-in; `GpuSolverOptions.releaseSlidingAnchors`, and the CPU reference's `Solver.releaseSlidingAnchors`): a contact whose friction was at its limit takes fresh anchors at the start of the next step, so a box pushed from rest, or up a slope, no longer creeps back toward where it rested after it stops (at most 0.22 mm, against up to 353 mm). Sticking contacts are unchanged. Defaults and every shader are unchanged byte for byte, and the reference's oracle fixtures pass as before. Contacts with meshes, heightfields and compounds are covered too (a box or an L-block stopped on them moves 0.00 mm, against up to 353 mm; the compounds page's pours land as without it). Known limits: contacts with SDF bodies are not covered; a contact held within 0.1% of its friction limit counts as sliding (STE-3764).

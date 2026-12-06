@@ -359,11 +359,14 @@ export interface WorldOptions {
    */
   stepStartArms?: boolean;
   /**
-   * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768). `'serial'` (default;
-   * absent or 'serial': the World compiles exactly what it did): one workgroup, chunk after chunk, repeatable, at a
-   * cost that grows with the colour's size. `'parallel'` (opt-in): as any other colour, as before STE-2858; clashing
-   * neighbours then race within their colour's pass, so their results are not repeatable from run to run. Not part
-   * of what a snapshot checks. Measured on an M4 Max only; docs/API.md "Clashing-colour fallback".
+   * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768). `'parallel'` (the
+   * default since 2026-12-06): as any other colour, as before STE-2858; clashing neighbours then race within their
+   * colour's pass, so a run with pending bodies is not repeatable bit for bit. `'serial'` (the default until
+   * 2026-12-06): one workgroup, chunk after chunk, repeatable, at a cost that grows with the colour's size (stalled
+   * steps); pass it where a run must repeat bit for bit (a replay, a `save` / `restore` compared bit for bit).
+   * `World.load` makes a 'serial' World unless its options say otherwise. A snapshot records the value and does not
+   * check it (as `stepStartArms`): it restores into a World with either setting and continues with that World's.
+   * Measured on an M4 Max only; docs/API.md "Clashing-colour fallback".
    */
   clashFallback?: 'serial' | 'parallel';
   /**
@@ -1908,7 +1911,7 @@ export class World {
       ...(options.gridLevels !== undefined ? { gridLevels: options.gridLevels } : {}),
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
-      ...(options.clashFallback === 'parallel' ? { clashFallback: 'parallel' as const } : {}),
+      ...(options.clashFallback !== undefined ? { clashFallback: options.clashFallback } : {}),
       ...(options.ccdTurnCompounds ? { ccdTurnCompounds: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
@@ -4539,7 +4542,7 @@ export class World {
       this.solver.prepareSave();
       const world: WorldSnapshotState = {
         steps: this.steps, owed: this.owed, dropped: this.dropped, maxSubsteps: this.substeps, readbackEvery: this.readbackEvery,
-        adaptSoon: this.adaptSoon, storageStats: this.storageStats ? structuredClone(this.storageStats) : null,
+        adaptSoon: this.adaptSoon, clashFallback: this.solver.clashFallback, storageStats: this.storageStats ? structuredClone(this.storageStats) : null,
         params: structuredClone(this.solver.params) as unknown as Record<string, unknown>,
         sleepStep: this.sleepStep, sleepCounts: this.sleepCounts ? { ...this.sleepCounts } : null,
         broken: [...this.brokenPlaced],

@@ -316,7 +316,9 @@ export function createGpuSim3D(
   const ref = loadReference3D(data);
   // Room for the scene's spawned bodies and bodies shot at runtime
   const capacity = ref.bodies.length + (data.spec.bodies.length - initialBodyCount(data.spec)) + 4096;
-  const solver = new GpuSolver3D(device, ref, { ...solverOptions, bodyBuffer: allocateBodyBuffer?.(capacity), bodyCapacity: capacity, capacity: scene.capacity?.(opts) });
+  // A scene with its own capacities is one that must repeat (a picture scene's shown run ends as its off-screen run
+  // did): its clashing colours stay serial (STE-3768, 2026-12-06), unless the caller says otherwise
+  const solver = new GpuSolver3D(device, ref, { ...(scene.capacity ? { clashFallback: 'serial' as const } : {}), ...solverOptions, bodyBuffer: allocateBodyBuffer?.(capacity), bodyCapacity: capacity, capacity: scene.capacity?.(opts) });
   // The scenes are built by the reference, z-up, whatever the caller's defaults say
   Object.assign(solver.params, params, { up: REF_UP });
   // The viewer's tags, moved into the solver's (spatially sorted) body order

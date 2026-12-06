@@ -24,6 +24,7 @@ and are exercised on the CPU by `tests/world-determinism.test.ts` with a fake Wo
 | Item | Value |
 |---|---|
 | Storage | `growth: 'fixed'`, explicit `pairs 16×N`, `contacts 32×N`, `manifolds 8×N` (each at least the library's floor of 4096 / 8192 / 4096), `joints 256`, `hullVec4s 4096`, N = bodies + 1 |
+| Clashing colours | `clashFallback: 'serial'`, stated by the tool since 2026-12-06 (STE-3768), when the World's default became `'parallel'`: the setting the probe ran under before, and the one whose runs can repeat |
 | Step | `dt` 1/60 s, `iterations` 10, gravity `[0, -9.81, 0]`, every step on the standard collision backend |
 | Scene | A fixed 48 × 1 × 48 floor; a ball-jointed pair of 1 m boxes beside the lattice (the joint cannot break or yield); then boxes and spheres dropped from a staggered 8 × 8 lattice, layer on layer. No randomness: every value is a function of the body count |
 | Readback | `readbackEvery` stays 0 (the runner requires it and never sets it). No `read()` before the end. One `world.read()` per run, after the last step |
