@@ -613,6 +613,55 @@ export class ContactWatch {
     return bytes;
   }
 
+  /**
+   * @internal World.save (STE-3772, 2026-12-06): the pair sets, and the held slots and CCD's pending sets beside them,
+   * in one form. The sets are hash tables filled by compare-and-exchange (`insert`, `pendingSlot`), every step anew:
+   * two pairs with one home slot land in either order by thread timing, so two runs of one simulation saved sections
+   * that differed (9 of 9 runs of a scene made to collide, tests-gpu/contact-set-collisions.gpu.test.ts), though they
+   * held the same pairs and gave the same events. Each set is built again from its entries in order (the pair's key,
+   * then the words kept beside it), by the passes' own probing, so every pair is found as before; words beside an
+   * empty slot, which nothing reads, are zeroed. `sets`, `held`, `pending`: the contactSets, contactHeld and
+   * contactPending sections as read (null: none). Returns copies.
+   */
+  static canonicalSets(sets: Uint8Array, held: Uint8Array | null, pending: Uint8Array | null): { sets: Uint8Array; held: Uint8Array | null; pending: Uint8Array | null } {
+    const hash32 = (x0: number): number => {
+      let x = x0 >>> 0;
+      x = Math.imul(x ^ (x >>> 16), 0x7feb352d) >>> 0;
+      x = Math.imul(x ^ (x >>> 15), 0x846ca68b) >>> 0;
+      return (x ^ (x >>> 16)) >>> 0;
+    };
+    const table = new Uint32Array(sets.slice().buffer);
+    const setSlots = (table.length - HEAD_WORDS) / 4;
+    const mask = setSlots - 1;
+    // One set of `words` words a slot (the first two the key: a + 1, b) at `at`, with `extra` words a slot beside it
+    const rebuild = (u: Uint32Array, at: number, words: number, beside: Uint32Array | null, besideAt: number, extra: number) => {
+      const entries: number[][] = [];
+      for (let h = 0; h < setSlots; h++) {
+        if (u[at + h * words] === 0) continue;
+        entries.push([...u.subarray(at + h * words, at + (h + 1) * words), ...(beside ? beside.subarray(besideAt + h * extra, besideAt + (h + 1) * extra) : [])]);
+      }
+      entries.sort((x, y) => {
+        for (let w = 0; w < x.length; w++) if (x[w] !== y[w]) return x[w] - y[w];
+        return 0;
+      });
+      u.fill(0, at, at + setSlots * words);
+      beside?.fill(0, besideAt, besideAt + setSlots * extra);
+      for (const e of entries) {
+        let h = hash32((Math.imul(e[0] - 1, 0x9e3779b1) ^ hash32(e[1])) >>> 0) & mask;
+        while (u[at + h * words] !== 0) h = (h + 1) & mask;
+        u.set(e.slice(0, words), at + h * words);
+        beside?.set(e.slice(words), besideAt + h * extra);
+      }
+    };
+    const slots = held ? new Uint32Array(held.slice().buffer) : null;
+    const pend = pending ? new Uint32Array(pending.slice().buffer) : null;
+    for (const base of [0, setSlots]) {
+      rebuild(table, HEAD_WORDS + 2 * base, 2, slots, 2 * base, 2);
+      if (pend) rebuild(pend, PENDING_WORDS * base, PENDING_WORDS, null, 0, 0);
+    }
+    return { sets: new Uint8Array(table.buffer), held: slots && new Uint8Array(slots.buffer), pending: pend && new Uint8Array(pend.buffer) };
+  }
+
   /** @internal Which set is this step's (World.save, World.restore). */
   get parity(): number { return this.flip; }
   set parity(flip: number) { this.flip = flip; }

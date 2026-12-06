@@ -6293,6 +6293,16 @@ contact watch's buffers already had `COPY_SRC`). The format stays version 2 (hea
     records in order (step, type, bodies) and zeroes the records past them, which nothing reads. No format or
     version change; older snapshots restore as before. Events of one step are given to listeners in a fixed order
     too since the same day (see [Contact events](#contact-events-02)).
+  - **The pair sets are written in one form too** (2026-12-06, STE-3772; `ContactWatch.canonicalSets`): the
+    `contactSets` section, and `contactHeld` (a sleeping World's slots beside each pair) and `contactPending`
+    (`ccd`'s speculative pushes) with it. They are hash tables filled by compare-and-exchange every step, so two
+    pairs with one home slot land in either order by thread timing: in a scene made to collide the three sections
+    differed in 9 of 9 runs, with the same events and bodies. `World.save` builds each set again from its entries in
+    order, by the passes' own probing, and zeroes the words beside empty slots, which nothing reads. A restored
+    World finds every pair as the saver does. No format or version change. Source: `src/lib/contacts.ts`,
+    `tests-gpu/contact-set-collisions.gpu.test.ts`, `tests/contact-sets-canonical.test.ts`; headless Dawn on an M4
+    Max. Not covered: a pair stored twice in a sleeping World (a mesh pair's second manifold) keeps whatever stale
+    slots lay beside its second entry, which can differ by timing (a reading of the source, not seen).
 - **Resume test** (`tests-gpu/world-snapshot.gpu.test.ts`, twice: fixed storage with a body pool, and
   adaptive storage with sleep): a ground, a fixed sensor gate reporting contacts, a platform moved by
   `moveTo`, 8 boxes (half reporting) with a standing force on one, and, with the pool, 4 leases with

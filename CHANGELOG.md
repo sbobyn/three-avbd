@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- `World.save` writes the contact pair sets in one form too (2026-12-06, STE-3772): the `contactSets` section and, with it, `contactHeld` (sleep) and `contactPending` (`ccd`). They are hash tables filled by compare-and-exchange, so two pairs that hash to one slot were stored in either order by thread timing, and two runs of one simulation saved sections that differed (9 of 9 runs of a scene made to collide), with the same events and bodies. Each set is saved rebuilt from its entries in order. No snapshot format or version change; a restored World finds every pair as before. The simulation, the events and every shader are unchanged.
 - `World.save` writes the contact events section in one form (2026-12-06, STE-3772): two runs of one simulation could save sections that differed, when two contact events fell in one step (their stored order is thread timing's) or by records already read. Seen with `ccd` on and sleep, where a restored World ended 2 bytes from the saved one in about half of runs. The unread events are saved in order (step, type, bodies) and records already read are saved as zeros. No snapshot format or version change; older snapshots restore as before. The simulation, the events given to listeners and every shader are unchanged.
 
 ### Added
