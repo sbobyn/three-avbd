@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4] [brick5] [push] [push2]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4] [brick5] [push] [push2] [brick6]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -338,6 +338,17 @@
 // step and then slides at about half of μg at 10 iterations, with the row's reported force at the cone throughout. 50
 // iterations bring it to −9.5%. (The drop's Coulomb figure leaves out the landing's own friction impulse, so (e)'s
 // −26.49% is not a like-for-like error.)
+//
+// Added 2026-12-06 while `limits` ran (its Pyramid rows read: a brick over 40 mm in 0 of 5 by default, 0 of 5 at 3 mm,
+// 1 of 5 at 2 mm (226 mm), 3 of 5 at 1 mm (200-205 mm): "none at 2 mm and at 1 mm" MISSED), before `brick6` ran:
+//   brick6     is 3 mm's 0 of 5 the rule or the draw? The playground's Pyramid, 20 runs a rule (run 0 as built, runs
+//              1-19 with brick floor(k × bricks / 20) built 10 µm along x), 900 steps; THROWN run as in brick5. Rules:
+//              the default; stickByForce; the limits 10, 5, 3, 2, 1 and 0.5 mm.
+//              Predicted: (about 85%) the default 0 of 20; (about 80%) the option at least 12 of 20; (about 60%)
+//              3 mm at least 2 of 20, that is, no limit keeps the default's 0: any change of a millimetre in how the
+//              rows stand re-draws which brick is caught at its first touch (brick4, brick5), and the 3 mm value's 0 of 5
+//              was the draw. If 3 mm reads 0 of 20 with 2 and 5 mm both over 3 of 20, the value is a narrow window, which
+//              is no better a basis for a default.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -359,7 +370,7 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4', 'brick5', 'push', 'push2'];
+const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4', 'brick5', 'push', 'push2', 'brick6'];
 if ((parts.length === 0 || parts.some((p) => gpuParts.includes(p))) && (skip || !device)) { console.log(`skipped: ${skip}`); process.exit(0); }
 const gpu = device!;
 
@@ -868,6 +879,33 @@ if (want('push2')) {
     ['(d) top at 100.5, as built, frictionPenaltyReset', 100.5, 0, { frictionPenaltyReset: true }], ['(e) top at 0, dropped from 10 mm', 0, 0.01, {}], ['(e) top at 0, dropped from 10 mm, frictionPenaltyReset', 0, 0.01, { frictionPenaltyReset: true }],
   ];
   for (const [name, top, lift, extra] of cases) console.log(`  ${name}: ${await run(top, lift, extra)}`);
+}
+
+// ---- thrown runs of 20 by rule (stated in the header before its run) --------------------------------------------------------
+
+if (want('brick6')) {
+  const rules: [string, object][] = [['default', {}], ['stickByForce', { stickByForce: true }], ...[10, 5, 3, 2, 1, 0.5].map((x): [string, object] => [`limit ${x} mm`, { stickByForce: true, stickSlipLimit: x / 1000 }])];
+  const opts = pyramidScene.options ?? {};
+  const own = typeof pyramidScene.params === 'function' ? pyramidScene.params(opts) : pyramidScene.params;
+  const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
+  console.log(`\n### brick6: the Pyramid, 20 runs a rule, largest horizontal move from built at step 900 (mm) (${load()})`);
+  for (const [name, ruleOpts] of rules) {
+    const most: number[] = [];
+    for (let k = 0; k < 20; k++) {
+      const ref = new Solver();
+      pyramidScene.build(ref, opts);
+      const dyn = ref.bodies.filter((b) => b.mass > 0);
+      if (k > 0) { const b = dyn[Math.floor((k * dyn.length) / 20)]; b.positionLin[0] += 1e-5; b.initialLin[0] += 1e-5; }
+      const solver = new GpuSolver3D(gpu, ref, { bodyCapacity: ref.bodies.length + 16, capacity: pyramidScene.capacity?.(opts), ...ruleOpts });
+      const read = async () => { await gpu.queue.onSubmittedWorkDone(); return new Float32Array(await solver.readBodies()); };
+      const built = await read();
+      for (let step = 1; step <= 900; step++) { Object.assign(solver.params, params, { up: REF_UP }); solver.step(); if (step % 50 === 0) await gpu.queue.onSubmittedWorkDone(); }
+      const end = await read();
+      solver.destroy();
+      most.push(Math.max(...ref.bodies.map((b, i) => (b.mass > 0 ? fromBuilt(end, built, i) : 0))));
+    }
+    console.log(`  ${name}: thrown (a brick over 40 mm) in ${most.filter((x) => x > 0.04).length} of 20; largest per run: ${most.map((x) => f(x * 1000, 0)).join(' ')}`);
+  }
 }
 
 process.exit(0);
