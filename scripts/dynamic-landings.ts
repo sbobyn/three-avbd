@@ -142,12 +142,56 @@
 // 92.6, 100%). S7: Pyramid held (125 and 125); Box Pile MISSED (MAX over 100 mm in 130 per 1,000 against 57, 2.3×).
 // A caveat of the split: a body asleep reads as fixed, so a World with sleep on counts a landing on a sleeper as
 // dynamic-fixed (the sims here have no sleep).
+//
+// Added 2026-12-06, after `ccdDynamic` (opt-in beside `ccd`, src/avbd3d/gpu/wgsl-ccd-dynamic.ts) passed its tests'
+// first run (tests-gpu/ccd-dynamic.gpu.test.ts: the level drop stops at 10.1-11.3 mm) and before any part below ran.
+// "The option" is `ccdDynamic: true` with `ccd` at the speed named (`ccd: true` is 4.8 m/s at 1/60).
+//   option-drop    the controlled case with the option at ccd 1 m/s: `drop`'s speeds 2-30 m/s × ratios 0.1, 1, 10;
+//                  the stack of 5 at 5, 10, 20 m/s, ratios 1 and 10; margins 2.5 and 50 mm at 10 m/s.
+//                  Predicted: O1 (80%) max at most 15 mm in every drop row up to 20 m/s, recovered in 0 steps;
+//                  (60%) at 30 m/s too (the pad is the brick's thickness there). O2 (60%) rebound at most 0.5 m/s
+//                  up to 10 m/s at every ratio (the tests read 0.71 at 20). O3 (55%) the stack at ratio 10: max at
+//                  most 20 mm, the stack's neighbours at most 30 mm (52 mm without). O4 (70%) margins 2.5 and
+//                  50 mm: max within 5 mm of the margin.
+//   option-scenes  `scenes` again under: ccd 4.8 m/s alone; the option at 4.8 m/s; the option at 1 m/s. With a
+//                  speculative contact a pair is in the list a step before it touches, so FIRST is negative and MAX
+//                  (the 10 steps from the pair's first list) is the measure. Also the peak pairs wanted, peak
+//                  manifolds and points and the most colours of any step, against `scenes`' default run again.
+//                  Predicted: Q1 (65%) Pyramid, the option at 1 m/s: MAX over 20 mm in under 50 per 1,000 (875
+//                  without) and none over 50 mm; at 4.8 m/s: over 50 mm in under 150 (525 without). ccd alone:
+//                  within 10% of the default's counts. Q2 (55%) Box Pile, the option at 1 m/s: MAX over 50 mm in
+//                  under 100 per 1,000 (310) and over 100 mm in under 40 (130). Q3 (85%) compounds: the option's
+//                  dynamic-dynamic counts equal ccd alone's exactly (compound pairs are not covered; the run
+//                  repeats). Q4 (60%) ragdolls, the option at 1 m/s: MAX over 20 mm in under 20 per 1,000 (70).
+//                  Q5 (60%) storage: with the option at 1 m/s the peak points are within 25% of the default's and
+//                  the most colours within 2 of it, in every scene; no overflow, no held step.
+//   cost           Box Pile (4k) falling and landing, steps 1-300, wall clock of the whole run (one wait at the
+//                  end), 7 runs an arm in turn: A, ccd 1 m/s; A', the same again; B, the option at 1 m/s; D, no
+//                  ccd. Medians. B / A counts only if A' / A is within 1%; otherwise indicative. The machine is
+//                  shared (load printed). Predicted: C1 (55%) B / A at most 1.10; A / D at most 1.30.
+//   bridge         the playground's GPU Bridge, 5 runs a rule (run 0 as built, 1-4 one body built 10 µm along x, as
+//                  scripts/stick-default-gpu.ts `ensemble`), 900 steps, the fastest body over steps 300-900 sampled
+//                  every 10: runs with one over 2.6 m/s (that section's threshold: 0 of 5 by default, 4 with
+//                  stickByForce). Rules: default; stickByForce; stickByForce with the option at 4.8 and at 1 m/s.
+//                  Predicted: B1 (55%) the option does not fix the Bridge (it was a marginal tip on a bouncing deck,
+//                  not a landing depth): at least 2 of 5 at both speeds. Default 0 and stickByForce 4 again (85%).
+//   compounds      the compounds page (PAGE_OPTIONS, 2,000, 2,400 steps, records every 5, as scripts/stick-throws.ts
+//                  `compounds`): the page; the page with `ccd: true`; the page with `ccd: true` and ccdDynamic.
+//                  Thrown: over 3 m/s at a sample from step 600; also the largest spin from 600 and compounds
+//                  moving over 1 mm in the last 600 steps; and whether the two ccd runs' body records are equal at
+//                  step 2,400. Predicted: P1 (60%) the two ccd runs are bit for bit equal (no built-in dynamic
+//                  pair exists on the page; if not, the option's module compiled to other arithmetic). P2 (60%)
+//                  none thrown under any of the three.
+//   The tipped tables: scripts/gpu-stick-by-force.ts tables2 ccd=dynamic (its option arm then also runs `ccd: true`
+//                  and ccdDynamic). Predicted: T1 (60%) the five that hold (260, 1754, 530, 1112, 998) hold as
+//                  without ccd (its bound, 5 of 5).
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { buildRagdollPile, COUNTS as RAGDOLL_COUNTS, pileLayout as ragdollLayout, worldOptions as ragdollOptions } from '../examples/ragdoll-pile-scene.ts';
-import { B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { B_ANGVEL, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
-import { type GpuSolver3D, gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
+import { GpuSolver3D, gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { allScenes3D } from '../src/avbd3d/sim.ts';
 import { World, type Body, type WorldOptions } from '../src/lib/index.ts';
 import { backendParams3D } from '../src/ui/viewer-ui.ts';
@@ -256,7 +300,7 @@ if (want('first')) {
 
 // ---- scenes (stated in the header before its run) ---------------------------------------------------------------------------
 
-interface Runner { name: string; solver: GpuSolver3D; step: () => void; destroy: () => void; dt: number; steps: number }
+interface Runner { name: string; solver: GpuSolver3D; step: () => void; destroy: () => void; dt: number; steps: number; peak?: { pairs: number; manifolds: number; contacts: number; colors: number; overflow: number } }
 function simScene(name: string, steps: number, solverOptions: object = {}, extraParams: object = {}): Runner {
   const scene = allScenes3D.find((x) => x.name === name)!;
   const opts = scene.options ?? {};
@@ -297,9 +341,12 @@ async function landings(r: Runner): Promise<{ dd: LandingCounts; df: LandingCoun
   const open: { key: string; until: number; max: number; first: number; speed: number; into: LandingCounts }[] = [];
   const controlDepths: number[] = [];
   let prev = await read(), contactsPeak = 0, pairsPeak = 0;
+  const peak = (r.peak = { pairs: 0, manifolds: 0, contacts: 0, colors: 0, overflow: 0 });
   for (let k = 1; k <= r.steps; k++) {
     r.step();
     const now = await read();
+    const ct = await r.solver.readCounters();
+    peak.pairs = Math.max(peak.pairs, ct.pairs); peak.manifolds = Math.max(peak.manifolds, ct.manifolds); peak.contacts = Math.max(peak.contacts, ct.contacts); peak.colors = Math.max(peak.colors, ct.colors); peak.overflow |= ct.overflow;
     const cs = await r.solver.readContactList();
     const byPair = new Map<string, typeof cs>();
     for (const c of cs) { const key = `${c.a}:${c.b}`; const l = byPair.get(key); if (l) l.push(c); else byPair.set(key, [c]); }
@@ -355,6 +402,123 @@ if (want('scenes')) {
     console.log(landingLine('dynamic-dynamic', out.dd, r.dt));
     console.log(landingLine('dynamic-fixed', out.df, r.dt));
   }
+}
+
+// ---- the option (each part stated in the header before its run) ---------------------------------------------------------------
+
+const OPTION = (v: number) => ({ ccd: { minSpeed: v }, ccdDynamic: true });
+
+if (parts.includes('option-drop')) {
+  console.log(`\n### option-drop: the controlled case with ccdDynamic at ccd 1 m/s (${load()})`);
+  for (const ratio of [0.1, 1, 10]) for (const v of [2, 5, 10, 20, 30]) await row(`m_A/m_B ${ratio}, ${v} m/s`, { v, ratio, world: OPTION(1) });
+  for (const ratio of [1, 10]) for (const v of [5, 10, 20]) await row(`stack of 5, m_A/m_B ${ratio}, ${v} m/s`, { v, ratio, stack: 5, world: OPTION(1) });
+  for (const contactMargin of [0.0025, 0.05]) await row(`margin ${contactMargin * 1000} mm, 10 m/s`, { v: 10, ratio: 1, world: OPTION(1), params: { contactMargin } });
+}
+
+if (parts.includes('option-scenes')) {
+  console.log(`\n### option-scenes: deep arrivals per 1,000 landings under ccd and the option (${load()})`);
+  const settings: [string, object, object, object][] = [
+    ['default', {}, {}, {}], ['ccd 4.8 m/s alone', {}, { ccdMinSpeed: 4.8 }, { ccd: true }],
+    ['the option at 4.8 m/s', { ccdDynamic: true }, { ccdMinSpeed: 4.8 }, { ccd: true, ccdDynamic: true }], ['the option at 1 m/s', { ccdDynamic: true }, { ccdMinSpeed: 1 }, OPTION(1)],
+  ];
+  const makers: ((s: (typeof settings)[0]) => Runner | Promise<Runner>)[] = [(s) => simScene('Pyramid', 300, s[1], s[2]), (s) => simScene('Box Pile (4k)', 300, s[1], s[2]), (s) => compoundsScene(600, s[3]), (s) => ragdollScene(600, s[3])];
+  for (const make of makers) for (const setting of settings) {
+    const r = await make(setting);
+    const out = await landings(r);
+    const held = (r.solver as unknown as { skippedSteps: number }).skippedSteps;
+    r.destroy();
+    console.log(`  ${r.name}, ${setting[0]}: peak pairs wanted ${r.peak!.pairs}, manifolds ${r.peak!.manifolds}, points ${r.peak!.contacts}, most colours ${r.peak!.colors}, overflow bits ${r.peak!.overflow}, held steps ${held}`);
+    console.log(landingLine('dynamic-dynamic', out.dd, r.dt));
+    console.log(landingLine('dynamic-fixed', out.df, r.dt));
+  }
+}
+
+if (parts.includes('cost')) {
+  console.log(`\n### cost: Box Pile (4k), steps 1-300, wall clock of the run (${load()})`);
+  const arms: [string, object, object][] = [['A: ccd 1 m/s', {}, { ccdMinSpeed: 1 }], ['A\': ccd 1 m/s', {}, { ccdMinSpeed: 1 }], ['B: the option at 1 m/s', { ccdDynamic: true }, { ccdMinSpeed: 1 }], ['D: no ccd', {}, {}]];
+  const times: number[][] = arms.map(() => []);
+  for (let rep = 0; rep < 8; rep++) for (const [i, [, so, pa]] of arms.entries()) {
+    const r = simScene('Box Pile (4k)', 300, so, pa);
+    await gpu.queue.onSubmittedWorkDone();
+    const t0 = performance.now();
+    for (let k = 1; k <= 300; k++) { r.step(); if (k % 50 === 0) await gpu.queue.onSubmittedWorkDone(); }
+    await gpu.queue.onSubmittedWorkDone();
+    const t = performance.now() - t0;
+    r.destroy();
+    if (rep > 0) times[i].push(t / 300);  // the first round warms the pipelines
+  }
+  const med = times.map((t) => [...t].sort((a, b) => a - b)[t.length >> 1]);
+  arms.forEach(([name], i) => console.log(`  ${name}: median ${f(med[i], 3)} ms a step (${times[i].map((t) => f(t, 3)).join(', ')})`));
+  console.log(`  A' / A ${f(med[1] / med[0], 3)}; B / A ${f(med[2] / med[0], 3)}; A / D ${f(med[0] / med[3], 3)} (${Math.abs(med[1] / med[0] - 1) <= 0.01 ? 'the A / A control is within 1%' : 'the A / A control is NOT within 1%: indicative only'}; ${load()})`);
+}
+
+if (parts.includes('bridge')) {
+  console.log(`\n### bridge: the GPU Bridge, runs of 5 with a body over 2.6 m/s over steps 300-900 (${load()})`);
+  const scene = allScenes3D.find((x) => x.name === 'Bridge')!;
+  const opts = scene.options ?? {};
+  const own = typeof scene.params === 'function' ? scene.params(opts) : scene.params;
+  const base = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
+  const rules: [string, object, object][] = [['default', {}, {}], ['stickByForce', { stickByForce: true }, {}], ['stickByForce, the option at 4.8 m/s', { stickByForce: true, ccdDynamic: true }, { ccdMinSpeed: 4.8 }], ['stickByForce, the option at 1 m/s', { stickByForce: true, ccdDynamic: true }, { ccdMinSpeed: 1 }]];
+  for (const [name, so, pa] of rules) {
+    const fastest: number[] = [];
+    for (let k = 0; k < 5; k++) {
+      const ref = new Solver();
+      scene.build(ref, opts);
+      const dyn = ref.bodies.filter((b) => b.mass > 0);
+      if (k > 0) { const b = dyn[Math.floor((k * dyn.length) / 5)]; b.positionLin[0] += 1e-5; b.initialLin[0] += 1e-5; }
+      const solver = new GpuSolver3D(gpu, ref, { bodyCapacity: ref.bodies.length + 16, capacity: scene.capacity?.(opts), ...so });
+      let most = 0;
+      for (let n = 1; n <= 900; n++) {
+        Object.assign(solver.params, base, pa, { up: REF_UP });
+        solver.step();
+        if (n % 10 !== 0) continue;
+        solver.adapt(await solver.readCounters());
+        if (n < 300) continue;
+        const b = new Float32Array(await solver.readBodies());
+        for (let i = 0; i < ref.bodies.length; i++) if (b[i * BODY_FLOATS + B_SIZE + 3] > 0) most = Math.max(most, Math.hypot(b[i * BODY_FLOATS + B_VEL], b[i * BODY_FLOATS + B_VEL + 1], b[i * BODY_FLOATS + B_VEL + 2]));
+      }
+      solver.destroy();
+      fastest.push(most);
+    }
+    console.log(`  ${name}: ${fastest.filter((x) => x > 2.6).length} of 5 runs with a body over 2.6 m/s; fastest per run ${fastest.map((x) => f(x, 2)).join(', ')} m/s`);
+  }
+}
+
+if (parts.includes('compounds')) {
+  console.log(`\n### compounds: the page's pour of 2,000, 2,400 steps (${load()})`);
+  const ends: Float32Array[] = [];
+  for (const [name, options] of [['the page', {}], ['the page, ccd: true', { ccd: true }], ['the page, ccd: true, ccdDynamic', { ccd: true, ccdDynamic: true }]] as [string, object][]) {
+    const r = await compoundsScene(2400, options);
+    const thrown = new Set<number>();
+    let spin = 0, from: Float32Array | null = null, end = new Float32Array(0);
+    for (let k = 1; k <= 2400; k++) {
+      r.step();
+      if (k % 5 !== 0) continue;
+      await gpu.queue.onSubmittedWorkDone();
+      end = new Float32Array(await r.solver.readBodies());
+      if (k === 1800) from = end;
+      if (k < 600) continue;
+      for (let i = 0; i < end.length / BODY_FLOATS; i++) {
+        const o = i * BODY_FLOATS;
+        if (!(end[o + B_SIZE + 3] > 0)) continue;
+        if (Math.hypot(end[o + B_VEL], end[o + B_VEL + 1], end[o + B_VEL + 2]) > 3) thrown.add(i);
+        spin = Math.max(spin, Math.hypot(end[o + B_ANGVEL], end[o + B_ANGVEL + 1], end[o + B_ANGVEL + 2]));
+      }
+    }
+    let moving = 0, lost = 0;
+    for (let i = 0; i < end.length / BODY_FLOATS; i++) {
+      const o = i * BODY_FLOATS;
+      if (![end[o], end[o + 1], end[o + 2]].every(Number.isFinite) || end[o + 1] < -50) { lost++; continue; }
+      if (Math.hypot(end[o] - from![o], end[o + 1] - from![o + 1], end[o + 2] - from![o + 2]) > 1e-3) moving++;
+    }
+    const held = (r.solver as unknown as { skippedSteps: number }).skippedSteps;
+    r.destroy();
+    ends.push(end);
+    console.log(`  ${name}: thrown (over 3 m/s from step 600) ${thrown.size}; largest spin from 600 ${f(spin, 1)} rad/s; moving over 1 mm in the last 600 steps ${moving}; lost ${lost}; held steps ${held}`);
+  }
+  let differ = 0;
+  for (let i = 0; i < ends[1].length; i++) if (ends[1][i] !== ends[2][i] && !(Number.isNaN(ends[1][i]) && Number.isNaN(ends[2][i]))) differ++;
+  console.log(`  ccd alone against ccd with ccdDynamic at step 2,400: ${differ === 0 ? 'bit for bit equal' : `${differ} of ${ends[1].length} record words differ`}`);
 }
 
 process.exit(0);
