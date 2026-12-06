@@ -86,6 +86,7 @@ The wall clock's extra on steps 20 and 30 and the cap rule's delay are named, no
 
 Reproduce: `node --experimental-transform-types --no-warnings scripts/brick-ring-step-20.ts`.
 
+
 ## 2026-12-06 — The adjacency sort no longer costs the square of a list's length: Brick Ring 110k's adjacency phase falls from 4.5–15.3 ms to 1.3–2.8 ms while the ball holds 387–732 constraints, its quiet slow steps from 30–31 to 1–2, its worst step from 39–42 ms to 27–28 ms; every list comes out in the order it did, and results are bit for bit main's; 23 pins of the compiled module text fail and are not edited (STE-3768, default shader change)
 
 **Default shader change, results unchanged. Roll back by reverting this commit.**
