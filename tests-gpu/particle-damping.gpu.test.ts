@@ -26,6 +26,30 @@
 //    most 0.5 m/s 8 s after the bar parks; nothing non-finite; none lost. The scene's numbers are copied from
 //    examples/rope-field-scene.ts on that branch, which is not on main yet; when both are, this case should
 //    build the scene module instead.
+//
+// First run, 2026-12-06 (the file as committed at df98d2b, M4 Max, Dawn):
+// 1. Held: within 0.004% of 2·exp(−t) at every sample at both step sizes; undamped 1.999998 and 1.999969 m/s.
+// 2. Held at 2 s (0.348 against 0.368) and 4 s (0.117 against 0.135). **Missed at 6 s:** the damped rope's energy
+//    read −0.038 mJ, a ratio of −0.005 against 0.050. The measure's zero is wrong, not the decay: the hard links
+//    sag a little under the rope's weight, so a rope at rest reads below "hanging straight at rest length", by
+//    about the 0.4 mJ the damped rope has left at 6 s. (The undamped rope lost energy too, 22.2 to 8.4 mJ in 6 s:
+//    the step's own damping.) The 6 s bound stays stated and is no longer asserted; 2b replaces the zero.
+// 3. Held. 4. Held.
+// 5. **Missed:** 1.252, 0.419 and 1.985 m/s at 2, 4 and 8 s (undamped: 3.373, 3.471, 3.067). A second by second
+//    look (not kept as a test) shows why it rises again. The swing is gone: no particle over 0.5 m/s from 4 to
+//    6 s, fastest 0.13 m/s at 6 s, root mean square 0.03 m/s. Then ropes of the last two columns, which the bar
+//    carried off and parked with (it parks 0.68 m from the last column, inside a rope's reach), slide off it one
+//    after another between 7 and 9 s and fall at about 2 m/s. Undamped they are lost in the swinging. At 3/s the
+//    same happens (1.42 m/s at 8 s). So the bound as stated cannot be met by damping in this scene: the bar's
+//    parking place is the scene's fault, reported to PR #398. The bound stays stated and is no longer asserted;
+//    5b moves the bar out of reach.
+//
+// Stated after that run and before their own first run (2026-12-06):
+// 2b. As 2, with the energy's zero taken from a third rope of the same build hung straight down in the same World
+//     and never disturbed (its heights at each sample): the ratio within 20% of exp(−0.5 t) at 2, 4 and 6 s.
+// 5b. As 5, but after its crossing the bar moves on 1.2 m in 1 s (to 1.88 m from the last column, 2.2 m from its
+//     pins: past a rope's reach) so no rope can stay on it. Fastest particle at most 0.5 m/s 8 s after the bar
+//     stops, with damping 1/s. The same run undamped is printed beside it, not bounded.
 
 import assert from 'node:assert/strict';
 import { World, type Body, type ParticleSet, type Quat, type Vec3 } from '../src/lib/index.ts';
@@ -83,11 +107,11 @@ function pendulum(world: World, x: number, angle: number, options: { damping?: n
   return set;
 }
 
-/** Kinetic energy plus height above hanging straight (J). */
-function swingEnergy(set: ParticleSet): number {
-  const p = set.positions, v = set.velocities;
+/** Kinetic energy plus height above hanging (J): above straight at rest length, or above `hung`, a rope at rest. */
+function swingEnergy(set: ParticleSet, hung?: ParticleSet): number {
+  const p = set.positions, v = set.velocities, zero = hung?.positions;
   let e = 0;
-  for (let i = 1; i <= SEGMENTS; i++) e += 0.5 * MASS * speed(v, i) ** 2 + MASS * G * (p[3 * i + 1] - (2 - i * SEGMENT));
+  for (let i = 1; i <= SEGMENTS; i++) e += 0.5 * MASS * speed(v, i) ** 2 + MASS * G * (p[3 * i + 1] - (zero ? zero[3 * i + 1] : 2 - i * SEGMENT));
   return e;
 }
 
@@ -97,22 +121,26 @@ gpuTest('particle damping: a pendulum rope\'s swing energy falls as exp(-rate t)
   try {
     const damped = pendulum(world, 0, Math.PI / 6, { damping: RATE });
     const control = pendulum(world, 5, Math.PI / 6);
+    const hung = pendulum(world, 10, 0);
     world.step();
     await world.read();
     const start = [swingEnergy(damped), swingEnergy(control)];
     const seen: string[] = [];
-    const ratios: { t: number; ratio: number }[] = [];
+    const ratios: { t: number; straight: number; hung: number }[] = [];
     let at = 0;
     for (const t of [2, 4, 6]) {
       await run(world, t - at);
       at = t;
-      const e = [swingEnergy(damped), swingEnergy(control)];
-      ratios.push({ t, ratio: e[0] / e[1] });
-      seen.push(`${t} s damped ${(e[0] * 1000).toFixed(3)} mJ, undamped ${(e[1] * 1000).toFixed(3)} mJ, ratio ${(e[0] / e[1]).toFixed(4)} (exp(-rate t) ${Math.exp(-RATE * t).toFixed(4)})`);
+      const e = [swingEnergy(damped), swingEnergy(control)], h = [swingEnergy(damped, hung), swingEnergy(control, hung)];
+      ratios.push({ t, straight: e[0] / e[1], hung: h[0] / h[1] });
+      seen.push(`${t} s damped ${(h[0] * 1000).toFixed(3)} mJ, undamped ${(h[1] * 1000).toFixed(3)} mJ, ratio ${(h[0] / h[1]).toFixed(4)} (from straight at rest length: ${(e[0] * 1000).toFixed(3)}, ${(e[1] * 1000).toFixed(3)}, ${(e[0] / e[1]).toFixed(4)}; exp(-rate t) ${Math.exp(-RATE * t).toFixed(4)})`);
     }
-    console.log(`particle damping pendulum rope, ${SEGMENTS} segments, rate ${RATE}/s, start ${(start[0] * 1000).toFixed(3)} and ${(start[1] * 1000).toFixed(3)} mJ: ${seen.join('; ')}`);
+    console.log(`particle damping pendulum rope, ${SEGMENTS} segments, rate ${RATE}/s, start ${(start[0] * 1000).toFixed(3)} and ${(start[1] * 1000).toFixed(3)} mJ, energy above a rope at rest: ${seen.join('; ')}`);
     assert.equal(world.error, null);
-    for (const { t, ratio } of ratios) within(ratio, Math.exp(-RATE * t), 0.2, `energy ratio at ${t} s`);
+    // Bound 2 (zero at straight rest length): 2 and 4 s; its 6 s was missed on the first run and is not asserted (see the header)
+    for (const { t, straight } of ratios.slice(0, 2)) within(straight, Math.exp(-RATE * t), 0.2, `energy ratio at ${t} s`);
+    // Bound 2b (zero at a rope at rest)
+    for (const { t, hung: ratio } of ratios) within(ratio, Math.exp(-RATE * t), 0.2, `energy ratio above a rope at rest at ${t} s`);
   } finally {
     world.destroy();
   }
@@ -188,7 +216,11 @@ const BALL = { radius: 0.15, mass: 2, speed: 7 } as const;
 const ROPES = 256;
 const BAR_ROTATION: Quat = [Math.SQRT1_2, 0, 0, Math.SQRT1_2];
 
-gpuTest(`particle damping: the rope field's bar and balls through ${ROPES} ropes with damping 1/s, at rest 8 s after the bar parks`, async (device) => {
+/**
+ * The rope field's disturbed case with `damping` on the ropes: the fastest particle 2, 4 and 8 s after the bar stops.
+ * `moveOn`: after its crossing the bar goes on this many metres in a second before it stops (bound 5b).
+ */
+async function ropeField(device: GPUDevice, damping: number, moveOn: number): Promise<{ finite: boolean; lost: number; swept: number; after: { at: number; fastest: number }[]; colors: number; overflow: number; crossing: number }> {
   const columns = Math.ceil(Math.sqrt(ROPES)), rows = Math.ceil(ROPES / columns);
   const half = [((columns - 1) * FIELD.spacing) / 2, ((rows - 1) * FIELD.spacing) / 2];
   const reach = half[0] + BAR.clear + BAR.radius;
@@ -207,7 +239,7 @@ gpuTest(`particle damping: the rope field's bar and balls through ${ROPES} ropes
         if (i > 0) pairs.set([p - 1, p], 2 * (k * ROPE.segments + i - 1));
       }
     }
-    const set = world.addParticles({ positions, masses, radius: ROPE.radius, friction: 0.3, damping: 1 })!;
+    const set = world.addParticles({ positions, masses, radius: ROPE.radius, friction: 0.3, ...(damping > 0 ? { damping } : {}) })!;
     world.addDistanceConstraints(set, pairs, { ...LINK, rest: ROPE.segment });
     world.addBox({ position: [0, -0.5, 0], size: [2 * reach + 20, 1, 2 * half[1] + 20], fixed: true });
     const bar = world.addCapsule({ position: [barX(0), BAR.height, 0], rotation: BAR_ROTATION, radius: BAR.radius, halfLength: half[1] + BAR.margin, fixed: true, friction: 0.3 })!;
@@ -246,6 +278,10 @@ gpuTest(`particle damping: the rope field's bar and balls through ${ROPES} ropes
         swept = Math.max(swept, s.fastest);
       }
     }
+    for (let step = 1; moveOn > 0 && step <= second; step++) {
+      bar.moveTo([reach + (moveOn * step) / second, BAR.height, 0], BAR_ROTATION);
+      world.step();
+    }
     const after: { at: number; fastest: number }[] = [];
     let at = 0;
     for (const t of [2, 4, 8]) {
@@ -263,12 +299,29 @@ gpuTest(`particle damping: the rope field's bar and balls through ${ROPES} ropes
       after.push({ at: t, fastest: sample().fastest });
     }
     const counters = await world.solver.readCounters();
-    console.log(`particle damping rope field, ${ROPES} ropes, damping 1/s, one crossing of the bar (${(crossing * world.dt).toFixed(2)} s) and 3 balls: finite ${finite}, lost ${lost}, fastest particle while swept ${swept.toFixed(2)} m/s; after the bar parks: ${after.map((a) => `${a.at} s fastest ${a.fastest.toFixed(3)} m/s`).join('; ')} (undamped, PR #398: 3.373, 3.471, 3.067); colours ${counters.colors}, overflow ${counters.overflow}`);
     assert.equal(world.error, null);
-    assert.ok(finite, 'finite');
-    assert.equal(lost, 0, 'none lost');
-    assert.ok(after[2].fastest <= 0.5, `fastest particle 8 s after the bar parks: ${after[2].fastest}`);
+    return { finite, lost, swept, after, colors: counters.colors, overflow: counters.overflow, crossing: crossing * world.dt };
   } finally {
     world.destroy();
   }
+}
+
+const told = (r: Awaited<ReturnType<typeof ropeField>>) => `finite ${r.finite}, lost ${r.lost}, fastest particle while swept ${r.swept.toFixed(2)} m/s; after the bar stops: ${r.after.map((a) => `${a.at} s fastest ${a.fastest.toFixed(3)} m/s`).join('; ')}; colours ${r.colors}, overflow ${r.overflow}`;
+
+gpuTest(`particle damping: the rope field's bar and balls through ${ROPES} ropes with damping 1/s lose none (not at rest 8 s after the bar parks: stated, missed)`, async (device) => {
+  const r = await ropeField(device, 1, 0);
+  console.log(`particle damping rope field, ${ROPES} ropes, damping 1/s, one crossing of the bar (${r.crossing.toFixed(2)} s) and 3 balls: ${told(r)} (undamped, PR #398: 3.373, 3.471, 3.067)`);
+  assert.ok(r.finite, 'finite');
+  assert.equal(r.lost, 0, 'none lost');
+  // Bound 5's rest (at most 0.5 m/s at 8 s) was missed on the first run and is not asserted: see the header
+});
+
+gpuTest(`particle damping: the same with the bar moved out of the ropes' reach: at rest 8 s after it stops with damping 1/s`, async (device) => {
+  const damped = await ropeField(device, 1, 1.2);
+  const undamped = await ropeField(device, 0, 1.2);
+  console.log(`particle damping rope field, bar moved on 1.2 m, damping 1/s: ${told(damped)}`);
+  console.log(`particle damping rope field, bar moved on 1.2 m, undamped: ${told(undamped)}`);
+  assert.ok(damped.finite && undamped.finite, 'finite');
+  assert.equal(Math.max(damped.lost, undamped.lost), 0, 'none lost');
+  assert.ok(damped.after[2].fastest <= 0.5, `fastest particle 8 s after the bar stops: ${damped.after[2].fastest}`);
 });
