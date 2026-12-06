@@ -41,6 +41,10 @@
 // C5. The largest count (4,096 ropes, 131,072 segments), thick ropes with contact, one whole crossing of the bar
 //     with three balls thrown, read every 12 steps: every particle finite, none lost, no overflow, the longest
 //     rope's stretch at most 6%. Pairs, colours and the wall time a step over the crossing are printed.
+//
+// C5's first run, 2026-12-06 (the file as committed at c056a83): held. Stretch at most 3.52%, none lost, no
+// overflow; at most 45,751 pairs and 9 colours; 14.5 ms a step of wall time with the reads, on a loaded machine
+// (1-minute load average 52 before, 71 after), so not a cost figure.
 
 import assert from 'node:assert/strict';
 import { buildRopeField, COUNTS, crossingSeconds, FIELD, particleAt, pinAt, PRESETS, ROPE, ROPE_LENGTH, ROPE_PARTICLES, type RopeField, THICK, worldOptions } from '../examples/rope-field-scene.ts';
