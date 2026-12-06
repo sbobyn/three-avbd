@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4] [brick5] [push]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4] [brick5] [push] [push2]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -296,6 +296,31 @@
 //              μ Σλ_n for at least the first 20 steps while Σλ_n is within 5% of the weight from step 5: a friction
 //              row whose penalty starts lower or grows slower against a large fixed body. If the normal force is
 //              the low one instead, or the 4 m width is the factor, these miss and the trace says which.
+//
+// `push` outcome (2026-12-06, GPU, load 27-49). The floor is not the factor: every floor with its top at y = 0 reads
+// 392.299 (box at the middle) or 392.361 mm (−3.79%, −3.77%), every floor with its top at y = 100.5 reads
+// 727.795-727.875 mm (+78.49 to +78.51%), stopping at step 45 against 25. "The 600 m length is the factor": MISSED;
+// "the height changes any reading by under 1%": MISSED (it is the whole of it); the start place: held (0.02%). The
+// trace: at y = 100.5 the box has NO contact in step 1 (it falls 2.722 mm, a free step: built at 100.65 in f32 it is
+// not touching), 4 contacts from step 2 with Σλ_n 1.973 × its weight in that step, and from there Σλ_n within 1% of
+// the weight and the friction force at 1.000 × μΣλ_n in every step, yet it loses 0.0425 m/s a step (2.55 m/s², 0.52
+// of μg); its tangential penalty is 318 from step 2 (3.3 × m/dt², m/dt² = 97.2). At y = 0 there are 4 contacts in step 1,
+// the tangential penalty stays 1.00 and the box loses 0.0818 m/s a step (μg). "Friction under 0.9 of μΣλ_n for 20
+// steps": MISSED (the reported force is at the cone; the motion does not follow it). This is STE-3763's ramp (the
+// 2026-12-05 section "Where the GPU's slow sliding friction lives": 3.3 × m/dt², long at 10 iterations), reached here by
+// a fresh contact that begins one free step late, which that section's fresh slide (overlapping from step 1) did not.
+//
+// Added 2026-12-06 after `push` ran, before `push2` ran:
+//   push2      the same box and floor (40×1×40), the default rule; the distance from the first step with a contact
+//              to the stop, against Coulomb for the speed at that step.
+//              Predicted: (a, about 85%) top at y = 0 and the box built 1 µm above it: first contact at step 2,
+//              tangential penalty over 100, over +50%. (b, about 85%) top at y = 100.5 and the box built 0.1 mm into
+//              it: contacts in step 1, tangential penalty at most 2, within 5% of Coulomb. (c, about 65%) top at
+//              100.5 as built, at 20 and at 50 iterations: 50 within 10% of Coulomb and 20 between that and the 10's
+//              (the row's force is at the cone, the 10-iteration solve does not reach it against the penalty's
+//              stiffness). (d, about 75%) as built at 100.5 with `frictionPenaltyReset` (STE-3763's opt-in): within
+//              6% of Coulomb. (e, about 60%) top at 0, dropped from 10 mm with 2 m/s: over +50% (any landing that
+//              slides).
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -317,7 +342,7 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4', 'brick5', 'push'];
+const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4', 'brick5', 'push', 'push2'];
 if ((parts.length === 0 || parts.some((p) => gpuParts.includes(p))) && (skip || !device)) { console.log(`skipped: ${skip}`); process.exit(0); }
 const gpu = device!;
 
@@ -794,6 +819,38 @@ if (want('push')) {
     const r = await run(size, top, x0, true);
     console.log(`  trace, floor ${size.join('×')} m, top at y ${top}, box at x ${x0}: stops at step ${r.stop}, ${f(r.d * 1000, 3)} mm\n${r.lines.join('\n')}`);
   }
+}
+
+// ---- the fresh push that begins a step late (stated in the header before its run) -------------------------------------------
+
+if (want('push2')) {
+  const G = 9.81, MU = 0.5, SIDE = 0.3, V = 2;
+  const run = async (top: number, lift: number, extra: object) => {
+    const world = await World.create({ device: gpu, maxBodies: 8, sleep: false, dt: 1 / 60, iterations: 10, gravity: [0, -G, 0], ...extra });
+    world.addBox({ size: [40, 1, 40], position: [0, top - 0.5, 0], fixed: true, friction: MU });
+    const box = world.addBox({ size: [SIDE, SIDE, SIDE], position: [-10, top + SIDE / 2 + lift, 0], friction: MU, velocity: [V, 0, 0] })!;
+    await world.read();
+    let stop = 0, first = 0, x1 = NaN, v1 = NaN, pen = 0;
+    for (let k = 1; k <= 600 && !stop; k++) {
+      const x = box.position[0], v = box.velocity[0];
+      world.step();
+      await world.read();
+      const cs = await world.solver.readContactList();
+      if (!first && cs.length) { first = k; x1 = x; v1 = v; }
+      pen = Math.max(pen, ...cs.map((c) => Math.max(c.pen[1], c.pen[2])));
+      if (box.velocity[0] < 1e-3) stop = k;
+    }
+    const d = box.position[0] - x1, coulomb = (v1 * v1) / (2 * MU * G);
+    world.destroy();
+    return `first contact in step ${first} (at ${f(v1, 3)} m/s), stops at step ${stop}, ${f(d * 1000, 3)} mm from the start of that step against Coulomb's ${f(coulomb * 1000, 3)} (${d >= coulomb ? '+' : ''}${f((d / coulomb - 1) * 100, 2)}%), largest tangential penalty ${pen.toExponential(2)}`;
+  };
+  console.log(`\n### push2 (${load()})`);
+  const cases: [string, number, number, object][] = [
+    ['top at 0, as built', 0, 0, {}], ['(a) top at 0, built 1 µm above', 0, 1e-6, {}], ['top at 100.5, as built', 100.5, 0, {}], ['(b) top at 100.5, built 0.1 mm into it', 100.5, -1e-4, {}],
+    ['(c) top at 100.5, as built, 20 iterations', 100.5, 0, { iterations: 20 }], ['(c) top at 100.5, as built, 50 iterations', 100.5, 0, { iterations: 50 }],
+    ['(d) top at 100.5, as built, frictionPenaltyReset', 100.5, 0, { frictionPenaltyReset: true }], ['(e) top at 0, dropped from 10 mm', 0, 0.01, {}], ['(e) top at 0, dropped from 10 mm, frictionPenaltyReset', 0, 0.01, { frictionPenaltyReset: true }],
+  ];
+  for (const [name, top, lift, extra] of cases) console.log(`  ${name}: ${await run(top, lift, extra)}`);
 }
 
 process.exit(0);
