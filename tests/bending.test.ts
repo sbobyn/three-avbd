@@ -81,7 +81,8 @@ const modules = (log: string[]) => log.filter((l) => l.startsWith('module ')).ma
 /** tests/cloth-strain-limit.test.ts's scenario: a painted 6 × 6 plane (stretch, cross springs, two pins), stepped, repainted, disabled and enabled, stepped. */
 async function scenario(options: object, worldOptions: object = {}) {
   const { device, log, writes } = loggingDevice();
-  const world = await World.create({ device, maxBodies: 4, maxParticles: 128, ...worldOptions });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device, maxBodies: 4, maxParticles: 128, ...worldOptions });
   world.addBox({ size: [4, 0.2, 4], position: [0, -1, 0], fixed: true });
   const g = new THREE.PlaneGeometry(1, 1, 5, 5);
   const paint = Float32Array.from({ length: 36 }, (_, v) => (v % 6 < 3 ? 0.5 : 1));

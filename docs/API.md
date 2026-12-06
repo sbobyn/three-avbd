@@ -63,7 +63,7 @@ flowchart TD
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   Solve -. "ccd on, 2026-12-04 STE-3732 (branch ste-3732-ccd-impulse): the CCD touching pass adds speculative pushes to pending sets (eighth storage binding), carried until the begin takes them" .-> Events
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
-  Solve -. "ccd on and WorldOptions.ccdTurnCompounds, 2026-12-05 STE-3746 (branch ste-3746-compound-turn): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
+  Solve -. "ccd on (unless WorldOptions.ccdTurnCompounds is false; opt-in 2026-12-05 STE-3746, part of ccd since 2026-12-06, branch ste-3746-ccd-includes-compounds): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
@@ -412,7 +412,7 @@ flowchart TD
   `clashFallback: 'parallel'` compiles every solve module and the particle primal (last, after the step-start-arms
   rewrite) through [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts): `clashingColor` never says a
   colour is serial, and the colours' dispatch arguments are their buckets'. Without it every module is unchanged, and
-  it adds no buffer, binding or pass ([Clashing-colour fallback](#clashing-colour-fallback-opt-in--2026-12-05-ste-3768)).
+  it adds no buffer, binding or pass. Since 2026-12-06 `'parallel'` is the default and `'serial'` the option ([Clashing-colour fallback](#clashing-colour-fallback-opt-in--2026-12-05-ste-3768)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -1225,7 +1225,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
-| `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). |
+| `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). Added 2026-12-06: `stickSlipLimitWGSL`, the opt-in `stickSlipLimit` beside it (the bit is also cleared when the anchors are that far apart along the plane; one line of the dual; `tests/stick-slip-limit.test.ts`, `tests-gpu/stick-slip-limit.gpu.test.ts`). |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -2623,10 +2623,42 @@ the step start: the safety runs".
 ### Clashing-colour fallback (opt-in) — 2026-12-05, STE-3768
 
 ```ts
-const world = await World.create({ device, maxBodies, clashFallback: 'parallel' }); // default 'serial'
-// on the solver: new GpuSolver3D(device, ref, { clashFallback: 'parallel' }); fixed at construction
-// the playground: index.html?clashFallback=parallel
+const world = await World.create({ device, maxBodies, clashFallback: 'serial' }); // default 'parallel' since 2026-12-06
+// on the solver: new GpuSolver3D(device, ref, { clashFallback: 'serial' }); fixed at construction
+// the playground: index.html?clashFallback=serial
 ```
+
+**Default change, 2026-12-06 (STE-3768; source `main` at `f4fbcd9` plus the `ste-3768-parallel-default-flip` branch):
+`'parallel'` is the default** of `GpuSolver3D`, `World.create` and the playground. It was `'serial'` from STE-2858
+(2026-10-22) until then. The way back: pass `clashFallback: 'serial'`, or revert the one commit that made the change.
+The lead's ruling on the measurement (FINDINGS 2026-12-06): nothing catastrophic in 12 of 13 shipped and reference
+scenes over 1,800 steps and body-against-body depth no deeper than serial's; the flag pole page's growing swing is that
+scene's own instability, which `'parallel'` lands on more often, so that page stays on `'serial'`.
+
+What stays `'serial'` without being asked, because its contract is a run that repeats:
+
+| Where | How | Test |
+|---|---|---|
+| The picture scenes (Starry Night, Mona Lisa Tower) | `createGpuSim3D` passes `'serial'` for a scene with its own `capacity`, unless the caller's solver options say otherwise; `tools/painting-preview.ts` states it | [`clash-fallback-default.test.ts`](../tests/clash-fallback-default.test.ts) |
+| The harness backends (`avbd-gpu-3d`, `avbd-world-3d`) | [`backend.ts`](../src/harness/backend.ts) passes `'serial'` | the same |
+| `tools/determinism.ts`, `tools/world-determinism.ts` | each passes `'serial'` | the same |
+| The flag pole page | the scene's World options (`WORLD`, `examples/flag-pole-scene.ts`) hold `'serial'` (its open instability), and the page's caption says so | the same |
+| A custom solve module (`shaders.solve`) | the default stays `'serial'`, since `'parallel'` is refused with one | the same |
+
+Not kept on `'serial'`, and why:
+- **`World.save` / `restore`.** The setting is fixed at construction, so a restore cannot choose it. A snapshot now
+  records the saved World's value (`header.world.clashFallback`; absent in a snapshot saved before 2026-12-06, which
+  was `'serial'` unless asked otherwise). It is **not checked**: the rule of the other options fixed at construction
+  and outside the fingerprint (`stepStartArms`, `stickByForce`), so a snapshot restores into a World with either
+  setting and continues with that World's ([`clash-fallback-snapshot.gpu.test.ts`](../tests-gpu/clash-fallback-snapshot.gpu.test.ts)).
+  The "bit-identical on the same device" resume of "Save and restore" now needs `clashFallback: 'serial'` on both
+  Worlds, or a run that leaves no body pending.
+- **`rotatingCompaction`.** Its "a run is the same every time" says its priority depends on the step number alone; it
+  adds no variation of its own. With `'parallel'` a run with pending bodies still varies.
+- **The scene spec, `describe()` and `World.load`** (lead's ruling, 2026-12-06). A spec records no solver setting (dt,
+  iterations, tuning), and `clashFallback` is one, like `stepStartArms` and `stickByForce`: no key, no spec version.
+  `World.load` takes the World's default exactly as `World.create` does, now `'parallel'`. **A loaded scene is
+  repeatable only with `clashFallback: 'serial'` in the load options**, or in a run that leaves no body pending.
 
 Source: `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch (2026-12-05):
 [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts), `GpuSolverOptions.clashFallback`
@@ -2638,22 +2670,22 @@ Source: `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch (2026-12-0
 How a colour holding pending bodies is solved. A pending body is one the Jones-Plassmann colouring left sharing a
 colour with a neighbour: its rounds ran out, or no colour was free under the cap.
 
-- **`'serial'` (default, STE-2858).** The colour runs in one workgroup, its chunks one after another in a fixed order.
+- **`'serial'` (STE-2858; the default until 2026-12-06).** The colour runs in one workgroup, its chunks one after another in a fixed order.
   Repeatable. Its cost grows with the colour's size, not with the pending bodies: one pending body in a colour of
   40,000 bodies serialises about 1,300 chunks an iteration.
-- **`'parallel'` (opt-in).** The colour is launched and solved like any other, as before STE-2858: its bucket's
+- **`'parallel'` (the default since 2026-12-06).** The colour is launched and solved like any other, as before STE-2858: its bucket's
   parallel workgroups, no chunk loop, no storage barriers between chunks. It covers the rigid primal, the sparse tail
   (`fuseSparseColors`), the particle colours and the direct variants (`directPrimal`). Nothing stays serial.
 - How it is made: a text rewrite of `clashingColor` in the solve and particle modules (last in the chain, after
   `stepStartArmsWGSL`; the native-sensor and direct variants are built from the rewritten text), and the colours'
   dispatch arguments written as their buckets'. The rewrite throws unless it finds its text once.
-- Off (absent or `'serial'`), the modules are the default's byte for byte
+- With `'serial'`, the modules are what they were before the option existed, byte for byte
   ([`clash-parallel-variant.test.ts`](../tests/clash-parallel-variant.test.ts) pins them against `main` at `3ba2acc`).
   No buffer, binding or pass is added. Refused with a custom solve module. Other values are refused; `'chunks'` is
   reserved for draft PR #373.
 - With `directPrimal`, a readback that reports pending bodies still drops the direct counts, so those steps are
   encoded indirectly, as with `'serial'`.
-- Not in the World's snapshot fingerprint.
+- Not in the World's snapshot fingerprint (recorded in the snapshot since 2026-12-06, not checked: above).
 - Checked in [`clash-parallel.gpu.test.ts`](../tests-gpu/clash-parallel.gpu.test.ts): with forced pending bodies the
   state stays finite (joints, particles, the wall smash, indirect and direct), and it equals the default bit for bit
   where nothing is pending or where clashing neighbours share a workgroup.
@@ -2665,6 +2697,12 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
     difference in energy or speed that separates the builds; it has no body-against-body depth measure.
   - Do not use it where a run must replay (determinism tests, picture scenes, snapshots compared bit for bit).
   - M4 Max only; unmeasured on an M1 or a GTX 1080 and in a browser.
+  - **Not the default** (2026-12-06, `scripts/clash-parallel-safety.ts`, source `ste-3768-parallel-default` from `main`
+    at `8a6fa99`). Over 1,800 steps 12 of 13 shipped and reference scenes stayed within their bounds against serial
+    (no NaN, nothing through the ground, body-against-body depth from the solver's contact records no deeper than
+    serial's). On the flag pole page parallel's flag ends swinging, and gains energy with no ball thrown, where
+    serial's hangs still; a serial run nudged by 1 µm does the same in 2 runs of 12. FINDINGS 2026-12-06 "Is
+    `clashFallback: 'parallel'` safe as the default?".
 
 ### Release sliding anchors (opt-in) — 2026-12-05, STE-3764
 
@@ -2845,6 +2883,42 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-05 "`stickByForce` on the GPU"). No co
     - The 976 J sample is one of #360's energy-gaining spin events. With `stepStartArms` as well, none gains energy.
     - Over three seeds the option has fewer compounds gaining over 1 J in a step (16, 3, 8 against 24, 18, 14).
     - Each compound moves slower with the option: median body speed 0.12–0.13 mm/s against 0.69–0.72 mm/s.
+
+### Stick slip limit (opt-in beside `stickByForce`, reference and GPU) — 2026-12-06, STE-3767
+
+```ts
+const world = await World.create({ device, maxBodies, stickByForce: true, stickSlipLimit: 0.003 }); // metres
+// on the solver: new GpuSolver3D(device, ref, { stickByForce: true, stickSlipLimit: 0.003 }); fixed at construction
+// in the reference: solver.stickByForce = true; solver.stickSlipLimit = 0.003; // Infinity (default) is stickByForce as merged
+```
+
+Source: `main` at `b63697c` plus the `ste-3767-stick-by-force-default` branch:
+[`manifold.ts`](../src/avbd3d/ref/manifold.ts) (`updateDual`), [`solver.ts`](../src/avbd3d/ref/solver.ts)
+(`Solver.stickSlipLimit`), [`wgsl-stick-by-force.ts`](../src/avbd3d/gpu/wgsl-stick-by-force.ts)
+(`stickSlipLimitWGSL`), applied after `stickByForceSolveWGSL` in [`solver.ts`](../src/avbd3d/gpu/solver.ts) and
+[`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts); `GpuSolverOptions.stickSlipLimit`,
+`WorldOptions.stickSlipLimit` ([`world.ts`](../src/lib/world.ts)). Not a default, and `stickByForce: true` alone is
+unchanged. Measured on an M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-06 "`stickByForce` as a default").
+
+- **Why.** `stickByForce` keeps a contact's anchors while its force is inside the cone, however far apart the anchors
+  have come. On landings and in piles that sometimes throws a body: the playground Pyramid's brick thrown 50–230 mm
+  on the GPU, and the reference Bridge dropping 3 boxes off the deck in 14 of 20 runs against none by default.
+- **What it does.** After the force test, the bit is also cleared when the anchors are at or over the limit apart
+  along the contact plane (|C_t + α·C0_t| ≥ limit, the dual's own linearised error). The contact then takes fresh
+  anchors the next step, as an unstuck contact does. Nothing else changes.
+- **Default path.** Absent (or `Infinity` in the reference), every module is `stickByForce`'s text and the reference
+  runs `stickByForce` bit for bit. With a limit, one line of the solve module's dual changes; no buffer, binding,
+  layout or pass is added (`tests/stick-slip-limit.test.ts`). Refused without `stickByForce`, and unless a positive
+  finite number.
+- **Measured** (3 mm unless said; FINDINGS for the tables).
+  - A seeded step agrees with the reference with the same limit in both (`tests-gpu/stick-slip-limit.gpu.test.ts`).
+  - It keeps `stickByForce`'s creep fixes: slopes, stop distances and the moves after a stop are the option's own;
+    the reference's slab on 12° holds (−0.087 mm over 1,200 steps; 1.196 mm by default).
+  - The GPU Pyramid's thrown brick is gone at 3 mm (largest 26–28 mm in 5 of 5 runs, as the default's), not at 10 mm.
+  - The reference Bridge: late departures in 3 of 20 runs at 10 mm and 3 mm and 1 of 20 at 1 mm, against 14 with
+    `stickByForce` alone and 0 by default. It reduces that fault and does not remove it.
+- **Limits.** Only 10, 3 and 1 mm were tried, and 1 mm only in the reference. Not measured on SDF contacts. No M1 or
+  GTX 1080 figures.
 
 ### Island sleeping (opt-in) — 2026-12-03, STE-3332
 
@@ -3726,7 +3800,15 @@ world.update(frameSeconds);
   freed at removal, from the next step. Throws without a particle region. `ParticleSet`: `count`,
   `radius`, `friction`, `alive`, `slot(i)` (its GPU body-buffer slot), `positions` and
   `velocities` (copies), `isPinned(i)`, `pin(i)`, `unpin(i, mass?)`, `remove()` (its constraints
-  and attachments go with it). `world.particleSets` lists them.
+  and attachments go with it). `world.particleSets` lists them. `set.friction = f` (2026-12-06, STE-3658,
+  source branch `ste-3658-tet-setters` from `main` at `8a6fa99`) changes every particle's friction while the set
+  lives, checked as `addParticles` checks it (finite, at least 0; a throw changes nothing): contacts found from the
+  next step use it (one word of each particle's record, `pos.w`, as the solver reads it each step).
+  `world.describe()` states the value it has; a snapshot restores into a World whose set has the same value (the
+  fingerprint holds it). `tests-gpu/tet-setters.gpu.test.ts` (F), M4 Max only: nine particles on a 30° slope of
+  friction 1 move 1.4 mm in 1 s at f = 1 and 2.47 m at f = 0 (free slide 2.45 m); set before or after the set is
+  placed, the state after 120 steps is bit for bit that of a set made with the value; set on a held set, the
+  particles slide from the next step.
 - `world.addDistanceConstraints(set, pairs, { stiffness, rest? })`, pairs `[i, j]` each or
   flat, or `world.addDistanceConstraints([[endA, endB], ...], options)` with ends `{ set, index }`,
   `{ body, anchor? }` (body-local) or `{ point }` (world), at least one end of each a particle.
@@ -3942,8 +4024,51 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   reference to 6.4e-8 m (bound 1e-6 m); a one-tet oscillator's added damping ratio is backward Euler's within 0.14%
   (bound 1%); a translating cube moves as the undamped one to 3.3e-7 m.
 - `TetElements`: `count`, `youngs`, `poisson`, `mu`, `lambda`, `damping`, `holding`, `enabled`, `setEnabled(on)`,
-  `remove()`; removed with its set. Exported as a type only. `world.describe()` reports tets as a gap (no scene
-  spec element yet).
+  `setMaterial(material)`, `remove()`; removed with its set. Exported as a type only. `world.describe()` reports
+  tets as a gap (no scene spec element yet).
+- `tets.setMaterial({ youngs?, poisson?, damping? })` (2026-12-06, STE-3658; source branch `ste-3658-tet-setters`
+  from `main` at `8a6fa99`; `tests-gpu/tet-setters.gpu.test.ts`, `tests/tet-setters.test.ts`; M4 Max only):
+  change the material of every tet of the handle while the World runs. Each value is checked as `addTets` checks it
+  (the same check, `checkTetMaterial`, and the same messages under `TetElements.setMaterial:`); one left out keeps
+  its value; a throw changes nothing. It writes three words of each tet's record (μ, λ, β) and nothing else: a tet
+  holds no solver state, so the rest shape, positions and velocities stand and the tets act with the new material
+  from the next step. `youngs`, `poisson`, `mu`, `lambda` and `damping` then read the new values. Tets not placed
+  yet are placed with them.
+  - **Equal to tets made with the material.** Measured: a hanging 3 × 3 × 3 cube made with E 1e5 Pa, ν 0.3 and set
+    to E 3e4 Pa, ν 0.4 (and to that with β 2 ms) before it is placed, once placed (`flushCommands`), or after 30
+    steps at rest, has after 120 steps the state, bit for bit, of a cube made with that material (hashes `56510424`
+    and `6fa32740`; left at the first material, `38d76992`).
+  - **Damping from 0 to above 0 on a live World.** The damping rows are compiled only once a damped tet exists
+    (`addTets`' rule, unchanged: a World with no damped tet compiles and runs the shaders it did). If they are not
+    compiled yet, `setMaterial` with β above 0 compiles them at the call, synchronously, as the first damped
+    `addTets` does: one particle-primal compile, once a World, so expect a pause of a shader compile at that call
+    (not measured). A World that cannot compile them throws at the call and nothing changes. From the next step
+    the tets are damped. The rows stay compiled when β returns to 0 (β 0 in them steps as the undamped rows do).
+    Measured: a cube stepped 60 times without the rows, then set to β 5 ms, has after 240 more steps the state,
+    bit for bit, of a cube that had the rows from the start with β 0 until step 60 (`4fa97ff8`; never damped:
+    `9b981ece`). A bound stated first for this, the damped cube's fastest particle at most half the undamped
+    one's after 240 steps, **missed**: 2.2e-7 against 1.7e-7 m/s, both round-off, because the cube has settled by
+    then either way; it is recorded in the test's header and no longer asserted.
+  - **Save and restore.** The snapshot's joint records hold the changed μ, λ and β and its body records the
+    changed friction, and the fingerprint holds the handles' values: it restores into a World whose tets and sets
+    were set the same way, and resumes bit for bit (`6fa32740`); a World left at the first material or friction
+    refuses it (`World.SnapshotError`).
+  - **Cost** (2026-12-06, the same branch; `tests-gpu/tet-setters-writes.gpu.test.ts`, bound stated and committed
+    before the batched code): one `setMaterial` call writes its tets' records again whole (the World holds every
+    word; a tet record holds nothing the solver writes), one `writeBuffer` call a run of consecutive slots, so one
+    call for a body whose tets were placed together. One friction change is one 16-byte `writeBuffer` and one
+    submission of a small compute pass that sets the word in every record of the set (the friction shares its vec4
+    with the position the solver writes, so those records cannot be written whole from the host); the pass is
+    compiled at the first friction change and binds the body buffer and one uniform. In the jelly pour scene at
+    512 cubes, one application of both to every cube is 512 + 512 calls, where a write a word was 207,360 +
+    32,768. Wall time of that application on the M4 Max, median of 5, other workers on the GPU: 490 ms before
+    (load average 14); after, 38 ms (load 13) and 108 ms (load 24) in two runs. The states of (A) to (G) above
+    are the same hashes.
+  - Not live: a tet's rest shape, a particle's radius and mass (`unpin(i, mass)` aside), and the World's
+    `particlePairMarginFraction`.
+- `TET_ATTRIBUTES` (2026-12-06, on the main entry): the names of the attributes a `TetMesh`'s geometry carries
+  (`slot`, `ring0`, `ring1`: each surface vertex's particle slot and its ring's), for a page that adds attributes
+  or materials of its own to one.
 - `latticeTets(nx, ny, nz, cell) → { positions, tets }` meshes a box (5 tets a cell, alternating, conforming);
   any other mesh is `{ positions, tets }` of your own (no tetrahedraliser).
 - Validated against the CPU reference's `TetElement` on Dawn: single steps of a deformed cube with one tet
@@ -4868,6 +4993,15 @@ flowchart LR
   steps, `ADAPT_EVERY`), never poses. Not render-verified: nobody has viewed it in a browser. Measurements, the
   4-part-pair truncation and the thin-part tunnelling the furniture is sized around: [FINDINGS](FINDINGS.md)
   "Compounds page".
+- **The page's options (STE-3765, 2026-12-06; `main` at `b63697c` plus the `ste-3765-compounds-page-options`
+  branch):** the page passes `stepStartArms: true` and `stickByForce: true` to `World.create` (`PAGE_OPTIONS` in
+  `examples/compounds-scene.ts`; both stay off by default in the library, and `worldOptions` holds neither).
+  `compounds.html?stepStartArms=0` or `?stickByForce=0` turns one off for comparison (`pageOptions`; `1`, `true`
+  and `on` are on, any other value off). Checked in
+  [`compounds-page-options.gpu.test.ts`](../tests-gpu/compounds-page-options.gpu.test.ts) against the same pour
+  without them (M4 Max, headless Dawn): none lost, largest spin 6.7 rad/s against 28.4, 566 compounds moving more
+  than 1 mm in the last 10 s of 40 against 1,872. Not at rest, and not seen in a browser.
+  [FINDINGS](FINDINGS.md) 2026-12-06 "The compounds page runs `stepStartArms` and `stickByForce`".
 
 ### Compound hull parts (WC-10, 2026-12-04, STE-3343)
 
@@ -5132,8 +5266,8 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - two dynamic bodies;
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
-      boxes and hulls against fixed bodies they have contacts with, since the turn check (STE-3746, below), and with
-      `ccdTurnCompounds` compounds too. Since
+      boxes, hulls and (since 2026-12-06; not with `ccdTurnCompounds: false`) compounds against fixed bodies they
+      have contacts with, since the turn check (STE-3746, below). Since
       STE-3746 step 1 a body whose turn alone brings it over `minSpeed` gets that pad (turning movers, below).
   - Fast bodies still collide with each other as before, discretely.
 - **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
@@ -5197,9 +5331,18 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   `makeCcdTurnWGSL(hulls, compounds)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts), `GpuSolverOptions` and
   `WorldOptions` `ccdTurnCompounds`; tests in
   [`tests-gpu/ccd-turn-compounds.gpu.test.ts`](../tests-gpu/ccd-turn-compounds.gpu.test.ts) and
-  [`tests/ccd-turn-compounds-variant.test.ts`](../tests/ccd-turn-compounds-variant.test.ts)). Opt-in, boolean, default
-  off, fixed at construction. It has no effect while `ccd` is off. As for `stepStartArms`, it is not part of what a
+  [`tests/ccd-turn-compounds-variant.test.ts`](../tests/ccd-turn-compounds-variant.test.ts)). Boolean, fixed at
+  construction. It has no effect while `ccd` is off. As for `stepStartArms`, it is not part of what a
   snapshot checks: a snapshot restores into a World with either setting and continues with that World's.
+  - **Default: follows `ccd`, since 2026-12-06** (the owner's decision; `main` at `b63697c` plus the
+    `ste-3746-ccd-includes-compounds` branch; opt-in and default off from 2026-12-05 until then). Absent, a World
+    or `GpuSolver3D` with `ccd` on runs the compound turn check; `ccdTurnCompounds: false` leaves compounds out, which
+    is what `ccd` ran before. With `ccd` off (the library default) no turn module is made either way: the same
+    shaders byte for byte and the same results bit for bit as before
+    ([`ccd-includes-compounds.gpu.test.ts`](../tests-gpu/ccd-includes-compounds.gpu.test.ts),
+    [`ccd-includes-compounds.test.ts`](../tests/ccd-includes-compounds.test.ts)). A `ccd` scene without compounds
+    compiles the compound text but steps bit for bit as with `false`. An existing `ccd` scene that holds compounds
+    changes. [FINDINGS](FINDINGS.md) 2026-12-06 "`ccd` covers compounds".
   - The turn check's gate and plane are as above; a dynamic compound now passes the gate too. Every part's points are
     tested against every fixed-body manifold the compound has: a box part's 8 corners, a hull part's vertices, a
     sphere's centre and a capsule's two end centres less the radius. The push and the velocity change are the turn
@@ -6137,6 +6280,12 @@ contact watch's buffers already had `COPY_SRC`). The format stays version 2 (hea
   them too. Restore keeps those (refusing if one is missing) with their saved removal steps. Lifetime
   IDs are carried because a World built by the same code allocates the same IDs. The fingerprint adds
   each body's `reportContacts`.
+  - **The events section is written in one form** (2026-12-06, STE-3772; `ContactWatch.canonicalEvents`, source
+    `src/lib/contacts.ts`). The steps append events with an atomic counter, so two events of one step are stored in
+    either order by thread timing, and records already read stay in the buffer. `World.save` puts the unread
+    records in order (step, type, bodies) and zeroes the records past them, which nothing reads. No format or
+    version change; older snapshots restore as before. The order events of one step are given to listeners in is
+    still the buffer's (compare them as sorted lists).
 - **Resume test** (`tests-gpu/world-snapshot.gpu.test.ts`, twice: fixed storage with a body pool, and
   adaptive storage with sleep): a ground, a fixed sensor gate reporting contacts, a platform moved by
   `moveTo`, 8 boxes (half reporting) with a standing force on one, and, with the pool, 4 leases with

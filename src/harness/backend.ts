@@ -177,7 +177,8 @@ export const avbdGpu3D: BackendFactory = {
     const particles = spec.particles?.length ?? 0;
     const bodyCapacity = particles ? Math.ceil((n + headroom) / COLOR_WG) * COLOR_WG + particles : n + headroom;
     const targets = spec.targets ?? [];
-    const solver = new GpuSolver3D(device, ref, { bodyCapacity, capacity, bodyBuffer: host?.bodyBuffer, ...(targets.length ? { maxTargets: targets.length } : {}) });
+    // Backends are a fixed, repeatable-run contract (docs/BACKEND_CONTRACT.md): clashing colours stay serial (STE-3768)
+    const solver = new GpuSolver3D(device, ref, { clashFallback: 'serial', bodyCapacity, capacity, bodyBuffer: host?.bodyBuffer, ...(targets.length ? { maxTargets: targets.length } : {}) });
     if (targets.length) {
       try {
         // Static targets: the spec's poses, written once. The elements are the reference's last
@@ -287,7 +288,8 @@ export const avbdWorld3D: BackendFactory = {
     const device = host?.device;
     if (!device) throw new Error(`${this.id}: needs a GPU device from the host`);
     if (host.bodyBuffer) throw new Error(`${this.id}: the World owns its body buffer; a host body buffer is not supported`);
-    const scene = await createSceneWorld(spec, { device, dt, iterations });
+    // As the GPU backend: a repeatable-run contract, so serial (createSceneWorld's default, stated here)
+    const scene = await createSceneWorld(spec, { device, dt, iterations, clashFallback: 'serial' });
     const world = scene.world;
     const count = spec.bodies.length + (spec.particles?.length ?? 0);
     return {

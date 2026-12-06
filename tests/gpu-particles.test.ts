@@ -301,7 +301,8 @@ test('distance: a rigid-only solver compiles the modules it did; the rigid prima
     const guard = optOut ? (code: string) => code : (code: string) => stabilityWGSL(code, { updateGuard: true });
     const modules = (ref: Solver) => {
       const fake = fakeDevice();
-      const gpu = new GpuSolver3D(fake.device, ref, { spatialSort: false, ...(optOut ? { stability: { updateGuard: false }, hullVertexContacts: false } : {}) });
+      // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+      const gpu = new GpuSolver3D(fake.device, ref, { clashFallback: 'serial', spatialSort: false, ...(optOut ? { stability: { updateGuard: false }, hullVertexContacts: false } : {}) });
       steps(gpu);
       return fake.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
     };

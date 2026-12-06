@@ -108,7 +108,8 @@ const cone = { swingTwist: { axisA: [0, -1, 0] as [number, number, number], swin
 /** A World with a ball joint, stepped; then `second` added, stepped; then `third`, stepped. */
 async function scenario(second: object, third: object, extra: object = {}) {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, ...extra });
   const a = world.addBox({ size: [1, 1, 1], position: [0, 0, 0], fixed: true })!;
   const b = world.addBox({ size: [1, 1, 1], position: [1, 0, 0] })!;
   const c = world.addBox({ size: [1, 1, 1], position: [2, 0, 0] })!;

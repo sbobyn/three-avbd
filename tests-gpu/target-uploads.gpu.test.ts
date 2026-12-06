@@ -77,7 +77,8 @@ function targetWrites(device: GPUDevice, world: World, fn: () => void): [number,
 gpuTest('target group uploads coalesced into runs leave the cape crowd bit-identical to one upload per group, through sets, holds, teleports and a figure bound again', async (device) => {
   const count = 16;
   const make = async () => {
-    const world = await World.create({ device, ...worldOptions(count) });
+    // clashFallback: 'serial': this is an exact-equality test over scenes that leave bodies pending; it pins the serial path (lead's ruling, 2026-12-06, STE-3768)
+    const world = await World.create({ clashFallback: 'serial', device, ...worldOptions(count) });
     return { world, crowd: buildCrowd(world, count) };
   };
   const a = await make();

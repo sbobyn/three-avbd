@@ -114,7 +114,8 @@ const rigidScenarios: Record<string, (extra?: GpuSolverOptions) => string[]> = {
   // 8 storage buffers: no hull narrowphase; three steps through the dense colours, the sparse tail and fixed colours
   plain: (extra = {}) => {
     const f = fakeDevice(8);
-    const gpu = new GpuSolver3D(f.device, rigidScene(), { spatialSort: false, ...extra });
+    // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+    const gpu = new GpuSolver3D(f.device, rigidScene(), { clashFallback: 'serial', spatialSort: false, ...extra });
     gpu.step();
     gpu.fuseSparseColors = true;
     gpu.colorCap = 20;
@@ -126,7 +127,8 @@ const rigidScenarios: Record<string, (extra?: GpuSolverOptions) => string[]> = {
   // 9 storage buffers: a hull arrives, then native sensors, then the box witness on and off
   variants: (extra = {}) => {
     const f = fakeDevice(9);
-    const gpu = new GpuSolver3D(f.device, rigidScene(), { spatialSort: false, hulls: true, ...extra });
+    // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+    const gpu = new GpuSolver3D(f.device, rigidScene(), { clashFallback: 'serial', spatialSort: false, hulls: true, ...extra });
     gpu.step();
     gpu.addBody(hull(new Solver(), tetra(), 1, 0.5, [0, 3, 0]));
     gpu.step();
@@ -143,7 +145,8 @@ const rigidScenarios: Record<string, (extra?: GpuSolverOptions) => string[]> = {
     const ref = rigidScene();
     new DistanceConstraint(ref, ref.bodies[1], ref.bodies[3], [0, 0, 0], [0, 0, 0], 500);
     const f = fakeDevice(8);
-    const gpu = new GpuSolver3D(f.device, ref, { spatialSort: false, ...extra });
+    // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+    const gpu = new GpuSolver3D(f.device, ref, { clashFallback: 'serial', spatialSort: false, ...extra });
     gpu.step();
     gpu.step();
     return f.log;
@@ -230,7 +233,8 @@ test('a particle solver compiles the particle variant of every collision module 
     for (const storage of [8, 9]) {
       const hulls = storage === 9;
       const f = fakeDevice(storage);
-      const gpu = new GpuSolver3D(f.device, particleScene(), { spatialSort: false, hulls, ...(optOut ? OPT_OUT : {}) });
+      // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+      const gpu = new GpuSolver3D(f.device, particleScene(), { clashFallback: 'serial', spatialSort: false, hulls, ...(optOut ? OPT_OUT : {}) });
       assert.equal(code(gpu, 'findPairs'), makeBroadphaseWGSL(true));
       assert.equal(code(gpu, 'narrowphase'), makeParticleContactsWGSL(false, false, false));
       assert.equal(code(gpu, 'reuseManifolds'), makeParticleContactsWGSL(false, false, false));
@@ -259,7 +263,8 @@ test('a particle solver compiles the particle variant of every collision module 
       gpu.destroy();
     }
     // The sensor proof (no hulls): its contact key in the contacts module and the guard in primalParticles
-    const proof = new GpuSolver3D(fakeDevice(8).device, particleScene(), { spatialSort: false, hulls: false, sensorProof: true, ...(optOut ? OPT_OUT : {}) });
+    // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+    const proof = new GpuSolver3D(fakeDevice(8).device, particleScene(), { clashFallback: 'serial', spatialSort: false, hulls: false, sensorProof: true, ...(optOut ? OPT_OUT : {}) });
     assert.equal(code(proof, 'narrowphase'), makeParticleContactsWGSL(false, true, false));
     assert.equal(code(proof, 'primalParticles'), sp(makeParticleSolveWGSL(true)));
     proof.destroy();
@@ -285,7 +290,8 @@ test('particles: failed variant builds leave the solver as it was; a caller\'s c
   // With OPT_OUT the texts this test asserted before 2026-12-04 (STE-3702, above); by default the particle primal's variant
   for (const optOut of [true, false]) {
     const f = fakeDevice(9);
-    const gpu = new GpuSolver3D(f.device, particleScene(), { spatialSort: false, hulls: true, ...(optOut ? OPT_OUT : {}) });
+    // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+    const gpu = new GpuSolver3D(f.device, particleScene(), { clashFallback: 'serial', spatialSort: false, hulls: true, ...(optOut ? OPT_OUT : {}) });
     const plain = narrowphase(gpu);
     const particlePrimal = (gpu as Any).solve.primalPasses[1].pipeline;
     gpu.step();

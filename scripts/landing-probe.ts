@@ -218,7 +218,7 @@ async function run(shape: string, pose: string, v: number, dt: number, it: numbe
   const k = s.bodies.indexOf(body);
   let gpu: GpuSolver3D | null = null;
   if (gpuMode) {
-    gpu = new GpuSolver3D(device!, s, { spatialSort: false, ...(bfi ? { bodyFrameInertia: true } : {}), ...(gpuMode === 'gpu+ccd+turn' ? { ccdTurnCompounds: true } : {}) });
+    gpu = new GpuSolver3D(device!, s, { spatialSort: false, ...(bfi ? { bodyFrameInertia: true } : {}), ccdTurnCompounds: gpuMode === 'gpu+ccd+turn' });
     if (gpuMode === 'gpu+ccd' || gpuMode === 'gpu+ccd+turn') gpu.params.ccdMinSpeed = 0.08 / dt;
     if (gpuMode === 'gpu-reflags') Object.assign(gpu.params, { matchNearest: false, faceBias: false, reuseContacts: false, startAtRest: false, massPenalty: false });
   }

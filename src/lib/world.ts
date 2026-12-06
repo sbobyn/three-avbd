@@ -11,7 +11,7 @@ import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
 import { composeCompound, compoundGiven, placeCompound, type CompoundGiven, type CompoundPart } from './compound.ts';
-import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -241,6 +241,14 @@ export interface WorldOptions {
    */
   stickByForce?: boolean;
   /**
+   * Opt-in, with `stickByForce` only, default absent (STE-3767, 2026-12-06; absent: a World with `stickByForce` compiles
+   * exactly what it did). Metres. A contact whose anchors have come this far apart along the contact plane is not
+   * stuck either, even with its friction force under the limit, and takes fresh anchors next step
+   * (GpuSolverOptions.stickSlipLimit; the CPU reference's Solver.stickSlipLimit). Measured on an M4 Max only;
+   * docs/API.md "Stick by force".
+   */
+  stickSlipLimit?: number;
+  /**
    * Opt-in, default false (STE-3761, 2026-12-05; absent or false: the World compiles exactly what it did). A body
    * touching a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a
    * turntable) is then never started at rest (GpuSolverOptions.startAtRestMovingSupport). Without it a body riding a
@@ -359,19 +367,25 @@ export interface WorldOptions {
    */
   stepStartArms?: boolean;
   /**
-   * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768). `'serial'` (default;
-   * absent or 'serial': the World compiles exactly what it did): one workgroup, chunk after chunk, repeatable, at a
-   * cost that grows with the colour's size. `'parallel'` (opt-in): as any other colour, as before STE-2858; clashing
-   * neighbours then race within their colour's pass, so their results are not repeatable from run to run. Not part
-   * of what a snapshot checks. Measured on an M4 Max only; docs/API.md "Clashing-colour fallback".
+   * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768). `'parallel'` (the
+   * default since 2026-12-06): as any other colour, as before STE-2858; clashing neighbours then race within their
+   * colour's pass, so a run with pending bodies is not repeatable bit for bit. `'serial'` (the default until
+   * 2026-12-06): one workgroup, chunk after chunk, repeatable, at a cost that grows with the colour's size (stalled
+   * steps); pass it where a run must repeat bit for bit (a replay, a `save` / `restore` compared bit for bit).
+   * `World.load` takes the same default (a spec records no solver setting): a loaded scene repeats only with 'serial' in
+   * its options. A snapshot records the value and does not
+   * check it (as `stepStartArms`): it restores into a World with either setting and continues with that World's.
+   * Measured on an M4 Max only; docs/API.md "Clashing-colour fallback".
    */
   clashFallback?: 'serial' | 'parallel';
   /**
-   * Opt-in, default false (STE-3746; absent or false: the World compiles exactly what it did). With `ccd` on, the turn
+   * Follows `ccd` by default since 2026-12-06 (the owner's decision; opt-in before, STE-3746): with `ccd` on, the turn
    * check after the solve (which pushes a box's or hull's corners that a turn within the step took through a fixed
    * body back out) also takes dynamic compounds: every part's points against every pair the compound has with a fixed
-   * body. No effect while `ccd` is off. Not part of what a snapshot checks: a snapshot restores into a World with either
-   * setting and continues with that World's. Measured on an M4 Max only; docs/API.md "CCD turn check for compounds".
+   * body. `false` leaves compounds out of the turn check, as `ccd` ran before this default. No effect while `ccd` is
+   * off (the default): the World then compiles and computes exactly what it did, whatever this is. Not part of what a
+   * snapshot checks: a snapshot restores into a World with either setting and continues with that World's. Measured
+   * on an M4 Max only; docs/API.md "CCD turn check for compounds".
    */
   ccdTurnCompounds?: boolean;
   /**
@@ -1898,6 +1912,7 @@ export class World {
       ...(options.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}),
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(options.stickByForce ? { stickByForce: true } : {}),
+      ...(options.stickSlipLimit !== undefined ? { stickSlipLimit: options.stickSlipLimit } : {}),
       ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
@@ -1908,8 +1923,8 @@ export class World {
       ...(options.gridLevels !== undefined ? { gridLevels: options.gridLevels } : {}),
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
-      ...(options.clashFallback === 'parallel' ? { clashFallback: 'parallel' as const } : {}),
-      ...(options.ccdTurnCompounds ? { ccdTurnCompounds: true } : {}),
+      ...(options.clashFallback !== undefined ? { clashFallback: options.clashFallback } : {}),
+      ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -2045,6 +2060,8 @@ export class World {
     if (options.frictionPenaltyReset !== undefined && typeof options.frictionPenaltyReset !== 'boolean') throw new TypeError(`World.create: frictionPenaltyReset must be true or false, not ${String(options.frictionPenaltyReset)}`);
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new TypeError(`World.create: releaseSlidingAnchors must be true or false, not ${String(options.releaseSlidingAnchors)}`);
     if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new TypeError(`World.create: stickByForce must be true or false, not ${String(options.stickByForce)}`);
+    if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
+    if (options.stickSlipLimit !== undefined && !options.stickByForce) throw new TypeError('World.create: stickSlipLimit needs stickByForce');
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
@@ -3746,12 +3763,7 @@ export class World {
     if (!flat.length || flat.length % 4) throw new RangeError(`${what}: at least one tet, four indices each`);
     if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { youngs, poisson, rest?, collide?, damping? }`);
     const { youngs, poisson } = options;
-    if (typeof youngs !== 'number' || !(youngs > 0) || !Number.isFinite(youngs)) throw new RangeError(`${what}: youngs is finite and above 0 (Pa), not ${String(youngs)}`);
-    if (typeof poisson !== 'number' || !(poisson >= 0 && poisson < 0.5)) throw new RangeError(`${what}: poisson is in [0, 0.5), not ${String(poisson)}`);
-    const material = snhParameters(youngs, poisson);
-    for (const [name, v] of [['μ', material.mu], ['λ', material.lambda]] as const) {
-      if (!(Number.isFinite(Math.fround(v)) && Math.fround(v) > 0)) throw new RangeError(`${what}: the energy's ${name} (${v} Pa) is not finite and above 0 as f32`);
-    }
+    const material = checkTetMaterial(youngs, poisson, snhParameters, what);
     for (const i of flat) this.checkParticle(set, i, what);
     const count = flat.length / 4;
     const given = options.rest;
@@ -3799,6 +3811,50 @@ export class World {
     if (!tets.holding || tets.world !== this) throw new Error('TetElements.setEnabled: they were removed');
     tets.setOn(on);
     if (tets.slots.length) this.solver.setTetsEnabled(tets.slots, on);
+  }
+
+  /** @internal TetElements.setMaterial: checked whole, then the handle and (once placed) the tets' records. */
+  setTetMaterial(tets: TetElements, change: { youngs?: number; poisson?: number; damping?: number }): void {
+    const what = 'TetElements.setMaterial';
+    this.assertLive(what);
+    if (!tets.holding || tets.world !== this) throw new Error(`${what}: they were removed`);
+    if (change === null || typeof change !== 'object') throw new TypeError(`${what}: the material is { youngs?, poisson?, damping? }`);
+    const youngs = change.youngs !== undefined ? change.youngs : tets.youngs;
+    const poisson = change.poisson !== undefined ? change.poisson : tets.poisson;
+    const damping = change.damping !== undefined ? change.damping : tets.damping;
+    const { mu, lambda } = checkTetMaterial(youngs, poisson, snhParameters, what);
+    checkRayleighDamping(damping, what);
+    // The damping variant now, so a World that cannot hold it says so before anything changes
+    if (damping > 0) this.solver.enableTetDamping();
+    if (tets.slots.length) this.solver.setTetMaterial(tets.slots, this.tetSpecs(tets, { mu, lambda, damping }));
+    // Tets not placed yet are placed with the handle's values
+    tets.setMaterialValues({ youngs, poisson, mu, lambda, damping });
+  }
+
+  /** A handle's tets as the solver takes them (appendTets, setTetMaterial), with `material`'s μ, λ and β. */
+  private tetSpecs(t: TetElements, material: { mu: number; lambda: number; damping: number }) {
+    const base = this.solver.particleBase + t.set.offset;
+    return Array.from({ length: t.count }, (_, e) => ({
+      x: Array.from(t.tets.subarray(4 * e, 4 * e + 4), (i) => base + i),
+      inverse: t.inverse.subarray(9 * e, 9 * e + 9),
+      edges: t.edges.subarray(9 * e, 9 * e + 9),
+      volume: t.volume[e],
+      mu: material.mu,
+      lambda: material.lambda,
+      on: t.enabled,
+      ...(material.damping > 0 ? { damping: material.damping } : {}),
+    }));
+  }
+
+  /** @internal ParticleSet.friction. */
+  setParticleFriction(set: ParticleSet, friction: number): void {
+    const what = 'ParticleSet.friction';
+    this.assertLive(what);
+    if (!(set instanceof ParticleSet) || !this.liveSets.has(set)) throw new Error(`${what}: the set was removed`);
+    checkBodyMaterial({ friction }, what);
+    // A set not uploaded yet is written with the handle's value at the next flush
+    if (!this.particleWrites.has(set)) this.solver.setParticleFriction(set.offset, set.count, friction);
+    set.setFrictionValue(friction);
   }
 
   /** @internal TetElements.remove. */
@@ -4395,17 +4451,7 @@ export class World {
       const pending = this.pendingTets;
       this.pendingTets = [];
       for (const t of pending) {
-        const specs = Array.from({ length: t.count }, (_, e) => ({
-          x: Array.from(t.tets.subarray(4 * e, 4 * e + 4), (i) => slot(t.set, i)),
-          inverse: t.inverse.subarray(9 * e, 9 * e + 9),
-          edges: t.edges.subarray(9 * e, 9 * e + 9),
-          volume: t.volume[e],
-          mu: t.mu,
-          lambda: t.lambda,
-          on: t.enabled,
-          ...(t.damping > 0 ? { damping: t.damping } : {}),
-        }));
-        t.slots = this.solver.appendTets(specs);
+        t.slots = this.solver.appendTets(this.tetSpecs(t, t));
         this.tetSets.add(t);
         if (t.collide) this.solver.excludeParticlePairs(tetExclusions(t.tets, t.slots).map(({ a, b, slot: k }) => ({ a: t.set.offset + a, b: t.set.offset + b, slot: k })));
       }
@@ -4510,7 +4556,7 @@ export class World {
       this.solver.prepareSave();
       const world: WorldSnapshotState = {
         steps: this.steps, owed: this.owed, dropped: this.dropped, maxSubsteps: this.substeps, readbackEvery: this.readbackEvery,
-        adaptSoon: this.adaptSoon, storageStats: this.storageStats ? structuredClone(this.storageStats) : null,
+        adaptSoon: this.adaptSoon, clashFallback: this.solver.clashFallback, storageStats: this.storageStats ? structuredClone(this.storageStats) : null,
         params: structuredClone(this.solver.params) as unknown as Record<string, unknown>,
         sleepStep: this.sleepStep, sleepCounts: this.sleepCounts ? { ...this.sleepCounts } : null,
         broken: [...this.brokenPlaced],
@@ -4541,6 +4587,9 @@ export class World {
       world.geometry = geometryDigest(await this.solver.readGeometry());
       const watched = this.contactWatch?.snapshotBuffers() ?? [];
       const read = await this.solver.readRanges(watched.map(({ buffer }) => ({ buffer, ranges: [[0, buffer.size]] })));
+      // The events in one form (STE-3772): their order within a step and the records already read are thread timing's
+      const sets = watched.findIndex(({ name }) => name === 'contactSets'), events = watched.findIndex(({ name }) => name === 'contactEvents');
+      if (sets >= 0 && events >= 0) read[events] = ContactWatch.canonicalEvents(read[sets], read[events]);
       gpu.push(...watched.map(({ name }, i) => ({ name, bytes: read[i] })));
       const sections: Record<string, Uint8Array> = {};
       const list: SnapshotSection[] = [];

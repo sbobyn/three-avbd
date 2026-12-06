@@ -97,7 +97,8 @@ const FIXED = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, j
  */
 async function rigidWorld(extra: Partial<WorldOptions>): Promise<string[]> {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 300, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 300, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const boxes = [0, 1, 2].map((i) => world.addBox({ size: [0.5, 0.5, 0.5], position: [i * 0.6, 0.3, 0], reportContacts: i === 0 })!);
   const ball = world.addSphere({ radius: 0.2, position: [0, 1, 1] })!;
@@ -326,7 +327,8 @@ test('targets reuse freed records, are null when every record is in use, and ref
  */
 async function particleWorld(contactOverflowGuard?: boolean, extra: Partial<WorldOptions> = {}): Promise<string[]> {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120, ...(contactOverflowGuard === undefined ? {} : { contactOverflowGuard }), ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120, ...(contactOverflowGuard === undefined ? {} : { contactOverflowGuard }), ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const hook = world.addBox({ size: [0.2, 0.2, 0.2], position: [1, 3, 0], fixed: true })!;
   const paddle = world.addBox({ size: [0.5, 0.5, 0.5], position: [3, 0.3, 0], fixed: true })!;
@@ -655,7 +657,8 @@ test('the public entry exports the particle, constraint, target, target group, s
   // SCENE_SPEC_VERSION_WORLD, SceneAssetError and sceneAssetHash by STE-3733 (2026-12-04)
   // latticeTets and snhParameters by STE-3658 slice 2 (2026-12-04; World.addTets' mesher and material, decision 5)
   // TetMesh by STE-3658 (2026-12-05; tet bodies' boundary surfaces drawn from the particles, soft-body roadmap item 1)
-  assert.deepEqual(Object.keys(lib).sort(), ['Attachment', 'Body', 'BodyDisabledError', 'BodyLifecycleError', 'BodyMesh', 'Cloth', 'ClothMesh', 'DistanceConstraints', 'Joint', 'ParticleMesh', 'ParticleSet', 'QuerySnapshot', 'QuerySnapshotDisposedError', 'QuerySnapshotStaleError', 'SCENE_SPEC_VERSION', 'SCENE_SPEC_VERSION_DEFORMABLES', 'SCENE_SPEC_VERSION_SKELETON', 'SCENE_SPEC_VERSION_WORLD', 'STORAGE_FLOORS', 'SceneAssetError', 'SkeletonBinding', 'StorageCapacityError', 'StorageLimitError', 'Target', 'TargetGroup', 'TetMesh', 'UnsupportedLifecycleError', 'World', 'WorldJoint', 'convexHull', 'deviceCapabilities', 'hullGeometry', 'latticeTets', 'recommendedLimits', 'sceneAssetHash', 'sceneHash', 'sceneSpecFromJSON', 'sceneSpecToJSON', 'sceneSpecVersion', 'snhParameters', 'validateSceneSpec']);
+  // TET_ATTRIBUTES by STE-3658 (2026-12-06; the attribute names a TetMesh's geometry carries, for a page's own attributes)
+  assert.deepEqual(Object.keys(lib).sort(), ['Attachment', 'Body', 'BodyDisabledError', 'BodyLifecycleError', 'BodyMesh', 'Cloth', 'ClothMesh', 'DistanceConstraints', 'Joint', 'ParticleMesh', 'ParticleSet', 'QuerySnapshot', 'QuerySnapshotDisposedError', 'QuerySnapshotStaleError', 'SCENE_SPEC_VERSION', 'SCENE_SPEC_VERSION_DEFORMABLES', 'SCENE_SPEC_VERSION_SKELETON', 'SCENE_SPEC_VERSION_WORLD', 'STORAGE_FLOORS', 'SceneAssetError', 'SkeletonBinding', 'StorageCapacityError', 'StorageLimitError', 'TET_ATTRIBUTES', 'Target', 'TargetGroup', 'TetMesh', 'UnsupportedLifecycleError', 'World', 'WorldJoint', 'convexHull', 'deviceCapabilities', 'hullGeometry', 'latticeTets', 'recommendedLimits', 'sceneAssetHash', 'sceneHash', 'sceneSpecFromJSON', 'sceneSpecToJSON', 'sceneSpecVersion', 'snhParameters', 'validateSceneSpec']);
 });
 
 test('STE-3690: dispatch options off are their absence; directPrimal before a readback adds only its modules and pipelines', async () => {

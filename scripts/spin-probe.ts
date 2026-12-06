@@ -227,7 +227,7 @@ function partPoints(body: Body): number[][] {
 }
 
 async function make(count: number, seed: number, ccd: string, heights: Float32Array, arms = false, turn = false) {
-  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), solidHeightfields: 'columns', ...(ccd === 'on' ? { ccd: true } : {}), ...(arms ? { stepStartArms: true } : {}), ...(turn ? { ccdTurnCompounds: true } : {}) });
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), solidHeightfields: 'columns', ...(ccd === 'on' ? { ccd: true } : {}), ...(arms ? { stepStartArms: true } : {}), ccdTurnCompounds: turn });
   return { world, ...place(world, count, seed, heights) };
 }
 
@@ -632,7 +632,7 @@ if (part === 'f2') {
     const L = refCompound(ref, L_PARTS, { density: 500, friction: MU, position: [0, 0, 1], rotation: axisAngle([0, 1, 0], Math.PI / 6) });
     const kids = (L as unknown as { shape: { children: readonly Kid[] } }).shape.children;
     L.positionLin[2] += -0.0005 - Math.min(...cornersAt(kids, [...L.positionLin], [...L.positionAng]).map((c) => c[2]));
-    const solver = new GpuSolver3D(gpu, ref, { ...(arms ? { stepStartArms: true } : {}), ...(turn ? { ccdTurnCompounds: true } : {}) });
+    const solver = new GpuSolver3D(gpu, ref, { ...(arms ? { stepStartArms: true } : {}), ccdTurnCompounds: turn });
     if (ccd === 'on') solver.params.ccdMinSpeed = 0.08 * 30;
     try {
       const i = solver.refToGpu[1], o = i * BODY_FLOATS;

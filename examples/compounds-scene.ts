@@ -143,6 +143,24 @@ export const positionOf = (count: number): number =>
 /** The World options for a layout: room for the pour and the terrain, at the WORLD settings. */
 export const worldOptions = (layout: PileLayout) => ({ maxBodies: layout.count + 1, ...WORLD }) as const;
 
+/**
+ * The solver options the page turns on (STE-3765, 2026-12-06), both opt-in on World and both off in worldOptions, so
+ * the scene's own tests run what they ran: `stepStartArms` removed the pour's energy-gaining spin-ups and
+ * `stickByForce` holds most of its creeping tables (docs/FINDINGS.md 2026-12-05, "What keeps the pour moving" and
+ * "`stickByForce` on the GPU"). tests-gpu/compounds-page-options.gpu.test.ts runs the pour with and without them.
+ */
+export const PAGE_OPTIONS = { stepStartArms: true, stickByForce: true } as const;
+export type PageOption = keyof typeof PAGE_OPTIONS;
+const flag = (v: string | null, fallback: boolean) => v === null ? fallback : v === '1' || v === 'true' || v === 'on';
+/**
+ * The page's options from its query string: `?stepStartArms=0` or `?stickByForce=0` turns one off for comparison
+ * (`1`, `true` and `on` are on; any other value is off; absent is PAGE_OPTIONS).
+ */
+export function pageOptions(query: string): Record<PageOption, boolean> {
+  const q = new URLSearchParams(query);
+  return { stepStartArms: flag(q.get('stepStartArms'), PAGE_OPTIONS.stepStartArms), stickByForce: flag(q.get('stickByForce'), PAGE_OPTIONS.stickByForce) };
+}
+
 export interface CompoundScene {
   layout: PileLayout;
   /** The heightfield body (its grid, `terrain.heightfield.heightfield`, is what the page draws). */

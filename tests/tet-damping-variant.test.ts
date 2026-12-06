@@ -91,7 +91,8 @@ function addCube(world: World, at: [number, number, number]) {
  */
 async function worldModules(scene: 'tets' | 'rayleigh', damping = 0, late = false) {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 64 });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, maxParticles: 64 });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const a = addCube(world, [0, 0.5, 0]);
   world.addTets(a, LATTICE.tets, { ...TET, ...(damping > 0 && !late ? { damping } : {}) });
@@ -119,7 +120,8 @@ function referenceModules(damping = 0) {
     const e = new TetElement(ref, particles[LATTICE.tets[t]], particles[LATTICE.tets[t + 1]], particles[LATTICE.tets[t + 2]], particles[LATTICE.tets[t + 3]], material);
     e.damping = damping;
   }
-  const gpu = new GpuSolver3D(f.device, ref, { spatialSort: false });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const gpu = new GpuSolver3D(f.device, ref, { clashFallback: 'serial', spatialSort: false });
   gpu.step();
   return { modules: f.modules, gpu, ref };
 }
