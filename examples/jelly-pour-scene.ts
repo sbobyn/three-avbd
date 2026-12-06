@@ -7,7 +7,9 @@
 // E = 1e5 Pa, ν = 0.3. The World runs 120 Hz with 10 iterations and particlePairMarginFraction 0.1, so two cubes'
 // particles rest 2r − 0.1 r apart (above a lattice face's centre-to-corner distance; the World's 1 cm margin would
 // let a particle through a face). An optional tet damping β (s; TetOptions.damping, default 0: none, exactly the scene
-// it was) is given to every cube's tets (the page's `?damping=`, in ms).
+// it was) is given to every cube's tets (the page's `?damping=`, in ms). The page's other controls (2026-12-06) come
+// the same way, each optional and absent by default: JellyOptions for a cube's material and worldOptions' second
+// argument for the World's, so with none given the scene is exactly the one it was (what the GPU tests run).
 
 import { latticeTets, type ParticleSet, type TetElements, type Body, type World } from '../src/lib/index.ts';
 
@@ -22,7 +24,8 @@ export const START = 256;
 /** Grid pitch of a wave (m), seconds of simulation between waves, gap above the pile a wave is placed at (m). */
 export const POUR = { pitch: 0.18, every: 0.5, gap: 0.05, wall: 0.1, height: 1.4, jitter: 0.01, sideways: 0.2 } as const;
 
-const LATTICE = latticeTets(JELLY.cells, JELLY.cells, JELLY.cells, JELLY.side / JELLY.cells);
+/** One cube's lattice: its particles' rest positions (from its minimum corner) and its tets. */
+export const LATTICE = latticeTets(JELLY.cells, JELLY.cells, JELLY.cells, JELLY.side / JELLY.cells);
 const MASSES = (() => {
   // A quarter of each tet's mass on each of its corners (volume from the lattice's rest shape)
   const p = LATTICE.positions;
@@ -44,9 +47,25 @@ export function layout(count: number) {
   return { across, perWave, waves: Math.ceil(count / perWave), inner: across * POUR.pitch + 0.08 };
 }
 
-/** World options for `count` cubes. */
-export function worldOptions(count: number) {
-  return { maxBodies: 8, maxParticles: count * PARTICLES_PER_CUBE, ...WORLD };
+/** World options for `count` cubes; `overrides` (default none) replace the World's iterations or particle pair margin. */
+export function worldOptions(count: number, overrides: { iterations?: number; particlePairMarginFraction?: number } = {}) {
+  return { maxBodies: 8, maxParticles: count * PARTICLES_PER_CUBE, ...WORLD, ...overrides };
+}
+
+/** A cube's material, each absent by default (the scene's own: JELLY, RADIUS, no damping, the library's friction). */
+export interface JellyOptions {
+  /** Tet damping β (s; TetOptions.damping), default 0: none. */
+  damping?: number;
+  /** Young's modulus (Pa), default JELLY.youngs. */
+  youngs?: number;
+  /** Poisson's ratio, default JELLY.poisson. */
+  poisson?: number;
+  /** kg/m³, default JELLY.density. */
+  density?: number;
+  /** The particles' friction; default: not given (ParticleOptions.friction's own default). */
+  friction?: number;
+  /** The particles' radius (m), default RADIUS. */
+  radius?: number;
 }
 
 export class JellyPour {
@@ -57,13 +76,26 @@ export class JellyPour {
   readonly cubes: { set: ParticleSet; tets: TetElements }[] = [];
   /** Every cube's tet damping β (s; TetOptions.damping), 0: none. */
   readonly damping: number;
+  readonly youngs: number;
+  readonly poisson: number;
+  /** The particles' radius (m). */
+  readonly radius: number;
+  /** The particles' friction, or undefined: the library's default. */
+  readonly friction: number | undefined;
+  private readonly masses: Float64Array;
   private seed = 3658;
 
-  /** The fixed open box in `world` (made with worldOptions(count)); the cubes come with pourWave, their tets damped by `damping` (s, default 0). */
-  constructor(world: World, count: number, options: { damping?: number } = {}) {
+  /** The fixed open box in `world` (made with worldOptions(count)); the cubes come with pourWave, their tets damped by `damping` (s, default 0) and of the material `options` gives (default the scene's). */
+  constructor(world: World, count: number, options: JellyOptions = {}) {
     this.world = world;
     this.count = count;
     this.damping = options.damping ?? 0;
+    this.youngs = options.youngs ?? JELLY.youngs;
+    this.poisson = options.poisson ?? JELLY.poisson;
+    this.radius = options.radius ?? RADIUS;
+    this.friction = options.friction;
+    const density = options.density ?? JELLY.density;
+    this.masses = density === JELLY.density ? MASSES : MASSES.map((m) => (m * density) / JELLY.density);
     this.layout = layout(count);
     const { inner } = this.layout;
     const { wall, height } = POUR;
@@ -92,7 +124,7 @@ export class JellyPour {
   pourWave(above: number): number {
     const { across, perWave } = this.layout;
     const n = Math.min(perWave, this.remaining);
-    const bottom = above + POUR.gap + 2 * RADIUS;
+    const bottom = above + POUR.gap + 2 * this.radius;
     for (let k = 0; k < n; k++) {
       const i = k % across;
       const j = Math.floor(k / across);
@@ -100,9 +132,9 @@ export class JellyPour {
       const positions = Float64Array.from(LATTICE.positions, (v, q) => v + at[q % 3]);
       const v = [POUR.sideways * (2 * this.random() - 1), 0, POUR.sideways * (2 * this.random() - 1)];
       const velocities = Float64Array.from(positions, (_, q) => v[q % 3]);
-      const set = this.world.addParticles({ positions, masses: MASSES, radius: RADIUS, velocities });
+      const set = this.world.addParticles({ positions, masses: this.masses, radius: this.radius, velocities, ...(this.friction !== undefined ? { friction: this.friction } : {}) });
       if (!set) throw new Error('JellyPour: the World has no room for another cube');
-      const tets = this.world.addTets(set, LATTICE.tets, { youngs: JELLY.youngs, poisson: JELLY.poisson, collide: true, ...(this.damping > 0 ? { damping: this.damping } : {}) });
+      const tets = this.world.addTets(set, LATTICE.tets, { youngs: this.youngs, poisson: this.poisson, collide: true, ...(this.damping > 0 ? { damping: this.damping } : {}) });
       this.cubes.push({ set, tets });
     }
     return n;
