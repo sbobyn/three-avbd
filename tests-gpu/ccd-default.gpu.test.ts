@@ -51,7 +51,7 @@ async function run(device: GPUDevice, extra: Partial<WorldOptions>, x = 0) {
 }
 const same = (a: Float32Array[], b: Float32Array[]) => a.length === b.length && a.every((f, k) => f.length === b[k].length && f.every((v, i) => Object.is(v, b[k][i])));
 
-gpuTest('ccd default: a World without ccd steps bit for bit as ccd: true; false, null and minSpeed 0 as each other; only without CCD does the bullet pass the wall', async (device) => {
+gpuTest('ccd default: a World without ccd steps bit for bit as ccd: true; false, null and minSpeed 0 as each other; the default differs from false', async (device) => {
   const byDefault = await run(device, {});
   const on = await run(device, { ccd: true });
   const off = await run(device, { ccd: false });
