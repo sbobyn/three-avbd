@@ -5096,7 +5096,27 @@ world.particleContactDistance = 0.1;   // or later; 0 turns it off (the variants
 
 ### Continuous collision, first slice (WC-12, 2026-12-04, STE-3343)
 
-Opt-in, off by default. Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main`
+**On by default in `World` since 2026-12-06 (STE-3760, the owner's decision; opt-in and off by default before).**
+Source: `main` at `b63697c` plus the `ste-3760-ccd-default` branch (stacked on `ste-3746-ccd-includes-compounds`),
+[`world.ts`](../src/lib/world.ts). Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-06 "`ccd` on by
+default").
+- A World built without `ccd` runs `ccd: true` (the recommended speed, below). **The way back is `ccd: false`**
+  (`null` and `{ minSpeed: 0 }` are the same): the World then makes, compiles and encodes exactly what the default did
+  before ([`ccd-default.test.ts`](../tests/ccd-default.test.ts) reproduces the fingerprints pinned for the default
+  World before the change).
+- `GpuSolver3D` is unchanged: its `params.ccdMinSpeed` still defaults to 0, so a solver driven directly (the
+  playground, `scripts/bench3d-gpu.ts`, the reference parity tests) runs what it ran.
+- Where CCD cannot run, the default is off instead of a step that throws: while SDF collisions are enabled (or any
+  collision backend is set on the solver), and in a World with custom shaders. It comes back when the backend is
+  removed. A `ccd` the caller passed or set is still refused there at the step, as before.
+- Snapshots: a World whose `ccd` is still the default takes the snapshot's CCD on or off. So a snapshot saved
+  before this default (CCD off) restores into a World built the same way now, with CCD off, and continues bit for
+  bit. A World whose `ccd` was passed or set still refuses a snapshot saved the other way.
+- `particleCcd` and sleeping neither need nor forbid `ccd`; nothing changes for them. `alpha` above 0.999 (settable
+  only through `world.solver.params`) is refused at the step while CCD is on, now by default too.
+- [`ccd-default.gpu.test.ts`](../tests-gpu/ccd-default.gpu.test.ts) holds the above on Dawn.
+
+The section below is as written for the opt-in. Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main`
 at `bff294c`:
 - [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts): `ccdBroadphaseWGSL`, `ccdContactsWGSL`, `CCD_MAX_REACH`;
 - [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts): `useCcd`;
