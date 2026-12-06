@@ -239,6 +239,18 @@
 //   I2 `nofat+one` is deeper than `nofat` (1.32-1.63) by the same cost: at least 1.8 cm in all runs.
 //   Both holding would say the cost is a capsule resting on one touching point a slot where it had two. Either
 //   missing leaves the mechanism unisolated.
+// Outcome (2026-12-06, the first run): VOID, the variant was wrong. Both arms put every capsule through the surface
+// (62.9-63.0 cm on the heightfield, 18,720 and 19,752 lost): `one` kept a slot's first point, the lowest along the
+// segment, so a lying capsule was held at one end only and turned through the surface about it. No compile message;
+// the rewritten lines are as intended (WHY_DEBUG=1 prints them). I1 and I2 "held" by an arm that tests nothing.
+//
+// Third round (2026-12-06, the last): `one` now keeps the DEEPEST point (written `deepest`):
+//   deepest  with `deep`: a slot whose two points both touch gives only its deepest hit. With `nofat`: every slot
+//            gives only its deepest hit.
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts why deep+deepest nofat+deepest
+// Predictions (stated before its first run): J1 `deep+deepest` at least 1.9 cm on both surfaces in all 3 runs, none
+// lost. J2 `nofat+deepest` at least 1.8 cm in all runs, none lost. Both holding: the cost is one touching point a
+// slot where there were two. Either missing: unisolated, and this script stops guessing.
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -569,9 +581,21 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
         if (has('one')) swap(COUNT, '    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT && !(ccdLo[i] == 0u && ccdHi[i] == 0u));\n');
       }
       if (has('nofat') && has('one')) swap(COUNT, '    let count = 1u;\n');
+      if (has('deepest')) {
+        // (the deepest hit of a slot, as `third` records it; `ccdOnly`: the slot gives that hit alone)
+        swap(DEEPEST, '      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; ccdDq[best] = hit.q[i]; ccdDw[best] = hit.w[i]; ccdDk[best] = key; }\n');
+        swap(COUNT, '    let ccdOnly = ' + (has('nofat') ? 'true' : 'ccdLo[i] == 0u && ccdHi[i] == 0u') + ';\n    let count = select(select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT), 1u, ccdOnly);\n');
+        swap(Q, '      let q = select(select(lq[i], hq[i], j == 1u), ccdDq[i], ccdOnly);\n');
+        swap(W, '      let w = select(select(lw[i], hw[i], j == 1u), ccdDw[i], ccdOnly);\n');
+        swap(K, 'select(select(lk[i], hk[i], j == 1u), ccdDk[i], ccdOnly)');
+        code += '\nvar<private> ccdDq: array<vec3f, 4>;\nvar<private> ccdDw: array<vec3f, 4>;\nvar<private> ccdDk: array<u32, 4>;\n';
+      }
       applied[variant] = (applied[variant] ?? 0) + 1;
     }
-    return real({ ...d, code });
+    const m = real({ ...d, code });
+    if (process.env.WHY_DEBUG && code !== d.code) { const A = d.code.split('\n'), B = code.split('\n'); B.forEach((l, i) => { if (l !== A[i]) console.log(d.label, i, JSON.stringify(A[i]), '=>', JSON.stringify(l)); }); }
+    if (process.env.WHY_DEBUG && code !== d.code) void m.getCompilationInfo().then((info) => { for (const x of info.messages) console.log(d.label, x.type, x.lineNum, x.message, code.split('\n')[x.lineNum - 1]); });
+    return m;
   };
   const shots = async (speed: number, extra: Partial<WorldOptions>) => {
     const world = await World.create({ device: gpu, maxBodies: 300, ...extra });
