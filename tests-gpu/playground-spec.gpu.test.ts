@@ -21,7 +21,9 @@ function builtBefore(device: GPUDevice, name: string, params: object, options: S
   scene.build(ref, options);
   const emitter = scene.emitter?.(options) ?? null;
   const capacity = ref.bodies.length + (emitter?.bodies ?? 0) + 4096;
-  const solver = new GpuSolver3D(device, ref, { bodyCapacity: capacity, capacity: scene.capacity?.(options) });
+  // clashFallback: 'serial' on both sims: this is an exact-equality test over scenes that leave bodies pending (Custom
+  // failed 2 runs in 10 without it); it needs the serial path (lead's ruling, 2026-12-06, STE-3768)
+  const solver = new GpuSolver3D(device, ref, { clashFallback: 'serial', bodyCapacity: capacity, capacity: scene.capacity?.(options) });
   Object.assign(solver.params, params, { up: REF_UP });
   const gpu = solver.refToGpu;
   const index = new Map(ref.bodies.map((b, i) => [b, gpu[i]]));
@@ -75,7 +77,8 @@ gpuTest('playground scenes loaded from their specs step bit for bit as the GPU s
   for (const [name, options, steps = 120] of CASES) {
     const scene = sceneByName3D(name), all = { ...scene.options, ...options };
     const params = { ...gpuParams3D(), ...(typeof scene.params === 'function' ? scene.params(all) : scene.params) };
-    const sim = createGpuSim3D(device, name, params, undefined, all);
+    // clashFallback: 'serial': as builtBefore above (lead's ruling, 2026-12-06, STE-3768)
+    const sim = createGpuSim3D(device, name, params, undefined, all, undefined, { clashFallback: 'serial' });
     const before = builtBefore(device, name, params, all);
     try {
       assert.deepEqual(drawn(sim), drawn(before.sim), name);
