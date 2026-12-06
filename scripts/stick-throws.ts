@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4] [brick5]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4] [brick5] [push]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -279,6 +279,23 @@
 //              1 mm, so this may well miss). friction: every slope to 26.45° holds and the stop distances are
 //              within 0.1% of the option's at both. scenes: by the step-600 rule no more scenes WORSE at 1 or 2 mm
 //              than at 3 mm (4), no fewer BETTER (2) (about 50% each; single runs of scenes the ensemble shows chaotic).
+//
+// Added 2026-12-06 before `push` ran (item 4: stick-default-gpu.ts's fresh flat push stops 727.814 mm from its start,
+// +78.50% of Coulomb's 407.747, at step 45, under both rules; tests-gpu/stick-by-force.gpu.test.ts's fresh push reads
+// 392.37 mm. The two differ in the floor: 600 × 1 × 4 m centred at y = 100 with the box at its middle, against
+// 40 × 1 × 40 m with its top at y = 0 and the box 10 m from its middle):
+//   push       the default rule only (the two rules agree to the digit). A 0.3 m box, μ 0.5, g 9.81, 1/60 s, 10
+//              iterations, built touching the floor with 2 m/s along x; the distance to the first step under 1 mm/s.
+//              Floors: 40×1×40 and 600×1×4 and 600×1×40 and 40×1×4, each with its top at y = 0 and at y = 100.5;
+//              the box at the floor's middle and 10 m before it. Then, for the 600×1×4 floor at y = 100 and the
+//              40×1×40 at y = 0, each step to the stop: speed, the contacts, Σλ_n over the weight, the friction
+//              force over μ Σλ_n, and the largest tangential penalty.
+//              Predicted: (about 60%) the floor's 600 m length is the factor: every 600 m floor reads over +50% and
+//              every 40 m floor within 5% of Coulomb; the height changes any reading by under 1%, the start
+//              place by under 1%. (About 40%, given that) on the long floor the friction force stays under 0.9 of
+//              μ Σλ_n for at least the first 20 steps while Σλ_n is within 5% of the weight from step 5: a friction
+//              row whose penalty starts lower or grows slower against a large fixed body. If the normal force is
+//              the low one instead, or the 4 m width is the factor, these miss and the trace says which.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -300,7 +317,7 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4', 'brick5'];
+const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4', 'brick5', 'push'];
 if ((parts.length === 0 || parts.some((p) => gpuParts.includes(p))) && (skip || !device)) { console.log(`skipped: ${skip}`); process.exit(0); }
 const gpu = device!;
 
@@ -740,6 +757,42 @@ if (want('brick5')) {
       }
       console.log(`  run ${k}: thrown ${far.length ? `YES (${far.length} over 40 mm, largest ${f(Math.max(...far.map((i) => fromBuilt(end, built, i))) * 1000, 0)} mm)` : 'no'}; landings caught ${caught}, tunnelled ${tunnelled}, between ${between}, none seen ${bricks.filter((i) => rowOf(i) > 0 && !landed.has(i)).length}; odd ones out ${odd.length}${odd.length ? `: ${odd.slice(0, 4).join('; ')}${odd.length > 4 ? '; ...' : ''}` : ''}`);
     }
+  }
+}
+
+// ---- the fresh flat push (stated in the header before its run) --------------------------------------------------------------
+
+if (want('push')) {
+  const G = 9.81, MU = 0.5, SIDE = 0.3, V = 2, coulomb = (V * V) / (2 * MU * G);
+  const run = async (size: [number, number, number], top: number, x0: number, trace: boolean) => {
+    const world = await World.create({ device: gpu, maxBodies: 8, sleep: false, dt: 1 / 60, iterations: 10, gravity: [0, -G, 0] });
+    world.addBox({ size, position: [0, top - size[1] / 2, 0], fixed: true, friction: MU });
+    const box = world.addBox({ size: [SIDE, SIDE, SIDE], position: [x0, top + SIDE / 2, 0], friction: MU, velocity: [V, 0, 0] })!;
+    await world.read();
+    const weight = SIDE ** 3 * G, lines: string[] = [];  // density 1
+    let stop = 0;
+    for (let k = 1; k <= 600 && !stop; k++) {
+      world.step();
+      await world.read();
+      if (trace) {
+        const cs = await world.solver.readContactList();
+        const n = cs.reduce((t, c) => t + Math.abs(Math.min(c.lam[0], 0)), 0), t = Math.hypot(cs.reduce((a, c) => a + c.lam[1], 0), cs.reduce((a, c) => a + c.lam[2], 0));
+        lines.push(`      step ${k}: v_x ${f(box.velocity[0], 4)} m/s, height ${f((box.position[1] - top - SIDE / 2) * 1000, 3)} mm, contacts ${cs.length} (stuck ${cs.filter((c) => c.stick).length}), Σλ_n ${f(n / weight, 3)} × weight, friction ${f(t / (MU * n), 3)} × μΣλ_n, largest tangential penalty ${Math.max(0, ...cs.map((c) => Math.max(c.pen[1], c.pen[2]))).toExponential(2)}, normal penalty ${Math.max(0, ...cs.map((c) => c.pen[0])).toExponential(2)}`);
+      }
+      if (box.velocity[0] < 1e-3) stop = k;
+    }
+    const d = box.position[0] - x0;
+    world.destroy();
+    return { stop, d, lines };
+  };
+  console.log(`\n### push: a fresh 2 m/s push on a flat floor, default rule; Coulomb ${f(coulomb * 1000, 3)} mm (${load()})`);
+  for (const size of [[40, 1, 40], [600, 1, 4], [600, 1, 40], [40, 1, 4]] as [number, number, number][]) for (const top of [0, 100.5]) for (const x0 of [0, -10]) {
+    const r = await run(size, top, x0, false);
+    console.log(`  floor ${size.join('×')} m, top at y ${top}, box at x ${x0}: stops at step ${r.stop}, ${f(r.d * 1000, 3)} mm (${r.d / coulomb >= 1 ? '+' : ''}${f((r.d / coulomb - 1) * 100, 2)}%)`);
+  }
+  for (const [size, top, x0] of [[[600, 1, 4], 100.5, 0], [[40, 1, 40], 0, -10]] as [[number, number, number], number, number][]) {
+    const r = await run(size, top, x0, true);
+    console.log(`  trace, floor ${size.join('×')} m, top at y ${top}, box at x ${x0}: stops at step ${r.stop}, ${f(r.d * 1000, 3)} mm\n${r.lines.join('\n')}`);
   }
 }
 
