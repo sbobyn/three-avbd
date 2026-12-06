@@ -414,6 +414,392 @@ at 50 iterations no box leaves under either rule; every limit keeps the pushes, 
 Pyramid under 30 mm and under the default's RMS; the piles chaotic under every rule; the compounds' movers under
 half; under half of the cost windows count; the pour with sleep at least 10% faster.
 
+## 2026-12-06 — Is `clashFallback: 'parallel'` safe as the default? 12 of 13 shipped and reference scenes are clean over 1,800 steps (no NaN, nothing through the ground, body-against-body depth no deeper than serial's); the flag pole is not: its flag ends swinging where serial's hangs still, and gains energy with no ball thrown. The default is not changed (STE-3768, measurement only, no solver change)
+
+Source: branch `ste-3768-parallel-default` from `main` at `8a6fa99`: `scripts/clash-parallel-safety.ts` only (no `src/`
+or test change). Bounds and predictions were committed in the script header before each run (`a0d7ae1` and `2cc2a91`
+before the first, `a414998` and `d1ad384` before the second); misses are marked there with their date. Headless Dawn,
+**M4 Max only**; nothing here says anything about an M1 or a GTX 1080. Nothing was rendered: "visible" is judged from
+the measures, not from pictures. **Load:** the first run started at 2.8-4.2, then other sessions' work took the machine
+to 11-90 with up to 33 other GPU test processes; the second ran at 68 falling to 4. **No timing from either run
+counts.** Counts and states stand: serial repeated bit for bit in every scene throughout.
+
+**What was asked.** The owner's condition (2026-12-06): parallel becomes the default if it causes no catastrophic issue
+and its effect on realism is negligible to an observer. The task's rule: if anything catastrophic or observer-visible
+appears, stop and report. Something did, in one shipped scene, so the default change was not prepared.
+
+**Method.** Every scene that left bodies pending in "How often the shipped scenes leave bodies pending at the colour
+cap" (2026-12-05), built as `scripts/cap-hits.ts` builds it with the same interactions at the same steps, plus the
+dense landing, the hub (`scripts/colour-clash.ts`) and a stress scene ("forced": the dense landing with the colour cap
+held at 6 and the rounds at 2, so bodies are pending on 97% of steps; no shipped rule does this). 1,800 steps, the GPU
+awaited after every step. Per scene 3 serial runs, 3 parallel runs and 3 "perturbed" serial runs (one dynamic body
+moved 1 µm after step 1, a different body each run), which give the scene's own sensitivity. "The serial family" is
+the 6 serial and perturbed runs. Read every step: counters, the whole body buffer, the joint buffer.
+
+**Body-against-body depth** comes from the solver's own contact records read back from the GPU (each point's C0 along
+the normal: the overlap at that step's start), not a CPU narrowphase. It is read on every step with pending bodies,
+the 10 steps after each, every 20th step and the last step, with both ends dynamic apart from one end static.
+Particle contacts are not in those records: for cloth the measures are strain and the ground.
+
+**Bounds** (script header, B1-B9): for each measure a parallel run must stay within a stated factor and allowance of
+the serial family's largest value. B1-B5 (non-finite, through the ground, top speed, energy, reach) are "catastrophic",
+B6-B9 (joints, strain, depth, rest) "visible".
+
+**First run, by scene.** Ranges are over the 3 runs. Depth is the deepest body-against-body point, in mm.
+
+| Scene | Build | Pending steps (after step 10), most pending | Non-finite | Under the ground, most on a step | Depth: clash windows / all sampled / last step (points over 10 mm) | Joints: largest separation, mm | Strain | Moving at the end | Over 1 cm from serial run 1 | Verdict |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Brick Ring (28k) | serial family | 1-2 (0-1), 12 | 0 | 1 | 925 / 925 / 6.7-16.7 (0-2) | - | - | 0-17 | 16,557-20,746 of 28,113 (perturbed) | |
+| | parallel | 3 (2), 12 | 0 | 2 | 924 / 924 / 9.5 (0) | - | - | 0 | 22,938 ×3 | clean |
+| Brick Ring (110k) | serial family | 31-38 (31-38), 41-100 | 0 | 25 | 1,229 / 1,229 / 16.6-40.1 (14-31) | - | - | 0-10 | 70,902-82,106 of 110,441 | |
+| | parallel | 29-36 (29-36), 43-136 | 0 | 25-26 | 1,230 / 1,230 / 12.0-20.9 (8-37) | - | - | 1-11 | 83,061-84,630 | clean |
+| Brick Walls (27k) | serial family | 2-6 (2-6), 1-3 | 0 | 5 | 655-802 / 655-802 / 3.1 (0) | - | - | 0 | 0, 270, 3,480 of 26,882 | |
+| | parallel | 5 (5), 1 | 0 | 5 | 802 / 802 / 3.1 (0) | - | - | 0 | 1,249 ×3 | clean |
+| Ragdolls on Cloth (24k) | serial family | 3-11 (3-11), 3-7 | 0 | 7-14 | 275-318 / 275-318 / 82-120 (856-945) | 308-363 | - | 23.5k-23.6k | 23,570-23,604 of 23,612 | |
+| | parallel | 9 (9), 3 | 0 | 14 | 301 / 301 / 139 (882) | 268 | - | 23.5k | 23,597 ×3 | clean |
+| Wall Smash (2k) | serial family | 1 (0), 176 | 0 | 0-2 | 0 / 315-534 / 2.0-37.3 (0-3) | - | - | 0 | 1,324-1,483 of 2,001 | |
+| | parallel | 1 (0), 176 | 0 | 1 | 0 / 491 / 2.2 (0) | - | - | 0 | 951 ×3 | clean |
+| Jointed Drop (34k) | serial family | 1-2 (0-1), 37 | 0 | 158-159 | 0-408 / 362-408 / 35-287 (28-99) | 205-214 | - | 325-4,940 | 32,434-32,783 of 33,844 | |
+| | parallel | 2 (1), 37 | 0 | 159 | 394 / 394 / 37.3 (41) | 189 | - | 46 | 32,170 ×3 | clean |
+| Custom (kind 0) | serial family | 2 (1), 34 | 0 | 1 | 937 / 937 / 7.2-103 (0-2) | - | - | 0-1 | 14,713-17,600 of 23,251 | |
+| | parallel | 1 (0), 7 | 0 | 1 | 936 / 936 / 9.0 (0) | - | - | 0 | 18,644 ×3 | clean |
+| showcase-mass-ratio | serial family | 10 (0), 799 | 0 | 0 | 21.7 / 45-137 / 1.6-1.8 (0) | - | - | 0 | 9, 0, 0 of 4,016 | |
+| | parallel | 10 (0), 791 | 0 | 0 | 18.1-19.9 / 47 / 1.4 (0) | - | - | 0 | 14 ×3 | clean |
+| cape-crowd | serial family | 10 (0), 113 | 0 | 0 | 0 / 7.1 / 0 | - | 5.80% | 2,400 (walking) | 140-144 of 2,416 | |
+| | parallel | 10 (0), 113 | 0 | 0 | 0 / 7.1 / 0 | - | 5.68% | 2,400 | 1,425 ×3 | clean |
+| flag-pole | serial family | 10 (0), 58 | 0 | 0 | 0 / 8.6-14.2 / 0.2-1.3 (0) | 11.9 | 25.3-26.9% | 0-1 | 999-1,002 of 1,006 | |
+| | parallel | 10 (0), 58 | 0 | 0 | 0 / 5.7-14.8 / 0-2.6 (0) | 11.9-12.7 | 26.6-44.3% | **169-249** | 1,005-1,006 | **not clean**: B4 peak kinetic energy, B7, B9 |
+| particle-sheet | serial family | 10 (0), 24 | 0 | 0 | 0 | 7.8 | 4.30% | 0 | 0 of 196 | |
+| | parallel | 10 (0), 24 | 0 | 0 | 0 | 7.8 | 4.30% | 0 | 0 ×3 | clean |
+| dense landing | serial family | 2 (2), 85 | 0 | 0-1 | 259 / 259 / 14.9-99.6 (1-46) | - | - | 8-113 | 2,409-2,512 of 3,328 | |
+| | parallel | 2 (2), 83 | 0 | 1-2 | 259 / 259 / 22.6-51.1 (5-7) | - | - | 7-32 | 2,588-2,659 | clean |
+| hub | serial family | 0 | 0 | 0 | 0 / 89-112 / 0.2-7.9 (0) | - | - | 0 | 569-679 of 1,201 | |
+| | parallel | 0 | 0 | 0 | 0 / 89 / 7.9 (0) | - | - | 0 | 0 ×3 | clean (no pending step: parallel is serial bit for bit) |
+| forced (stress) | serial family | 1,730 (1,730), 310 | 0 | 1 | 243-252 / 243-252 / 13-64 (1-16) | - | - | 8-41 | 2,268-2,433 of 3,328 | |
+| | parallel | 1,730 (1,730), 274 | 0 | 0-1 | 256 / 256 / 30-82 (11-19) | - | - | 20-45 | 2,577-2,594 | B5 reach missed in 1 run of 3 (81.8 m against 62.5 m); by the rule fixed before the run this does not count against the default |
+
+No held step in any run. Top speed, energy and reach are in the script's output and held their bounds everywhere but
+the flag pole; they are not tabled because in most scenes they measure a body that left the slab and fell for the rest
+of the run (Brick Ring's 250 m/s, the dense landing's 244 m/s in one perturbed and one parallel run), which the
+script's energy and speed measures did not leave out. That is a flaw of the measure, found in the run.
+
+What the table shows, outside the flag pole:
+- **No non-finite word in any run of any build**, the stress scene included.
+- **Nothing more goes through the ground**: at most 1 more centre under the ground's top on any step than the serial
+  family, none lost through it.
+- **Body-against-body depth is the scene's, not the build's.** In every scene parallel's deepest point in its clash
+  windows is within 0.5 mm of the serial family's deepest, or shallower, and its resting depth at the last step is
+  inside the family's range except Ragdolls on Cloth (139 mm against 82-120 mm, within the bound). The closest any
+  depth bound came to its limit was 0.85 of it (Brick Ring 110k's points over 10 mm at the end: 37 against the family's
+  31). Even with bodies pending on 97% of steps (forced), depth held: 256 mm against 252 mm in the windows.
+- **The scenes settle as serial's do.** Bodies moving at the end are within the family's range everywhere; Jointed
+  Drop's range is wide by itself (325-4,940 in the family, 46 parallel).
+- **Divergence from serial is chaos-sized where the scene is chaotic**, and parallel's count is 0.7-1.3 times the
+  perturbed runs' mean in the brick scenes, Wall Smash, Custom and the dense landing. In cape-crowd it is ten times
+  theirs (1,425 against 140-144 of 2,416 over 1 cm) with every measure equal: a different walk through the same motion.
+- **Parallel repeated itself** (three identical end states) in every scene but Brick Ring 110k, showcase-mass-ratio
+  (2 states), the dense landing and forced, and flag-pole in the first run.
+
+**The flag pole.** Bodies are pending in steps 1-10 only (58, then 32 a step), in both builds. In the first run the
+flag hangs still at step 1,800 in all 6 serial-family runs (0-1 moving) and 169-249 of its 1,000 particles move
+faster than 0.05 m/s in all 3 parallel runs. B4's peak kinetic energy there is a thrown ball's fall after leaving the
+slab (see the flaw above), and B7's 44% strain is a ball's hit; B9 is neither. A second run looked at it: 6 runs of
+each kind, with the throws and without ("no throw"), the moving count and the kinetic energy of bodies not fallen off
+printed every 150 steps.
+
+| Scene | Kind | Moving at step 1,800, the 6 runs | Kinetic energy at step 1,800 | Largest one-step gain of mechanical energy | Largest strain |
+|---|---|---|---|---|---|
+| flag-pole (no throw) | serial | 0 ×6 | 5e-5 J | 0.055 J | 12.0% |
+| | perturbed | 11, 1, **1,001**, 16, 0, 0 | 5e-6 to 4e-4 J; the third 2.10 J and rising | 0.053-0.069 J | 9.7-13.4% |
+| | parallel | **934, 934, 52, 934, 1,003, 934** | 0.38 J (four runs, one state), 0.002 J, 1.74 J | 0.26 J (four), 0.063 J, 0.38 J | 16.4% (four), 9.3%, 27.9% |
+| flag-pole | serial | 1 ×6 | 0.61 J (a ball rolling) | 0.16 J | 26.1% |
+| | perturbed | 0, 1, 31, 0, **1,002**, 0 | up to 1.15 J | 0.10-0.27 J | 22.1-30.7% |
+| | parallel | **169 ×6** (one state) | 0.05 J | 0.16 J | 44.3% |
+
+- **With no ball thrown and no wind, parallel's flag gains energy.** In 5 of 6 parallel runs its kinetic energy rises
+  from 0.009-0.10 J at step 450 to 1.5-3.0 J at step 1,500 (parallel run 1: 0.0086, 0.138, 0.329, 0.350, 1.23, 0.89,
+  2.68, 1.50 J every 150 steps), with nothing pending after step 10. Serial's falls to 5e-5 J.
+- **The serial family does it too, less often**: 1 of 6 perturbed runs without throws (0.014 J at step 900 to 2.10 J
+  at 1,800) and 1 of 6 with them. So the motion is the scene's own (a self-excited flag and pole; its cause was not
+  looked for), and parallel's first 10 steps put the run on that branch more often: 2 of 12 perturbed runs against 2 of
+  parallel's 3 distinct states without throws and its 1 state with them. Those are small numbers.
+- Under the bounds as fixed, flag-pole (no throw) misses B4 (one-step gain 0.26-0.38 J against 0.104 J in 5 runs of 6;
+  peak kinetic energy 4.81 against 3.98 in one) and B7 (27.9% against 17.2% in one); flag-pole misses B4's peak kinetic
+  energy and B7 again. B9 held in the second run only because the perturbed run that swings raised its limit to 1,256.
+
+**Reading.** Outside the flag pole, nothing here separates parallel from serial beyond what a 1 µm nudge does to
+serial, and the measure the first A/B lacked, body-against-body depth, shows no cost of the race in 12 scenes or in
+the stress scene. The flag pole is a shipped page on which an observer would see parallel's flag keep swinging, and in
+some runs swing harder with time, where serial's comes to rest. That is observer-visible, so by the task's rule the
+default change stops here. It is the lead's and the owner's call whether the flag pole's instability (which serial
+also has, a nudge away) is to be fixed first, the page kept on `'serial'`, or the condition judged not met.
+
+**Predictions** (script header):
+- **R1 missed**: flag-pole is not clean. The other 12 shipped and reference scenes are.
+- R2 held: serial repeated bit for bit in all 14 scenes (same pending steps and counts, no body differing).
+- R3 held in Brick Ring 28k and 110k, Wall Smash, Custom and the dense landing. **Missed** in Brick Walls (perturbed
+  runs 0, 270 and 3,480 of 26,882 over 1 cm, not over 5% each) and in the hub (no pending step, so parallel is serial:
+  0 against the perturbed runs' 569-679).
+- R4 held on the pending steps (1-10 only in all five scenes) and for showcase-mass-ratio, cape-crowd and
+  particle-sheet. **Missed** for Wall Smash's peak kinetic energy (2.23 M against a family range of 1.68-1.99 M, 12%
+  over) and for flag-pole.
+- R5 held in 11 shipped and reference scenes. **Missed** in Brick Ring 110k by 0.5 mm (1,229.8 against 1,229.3 mm) and
+  in forced (255.7 against 251.8 mm); B8 came closest to its limit in Brick Ring 110k (0.85), not the dense landing or
+  the hub as predicted.
+- R6 held on the pending steps (97%), finiteness, B3, B4 and B8. **Missed** on B9: forced's pile rests as serial's does
+  (20-45 moving against a limit of 56); and its B5 miss in one run was not predicted.
+- R7 cannot be assessed (load). As measured it **missed**: parallel has steps over 10 times its median in Wall Smash
+  (0-17), cape-crowd, flag-pole, the dense landing and forced, as serial has under the same load.
+- **T1 missed**: flag-pole (no throw) is not clean with parallel. **T2 missed** on the perturbed runs (2 of 6 end
+  moving) and held on parallel (6 of 6). **T3 missed** (at step 300 parallel has fewer moving than serial; with throws
+  its kept energy at the end is below serial's).
+
+**Limits.**
+- M4 Max, headless Dawn, 3 runs a kind (6 for the flag pole), 1,800 steps, the GPU awaited every step. No M1 or
+  GTX 1080 number, no browser, no picture. No timing counts: the machine was shared.
+- The energy, top-speed and reach measures count bodies that left the slab and are falling. They held their bounds
+  outside the flag pole, but say little there; the flag pole's B4 peak miss with throws is that artefact.
+- Depth is read on sampled steps and only for pairs that still overlap; particle contacts are not in the records.
+- The hub left no body pending under the shipped rule in 1,800 steps, so it tested nothing; forced is the scene that
+  clashes hard, and it is not a shipped behaviour.
+- The flag pole's instability was found, not explained: 3 distinct parallel states without throws are too few to say
+  how much likelier parallel makes it.
+- Part 2 (the default change, the gate, the list of pins) was not done. Found while reading for it, for whoever takes
+  it up: the features whose contract is repeatability are the picture scenes (`createGpuSim3D` with a scene
+  `capacity`: Starry Night, Mona Lisa Tower), the harness backends (`src/harness/backend.ts`, docs/BACKEND_CONTRACT.md),
+  `tools/determinism.ts` and `tools/world-determinism.ts`, and `World.save` / `restore`'s bit-identical resume, which
+  cannot be forced at restore time because the setting is fixed at construction. Pose capture and playback replay
+  recorded poses and do not depend on it. The 2D solver (out of scope) has no serial path: bodies its colouring
+  leaves clashing are solved with the rest of their colour and only counted (`src/avbd2d/gpu/wgsl-solve.ts:258`).
+
+## 2026-12-06 — `ccd` covers compounds: `ccdTurnCompounds` follows `ccd` unless set false (a default change); `ccd` off is unchanged byte for byte and bit for bit; one existing test pins the old default's turn module and fails, not edited (STE-3746)
+
+Source: `main` at `b63697c` plus the `ste-3746-ccd-includes-compounds` branch. The owner decided on 2026-12-06 that
+compounds are covered whenever `ccd` is on. `GpuSolverOptions.ccdTurnCompounds` now defaults to true (it has no effect
+until CCD is on), and `World` passes the option through only when it is set. **Roll back by reverting the commit or by
+passing `ccdTurnCompounds: false`.** No fixture, pin, hash or existing test was edited; `src/avbd*/ref/` is untouched.
+
+Headless Dawn on the M4 Max (`apple · metal-3`). **No timings were taken and there are no M1 or GTX 1080 figures.**
+The cost and the pours of the opt-in path are in the 2026-12-05 entry "CCD turn check for compounds"; nothing here
+measures them again.
+
+**What changes.**
+- A World or solver with `ccd` on and compounds: the turn check now pushes compounds too. Its trajectory changes.
+- A World with `ccd` on and no compounds: it compiles the compound turn text (one more read-only binding, the hull
+  buffer, six storage buffers) and steps bit for bit as before.
+- A World with `ccd` off, the library default: nothing. No turn module is made.
+- `ccd: true, ccdTurnCompounds: false`: what `ccd: true` was.
+
+**Checked** (statements committed in the branch's first commit before the first run; all held on the first run):
+- `tests/ccd-includes-compounds.test.ts`, on a recording fake device:
+  - with `ccd` off, the whole log (buffers, writes, modules, layouts, pipelines, bind groups, dispatches) is equal with
+    the option absent, true and false, and holds no turn module;
+  - with `ccd` on, absent compiles `makeCcdTurnWGSL(false, true)`, `false` compiles `makeCcdTurnWGSL(false)` (the text
+    whose hash `tests/ccd-turn-compounds-variant.test.ts` pins), and every other module is the same;
+  - `world.ccd = true` after creation takes the compound text too; `GpuSolver3D` has the same default.
+- `tests-gpu/ccd-includes-compounds.gpu.test.ts`:
+  - `ccd` off, a scene with two spinning L compounds: every body float equal every 10 steps over 120, with the option
+    absent, true and false;
+  - `ccd: true`: absent is bit for bit `ccdTurnCompounds: true`; `false` differs on that scene (the check fired); without
+    the compounds, `false` is bit for bit the default;
+  - `ccd: true` and a box, sphere and hull compound on a device limited to 8 storage buffers: no validation error.
+
+**The gate** (`env -u COLLAPSE_BUILDING pnpm check`): exit 1. CPU tests 1,439 of 1,440 passed, 1 failed, 0 skipped.
+`pnpm check` stops there, so the rest was run by hand: GPU tests 933 of 933 passed, 0 skipped; `vite build` and
+`build:lib` passed. Every existing GPU test that runs `ccd` with compounds holds its bounds under the new default.
+
+**The one failure, not edited (the lead rules).**
+- `tests/ccd-turn-compounds-variant.test.ts:77`, in "ccdTurnCompounds compiles the compound turn module with ccd on,
+  the default without it, and nothing with ccd off".
+- It pins default behaviour (which shader text `ccd: true` alone compiles), not a physics bound.
+- Old: a World with `{ ccd: true }` compiles `makeCcdTurnWGSL(false)`, the turn module without compounds.
+- New: it compiles `makeCcdTurnWGSL(false, true)`, the compound one. This is the default change itself.
+- The same file's other pins hold: the hash of the text without compounds (line 21), the undo of the insertions, and
+  no turn module with `ccd` off.
+- Proposed, not made: line 75 passes `{ ccd: true, ccdTurnCompounds: false }`, which keeps the pinned text; the new
+  default's text is asserted in `tests/ccd-includes-compounds.test.ts`.
+- **The lead's ruling (2026-12-06): authorised.** Line 75 now passes `ccdTurnCompounds: false`, with a dated
+  comment naming the old behaviour; its pin is unchanged. A new assertion beside it holds what `{ ccd: true }` alone
+  now compiles, `makeCcdTurnWGSL(false, true)`. The gate after merging `main` at `bc7666e` is in the PR.
+
+**Scripts.**
+- Three scripts compare `ccd` with and without the path through `...(turn ? { ccdTurnCompounds: true } : {})`. Their
+  "without" arm would have become the path. They now pass `ccdTurnCompounds: turn`, so both arms are what they were:
+  `scripts/ccd-cost.ts` (two Worlds), `scripts/landing-probe.ts`, `scripts/spin-probe.ts` (two). Not rerun.
+- Eight more scripts run compounds with `ccd` on and no `ccdTurnCompounds`, as a record of dated measurements:
+  `columns-acceptance`, `pour-drift-probe`, `pour-unrest-probe`, `compound-trace`, `heightfield-gaps`, `colour-cap`,
+  `exact-spin-contacts`, `deep-contacts`. Run again, their `ccd` arms would include the compound turn check and no
+  longer reproduce their recorded figures (`pour-drift-probe` checks one, 81.98 J at step 2,095, and would stop).
+  They are not changed here.
+
+**Not done.** No cost or pour was measured under the new default beyond the tests above. Not seen in a browser.
+
+## 2026-12-06 — The compounds page runs `stepStartArms` and `stickByForce`: over 40 s the pour of 2,000 loses none, its largest spin is 6.7 rad/s against 28.4, and 566 compounds still move more than 1 mm in the last 10 s against 1,872; it is not at rest (STE-3765)
+
+Source: `main` at `b63697c` plus the `ste-3765-compounds-page-options` branch. The page (`examples/compounds.ts`)
+passes `PAGE_OPTIONS` (`examples/compounds-scene.ts`) to `World.create`; `?stepStartArms=0` or `?stickByForce=0` in
+the address turns one off. `worldOptions` is unchanged, so `tests-gpu/compounds-page.gpu.test.ts` runs what it ran. No
+library default, fixture, pin or existing bound was touched. Approved by the owner on 2026-12-06.
+
+Headless Dawn on the M4 Max (`apple · metal-3`), one run: poses and velocities, no timings. **No M1 or GTX 1080
+figures. The page was not seen in a browser.**
+
+**The test** (`tests-gpu/compounds-page-options.gpu.test.ts`): the page's start, 2,000 compounds, 2,400 steps at
+1/60, with the page's options and with neither. Bodies are read every 10 steps. The four bounds were committed
+(`4761a56`) before the first run.
+
+| | Without | With both |
+|---|---|---|
+| Lost (a part more than 0.2 m under the ground, off the terrain or non-finite) | 0 | 0 |
+| Largest angular speed at any read from step 600 | 28.41 rad/s (step 1,780, table 375) | 6.66 rad/s (step 760, jack 1841) |
+| Moved more than 1 mm over steps 1,800–2,400 | 1,872 | 566 |
+| More than 10 mm | 516 | 56 |
+| More than 100 mm (largest) | 9 (949.8 mm) | 3 (273.9 mm) |
+| Faster than 0.5 m/s at the end | 0 | 0 |
+| Overflowing steps (held) | 8 (8) | 7 (7) |
+
+- **Bound 1, none lost with the options: held** (0).
+- **Bound 2, largest angular speed at most 15 rad/s and below the run without: held** (6.66 against 28.41).
+- **Bound 3, at most half as many moving more than 1 mm in the last 600 steps: held** (566 of 1,872, 30%).
+- **Bound 4, every overflowing step held, both runs: held.**
+- The run without the options reproduces the earlier entries' window (1,872, 516, 9, 949.8 mm) and their spin event
+  (a table at step ~1,776–1,780).
+
+**What this does not show.**
+- The pour is not at rest with the options: 566 compounds still move more than 1 mm per 10 s and 3 more than 100 mm.
+- One run, one seed, read every 10 steps: a spin shorter than 10 steps between reads would not be seen.
+- No cost was measured here. `stickByForce` measured 0.986–1.014 of the default on this pour (entry below); the two
+  together were not timed.
+- The test adds about 105 s to the GPU suite on this machine (two Worlds of 2,400 steps, wall clock, shared GPU).
+
+## 2026-12-06 — Brick Ring's slow steps with nothing pending are the adjacency sort of the ball's constraint list: 0.4 ms on a normal step, 15-17 ms while the ball touches 400-736 bricks; the colouring rounds and the cap cost about 0.2 ms, and storage never grew (STE-3768, measurement only, no solver change)
+
+Source: branch `ste-3768-slow-quiet-steps` from `main` at `8a6fa99`: `scripts/slow-quiet-steps.ts` only (no `src/` or
+test change). Predictions were committed in the script header before each run (`67b604b` first run, `853f76d` second);
+misses are marked below. Headless Dawn, **M4 Max only**; nothing here says anything about an M1 or a GTX 1080, and
+nothing was run in a browser.
+
+**Load.** First run: 2.2-4.4 through Brick Ring 110k's base and profiled runs, no other GPU test process at the base
+runs' start. Another worker's GPU script started three minutes in and ran through everything after; the load averages
+then reached 9-10, and 28-84 with other workers' GPU test suites during the second run. **What counts:** the counters
+(constraints, pending bodies, cap and rounds paths, capacities) and Brick Ring 110k's base and profiled timings of the
+first run (A/A 0.7-0.8% a build). **What does not:** every step time of the second run, and the first run's overrides,
+dose and Brick Ring 28k. Brick Ring 110k's median was 11.2-11.4 ms here against 9.2-9.4 ms on 2026-12-05; not explained.
+
+**What was asked.** The entry below left three things open: (1) with `clashFallback: 'parallel'`, Brick Ring 110k's
+steps 14-20 still cost 19-41 ms; (2) in both builds steps 21-27 and about 391-405 run at 2-3 times the median with no
+pending bodies; (3) Brick Ring 28k's median is 5-9% higher with parallel in steps 301-600. The lead's guess, to be
+tested: after a readback reporting clashes `adaptColors` doubles the Jones-Plassmann rounds and grows the cap, and the
+following steps pay for the rounds and the empty colours; storage growth may account for others.
+
+**Method.** Each scene through `createGpuSim3D` at the playground's settings, 600 steps, the GPU awaited after every
+step. Per step: the cap, rounds and capacities it ran with, wall time, then the counters read raw. Profiled runs also
+take the solver's timestamp-query split of every step (`profileNextStep`: collision, adjacency, colouring, solve;
+"rest" is wall time less the profile's total). Timestamp queries work under headless Dawn: 600 of 600 profiles landed.
+The second run reads the adjacency's head after every step (each body's constraint-list length) and the ball's colour
+word, and runs the scene with its ball parked 1 km off the slab (script-only). "Median" is the run's own over steps
+11-600; "slow" is over 1.5 times it; "excess" is time over the median.
+
+**The split** (first run, Brick Ring 110k, profiled; excess summed over the window's slow steps; two runs a build, the
+first of each shown, the second agrees on the shares):
+
+| Build | Window | Slow steps | Excess | Collision | Adjacency | Colouring | Solve | Rest |
+|---|---|---|---|---|---|---|---|---|
+| serial | 21-30, quiet | 10 | 115 ms | 1% | **87%** | 6% | 4% | 3% |
+| serial | 385-410, quiet | 19 | 192 ms | 0% | **77%** | 5% | 4% | 14% |
+| serial | 14-20, pending | 7 | 1,346 ms | 0% | 6% | 3% | **90%** | 0% |
+| parallel | 21-30, quiet | 10 | 118 ms | 0% | **86%** | 6% | 3% | 4% |
+| parallel | 385-410, quiet | 19 | 281 ms | 1% | **82%** | 4% | 11% | 2% |
+| parallel | 14-20, pending | 7 | 139 ms | 1% | **65%** | 31% | 3% | 1% |
+
+A normal step: collision 3.28 ms, adjacency 0.39, colouring 0.46, solve 6.0-6.1, rest 1.1. On the slow steps the
+adjacency phase is 5-17 ms and the other phases are within 10% of normal, apart from colouring on steps 18-20.
+
+**The cause.** The adjacency phase ends with `sortAdjacency` (`src/core/wgsl-topology.ts`): one thread a body
+insertion-sorts that body's constraint list, so the cost is the square of the list's length. Its comment allows "a few
+dozen constraints at most". The scene's ball (8 m radius) is a dynamic body, and it touches hundreds of bricks at once
+as it goes through the near wall and then the far wall:
+
+| Step (serial) | 10 | 13 | 17 | 21 | 25 | 30 | 34 | 101-380 | 390 | 395 | 400 | 405 | 413 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| The ball's constraints | 144 | 479 | 717 | 736 | 596 | 387 | 217 | 1-10 | 305 | 577 | 622 | 564 | 421 |
+| Adjacency phase, ms (first run) | 1.3 | 6.7 | 13.3 | 15.1 | 10.0 | 6.9 | 2.8 | 0.33 | 3.4 | 9.4 | 9.8 | 7.2 | 5.1 |
+
+- The ball's list is the longest on every slow quiet step (18 of 18 serial, 25 of 25 parallel): 387-736 constraints.
+  No other body's list is ever over 18.
+- Serial repeats itself step for step, so the second run's counts were set against the first run's two serial
+  profiled runs (after the fact, not predicted): adjacency excess = k × constraints² fits with R² 0.934 and 0.946,
+  k 25.8 and 38.0 ns (the second run had two other GPU jobs). With that k the ball's list accounts for 247 of the 249 ms
+  and 368 of the 370 ms of adjacency excess on the slow quiet steps. At 730 constraints that is 14-20 ms in one thread.
+- Without the ball there is no pending step after step 10 in any run of either scene or build, and (Brick Ring 110k,
+  the first run of each build) no slow quiet step in either window, with steps 14-20, 21-27 and 391-405 within 10% of
+  the median. Those timings are under load and do not count; the pending counts do.
+- The slow run starts before any clash (steps 11-13 already cost 14-19 ms, at 256-479 constraints) and ends as the
+  ball leaves the wall, about step 34 and step 420. It is not tied to a readback.
+
+**The three items.**
+1. **Parallel's steps 14-20** (19-41 ms): the adjacency sort is 65% of their excess (9.6-17.6 ms a step). Colouring is
+   31%, all of it on steps 18-20 (13.6-14.0 ms against 1.2-1.3 ms on steps 14-17): those are the three steps on which
+   the rounds leave the ball itself pending, and a pending body walks its whole list twice a round, for 16 rounds.
+   Solve is 3%.
+2. **The quiet slow steps, both builds** (21-30 and about 392-412): the adjacency sort, 77-87% of their excess.
+3. **Brick Ring 28k's 5-9% with parallel: not established either way.** No A/A within 1% could be had: the scene ran
+   only under another GPU job (6 runs a build: medians over steps 301-600 of 3.33-3.58 ms serial and 3.29-3.98 ms
+   parallel, the ranges overlapping, the builds' own spreads 7% and 21%). The 2026-12-05 figures were already inside
+   one state's spread (three parallel runs ending in one identical state cost 3.13-3.50 ms). It needs a quiet GPU.
+
+**The lead's guess.**
+- **Rounds:** the path is as guessed (16 through step 20, 32 over steps 21-50, then 4 fewer every 30 steps, back at 4
+  from step 231). But the rounds are the same on steps 21-27 as on steps 28-50, which are not slow, and a round costs
+  7-12 µs: colouring's median is 0.33-0.39 ms at 4 rounds and 0.59-0.72 ms at 32. So 28 extra rounds cost 0.2-0.3 ms,
+  about 2% of a step.
+- **Cap:** it grows by 4-5 after a clashing readback (13 to 18 at step 21, 15-16 to 19-20 at step 391). The solve
+  phase shows no cost from it: 5.81 ms at cap 21 against 5.89 at cap 15 with the same 12 colours in use (one profiled
+  run; inside the noise).
+- **Storage growth:** none. Pairs 1,766,810, manifolds 345,301 and contacts 1,726,504 from step 1 to step 600 in every
+  run; no step overflowed.
+- **More pending bodies under parallel keeping the rounds high:** no. 280-310 steps ran with more than 4 rounds under
+  parallel, 310 under serial (most pending 65-165 against 41).
+
+**Also seen.** Every tenth step's "rest" is 2.7-4.1 ms against 1.1 ms: the sim's readback (the 17.6 MB body buffer).
+Brick Ring 28k's ball reaches 265-268 constraints at the near wall (step 16) and 150 at the far wall; it is pending at
+step 10, the step that cost 65 ms serial on 2026-12-05.
+
+**Predictions** (script header; R1-R11 before the first run, R12-R16 before the second):
+- R1: profiles landed on every step. **Missed** on "rest under 1 ms": 1.12-1.13 ms.
+- R2 (the rounds' path) held.
+- R3: colouring under 25% of the quiet slow steps' excess held (4-6%). **Missed** on the largest share: I said solve's
+  or collision's; it is adjacency's.
+- R6 **missed**: storage never grew, so the `presized` override allocates what is already there and tests nothing.
+- R7 **missed** (my own guess, that the steps carry more contacts or colours): contacts 1.00-1.01 times the following
+  steps', the same 14 colours.
+- R8 (parallel's 14-20 share their largest phase with 21-27), R10 (rounds no longer high under parallel) and R11's A/A
+  (0.7-0.8%) held.
+- R12 (the ball's list is the longest, 300-5,000 constraints, others under 64) held.
+- R13 (R² at least 0.9, one k for both scenes) **missed** as stated: R² 0.77 and 0.86 in Brick Ring 110k, 0.68-0.70 in
+  28k with a k 1.8 times 110k's, on second-run timings that do not count. The after-the-fact fit above is 0.93-0.95.
+- R14 (no ball): no pending step, held. The timing half held in the first run of each build in Brick Ring 110k and
+  **missed** in the second and in 28k (1-7 slow quiet steps), under load.
+- R15 (colouring over 3 ms where the ball is pending): the ball is pending on steps 18-20 and no other; held on the
+  first run's profiles, **missed** on the second run's (6-34 other steps over 3 ms under load).
+- R16 (a round under 20 µs) held on the first run (7-12 µs).
+- **Not measured:** R4 (the dose), R5 (holding the rounds at 4 or 32, the cap at its highest), R9 (Brick Ring 28k's
+  A/A) and R11's `noposes`. They ran only under another GPU job, where the controls' medians ranged 10.8-53 ms.
+
+**Limits.** One machine, one day, a loaded GPU for most of it. The k is from two runs and differs by 1.5 times between
+them. The colouring cost on steps 18-20 is tied to the ball being pending by coincidence of steps (3 of 3, both
+builds), not by an override. Nothing removes the sort itself: the solver's shaders cannot be replaced from a script for
+the topology module, so "no ball" is the nearest override, and it removes the smash with it. Brick Walls, Wall Smash
+and the cannonball were not measured; any dynamic body touching hundreds of others would pay the same sort.
+
+**Options, named only** (the owner's call; none tried): a sort that does not cost the square of the list (or a bound
+on the insertion sort with another path for long lists); leaving long lists unsorted, at the price of the repeatability
+the sort was added for; or keeping the cost and noting it as the scene's. The adaptation rule (rounds, cap) is not
+where this time goes.
+
+Reproduce: `node --experimental-transform-types --no-warnings scripts/slow-quiet-steps.ts` (parts
+`base,profile,overrides,dose,degree`; on a quiet GPU `base,overrides,dose` gives what is not measured above).
+
 ## 2026-12-05 — `stickByForce` on the GPU: the reference's rule ported as an opt-in; bounds 1–5 hold; bound 6 (tipped tables alone on the pour's terrain) is missed, 0 of 8, so the pour and the cost were not run (STE-3767)
 
 Source: `main` at `3807704` plus the `ste-3767-gpu-stick-by-force` branch. It adds `GpuSolverOptions.stickByForce`

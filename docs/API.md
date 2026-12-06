@@ -63,7 +63,7 @@ flowchart TD
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   Solve -. "ccd on, 2026-12-04 STE-3732 (branch ste-3732-ccd-impulse): the CCD touching pass adds speculative pushes to pending sets (eighth storage binding), carried until the begin takes them" .-> Events
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
-  Solve -. "ccd on and WorldOptions.ccdTurnCompounds, 2026-12-05 STE-3746 (branch ste-3746-compound-turn): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
+  Solve -. "ccd on (unless WorldOptions.ccdTurnCompounds is false; opt-in 2026-12-05 STE-3746, part of ccd since 2026-12-06, branch ste-3746-ccd-includes-compounds): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
@@ -2665,6 +2665,12 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
     difference in energy or speed that separates the builds; it has no body-against-body depth measure.
   - Do not use it where a run must replay (determinism tests, picture scenes, snapshots compared bit for bit).
   - M4 Max only; unmeasured on an M1 or a GTX 1080 and in a browser.
+  - **Not the default** (2026-12-06, `scripts/clash-parallel-safety.ts`, source `ste-3768-parallel-default` from `main`
+    at `8a6fa99`). Over 1,800 steps 12 of 13 shipped and reference scenes stayed within their bounds against serial
+    (no NaN, nothing through the ground, body-against-body depth from the solver's contact records no deeper than
+    serial's). On the flag pole page parallel's flag ends swinging, and gains energy with no ball thrown, where
+    serial's hangs still; a serial run nudged by 1 µm does the same in 2 runs of 12. FINDINGS 2026-12-06 "Is
+    `clashFallback: 'parallel'` safe as the default?".
 
 ### Release sliding anchors (opt-in) — 2026-12-05, STE-3764
 
@@ -3762,7 +3768,15 @@ world.update(frameSeconds);
   freed at removal, from the next step. Throws without a particle region. `ParticleSet`: `count`,
   `radius`, `friction`, `alive`, `slot(i)` (its GPU body-buffer slot), `positions` and
   `velocities` (copies), `isPinned(i)`, `pin(i)`, `unpin(i, mass?)`, `remove()` (its constraints
-  and attachments go with it). `world.particleSets` lists them.
+  and attachments go with it). `world.particleSets` lists them. `set.friction = f` (2026-12-06, STE-3658,
+  source branch `ste-3658-tet-setters` from `main` at `8a6fa99`) changes every particle's friction while the set
+  lives, checked as `addParticles` checks it (finite, at least 0; a throw changes nothing): contacts found from the
+  next step use it (one word of each particle's record, `pos.w`, as the solver reads it each step).
+  `world.describe()` states the value it has; a snapshot restores into a World whose set has the same value (the
+  fingerprint holds it). `tests-gpu/tet-setters.gpu.test.ts` (F), M4 Max only: nine particles on a 30° slope of
+  friction 1 move 1.4 mm in 1 s at f = 1 and 2.47 m at f = 0 (free slide 2.45 m); set before or after the set is
+  placed, the state after 120 steps is bit for bit that of a set made with the value; set on a held set, the
+  particles slide from the next step.
 - `world.addDistanceConstraints(set, pairs, { stiffness, rest? })`, pairs `[i, j]` each or
   flat, or `world.addDistanceConstraints([[endA, endB], ...], options)` with ends `{ set, index }`,
   `{ body, anchor? }` (body-local) or `{ point }` (world), at least one end of each a particle.
@@ -3978,8 +3992,51 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   reference to 6.4e-8 m (bound 1e-6 m); a one-tet oscillator's added damping ratio is backward Euler's within 0.14%
   (bound 1%); a translating cube moves as the undamped one to 3.3e-7 m.
 - `TetElements`: `count`, `youngs`, `poisson`, `mu`, `lambda`, `damping`, `holding`, `enabled`, `setEnabled(on)`,
-  `remove()`; removed with its set. Exported as a type only. `world.describe()` reports tets as a gap (no scene
-  spec element yet).
+  `setMaterial(material)`, `remove()`; removed with its set. Exported as a type only. `world.describe()` reports
+  tets as a gap (no scene spec element yet).
+- `tets.setMaterial({ youngs?, poisson?, damping? })` (2026-12-06, STE-3658; source branch `ste-3658-tet-setters`
+  from `main` at `8a6fa99`; `tests-gpu/tet-setters.gpu.test.ts`, `tests/tet-setters.test.ts`; M4 Max only):
+  change the material of every tet of the handle while the World runs. Each value is checked as `addTets` checks it
+  (the same check, `checkTetMaterial`, and the same messages under `TetElements.setMaterial:`); one left out keeps
+  its value; a throw changes nothing. It writes three words of each tet's record (μ, λ, β) and nothing else: a tet
+  holds no solver state, so the rest shape, positions and velocities stand and the tets act with the new material
+  from the next step. `youngs`, `poisson`, `mu`, `lambda` and `damping` then read the new values. Tets not placed
+  yet are placed with them.
+  - **Equal to tets made with the material.** Measured: a hanging 3 × 3 × 3 cube made with E 1e5 Pa, ν 0.3 and set
+    to E 3e4 Pa, ν 0.4 (and to that with β 2 ms) before it is placed, once placed (`flushCommands`), or after 30
+    steps at rest, has after 120 steps the state, bit for bit, of a cube made with that material (hashes `56510424`
+    and `6fa32740`; left at the first material, `38d76992`).
+  - **Damping from 0 to above 0 on a live World.** The damping rows are compiled only once a damped tet exists
+    (`addTets`' rule, unchanged: a World with no damped tet compiles and runs the shaders it did). If they are not
+    compiled yet, `setMaterial` with β above 0 compiles them at the call, synchronously, as the first damped
+    `addTets` does: one particle-primal compile, once a World, so expect a pause of a shader compile at that call
+    (not measured). A World that cannot compile them throws at the call and nothing changes. From the next step
+    the tets are damped. The rows stay compiled when β returns to 0 (β 0 in them steps as the undamped rows do).
+    Measured: a cube stepped 60 times without the rows, then set to β 5 ms, has after 240 more steps the state,
+    bit for bit, of a cube that had the rows from the start with β 0 until step 60 (`4fa97ff8`; never damped:
+    `9b981ece`). A bound stated first for this, the damped cube's fastest particle at most half the undamped
+    one's after 240 steps, **missed**: 2.2e-7 against 1.7e-7 m/s, both round-off, because the cube has settled by
+    then either way; it is recorded in the test's header and no longer asserted.
+  - **Save and restore.** The snapshot's joint records hold the changed μ, λ and β and its body records the
+    changed friction, and the fingerprint holds the handles' values: it restores into a World whose tets and sets
+    were set the same way, and resumes bit for bit (`6fa32740`); a World left at the first material or friction
+    refuses it (`World.SnapshotError`).
+  - **Cost** (2026-12-06, the same branch; `tests-gpu/tet-setters-writes.gpu.test.ts`, bound stated and committed
+    before the batched code): one `setMaterial` call writes its tets' records again whole (the World holds every
+    word; a tet record holds nothing the solver writes), one `writeBuffer` call a run of consecutive slots, so one
+    call for a body whose tets were placed together. One friction change is one 16-byte `writeBuffer` and one
+    submission of a small compute pass that sets the word in every record of the set (the friction shares its vec4
+    with the position the solver writes, so those records cannot be written whole from the host); the pass is
+    compiled at the first friction change and binds the body buffer and one uniform. In the jelly pour scene at
+    512 cubes, one application of both to every cube is 512 + 512 calls, where a write a word was 207,360 +
+    32,768. Wall time of that application on the M4 Max, median of 5, other workers on the GPU: 490 ms before
+    (load average 14); after, 38 ms (load 13) and 108 ms (load 24) in two runs. The states of (A) to (G) above
+    are the same hashes.
+  - Not live: a tet's rest shape, a particle's radius and mass (`unpin(i, mass)` aside), and the World's
+    `particlePairMarginFraction`.
+- `TET_ATTRIBUTES` (2026-12-06, on the main entry): the names of the attributes a `TetMesh`'s geometry carries
+  (`slot`, `ring0`, `ring1`: each surface vertex's particle slot and its ring's), for a page that adds attributes
+  or materials of its own to one.
 - `latticeTets(nx, ny, nz, cell) → { positions, tets }` meshes a box (5 tets a cell, alternating, conforming);
   any other mesh is `{ positions, tets }` of your own (no tetrahedraliser).
 - Validated against the CPU reference's `TetElement` on Dawn: single steps of a deformed cube with one tet
@@ -4904,6 +4961,15 @@ flowchart LR
   steps, `ADAPT_EVERY`), never poses. Not render-verified: nobody has viewed it in a browser. Measurements, the
   4-part-pair truncation and the thin-part tunnelling the furniture is sized around: [FINDINGS](FINDINGS.md)
   "Compounds page".
+- **The page's options (STE-3765, 2026-12-06; `main` at `b63697c` plus the `ste-3765-compounds-page-options`
+  branch):** the page passes `stepStartArms: true` and `stickByForce: true` to `World.create` (`PAGE_OPTIONS` in
+  `examples/compounds-scene.ts`; both stay off by default in the library, and `worldOptions` holds neither).
+  `compounds.html?stepStartArms=0` or `?stickByForce=0` turns one off for comparison (`pageOptions`; `1`, `true`
+  and `on` are on, any other value off). Checked in
+  [`compounds-page-options.gpu.test.ts`](../tests-gpu/compounds-page-options.gpu.test.ts) against the same pour
+  without them (M4 Max, headless Dawn): none lost, largest spin 6.7 rad/s against 28.4, 566 compounds moving more
+  than 1 mm in the last 10 s of 40 against 1,872. Not at rest, and not seen in a browser.
+  [FINDINGS](FINDINGS.md) 2026-12-06 "The compounds page runs `stepStartArms` and `stickByForce`".
 
 ### Compound hull parts (WC-10, 2026-12-04, STE-3343)
 
@@ -5168,8 +5234,8 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - two dynamic bodies;
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
-      boxes and hulls against fixed bodies they have contacts with, since the turn check (STE-3746, below), and with
-      `ccdTurnCompounds` compounds too. Since
+      boxes, hulls and (since 2026-12-06; not with `ccdTurnCompounds: false`) compounds against fixed bodies they
+      have contacts with, since the turn check (STE-3746, below). Since
       STE-3746 step 1 a body whose turn alone brings it over `minSpeed` gets that pad (turning movers, below).
   - Fast bodies still collide with each other as before, discretely.
 - **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
@@ -5233,9 +5299,18 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   `makeCcdTurnWGSL(hulls, compounds)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts), `GpuSolverOptions` and
   `WorldOptions` `ccdTurnCompounds`; tests in
   [`tests-gpu/ccd-turn-compounds.gpu.test.ts`](../tests-gpu/ccd-turn-compounds.gpu.test.ts) and
-  [`tests/ccd-turn-compounds-variant.test.ts`](../tests/ccd-turn-compounds-variant.test.ts)). Opt-in, boolean, default
-  off, fixed at construction. It has no effect while `ccd` is off. As for `stepStartArms`, it is not part of what a
+  [`tests/ccd-turn-compounds-variant.test.ts`](../tests/ccd-turn-compounds-variant.test.ts)). Boolean, fixed at
+  construction. It has no effect while `ccd` is off. As for `stepStartArms`, it is not part of what a
   snapshot checks: a snapshot restores into a World with either setting and continues with that World's.
+  - **Default: follows `ccd`, since 2026-12-06** (the owner's decision; `main` at `b63697c` plus the
+    `ste-3746-ccd-includes-compounds` branch; opt-in and default off from 2026-12-05 until then). Absent, a World
+    or `GpuSolver3D` with `ccd` on runs the compound turn check; `ccdTurnCompounds: false` leaves compounds out, which
+    is what `ccd` ran before. With `ccd` off (the library default) no turn module is made either way: the same
+    shaders byte for byte and the same results bit for bit as before
+    ([`ccd-includes-compounds.gpu.test.ts`](../tests-gpu/ccd-includes-compounds.gpu.test.ts),
+    [`ccd-includes-compounds.test.ts`](../tests/ccd-includes-compounds.test.ts)). A `ccd` scene without compounds
+    compiles the compound text but steps bit for bit as with `false`. An existing `ccd` scene that holds compounds
+    changes. [FINDINGS](FINDINGS.md) 2026-12-06 "`ccd` covers compounds".
   - The turn check's gate and plane are as above; a dynamic compound now passes the gate too. Every part's points are
     tested against every fixed-body manifold the compound has: a box part's 8 corners, a hull part's vertices, a
     sphere's centre and a capsule's two end centres less the radius. The push and the velocity change are the turn

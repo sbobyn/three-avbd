@@ -173,7 +173,7 @@ async function pour(walls: 'mesh' | 'box', ccd: boolean): Promise<World> {
 /** Per body slot; the pours' demand at most 3.1 manifolds and 7.8 contacts a slot (2,000 and 10,000, steps 1-900). */
 const COMPOUND_STORAGE = { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 16, staged: 4 } } as const;
 async function compounds(count: number, ccd: boolean, turn = false): Promise<World> {
-  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), storage: COMPOUND_STORAGE, ...(ccd ? { ccd: { minSpeed } } : {}), ...(turn ? { ccdTurnCompounds: true } : {}) });
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), storage: COMPOUND_STORAGE, ...(ccd ? { ccd: { minSpeed } } : {}), ccdTurnCompounds: turn });
   buildCompounds(world, count, groundHeights()).fill();
   return world;
 }
@@ -418,7 +418,7 @@ if (scenes.includes('seeds2k')) {
   const heights = groundHeights();
   const seeded = async (seed: number, turn: boolean): Promise<World> => {
     const count = 2000, { columns, half } = pileLayout(count), n = TERRAIN.samples;
-    const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), storage: COMPOUND_STORAGE, ccd: { minSpeed }, ...(turn ? { ccdTurnCompounds: true } : {}) });
+    const world = await World.create({ device: gpu, ...worldOptions(pileLayout(count)), storage: COMPOUND_STORAGE, ccd: { minSpeed }, ccdTurnCompounds: turn });
     world.addHeightfield({ heights, rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction });
     const rand = random(seed);
     for (let k = 0; k < count; k++) {

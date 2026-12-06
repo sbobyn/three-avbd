@@ -5,11 +5,16 @@
 // BodyMeshes, one a part shape (a shape's BodyMesh draws every compound's parts of that shape). Nothing is read back
 // but the World's own contact counters, every 10 steps, to grow contact storage. The slider rebuilds the world: the
 // old one and its meshes are destroyed first, so a count change never leaks.
+//
+// The page runs two opt-in World options (STE-3765, 2026-12-06; PAGE_OPTIONS in compounds-scene.ts): `stepStartArms`
+// and `stickByForce`. Without them the pour of 2,000 never came to rest: a slow downhill creep, and rare events where
+// a table and a chair spun up to about 30 rad/s (docs/FINDINGS.md 2026-12-05). `?stepStartArms=0` or `?stickByForce=0`
+// in the address turns one off for comparison. Not yet seen in a browser with them.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
-import { buildCompounds, type CompoundScene, COUNTS, countAt, groundHeights, type Kind, KINDS, pileLayout, positionOf, PRESETS, SLIDER_STEPS, TERRAIN, worldOptions } from './compounds-scene.ts';
+import { buildCompounds, type CompoundScene, COUNTS, countAt, groundHeights, type Kind, KINDS, pageOptions, pileLayout, positionOf, PRESETS, SLIDER_STEPS, TERRAIN, worldOptions } from './compounds-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -27,6 +32,9 @@ const COLORS: Record<Kind, [number, number]> = { chair: [0xa8693a, 0xd09a5e], ta
 const NAMES: Record<Kind, string> = { chair: 'chairs', table: 'tables', jack: 'jacks', lBlock: 'L-blocks' };
 const PART_SHAPES = ['box', 'capsule', 'sphere'] as const;
 const fmt = (n: number) => n.toLocaleString('en-US');
+/** The opt-in World options this visit runs: both on, unless the address turns one off (pageOptions). */
+const OPTIONS = pageOptions(location.search);
+const onOff = (on: boolean) => on ? 'on' : 'off';
 
 /** What one count's world is made of, and what the status line measures about it. */
 interface Run {
@@ -120,7 +128,7 @@ try {
     if (holder.run) teardown(holder.run);
     holder.run = null;
     const layout = pileLayout(count);
-    const world = await World.create({ renderer, ...worldOptions(layout) });
+    const world = await World.create({ renderer, ...worldOptions(layout), ...OPTIONS });
     if (startup.stopped) { world.destroy(); return; }
     // One step a frame at most: slower than 60 fps the simulation slows down instead of spiralling
     world.maxSubsteps = 1;
@@ -240,7 +248,7 @@ try {
         const start = run.scene.pile.length;
         run.scene.fill(CHUNK).forEach((body, k) => paint(run, body, run.scene.kinds[start + k]));
         if (run.scene.remaining === 0) {
-          caption.textContent = 'Not yet checked in a browser. The first step builds its shaders and buffers and can take a second. Nothing is read back but the World\'s contact counters, every 10 steps, which grow contact storage as the heap needs it ("held" steps keep last step\'s contacts while it grows). A pair of compounds collides its 4 deepest pairs of parts: 1 to 5 % of touching pairs have more. Up to 2,000 the parts left over stay within 1.5 cm; at 10,000, jacks interlocked with each other sink up to about 4 cm. Thin parts landing fast can pass through the ground (no continuous collision yet), so the furniture is chunky and the pour two layers deep; a few in 10,000 still end with a leg through it.';
+          caption.textContent = `Runs with stepStartArms ${onOff(OPTIONS.stepStartArms)} and stickByForce ${onOff(OPTIONS.stickByForce)} (World options, off by default in the library; add ?stepStartArms=0 or ?stickByForce=0 to the address to compare). ` + 'Not yet checked in a browser. The first step builds its shaders and buffers and can take a second. Nothing is read back but the World\'s contact counters, every 10 steps, which grow contact storage as the heap needs it ("held" steps keep last step\'s contacts while it grows). A pair of compounds collides its 4 deepest pairs of parts: 1 to 5 % of touching pairs have more. Up to 2,000 the parts left over stay within 1.5 cm; at 10,000, jacks interlocked with each other sink up to about 4 cm. Thin parts landing fast can pass through the ground (no continuous collision yet), so the furniture is chunky and the pour two layers deep; a few in 10,000 still end with a leg through it.';
           run.window = { start: now, frames: 0, steps: 0, cpu: 0 };
         }
       } else {

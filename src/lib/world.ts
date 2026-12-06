@@ -11,7 +11,7 @@ import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
 import { composeCompound, compoundGiven, placeCompound, type CompoundGiven, type CompoundPart } from './compound.ts';
-import { checkBodyMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -375,11 +375,13 @@ export interface WorldOptions {
    */
   clashFallback?: 'serial' | 'parallel';
   /**
-   * Opt-in, default false (STE-3746; absent or false: the World compiles exactly what it did). With `ccd` on, the turn
+   * Follows `ccd` by default since 2026-12-06 (the owner's decision; opt-in before, STE-3746): with `ccd` on, the turn
    * check after the solve (which pushes a box's or hull's corners that a turn within the step took through a fixed
    * body back out) also takes dynamic compounds: every part's points against every pair the compound has with a fixed
-   * body. No effect while `ccd` is off. Not part of what a snapshot checks: a snapshot restores into a World with either
-   * setting and continues with that World's. Measured on an M4 Max only; docs/API.md "CCD turn check for compounds".
+   * body. `false` leaves compounds out of the turn check, as `ccd` ran before this default. No effect while `ccd` is
+   * off (the default): the World then compiles and computes exactly what it did, whatever this is. Not part of what a
+   * snapshot checks: a snapshot restores into a World with either setting and continues with that World's. Measured
+   * on an M4 Max only; docs/API.md "CCD turn check for compounds".
    */
   ccdTurnCompounds?: boolean;
   /**
@@ -1918,7 +1920,7 @@ export class World {
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
       ...(options.clashFallback === 'parallel' ? { clashFallback: 'parallel' as const } : {}),
-      ...(options.ccdTurnCompounds ? { ccdTurnCompounds: true } : {}),
+      ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -3757,12 +3759,7 @@ export class World {
     if (!flat.length || flat.length % 4) throw new RangeError(`${what}: at least one tet, four indices each`);
     if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { youngs, poisson, rest?, collide?, damping? }`);
     const { youngs, poisson } = options;
-    if (typeof youngs !== 'number' || !(youngs > 0) || !Number.isFinite(youngs)) throw new RangeError(`${what}: youngs is finite and above 0 (Pa), not ${String(youngs)}`);
-    if (typeof poisson !== 'number' || !(poisson >= 0 && poisson < 0.5)) throw new RangeError(`${what}: poisson is in [0, 0.5), not ${String(poisson)}`);
-    const material = snhParameters(youngs, poisson);
-    for (const [name, v] of [['μ', material.mu], ['λ', material.lambda]] as const) {
-      if (!(Number.isFinite(Math.fround(v)) && Math.fround(v) > 0)) throw new RangeError(`${what}: the energy's ${name} (${v} Pa) is not finite and above 0 as f32`);
-    }
+    const material = checkTetMaterial(youngs, poisson, snhParameters, what);
     for (const i of flat) this.checkParticle(set, i, what);
     const count = flat.length / 4;
     const given = options.rest;
@@ -3810,6 +3807,50 @@ export class World {
     if (!tets.holding || tets.world !== this) throw new Error('TetElements.setEnabled: they were removed');
     tets.setOn(on);
     if (tets.slots.length) this.solver.setTetsEnabled(tets.slots, on);
+  }
+
+  /** @internal TetElements.setMaterial: checked whole, then the handle and (once placed) the tets' records. */
+  setTetMaterial(tets: TetElements, change: { youngs?: number; poisson?: number; damping?: number }): void {
+    const what = 'TetElements.setMaterial';
+    this.assertLive(what);
+    if (!tets.holding || tets.world !== this) throw new Error(`${what}: they were removed`);
+    if (change === null || typeof change !== 'object') throw new TypeError(`${what}: the material is { youngs?, poisson?, damping? }`);
+    const youngs = change.youngs !== undefined ? change.youngs : tets.youngs;
+    const poisson = change.poisson !== undefined ? change.poisson : tets.poisson;
+    const damping = change.damping !== undefined ? change.damping : tets.damping;
+    const { mu, lambda } = checkTetMaterial(youngs, poisson, snhParameters, what);
+    checkRayleighDamping(damping, what);
+    // The damping variant now, so a World that cannot hold it says so before anything changes
+    if (damping > 0) this.solver.enableTetDamping();
+    if (tets.slots.length) this.solver.setTetMaterial(tets.slots, this.tetSpecs(tets, { mu, lambda, damping }));
+    // Tets not placed yet are placed with the handle's values
+    tets.setMaterialValues({ youngs, poisson, mu, lambda, damping });
+  }
+
+  /** A handle's tets as the solver takes them (appendTets, setTetMaterial), with `material`'s μ, λ and β. */
+  private tetSpecs(t: TetElements, material: { mu: number; lambda: number; damping: number }) {
+    const base = this.solver.particleBase + t.set.offset;
+    return Array.from({ length: t.count }, (_, e) => ({
+      x: Array.from(t.tets.subarray(4 * e, 4 * e + 4), (i) => base + i),
+      inverse: t.inverse.subarray(9 * e, 9 * e + 9),
+      edges: t.edges.subarray(9 * e, 9 * e + 9),
+      volume: t.volume[e],
+      mu: material.mu,
+      lambda: material.lambda,
+      on: t.enabled,
+      ...(material.damping > 0 ? { damping: material.damping } : {}),
+    }));
+  }
+
+  /** @internal ParticleSet.friction. */
+  setParticleFriction(set: ParticleSet, friction: number): void {
+    const what = 'ParticleSet.friction';
+    this.assertLive(what);
+    if (!(set instanceof ParticleSet) || !this.liveSets.has(set)) throw new Error(`${what}: the set was removed`);
+    checkBodyMaterial({ friction }, what);
+    // A set not uploaded yet is written with the handle's value at the next flush
+    if (!this.particleWrites.has(set)) this.solver.setParticleFriction(set.offset, set.count, friction);
+    set.setFrictionValue(friction);
   }
 
   /** @internal TetElements.remove. */
@@ -4406,17 +4447,7 @@ export class World {
       const pending = this.pendingTets;
       this.pendingTets = [];
       for (const t of pending) {
-        const specs = Array.from({ length: t.count }, (_, e) => ({
-          x: Array.from(t.tets.subarray(4 * e, 4 * e + 4), (i) => slot(t.set, i)),
-          inverse: t.inverse.subarray(9 * e, 9 * e + 9),
-          edges: t.edges.subarray(9 * e, 9 * e + 9),
-          volume: t.volume[e],
-          mu: t.mu,
-          lambda: t.lambda,
-          on: t.enabled,
-          ...(t.damping > 0 ? { damping: t.damping } : {}),
-        }));
-        t.slots = this.solver.appendTets(specs);
+        t.slots = this.solver.appendTets(this.tetSpecs(t, t));
         this.tetSets.add(t);
         if (t.collide) this.solver.excludeParticlePairs(tetExclusions(t.tets, t.slots).map(({ a, b, slot: k }) => ({ a: t.set.offset + a, b: t.set.offset + b, slot: k })));
       }
