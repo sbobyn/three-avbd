@@ -126,6 +126,12 @@
 //     T2 (my guess changed by `press`) the rises are the solver's, not CCD's: the medians of the sums do not rise
 //        step by step as the threshold falls (off, 4.8, 2.4, 1.2), and the default's median is within 30% of
 //        `ccd: false`'s.
+//   Corrected 2026-12-06 after the first run (T1 missed: the fastest box was 3.93 m/s; and the default differed from
+//   `ccd: false`, 146.7 J against 146.2 J, with no box on a CCD path): `pad` as first written tested |v| alone and
+//   boxes alone. The solver's test (ccdMoverTo) is |v| above minSpeed, or |v| + |ω|·r above it for a spinning body,
+//   and it applies to the sphere too: a sphere rolling at 2.4 m/s has |v| + |ω|·r = 4.8. `pad` now uses that test on
+//   every dynamic body, the sphere included (in `press` as well), and the one-step part covers the sphere's steps.
+//   The predictions stand as written; this run's figures replace the first run's.
 //     T3 one step at a time, CCD's part is small and of no fixed sign: in each arm its sum is under 10% of that run's
 //        sum of rises in size, and neither "higher" nor "lower" has over 80% of the steps that differ.
 
@@ -405,7 +411,7 @@ async function energy() {
 
 const PRESS = { settle: 60, after: 180 };
 
-interface PressStep { e: number; ball: number; ballY: number; pad: number[]; gate: number[]; pushed: number[]; touching: number[]; fastest: number; bodies: Float32Array }
+interface PressStep { e: number; ball: number; ballY: number; ballSlot: number; pad: number[]; gate: number[]; pushed: number[]; touching: number[]; fastest: number; bodies: Float32Array }
 
 /**
  * `strike` (the second scene) adds a fixed wall and fires the sphere along the floor at the boxes in front of it.
@@ -439,7 +445,7 @@ async function pressRun(extra: Partial<WorldOptions>, nudge: number, strike = fa
       if (offAt && step === offAt) world.ccd = null;
       if (offAt && step === offAt + 1) world.ccd = saved;
       world.step();
-      if (step < readFrom) { out.push({ e: 0, ball: 0, ballY: NaN, pad: [], gate: [], pushed: [], touching: [], fastest: 0, bodies: new Float32Array(0) }); continue; }
+      if (step < readFrom) { out.push({ e: 0, ball: 0, ballY: NaN, ballSlot: -1, pad: [], gate: [], pushed: [], touching: [], fastest: 0, bodies: new Float32Array(0) }); continue; }
       const b = await world.solver.readBodies();
       const contacts = await world.solver.readContactList();
       const onFloor = new Set<number>(), touching = new Set<number>();
@@ -452,18 +458,21 @@ async function pressRun(extra: Partial<WorldOptions>, nudge: number, strike = fa
       }
       const pad: number[] = [], gate: number[] = [], pushed: number[] = [];
       let fastest = 0;
-      for (const box of boxes) {
+      for (const box of [...boxes, ...(ball ? [ball] : [])]) {
         const o = box.index * BODY_FLOATS;
         const pos = v3(b, o + B_POS), vel = v3(b, o + B_VEL), start = v3(b, o + B_INITIAL_POS);
-        fastest = Math.max(fastest, len(vel));
-        if (previous && len(v3(previous, o + B_VEL)) > minSpeed && onFloor.has(box.index)) pad.push(box.index);
+        if (box !== ball) fastest = Math.max(fastest, len(vel));
+        // ccdMoverTo (wgsl-ccd.ts) at the step's start: |v| above minSpeed, or spinning with |v| + |ω|·r above it
+        const speed = previous ? len(v3(previous, o + B_VEL)) : 0, spin = previous ? len(v3(previous, o + B_ANGVEL)) * previous[o + B_MOMENT + 3] : 0;
+        if ((speed > minSpeed || (spin > 0 && speed + spin > minSpeed)) && onFloor.has(box.index)) pad.push(box.index);
+        if (box === ball) continue;
         const q = [b[o + B_ROT], b[o + B_ROT + 1], b[o + B_ROT + 2], b[o + B_ROT + 3]], p0 = [b[o + B_INITIAL_ROT], b[o + B_INITIAL_ROT + 1], b[o + B_INITIAL_ROT + 2], b[o + B_INITIAL_ROT + 3]];
         const turn = 2 * Math.acos(Math.min(Math.abs(q[3] * p0[3] + q[0] * p0[0] + q[1] * p0[1] + q[2] * p0[2]), 1));
         if (turn * b[o + B_MOMENT + 3] > minSpeed * dt) gate.push(box.index);
         if (len(pos.map((v, a) => v - start[a] - vel[a] * dt)) > 1e-5) pushed.push(box.index);
       }
       const slots = [...boxes.map((x) => x.index), ...(ball ? [ball.index] : [])];
-      out.push({ e: slots.reduce((e, slot) => e + energyOf(b, slot), 0), ball: ball ? energyOf(b, ball.index) : 0, ballY: ball ? b[ball.index * BODY_FLOATS + B_POS + 1] : NaN, pad, gate, pushed, touching: [...touching].filter((x) => !fixed.has(x)), fastest, bodies: b });
+      out.push({ e: slots.reduce((e, slot) => e + energyOf(b, slot), 0), ball: ball ? energyOf(b, ball.index) : 0, ballY: ball ? b[ball.index * BODY_FLOATS + B_POS + 1] : NaN, ballSlot: ball ? ball.index : -1, pad, gate, pushed, touching: [...touching].filter((x) => !fixed.has(x)), fastest, bodies: b });
       previous = b;
     }
     if (world.error) throw world.error;
@@ -539,18 +548,18 @@ async function strike() {
       sums.push(r.sum);
       if (k === 0) {
         reference[name] = run;
-        text = `unmoved: first contact at step ${r.from}, the largest rise ${f(r.top, 2)} J at step ${r.at}, fastest box ${f(Math.max(...run.map((x) => x.fastest)), 2)} m/s, box-steps with pad ${count(run, (x) => x.pad)}, gate ${count(run, (x) => x.gate)}, pushed ${count(run, (x) => x.pushed)}`;
+        text = `unmoved: first contact at step ${r.from}, the largest rise ${f(r.top, 2)} J at step ${r.at}, fastest box ${f(Math.max(...run.map((x) => x.fastest)), 2)} m/s, body-steps with pad ${count(run, (x) => x.pad)} (the sphere's ${run.filter((x) => x.pad.includes(x.ballSlot)).length}), gate ${count(run, (x) => x.gate)}, pushed ${count(run, (x) => x.pushed)}`;
       }
     }
     const sorted = [...sums].sort((a, b) => a - b);
-    console.log(`${name}: sums of the rises ${sums.map((v) => f(v, 1)).join(', ')} J (unmoved, then 1..6 µm along z); median ${f(sorted[3], 1)} J; ${text}`);
+    console.log(`${name}: sums of the rises ${sums.map((v) => f(v, 2)).join(', ')} J (unmoved, then 1..6 µm along z); median ${f(sorted[3], 2)} J; ${text}`);
   }
   // One step at a time: the same run with CCD off for step k only, for each step k where a box has a CCD path
   for (const [name, extra] of arms.slice(1)) {
     const run = reference[name];
     const active = run.map((x, k) => (x.pad.length + x.gate.length > 0 ? k + 1 : 0)).filter((k) => k > 1);
     let sum = 0, up = 0, down = 0, same = 0, top = { d: 0, step: 0, text: '' };
-    const byPath = { pad: 0, gate: 0, pushed: 0 };
+    const byPath = { pad: 0, gate: 0, pushed: 0, sphere: 0 };
     for (const k of active) {
       const without = await pressRun(extra, 0, true, k, k - 1);
       const before = run[k - 2].bodies, wb = without[k - 2].bodies;
@@ -558,10 +567,10 @@ async function strike() {
       const d = (run[k - 1].e - run[k - 2].e) - (without[k - 1].e - without[k - 2].e);
       sum += d;
       if (d > 1e-6) up++; else if (d < -1e-6) down++; else same++;
-      if (run[k - 1].pushed.length) byPath.pushed += d; else if (run[k - 1].pad.length) byPath.pad += d; else byPath.gate += d;
+      if (run[k - 1].pushed.length) byPath.pushed += d; else if (run[k - 1].pad.some((x) => x !== run[k - 1].ballSlot)) byPath.pad += d; else if (run[k - 1].pad.length) byPath.sphere += d; else byPath.gate += d;
       if (Math.abs(d) > Math.abs(top.d)) top = { d, step: k, text: `pad ${run[k - 1].pad.length}, gate ${run[k - 1].gate.length}, pushed ${run[k - 1].pushed.length}` };
     }
-    console.log(`${name}, CCD off for one step, each of the ${active.length} steps where a box has a CCD path: that step's energy change with CCD less without sums to ${f(sum, 2)} J (the run's rises sum to ${f(pressRises(run).sum, 1)} J); with CCD higher in ${up} steps, lower in ${down}, equal in ${same}; by path: steps with a push ${f(byPath.pushed, 2)} J, other steps with pad ${f(byPath.pad, 2)} J, gate only ${f(byPath.gate, 2)} J; the largest ${f(top.d, 2)} J at step ${top.step} (${top.text})`);
+    console.log(`${name}, CCD off for one step, each of the ${active.length} steps where a body has a CCD path: that step's energy change with CCD less without sums to ${f(sum, 2)} J (the run's rises sum to ${f(pressRises(run).sum, 1)} J); with CCD higher in ${up} steps, lower in ${down}, equal in ${same}; by path: steps with a push ${f(byPath.pushed, 2)} J, other steps with a box's pad ${f(byPath.pad, 2)} J, steps with the sphere's pad only ${f(byPath.sphere, 2)} J, gate only ${f(byPath.gate, 2)} J; the largest ${f(top.d, 2)} J at step ${top.step} (${top.text})`);
   }
 }
 
