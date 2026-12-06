@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [ragdolls2] [pile-steps]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [ragdolls2] [ragdolls3] [pile-steps]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -182,6 +182,17 @@
 //     R6 (a guess) the default leaves more ragdolls on the steps: at least 15 more pelvises on the steps than under
 //        `ccd: false`, and in both settings at least 80% of the moving parts belong to ragdolls on the steps.
 //     R7 it lasts: at 60 s the default is still above 2% and above `ccd: false`.
+//
+// ragdolls3: `ragdolls2` found R5 and R7 held (the first 5 s decide it: 3.77% and 1.77% whichever setting runs after;
+//   at 60 s still 3.23% against 1.27%) and R6 missed (166 and 165 pelvises on the steps: not where they lie). At 30 s
+//   the default has 44 moving parts in 14 ragdolls, `ccd: false` 16 in 6. That shows a weakness in `ragdolls`' 6 runs:
+//   moving one ragdoll by a micrometre leaves the other 199 (which mostly never touch it) as they were, so those
+//   runs are nearly one sample, and 14 against 6 ragdolls of 200 is not far outside chance. So every ragdoll
+//   perturbed at once: gravity's y scaled by 1 + k × 1e-6, k = 1..6, each setting.
+//   Prediction (stated before the first run, 2026-12-06):
+//     R8 (unsure) the difference survives: the default's share is above `ccd: false`'s in at least 5 of the 6 pairs,
+//        and over the 6 runs it has at least 1.5 times the ragdolls with a moving part. If the shares interleave,
+//        the test's 1.77% and 3.77% were two draws of one distribution.
 
 import { buildRagdollStairs, WORLD as HINGE_WORLD } from '../examples/hinges-scene.ts';
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
@@ -736,6 +747,18 @@ async function ragdolls2() {
   }
 }
 
+async function ragdolls3() {
+  console.log('\n== ragdolls3: every ragdoll perturbed (gravity y × (1 + k × 1e-6), k = 1..6)');
+  for (const [name, extra] of [['ccd: false', { ccd: false }], ['the default', {}]] as [string, Partial<WorldOptions>][]) {
+    const rows: string[] = [];
+    for (let k = 1; k <= 6; k++) {
+      const r = await ragdollLong({ ...extra, gravity: [0, -9.81 * (1 + k * 1e-6), 0] }, 30);
+      rows.push(`${f(100 * r.shares[0], 2)}% (${r.text.match(/(\d+) moving parts/)![1]} parts in ${r.text.match(/in (\d+) ragdolls/)![1]} ragdolls at 30 s)`);
+    }
+    console.log(`${name}: ${rows.join(', ')}`);
+  }
+}
+
 async function ragdolls() {
   console.log('\n== ragdolls: 200 ragdolls on stairs, 30 s; the largest share of bodies faster than 0.1 at the reads of the last second (the bound: 2%)');
   const arms: [string, Partial<WorldOptions>][] = [['ccd: false', { ccd: false }], ['the default', {}]];
@@ -824,6 +847,7 @@ async function pileSteps() {
 if (want('scale')) await scale();
 if (want('ragdolls')) await ragdolls();
 if (want('ragdolls2')) await ragdolls2();
+if (want('ragdolls3')) await ragdolls3();
 if (want('pile-steps')) await pileSteps();
 if (want('press')) await press();
 if (want('strike')) await strike();
