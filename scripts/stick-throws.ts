@@ -40,8 +40,8 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-const gpu = await device();
-if (!gpu) { console.log(`skipped: ${skip}`); process.exit(0); }
+if (skip || !device) { console.log(`skipped: ${skip}`); process.exit(0); }
+const gpu = device;
 
 /** A body record's kinetic energy (½ m v² + ½ ω·Iω in the principal frame), linear speed and angular speed. */
 function record(b: Float32Array, i: number) {
