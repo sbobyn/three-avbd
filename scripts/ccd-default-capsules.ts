@@ -251,6 +251,10 @@
 // Predictions (stated before its first run): J1 `deep+deepest` at least 1.9 cm on both surfaces in all 3 runs, none
 // lost. J2 `nofat+deepest` at least 1.8 cm in all runs, none lost. Both holding: the cost is one touching point a
 // slot where there were two. Either missing: unisolated, and this script stops guessing.
+// Outcome (2026-12-06, the first run): J1 and J2 held by the letter and say something else. `deep+deepest` 16.62-17.01
+// cm, `nofat+deepest` 16.61-16.80 cm, none lost, 3,479-3,566 of 4,096 past 2 cm: a capsule given one point a slot
+// does not rest 4 mm deeper, it lies 17 cm in. So a slot's two points are what hold a lying capsule, but that is not
+// the 4 mm `ccd` costs: `third` keeps a touching point beside two others and is as deep as `plain`. NOT ISOLATED.
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
