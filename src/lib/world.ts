@@ -4583,6 +4583,9 @@ export class World {
       world.geometry = geometryDigest(await this.solver.readGeometry());
       const watched = this.contactWatch?.snapshotBuffers() ?? [];
       const read = await this.solver.readRanges(watched.map(({ buffer }) => ({ buffer, ranges: [[0, buffer.size]] })));
+      // The events in one form (STE-3772): their order within a step and the records already read are thread timing's
+      const sets = watched.findIndex(({ name }) => name === 'contactSets'), events = watched.findIndex(({ name }) => name === 'contactEvents');
+      if (sets >= 0 && events >= 0) read[events] = ContactWatch.canonicalEvents(read[sets], read[events]);
       gpu.push(...watched.map(({ name }, i) => ({ name, bytes: read[i] })));
       const sections: Record<string, Uint8Array> = {};
       const list: SnapshotSection[] = [];

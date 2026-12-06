@@ -576,6 +576,33 @@ export class ContactWatch {
     }
   }
 
+  /**
+   * @internal World.save (STE-3772, 2026-12-06): the events section in one form. The steps append events with an
+   * atomic counter, so two events of one step land in either order by thread timing, and records already read stay
+   * in the buffer until overwritten: two runs of one simulation held the same events in sections that differed. The
+   * unread records (the count is the sets section's first word) are put in order (step, type, bodies, then the rest
+   * of the record) and the records past them, which nothing reads, are zeroed. `sets`, `events`: the contactSets and
+   * contactEvents sections as read. Returns a copy.
+   */
+  static canonicalEvents(sets: Uint8Array, events: Uint8Array): Uint8Array {
+    const words = EVENT_VEC4S * 4;
+    const capacity = Math.floor(events.byteLength / (4 * words));
+    const n = Math.min(new Uint32Array(sets.slice(0, 4).buffer)[0], capacity);
+    const u = new Uint32Array(events.slice(0, n * words * 4).buffer);
+    const order = Array.from({ length: n }, (_, e) => e).sort((x, y) => {
+      for (const w of [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11]) {
+        const d = u[x * words + w] - u[y * words + w];
+        if (d) return d;
+      }
+      return 0;
+    });
+    const out = new Uint32Array(capacity * words);
+    order.forEach((e, k) => out.set(u.subarray(e * words, (e + 1) * words), k * words));
+    const bytes = new Uint8Array(events.byteLength);
+    bytes.set(new Uint8Array(out.buffer));
+    return bytes;
+  }
+
   /** @internal Which set is this step's (World.save, World.restore). */
   get parity(): number { return this.flip; }
   set parity(flip: number) { this.flip = flip; }
