@@ -109,6 +109,24 @@
 // Predictions (stated before the first run of this part, 2026-12-06):
 //   X1 `third` brings the 99th percentile to at most 1.67 cm (`deep`'s worst) on both surfaces in all 3 runs, none lost.
 //   X2 `third` lets no more capsules through than `plain` at each speed (0, 0, 1).
+//
+// Part `variants4` (2026-12-06, after `variants3`: X1 missed, `third` gives 1.82-1.92 cm on the heightfield and
+// 1.99-2.05 cm on the mesh, so keeping the touching point is not enough; X2 held, 0, 0, 1.) `deep` works by removing
+// open points, not by keeping the touching one. So the open rows themselves cost depth. Read in wgsl-solve.ts: the
+// primal adds every contact row's penalty to the body's stiffness (addRow) whether or not the row pushes; an open
+// row's force is clamped to 0, its stiffness is not. A capsule with open speculative rows beside a touching one is
+// stiffened along their normal against its own push-out, with no force from them. (The reference does the same for
+// its rows; CCD only makes open rows common, and a row that was closed a step ago carries a ramped penalty.)
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts variants4
+//
+//   inert    the solve module rewritten: a contact found open (c0x above the margin) whose normal force is 0 at the
+//            body's current position adds no stiffness, on its normal row or its friction rows. Once the body's
+//            position would close it the force is not 0 and the row is as now.
+// The pours and the shots as `variants2`, for `inert`.
+// Predictions (stated before the first run of this part, 2026-12-06):
+//   Y1 `inert` brings the 99th percentile back inside 1.3-1.6 cm on both surfaces in all 3 runs, none lost.
+//   Y2 `inert` lets no more capsules through than `plain` at each speed (0, 0, 1).
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -355,13 +373,14 @@ if (process.argv[2] === 'variants') {
   console.log(`modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
   process.exit(0);
 }
-if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3') {
-  const three = process.argv[2] === 'variants3';
+if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || process.argv[2] === 'variants4') {
+  const three = process.argv[2] === 'variants3', four = process.argv[2] === 'variants4';
+  const ROWS = '    addRow(&acc, l0, cross(r, l0), k.pen.x, ev.F.x);\n    addRow(&acc, l1, cross(r, l1), k.pen.y, ev.F.y);\n    addRow(&acc, l2, cross(r, l2), k.pen.z, ev.F.z);\n';
   const { gridMesh } = await import('../tests/helpers/meshes.ts');
   const FAT = 'capsuleTriangle(p0, d, r + ccdT,';
   const LO = '      if (fresh || ti < lt[best] || (ti == lt[best] && key < lk[best])) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; }\n';
   const HI = '      if (fresh || ti > ht[best] || (ti == ht[best] && key < hk[best])) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; }\n';
-  type Variant = 'off' | 'plain' | 'nofat' | 'deep' | 'third';
+  type Variant = 'off' | 'plain' | 'nofat' | 'deep' | 'third' | 'inert';
   const DEEPEST = '      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; }\n';
   const COUNT = '    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT);\n';
   const Q = '      let q = select(lq[i], hq[i], j == 1u);\n', W = '      let w = select(lw[i], hw[i], j == 1u);\n', K = 'select(lk[i], hk[i], j == 1u)';
@@ -370,6 +389,11 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3') {
   const real = gpu.createShaderModule.bind(gpu);
   gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
     let code = d.code;
+    if (variant === 'inert' && code.includes(ROWS)) {
+      if (code.split(ROWS).length !== 2) throw new Error(`variants4: the rows are not there once in ${d.label}`);
+      code = code.replace(ROWS, '    let ccdPen = select(k.pen, vec3f(0.0), ev.F.x == 0.0 && k.c0x > params.contactMargin);\n' + ROWS.replaceAll('k.pen.', 'ccdPen.'));
+      applied[variant] = (applied[variant] ?? 0) + 1;
+    }
     if ((variant === 'nofat' || variant === 'deep' || variant === 'third') && code.includes(FAT)) {
       const swap = (from: string, to: string) => {
         if (code.split(from).length !== 2) throw new Error(`variants2: ${JSON.stringify(from)} is not there once in ${d.label}`);
@@ -413,7 +437,7 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3') {
       world.destroy();
     }
   };
-  for (const v of (three ? ['plain', 'third'] : ['off', 'plain', 'nofat', 'deep']) as Variant[]) {
+  for (const v of (four ? ['inert'] : three ? ['plain', 'third'] : ['off', 'plain', 'nofat', 'deep']) as Variant[]) {
     variant = v;
     const extra: Partial<WorldOptions> = v === 'off' ? {} : { ccd: true };
     const through: string[] = [];
