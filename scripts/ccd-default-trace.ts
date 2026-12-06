@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -41,6 +41,19 @@
 //     S6 chaos: with 1 µm moves of the ball, `ccd: false` puts a body past 6.50 m in at least 1 run of 8, and the
 //        default in no more than 3 runs more than `ccd: false` does. If `ccd: false` never does and the default does
 //        in most, the default is worse here by more than chance.
+//
+// kick: follows `scale`, whose first run found the default's body (slot 926) kicked at step 240 while sliding up the
+//   -z wall: |v| 2.16 -> 6.40 m/s and |ω| 5.9 -> 22.6 rad/s in one step, after which it rose over the wall's top and
+//   flew along it to the corner. This part asks what kicked it. The default's run again, and for steps 237 to 242 every
+//   contact of that body after the step: the other body (wall, ball or pile slot), its speed at the step's start and
+//   end, the contact's normal force (lam[0]) and its `pen` as read. Then the same run with `world.ccd = null` set just
+//   before step 240 (the state up to 239 is the default's, bit for bit), and with it set just before step 232 (when
+//   the body reached the wall): the body's |v| and |ω| after step 240 and where it ends.
+//   Predictions (stated before the first run, 2026-12-06):
+//     K1 the kick is an ordinary collision: with CCD turned off just before step 240 the body still leaves that step
+//        above 5 m/s. If it stays near 2 m/s, CCD's contacts in that one step made the kick.
+//     K2 one of its contacts at step 240 is with the ball or with a pile body that started the step above 4.8 m/s.
+//     K3 with CCD off from step 232 the body does not end past the wall face (the run has diverged by 300).
 
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
 import { B_ANGVEL, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -187,5 +200,48 @@ async function scale() {
   }
 }
 
+// ---- kick -------------------------------------------------------------------------------------------------------------
+
+async function kick() {
+  const SLOT = 926, FROM = 237, TO = 242;
+  const count = COUNTS.min, layout = scaleLayout(count);
+  console.log(`\n== kick: the default's slot ${SLOT} at steps ${FROM}-${TO}, and CCD turned off before step 240 or 232`);
+  for (const off of [0, 240, 232]) {
+    const world = await World.create({ device: gpu, ...scaleOptions(layout) });
+    try {
+      const scene = buildScale(world, count);
+      scene.fill();
+      const fixed = new Set(scene.arena.map((b) => b.index));
+      let ball: Body | null = null, previous: Float32Array | null = null;
+      console.log(off ? `\nworld.ccd = null before step ${off}:` : '\nthe default throughout:');
+      for (let step = 1; step <= SETTLE + AFTER; step++) {
+        if (step === SETTLE + 1) ball = scene.fire([0, layout.wallHeight + 6, layout.half * 0.7], [0, layout.latticeHeight * 0.25, 0]);
+        if (step === off) world.ccd = null;
+        world.step();
+        if (step % AWAIT === 0) await gpu.queue.onSubmittedWorkDone();
+        if (step < FROM - 1 || step > TO) continue;
+        const b = await world.solver.readBodies();
+        if (previous) {
+          const o = SLOT * BODY_FLOATS;
+          console.log(`  step ${step}: pos (${v3(b, o + B_POS).map((p) => f(p)).join(', ')}), v (${v3(b, o + B_VEL).map((p) => f(p, 2)).join(', ')}) |v| ${f(len(v3(b, o + B_VEL)), 2)}, |ω| ${f(len(v3(b, o + B_ANGVEL)), 1)}`);
+          if (!off) for (const c of await world.solver.readContactList()) {
+            if (c.a !== SLOT && c.b !== SLOT) continue;
+            const other = c.a === SLOT ? c.b : c.a, oo = other * BODY_FLOATS;
+            const kind = fixed.has(other) ? 'arena' : other === ball?.index ? 'ball' : 'pile';
+            console.log(`    with slot ${other} (${kind}, mass ${f(b[oo + B_SIZE + 3], 2)} kg, at (${v3(b, oo + B_POS).map((p) => f(p, 2)).join(', ')})): its |v| ${f(len(v3(previous, oo + B_VEL)), 2)} -> ${f(len(v3(b, oo + B_VEL)), 2)}, normal (${c.normal.map((p) => f(p, 2)).join(', ')}), lam (${c.lam.map((p) => f(p, 2)).join(', ')}), pen (${c.pen.map((p) => f(p, 4)).join(', ')})`);
+          }
+        }
+        previous = b;
+      }
+      await world.read();
+      const p = world.solver ? v3(await world.solver.readBodies(), SLOT * BODY_FLOATS + B_POS) : [0, 0, 0];
+      console.log(`  ends at (${p.map((v) => f(v)).join(', ')}): ${Math.max(Math.abs(p[0]), Math.abs(p[2])) > layout.half ? 'past the wall face' : 'inside the arena'}`);
+    } finally {
+      world.destroy();
+    }
+  }
+}
+
 if (want('scale')) await scale();
+if (want('kick')) await kick();
 process.exit(0);
