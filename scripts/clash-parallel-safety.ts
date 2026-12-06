@@ -99,7 +99,36 @@
 //   R7 Timing, parallel: no step of 11-1,800 over 10 times the run's median in any scene but forced's serial runs;
 //      serial has such steps in Brick Ring 110k (over 30) and Ragdolls on Cloth (at least 4).
 //
-//   node --experimental-transform-types --no-warnings scripts/clash-parallel-safety.ts [scene,...] [steps] [json file]
+// First run (2026-12-06, all 14 scenes, source 2cc2a91; load averages 2.8-4.2 at the start, then other sessions' work:
+// 11-47 from Brick Ring 28k's third run on, with 3-32 other GPU test processes from showcase-mass-ratio on. Counts and
+// states stand, since serial repeated bit for bit throughout; no timing from this run counts).
+//   Verdicts by the rule above: clean in 12 scenes. flag-pole "catastrophic": MISSED (2026-12-06) B4 peak kinetic
+//   energy (parallel 7,232, 8,476, 8,476 against a limit of 7,593), B7 strain (26.6%, 44.3%, 44.3% against 34.1%) and
+//   B9 moving at the end (249, 169, 169 against 6.25; the serial family 0-1). forced: MISSED (2026-12-06) B5 reach in
+//   one run of three (81.8 m against 62.5 m), which by the rule fixed above does not count against the default.
+//   R1 MISSED (2026-12-06): flag-pole is not clean. The other 12 are.
+//   What the flag-pole misses are, read from the run (not a rewording of the bounds): its peak kinetic energy and top
+//   speed are a thrown ball's that left the 12 m slab and fell for the rest of the run (1 fell off in serial, 2 in every
+//   perturbed and parallel run; the perturbed runs' peaks are 3,882-6,074 against serial's 4,259), so B4 there measures
+//   how long a ball has fallen, which this script's energy measure did not exclude; the strain peak is a ball's hit.
+//   B9 is not explained by that: the flag is at rest at step 1,800 in all 6 serial-family runs and 169-249 of its
+//   1,000 particles move faster than 0.05 m/s in all 3 parallel runs, though bodies are pending in steps 1-10 only.
+//   R2-R7: see docs/FINDINGS.md 2026-12-06 for each (R2 held; R3, R4, R5, R6 and R7 each missed in part).
+//
+// Second run, predictions before it (2026-12-06): flag-pole only, to find what B9's miss is. Added: `flag-pole (no
+// throw)`, the same scene with no ball thrown; a fifth argument, the runs of each kind (the perturbed bodies are then
+// the dynamic slots at k/(runs+1) of the list); and, printed every 150 steps for every run, the bodies moving faster
+// than 0.05 m/s and the kinetic energy of the bodies not fallen off ("kept"). The bounds are not changed; "kept
+// kinetic energy" is reported beside B4, not instead of it. 6 runs of each kind.
+//   T1 flag-pole (no throw): parallel is clean on every bound and at most 6 bodies move at the end in every run, as
+//      in serial: without the balls the flag hangs still by step 1,800 in both builds.
+//   T2 flag-pole (with the throws): all 6 perturbed runs end with at most 6 moving; at least 4 of 6 parallel runs end
+//      with over 6 moving. So the difference is not the scene's own chaos.
+//   T3 In the parallel runs that end moving, the moving count is already over 6 at step 300, before the first throw
+//      (the race in steps 1-10 leaves the flag swinging longer), and their kept kinetic energy at step 1,800 is over 10
+//      times serial's.
+//
+//   node --experimental-transform-types --no-warnings scripts/clash-parallel-safety.ts [scene,...] [steps] [json file] [runs]
 // Scene names as printed (e.g. "Brick Ring (28k)", "cape-crowd", "dense landing", "hub", "forced"); default all.
 
 import { buildCrowd, COUNTS as CAPE_COUNTS, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';
@@ -126,7 +155,7 @@ const ALL = ['Brick Ring (28k)', 'Brick Ring (110k)', 'Brick Walls (27k)', 'Ragd
 const SCENES = process.argv[2] && process.argv[2] !== 'all' ? process.argv[2].split(',') : ALL;
 const STEPS = Number(process.argv[3] ?? 1800);
 const JSON_OUT = process.argv[4];
-const REPEATS = 3;
+const REPEATS = Number(process.argv[5] ?? 3);
 const WINDOW = 10, SAMPLE = 20, DEEP = 0.01, MOVING = 0.05, HARD = 1e30;
 const FORCED = { cap: 6, rounds: 2 };
 const load = () => { try { return execSync('uptime').toString().trim().replace(/.*load/, 'load'); } catch { return 'load averages unavailable'; } };
@@ -211,6 +240,11 @@ const MAKERS: Record<string, Make> = {
     const pole = buildFlagPole(world);
     return worldRunner(world, { acts: [301, 361].map((at) => ({ at, name: 'Throw a ball', act: () => { pole.throwBall([4, 3, 6], [0, 2.5, 0]); } })) });
   },
+  'flag-pole (no throw)': async (build) => {
+    const world = await World.create({ device: gpu, ...FLAG_POLE_WORLD, clashFallback: build });
+    buildFlagPole(world);
+    return worldRunner(world);
+  },
   'particle-sheet': async (build) => {
     const world = await World.create({ device: gpu, ...SHEET_WORLD, clashFallback: build });
     buildParticleSheet(world);
@@ -245,7 +279,7 @@ interface Run {
   nonFinite: number; underMost: number; underEnd: number; lostThrough: number; fellOff: number; hasGround: boolean;
   reach: number; topSpeed: number; peakKinetic: number; gain: number; gainStep: number; kineticEnd: number;
   jointGap: number; hardStart: number; hardEnd: number; strain: number; depth: DepthSet; depthReads: number;
-  moving: number; pos: Float32Array; med: number; worst: number; worstStep: number; over5: number; over10: number;
+  moving: number; series: string[]; pos: Float32Array; med: number; worst: number; worstStep: number; over5: number; over10: number;
 }
 
 const rot = (q: ArrayLike<number>, o: number, v: ArrayLike<number>, vo: number): [number, number, number] => {
@@ -280,7 +314,7 @@ async function one(make: Make, kind: Run['kind'], repeat: number): Promise<Run> 
     if (kind !== 'perturbed') return;
     const dyn: number[] = [];
     for (let i = 0; i < b0.length / BODY_FLOATS; i++) if (b0[i * BODY_FLOATS + B_SIZE + 3] > 0) dyn.push(i);
-    const i = dyn[Math.floor((dyn.length * (repeat + 1)) / 4)], o = i * BODY_FLOATS + B_POS;
+    const i = dyn[Math.floor((dyn.length * (repeat + 1)) / (REPEATS + 1))], o = i * BODY_FLOATS + B_POS;
     const was = b0[o];
     let now = Math.fround(was + 1e-6);
     if (now === was) { const f = new Float32Array([was]), u = new Uint32Array(f.buffer); u[0] += was >= 0 ? 1 : -1; now = f[0]; }
@@ -293,7 +327,7 @@ async function one(make: Make, kind: Run['kind'], repeat: number): Promise<Run> 
     nonFinite: 0, underMost: 0, underEnd: 0, lostThrough: 0, fellOff: 0, hasGround: false, reach: 0, topSpeed: 0, peakKinetic: 0, gain: 0, gainStep: 0, kineticEnd: 0,
     jointGap: 0, hardStart: -1, hardEnd: 0, strain: 0,
     depth: { bodyWindow: 0, bodyAll: 0, bodyEnd: { deepest: 0, deep: 0 }, staticWindow: 0, staticAll: 0, staticEnd: { deepest: 0, deep: 0 } }, depthReads: 0,
-    moving: 0, pos: new Float32Array(0), med: 0, worst: 0, worstStep: 0, over5: 0, over10: 0,
+    moving: 0, series: [], pos: new Float32Array(0), med: 0, worst: 0, worstStep: 0, over5: 0, over10: 0,
   };
   let lastMech = NaN, lastDynamic = -1, skipGain = 0, windowLeft = 0;
   for (let n = 1; n <= STEPS; n++) {
@@ -310,7 +344,7 @@ async function one(make: Make, kind: Run['kind'], repeat: number): Promise<Run> 
     if (held) run.held++;
     if (pending > 0) { pendingAt.push([n, pending]); windowLeft = WINDOW + 1; }
     // Bodies and particles
-    let dynamic = 0, under = 0, kinetic = 0, mech = 0, moving = 0, lost = 0, off = 0;
+    let dynamic = 0, under = 0, kinetic = 0, mech = 0, moving = 0, lost = 0, off = 0, kept = 0;
     for (let i = 0; i < b.length / BODY_FLOATS; i++) {
       const o = i * BODY_FLOATS, m = b[o + B_SIZE + 3];
       if (!(m > 0)) continue;
@@ -329,8 +363,10 @@ async function one(make: Make, kind: Run['kind'], repeat: number): Promise<Run> 
       const k = 0.5 * m * v2 + 0.5 * (b[o + B_MOMENT] * b[o + B_ANGVEL] ** 2 + b[o + B_MOMENT + 1] * b[o + B_ANGVEL + 1] ** 2 + b[o + B_MOMENT + 2] * b[o + B_ANGVEL + 2] ** 2);
       kinetic += k;
       mech += k + m * g * h;
+      if (!gone) kept += k;
       if (!gone && speed > MOVING) moving++;
     }
+    if (n % 150 === 0) run.series.push(`${n}:${moving}/${kept.toPrecision(3)}`);
     run.underMost = Math.max(run.underMost, under);
     run.peakKinetic = Math.max(run.peakKinetic, kinetic);
     if (skipGain === 0 && dynamic === lastDynamic && mech - lastMech > run.gain) { run.gain = mech - lastMech; run.gainStep = n; }
@@ -465,6 +501,7 @@ for (const name of SCENES) {
     console.log(`  kinetic energy peak ${r.peakKinetic.toPrecision(5)}, end ${r.kineticEnd.toPrecision(5)}; largest one-step mechanical gain ${r.gain.toPrecision(4)} (step ${r.gainStep}); moving at the end ${r.moving}`);
     console.log(`  hard joints ${r.hardStart} → ${r.hardEnd}, largest separation ${mm(r.jointGap)} mm; largest strain ${(r.strain * 100).toFixed(3)}%`);
     console.log(`  depth (${r.depthReads} reads), body-body: windows ${mm(D.bodyWindow)} mm, all sampled ${mm(D.bodyAll)} mm, end ${mm(D.bodyEnd.deepest)} mm with ${D.bodyEnd.deep} over 10 mm; static: windows ${mm(D.staticWindow)} mm, all ${mm(D.staticAll)} mm, end ${mm(D.staticEnd.deepest)} mm with ${D.staticEnd.deep} over 10 mm`);
+    console.log(`  step:moving/kept kinetic energy ${r.series.join(' ')}`);
     console.log(`  from serial 1 at the end: differing at all ${apart(r, base, 0)}, over 1 cm ${apart(r, base, 0.01)}, over 1 m ${apart(r, base, 1)}; step median ${r.med.toFixed(2)} ms, worst ${r.worst.toFixed(1)} ms (step ${r.worstStep}, ${(r.worst / r.med).toFixed(1)}×), over 5× ${r.over5}, over 10× ${r.over10}`);
   }
   const of = (kind: Run['kind']) => runs.filter((r) => r.kind === kind);
