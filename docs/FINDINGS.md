@@ -2,6 +2,91 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Brick Ring 110k's worst step after the sort: 13.5 of its 24 ms are 16 colouring rounds in which the ball finds, each time, that no colour under the cap is free; a body that has found that should not search again (design note, no change) (STE-3768)
+
+Source: branch `ste-3768-brick-ring-step-20`, on the adjacency sort's branch (#405). `scripts/brick-ring-step-20.ts`
+only: nothing in `src/` changed. Predictions were committed in its header before the run (`9219c6d`); two missed and
+are marked there and below. Brick Ring (110k), `clashFallback: 'parallel'`, headless Dawn, **M4 Max only**. Run under
+the workers' GPU lock with a load average of 17–23 from other workers' CPU jobs: the phases are GPU timestamp queries
+and agree between runs to 3%, the wall times less well.
+
+**Where the time goes** (3 runs; GPU ms from timestamp queries).
+
+| Step | Wall | GPU total | Collision | Adjacency | Colouring | Solve | Cap | Rounds | Colours | Pending after | Ball's list | Ball's colour after |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 17 | 12.5–12.7 | 11.7–11.8 | 2.9 | 2.4–2.5 | 1.1–1.2 | 5.2 | 13 | 16 | 13 | 1 | 717 | 8 |
+| 18 | 24.9–25.1 | 24.1–24.3 | 2.9 | 2.4–2.5 | 13.4–13.6 | 5.2–5.3 | 13 | 16 | 13 | 29 | 731 | 12, pending |
+| 19 | 25.1–25.2 | 24.1–24.3 | 2.9 | 2.4–2.6 | 13.6–13.8 | 5.1–5.2 | 13 | 16 | 13 | 38 | 728 | 12, pending |
+| 20 | 26.5–28.6 | 24.1–24.3 | 2.9 | 2.4–2.5 | 13.5–13.6 | 5.2 | 13 | 16 | 13 | 43 | 730 | 12, pending |
+| 21 | 14.2–14.8 | 13.0–13.3 | 2.9 | 2.5–2.6 | 2.3–2.6 | 5.2–5.3 | 18 | 32 | 14 | 0 | 732 | 13 |
+| 22 | 12.6–15.6 | 11.5–11.9 | 2.9–3.1 | 2.4 | 1.0 | 5.2–5.4 | 18 | 32 | 14 | 0 | 724 | 13 |
+| 25 | 11.9–12.0 | 10.9 | 2.8–2.9 | 2.0–2.1 | 0.9 | 5.1 | 18 | 32 | 14 | 0 | 597 | 13 |
+
+- Steps 18, 19 and 20 are one case three times: 12.3 ms more colouring than step 17 and nothing else changed. The
+  solve does not move (5.2 ms): `'parallel'` already took the pending colour's cost out of it.
+- Step 20 is the worst of the three only on the wall clock: 2.3–4.4 ms over its GPU total, where steps 18 and 19
+  read 0.8–1.0 ms over. Step 30 reads 2.4–3.0 ms over in every run and step 22 3.7 ms in one. What the host does
+  on those steps was not taken apart here.
+- What happens: the ball's 730 neighbours hold all 13 colours under a cap of 13. In a round the ball beats every
+  pending neighbour, looks for a free colour, finds none, takes the last colour and stays pending (so the clash is
+  counted and the host grows the cap). The next round does the same. The cap grows at step 21 (to 18), the ball takes
+  colour 13, and the cost is gone.
+- The cap was already full from step 13 (13 colours of 13) and was not grown until the clash was read back. Why the
+  host's rule "grow when fewer than 2 are spare" did not act on steps 13–17 was not looked into.
+
+**What a round costs** (one step with its rounds set to 0, 4, 8, 16 or 32, from a fresh run each; 2 runs a setting).
+
+| Rounds | Colouring at step 20 | Pending after | Colouring at step 100 | Pending after |
+|---|---|---|---|---|
+| 0 | 0.46–0.52 ms | 889 | 0.20–0.26 ms | 172–178 |
+| 4 | 3.21–3.34 ms | 45 | 0.26–0.33 ms | 0 |
+| 8 | 6.75–6.82 ms | 43 | 0.26–0.33 ms | 0 |
+| 16 (step 20's own) | 13.70–13.76 ms | 43 | 0.39 ms | 0 |
+| 32 | 27.39–27.66 ms | 43 | 0.52 ms | 0 |
+
+- At step 20 a round costs 0.84 ms; at step 100, 0.010 ms. The 0.83 ms between them is one thread walking the
+  ball's 730 constraints twice (once to see that it beats its pending neighbours, once for the free colour), about
+  0.6 µs a constraint: each needs the constraint's endpoints, the neighbour's body record and its colour.
+- From 8 rounds on the result is the same (43 pending): every round after the ball first finds no colour is the
+  same search with the same answer.
+- Had the clash doubled the rounds before the cap grew, the step would have cost 27 ms of colouring: the host doubles
+  the rounds on a clash (16 to 32, as step 21 shows), and here the cap happened to grow in the same read.
+
+**What would cut it** (not built; the figures are what the tables above imply, not measurements of a change).
+
+1. **A body that has found no free colour does not search again in that step.** Recommended. Once the ball has
+   beaten all its pending neighbours and found no colour, nothing it reads can change in later rounds: those
+   neighbours stay pending because the ball, still pending, beats them, so the set of settled neighbours and their
+   colours is fixed. A bit in its state ("searched, none free"; masked where the colour is stored, as the pending bit
+   is) lets later rounds copy the state through. Expected: 16 searches become 1, colouring on steps 18–20 falls from
+   13.5 ms to about 1.3–2 ms (0.5 ms with no rounds, 0.84 ms a round, the first rounds read cheaper), and the GPU
+   step from 24 ms to about 12–13 ms, level with step 17. The colouring's result is the same by the argument above,
+   so results should stay word for word; that is an argument, not yet a test. It is a default shader text change,
+   so it needs the same authorisation and pin retake as the sort.
+2. **Grow the cap before the ball needs it.** The cap was full for five steps before the clash. Growing it then
+   (or keeping one more spare) would let the ball take colour 13 at step 18 and there would be no pending step at
+   all. It changes which colours bodies get, so results change; each colour under the cap also costs a dispatch an
+   iteration in every scene. Not recommended first.
+3. **Fewer rounds.** 4 rounds leave the same bodies pending for 3.2 ms. But the rounds are set by the host for the
+   whole scene and other scenes need them (STE-3748); with cut 1 the rounds stop mattering here.
+4. **More than one thread for a long list.** Would also cut the adjacency sort's remaining 2.4 ms and the 0.84 ms
+   that cut 1 leaves once a step; a larger design, not sketched here.
+
+After cut 1 the step would spend, of about 12 ms: solve 5.2, collision 2.9, adjacency 2.4, colouring 1.3–2.
+
+**Predictions.** Held: W2 (the ball pending after steps 18–20 on the last colour under the cap; the cap 13 through
+step 20 and 18 from step 21), step 20's total, colouring and adjacency, and the 0.010 ms round at step 100. **Missed
+(2026-12-06):** W1 on the solve (5.2 ms, predicted 7–11) and the collision (2.9 ms, predicted under 2); W3 on the
+round's cost (0.84 ms, predicted 0.35–0.50: the step runs 16 rounds, not 32) and on the straight line (4 rounds read
+14–16% under it).
+
+**Limits.** One scene, one machine, 3 runs of the first part and 2 a setting of the second, under load from other workers. Cut 1's figures are
+arithmetic on the tables. Brick Ring 28k and other scenes with a body of many contacts were not profiled this way.
+The wall clock's extra on steps 20 and 30 and the cap rule's delay are named, not explained.
+
+Reproduce: `node --experimental-transform-types --no-warnings scripts/brick-ring-step-20.ts`.
+
+
 ## 2026-12-06 — The adjacency sort no longer costs the square of a list's length: Brick Ring 110k's adjacency phase falls from 4.5–15.3 ms to 1.3–2.8 ms while the ball holds 387–732 constraints, its quiet slow steps from 30–31 to 1–2, its worst step from 39–42 ms to 27–28 ms; every list comes out in the order it did, and results are bit for bit main's; 23 pins of the compiled module text fail and are not edited (STE-3768, default shader change)
 
 **Default shader change, results unchanged. Roll back by reverting this commit.**
