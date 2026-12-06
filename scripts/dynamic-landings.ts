@@ -188,6 +188,24 @@
 //   The tipped tables: scripts/gpu-stick-by-force.ts tables2 ccd=dynamic (its option arm then also runs `ccd: true`
 //                  and ccdDynamic). Predicted: T1 (60%) the five that hold (260, 1754, 530, 1112, 998) hold as
 //                  without ccd (its bound, 5 of 5).
+//
+// `option-drop` outcome (2026-12-06; load 21-53). O1: max 10.0-13.8 mm in every drop row to 20 m/s and 10.1-13.1 at
+// 30 m/s (both held); "recovered in 0 steps" MISSED at 2 m/s as written (median 0, the worst phase 9-10 steps; 0-1
+// from 5 m/s). O2 held (0.00-0.02 m/s to 10 m/s). Not predicted: at 30 m/s the heavy brick (ratio 10) leaves at
+// 4.92 m/s with 2.8% of its energy (1.37 m/s without the option) and the light one at 0.86. O3 MISSED twice: the
+// stack at ratio 10 reads 16.0, 20.4, 27.6 mm at 5, 10, 20 m/s ("at most 20") and its neighbours 18.7, 24.8, 35.2
+// ("at most 30"); without the option 85.5, 167.1, 329.6 and 18.8, 26.2, 51.9. O4 held (2.7 and 50.1 mm).
+// `option-scenes` outcome (2026-12-06; load 9-47). Q1 held: Pyramid MAX over 20 / 50 / 100 mm per 1,000: 0 / 0 / 0
+// at 1 m/s, 242 / 46 / 0 at 4.8 m/s, ccd alone equal to the default. Q2 held: Box Pile 151 / 50 / 12 at 1 m/s (552 /
+// 310 / 130). Q3 MISSED: compounds read 949 landings against ccd alone's 948; the pour does not repeat under this
+// readout (the default's own two runs read 947 and 938, its counters carrying overflow bit 8), so "exactly" had no
+// basis. Q4 held: ragdolls 2 / 0 / 0 (70 / 0 / 0). Q5 MISSED on the ragdoll pile (points +32%, manifolds +49%, pairs
+// wanted × 2.1, colours 5 → 9); held on the others (Box Pile points +10.7%, colours 7 → 8). No overflow bit beyond
+// the default's, no held step.
+// `bridge` outcome (2026-12-06; load 17-45). Both held: default 0 of 5, stickByForce 4 of 5; with the option 5 of 5
+// at 4.8 m/s (fastest 2.85, 13.41, 2.79, 2.78, 3.23 m/s) and 5 of 5 at 1 m/s (4.54-14.56 m/s). Not fixed.
+// `compounds` outcome (2026-12-06; load 11-44). P1 held: ccd alone and ccd with ccdDynamic are bit for bit equal at
+// step 2,400. P2 held: none thrown, none lost; spin 6.7, 9.0, 9.0 rad/s; 566, 585, 585 moving.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { buildRagdollPile, COUNTS as RAGDOLL_COUNTS, pileLayout as ragdollLayout, worldOptions as ragdollOptions } from '../examples/ragdoll-pile-scene.ts';

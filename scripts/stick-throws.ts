@@ -419,6 +419,12 @@
 //              of phase; 60%). At 2 m/s: at most 1 of 20 (60%). At 1 m/s: 0 of 20, the pass for "matches the
 //              default" (55%), and its largest move under the default's 28 mm (50%). ccdDynamic without
 //              stickByForce: 0 of 20 at both speeds (80%).
+//
+// `brick8` outcome (2026-12-06, GPU, load 32-59). Every prediction held. Runs of 20 with a thrown brick, the largest
+// move, and bricks over 10 mm summed over the runs: default 0, 28 mm, 653; stickByForce 14, 2,508 mm, 588;
+// stickByForce with ccd 4.8 m/s alone 13, 3,146 mm, 575; stickByForce with ccdDynamic at 4.8 m/s 0, 33 mm, 569; at
+// 2 m/s 0, 22 mm, 726; at 1 m/s 0, 24 mm, 406; ccdDynamic without stickByForce at 4.8 m/s 0, 26 mm, 526; at 1 m/s 0,
+// 27 mm, 397. With the landing covered stickByForce matches the default's 0 of 20.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
