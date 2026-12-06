@@ -128,6 +128,26 @@
 //      (the race in steps 1-10 leaves the flag swinging longer), and their kept kinetic energy at step 1,800 is over 10
 //      times serial's.
 //
+// Second run (2026-12-06, source d1ad384, flag-pole (no throw) and flag-pole, 6 runs of each kind; load averages 68
+// falling to 4, 0-29 other GPU test processes: no timing counts). In run two all 6 parallel runs with the throws were
+// one state (169 moving); in the first run one of three differed (249).
+//   T1 MISSED (2026-12-06): without a ball thrown, parallel misses B4's one-step gain in 5 of 6 runs (0.26-0.38 J
+//      against a limit of 0.104 J) and, in one run, the peak kinetic energy (4.81 against 3.98) and B7 strain (27.9%
+//      against 17.2%). 5 of 6 parallel runs end with 934-1,003 of the 1,004 bodies moving and a kinetic energy that
+//      rose from 0.009-0.10 J at step 450 to 1.5-3.0 J at step 1,500; the sixth ends with 52 moving. B9 itself "held"
+//      only because one perturbed serial run (of 6) does the same (1,001 moving, 2.1 J and rising at step 1,800),
+//      which set the limit at 1,256. Serial itself ends still (0 moving, 5e-5 J).
+//   T2 MISSED (2026-12-06) on the perturbed runs: 2 of 6 end with over 6 moving (31 and 1,002), so the flag swinging
+//      without rest is within the scene's own chaos. Held on parallel: 6 of 6 over 6 moving (169 each: one state).
+//   T3 MISSED (2026-12-06): at step 300 parallel has fewer moving than serial (340 against 979: every build's flag is
+//      still settling then), and with the throws its kept kinetic energy at step 1,800 is 0.05 J against serial's
+//      0.61 J (a ball still rolling on the slab in serial).
+//   Reading: the flag pole has a self-excited motion that needs no ball and no pending body after step 10: its energy
+//   grows over hundreds of steps from under 0.01 J. The serial family reaches it in 2 of 12 perturbed runs (and in
+//   neither serial run); parallel in 5 of 6 without throws (3 distinct states, 2 of them growing) and in its one state
+//   with throws. The bounds as fixed call flag-pole not clean in both runs. Whether parallel's first 10 steps make
+//   the motion likelier, or 3 distinct parallel states are too few to say, is not settled here.
+//
 //   node --experimental-transform-types --no-warnings scripts/clash-parallel-safety.ts [scene,...] [steps] [json file] [runs]
 // Scene names as printed (e.g. "Brick Ring (28k)", "cape-crowd", "dense landing", "hub", "forced"); default all.
 

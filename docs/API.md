@@ -2664,6 +2664,12 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
     difference in energy or speed that separates the builds; it has no body-against-body depth measure.
   - Do not use it where a run must replay (determinism tests, picture scenes, snapshots compared bit for bit).
   - M4 Max only; unmeasured on an M1 or a GTX 1080 and in a browser.
+  - **Not the default** (2026-12-06, `scripts/clash-parallel-safety.ts`, source `ste-3768-parallel-default` from `main`
+    at `8a6fa99`). Over 1,800 steps 12 of 13 shipped and reference scenes stayed within their bounds against serial
+    (no NaN, nothing through the ground, body-against-body depth from the solver's contact records no deeper than
+    serial's). On the flag pole page parallel's flag ends swinging, and gains energy with no ball thrown, where
+    serial's hangs still; a serial run nudged by 1 µm does the same in 2 runs of 12. FINDINGS 2026-12-06 "Is
+    `clashFallback: 'parallel'` safe as the default?".
 
 ### Release sliding anchors (opt-in) — 2026-12-05, STE-3764
 
