@@ -299,7 +299,7 @@ async function one(make: Make, kind: Run['kind'], repeat: number): Promise<Run> 
   const sign = Math.sign(up[axis]);
   // After the first step (a World uploads its bodies with it): the ground (the fixed box with the largest footprint)
   // and the perturbed body
-  let b0 = new Float32Array(0), ground = -1, go = 0, top = -Infinity, note = '';
+  let b0: Float32Array = new Float32Array(0), ground = -1, go = 0, top = -Infinity, note = '';
   const onGround = (b: Float32Array, o: number) => ground >= 0 && Math.abs(b[o + B_POS + h1] - b0[go + B_POS + h1]) < b0[go + B_SIZE + h1] / 2 && Math.abs(b[o + B_POS + h2] - b0[go + B_POS + h2]) < b0[go + B_SIZE + h2] / 2;
   const start = (b: Float32Array) => {
     b0 = b;
