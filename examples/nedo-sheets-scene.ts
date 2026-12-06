@@ -7,16 +7,25 @@
 // The scene, as NeDO states it (THEIRS): five square sheets, side 1.1 m, 51 × 51 vertices, each turned 18° about y
 // from the one below, 8 mm apart, the lowest 0.1 m above the top of a sphere of radius 0.2 m resting on the ground.
 // Settle 2 s; the sphere turns one full turn about y over 2 s (smootherstep); hold 2 s. Cloth 0.4 kg/m², friction
-// 0.6, contact radius 2 mm, dt 1/300 s, 15 iterations.
+// 0.6, contact radius 2 mm, dt 1/300 s, 15 iterations; membrane stiffness tri_ke 20 and tri_ka 40, bending edge_ke
+// 0.003 (their units).
 //
-// What differs here, and why (SHEET, LAYER, WORLD below hold the values):
+// What differs here, and why (SHEET, LAYER, WORLD below hold the values; measurements in docs/FINDINGS.md, "NeDO
+// sheets on a sphere", headless Dawn on an M4 Max only):
 // - Contact radius and layer gap. This library's cloth contact is vertex against vertex, particles as spheres
 //   (docs/API.md "Self-collision"): a radius under 0.36 × the 22 mm vertex spacing lets a vertex pass between another
-//   layer's spheres, so a 2 mm radius cannot keep layers apart here. The radius is SHEET.radius and the layers
-//   start LAYER.gap apart, two radii, so that they start touching and not overlapped.
-// - Step and iterations: WORLD. See docs/FINDINGS.md "NeDO sheets on a sphere" for what was tried and measured.
-// - The cloth model: distance constraints on the triangle edges with a strain limit and quadratic bending, not
-//   NeDO's.
+//   layer's spheres, so a 2 mm radius cannot keep layers apart here. The radius is SHEET.radius (11 mm, half the
+//   spacing) and the layers start LAYER.gap apart, two radii (22 mm against their 8 mm), so that they start touching
+//   and not overlapped. The margins (WORLD) let a particle rest a tenth of its radius into what it touches, where the
+//   default 1 cm would leave the layers 12 mm apart and let vertices through.
+// - The cloth model: a spring on every triangle edge (SHEET.stretch, N/m) and quadratic bending, not NeDO's
+//   membrane. Theirs is very soft (20 to 40 in their units), and that matters: with this library's usual 2e4 N/m the
+//   sheet is too stiff in shear to be wound up, the sphere slips under it and the sheets turn 0 to 2°. At 40 N/m the
+//   lowest sheet turns about 220° of the sphere's 360° and the top one about 165°. No strain limit (it would stiffen
+//   the sheet again); edges stretch up to about 30% where the sheets wind up.
+// - Step and iterations: dt 1/300 s as theirs, 12 iterations against their 15. The winding is a threshold: at 300 Hz,
+//   10, 12, 15 and 40 iterations wind the sheets up alike (217 to 221°), 5 and 8 let the sphere slip (19 to 26°); at
+//   240 Hz with 10 it slips, and at 120 Hz particles also pass under the ground. 12 is two above the fewest that hold.
 //
 // How the sphere's turn reaches the cloth: the sphere is a fixed body moved by Body.moveTo each frame (a kinematic
 // body: it slides from its pose to the new one over the frame's steps), so its surface has a velocity in each step
@@ -27,10 +36,10 @@ import * as THREE from 'three/webgpu';
 import type { Body, Cloth, Quat, Vec3, World } from '../src/lib/index.ts';
 
 /** NeDO's published values for this scene, for the page and the record (never read by the solver). */
-export const THEIRS = { radius: 0.002, gap: 0.008, dt: 1 / 300, iterations: 15 } as const;
+export const THEIRS = { radius: 0.002, gap: 0.008, dt: 1 / 300, iterations: 15, triKe: 20, triKa: 40, edgeKe: 0.003 } as const;
 
-/** One sheet: n × n vertices over `size` m, area density (kg/m²), friction, particle radius (m), and our cloth model's stiffnesses. */
-export const SHEET = { n: 51, size: 1.1, density: 0.4, friction: 0.6, radius: 0.011, stretch: 2e4, bending: 1e-4, strainLimit: 0.02 } as const;
+/** One sheet: n × n vertices over `size` m, area density (kg/m²), friction, particle radius (m), and our cloth model's edge stiffness (N/m) and bending (N·m). */
+export const SHEET = { n: 51, size: 1.1, density: 0.4, friction: 0.6, radius: 0.011, stretch: 40, bending: 1e-4 } as const;
 export const SHEET_PARTICLES = SHEET.n * SHEET.n;
 /** Sheets a sphere, the turn between layers (rad), the gap between layers (m) and the lowest layer's height over the sphere's top (m). */
 export const LAYER = { count: 5, turn: (18 * Math.PI) / 180, gap: 2 * SHEET.radius, drop: 0.1 } as const;
@@ -44,7 +53,7 @@ export const DURATION = TIMELINE.settle + TIMELINE.spin + TIMELINE.hold;
 /** Spheres stand this far apart (m): a sheet's half diagonal is 0.78 m. */
 export const SPACING = 1.8;
 /** The World's step and iterations, and the margins: a particle rests this fraction of its radius into what it touches. */
-export const WORLD = { dt: 1 / 300, iterations: 5, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1 } as const;
+export const WORLD = { dt: 1 / 300, iterations: 12, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1 } as const;
 /** The sphere counts the page offers and starts at (one sphere: NeDO's scene). */
 export const COUNTS = [1, 4, 9, 16, 36, 64, 100] as const;
 export const START = 1;
@@ -80,6 +89,8 @@ export function sheetMatrix(centre: Vec3, j: number): THREE.Matrix4 {
 
 /** Options the measurement script varies; the page and the tests pass none. */
 export interface Variation { dt?: number; iterations?: number; particleCcd?: boolean | 'particles'; particleIterations?: number }
+/** Cloth values the measurement script varies. */
+export interface ClothVariation { stretch?: number; bending?: number; strainLimit?: number; friction?: number }
 
 /** World options for `count` spheres. */
 export function worldOptions(count: number, vary: Variation = {}) {
@@ -106,7 +117,8 @@ export interface NedoSheets {
 }
 
 /** Build `count` spheres, each under its five sheets, in `world` (made with worldOptions(count)). */
-export function buildNedoSheets(world: World, count: number): NedoSheets {
+export function buildNedoSheets(world: World, count: number, vary: ClothVariation = {}): NedoSheets {
+  const material = { stretch: SHEET.stretch, bending: SHEET.bending, friction: SHEET.friction, ...vary };
   const layout = sphereLayout(count);
   const extent = Math.max(layout.columns, layout.rows) * SPACING + 2;
   const ground = world.addBox({ size: [extent, GROUND.thickness, extent], position: [0, -GROUND.thickness / 2, 0], fixed: true, friction: GROUND.friction });
@@ -120,8 +132,7 @@ export function buildNedoSheets(world: World, count: number): NedoSheets {
     const layers: Cloth[] = [];
     for (let j = 0; j < LAYER.count; j++) {
       const cloth = world.addCloth(geometry, {
-        matrix: sheetMatrix(centre, j), density: SHEET.density, friction: SHEET.friction, thickness: SHEET.radius,
-        stretch: SHEET.stretch, bending: SHEET.bending, strainLimit: SHEET.strainLimit, selfCollision: true,
+        matrix: sheetMatrix(centre, j), density: SHEET.density, thickness: SHEET.radius, ...material, selfCollision: true,
       });
       if (!cloth) throw new Error(`buildNedoSheets: the World has no room for sheet ${j + 1} of sphere ${k + 1}`);
       layers.push(cloth);
@@ -156,6 +167,22 @@ export function depths(scene: NedoSheets, k: number): { sphere: number; ground: 
     }
   }
   return { sphere, ground, finite };
+}
+
+/** The edges of sphere k's sheets against their rest lengths, from the last readback: the largest and the mean stretch (0.1: 10% longer). */
+export function strains(scene: NedoSheets, k: number): { max: number; mean: number } {
+  let max = -Infinity, sum = 0, count = 0;
+  for (const sheet of scene.sheets[k]) {
+    const p = sheet.set.positions, rest = sheet.topology.positions, e = sheet.topology.edges;
+    for (let i = 0; i < e.length; i += 2) {
+      const [a, b] = [3 * e[i], 3 * e[i + 1]];
+      const strain = Math.hypot(p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2]) / Math.hypot(rest[a] - rest[b], rest[a + 1] - rest[b + 1], rest[a + 2] - rest[b + 2]) - 1;
+      max = Math.max(max, strain);
+      sum += strain;
+      count++;
+    }
+  }
+  return { max, mean: sum / count };
 }
 
 /**
