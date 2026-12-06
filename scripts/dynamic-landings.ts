@@ -219,6 +219,9 @@
 // the A / A control read 1.124 and 0.900 on the Box Pile and 1.071 and 0.936 on the ragdolls, outside 1% both times,
 // so no ratio counts. Indicative only: B / A 1.286 and 1.168 on the Box Pile (11.3 → 14.5 and 5.0 → 5.8 ms a step),
 // 1.469 and 1.300 on the ragdolls (9.1 → 13.4 and 2.2 → 2.8); A / D 1.155 and 1.275, 0.913 and 0.975.
+// Third attempt (2026-12-06 16:18, the lead's rule: no run above load 10): started at load 8.0, ended at 59.6 and
+// 30.7 (other workers' jobs began), A / A 0.961 and 1.054: DISCARDED. Read beside that: B / A 1.003 on the Box Pile,
+// 1.383 on the ragdolls. No quiet window in the hour after (load 13-130); C1 and C2 stay NOT MEASURED.
 
 // Added 2026-12-06 on the lead's follow-up, before either part ran.
 //   energy         does the option add energy (the heavy brick at 30 m/s leaving at 4.92 m/s against 1.37)? Two

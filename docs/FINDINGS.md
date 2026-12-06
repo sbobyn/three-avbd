@@ -2,6 +2,73 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — What remains between today and `stickByForce` as a default: with `ccd` and `ccdDynamic` the Pyramid's throw is gone (0 of 20) and the tables hold, but the Bridge is worse, two walls and the small box pile read worse in a 46-scene sweep, the option disturbs a jointed deck by itself, and the cost is not measured (STE-3760, measurement only, nothing flipped)
+
+Source: branch `ste-3760-stick-default-remaining`, stacked on `ste-3760-ccd-dynamic` (#402).
+`scripts/stick-default-gpu.ts scenes ccd=1` and `ccd=4.8` (new: the option arm is `stickByForce` + `ccd` at that
+speed + `ccdDynamic`; the part's verdict rule is the one fixed on 2026-12-06 for `stickByForce` alone), predictions
+committed before each run; the other rows are from the two sections below. Headless Dawn on the M4 Max only; one run
+a scene to step 600, taken at load 50–130 with other workers' jobs (counts and energies, no timings). No default is
+changed and no library code.
+
+"The triple" is `stickByForce: true`, `ccd` on, `ccdDynamic: true`.
+
+| scene class | default | the triple | verdict | from |
+| --- | --- | --- | --- | --- |
+| Bricks landing on bricks (GPU Pyramid, 20 nudged runs with a thrown brick) | 0 | 0 at 4.8, 2 and 1 m/s (`stickByForce` alone 14) | **same**: the blocker is removed | `stick-throws.ts brick8` |
+| Tipped tables alone on terrain (the five that hold) | none stops; 5–195 mm a window | 4 of 5 stopped by 2,400, the fifth at 4,600, as `stickByForce` alone | **better** | `gpu-stick-by-force.ts tables2 ccd=dynamic` |
+| Compounds page (already ships `stickByForce`) | 616 moving, 5.96 J | 137–173 moving, 0.34–0.43 J; none thrown, none lost | **better**, from `stickByForce`; the option does not act on compounds | sweep; `dynamic-landings.ts compounds` |
+| A jointed deck with boxes dropped on it (Bridge, 5 runs with a body over 2.6 m/s) | 0 | 5 at 4.8 m/s and at 1 m/s (`stickByForce` alone 4; the option alone 5) | **worse** | `dynamic-landings.ts bridge`, `bridge-cause` |
+| Jointed Drop (34k) | 59.4 J at step 600 | 18.8 J at 1 m/s; 557 J at 4.8 m/s | better at 1 m/s, **worse** at 4.8 | sweep |
+| Walls hit by a projectile | Brick Walls (27k) 2,548 moving; Breakable Wall (600) 9; Wall Smash (2k) 934 | at 4.8 m/s 1,966; 220; 1,202. At 1 m/s 3,687; 434; 960 | **worse** on two of three at each speed (`stickByForce` alone was better on all three) | sweep |
+| Box piles | Box Pile (4k) 1,138 moving, 0.064 J; (32k) 7.20 J | (4k) 2,003–2,095 moving, 1.19–4.69 J; (32k) 1.60–4.46 J | (4k) **worse** at both speeds, as `stickByForce` alone; (32k) better at 4.8, different at 1 | sweep |
+| Ragdolls | ragdoll-pile 0.052 J; ragdoll-cloth 0.137 J | at 4.8 m/s 0.025 and 0.059 J; at 1 m/s 1.42 and 0.215 J | better at 4.8 m/s, ragdoll-pile **worse** at 1 m/s | sweep |
+| Soft Body; Mona Lisa Tower (50k) | 1.16 J; 7.62 J | at 4.8 m/s 0.56 J; different. At 1 m/s 4.95 J; 41.5 J | better or different at 4.8, **worse** at 1 m/s | sweep |
+| Ropes, springs, cloth and particle pages, columns, kinematic meshes (15 scenes) | | within 0.1 mm | **same** | sweep |
+| The rest (17–19 scenes: Pyramid and Stack at step 600, basic, terrain, friction scenes, crowds, Brick Rings) | | neither by the rule | different, not judged | sweep |
+
+The sweep by the rule, 46 scenes: at 4.8 m/s SAME 15, BETTER 8, WORSE 4, DIFFERENT 18, DIFFERENT-CHAOTIC 1; at 1 m/s
+SAME 15, BETTER 4, WORSE 6, DIFFERENT 19, DIFFERENT-CHAOTIC 2 (`stickByForce` alone on 2026-12-06: SAME 16, BETTER 5,
+WORSE 3, DIFFERENT 22). Every scene built and none lost a body in either.
+
+**The blockers, in the order they matter.**
+1. **Jointed bodies under landings (Bridge, Jointed Drop at 4.8 m/s).** `stickByForce` throws boxes there with no
+   help (4 of 5), and `ccdDynamic` without `stickByForce` sets the deck moving faster than the default's in 5 of 5.
+   Removing the landing depth does not remove it. Not understood: whether the stopped landing's rows disagree with
+   the joint rows in a 10-iteration solve or only deliver the momentum in one step.
+2. **Walls and the small box pile.** Breakable Wall (600) and Box Pile (4k) read worse at both speeds, Wall Smash at
+   4.8 and Brick Walls at 1 m/s; the walls were better with `stickByForce` alone, so this part is `ccd`'s or
+   `ccdDynamic`'s. Which of the two was not separated (no `stickByForce` + `ccd`-alone sweep was run), and each cell
+   is one run: an ensemble is needed before any of these is called a fault.
+3. **The speed.** 1 m/s clears the Pyramid's deep landings entirely (read) but is the worse setting in the sweep (6
+   WORSE against 4, ragdoll-pile and Soft Body among them); 4.8 m/s keeps 0 of 20 on the Pyramid and is better
+   elsewhere. If anything is proposed it is 4.8 m/s, `ccd: true`'s own.
+4. **`ccd` is not a default**, and `ccdDynamic` needs it. `ccd`'s own cost was measured quiet in #400 (0–8% settled
+   on most scenes, 25.5% on the terrain pour while it falls).
+5. **Cost of `ccdDynamic`: not measured.** Three attempts, the A/A control 4–12% apart each time under other
+   workers' load; the one that started under load 10 ended at 60 and is discarded. Indicative only, over `ccd` at
+   1 m/s: 1.00–1.29 on the Box Pile, 1.30–1.47 on the ragdoll pile, where it also takes 9 colours for 5 and 49% more
+   manifolds.
+6. **Compounds are not covered** (design paragraph in the section below). Not a blocker for the page, which throws
+   nothing; it is one for any claim that landings are covered.
+7. **A heavy body on a light one on the ground** leaves at 3.6–5.4 m/s at 20–30 m/s with `ccd` (with or without
+   `ccdDynamic`; no energy is added). Not traced.
+
+**Answer.** `ccdDynamic` removes the one thing that made `stickByForce` fail on the Pyramid, and keeps what
+`stickByForce` gained on the tables and the compounds page. It does not make the triple a default candidate: the
+Bridge is worse than with `stickByForce` alone, and the sweep finds 4–6 scenes worse than today where
+`stickByForce` alone had 3. The smallest next steps are item 1's separation and an ensemble on item 2 with a
+`stickByForce` + `ccd`-alone arm.
+
+Predictions. At 1 m/s: "at most 5 WORSE, Jointed Drop among them" **missed** (6; Jointed Drop BETTER); "BETTER on at
+least 4 of `stickByForce`'s 5" **missed** (1: compounds); "at least 12 of the 16 SAME stay" held (15; Stack is
+DIFFERENT); "none lost, all built" held. At 4.8 m/s: "at most 4 WORSE, neither wall among them" **missed** (4, but
+Breakable Wall is one); compounds BETTER held.
+
+**Limits.** One run a scene and one machine; the verdict rule reads step 600 only and calls the Bridge DIFFERENT
+though its ensemble throws; the Pyramid's and Box Pile's landing-depth counts are "read, control out of bound"
+(below); no browser run; nothing about an M1 or a GTX 1080.
+
 ## 2026-12-06 — `ccdDynamic` (opt-in beside `ccd`): two dynamic bodies closing fast get `ccd`'s speculative contact; a brick at 2–30 m/s stops at 10–14 mm where it was first seen up to 472 mm deep; the Pyramid with `stickByForce` throws a brick in 0 of 20 runs (14 without, 13 with `ccd` alone); the Bridge is not helped (5 of 5); its cost is not measured (the A/A control was 6–12% apart under shared load; indicative +17–29% a step on the Box Pile, +30–47% on the ragdoll pile, over `ccd` at the same speed) (STE-3760)
 
 Source: `main` at `5160081` plus the `ste-3760-ccd-dynamic` branch:

@@ -67,6 +67,12 @@
 //   scenes ccd=4.8 (added 2026-12-06 after the ccd=1 run, before its own): the same at `ccd: true`'s speed.
 //            Predicted: W1 (50%) WORSE on at most 4 scenes, Brick Walls (27k) and Breakable Wall (600) not among
 //            them (their bricks are hit at over 4.8 m/s only by the projectile). W2 (60%) compounds BETTER again.
+//            Outcome (2026-12-06, one run a scene, load 50-130): SAME 15 (the same 15), BETTER 8 (Soft Body, Brick
+//            Ring (28k), Brick Walls (27k), Box Pile (32k), compounds, showcase-scale, ragdoll-pile, ragdoll-cloth),
+//            WORSE 4 (Wall Smash (2k): 1,202 movers against 934; Breakable Wall (600): 220 against 9; Box Pile (4k):
+//            2,003 against 1,138 and 1.19 J against 0.064; Jointed Drop (34k): 557 J against 59.4), DIFFERENT 18,
+//            DIFFERENT-CHAOTIC 1; all built, none lost. W1 MISSED: 4 WORSE as said, Brick Walls not among them,
+//            but Breakable Wall is. W2 held (173 movers against 616).
 //   cost     per case three solvers: default, stickByForce, default again (the A/A), stepped in lockstep through
 //            the case's lead-in, then timed in interleaved batches (6 rounds of 20 steps each, the queue drained
 //            around each batch; the median batch per solver): the early window. Then 600 more steps in lockstep and
