@@ -254,6 +254,31 @@
 // pattern different from 52/20/63, and every run with that pattern (11 of 15) throws nothing; the 3 mm limit gives the
 // default's pattern in all five runs, so it acts before the catch (it keeps the rows standing as the default's do while
 // they land), not after it.
+//
+// Added 2026-12-06 after `brick5` ran, before any run below:
+//   limits     No new rule is proposed: (2) points at the option changing how rows stand WHILE they land, and
+//              `stickSlipLimit` is already the rule of that kind (no stick by force for a contact that moved over the
+//              limit along the surface in the step). So the 1 and 2 mm values, on the list the 3 mm value was measured
+//              on in stick-default-gpu.ts (`again`), with the readouts of those parts; no code here, the commands are:
+//                stick-default-gpu.ts friction scenes pyramid brick limit=0.002 | limit=0.001
+//                gpu-stick-by-force.ts tables2 limit=0.002 | limit=0.001
+//                stick-default-gpu.ts ensemble limits=0.003,0.002,0.001 (the default, then the three limits; the
+//                  cases as before plus the playground's Bridge and Mona Lisa Tower (50k), added to its list today)
+//                stick-default-gpu.ts ensemble only=Bridge,Mona (the default, the option, 10 mm, 3 mm: the option's row)
+//                stick-default-ref.ts limit limits=0.002 (the reference's Bridge, 20 runs, and its slab, slopes, pushes)
+//              `basic` has no reference build (it is a World page), so its ensemble is the GPU's only.
+//              Predicted. Pyramid ensemble: no brick over 40 mm at 2 mm and at 1 mm, 5 of 5 each (about 80%).
+//              Reference Bridge at 2 mm: a late departure in at most 3 of 20 (3 mm: 3; 1 mm: 1). GPU Bridge: by
+//              default no run with a body over 1 m/s over 300-900; with the option at least one run of 5 with one;
+//              at 1 mm none (about 50%: this scene has not been run on the GPU in this work). basic: no run with a body
+//              over 0.5 m/s at 2 mm and 1 mm (3 mm: one run at 0.40; the option: one at 2.2) (about 60%). Mona Lisa
+//              Tower: the step-600 energy over the 5 runs of one rule spans over 2×, and every rule's range overlaps
+//              the default's (the 7.62 / 12.7 / 25.5 J of single runs were inside the scene's own scatter) (about 65%).
+//              tables2: at 2 mm the four tables that stop at 3 mm (260, 1754, 530, 1112) stop by 2,400 (about 70%);
+//              at 1 mm at least one of them does not (about 55%: a tipped table's creep is 11-14 µm a step, far under
+//              1 mm, so this may well miss). friction: every slope to 26.45° holds and the stop distances are
+//              within 0.1% of the option's at both. scenes: by the step-600 rule no more scenes WORSE at 1 or 2 mm
+//              than at 3 mm (4), no fewer BETTER (2) (about 50% each; single runs of scenes the ensemble shows chaotic).
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
