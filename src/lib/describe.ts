@@ -88,6 +88,8 @@ export interface DescribeParts {
   pools: number;
   gravity: Vec3;
   particleContactDistance: number;
+  /** The World's ccd as World.create takes it: false, true (the recommended speed) or its minSpeed. */
+  ccd: boolean | { minSpeed: number };
   /** v turned by the unit quaternion q, as addStaticMesh and addHeightfield place their frames. */
   rotate(q: ArrayLike<number>, v: ArrayLike<number>): Vec3;
 }
@@ -522,6 +524,8 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
     ...(drives.length ? { drives } : {}),
     ...(particles.length && parts.particleContactDistance > 0 ? { particleContactDistance: parts.particleContactDistance } : {}),
     ...(wind ? { wind } : {}),
+    // Always written (STE-3760, 2026-12-06): a spec without it loads with CCD off
+    ccd: parts.ccd,
   };
   spec.version = sceneSpecVersion(spec);
   validateSceneSpec(spec);

@@ -118,8 +118,10 @@ export interface WorldOptions {
    * `null`) is the way back: the World then compiles and computes exactly what the default did before, byte for
    * byte and bit for bit. Once on, the variants stay compiled (also settable as `world.ccd`; `false`, `null` or
    * `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies, hull against a fixed hull. Built-in
-   * collisions only: the default (not a `ccd` passed here or set) is off while SDF collisions are enabled or the
-   * World runs custom shaders, where CCD cannot run; `ccd` set by the caller there is refused at the step, as before.
+   * collisions only: the default (not a `ccd` passed here or set) is off while SDF collisions are enabled, the
+   * World runs custom shaders, or `solver.params.alpha` is above 0.999, where CCD cannot run; `ccd` set by the
+   * caller there is refused at the step, as before. `World.describe` writes it, and `World.load` takes it from the
+   * spec (off for a spec without it).
    * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following
    * `dt` when it changes. A snapshot restores only into a World with CCD on or off as the saved one had it, except
    * that a World whose `ccd` is still the default takes the snapshot's (one saved before this default restores with
@@ -2027,6 +2029,7 @@ export class World {
       pools: [...this.reservations].filter((r) => r.state === 'active').length,
       gravity: this.gravity,
       particleContactDistance: this.particleContactDistance,
+      ccd: this.ccd === null ? false : this.ccdRecommended ? true : { minSpeed: this.ccd.minSpeed },
       rotate,
     };
   }
@@ -2268,15 +2271,21 @@ export class World {
   }
   /** True while `ccd` is the World's default: never passed to create, set, or taken from a snapshot. */
   private ccdDefault = false;
+  /** @internal Whether `ccd` is still the World's default (loadSceneIntoWorld gives such a World the spec's). */
+  get ccdIsDefault(): boolean {
+    return this.ccdDefault;
+  }
   /**
    * The default `ccd` (STE-3760): `true`, except where CCD cannot run (a collision backend, which SDF collisions
-   * are, or custom shaders), where the default is off instead of a step that throws. Called at create, when SDF
+   * are, custom shaders, or alpha above 0.999), where the default is off instead of a step that throws. Called at create, when SDF
    * collisions are enabled or disabled, and at each step (a backend set on the solver directly); it writes only when
    * that changes. Does nothing once `ccd` was chosen by the caller.
    */
   private applyDefaultCcd(): void {
     if (!this.ccdDefault) return;
-    const blocked = !!(this.solver.activeCollisionBackend || this.solver.customShaders);
+    // alpha above 0.999 (2026-12-06, the lead's ruling): CCD stores an open contact's gap over 1 − alpha
+    // (solver.ts ccdThreshold, which throws there for a ccd the caller chose); the default is off instead
+    const blocked = !!(this.solver.activeCollisionBackend || this.solver.customShaders) || !(this.solver.params.alpha <= 0.999);
     if (blocked === this.ccdBlocked) return;
     this.ccdBlocked = blocked;
     this.setCcd(blocked ? 0 : true);

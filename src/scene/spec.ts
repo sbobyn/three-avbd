@@ -521,6 +521,13 @@ export interface SceneSpec3D {
   particleContactDistance?: number;
   /** Version 4: the wind (see `WindSpec`). Only with aero elements. */
   wind?: WindSpec;
+  /**
+   * The World's `ccd` (2026-12-06, STE-3760; at any version, and not what makes a version): `false`, `true` (the
+   * recommended speed, following dt) or `{ minSpeed }` (m/s, at least 0). `World.describe` always writes it.
+   * A spec without it was written before `ccd` was on by default (the old behaviour: off), so `World.load`
+   * loads it with CCD off. The CPU reference has no CCD and ignores it.
+   */
+  ccd?: boolean | { minSpeed: number };
 }
 
 export interface SpawnSpec {
@@ -740,6 +747,13 @@ export function validateSceneSpec(value: unknown): SceneSpec {
   const v2 = version === SCENE_SPEC_VERSION_DEFORMABLES, v3 = version === SCENE_SPEC_VERSION_SKELETON, v4 = version === SCENE_SPEC_VERSION_WORLD;
   if (version !== SCENE_SPEC_VERSION && !v2 && !v3 && !v4) throw new Error(`scene spec: version ${String(version)} (this build reads ${SCENE_SPEC_VERSION}, ${SCENE_SPEC_VERSION_DEFORMABLES}, ${SCENE_SPEC_VERSION_SKELETON} and ${SCENE_SPEC_VERSION_WORLD})`);
   if (spec.dimension !== '3d' && spec.dimension !== '2d') throw new Error(`scene spec: dimension ${String((spec as { dimension?: unknown }).dimension)} is not supported`);
+  // The World's ccd (STE-3760): a 3D spec's, at any version
+  const ccd: unknown = (spec as { ccd?: unknown }).ccd;
+  if (ccd !== undefined) {
+    if (spec.dimension !== '3d') throw new Error('scene spec: ccd is a 3D spec\'s');
+    const speed = ccd && typeof ccd === 'object' ? (ccd as { minSpeed?: unknown }).minSpeed : undefined;
+    if (typeof ccd !== 'boolean' && !(typeof speed === 'number' && Number.isFinite(speed) && speed >= 0)) throw new Error('scene spec: ccd must be true, false or { minSpeed } (a finite speed of at least 0)');
+  }
   const present = DEFORMABLES.filter((k) => (spec as SceneSpec3D)[k] !== undefined);
   if (!v2 && !v3 && !v4 && present.length) throw new Error(`scene spec: ${present.join(', ')} need version ${SCENE_SPEC_VERSION_DEFORMABLES}`);
   for (const k of present) if (!Array.isArray((spec as SceneSpec3D)[k]) || !(spec as SceneSpec3D)[k]!.length) throw new Error(`scene spec: ${k} must be a non-empty array (omit it when empty)`);
