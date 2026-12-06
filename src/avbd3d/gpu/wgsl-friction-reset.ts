@@ -30,8 +30,34 @@ const STICK_END_RESET =
   '    }\n' +
   '    contacts[c].pen = pen;\n';
 
-/** The built-in solve module `code` (any of them, through any other variant) with the friction penalty reset when `on`; `code` itself otherwise. */
-export function frictionPenaltyResetWGSL(code: string, on: boolean): string {
+// Opt-in friction penalty cap (STE-3763, 2026-12-06; docs/FINDINGS.md 2026-12-06 "Why `frictionPenaltyReset` throws"):
+// the same branch with a gentler rule. The reset leaves a clamped row a constant force with no stiffness; where the
+// cone's bound is a squeeze's (a 0.25 kg brick pinched under a ball: 1,000 N and more) and a few iterations leave the
+// rows unbalanced, the body steps by that force over m/dt², metres an iteration, and bricks leave the scene. The cap
+// lowers a clamped row's two tangential penalties to μ × the row's normal penalty (never under PENALTY_MIN, never
+// raised): a lightly loaded row drops about as far as the reset takes it, a squeezed one keeps stiffness in
+// proportion to its load. One or the other, not both.
+const STICK_END_CAP =
+  '      contacts[c].key = (k.key & ~STICK_BIT) | select(0u, STICK_BIT, stick);\n' +
+  '    } else {\n' +
+  '      // Friction penalty cap (./wgsl-friction-reset.ts): a clamped row is no stiffer than mu times its normal row\n' +
+  '      let frictionCap = max(PENALTY_MIN, mf.geo.w * pen.x);\n' +
+  '      pen.y = min(pen.y, frictionCap);\n' +
+  '      pen.z = min(pen.z, frictionCap);\n' +
+  '    }\n' +
+  '    contacts[c].pen = pen;\n';
+
+/**
+ * The built-in solve module `code` (any of them, through any other variant) with the friction penalty reset when `on`,
+ * or with the friction penalty cap when `cap`; `code` itself otherwise.
+ */
+export function frictionPenaltyResetWGSL(code: string, on: boolean, cap = false): string {
+  if (on && cap) throw new Error('frictionPenaltyResetWGSL: the reset and the cap are one branch; choose one');
+  if (cap) {
+    const parts = code.split(STICK_END);
+    if (parts.length !== 2) throw new Error(`frictionPenaltyResetWGSL: the solve module holds dualManifold's stick update ${parts.length - 1} times, not once; update ./wgsl-friction-reset.ts`);
+    return parts.join(STICK_END_CAP);
+  }
   if (!on) return code;
   const parts = code.split(STICK_END);
   if (parts.length !== 2) throw new Error(`frictionPenaltyResetWGSL: the solve module holds dualManifold's stick update ${parts.length - 1} times, not once; update ./wgsl-friction-reset.ts`);
