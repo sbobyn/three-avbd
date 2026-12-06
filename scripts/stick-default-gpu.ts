@@ -46,6 +46,16 @@
 //            (their creep; #372: movers over 1 mm fall to 27-40%). Everything else DIFFERENT-CHAOTIC or SAME; the
 //            ragdoll and cloth-on-body scenes (Ragdolls on Cloth, ragdoll-pile, ragdoll-cloth, tablecloth) among
 //            them, with movers within 20% of the default's.
+//   scenes ccd=1 (added 2026-12-06 for STE-3760, before its run): the same part and verdict rule with the option arm
+//            `stickByForce` + `ccd: { minSpeed: 1 }` + `ccdDynamic` (playground scenes: GpuParams3D.ccdMinSpeed 1),
+//            against the default twice. stickByForce alone read (FINDINGS 2026-12-06): SAME 16, BETTER 5 (Brick
+//            Walls (27k), Wall Smash (2k), Breakable Wall (600), compounds, showcase-scale), WORSE 3 (Box Pile (4k),
+//            Jointed Drop (34k), ragdoll-cloth), DIFFERENT 22.
+//            Predicted: V1 (60%) WORSE on at most 5 scenes, Jointed Drop (34k) among them (bodies landing on
+//            jointed ones: the Bridge's fault, scripts/dynamic-landings.ts `bridge-cause`); the Bridge WORSE or
+//            DIFFERENT. V2 (55%) BETTER on at least 4 of stickByForce's 5. V3 (55%) at least 12 of the 16 SAME
+//            stay SAME (`ccd` at 1 m/s changes any scene with a body over 1 m/s near another). V4 (70%) no scene
+//            loses a body the default keeps and every scene builds.
 //   cost     per case three solvers: default, stickByForce, default again (the A/A), stepped in lockstep through
 //            the case's lead-in, then timed in interleaved batches (6 rounds of 20 steps each, the queue drained
 //            around each batch; the median batch per solver): the early window. Then 600 more steps in lockstep and
@@ -236,7 +246,11 @@ const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] *
 const median = (v: number[]) => (v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : NaN);
 // limit=<metres>: "the option" is then stickByForce with that stickSlipLimit (the `again` runs, header)
 const LIMIT = named('limit') === undefined ? undefined : Number(named('limit'));
-const option = (on: boolean): { stickByForce?: true; stickSlipLimit?: number } => (on ? { stickByForce: true, ...(LIMIT === undefined ? {} : { stickSlipLimit: LIMIT }) } : {});
+// ccd=<m/s> (STE-3760, `scenes` only): "the option" is then stickByForce with `ccd` at that speed and `ccdDynamic`
+const CCD = named('ccd') === undefined ? undefined : Number(named('ccd'));
+if (CCD !== undefined && (!(CCD > 0) || parts.length !== 1 || parts[0] !== 'scenes')) throw new Error('ccd=<m/s> is for `scenes` alone');
+const solverOption = (on: boolean): { stickByForce?: true; stickSlipLimit?: number; ccdDynamic?: true } => (on ? { stickByForce: true, ...(LIMIT === undefined ? {} : { stickSlipLimit: LIMIT }), ...(CCD === undefined ? {} : { ccdDynamic: true as const }) } : {});
+const option = (on: boolean): { stickByForce?: true; stickSlipLimit?: number; ccdDynamic?: true; ccd?: { minSpeed: number } } => (on && CCD !== undefined ? { ...solverOption(on), ccd: { minSpeed: CCD } } : solverOption(on));
 const random = (seed: number) => {
   let a = seed >>> 0;
   return () => {
@@ -356,8 +370,8 @@ for (const scene of allScenes3D) {
     make: async (on) => {
       const opts = scene.options ?? {};
       const own = typeof scene.params === 'function' ? scene.params(opts) : scene.params;
-      const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
-      const sim = createGpuSim3D(gpu, scene.name, params, undefined, undefined, undefined, option(on));
+      const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}), ...(on && CCD !== undefined ? { ccdMinSpeed: CCD } : {}) };
+      const sim = createGpuSim3D(gpu, scene.name, params, undefined, undefined, undefined, solverOption(on));
       return { solver: sim.solver, step: () => { Object.assign(sim.params, params); sim.step(); }, settle: async () => { await gpu.queue.onSubmittedWorkDone(); }, destroy: () => sim.destroy() };
     },
   });
@@ -551,7 +565,7 @@ if (want('scenes')) {
     console.log(`\n### ${name} (${load()}, other jobs ${gpuJobs()})`);
     console.log(`  default:       ${line(A.rigid)}${A.parts ? `\n    particles:   ${line(A.parts)}` : ''}`);
     console.log(`  default again: ${line(A2.rigid)}${A2.parts ? `\n    particles:   ${line(A2.parts)}` : ''}`);
-    console.log(`  stickByForce:  ${line(B.rigid)}${B.parts ? `\n    particles:   ${line(B.parts)}` : ''}`);
+    console.log(`  ${CCD === undefined ? 'stickByForce: ' : `stickByForce, ccd ${CCD} m/s, ccdDynamic:`} ${line(B.rigid)}${B.parts ? `\n    particles:   ${line(B.parts)}` : ''}`);
     console.log(`  apart, mm, at 300 / 600: default against default again ${ap(A, A2, 0)} / ${ap(A, A2, 1)}; default against stickByForce ${ap(A, B, 0)} / ${ap(A, B, 1)}`);
     // The verdict rule of the header, on the rigid bodies
     const worse = (x: Stats, a: Stats, b: Stats) => x.lost > Math.max(a.lost, b.lost) || (x.movers1mm > 1.2 * Math.max(a.movers1mm, b.movers1mm) && x.movers1mm > Math.max(a.movers1mm, b.movers1mm) + 5) || (x.ke > 2 * Math.max(a.ke, b.ke) && x.ke > Math.max(a.ke, b.ke) + 1e-3);
@@ -579,7 +593,7 @@ if (want('cost')) {
       make: async (on) => {
         if (!ref || users % 3 === 0) { ref = new Solver(); c.build(ref); ref.iterations = c.iterations; }
         users++;
-        const solver = new GpuSolver3D(gpu, ref, { bodyCapacity: ref.bodies.length + 16, ...option(on) });
+        const solver = new GpuSolver3D(gpu, ref, { bodyCapacity: ref.bodies.length + 16, ...solverOption(on) });
         let n = 0;
         return { solver, step: () => { solver.step(); n++; }, settle: async () => { solver.adapt(await solver.readCounters()); }, destroy: () => solver.destroy() };
       },
