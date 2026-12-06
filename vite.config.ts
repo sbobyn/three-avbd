@@ -53,6 +53,7 @@ export default defineConfig({
         exampleTerrain: 'examples/terrain.html',
         exampleCompounds: 'examples/compounds.html',
         exampleKinematicMeshes: 'examples/kinematic-meshes.html',
+        exampleCookedProps: 'examples/cooked-props.html',
         exampleFlagField: 'examples/flag-field.html',
         exampleTablecloth: 'examples/tablecloth.html',
         exampleClothPile: 'examples/cloth-pile.html',

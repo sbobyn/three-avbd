@@ -81,6 +81,124 @@ first ran; first run of the test at the page's settings): all six held.
   taken. The cost follows iterations a second (300 × 12 = 3,600); the cheaper settings above do not wind the sheets.
 - With `particleCcd` a run is not repeatable run to run (dropped padded pairs); the page leaves it off.
 
+## 2026-12-06 — `three-avbd/cook`, first slice: a box, sphere, capsule or hull from a mesh, with its error measured. A 32-vertex hull holds 0.90 to 1.05 times the volume of the convex-ish meshes (rock, barrel, bottle) and 1.2 to 3.6 times a ring's, a cup's or an L's; cooks take under 0.1 s; 10,000 props step in 1.1 to 3.5 ms run alone (9 to 24 ms inside the loaded gate) and none is lost (STE-3770)
+
+**What was built.** The entry `three-avbd/cook` ([API](API.md#colliders-from-a-mesh-three-avbdcook-mi-1-2026-12-06-ste-3770)),
+the first slice of [the mesh ingest design](MESH_INGEST_DESIGN.md): `cookCollider`, mass from the mesh, an error
+report with every cook, a preview, a sidecar, `scripts/cook-collider.ts` and the page `examples/cooked-props.html`.
+No solver or shader change, no new dependency, no new name in the main entry, no default changed.
+
+**How it was measured.** `scripts/cook-collider.ts --json docs/measurements/cook-collider-2026-12-06.json`, nine
+meshes made in code, default options (1024 surface samples a side, seed 1), one run on an Apple M4 Max with load
+averages of 6 to 17 from other work. Distances are a share of the mesh's bounding diagonal. Moment error is the
+worst principal moment of the collider against the mesh's at equal mass. Times are indicative only and say nothing
+about an M1 or a GTX 1080.
+
+| model | triangles | level (hull vertices) | volume × | moment error | centre of mass shift | mesh → collider max / mean | collider → mesh max / mean | mesh outside collider | cook ms | report ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| rock | 3380 | box | 2.306 | 93.0% | 1.6% | 14.6% / 5.8% | 23.6% / 9.2% | 0.0% | 11.6 | 23.8 |
+| rock | 3380 | sphere | 1.976 | 75.8% | 0.3% | 14.9% / 6.3% | 14.5% / 6.5% | 0.0% | 10.7 | 16.7 |
+| rock | 3380 | capsule | 1.971 | 60.5% | 2.2% | 13.0% / 6.3% | 12.7% / 6.4% | 0.0% | 8.4 | 11.1 |
+| rock | 3380 | hull (32 of 416) | 0.968 | 4.8% | 0.2% | 4.2% / 1.0% | 4.3% / 0.9% | 3.2% | 87.5 | 17.0 |
+| bracket | 20 | box | 2.857 | 51.7% | 2.6% | 13.5% / 3.5% | 34.0% / 10.4% | 0.0% | 0.2 | 1.0 |
+| bracket | 20 | sphere | 9.498 | 317.8% | 15.5% | 32.8% / 16.1% | 52.0% / 22.5% | 0.0% | 0.2 | 0.9 |
+| bracket | 20 | capsule | 7.213 | 116.0% | 2.6% | 31.5% / 15.7% | 37.2% / 18.2% | 0.0% | 0.2 | 0.8 |
+| bracket | 20 | hull (10) | 1.643 | 22.7% | 6.1% | 13.5% / 1.5% | 25.5% / 3.6% | 0.0% | 0.3 | 1.5 |
+| ring | 1536 | box | 2.143 | 14.3% | 0.0% | 9.2% / 2.5% | 17.9% / 4.7% | 0.0% | 3.7 | 7.3 |
+| ring | 1536 | sphere | 4.239 | 32.2% | 0.0% | 18.4% / 6.7% | 33.8% / 10.5% | 0.0% | 3.9 | 6.1 |
+| ring | 1536 | capsule | 4.239 | 32.2% | 0.0% | 18.4% / 6.7% | 33.9% / 10.6% | 0.0% | 3.9 | 6.4 |
+| ring | 1536 | hull (32 of 432) | 1.222 | 36.2% | 0.0% | 9.2% / 2.4% | 17.9% / 3.1% | 3.3% | 63.5 | 8.5 |
+| cup | 384 | box | 5.261 | 12.4% | 5.2% | 12.1% / 4.6% | 25.6% / 5.5% | 0.0% | 0.8 | 2.3 |
+| cup | 384 | sphere | 7.202 | 10.2% | 6.7% | 15.5% / 9.0% | 26.2% / 8.2% | 0.0% | 1.1 | 2.5 |
+| cup | 384 | capsule | 7.202 | 10.2% | 6.7% | 15.5% / 9.0% | 26.8% / 8.1% | 0.0% | 0.8 | 2.1 |
+| cup | 384 | hull (32 of 96) | 3.596 | 36.5% | 6.3% | 5.1% / 1.5% | 25.6% / 1.4% | 0.5% | 6.7 | 2.5 |
+| crate | 12 | box | 1.000 | 0.0% | 0.0% | 0.0% / 0.0% | 0.0% / 0.0% | 0.0% | 0.1 | 0.6 |
+| crate | 12 | sphere | 2.834 | 110.4% | 0.0% | 25.4% / 13.5% | 25.4% / 13.3% | 0.0% | 0.1 | 0.5 |
+| crate | 12 | capsule | 2.811 | 172.1% | 0.0% | 35.7% / 10.2% | 37.7% / 14.3% | 0.0% | 0.0 | 0.6 |
+| crate | 12 | hull (8) | 1.000 | 0.0% | 0.0% | 0.0% / 0.0% | 0.0% / 0.0% | 0.0% | 0.1 | 0.9 |
+| barrel | 240 | box | 1.530 | 57.4% | 0.0% | 10.0% / 3.1% | 16.5% / 5.5% | 0.0% | 0.6 | 1.9 |
+| barrel | 240 | sphere | 1.951 | 91.3% | 0.0% | 11.8% / 6.7% | 11.8% / 7.7% | 0.0% | 0.6 | 1.7 |
+| barrel | 240 | capsule | 1.256 | 26.3% | 0.0% | 10.5% / 2.3% | 10.5% / 2.3% | 0.0% | 0.5 | 1.6 |
+| barrel | 240 | hull (32 of 120) | 0.897 | 9.3% | 0.0% | 3.8% / 1.0% | 3.3% / 1.0% | 3.8% | 6.4 | 12.6 |
+| bottle | 192 | box | 1.836 | 60.8% | 11.9% | 12.8% / 3.1% | 18.1% / 5.7% | 0.0% | 0.4 | 1.7 |
+| bottle | 192 | sphere | 6.860 | 510.9% | 10.4% | 28.2% / 16.5% | 28.2% / 21.4% | 0.0% | 0.4 | 1.5 |
+| bottle | 192 | capsule | 1.559 | 81.5% | 3.8% | 17.4% / 2.5% | 17.2% / 3.8% | 0.0% | 0.5 | 1.4 |
+| bottle | 192 | hull (32 of 72) | 1.053 | 15.8% | 3.0% | 5.0% / 0.8% | 5.0% / 0.9% | 1.2% | 3.2 | 1.9 |
+| wedge | 8 | box | 2.128 | 77.3% | 9.7% | 18.0% / 4.4% | 23.7% / 6.7% | 0.0% | 0.1 | 0.8 |
+| wedge | 8 | sphere | 6.563 | 259.6% | 14.4% | 49.8% / 17.5% | 50.0% / 21.8% | 0.0% | 0.1 | 0.6 |
+| wedge | 8 | capsule | 4.393 | 208.2% | 1.8% | 30.3% / 11.7% | 38.6% / 15.2% | 0.0% | 0.1 | 0.6 |
+| wedge | 8 | hull (6) | 1.000 | 0.0% | 0.0% | 0.0% / 0.0% | 0.0% / 0.0% | 0.0% | 0.1 | 0.6 |
+| star | 36 | box | 2.661 | 122.3% | 3.6% | 9.3% / 2.3% | 25.8% / 7.2% | 0.0% | 0.1 | 0.8 |
+| star | 36 | sphere | 7.095 | 183.4% | 0.0% | 29.1% / 15.0% | 29.2% / 15.4% | 0.0% | 0.1 | 0.8 |
+| star | 36 | capsule | 10.384 | 390.4% | 3.6% | 31.5% / 17.9% | 31.2% / 19.5% | 0.0% | 0.1 | 0.8 |
+| star | 36 | hull (10) | 1.839 | 49.0% | 0.0% | 9.3% / 2.1% | 11.7% / 3.3% | 0.0% | 0.2 | 0.9 |
+
+**What the table says.**
+
+- **Hull is the only level that is close**, and only for meshes that are nearly convex: rock 0.968, barrel 0.897,
+  bottle 1.053 times the volume, with moments within 5 to 16%. Crate and wedge are exact (they are convex and under
+  32 vertices). A ring (1.222), an L bracket (1.643), a star (1.839) and a cup (3.596) are filled in: their error
+  is the shape of a convex collider, not of the cook, and is what the later `'parts'` and decomposition slices are for.
+- **What simplifying to 32 vertices costs.** The hull keeps a spread subset of the full hull's vertices, which lies
+  inside the full hull: rock keeps 0.881 of the full hull's volume (32 of 416 vertices), ring 0.824 (of 432),
+  barrel 0.897 (of 120), bottle 0.943 (of 72), cup 0.977 (of 96). So the mesh pokes out of its own collider: by
+  3.2% of the diagonal for the rock, 3.3% the ring, 3.8% the barrel, 1.2% the bottle, 0.5% the cup. A hull that
+  encloses the mesh at 32 vertices would need a different simplification (planes pushed outward); not built.
+- **Box, sphere and capsule enclose the mesh** (0 outside) and hold 1.3 to 10 times its volume. With the mesh's
+  mass a body weighs what the mesh does whatever the level; with the collider's it would weigh that many times more.
+- **Centre of mass.** The body sits at the collider's centre (design decision 7): up to 6% of the diagonal from the
+  mesh's centre of mass as a hull (bracket, cup), up to 15% as a sphere (bracket, wedge). The report carries the
+  shift for every cook; it is not corrected in this slice.
+- **Cook time** is under 1 ms for the small meshes and 60 to 110 ms for a hull of the 1,536 and 3,380 triangle
+  meshes (the full hull is built first); the report adds 1 to 25 ms. A page that cooks nine models at start pays
+  about 0.2 s once. Run to run these moved by tens of percent under the load above.
+- The box figures for the rock and the bracket (2.306, 2.857) and the hull figures equal the design document's
+  measurements of the same meshes (`docs/measurements/mesh-ingest-2026-12-06.json`), which used separate code.
+
+**10,000 props** (`tests-gpu/cooked-props.gpu.test.ts`, headless Dawn on the M4 Max, the GPU shared with other
+work; nine models in rotation, one level for all, 10 iterations, 1/60 s). Bounds were written in the test's header
+before its first run and all held on that run.
+
+| level | 2,000 props, 10 s: lost | moving over 0.5 m/s (bound) | ms a step | 10,000 props, 3 s: lost | moving over 0.5 m/s (no bound) | ms a step |
+|---|---|---|---|---|---|---|
+| box | 0 | 0% (2%) | 0.93 | 0 | 0.84% | 1.30 |
+| sphere | 0 | 3.05% (10%) | 0.97 | 0 | 40.84% | 1.10 |
+| capsule | 0 | 0.15% (10%) | 1.01 | 0 | 19.18% | 1.10 |
+| hull | 0 | 0.05% (2%) | 2.31 | 0 | 2.80% | 3.48 |
+
+- Step times are the mean of the last 120 steps, wall clock, one run each, the test file run by itself: indicative,
+  and not an M1 or GTX 1080 figure. Inside the full gate, with the other GPU test files running beside it, the same
+  test printed 6.7 to 10.8 ms at 2,000 and 9.1 (sphere), 9.2 (capsule), 10.1 (box) and 24.1 ms (hull) at 10,000:
+  the load decides the number, the order of the levels held. Hulls cost about two to three times a box at 10,000. No frame time was measured: the page was not run in a
+  browser (no browser automation on this machine), so drawing cost is unknown.
+- Spheres and capsules are still rolling at 3 s at 10,000 (41% and 19% over 0.5 m/s): nothing resists rolling.
+  There was no rest bound at 10,000, only "none lost"; this is recorded, not tuned.
+- With every model a hull, the bodies of a pour hold 9 distinct hull objects at any count (one GPU record per
+  model). Steps that overflowed contact storage (9 to 11 at 10,000) were all held. A `BodyPool` of 64 cooked hull
+  rocks settles with none lost (`poolTemplate`).
+
+**What the design did not foresee** (reported, not worked around in the library):
+
+1. `BodyOptions.massProperties` takes principal moments only, so a body whose axes are not the mesh's principal axes
+   loses the products of inertia (`report.mass.productsDropped`); a sphere therefore takes the mesh's principal
+   frame as its rotation.
+2. A mesh whose tensor is already diagonal along its own axes (most made in code, and any with equal moments) has no
+   unique principal frame; the fit then uses the mesh's own axes, which also keeps it repeatable.
+3. A simplified hull does not enclose the mesh (above).
+4. Capsules and hulls cannot be live in one World, so the page's per-model level control refuses a mix of the two
+   and a capsule level applies to every model. Pools take no capsule and need fixed storage, so the page pours with
+   `add*` calls sharing one hull record per model; the pool path is covered by `poolTemplate` and a GPU test.
+5. The gallery's pins of the package's entry list and of the page count each had to gain the new entry
+   (`tests/gallery.test.ts`, dated comments keep the old values). No other existing test changed.
+6. Self-intersecting meshes pass the closed test and their overlaps count twice; not detected.
+
+**Not built in this slice:** `'auto'`, `'parts'` and decomposition, a `World.addCollider` method (it is a function
+of the cook entry, so the main entry gains nothing), a worker, glTF file reading (the script cooks code-made meshes;
+a later slice needs a reader of the glTF JSON chunk and its accessors).
+
+**Not verified:** the page in a browser. To look at first: `examples/cooked-props.html` at its start count with the
+collider preview on, hull against box for the ring and the cup; then 10,000 at each level.
+
 ## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 51 tests that pin the old default, the serial path or exact equality over pending bodies now ask for `'serial'`, pins unchanged; the gate is green 5 times in 5 (STE-3768, default change)
 
 **Default change.** Roll back by reverting this commit or by passing `clashFallback: 'serial'`.
