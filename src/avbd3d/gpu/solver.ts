@@ -48,6 +48,7 @@ import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
 import { checkDeepContacts, deepContactsWGSL, type DeepContacts } from './wgsl-deep-contacts.ts';
+import { clashParallelWGSL } from './wgsl-clash-parallel.ts';
 import { stepStartArmsWGSL } from './wgsl-step-start-arms.ts';
 import { limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { servoSolveWGSL, servoWords } from './wgsl-hinge-servo.ts';
@@ -635,6 +636,9 @@ export interface SolverSnapshotState {
   sleep: { epoch: number; encoded: number; quiet: number; paramsKey: string; step: number; requests?: [number, number][]; wakeAll?: true } | null;
 }
 
+/** GpuSolverOptions.clashFallback. */
+export type ClashFallback = 'serial' | 'parallel';
+
 export interface GpuSolverOptions {
   /** Pre-allocated body buffer (STORAGE | COPY_SRC | COPY_DST), e.g. one Three.js renders from. */
   bodyBuffer?: GPUBuffer;
@@ -788,6 +792,17 @@ export interface GpuSolverOptions {
    * a custom solve module. Measured on an M4 Max only.
    */
   stepStartArms?: boolean;
+  /**
+   * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768,
+   * ./wgsl-clash-parallel.ts; docs/API.md "Clashing-colour fallback"). `'serial'` (default, STE-2858): the
+   * colour's workgroup chunks one after another in one workgroup, in a defined order; repeatable, and its cost
+   * grows with the colour's size, not with the pending bodies. `'parallel'` (opt-in): the colour is launched and
+   * solved like any other, as before STE-2858, in the rigid primal, the sparse tail, the particle colours and
+   * the direct variants; clashing neighbours in different workgroups then race within the colour's pass, so the
+   * clashing bodies' results are not repeatable from run to run. Absent or 'serial', the modules are exactly
+   * the default's. Not with a custom solve module. Measured on an M4 Max only.
+   */
+  clashFallback?: ClashFallback;
   /**
    * Opt-in, default false (STE-3746, ./wgsl-ccd.ts makeCcdTurnWGSL, docs/API.md "CCD turn check for compounds"): the
    * CCD turn check after the solve also takes dynamic compounds, every part's points against every pair the compound
@@ -1299,6 +1314,8 @@ export class GpuSolver3D {
   readonly deepContacts: ReturnType<typeof checkDeepContacts>;
   /** GpuSolverOptions.stepStartArms. */
   readonly stepStartArms: boolean;
+  /** GpuSolverOptions.clashFallback. */
+  readonly clashFallback: ClashFallback;
   /** GpuSolverOptions.ccdTurnCompounds. */
   readonly ccdTurnCompounds: boolean;
   /** GpuSolverOptions.bodyFrameInertia. */
@@ -1640,6 +1657,9 @@ export class GpuSolver3D {
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new Error('GpuSolver3D: stepStartArms must be boolean');
     if (options.stepStartArms && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stepStartArms needs the built-in solve shaders');
     this.stepStartArms = options.stepStartArms ?? false;
+    if (options.clashFallback !== undefined && options.clashFallback !== 'serial' && options.clashFallback !== 'parallel') throw new Error("GpuSolver3D: clashFallback must be 'serial' or 'parallel'");
+    if (options.clashFallback === 'parallel' && options.shaders?.solve !== undefined) throw new Error("GpuSolver3D: clashFallback 'parallel' needs the built-in solve shaders");
+    this.clashFallback = options.clashFallback ?? 'serial';
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new Error('GpuSolver3D: ccdTurnCompounds must be boolean');
     this.ccdTurnCompounds = options.ccdTurnCompounds ?? false;
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
@@ -1928,9 +1948,11 @@ export class GpuSolver3D {
     // arguments at IA_PCOLOR. Without a region every module is as it was.
     const particles = this.particleCapacity > 0;
     const histRow = particles ? 'particleGroup()' : 'params.colorGroups';
+    // clashFallback 'parallel': a clashing colour's arguments are its bucket's, as any colour's
+    const parallel = this.clashFallback === 'parallel';
     const particleArgs = particles ? `
       let pn = particleBucket(c).y;
-      setArgs(${IA_PCOLOR}u + 3u * c, select(colorThreads(pn), 64u, clashing && pn > 0u));
+      setArgs(${IA_PCOLOR}u + 3u * c, ${parallel ? 'colorThreads(pn)' : 'select(colorThreads(pn), 64u, clashing && pn > 0u)'});
 ` : '';
     this.collision = new CollisionStage3D(d, this.storage, {
       hulls: this.hulls,
@@ -1948,7 +1970,7 @@ export class GpuSolver3D {
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
       let clashing = (counters[C_CLASHING_COLORS + (c >> 5u)] & (1u << (c & 31u))) != 0u;
-      setArgs(IA_COLOR + 3u * c, select(n, 64u, clashing));
+      setArgs(IA_COLOR + 3u * c, ${parallel ? 'n' : 'select(n, 64u, clashing)'});
       if (c == 0u) {
         let total = color[params.colorStartOffset + max(params.colorCap, SPARSE_COLOR_START)] - color[params.colorStartOffset + SPARSE_COLOR_START];
         setArgs(${ARGS_WORDS}u, select(0u, 64u, sparse && total > 0u));
@@ -1966,7 +1988,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? clashParallelWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce), parallel), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -3149,7 +3171,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(built) : built;
     const code = this.servo && hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce);
+    return clashParallelWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce), this.clashFallback === 'parallel');
   }
 
   /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */

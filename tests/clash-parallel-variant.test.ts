@@ -1,0 +1,115 @@
+// clashFallback 'parallel' (STE-3768, src/avbd3d/gpu/wgsl-clash-parallel.ts, World `clashFallback`), as text on a
+// recording fake device (no GPU, no shader compilation):
+//   - every built-in solve module and the particle module hold clashingColor once; the variant replaces its body and
+//     nothing else changes; off, it returns the module itself; a missing anchor throws;
+//   - a World without the option (or with 'serial') compiles none of it, and exactly the modules main compiled
+//     (pinned below); with 'parallel', the same modules with only clashingColor's body and the colours' dispatch
+//     arguments changed, in every module that holds them (the solve, particle and direct modules); no layout changes;
+//   - what the option refuses.
+// GPU behaviour is tests-gpu/clash-parallel.gpu.test.ts.
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { CLASH_PARALLEL_REWRITE, clashParallelWGSL } from '../src/avbd3d/gpu/wgsl-clash-parallel.ts';
+import { makeParticleSolveWGSL } from '../src/avbd3d/gpu/wgsl-particles.ts';
+import { sensorProofSolveWGSL, solveBodyAuxWGSL, solveWGSL, solveWGSLFor, type DistanceCode } from '../src/avbd3d/gpu/wgsl-solve.ts';
+import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { World, type WorldOptions } from '../src/lib/world.ts';
+import { fakeDevice } from './helpers/fake-gpu-log.ts';
+
+const count = (code: string, s: string) => code.split(s).length - 1;
+const { from: CLASHING, to: NEVER_SERIAL } = CLASH_PARALLEL_REWRITE;
+const SERIAL_ARGS = 'setArgs(IA_COLOR + 3u * c, select(n, 64u, clashing));';
+const PARALLEL_ARGS = 'setArgs(IA_COLOR + 3u * c, n);';
+const SERIAL_PARTICLE_ARGS = 'select(colorThreads(pn), 64u, clashing && pn > 0u));';
+const PARALLEL_PARTICLE_ARGS = 'colorThreads(pn));';
+const undo = (code: string) => code.replace(NEVER_SERIAL, CLASHING).replace(PARALLEL_ARGS, SERIAL_ARGS).replace(PARALLEL_PARTICLE_ARGS, SERIAL_PARTICLE_ARGS);
+
+test('every solve and particle module holds clashingColor once; the variant replaces only its body', () => {
+  const modules: [string, string][] = [['solveWGSL', solveWGSL], ['solveBodyAuxWGSL', solveBodyAuxWGSL], ['sensorProofSolveWGSL', sensorProofSolveWGSL], ['particles', makeParticleSolveWGSL(false)], ['particles, sensors', makeParticleSolveWGSL(true)]];
+  for (const distance of ['none', 'particles', 'rigid'] as DistanceCode[]) for (const hinge of [false, true]) for (const sensors of [false, true]) for (const swingTwist of [false, true]) {
+    modules.push([`solveWGSLFor ${distance} hinge ${hinge} sensors ${sensors} swingTwist ${swingTwist}`, solveWGSLFor(distance, hinge, sensors, swingTwist)]);
+  }
+  for (const [name, code] of modules) {
+    assert.equal(count(code, CLASHING), 1, name);
+    assert.equal(clashParallelWGSL(code, false), code, `${name}: off is the module itself`);
+    const v = clashParallelWGSL(code, true);
+    assert.equal(count(v, NEVER_SERIAL), 1, name);
+    assert.equal(count(v, 'C_CLASHING_COLORS +'), 0, `${name}: no kernel reads the clashing-colour mask`);
+    assert.equal(v.replace(NEVER_SERIAL, CLASHING), code, `${name}: nothing else changed`);
+  }
+  assert.throws(() => clashParallelWGSL('fn main() {}', true), /clashParallelWGSL: the module holds clashingColor 0 times/);
+});
+
+/** A floor, a box given a slide and (with a particle region) two joined particles, two steps: what is compiled and bound. */
+async function scene(extra: Partial<WorldOptions>) {
+  const f = fakeDevice(8);
+  const world = await World.create({ device: f.device, maxBodies: 8, ...extra });
+  world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+  world.addBox({ size: [0.3, 0.3, 0.3], position: [0, 0.15, 0], velocity: [2, 0, 0] });
+  if (extra.maxParticles) {
+    const p = world.addParticles({ positions: [0, 2, 0, 0.5, 2, 0], radius: 0.05 })!;
+    world.addDistanceConstraints([[{ set: p, index: 0 }, { set: p, index: 1 }]], { stiffness: 'hard' });
+  }
+  world.step();
+  world.step();
+  world.destroy();
+  return { modules: f.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7)), layouts: f.layouts };
+}
+
+const SCENES: Record<string, Partial<WorldOptions>> = {
+  rigid: {},
+  'rigid, direct primal': { dispatch: { directPrimal: true } },
+  particles: { maxParticles: 16 },
+  'particles, direct primal': { maxParticles: 16, dispatch: { directPrimal: true } },
+};
+
+// sha256 over the modules each scene compiles, in order (JSON of the array), taken on main at 3ba2acc (2026-12-05,
+// before this option existed) by this file's scene() and hash(). A default World must keep compiling exactly these.
+const MAIN_MODULES: Record<string, string> = {
+  rigid: '1ed5adf0ee38263a6f6f1fdcff959e9c286c7f80b3d06d7be59802234a3aaec9',
+  'rigid, direct primal': '08e5d53c59a6457c3350f294762f7fed23883c4defee197882a7aba3296fba25',
+  particles: 'a2d503b7b1f35f84e1346b25c799f8c198d57f14093978ce555d5a8e5bfd1438',
+  'particles, direct primal': '90cd97b3917c42c608bd349fc3e93a2981f3f5c318ee763a2606afaa2408d3ea',
+};
+const hash = (modules: string[]) => createHash('sha256').update(JSON.stringify(modules)).digest('hex');
+
+test("a World without the option compiles main's modules, byte for byte, and none of the variant", async () => {
+  for (const [name, extra] of Object.entries(SCENES)) {
+    for (const [what, options] of [['absent', extra], ["'serial'", { ...extra, clashFallback: 'serial' as const }]] as const) {
+      const off = await scene(options);
+      assert.equal(hash(off.modules), MAIN_MODULES[name], `${name}, ${what}: the modules main compiled`);
+      assert.ok(off.modules.every((code) => !code.includes(NEVER_SERIAL) && !code.includes(PARALLEL_ARGS) && !code.includes(PARALLEL_PARTICLE_ARGS)), `${name}, ${what}: none of the variant`);
+    }
+  }
+});
+
+test("with 'parallel', the same modules with only clashingColor's body and the colour arguments changed", async () => {
+  for (const [name, extra] of Object.entries(SCENES)) {
+    const off = await scene(extra);
+    const on = await scene({ ...extra, clashFallback: 'parallel' });
+    const holders = off.modules.filter((code) => code.includes(CLASHING)).length;
+    assert.ok(holders >= 1, `${name}: some module holds clashingColor`);
+    assert.equal(on.modules.filter((code) => code.includes(NEVER_SERIAL)).length, holders, `${name}: every module holding clashingColor is rewritten`);
+    assert.ok(on.modules.every((code) => !code.includes(CLASHING)), `${name}: no module keeps the serial test`);
+    assert.equal(on.modules.filter((code) => code.includes(PARALLEL_ARGS)).length, 1, `${name}: the rigid colours' arguments`);
+    assert.ok(on.modules.every((code) => !code.includes(SERIAL_ARGS) && !code.includes(SERIAL_PARTICLE_ARGS)), `${name}: no colour launched as one workgroup`);
+    assert.equal(on.modules.filter((code) => code.includes(PARALLEL_PARTICLE_ARGS)).length, extra.maxParticles ? 1 : 0, `${name}: the particle colours' arguments`);
+    assert.deepEqual(on.modules.map(undo), off.modules, `${name}: every module otherwise the default's`);
+    assert.deepEqual(on.layouts, off.layouts, `${name}: no layout changes`);
+  }
+});
+
+test('clashFallback refuses other values and a custom solve module', async () => {
+  const f = fakeDevice(8);
+  for (const bad of [true, 'chunks', 'Parallel', null, 1]) {
+    await assert.rejects(World.create({ device: f.device, maxBodies: 4, clashFallback: bad as never }), /World\.create: clashFallback must be 'serial' or 'parallel'/, String(bad));
+    assert.throws(() => new GpuSolver3D(f.device, new Solver(), { clashFallback: bad as never }), /GpuSolver3D: clashFallback must be 'serial' or 'parallel'/, String(bad));
+  }
+  assert.throws(() => new GpuSolver3D(f.device, new Solver(), { clashFallback: 'parallel', shaders: { solve: solveWGSL } }), /clashFallback 'parallel' needs the built-in solve shaders/);
+  const serial = new GpuSolver3D(f.device, new Solver(), { clashFallback: 'serial', shaders: { solve: solveWGSL } });
+  assert.equal(serial.clashFallback, 'serial');
+  serial.destroy();
+});

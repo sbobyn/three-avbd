@@ -359,6 +359,14 @@ export interface WorldOptions {
    */
   stepStartArms?: boolean;
   /**
+   * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768). `'serial'` (default;
+   * absent or 'serial': the World compiles exactly what it did): one workgroup, chunk after chunk, repeatable, at a
+   * cost that grows with the colour's size. `'parallel'` (opt-in): as any other colour, as before STE-2858; clashing
+   * neighbours then race within their colour's pass, so their results are not repeatable from run to run. Not part
+   * of what a snapshot checks. Measured on an M4 Max only; docs/API.md "Clashing-colour fallback".
+   */
+  clashFallback?: 'serial' | 'parallel';
+  /**
    * Opt-in, default false (STE-3746; absent or false: the World compiles exactly what it did). With `ccd` on, the turn
    * check after the solve (which pushes a box's or hull's corners that a turn within the step took through a fixed
    * body back out) also takes dynamic compounds: every part's points against every pair the compound has with a fixed
@@ -1900,6 +1908,7 @@ export class World {
       ...(options.gridLevels !== undefined ? { gridLevels: options.gridLevels } : {}),
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
+      ...(options.clashFallback === 'parallel' ? { clashFallback: 'parallel' as const } : {}),
       ...(options.ccdTurnCompounds ? { ccdTurnCompounds: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
@@ -2048,6 +2057,7 @@ export class World {
     checkStability(options.stability, 'World.create');
     checkDeepContacts(options.deepContacts, 'World.create');
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new TypeError(`World.create: stepStartArms must be true or false, not ${String(options.stepStartArms)}`);
+    if (options.clashFallback !== undefined && options.clashFallback !== 'serial' && options.clashFallback !== 'parallel') throw new TypeError(`World.create: clashFallback must be 'serial' or 'parallel', not ${String(options.clashFallback)}`);
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new TypeError(`World.create: ccdTurnCompounds must be true or false, not ${String(options.ccdTurnCompounds)}`);
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');

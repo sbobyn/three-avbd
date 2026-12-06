@@ -325,6 +325,442 @@ stays at 0.2 of the cone. In its comparison run on this branch, the option stopp
   clipped points change key every step, so one step is not its average. This is logged, not asserted.
 - Bound 6's record above is unchanged.
 
+## 2026-12-05 — `clashFallback: 'parallel'` (opt-in): Brick Ring 110k's stalled steps are the serial clashing-colour fallback; with clashing colours run as before STE-2858 its worst step falls from 404-408 ms to 38-41 ms and no step costs over 5 times the median; the clashing bodies' results are then not repeatable (STE-3768)
+
+Source: branch `ste-3768-clash-parallel` from `main` at `3ba2acc`: the option at `1c190a4`, `scripts/clash-parallel.ts`
+with its predictions at `bc3d32c` (first run) and `c2daf05` (second run), each committed before its run. Headless Dawn,
+**M4 Max only**; nothing here says anything about an M1 or a GTX 1080, and nothing was run in a browser. **Load:** first
+run 2.1-3.7, second run 1.7-2.4; no other GPU test process at any run's start.
+
+**What was asked.** The lead's reading of the frame drops on Brick Ring (110k): since STE-2858 (`82fb1d3`, 2026-10-22) a
+colour holding a pending body runs its chunks one after another in one workgroup, and the entry "How often the shipped
+scenes leave bodies pending at the colour cap" below measured those steps at 20-44 times the median. This is the A/B
+that reading lacked.
+
+**The option.** `clashFallback: 'parallel'` (`GpuSolverOptions`, `WorldOptions`, the playground's `?clashFallback=parallel`)
+launches and solves a clashing colour like any other, as before `82fb1d3`. Default `'serial'`: the modules are main's
+byte for byte. See docs/API.md "Clashing-colour fallback". Nothing was left serial: the rigid primal, the sparse tail,
+the particle colours and the direct variants all take it.
+
+**Method.** `scripts/clash-parallel.ts`: each scene through `createGpuSim3D` at the playground's settings, 3 runs of
+each build, interleaved (serial, parallel, serial, ...), a fresh sim each, 600 steps, the GPU awaited after every step.
+Per step: wall time from submit to queue done, then the pending-body counter read raw. "Median" is the run's own over
+steps 11-600 (steps 1-10 include pipeline compilation). Ranges are over the 3 runs.
+
+| Scene | Build | Median step | Steps of 11-600 over 2× / 5× / 10× the median | Worst step | Steps with pending bodies after step 10: count, their cost, their summed time |
+|---|---|---|---|---|---|
+| Brick Ring (110k) | serial | 9.24-9.35 ms | 57-58 / 38 / 32-33 | 404-408 ms (43.6-43.8×), step 390 | 38; 25-408 ms; 7.3 s |
+| Brick Ring (110k) | parallel | 9.18-9.34 ms | 23-28 / 0 / 0 | 38-41 ms (4.1-4.4×), step 20 | 25-36; 8.7-41 ms; 0.40-0.48 s |
+| Brick Ring (28k) | serial | 3.21-3.26 ms | 3-7 / 1 / 0 | 22.2-22.9 ms (6.8-7.1×), step 231 | 1; 22 ms |
+| Brick Ring (28k) | parallel | 3.48-3.63 ms | 1-4 / 0 / 0 | 7.1-12.0 ms (2.0-3.4×), steps 14-15 | 2; 4.7-5.1 ms |
+| Ragdolls on Cloth (24k) | serial | 6.12-6.45 ms | 7-9 / 7-8 / 4-5 | 70-96 ms (10.9-14.9×) | 7; 36-72 ms; 0.41 s |
+| Ragdolls on Cloth (24k) | parallel | 6.24-7.15 ms | 0 / 0 / 0 | 9.6-10.1 ms (1.3-1.6×) | 7; 5.3-6.7 ms; 0.04 s |
+| Box Pile (32k), second run | serial | 5.02-5.06 ms | 0-1 / 0-1 / 0 | 7.1-38 ms | 0 |
+| Box Pile (32k), second run | parallel | 5.02-5.06 ms | 0-1 / 0-1 / 0-1 | 7.4-94 ms | 0 |
+
+The second run repeated Brick Ring 110k: serial 9.36-9.39 ms, 32 steps over 10×, worst 406-408 ms; parallel 9.19-9.42
+ms, none over 5×, worst 38-41 ms.
+
+What the table shows:
+- **The stalls are the serial fallback.** In Brick Ring 110k the same pending steps cost 25-408 ms serial and 8.7-41 ms
+  parallel. Serial spends 7.3 s of its 600 steps in 38 pending steps; parallel 0.4-0.5 s in 25-36.
+- **Not all of steps 14-27 is the fallback.** Parallel's steps 14-20 still cost 19-41 ms (2-4.4×), and both builds have
+  steps without pending bodies at 2-3× the median: steps 21-27 and about 391-405 (18-33 ms). That is another cost, not
+  looked into here. In the first run parallel's steps over 2× are all in those two ranges.
+- **A step without pending bodies costs the same.** Box Pile (32k) leaves none pending: every run of both builds ends
+  in the same state bit for bit, and the medians agree (ratio 1.002). Its two slow steps (38 ms serial, 94 ms parallel,
+  one run each) have no pending bodies.
+- Brick Ring 28k's step 10 (12 pending, outside the compared steps) cost 65 ms serial and 4.5 ms parallel.
+- Ragdolls on Cloth's 96 ms worst (serial, one run) is step 131, without pending bodies; its pending steps cost
+  36-72 ms.
+
+**Physics at step 600.** From the body buffer. "Under the floor's top" is a dynamic body's centre below z = 0.5; the
+deepest point is a box's lowest corner or a sphere's lowest point below it; both over the ground slab only (second run;
+the first run's counted bricks thrown past the slab's edge and falling). The other columns are the first run's. There
+is no body-against-body depth here: that needs a narrowphase.
+
+| Scene | Build | Non-finite words | Centres under the floor's top, over the slab | Deepest point under it, over the slab | Highest speed | Kinetic energy | Bodies over 1 cm from serial run 1 | From the build's own first run |
+|---|---|---|---|---|---|---|---|---|
+| Brick Ring (110k) | serial | 0 | 0 | 468 mm | 33.1 m/s | 6.44 M | 0, 0, 0 | 0, 0 |
+| Brick Ring (110k) | parallel | 0 | 0, 0, 1 | 281-412 mm | 31.7-35.0 m/s | 6.48-6.54 M | 79,562-82,004 of 110,441 | 78,954 and 79,609 |
+| Brick Ring (28k) | serial | 0 | 0 | 34.7 mm | 57.8 m/s | 1.271 M | 0, 0, 0 | 0, 0 |
+| Brick Ring (28k) | parallel | 0 | 0 | 40.8 mm | 53.5 m/s | 1.195 M | 22,877 of 28,113 | 0, 0 |
+| Ragdolls on Cloth (24k) | serial | 0 | 0 (first run, whole floor) | - | 5.98 m/s | 1,175 | 0, 0, 0 | 0, 0 |
+| Ragdolls on Cloth (24k) | parallel | 0 | 0 (first run, whole floor) | - | 6.11 m/s | 1,333 | 23,542 of 23,612 | 0, 0 |
+
+- No NaN, and no aggregate that separates the builds: energy within 2% in Brick Ring 110k, 6% in 28k and 13% in the
+  cloth scene; speeds within 8%.
+- One parallel run of three in Brick Ring 110k ends with 1 brick's centre under the floor's top; serial has none. Serial
+  itself has a brick 468 mm under it (over the slab), so the floor measure does not separate the builds either.
+- **Serial repeats itself** in every scene: the same pending steps and counts, and no body differing at step 600.
+- **Parallel does not follow serial**: the first clashing step moves bodies and the scenes are chaotic, so most bodies
+  end over 1 cm away. In Brick Ring 110k the parallel runs also differ from each other (the race), with other pending
+  steps and counts (up to 74-120 pending on a step, serial's most is 41). In Brick Ring 28k and Ragdolls on Cloth the
+  three parallel runs ended in one state: there the race did not show in 3 runs, which is not a guarantee.
+- Whether a viewer would see the difference was not judged: nothing was rendered.
+
+**Predictions** (script header; a miss is marked there with its date):
+- Q1 held: serial's median, 38 pending steps, 32-33 steps over 10×, worst 404-408 ms.
+- Q2 (the lead's reading) held on its main bound: no step over 5× with parallel. **Missed** on the steps over 2×
+  (23-28, not at most 12; they include steps 21-27 and 391-405, slow in both builds) and on "pending steps after step
+  20 under 1.5×" (worst 1.60-2.16×, inside the 391-405 range).
+- Q3 held in Brick Ring 110k (0.998) and Ragdolls on Cloth (1.016). **Missed** in Brick Ring 28k (1.090).
+- Q4 held for serial and for parallel in Brick Ring 110k and the cloth scene. **Missed** in Brick Ring 28k: the builds
+  part at step 10 (pending), so parallel's later pending steps are 233-234, not 231.
+- Q5 held on NaN, energy, speed and divergence. **Missed** on the floor: bodies under the floor's top and a deepest
+  point over 1 m in both builds, from bricks past the slab's edge (the measure, corrected in the second run).
+- Q6 held for serial. **Missed** for parallel in one run of three (step 15, no pending bodies, 3.44×).
+- Q7 held but for serial's range: two of its seven pending steps cost 6.0-6.3×, not 8-16×.
+- Q8 held (at most 1 slow step without pending bodies a run).
+- Q9 held (Box Pile: no difference).
+- **Q10 missed**: Brick Ring 28k's ratio was 1.048 in the second run, and parallel's state at step 600 is not the
+  heavier one (cap 13 against 14, 2% fewer contacts).
+- Q11 held in Brick Ring 28k. **Missed** in 110k: serial's deepest point over the slab is 468 mm, and one parallel run
+  has 1 centre under the floor's top.
+
+**Limits.**
+- M4 Max, headless Dawn, 3 runs a build, 600 steps. No M1 or GTX 1080 number. No browser, no frame pacing: the page
+  steps up to 4 times a frame and lands readbacks later than here.
+- Brick Ring 28k's median is 5-9% higher with parallel (3.48-3.63 against 3.21-3.26 ms, then 3.20-3.39 against
+  3.14-3.19). It is in steps 301-600 only, and parallel's three runs there cost 3.13-3.50 ms from one and the same
+  state. Not explained; Box Pile shows it is not a cost of the option on steps without pending bodies.
+- The slow steps without pending bodies (Brick Ring 110k steps 21-27 and 391-405, in both builds) are not explained.
+- The physics comparison is aggregates and a floor measure. It cannot show a pair of bricks pushed into each other by
+  the race, which is what STE-2858's entry says a Jacobi-style update risks.
+- `'parallel'` gives up repeatability on any step with pending bodies. It is a comparison switch and a way to try the
+  playground, not a proposed default.
+
+## 2026-12-05 — Why a slab slides on a creased cell: #366's stick lock-out, in a steady creep of 11–14 µm a step that never gets under the 10 µm stick threshold; not two manifolds fighting (there is one), not a point at the cone, not the margin; the rate does not depend on the crease angle (0.5°–4°); `stickByForce` (#372, comparison only) stops the valley and the ridge (STE-3769, measurement only, no solver change)
+
+Source: `main` at `830cccc`; `src/` and `tests/` unchanged. The record is `scripts/valley-slab.ts`, parts `trace`,
+`one`, `angles` and `sbf`. The predictions are in its header, committed (`122077c`) before any part ran. The scene is
+#374's `slab`, the same code. Default World unless stated. Headless Dawn on the M4 Max (`apple · metal-3`): poses and
+contact records, no timings. **No M1 or GTX 1080 figures.** Every figure is a measurement.
+
+`sbf` ran from a detached scratch worktree of #372's branch (`ste-3767-gpu-stick-by-force` at `29414de`, STE-3767, a
+draft) with this script copied in uncommitted; nothing was committed to that branch and the worktree was removed.
+
+**Checks, all held.**
+- `trace` reproduces #374's valley: 8.44 and 7.81 mm over 600–1,200 and 1,200–1,800.
+- `sbf`'s default runs on #372's solver reproduce #374 exactly: coplanar 0.02/0.00, ridge 5.94/6.62, valley 8.44/7.81 mm.
+
+**1. The valley's contacts (`trace`, 1.13°, every step read; steps 1,200–1,230 listed, shares over 600–1,800).**
+- **One manifold, not two.** All 1,200 steps have a single slab–terrain manifold, with the raised triangle's (half 0's)
+  normal to 0.0001°. It holds three loaded points and one unloaded:
+  - 1/5: a slab vertex keyed to **triangle 1** (half 1), under half 0's normal (1.12° off its own triangle);
+    146.7 N, C0_n 0.039 mm, ratio |λ_t|/μ|λ_n| 0.200, friction penalty 1.3e3.
+  - 0/2: 143.5 N, C0_n 0.067 mm, ratio 0.190, penalty 1.3e3.
+  - 0/6: 2.0 N, C0_n −0.066 mm, ratio 0.922, penalty 9.1e2.
+  - 1/1: unloaded, C0_n 5.06 mm.
+  - Two points carry 290 of the slab's 292 N. Every value above is the same to the printed digits at every listed step.
+- **The lock-out's three signs, all at 100%.** The slab moves more than 10 µm on 1,200 of 1,200 steps (13.3 µm a step:
+  12.3 downhill, 5.0 across; 13.5 µm a step net over 600–1,800). The stick bit is clear on 100% of the load. Every
+  loaded point is re-anchored every step (anchor age 0 on 100%); the anchor offset at step start |C0_t| is 0.0–0.2 µm.
+- **No point at the cone.** 0% of the load is at ratio ≥ 0.99. The heavy points sit at 0.19–0.20; the 2 N point at 0.92.
+- So the slab creeps at a steady speed with friction well inside the cone. Its anchors are re-taken every step, because
+  its speed stays above #366's 10 µm stick threshold, so the stick bit is never set.
+
+**2. One triangle (`one`, 4 m cells, the same 1.13° crease).** The slab wholly on the raised triangle holds: 10.44,
+0.02, 0.01 mm a window. On the base triangle it also holds: 9.91, 0.02, 0.00 mm.
+
+**3. The crease angle (`angles`, 3,000 steps).** |d| per window, and per step at 2,400–3,000:
+
+| Crease | 0–600 | 600–1,200 | 1,200–1,800 | 1,800–2,400 | 2,400–3,000 | per step, last window |
+|---|---|---|---|---|---|---|
+| 0.5° | 18.34 | 7.66 | 7.27 | 7.16 | 7.14 mm | 11.9 µm |
+| 1.13° | 21.37 | 8.44 | 7.81 | 7.65 | 7.62 mm | 12.7 µm |
+| 2° | 23.65 | 8.50 | 8.26 | 8.21 | 8.20 mm | 13.7 µm |
+| 4° | 32.20 | 6.61 | 6.70 | 6.74 | 6.74 mm | 11.2 µm |
+
+- After the first window, the rate is within 1.22× across an 8× range of angle, and 4° is the slowest.
+- From step 1,200 the loaded points' C0_n does not change at any angle (1.13°: 0.040/−0.066/0.067 mm at 1,800, 2,400
+  and 3,000). There is no approach to the margin and no decay.
+- The first window is larger with the angle (18–32 mm): the settle, not the creep.
+
+**4. `stickByForce` (#372's branch, comparison only; 1,800 steps).** |d| per window and the load with the stick bit
+over 600–1,800:
+
+| Slab | default | `stickByForce` |
+|---|---|---|
+| coplanar | 9.91, 0.02, 0.00 mm; stick 100% | 8.30, 0.02, 0.00 mm; stick 100% |
+| ridge | 19.20, 5.94, 6.62 mm; stick 43% | 11.41, 0.02, 0.01 mm; stick 100% |
+| valley | 21.37, 8.44, 7.81 mm; stick 0% | 14.22, 0.29, 0.05 mm; stick 100% |
+
+**Candidates.**
+- **(a) #366's stick lock-out: this is the mechanism.** All three signs hold at 100%. The option that sets the stick bit
+  by force instead of by a 10 µm move stops the valley (0.05 mm over 1,200–1,800) and the ridge.
+- **(b) two manifolds fighting or under-constraining: ruled out as stated.** There is one manifold. The 1.13° shows up
+  differently: one loaded point on the base triangle sits in the raised triangle's manifold under that triangle's normal.
+  A slab on one triangle holds, as the coplanar one does. That is consistent with (a) too, since those slabs settle and stick.
+- **(c) uneven load, one point at the cone (the 224 pattern): ruled out.** The load is uneven (two points carry 99%),
+  but no loaded point reaches the cone, and the heavy points sit at 0.2 of it.
+- **(d) the margin approach along two normals: ruled out.** The rate does not rise with the angle and does not decay.
+  C0_n is constant.
+
+**Open, not measured here.** The crease's part is to change the support: two points, one per triangle, in one manifold.
+Why that support's steady creep stays above 10 µm a step, while the coplanar and one-triangle slabs fall under it and
+stick, was not measured. No fix was designed.
+
+**Predictions** (committed in `122077c`):
+
+| Prediction | Result |
+|---|---|
+| (a)'s signs | **Held** (100% / 100% / 100%; 13.5 µm a step net) |
+| Not (c): the heavy points under 0.9 of the cone | **Held** (0.19, 0.20) |
+| "The valley's points sit in two manifolds, one per triangle" | **Missed**: one manifold, half 0's normal |
+| `one`: both hold under 0.1 mm a window over 600–1,800 | **Held** (0.02/0.01, 0.02/0.00) |
+| Not (d): rates within 2× and not falling | **Held** (1.12–1.37 mm per 100 steps at 2,400–3,000; window ratios 0.92–1.01 after 1,200) |
+| `sbf`: the coplanar holds with `stickByForce` | **Held** (0.02/0.00) |
+| `sbf`: the valley holds under 0.1 mm a window over 600–1,800 | **Missed** on 600–1,200 (0.29 mm); 0.05 mm over 1,200–1,800 |
+| `sbf`: "the ridge still slides (its two clipped points change key every step)" | **Missed**: it holds (0.02/0.01 mm; stick 100%) |
+| (a)'s `stickByForce` sign (the valley under 0.1 mm a window over 600–1,800) | **Missed** on 600–1,200, as above |
+
+## 2026-12-05 — Friction state lost at a heightfield triangle change: at all 435 of table 1166's restarts the nearest-point distance test fails (185–317 mm against 30 mm); in the pour, 96% of such restarts are clipped points on the triangle's face, at 2% of their contact-steps, on 12% of the movers; the crease under the table drives its rocking; a slab on a crease slides where a coplanar one holds (STE-3769, measurement only, no solver change)
+
+Source: `main` at `eea437e`; `src/` and `tests/` unchanged. The record is `scripts/triangle-change.ts`, parts
+`match`, `census`, `rock` and `slab`. The predictions are in its header, committed before each run. One readout
+correction was committed before `match` and `census` were rerun.
+
+Default World (no `stickByForce`). Headless Dawn on the M4 Max (`apple · metal-3`): poses and contact records, no
+timings. **No M1 or GTX 1080 figures.** Every figure is a measurement.
+
+**Checks, all held.**
+- The pour reproduces #362: 1,823 compounds move over 1 mm and 584 over 10 mm over 600–1,200.
+- The pick is #366's.
+- The alone World reproduces #366's table for all 12 tables to 0.1 mm (1166: 60.7, 59.9, 48.5, 28.7 mm).
+
+**What the code says** (read before the predictions):
+- `emitStaged` (`src/avbd3d/gpu/wgsl-geometry.ts`) warm-starts a compound child's heightfield contact in two steps:
+  - It looks in the child's previous manifold whose normal is nearest the new one, if within 5°, for the exact key.
+  - Failing that, a lone point follows a lone point. Failing that, `matchNearest` takes the nearest previous point
+    within 5% of the compound's smallest side.
+- A box part's key feature comes from three places in `wgsl-geometry-poly.ts`:
+  - **The triangle's face as reference** (`polyTriFace`): a shape vertex is keyed 1–15. A clipped point of the
+    shape's incident face (where its boundary crosses a triangle side) is keyed 16–29.
+  - **The shape's face as reference** (`polyShapeFace`): a clipped triangle point, also keyed 16–29.
+  - **An edge pair:** keyed 30.
+- So 16–29 alone does not say which face is the reference.
+- **Correction to #372's addition 4** (STE-3767, the 2026-12-05 `stickByForce` entry on that branch). It read 1166's
+  features 28 and 29 as `polyShapeFace`'s from the value alone. The normals below show they are `polyTriFace`'s:
+  clipped points of the table top on the triangle's face.
+
+**1. Which test fails for 1166 (`match`).** This is #366's alone World of 12 tables, steps 1–2,400, read every step.
+- The loaded points run an exact 10-step cycle: 4 3 3 3 **8** 6 6 6 4 5.
+  - It lands 52, 57, 60 and 64 times per 600-step window, every 10–11 steps.
+  - At each landing two clipped points of the top appear with fresh keys and restarted penalties: 5–14, against
+    2,800–5,300 on the previous points nearest them.
+  - One is on triangle 47350, at (−2.040, 0.826, −18.000), on the row line z = −18 m.
+  - The other is on triangle 46836, at (−2.501, 0.868, −18.18), on the column line x = −2.5 m.
+  - So the two keys are points where the top's boundary crosses a triangle side. They are 0.47 m apart, not one
+    point re-keyed.
+- **All 435 restarts in 2,400 steps fail the same way: the key is absent and the nearest point is beyond the
+  threshold.**
+  - The previous manifold is found: the normal turns 1.13° (1.22° in the last window), under 5°.
+  - The exact key is absent.
+  - The nearest previous point is 185–317 mm away (listed over steps 1,150–1,185), against a 30.0 mm threshold
+    (0.05 × 0.600 m).
+- **The reference is the triangle's face.** The manifold's normal is within 2.7e-4–3.6e-4 rad of its triangle's
+  normal, and 1.5–1.6 rad from the top face's.
+- **Load.** A restarted point carries 15–16% of the table's load when it appears. The most it reaches while its key
+  lasts has a median of 24% (range 10–76%). With `stickByForce` (#372's listing) the heaviest point carried about 70%.
+- **The match recomputed against the buffers.**
+
+  | | Penalty carried | Penalty restarted |
+  |---|---|---|
+  | Matched | 3 | 0 |
+  | Not matched | 31 | 435 |
+
+  - So no point that would match restarted.
+  - The 31 unmatched points that did not restart had a soft predecessor, so their penalty did not fall 5×.
+  - Agreement is therefore 93%, and the prediction "at least 95%" is **missed** as written.
+- **The other picked tables.**
+  - Restarts in 6 more of the 7: 260 has 38, 1754 has 45, 530 has 15, 1112 has 6, 998 has 2,095 and 1244 has 580.
+    224 has none.
+  - Every one fails the same way: key absent, nearest beyond the threshold, the terrain's face the reference.
+  - The four controls have no fresh loaded points.
+- Predictions: four held, one missed (the 95%).
+  - Held: the check; rocking at at least 20 landings a window with an interval of 8–14; the distance test failing in
+    at least 90%; the terrain's face as reference.
+
+**2. How common (`census`).** The pour of 2,000 over steps 601–1,200, read every step.
+- **Definitions.**
+  - A loaded contact-step: a point carrying more than 10% of a dynamic body's normal load, whose pair and child were
+    in contact the step before.
+  - An event: its tangential penalty is under a fifth of that of the nearest same-pair, same-child point the step
+    before.
+
+| Partner and class | Loaded contact-steps | Events | Share of all events | Event rate | Counterpart distance (median) |
+|---|---|---|---|---|---|
+| Terrain, the terrain's face, clipped point (16–29) | 546,821 | 10,265 | 96% | 1.9% | 302 mm |
+| Terrain, the terrain's face, shape vertex (1–15) | 1,839,510 | 377 | 4% | 0.02% | 40 mm |
+| Terrain, the body's face (see below) | 25,296 | 0 | 0 | 0 | — |
+| Terrain, rolling (capsules, spheres) | 628,301 | 0 | 0 | 0 | — |
+| Compound, face of A / face of B | 120,422 / 88,093 | 1 / 1 | 0.02% | — | — |
+| Compound, edge / rolling | 23,396 / 126,658 | 0 | 0 | 0 | — |
+
+- **Every event has a fresh key.**
+- **The reference label needed a correction** (recorded in the script's header before the rerun).
+  - The first run called a point's reference the body's face unless its manifold's normal was its own triangle's. A
+    slot's normal is its first triangle's, so that mislabelled most triangle-referenced points.
+  - The rerun calls it the body's face when the normal is within 1e-3 rad of one of the compound's box axes.
+  - Even so, 23,931 shape-vertex contact-steps (1.3%) get that label, and only `polyTriFace` makes shape vertices.
+    They are boxes lying parallel to their triangle. So the body's-face row is an upper bound, and it has no events.
+  - The class shares did not change between the runs: 10,254 and 10,265 clipped-point events.
+- **Movers.**
+  - **68 of the 584 movers over 10 mm (12%)** have at least one event per 100 steps, against 0 of 177 bodies under
+    1 mm.
+  - By kind: tables 40 of 153 (26%), L-blocks 17 of 205, chairs 11 of 203, jacks 0 of 23.
+- **Predictions: six held, one missed.**
+  - Held:
+    - the check;
+    - events on the terrain: 99.98%, at least 80% predicted;
+    - between compounds: 2 events, under 10%;
+    - the terrain's face as reference: 100% of terrain events, at least 60%;
+    - clipped points' rate at least 5× the vertices': 92×;
+    - fresh keys: 100%, at least 90%.
+  - **Missed:** "20–60% of movers": it is 12%. Under 10% of the still bodies held (0%).
+- So the loss is specific to one kind of point: a clipped point of a box face on a triangle's face. Such a point is
+  keyed by triangle, and it moves to another triangle's side when it moves. A shape vertex keeps its rA across the
+  change, so the nearest-point match finds it (counterpart 40 mm in the world, against 302 mm).
+
+**3. Why 1166 rocks (`rock`).** The same alone World to step 1,800, with one change per run.
+- The order: the margin, the friction restart, then the crease. All three cost one setting or one terrain edit. The
+  first two did not explain it, so all three ran.
+
+| Run | Landings per window (0–600, 600–1,200, 1,200–1,800) | Interval (median) | \|d\| per window (mm) | Restarts per window |
+|---|---|---|---|---|
+| Base (`match`) | 52, 57, 60 | 11, 11, 10 | 60.7, 59.9, 48.5 | 73, 114, 120 |
+| Contact margin 0.005 m (#357's approach) | 53, 55, 60 | 11, 11, 10 | 57.5, 58.2, 51.1 | 79, 114, 120 |
+| `betaLin` 1e5 (the restart stiffens 10× faster) | 53, 55, 58 | 11, 11, 10 | 38.0, 40.9, 42.8 | 59, 94, 120 |
+| Terrain made planar under it | **0, 0, 0** | — | 16.1, 7.8, 7.6 | **0, 0, 0** |
+
+- **The margin does not explain it.** The cycle stays at 10–11 steps (prediction held). Its pattern changes
+  (4 6 7 6 5 5 5 4 3 4).
+- **The friction restart does not explain it.** With 10× β the table still rocks (held). It moves 63–88% as far as the
+  base, so the prediction "at most half" is **missed**.
+- **The crease explains it.** For the last run, the 27 samples within 1.5 m of 1166's centre were replaced by their
+  least-squares plane (6.66°; largest change 14.8 mm). Then it never lands and never restarts (held), and it moves
+  7.6–7.8 mm per window against 48.5–59.9.
+  - So the rocking, and about 85% of its movement, come from the terrain's crease under the top.
+  - The rest is creep on the plane: 1.3 mm per 100 steps, lying as it does, at 6.66°. It was not traced; #366's stick
+    lock-out is the obvious candidate.
+
+**4. The smallest scene (`slab`).**
+- **The setup.** One box slab, 1 × 0.1 × 0.6 m (1166's top), density 500, friction 0.6.
+  - The heightfield has 3 × 3 samples with 2 m cells, tilted 6°.
+  - The slab lies in the cell whose two triangles meet at 1.13° along the diagonal (1166's turn): a ridge (one
+    sample lowered 27.9 mm), a valley (raised 27.9 mm), or coplanar (the control).
+  - It starts over the cell's centre, turned 20°, 1 mm above the surface, and runs 1,800 steps.
+
+| Run | \|d\| per window, 600–1,200 and 1,200–1,800 | Loaded points | Keys |
+|---|---|---|---|
+| Coplanar (control) | 0.02, 0.00 mm | 4 every step | steady (penalty 910) |
+| Ridge | **5.94, 6.62 mm** | 4 every step | alternate every step |
+| Valley | **8.44, 7.81 mm** | 3 every step | steady (penalty 1,200–1,300) |
+
+- **Ridge.** The point set alternates every step: {1/5, 0/6, 1/1, 0/26} and {0/6, 0/2, 1/1, 0/29}.
+  - The two clipped points 0/26 and 0/29 carry 16–20 N (5–7% of the load) at penalties of 1.7–2.4. They restart
+    every step.
+- **Valley.** It slides on three points that keep their keys and stiff penalties.
+- **It reproduces the slide, not the rocking.**
+  - Both creased slabs slide 6–8 mm a window where the coplanar one holds (that part held).
+  - Neither rocks: there were no landings, and 20 a window was the test, so the rocking **missed**.
+  - My "restarts" count read 0 on the ridge, because its restarting points carry under 10% of the load. So "with
+    restarts" **missed** as counted, although the listing shows them.
+  - "The valley holds": **missed**.
+- **So a crease under a flat face alone makes it slide where a coplanar face holds, with or without key changes.**
+  The valley slides with none.
+- **As a test for a later fix:** the coplanar, ridge and valley slabs make a short check. But the valley shows
+  that a key-only fix would not stop every crease slide.
+
+**5. A key from the body's own face and clip edge (from the code; nothing built).**
+- **Where it would go.** `polyTriFace` (`wgsl-geometry-poly.ts`) clips the incident face by the triangle's three
+  side planes. It keys a clipped point by `polyTriKey(false, inc * POLY_CLIP + i)`, where `i` is its index in the
+  clipped polygon.
+- **What the key would be.** A key from the body's own feature would replace `i` with the face edge the point lies
+  on: the edge between vertices k and k+1 of face `inc` that the side plane cut, and whether it enters or leaves.
+  - That pair is the same on any triangle, as a shape vertex's index is.
+  - It would also have to drop or fold the triangle id. Otherwise the key still changes with the triangle.
+  - Without the triangle, two triangles cutting the same face edge in one step would give one manifold two equal
+    keys. This is the repeated-key case the folded compound-mesh keys handle by nearest matching.
+- **What the 2026-12-04 note warns about.**
+  - Static friction pins a stuck contact's anchors to its key. A key that moves to another point keeps the first
+    point's anchors, and the new point, however deep, is left without a contact. (In STE-3343 clip-index keys moved
+    whenever the incident face changed.)
+  - Here a face-edge key would move by design: 1166's two points are 0.47 m apart.
+  - So it could carry the penalty and λ, but it must not carry stuck anchors across that move: they would be
+    re-taken, or the move bounded by a distance.
+
+## 2026-12-05 — The reference Pyramid with `stickByForce` diverges in its first landing, where the option keeps anchors the default re-takes, not at 0.99 of the cone; both Pyramids still move at step 600; hysteresis does not remove the flips (STE-3767, measurement only)
+
+Source: `main` at `3807704`; `src/` and `tests/` unchanged. The record is `scripts/pyramid-stick-probe.ts`, parts
+`first`, `classes`, `end`, `hyst` and `ke`. Expectations are in its header, committed before each run, with the
+misses recorded there.
+
+CPU reference on the M4 Max: poses and contact records, no timings. Every figure is a measurement, not a bound.
+
+**The scene.** `scenePyramid`: 136 bricks (1 × 0.5 × 0.5, μ 0.5) in rows 0.85 m apart, so each row falls 0.35 m onto
+the one below. It runs at dt 1/60, 10 iterations, g 10. With `stickByForce` (#370) it ends 16.07 / 22.02 mm from the
+default at steps 300 / 600.
+
+**Where it diverges (`first`).**
+- The poses first differ at step 23, during the bottom row's landing on the ground.
+- At that step, 100 contacts are kept with the option and re-anchored by default. Examples are bodies 14–16 on the
+  ground, keys 0x1020200–3.
+- Their last force was 0.0000–0.0347 of the cone. The default's bit was clear because |C_t| ≥ 1e-5 m during the
+  landing.
+- So it is the option keeping more anchors in a landing, **not the 0.99 re-anchoring** seen on the 12° box. I expected
+  this kind, though about step 16 rather than 23.
+
+**How the bits differ over the run (`classes`).** The comparison runs on one trajectory: the option's run, against
+the ported rule's bit recomputed from the same iterations.
+
+| Contact-steps | 1–60 | 61–600 |
+|---|---|---|
+| Same bit | 8,611 | 457,791 |
+| (a) set by force, ported bit clear (\|C_t\| ≥ 1e-5 inside the cone) | 14,672 | 115,741 |
+| (b) cleared at 0.99–0.999 of the cone, ported bit set | 0 | 5,992 (3.5% of the differences) |
+| (c) cleared at ≥ 0.999, ported bit set (the ported rule leaves it set at the cone) | 100 | 49,695 |
+
+- The 0.99 event (b) is present but small. I expected (b) under 10% (held), but not (c) as large as 29%.
+- **Flipping is the Pyramid's ordinary state, with or without the option.**
+  - With the option, 2,119 contacts toggle, and 1,261 of them more than 10 times (at most 132).
+  - By default, 1,569 contacts toggle more than 10 times (at most 121).
+  - Toggles in the 0.98–0.999 band: 4,728, on 1,042 contacts.
+  - I expected a few contacts hovering about 0.99: **MISSED**.
+
+**The end state (`end`, `ke`). Different, not clearly better or worse.**
+
+| At step 300 / 600 | Default | `stickByForce` | With hysteresis (patch) |
+|---|---|---|---|
+| Kinetic energy | 5.39e-3 / 3.14e-5 J | 2.68e-3 / 1.96e-3 J | 4.94e-3 / 2.36e-4 J |
+| Deepest penetration at the step start | 24.55 / 12.23 mm | 24.95 / 13.41 mm | 24.62 / 12.22 mm |
+| Largest horizontal brick move from where built, step 600 | 27.0 mm | 25.7 mm | 26.2 mm |
+| Bricks moved over 10 mm | 42 | 23 | 18 |
+| Largest brick move over steps 300–600 | 54.4 mm | 48.6 mm | 53.8 mm |
+| Largest pose difference from the default | — | 16.07 / 22.02 mm | 21.05 / 20.71 mm |
+
+- **Neither Pyramid is still at step 600.** Read every 25 steps over 500–600, the kinetic energy fluctuates:
+  - by default: 1.5e-3, 3.0e-4, 5.3e-4, 4.0e-4, 3.1e-5 J;
+  - with the option: 7.3e-4, 6.8e-3, 5.9e-4, 2.6e-4, 2.0e-3 J.
+- So the step-600 energies are snapshots. With the option the fluctuation is about an order of magnitude larger, in
+  the top rows: the three most energetic bricks are at z 7.1–7.6 m, moving 29–33 mm/s, against 2.6–3.1 mm/s by
+  default.
+- The energy is spread out (the three largest hold under 7% each). I expected it concentrated in a few bricks and
+  falling: **MISSED**.
+- **Mixed against the default:**
+  - better: fewer bricks moved over 10 mm (23 against 42) and less drift (48.6 against 54.4 mm);
+  - worse: 1.2 mm deeper at step 600, and more motion at the top.
+
+**Hysteresis (run-time patch only, `hyst`).**
+- The rule: the bit is set under 0.99 of the cone and cleared only at ≥ 0.999 or when λ_n does not push. Between,
+  it is unchanged.
+- It does not remove the flips. Band toggles fall from 4,728 to 3,818, on 1,010 contacts, and 1,200 contacts still
+  toggle more than 10 times.
+- The end state is still 21.05 / 20.71 mm from the default.
+- The divergence comes from class (a), which hysteresis does not touch. **I do not propose changing the merged rule
+  on this evidence.**
+
 ## 2026-12-05 — Stick by force and carried round slip in the reference: two opt-ins, `stickByForce` (A) and `carryRoundSlip` (D); the capsule holds with D, the 20° slide-back is gone with A; the lead's ruling on #368's bounds 2 and 4 (STE-3767)
 
 Source: `main` at `54a0fce` plus this branch. `src/avbd3d/ref/` gains two options, both off by default. No GPU

@@ -30,6 +30,7 @@ import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { type PositionPrecision, positionPrecisionParticlesWGSL, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { type SolveStability, stabilityParticlesWGSL, stabilityWGSL } from './wgsl-stability.ts';
 import { type checkDeepContacts, deepContactsWGSL } from './wgsl-deep-contacts.ts';
+import { clashParallelWGSL } from './wgsl-clash-parallel.ts';
 import { stepStartArmsWGSL } from './wgsl-step-start-arms.ts';
 import { stickByForceSolveWGSL } from './wgsl-stick-by-force.ts';
 import { DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-particles.ts';
@@ -170,6 +171,8 @@ export interface SolveStageOptions {
   deepContacts?: ReturnType<typeof checkDeepContacts>;
   /** Whether `code` was made with step-start lever arms (./wgsl-step-start-arms.ts), which the particle and native-sensor modules get too. Default false. */
   stepStartArms?: boolean;
+  /** Whether `code` was made with clashFallback 'parallel' (./wgsl-clash-parallel.ts), which the particle and native-sensor modules get too. Default false. */
+  clashParallel?: boolean;
   /**
    * Whether `code` holds the distance elements' strain-limit rows (./wgsl-strain-limit.ts, STE-3653
    * D3-2): primalParticles and the native-sensor variant get them too. Default false: the modules
@@ -273,6 +276,7 @@ export class SolveStage3D {
   private readonly joints: Readonly<JointTuning> | null;
   private readonly deepContacts: ReturnType<typeof checkDeepContacts>;
   private readonly stepStartArms: boolean;
+  private readonly clashParallel: boolean;
   private strainLimit: boolean;
   private bending: boolean;
   private aero: boolean;
@@ -301,6 +305,7 @@ export class SolveStage3D {
     this.joints = options.joints ?? null;
     this.deepContacts = options.deepContacts ?? null;
     this.stepStartArms = options.stepStartArms ?? false;
+    this.clashParallel = options.clashParallel ?? false;
     this.strainLimit = options.strainLimit ?? false;
     this.bending = options.bending ?? false;
     this.aero = options.aero ?? false;
@@ -399,7 +404,7 @@ export class SolveStage3D {
     const bent = this.bending ? bendParticlesWGSL(limited) : limited;
     const damped = this.damping ? dampParticlesWGSL(bent, this.bending) : bent;
     const aired = this.aero ? aeroParticlesWGSL(damped) : damped;
-    return stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms);
+    return clashParallelWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashParallel);
   }
 
   /** The world-anchor preparation's pipeline (null until prepareWorldAnchors). */
@@ -430,7 +435,7 @@ export class SolveStage3D {
     const d = this.device;
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    const code = stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce);
+    const code = clashParallelWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce), this.clashParallel);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });

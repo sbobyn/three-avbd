@@ -408,6 +408,11 @@ flowchart TD
   through [`wgsl-step-start-arms.ts`](../src/avbd3d/gpu/wgsl-step-start-arms.ts): `evalContact`'s lever arms at the
   step-start rotation. Without it every module is unchanged, and it adds no buffer, binding or pass
   ([Step-start lever arms](#step-start-lever-arms-opt-in--2026-12-05-ste-3762)).
+  Since STE-3768 (2026-12-05, source `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch) an opt-in
+  `clashFallback: 'parallel'` compiles every solve module and the particle primal (last, after the step-start-arms
+  rewrite) through [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts): `clashingColor` never says a
+  colour is serial, and the colours' dispatch arguments are their buckets'. Without it every module is unchanged, and
+  it adds no buffer, binding or pass ([Clashing-colour fallback](#clashing-colour-fallback-opt-in--2026-12-05-ste-3768)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -2614,6 +2619,52 @@ the step start: the safety runs".
   - **Limit.** With `stepStartArms`, GPU-against-reference contact force agreement in Static Friction at frame 300
     misses the agreement bound on two symmetric normal rows (1.04e-3 against 1e-3); poses stay within 1e-5 in all ten
     scenes; the default is at 0.57 there. The test logs that frame's λ instead of asserting it.
+
+### Clashing-colour fallback (opt-in) — 2026-12-05, STE-3768
+
+```ts
+const world = await World.create({ device, maxBodies, clashFallback: 'parallel' }); // default 'serial'
+// on the solver: new GpuSolver3D(device, ref, { clashFallback: 'parallel' }); fixed at construction
+// the playground: index.html?clashFallback=parallel
+```
+
+Source: `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch (2026-12-05):
+[`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts), `GpuSolverOptions.clashFallback`
+([`solver.ts`](../src/avbd3d/gpu/solver.ts)), `SolveStage3D` ([`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts)),
+`WorldOptions.clashFallback` ([`world.ts`](../src/lib/world.ts)) and the playground's URL parameter
+([`main.ts`](../src/app3d/main.ts)). Measured on an M4 Max only (headless Dawn); results in FINDINGS 2026-12-05
+"`clashFallback: 'parallel'`".
+
+How a colour holding pending bodies is solved. A pending body is one the Jones-Plassmann colouring left sharing a
+colour with a neighbour: its rounds ran out, or no colour was free under the cap.
+
+- **`'serial'` (default, STE-2858).** The colour runs in one workgroup, its chunks one after another in a fixed order.
+  Repeatable. Its cost grows with the colour's size, not with the pending bodies: one pending body in a colour of
+  40,000 bodies serialises about 1,300 chunks an iteration.
+- **`'parallel'` (opt-in).** The colour is launched and solved like any other, as before STE-2858: its bucket's
+  parallel workgroups, no chunk loop, no storage barriers between chunks. It covers the rigid primal, the sparse tail
+  (`fuseSparseColors`), the particle colours and the direct variants (`directPrimal`). Nothing stays serial.
+- How it is made: a text rewrite of `clashingColor` in the solve and particle modules (last in the chain, after
+  `stepStartArmsWGSL`; the native-sensor and direct variants are built from the rewritten text), and the colours'
+  dispatch arguments written as their buckets'. The rewrite throws unless it finds its text once.
+- Off (absent or `'serial'`), the modules are the default's byte for byte
+  ([`clash-parallel-variant.test.ts`](../tests/clash-parallel-variant.test.ts) pins them against `main` at `3ba2acc`).
+  No buffer, binding or pass is added. Refused with a custom solve module. Other values are refused; `'chunks'` is
+  reserved for draft PR #373.
+- With `directPrimal`, a readback that reports pending bodies still drops the direct counts, so those steps are
+  encoded indirectly, as with `'serial'`.
+- Not in the World's snapshot fingerprint.
+- Checked in [`clash-parallel.gpu.test.ts`](../tests-gpu/clash-parallel.gpu.test.ts): with forced pending bodies the
+  state stays finite (joints, particles, the wall smash, indirect and direct), and it equals the default bit for bit
+  where nothing is pending or where clashing neighbours share a workgroup.
+- **Limits.**
+  - Not repeatable. Clashing neighbours in different workgroups read and write each other's poses unordered within the
+    colour's pass, so a run with pending bodies can end differently each time. In the measurement Brick Ring (110k)
+    did; Brick Ring (28k) and Ragdolls on Cloth repeated in 3 runs, which is no guarantee.
+  - The clashing bodies are updated Jacobi-style against each other on that step. The measurement found no NaN and no
+    difference in energy or speed that separates the builds; it has no body-against-body depth measure.
+  - Do not use it where a run must replay (determinism tests, picture scenes, snapshots compared bit for bit).
+  - M4 Max only; unmeasured on an M1 or a GTX 1080 and in a browser.
 
 ### Release sliding anchors (opt-in) — 2026-12-05, STE-3764
 

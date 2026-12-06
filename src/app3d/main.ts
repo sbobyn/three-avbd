@@ -60,6 +60,12 @@ if (!gpuAvailable) {
 // The paper's showcase scenes first (GPU only), then the upstream demo's scenes
 const sceneNames = [...allScenes3D.filter((s) => s.gpuOnly && gpuAvailable), ...allScenes3D.filter((s) => !s.gpuOnly)].map((s) => s.name);
 
+/**
+ * `?clashFallback=parallel` (STE-3768, opt-in; docs/API.md "Clashing-colour fallback"): the scenes' solvers solve a
+ * colour holding pending bodies like any other, as before STE-2858. Absent: the default, serial.
+ */
+const CLASH_FALLBACK = new URLSearchParams(location.search).get('clashFallback') === 'parallel' ? { clashFallback: 'parallel' as const } : {};
+
 /** ms per step of a Custom brick ring of about `bodies` bodies, off screen (no readbacks). */
 async function probe(bodies: number): Promise<number> {
   const device = renderer.device!;
@@ -223,7 +229,7 @@ async function buildSim(stillWanted: () => boolean): Promise<Sim3D | null> {
   await progress.stage('solver', `Setting up the GPU solver for ${bodies.toLocaleString('en')} bodies…`, 0.9, bodies);
   if (!stillWanted()) return null;
   freeSim();
-  const next = createGpuSim3D(device, state.scene, params, (n) => renderer.attachGpuBodies(n), sceneOptions(), data);
+  const next = createGpuSim3D(device, state.scene, params, (n) => renderer.attachGpuBodies(n), sceneOptions(), data, CLASH_FALLBACK);
   if (picture && composed) {
     next.setPaint(composed.paint, composed.from);
     renderer.setDecor(picture.frame(sceneOptions()));
@@ -247,7 +253,7 @@ const pictures = new Map<string, Composed>();
 async function composePicture(device: GPUDevice, picture: Picture3D, data: SceneData3D, stillWanted: () => boolean): Promise<Composed | null> {
   const options = sceneOptions();
   const image = loadPixels(picture.url);
-  const off = createGpuSim3D(device, state.scene, params, undefined, options, data);
+  const off = createGpuSim3D(device, state.scene, params, undefined, options, data, CLASH_FALLBACK);
   off.readbackEvery = Number.MAX_SAFE_INTEGER;
   const total = picture.steps(options);
   try {
