@@ -232,6 +232,17 @@ export class Solver implements SolverParams {
    */
   stickByForce = false;
   /**
+   * Stick slip limit (m; STE-3767, 2026-12-06), not in the demo, with stickByForce only: Infinity (the default) runs
+   * stickByForce as it is. stickByForce keeps a contact's anchors while its force is inside the cone, however far the
+   * anchors have come apart; a friction row whose penalty is still soft (a landing, a rocking support) lets them come
+   * apart by centimetres, and the row then pulls the body back toward where it first touched, which friction cannot
+   * do (docs/FINDINGS.md 2026-12-06). A finite limit clears the bit, after the force test, when the anchors' separation
+   * along the contact plane at the step's end, |C_t + α·C0_t| of the last iteration, is at or over it: the contact takes
+   * fresh anchors next step, as one at the cone does. Manifold contacts (./manifold.ts) only. The GPU's counterpart is
+   * GpuSolverOptions.stickSlipLimit. See docs/API.md "Stick by force and carried round slip".
+   */
+  stickSlipLimit = Infinity;
+  /**
    * Carried round slip (STE-3767, 2026-12-05), not in the demo: false (the default) runs the code above, in which a round
    * pair (a capsule on either side) takes fresh anchors every step, so the slip friction let through in one step is
    * not recovered in the next and a capsule at rest on a slope creeps (0.70-0.75 mm per 600 steps on 6°, μ 0.6). Its
