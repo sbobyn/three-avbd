@@ -179,7 +179,7 @@ export class ParticleSet {
   readonly world: World;
   readonly count: number;
   readonly radius: number;
-  readonly friction: number;
+  private frictionValue: number;
   /** @internal First slot in the particle region (the GPU slot is world.solver.particleBase + offset). */
   readonly offset: number;
   /** @internal Masses as added (a pin keeps it, for unpin). */
@@ -206,11 +206,28 @@ export class ParticleSet {
     this.pinHeld = new Uint8Array(masses.length);
     this.initial = { positions, velocities };
     this.radius = radius;
-    this.friction = friction;
+    this.frictionValue = friction;
   }
 
   get alive(): boolean {
     return this.live && !this.world.isDestroyed;
+  }
+
+  /**
+   * Every particle's friction (ParticleOptions.friction). Settable while the set lives (2026-12-06, STE-3658):
+   * finite and at least 0, as addParticles checks it; contacts found from the next step on use it (a contact's
+   * friction is the geometric mean of its two bodies', read each step). World.describe states the value it has, and
+   * a snapshot restores into a World whose set has the same.
+   */
+  get friction(): number {
+    return this.frictionValue;
+  }
+  set friction(friction: number) {
+    this.world.setParticleFriction(this, friction);
+  }
+  /** @internal */
+  setFrictionValue(friction: number): void {
+    this.frictionValue = friction;
   }
 
   /** Particle `i`'s slot in the GPU body buffer (for custom shaders and ParticleMesh): stable for the set's life. */
@@ -445,12 +462,7 @@ export class TetElements {
   readonly world: World;
   readonly set: ParticleSet;
   readonly count: number;
-  /** Young's modulus (Pa) and Poisson's ratio they were made with. */
-  readonly youngs: number;
-  readonly poisson: number;
-  /** The energy's μ and λ (Pa): snhParameters(youngs, poisson). */
-  readonly mu: number;
-  readonly lambda: number;
+  private material: { youngs: number; poisson: number; mu: number; lambda: number; damping: number };
   /** @internal Each tet's particles in the set (4 a tet, positively oriented at rest). */
   readonly tets: Uint32Array;
   /** @internal Each tet's D_m⁻¹, row-major (9 a tet), rest edges X_l − X_0 (9 a tet) and rest volume V₀ (m³), as f32. */
@@ -459,8 +471,6 @@ export class TetElements {
   readonly volume: Float32Array;
   /** Whether the body collides with other colliding tet bodies and self-colliding cloth (TetOptions.collide). */
   readonly collide: boolean;
-  /** Strain-rate damping β (s; TetOptions.damping; 0: none). */
-  readonly damping: number;
   /** @internal Solver slots once placed (empty until the next step). */
   slots: number[] = [];
   private state: 'held' | 'removed' = 'held';
@@ -475,12 +485,43 @@ export class TetElements {
     this.inverse = inverse;
     this.edges = edges;
     this.volume = volume;
-    this.youngs = options.youngs;
-    this.poisson = options.poisson;
     this.collide = options.collide ?? false;
-    this.damping = options.damping ?? 0;
-    this.mu = material.mu;
-    this.lambda = material.lambda;
+    this.material = { youngs: options.youngs, poisson: options.poisson, mu: material.mu, lambda: material.lambda, damping: options.damping ?? 0 };
+  }
+
+  /** Young's modulus (Pa) and Poisson's ratio: as made, or as setMaterial last set them. */
+  get youngs(): number {
+    return this.material.youngs;
+  }
+  get poisson(): number {
+    return this.material.poisson;
+  }
+  /** The energy's μ and λ (Pa): snhParameters(youngs, poisson). */
+  get mu(): number {
+    return this.material.mu;
+  }
+  get lambda(): number {
+    return this.material.lambda;
+  }
+  /** Strain-rate damping β (s; TetOptions.damping; 0: none). */
+  get damping(): number {
+    return this.material.damping;
+  }
+  /**
+   * Change the material of every tet here (2026-12-06, STE-3658), while the World runs: any of `youngs` (Pa),
+   * `poisson` and `damping` (β, s), each checked as World.addTets checks it; one left out keeps its value. The tets
+   * act with the new material from the next step; nothing else changes (rest shape, positions, velocities: a tet
+   * holds no solver state), so tets set to a material step exactly as tets made with it would from the same state.
+   * A β above 0 on a World with no damped tet yet compiles the damping variant at this call (once a World, as the
+   * first damped addTets does: a pause of a shader compile); it stays compiled when β returns to 0. A throw changes
+   * nothing. World.save's snapshot restores into a World whose tets have the same material.
+   */
+  setMaterial(material: { youngs?: number; poisson?: number; damping?: number }): void {
+    this.world.setTetMaterial(this, material);
+  }
+  /** @internal */
+  setMaterialValues(material: { youngs: number; poisson: number; mu: number; lambda: number; damping: number }): void {
+    this.material = material;
   }
 
   /** Still in the world (not removed, nor its particles). */

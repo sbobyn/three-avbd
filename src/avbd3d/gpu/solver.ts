@@ -2142,6 +2142,19 @@ ${particleArgs}    ` }),
     this.manifoldsValid = false;
   }
 
+  /**
+   * @internal World (ParticleSet.friction, 2026-12-06, STE-3658): the friction of the `count` particles from region
+   * slot `first`, from the next step's contacts (a contact's friction is read from its bodies' records when it is
+   * found, each step). One word of each record (pos.w); nothing else changes.
+   */
+  setParticleFriction(first: number, count: number, friction: number): void {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (!(Number.isInteger(first) && Number.isInteger(count) && first >= 0 && count >= 0 && first + count <= this.particleCount)) throw new RangeError(`setParticleFriction: slots ${first} to ${first + count - 1} are not particles in the region`);
+    if (!(friction >= 0 && Number.isFinite(Math.fround(friction)))) throw new RangeError(`setParticleFriction: friction is finite and at least 0, not ${friction}`);
+    const word = new Float32Array([friction]);
+    for (let k = first; k < first + count; k++) this.device.queue.writeBuffer(this.bodyBuffer, ((this.particleBase + k) * BODY_FLOATS + B_POS + 3) * 4, word);
+  }
+
   /** Throws (naming `what`) before anything changes if `bodies` holds a particle: rigid body slots hold rigid bodies. */
   private assertRigid(bodies: readonly Rigid[], what: string): void {
     if (bodies.some((b) => b.particle)) throw new Error(`${what}: a Particle is not a rigid body; particles go in the particle region (maxParticles)`);
@@ -3347,6 +3360,27 @@ ${particleArgs}    ` }),
     for (const slot of slots) if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_TET)) throw new Error(`setTetsEnabled: joint slot ${slot} is not a tet element`);
     const word = new Float32Array([on ? 1 : 0]);
     for (const slot of slots) this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_TET_ON) * 4, word);
+  }
+
+  /**
+   * @internal World (TetElements.setMaterial, 2026-12-06, STE-3658): tet elements' μ and λ (Pa) and strain-rate
+   * damping β (s), from the next step, as setDistanceStiffness writes a distance element's: three words of each
+   * record, nothing else (a tet record holds no solver state: no penalty, no λ to start afresh). A β above 0
+   * compiles the damping rows first if they are not compiled yet (enableTetDamping; a failure leaves the solver
+   * and the records as they were); they stay compiled when β goes back to 0. Checked before anything is written.
+   */
+  setTetMaterial(slots: readonly number[], mu: number, lambda: number, damping: number): void {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    for (const slot of slots) if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_TET)) throw new Error(`setTetMaterial: joint slot ${slot} is not a tet element`);
+    for (const [name, v] of [['mu', mu], ['lambda', lambda]] as const) {
+      if (!(v > 0 && Number.isFinite(Math.fround(v)) && Math.fround(v) > 0)) throw new RangeError(`setTetMaterial: ${name} is finite and above 0 as f32, not ${v}`);
+    }
+    checkRayleighDamping(damping, 'setTetMaterial');
+    if (damping > 0) this.enableTetDamping();
+    const words = { [J_TET_MU]: new Float32Array([mu]), [J_TET_LAMBDA]: new Float32Array([lambda]), [J_TET_DAMPING]: new Float32Array([damping]) };
+    for (const slot of slots) {
+      for (const [offset, word] of Object.entries(words)) this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + Number(offset)) * 4, word);
+    }
   }
 
   /** Whether the particle and topology modules hold the aero elements (enableAero). */
