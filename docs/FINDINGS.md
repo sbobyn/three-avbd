@@ -2,6 +2,80 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `frictionPenaltyReset` against the default: it fixes sliding distance and riders, and it throws bodies in brick walls and rings (lost in 5 of 5 nudged runs on two scenes, none by default) and leaves piles moving longer; not a default as it is (STE-3763, measurement only, nothing flipped)
+
+Default against `frictionPenaltyReset: true`, `scripts/friction-reset-default.ts`, on `main` at `7a7c801`. Headless
+Dawn on the M4 Max only; nothing here is an M1 or GTX 1080 figure. Every World is built as shipped, so
+`clashFallback` is `'parallel'` (the picture scenes `'serial'`): a run with clashing bodies does not repeat, which is
+why each scene's default is run twice and every single-run WORSE or BETTER was run again as an ensemble of starts
+nudged by 1 µm. The option is GPU-only, so there is no CPU reference column (what one needs is at the end).
+Predictions were committed before any run (`b3c8747`); misses are listed, not moved.
+
+**The table.** Single run to step 600 (default, default again, the option), then 5 nudged runs a rule to step 900
+(Pyramid 20) for every scene the single run read WORSE or BETTER, and Bridge. The ensemble verdict stands where one
+was run.
+
+| Scene | Verdict | What it rests on |
+|---|---|---|
+| Coulomb stop, pushed from rest, flat, 1 and 2 m/s | **better** | +21.6% and +25.6% long by default; −7.9% and −3.9% with the option |
+| Coulomb stop, fresh contact a step late, 2 and 4 m/s | **better** | +78.5% and +78.4% by default; −3.5% and −1.8% |
+| Sliding back after a stop on a slope (up 20°, down 20°, up 26°) | **better** | 112, 1,495, 71 mm by default; 78, 285, 1.1 mm |
+| Rider on a moving platform, 10 iterations, every `startAtRest` setting | **better** | gap from the Coulomb block 0.0003 m; default 0.086 m, and 1.56 m (left behind) with `startAtRest` as shipped |
+| Slope just inside the friction angle (26.45°, angle 26.565°) | **worse** | creeps 21 mm over steps 300–600; default 0.03 mm |
+| Slope just outside it (27°) | **worse** | acceleration +7.2% over Coulomb; default +0.8% |
+| Slow pushes (0.05, 0.2 m/s), fresh push at 0.5 m/s | same to slightly worse | −97%, −37%, −10% to −15% against the default's −97%, −36%, −4% to −7% (stops in 2–7 steps) |
+| Slopes to 26°, 28–45° | same | within 0.02 mm; accelerations within 1.4% of each other |
+| Empty, Ground, Rope, Heavy Rope, Spring, Spring Ratio, Stack, Stack Ratio, Box Columns (100k), Plastic Beam, kinematic-meshes, cloth-pile, jelly-pour, flag-field, particle-sheet | same | under 0.1 mm |
+| Pyramid (20 runs) | different-chaotic | a brick over 40 mm in 0 of 20 under both; RMS 8.42 against 8.70 mm; largest 33.6 against 26.8 mm; bricks over 10 mm 23 against 33 |
+| Bridge | different | none lost; 4.6 m from the default at 900, the default's own spread 1.3 m; fastest body 2.4–8.0 against 2.4–2.6 m/s |
+| Breakable Wall (600), Jointed Drop (34k), pages: basic, flag-pole | different-chaotic | single-run verdicts (better, worse, worse, better) not confirmed |
+| Brick Ring (28k) | better on movers, with a caution | 3,872 against 5,790 movers; but a body lost in 1 of 5 runs and one at 211 m/s |
+| **Brick Ring (110k)** | **worse** | a body lost in 5 of 5 runs (up to 9), none by default; fastest 174–2,059 against 62–77 m/s |
+| **Brick Walls (27k)** | **worse** | lost in 5 of 5 (up to 6), none by default; fastest 233 against 78 m/s; movers 791 against 463 |
+| **Wall Smash (2k)** | **worse** | lost in 2 of 5 (up to 3), none by default |
+| Box Pile (4k) | **worse** | 600 against 98 movers at 840–900; largest energy sample 187 against 82 J |
+| Box Pile (32k) | **worse** | 19,355 against 13,174 movers |
+| pages: compounds as shipped | **worse** | 146 against 110 movers; median energy 1.31 against 0.36 J |
+| pages: compounds (library defaults) | mixed | 744 against 538 movers; largest energy sample 15.6 against 76.0 J |
+| pages: showcase-scale | **worse** | 10,722 against 8,818 movers |
+| pages: ragdoll-pile | **worse** | median energy 0.30 against 0.047 J; fastest body 6.8 against 0.88 m/s |
+| Dynamic Friction, Static Friction, Soft Body, Breakable, Chain Mail, Heavy Pendulum, Ragdolls on Cloth, Flag in the Wind, Starry Night, Mona Lisa Tower, terrain, showcase-mass-ratio, ragdoll-cloth, cape-crowd, garment-crowd, tablecloth | different | single run only: no count past the rule's thresholds, nothing lost; not run as ensembles |
+
+Cloth on bodies (ragdoll-cloth, cloth-pile, cape-crowd, garment-crowd, tablecloth) shows nothing worse in one run.
+`scripts/moving-support.ts` holds brick rings and no rider, so it has no arm here; the riders are
+`scripts/rider-reversal.ts`' scene.
+
+**Cost** (per step, three solvers in lockstep, a ratio counted only where that window's A/A is within 1%). Two full
+runs and part of a third: the script ran out of JavaScript heap in run 3 and was not rerun. 98 of 126 windows
+counted. With / default: median 1.0005, from 0.853 to 1.156; 27 of the 98 are outside 0.98–1.02. The spread goes
+with the scenes that step differently, not with a cost of the rule itself: Box Columns 100k, which the option leaves
+the same, is 0.997–1.004 in its four counting windows of runs 1 and 2, and Settled pile 32k is +5–6% with 4% more contacts. The other 28 windows do not count (shared GPU) and are not used.
+
+**Predictions** (2026-12-06). Held: F1 to 26°, F3 at 1 and 2 m/s, F5 for the option, S2, E1, R1, R4, P1, and F4's
+"no farther back". **Missed:** F1 at 26.45° (the option creeps 21 mm). F2 at 27° (+7.2%) and 30° (the two rules 1.3%
+apart). F3 at 0.05 and 0.2 m/s (the option is no nearer Coulomb). F4's "nearer than the default" in 2 of 3. F5 for
+the default at 0.5 and 1 m/s (−3.6% and +22%, not over +50%). F6 at 0.5 m/s (the option −15%). **S1** (at most 4
+WORSE, none by ensemble): 10 by single run, 8 by ensemble. **S3** (no body lost that the default keeps): lost in
+three scenes. **S4** (better movers in two of six pours): none; four are worse. E2: Bridge reads DIFFERENT, not
+chaotic. E3: missed with S1. R2: missed in the option's favour, it carries the rider with `startAtRest` as shipped.
+R3: the default with `startAtRest` as shipped leaves the gentle rider behind too (1.65 m), which I had not expected.
+C1: 27 counting windows outside 0.98–1.02. C2: 98 of 126 counted, not under half.
+
+**Recommendation: do not make it the default.** What it buys is real and narrow (a slide stops at Coulomb's
+distance, a rider stays on its platform at 10 iterations). What it costs is broad: it throws bricks out of walls
+and rings hit by a ball, in every nudged run on two scenes where the default loses none, and piles and pours keep
+more bodies moving at 15 s. Keep it opt-in for scenes with riders or long slides.
+
+**Unknown.** Why it throws: no trace was taken of a thrown brick, and no variant was tried (for instance resetting
+to something above the floor, or not on a contact's first clamped step). Whether the piles settle later or not at
+all: the runs stop at step 900. The 16 scenes read DIFFERENT were not run as ensembles. Any timing on another
+machine. Agreement with a reference: there is none.
+
+**What a CPU reference counterpart needs.** The same else-branch in the reference's contact dual (a row the cone
+clamped has its two tangential penalties set to the floor), behind an opt-in `Solver` flag so the oracle fixtures
+pass untouched with it off, then a single-step diff of the GPU against it and the slide and rider scenes run on
+both. That would say whether the thrown bricks are the rule or the GPU's ordering.
+
 ## 2026-12-06 — `ccdCapsuleTouchingFirst` (opt-in): the capsule slot rule built as a World option gives the script's figures to the digit (99th percentile 1.62–1.77 cm against 1.99–2.21 cm, shots 0, 0, 1); compounds' capsule children gain nothing because `ccd` costs them nothing; the ragdoll scenes are unchanged bit for bit; why the rule works is still not isolated after ten more variants (STE-3760)
 
 The lead's ruling on #390: build `deepturn` as an opt-in. It is `WorldOptions.ccdCapsuleTouchingFirst`
