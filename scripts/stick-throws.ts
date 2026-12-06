@@ -349,6 +349,12 @@
 //              rows stand re-draws which brick is caught at its first touch (brick4, brick5), and the 3 mm value's 0 of 5
 //              was the draw. If 3 mm reads 0 of 20 with 2 and 5 mm both over 3 of 20, the value is a narrow window, which
 //              is no better a basis for a default.
+//
+// `brick6` outcome (2026-12-06, GPU, load 19-44). Runs of 20 with a brick over 40 mm at step 900: the default 0 (largest
+// 25-28 mm in every run): held; stickByForce 14 (largest 2,508 mm): held; limit 10 mm 14; 5 mm 7; 3 mm 2 (3,483 and
+// 161 mm): "at least 2 of 20" held; 2 mm 7 (largest 4,260 mm); 1 mm 9; 0.5 mm 1 (221 mm). No limit keeps the default's
+// 0 of 20, and the count does not fall steadily with the limit. The 3 mm value's 0 of 5 in #386 and in `brick5` was the
+// draw: stickByForce with stickSlipLimit 3 mm throws a brick of the Pyramid in 2 of 20 runs, one of them 3.5 m.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
