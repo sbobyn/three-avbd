@@ -2,6 +2,92 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `ccd` on by default, the five bounds traced, (a) showcase-scale: the body went over the wall's top, not through it; the kick that sent it is an ordinary squeeze that happens with CCD turned off for that step too; the old default does the same in 3 of 49 nudged runs, the new default in 1 of 49 (STE-3760, measurement only, no solver change)
+
+The lead's ruling of 2026-12-06 on #384: the five physics bounds that `ccd` on by default moved are not edited; each is
+traced, in order, before the default can merge. This entry is the first, `tests-gpu/showcase-scale.gpu.test.ts:95`
+(a pile body 7.07 m from the middle, arena half-width 6.50 m; 6.30 m under the old default). The other four follow.
+
+Measured with `scripts/ccd-default-trace.ts` (parts `scale`, `kick`, `more`, `energy`), headless Dawn on the M4 Max
+only. Poses, velocities, contacts and energies; no timings. No M1 or GTX 1080 figures. Each part's predictions were
+committed before it first ran (`fcb5d36`, `822f548`, `e4ff844`, `5485175`); misses are recorded below, not moved.
+The test's own run: 1,000 bodies, dt 1/60, 4 iterations, a ball (radius 1 m, 84 kg) fired at step 181, 300 steps.
+Walls are 4 m high and 2 m thick, inner faces at ±6.50 m. The arena has no roof.
+
+**Verdict: a chaotic difference, not a defect in CCD.** A fix in CCD would not remove it. The test's bound (no body
+past the wall's inner face) is one this scene misses by chance under either setting.
+
+What happened to the body (slot 926, a box of 0.14 kg):
+
+| Steps | What it does |
+|---|---|
+| 205-231 | pushed by the pile the ball stirred, towards the −z wall at about 6 m/s (above the 4.8 m/s CCD threshold, so it has speculative pads; none with the arena) |
+| 232 | reaches the −z wall (an ordinary contact, the body touching it) and slows to 2 m/s |
+| 233-239 | slides up the wall at about 2 m/s |
+| 240 | **the kick**: 2.16 to 6.40 m/s and 5.9 to 22.6 rad/s in one step, along the wall and up |
+| 241-261 | climbs along the wall at about 8 m/s and passes its top (4 m) at step 256 |
+| 262-294 | in the air above the wall line, no arena contact |
+| 295-300 | passes the −x wall's inner face 4.57 m up and lands on that wall's top, at (−7.07, 4.34, −6.09) |
+
+- **Which CCD path: none.** The turn check never pushed it (no step where its position differs from its step-start
+  position plus velocity × dt by more than 10 µm). Its turn gate was open at steps 240-244 only, with no push. Its one
+  speculative contact with the arena (steps 253-261, as it cleared the wall's top edge) carried it nowhere it was
+  not already going. The scene has no compound, and `ccd: true, ccdTurnCompounds: false` is the default bit for bit.
+- **What the kick is.** At step 240 the body is squeezed between pile body 941 (also 0.14 kg, 3.0 m/s at the step's
+  start, 5.9 m/s after) and the wall: normal force values 46 on the pair with 941 and 36 on the wall contact, against
+  0 to 2 in the steps before. An ordinary overlap contact between two slow bodies.
+- **The kick does not need CCD.** The same run with `world.ccd = null` set just before step 240 (so steps 1-239 are
+  the default's bit for bit and step 240 runs with CCD off): the body leaves step 240 at 6.44 m/s and 22.8 rad/s, and
+  ends at (−6.94, 4.25, −6.06), again on the wall's top. With CCD off from step 232 the run has diverged by 239 and
+  the body ends inside, at (−5.37, 2.66, −6.24).
+- **Not inside a wall.** Every body found past a wall face in any run (4 bodies) is at 4.25 to 4.40 m, on the top.
+
+How often, with the ball's start moved by k µm along x (the unmoved run and k = 1..48 for each setting):
+
+| | Runs with a pile body past the wall face | Which |
+|---|---|---|
+| `ccd: false` (the old default) | **3 of 49** | 14 µm, 20 µm, 32 µm, each one body on a wall's top |
+| the default (`ccd` on) | **1 of 49** | the unmoved run, the test's |
+
+So the old default's pass at 6.30 m was the draw, as the new default's failure is. The test as written fails for
+about 1 run in 16 of the old default under a 1 µm change to the shot.
+
+Energy (pile and ball, kinetic plus m g y, read every step from the shot; rises counted after the ball's first
+contact):
+
+| | Unmoved run: sum of one-step rises | Largest one-step rise | 6 nudged runs (1..6 µm): sums |
+|---|---|---|---|
+| `ccd: false` | 62.2 J | 13.9 J of 2,240 J (0.62%), step 246 | 205.0, 33.2, 160.1, 154.7, 83.9, 112.8 J |
+| the default | 160.3 J | 42.2 J of 2,153 J (1.96%), step 254 | 354.7, 215.2, 153.9, 324.2, 5.6, 239.4 J |
+
+- In both settings the largest rise is the ball's own (16 J and 46 J of it): the 84 kg ball, sunk into a pile of
+  0.14 kg bodies, is pushed back out. The ball is under the CCD threshold then (1.2 to 1.8 m/s).
+- The ranges overlap (5.6 to 354.7 J against 33.2 to 205.0 J), so these runs do not show the default adding energy.
+  They do not rule it out either: 5 of the default's 6 sums are above the old default's median. **Open**, and not
+  what moved this test's body.
+
+Predictions, stated in the script's header before each part ran:
+
+| | Prediction | Result |
+|---|---|---|
+| S1 | the default reproduces 7.07 m and `ccd: false` 6.30 m; reading every step changes neither | held |
+| S2 | the body is on or beyond the wall's top, not inside the wall | held (y 4.34 m) |
+| S3 | no turn-check push and no speculative wall contact in the 5 steps before it passes 6.50 m | held (it is in the air) |
+| S4 | no one-step energy rise above 1% in either arm | **missed, 2026-12-06**: the default 1.96% at step 254 (`ccd: false` 0.62%) |
+| S5 | `ccd: true, ccdTurnCompounds: false` is the default bit for bit | held |
+| S6 | over 8 nudged runs `ccd: false` puts a body past the wall in at least 1; the default in at most 3 more | **missed, 2026-12-06**: 0 of 8 in both. The 40 further runs (M1) found the old default's 3 |
+| K1 | with CCD off just before step 240 the body still leaves that step above 5 m/s | held (6.44 m/s) |
+| K2 | a contact at step 240 is with the ball or a pile body above 4.8 m/s | **missed, 2026-12-06**: body 941 began the step at 3.0 m/s |
+| K3 | with CCD off from step 232 the body ends inside | held |
+| M1 | 0 to 4 runs of 40 each, at most 3 apart, every such body on the top | held (3 and 0) |
+| M2 | the two energy sums within a factor of 2 | **missed, 2026-12-06**: 160.3 J against 62.2 J |
+| M3 | most of the default's largest rise is the ball's | held |
+| E1 | over 6 nudged runs the two arms' energy sums overlap | held |
+
+Proposed for the test, not made (no edit to it): the bound "no body past the wall's inner face" does not describe
+this scene under either setting. What both settings do satisfy in every run here is "no pile body inside a wall or
+below the floor"; a body on the wall's top is a body thrown over an open-topped arena. The lead decides.
+
 ## 2026-12-06 — `ccd` on by default in `World`: `ccd: false` reproduces the old default's pinned fingerprints; on three pours it loses 0 bodies where the old default loses 2 of 10,000 in one; the terrain page's pour costs 16–22% more a step while it falls; 61 existing tests fail (56 pin the old default, 5 are physics bounds), none edited; most cost rows do not count on a shared GPU (STE-3760)
 
 Source: `main` at `b63697c` plus the `ste-3760-ccd-default` branch, stacked on `ste-3746-ccd-includes-compounds`
