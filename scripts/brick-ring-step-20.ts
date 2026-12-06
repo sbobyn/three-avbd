@@ -21,6 +21,18 @@
 //      through 0 and 32); a round costs 0.35-0.50 ms, against under 0.06 ms a round at step 100; with 0 rounds the
 //      phase costs under 2 ms at either step.
 //
+// Run (2026-12-06, 16:52-16:54, under the lock; load average 17-23 from other workers' CPU jobs; the phases are GPU
+// timestamp queries and agree between the 3 runs to 3%):
+//   W1 MISSED (2026-12-06) on two phases. Step 20: total 24.1-24.3 ms (held), colouring 13.5-13.6 (held), adjacency
+//      2.4-2.5 (held), solve 5.2 ms (predicted 7-11), collision 2.9 ms (predicted under 2). Colouring is the largest
+//      phase on steps 18-20 and on no other step from 11 to 30 (held).
+//   W2 held: the ball is pending after steps 18, 19 and 20 with colour 12 under a cap of 13, and after no later
+//      step; the cap is 13 through step 20 and 18 from step 21, where the ball takes colour 13.
+//   W3 MISSED (2026-12-06): a round at step 20 costs 0.84 ms, not 0.35-0.50 (the step runs 16 rounds, not the 32 the
+//      guess divided by), and 4 rounds read 3.2-3.3 ms, 14-16% under the line (8 rounds 5-6% under, 16 rounds 1-2%).
+//      Held: 0.010 ms a round at step 100; with 0 rounds the phase costs 0.46-0.52 ms at step 20 and 0.20-0.26 ms
+//      at step 100.
+//
 //   node --experimental-transform-types --no-warnings scripts/brick-ring-step-20.ts [parts] [runs]
 
 import { execSync } from 'node:child_process';
