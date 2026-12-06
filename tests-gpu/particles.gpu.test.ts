@@ -243,10 +243,12 @@ gpuTest('particles: every colour lists its rigid bodies apart from its particles
       if (x > 0) new Spring(ref, grid[x - 1][z], p, [0, 0, 0], [0, 0, 0], 500, 1);
     }
   }
-  const gpu = new GpuSolver3D(device, ref);
+  // clashFallback: 'serial': this pins the serial path's dispatches (lead's ruling, 2026-12-06, STE-3768)
+  const gpu = new GpuSolver3D(device, ref, { clashFallback: 'serial' });
   // A colour cap too small for the graph from the first step: clashing colours, solved chunk by
   // chunk in one workgroup (lowering the cap of a coloured solver would strand colours above it)
-  const clash = new GpuSolver3D(device, ref);
+  // clashFallback: 'serial': this pins the serial path's dispatches (lead's ruling, 2026-12-06, STE-3768)
+  const clash = new GpuSolver3D(device, ref, { clashFallback: 'serial' });
   clash.colorCap = 2;
   try {
     for (let k = 0; k < 3; k++) gpu.step();

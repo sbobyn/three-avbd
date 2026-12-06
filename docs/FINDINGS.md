@@ -2,6 +2,88 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 51 tests that pin the old default, the serial path or exact equality over pending bodies now ask for `'serial'`, pins unchanged; the gate is green 5 times in 5 (STE-3768, default change)
+
+**Default change.** Roll back by reverting this commit or by passing `clashFallback: 'serial'`.
+
+**Rulings (lead's, 2026-12-06; the owner can reverse them).**
+
+- *The default.* The measurement is the entry "Is `clashFallback: 'parallel'` safe as the default?" below (PR #385).
+  Flag-pole's growing swing is the scene's own instability: nothing is pending after step 10, so `'parallel'` only
+  changes the first ten steps, and 2 of 12 serial runs nudged by 1 µm show the same growth. `'parallel'` is a
+  perturbation that lands on it more often, not its cause. The other 12 shipped and reference scenes are clean. The
+  owner's condition (nothing catastrophic, negligible to an observer) is judged met for the solver, with flag-pole
+  kept on `'serial'`. The instability has its own issue and trace.
+- *Scene spec.* No new key and no version bump. `describe()` records no solver setting by contract, and
+  `clashFallback` is one, like `stepStartArms` and `stickByForce`. `World.load` follows the World default exactly as
+  `World.create` does (now `'parallel'`); a caller who needs a repeatable load passes `clashFallback: 'serial'`.
+- *Tests.* A test that pins the pre-2026-12-06 default or the serial path, or that asserts exact equality over a scene
+  that can leave bodies pending, passes `clashFallback: 'serial'`, with a dated comment at the site. No pin, hash,
+  digest or fixture changed.
+
+**What changed.** `GpuSolver3D`, `World.create`, `World.load` and the playground take `'parallel'` when the option is
+absent. A solver given a custom solve module still defaults to `'serial'` (`'parallel'` with one throws, as before).
+
+**Kept on `'serial'`, each with a test (`tests/clash-fallback-default.test.ts`):**
+
+| Path | How |
+| --- | --- |
+| Starry Night (20k), Mona Lisa Tower (50k) | `createGpuSim3D` passes `'serial'` for a scene with `capacity` (the picture scenes) |
+| Harness backends (`avbdGpu3D`, `avbdWorld3D`) | `'serial'` in `src/harness/backend.ts` |
+| `tools/determinism.ts`, `tools/world-determinism.ts`, `tools/painting-preview.ts` | `'serial'` in their solver or World options |
+| Flag-pole (`examples/flag-pole-scene.ts`, `WORLD`) | `'serial'` in the scene's World options, which the page and its scene test both spread; the page's caption says so |
+
+**Snapshots.** `World.save` records the World's `clashFallback` (`WorldSnapshotState.clashFallback`, optional; no
+snapshot version bump). Restore follows the rule of `stepStartArms` and `stickByForce`: the value is not in the
+fingerprint and is not checked, and the restored World continues with its own setting. A snapshot without the field
+restores as before. `tests-gpu/clash-fallback-snapshot.gpu.test.ts`: a `'serial'` snapshot restored into a `'serial'`
+and into a `'parallel'` World continues bit for bit in a scene with nothing pending.
+
+**Tests given `'serial'`.**
+
+*CPU, 36 tests in 23 files: pins of the compiled module text or its sha256 "as origin/main did".* The option is at the
+helper that builds the test's World or solver (two sites added inside tests: `particle-collision.test.ts`'s sensor-proof
+solver and `sensor-preparation.test.ts`'s opted-out solver): `aero`, `bending`, `body-frame-inertia-variant`,
+`capsule-variant`, `clash-parallel-variant` (its "absent" baseline is now `'serial'`), `cloth-strain-limit`,
+`cloth-tethers`, `gpu-particles`, `heightfield`, `hinge-servo`, `islands`, `mesh-variant`, `particle-collision`,
+`rayleigh-damping`, `self-collision`, `sensor-preparation`, `sleeping-gpu-host` (through
+`tests/helpers/sleep-scenarios.ts`, which other sleep tests share), `speculative-variant`, `strain-limit`,
+`tet-damping-variant`, `world-hinge`, `world-particles`, `world-swing-twist`.
+
+*GPU, 15 tests in 9 files.*
+
+| Test file | Tests | Reason |
+| --- | --- | --- |
+| `direct-primal.gpu.test.ts` | wall smash with clashing colours; direct dual and sleep; skipRigidPrimal | exact equality between launches over scenes with pending bodies (the third failed 1 run in 2) |
+| `overflow-rewind.gpu.test.ts` | held three steps against one; with sleep; with sleep, direct passes | exact equality between two runs (the first failed 1 run in 2) |
+| `particles.gpu.test.ts` | every colour lists its rigid bodies apart from its particles | pins the serial path's dispatch arguments |
+| `pending-colors.gpu.test.ts` | round budget; masks clear; within-chunk Jacobi | pins the serial path's chunks and workgroups |
+| `target-uploads.gpu.test.ts` | cape crowd, coalesced uploads against one per group | exact equality |
+| `world-load-self-collision.gpu.test.ts` | loaded World against hand-built | exact equality; both Worlds |
+| `strain-limit.gpu.test.ts` | a sheet that never reaches its limit | exact equality; failed 1 gate run in 5 (1,238 words) |
+| `body-frame-inertia.gpu.test.ts` | direct primal against indirect, Wall smash 2k | exact equality; failed 1 gate run in 5 (counters after step 10) |
+| `playground-spec.gpu.test.ts` | spec-loaded sim against builder-built | exact equality; Custom failed 2 sweep runs in 10; both sims |
+
+**How the timing-dependent ones were found.** With a body pending, two `'parallel'` runs of one scene need not agree,
+so an exact-equality test over such a scene passes or fails by timing. The full gate was run 5 times on three
+successive heads, and the 132 of 180 GPU test files that mention exact or deep equality 10 more times between the second and third:
+
+| Head | Runs | Result |
+| --- | --- | --- |
+| `7685227` | gate × 5 | 4 green; run 3 failed `strain-limit.gpu.test.ts:239` |
+| `9650ab9` | gate × 5 | 4 green; run 3 failed `body-frame-inertia.gpu.test.ts:493` |
+| `9650ab9` + body-frame-inertia fix | 132 files × 10 | 8 green; runs 1 and 3 failed `playground-spec.gpu.test.ts:97` (Custom) |
+| `e9b8c24` | gate × 5 | **5 green**: each run typecheck, CPU 1,452 of 1,452, GPU 946 of 946 with 0 skipped, both builds |
+
+No test failed intermittently that is not an exact-equality test; no timing-bound test failed. This is a sample:
+another exact-equality test whose scene leaves bodies pending rarely may still fail once in many runs.
+
+**Gate conditions.** `env -u COLLAPSE_BUILDING pnpm check`, headless Dawn on the M4 Max, machine shared (load
+average 7–22 over the final five runs, up to 68 during the sweep). The CPU reference and the 2D solver are untouched.
+
+**Limits.** One machine (M4 Max, headless Dawn); nothing is claimed for an M1 or a GTX 1080. No browser run. The 2D
+solver has no serial path and is not part of this.
+
 ## 2026-12-06 — The pair capacity `ccd` needs: nothing more on the 15 shipped pages (most wanted within −1.5% to +0.1% of no `ccd`, never over 74% of the buffer); the one scene that overflowed, the test's compound pile, needs a start of 5 pairs a slot against 4. 17 a slot would cost 4.25 times the pair buffer for nothing (STE-3760, measurement and a proposal only, no capacity changed)
 
 Trace (d) of the five bounds (on #384's branch) found the 1,000-compound test pile overflowing its broadphase pair

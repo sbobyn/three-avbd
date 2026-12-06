@@ -113,7 +113,8 @@ function sheetPairs(n: number) {
  */
 async function worldScenario(extra: Partial<WorldOptions>, limit: object = {}, hinge = false): Promise<string[]> {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 64, maxTargets: 4, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, maxParticles: 64, maxTargets: 4, ...extra });
   world.addBox({ size: [4, 0.2, 4], position: [0, -1, 0], fixed: true });
   const box = world.addBox({ size: [0.2, 0.2, 0.2], position: [0, 1, 0] })!;
   const n = 6;
@@ -156,7 +157,8 @@ function solverScenario(rigidEnd: boolean, options: object = {}): string[] {
   new DistanceConstraint(ref, null, ps[n * n - 1], [0.5, 0.5, 0.6], [0, 0, 0], 500);
   if (rigidEnd) new DistanceConstraint(ref, box, ps[n - 1], [0, 0, 0.1], [0, 0, 0], 1e3);
   for (let k = 0; k < 3; k++) ref.step();
-  const gpu = new GpuSolver3D(f.device, ref, options);
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const gpu = new GpuSolver3D(f.device, ref, { clashFallback: 'serial', ...options });
   gpu.step();
   gpu.step();
   gpu.fixedColors = gpu.sequentialColors();
@@ -258,7 +260,8 @@ test('the strain limit is a variant: the default modules hold none of it; the re
 /** A World with an unlimited sheet, stepped; then a limited element added, stepped; then a hinge and another limited element, stepped. */
 async function firstUse(extra: Partial<WorldOptions>) {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 64, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, maxParticles: 64, ...extra });
   const a = world.addBox({ size: [0.2, 0.2, 0.2], position: [0, 1, 0], fixed: true })!;
   const b = world.addBox({ size: [0.2, 0.2, 0.2], position: [0.3, 1, 0] })!;
   const positions: number[] = [];

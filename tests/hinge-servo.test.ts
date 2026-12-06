@@ -151,7 +151,8 @@ const layouts = (log: string[]): string[] => log.filter((l) => l.startsWith('lay
 /** A World with two hinges, the second with `motor`, stepped; then the first's motor set to `later`, stepped. */
 async function scenario(motor: HingeMotor | undefined, later: HingeMotor | null, extra: object = {}) {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, ...extra });
   const a = world.addBox({ size: [1, 1, 1], position: [0, 0, 0], fixed: true })!;
   const b = world.addBox({ size: [1, 1, 1], position: [1, 0, 0] })!;
   const c = world.addBox({ size: [1, 1, 1], position: [2, 0, 0] })!;

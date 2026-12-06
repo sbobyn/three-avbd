@@ -51,7 +51,8 @@ export const solverScenarios: Record<string, (extra: GpuSolverOptions) => string
   // Steps through the dense colours, a body and a joint added, a disabled body, manifold reuse and fixed colours
   rigid: (extra) => {
     const f = fakeDevice(8);
-    const gpu = new GpuSolver3D(f.device, rigidScene(), { spatialSort: false, ...extra });
+    // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+    const gpu = new GpuSolver3D(f.device, rigidScene(), { clashFallback: 'serial', spatialSort: false, ...extra });
     gpu.step();
     gpu.addBody(new Rigid(new Solver(), [0.5, 0.5, 0.5], 1, 0.5, [0, 0, 2]));
     gpu.appendJoint(4, 5, [0, 0, 0.3], [0, 0, -0.3], Infinity, Infinity);
@@ -65,7 +66,8 @@ export const solverScenarios: Record<string, (extra: GpuSolverOptions) => string
   // A particle region with distance elements, at 9 storage buffers (the hull narrowphase)
   particles: (extra) => {
     const f = fakeDevice(9);
-    const gpu = new GpuSolver3D(f.device, particleScene(), { spatialSort: false, hulls: true, ...extra });
+    // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+    const gpu = new GpuSolver3D(f.device, particleScene(), { clashFallback: 'serial', spatialSort: false, hulls: true, ...extra });
     gpu.step();
     gpu.step();
     return f.log;
@@ -73,7 +75,8 @@ export const solverScenarios: Record<string, (extra: GpuSolverOptions) => string
   // Capsules, hinges, swing-twist limits, kinematic targets and the holding overflow guard
   joints: (extra) => {
     const f = fakeDevice(8);
-    const gpu = new GpuSolver3D(f.device, jointScene(), { spatialSort: false, maxTargets: 2, overflowGuard: 'hold', ...extra });
+    // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+    const gpu = new GpuSolver3D(f.device, jointScene(), { clashFallback: 'serial', spatialSort: false, maxTargets: 2, overflowGuard: 'hold', ...extra });
     gpu.step();
     gpu.writeTargets(0, [1, 1, 1, 0, 0, 0, 1]);
     gpu.linkTarget(0, { body: 0 });
@@ -90,7 +93,8 @@ export const solverScenarios: Record<string, (extra: GpuSolverOptions) => string
  */
 export async function rigidWorld(extra: Partial<WorldOptions>): Promise<string[]> {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 300, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 300, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const boxes = [0, 1, 2].map((i) => world.addBox({ size: [0.5, 0.5, 0.5], position: [i * 0.6, 0.3, 0], reportContacts: i === 0 })!);
   const ball = world.addSphere({ radius: 0.2, position: [0, 1, 1] })!;

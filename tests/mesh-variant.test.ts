@@ -97,7 +97,8 @@ function fakeDevice(storage = 8) {
  */
 async function noMeshWorld(storage: number, extra: Partial<WorldOptions>, capsule: boolean) {
   const f = fakeDevice(storage);
-  const world = await World.create({ device: f.device, maxBodies: 64, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 64, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const boxes = [0, 1, 2].map((i) => world.addBox({ size: [0.5, 0.5, 0.5], position: [i * 0.6, 0.3, 0] })!);
   world.addSphere({ radius: 0.2, position: [0, 1, 1] });

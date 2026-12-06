@@ -41,6 +41,12 @@ export interface WorldSnapshotState {
   maxSubsteps: number;
   readbackEvery: number;
   adaptSoon: boolean;
+  /**
+   * The saved World's `clashFallback` (recorded since 2026-12-06, STE-3768; absent: saved before that, when the default
+   * was 'serial'). Not checked at restore, as the other options fixed at construction that are outside the
+   * fingerprint (`stepStartArms`, `stickByForce`): the restored World continues with its own setting.
+   */
+  clashFallback?: 'serial' | 'parallel';
   storageStats: unknown;
   /** The solver's parameters (gravity, dt, iterations, wind and the rest): restored, not compared. */
   params: Record<string, unknown>;

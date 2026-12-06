@@ -412,7 +412,7 @@ flowchart TD
   `clashFallback: 'parallel'` compiles every solve module and the particle primal (last, after the step-start-arms
   rewrite) through [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts): `clashingColor` never says a
   colour is serial, and the colours' dispatch arguments are their buckets'. Without it every module is unchanged, and
-  it adds no buffer, binding or pass ([Clashing-colour fallback](#clashing-colour-fallback-opt-in--2026-12-05-ste-3768)).
+  it adds no buffer, binding or pass. Since 2026-12-06 `'parallel'` is the default and `'serial'` the option ([Clashing-colour fallback](#clashing-colour-fallback-opt-in--2026-12-05-ste-3768)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -2623,10 +2623,42 @@ the step start: the safety runs".
 ### Clashing-colour fallback (opt-in) — 2026-12-05, STE-3768
 
 ```ts
-const world = await World.create({ device, maxBodies, clashFallback: 'parallel' }); // default 'serial'
-// on the solver: new GpuSolver3D(device, ref, { clashFallback: 'parallel' }); fixed at construction
-// the playground: index.html?clashFallback=parallel
+const world = await World.create({ device, maxBodies, clashFallback: 'serial' }); // default 'parallel' since 2026-12-06
+// on the solver: new GpuSolver3D(device, ref, { clashFallback: 'serial' }); fixed at construction
+// the playground: index.html?clashFallback=serial
 ```
+
+**Default change, 2026-12-06 (STE-3768; source `main` at `f4fbcd9` plus the `ste-3768-parallel-default-flip` branch):
+`'parallel'` is the default** of `GpuSolver3D`, `World.create` and the playground. It was `'serial'` from STE-2858
+(2026-10-22) until then. The way back: pass `clashFallback: 'serial'`, or revert the one commit that made the change.
+The lead's ruling on the measurement (FINDINGS 2026-12-06): nothing catastrophic in 12 of 13 shipped and reference
+scenes over 1,800 steps and body-against-body depth no deeper than serial's; the flag pole page's growing swing is that
+scene's own instability, which `'parallel'` lands on more often, so that page stays on `'serial'`.
+
+What stays `'serial'` without being asked, because its contract is a run that repeats:
+
+| Where | How | Test |
+|---|---|---|
+| The picture scenes (Starry Night, Mona Lisa Tower) | `createGpuSim3D` passes `'serial'` for a scene with its own `capacity`, unless the caller's solver options say otherwise; `tools/painting-preview.ts` states it | [`clash-fallback-default.test.ts`](../tests/clash-fallback-default.test.ts) |
+| The harness backends (`avbd-gpu-3d`, `avbd-world-3d`) | [`backend.ts`](../src/harness/backend.ts) passes `'serial'` | the same |
+| `tools/determinism.ts`, `tools/world-determinism.ts` | each passes `'serial'` | the same |
+| The flag pole page | the scene's World options (`WORLD`, `examples/flag-pole-scene.ts`) hold `'serial'` (its open instability), and the page's caption says so | the same |
+| A custom solve module (`shaders.solve`) | the default stays `'serial'`, since `'parallel'` is refused with one | the same |
+
+Not kept on `'serial'`, and why:
+- **`World.save` / `restore`.** The setting is fixed at construction, so a restore cannot choose it. A snapshot now
+  records the saved World's value (`header.world.clashFallback`; absent in a snapshot saved before 2026-12-06, which
+  was `'serial'` unless asked otherwise). It is **not checked**: the rule of the other options fixed at construction
+  and outside the fingerprint (`stepStartArms`, `stickByForce`), so a snapshot restores into a World with either
+  setting and continues with that World's ([`clash-fallback-snapshot.gpu.test.ts`](../tests-gpu/clash-fallback-snapshot.gpu.test.ts)).
+  The "bit-identical on the same device" resume of "Save and restore" now needs `clashFallback: 'serial'` on both
+  Worlds, or a run that leaves no body pending.
+- **`rotatingCompaction`.** Its "a run is the same every time" says its priority depends on the step number alone; it
+  adds no variation of its own. With `'parallel'` a run with pending bodies still varies.
+- **The scene spec, `describe()` and `World.load`** (lead's ruling, 2026-12-06). A spec records no solver setting (dt,
+  iterations, tuning), and `clashFallback` is one, like `stepStartArms` and `stickByForce`: no key, no spec version.
+  `World.load` takes the World's default exactly as `World.create` does, now `'parallel'`. **A loaded scene is
+  repeatable only with `clashFallback: 'serial'` in the load options**, or in a run that leaves no body pending.
 
 Source: `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch (2026-12-05):
 [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts), `GpuSolverOptions.clashFallback`
@@ -2638,22 +2670,22 @@ Source: `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch (2026-12-0
 How a colour holding pending bodies is solved. A pending body is one the Jones-Plassmann colouring left sharing a
 colour with a neighbour: its rounds ran out, or no colour was free under the cap.
 
-- **`'serial'` (default, STE-2858).** The colour runs in one workgroup, its chunks one after another in a fixed order.
+- **`'serial'` (STE-2858; the default until 2026-12-06).** The colour runs in one workgroup, its chunks one after another in a fixed order.
   Repeatable. Its cost grows with the colour's size, not with the pending bodies: one pending body in a colour of
   40,000 bodies serialises about 1,300 chunks an iteration.
-- **`'parallel'` (opt-in).** The colour is launched and solved like any other, as before STE-2858: its bucket's
+- **`'parallel'` (the default since 2026-12-06).** The colour is launched and solved like any other, as before STE-2858: its bucket's
   parallel workgroups, no chunk loop, no storage barriers between chunks. It covers the rigid primal, the sparse tail
   (`fuseSparseColors`), the particle colours and the direct variants (`directPrimal`). Nothing stays serial.
 - How it is made: a text rewrite of `clashingColor` in the solve and particle modules (last in the chain, after
   `stepStartArmsWGSL`; the native-sensor and direct variants are built from the rewritten text), and the colours'
   dispatch arguments written as their buckets'. The rewrite throws unless it finds its text once.
-- Off (absent or `'serial'`), the modules are the default's byte for byte
+- With `'serial'`, the modules are what they were before the option existed, byte for byte
   ([`clash-parallel-variant.test.ts`](../tests/clash-parallel-variant.test.ts) pins them against `main` at `3ba2acc`).
   No buffer, binding or pass is added. Refused with a custom solve module. Other values are refused; `'chunks'` is
   reserved for draft PR #373.
 - With `directPrimal`, a readback that reports pending bodies still drops the direct counts, so those steps are
   encoded indirectly, as with `'serial'`.
-- Not in the World's snapshot fingerprint.
+- Not in the World's snapshot fingerprint (recorded in the snapshot since 2026-12-06, not checked: above).
 - Checked in [`clash-parallel.gpu.test.ts`](../tests-gpu/clash-parallel.gpu.test.ts): with forced pending bodies the
   state stays finite (joints, particles, the wall smash, indirect and direct), and it equals the default bit for bit
   where nothing is pending or where clashing neighbours share a workgroup.

@@ -189,6 +189,8 @@ export async function createSceneWorld(spec: SceneSpec3D, options: SceneLoadOpti
   validateSceneSpec(spec);
   const { headroom, assets, ...rest } = options;
   const resolved = await resolveSceneAssets(spec, assets);
+  // A spec holds no solver setting, so no clashFallback: a load takes the World's default ('parallel') as World.create
+  // does; pass clashFallback: 'serial' in the options for a load that must repeat (lead's ruling, 2026-12-06, STE-3768)
   const world = await World.create({ ...rest, ...sceneWorldOptions(spec, headroom) });
   try {
     return loadSceneIntoWorld(world, spec, resolved);

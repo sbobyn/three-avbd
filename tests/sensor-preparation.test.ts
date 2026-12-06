@@ -243,7 +243,8 @@ test('decoder masks bit26 only for standard proof records; ordinary and SDF keep
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 test('default and custom modules select original source and create no preparation resources', () => {
   for(const optOut of [true,false]) for(const shaders of [undefined,{solve:solveWGSL},{contacts:contactsWGSL}]) {
-    const f=fakeDevice(),gpu=new GpuSolver3D(f.device,scene(),{hulls:false,shaders,...(optOut?OPT_OUT:{})});
+    // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+    const f=fakeDevice(),gpu=new GpuSolver3D(f.device,scene(),{clashFallback:'serial',hulls:false,shaders,...(optOut?OPT_OUT:{})});
     assert.equal(f.layouts.some(l=>l.label==='sensor preparation'),false);
     assert.equal(f.pipelines.find(p=>p.label==='primal')!.module.code,shaders?.solve??(optOut?solveBodyAuxWGSL:stabilityWGSL(solveBodyAuxWGSL,{updateGuard:true})));
     assert.equal(f.pipelines.find(p=>p.label==='narrowphase')!.module.code,contactsWGSL);
@@ -305,8 +306,10 @@ const pipesOf = (gpu: GpuSolver3D): Any => {
 };
 
 test('native activation is lazy, per-instance, idempotent and replaces only affected pipelines', () => {
-  const f = fakeDevice(), gpu = new GpuSolver3D(f.device, scene(), native);
-  const other = new GpuSolver3D(f.device, scene(), native);
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const f = fakeDevice(), gpu = new GpuSolver3D(f.device, scene(), { clashFallback: 'serial', ...native });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const other = new GpuSolver3D(f.device, scene(), { clashFallback: 'serial', ...native });
   const old = pipesOf(gpu), integrate = (gpu as Any).solve.integrateGroup;
   const counts = [f.buffers.length, f.bindGroups.length, f.pipelines.length];
   gpu.setNativeSensorFlags([0,1], [false,false]);
@@ -320,7 +323,8 @@ test('native activation is lazy, per-instance, idempotent and replaces only affe
   assert.equal((other as Any).nativeSensors, false);
   assert.equal(pipesOf(other).primal.module.code, stabilityWGSL(solveBodyAuxWGSL, { updateGuard: true }));
   // With the guard's opt-out, the primal this test asserted before 2026-12-04 (STE-3702, above)
-  const optedOut = new GpuSolver3D(f.device, scene(), { ...native, ...OPT_OUT });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const optedOut = new GpuSolver3D(f.device, scene(), { clashFallback: 'serial', ...native, ...OPT_OUT });
   assert.equal(pipesOf(optedOut).primal.module.code, solveBodyAuxWGSL);
   optedOut.destroy();
   const after = [f.buffers.length, f.bindGroups.length, f.pipelines.length];
