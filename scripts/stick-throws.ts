@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -123,6 +123,37 @@
 //              times the brick's weight (a landing) and its friction inside the cone; by default the same brick's
 //              largest one-step gain over these steps is under a third of the option's. If instead the normal rows
 //              account for over 70% (a side face pushing), the hypothesis fails here too and this part says so.
+//
+// `brick` outcome (2026-12-06, GPU). Slot 113 (row 13) falls at 10.3 m/s with no horizontal speed. With the option
+// it touches at step 63, on slot 112 ALONE (four new contacts, two loaded at 10-11× its weight, depths 7 and 22 mm,
+// two open: 112 is not level), and gains 0.744 m/s sideways in that one step; the normal rows give 0.000 of it
+// (their normals are vertical) and the friction rows' bound is 0.744: all of it is friction ("normal rows under
+// 30%" and "the friction bound covers it": held; "λ_n over ten times the weight" and "inside the cone" (0.41-0.43):
+// held). But the contacts are NEW in that step, not stuck at its start, with no kept anchor: "a contact stuck at the
+// start with anchors 3-10 mm apart, under 5 steps old": MISSED. The hypothesis fails at this brick as well: no
+// stored offset is paid back. Step 64 adds 0.446 m/s, 0.316 of it from the normal rows, 112's face now tilted
+// (normal (−0.051, 0.006, 0.999)), and the brick is 32 mm out; it meets slot 111 only at step 65. By default the
+// same brick touches a step later (step 64, 75 mm lower), on slots 111 and 112 together (eight contacts, all
+// loaded, depths 9-11 mm), and its largest one-step gain is 0.289 m/s ("under a third of the option's": MISSED,
+// 0.39). A brick landing at 10 m/s on one tilted brick may take up to μ × its normal impulse sideways (2.3 m/s
+// here), so 0.744 m/s is inside Coulomb. The brick is thrown because of what it lands on: under the option slot 112
+// is 75 mm higher and not level at step 63. The cause is upstream of this brick.
+//
+// Added 2026-12-06 after `brick` ran, before `brick2` ran:
+//   brick2     upstream. Both rules, the playground Pyramid, every step to T+2 (65), every brick: its tilt from
+//              level, its horizontal speed, its height. Readouts: per step from 20, the bricks in contact (resting
+//              rows) tilted over 2° under each rule; the first ten brick-steps, in step order, where a brick is
+//              tilted over 2° under the option while under 1° by default at the same step (and the reverse); for
+//              slots 112 and 111 over steps 50-63 under both rules: height, tilt, velocity. Then the first such
+//              brick under the option, traced as `brick` traced slot 113, from 3 steps before its first step over
+//              2° to 2 after, under both rules.
+//              Predicted (about 50%): slot 112 at step 62 is tilted over 2° with the option and under 1° by
+//              default; the first brick tilted over 2° under the option alone appears after step 45 (within three
+//              rows below row 13: rows land about 2 steps apart by then), and it tilts in the steps after its own
+//              landing while a kept-anchor contact under it (stuck at the step's start) carries a |λ_t| over half
+//              its cone. If the first such brick is tilted in the same step it lands (new contacts only), the
+//              option's stick bit is not what tilts it, and the difference is again upstream or in where the bricks
+//              below it sit.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -144,7 +175,7 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-const gpuParts = ['compounds', 'brick'];
+const gpuParts = ['compounds', 'brick', 'brick2'];
 if ((parts.length === 0 || parts.some((p) => gpuParts.includes(p))) && (skip || !device)) { console.log(`skipped: ${skip}`); process.exit(0); }
 const gpu = device!;
 
@@ -363,78 +394,123 @@ if (want('bridge2')) {
 
 // ---- the GPU Pyramid's thrown brick (stated in the header before its run) ------------------------------------------------
 
+const pyramidScene = allScenes3D.find((x) => x.name === 'Pyramid')!;
+function makePyramid(on: boolean) {
+  const opts = pyramidScene.options ?? {};
+  const own = typeof pyramidScene.params === 'function' ? pyramidScene.params(opts) : pyramidScene.params;
+  const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
+  const sim = createGpuSim3D(gpu, pyramidScene.name, params, undefined, undefined, undefined, on ? { stickByForce: true } : {});
+  return { sim, step: () => { Object.assign(sim.params, params); sim.step(); }, dt: (params as { dt?: number }).dt ?? 1 / 60 };
+}
+type Pyr = ReturnType<typeof makePyramid>;
+const bodiesOf = async (r: Pyr) => { await gpu.queue.onSubmittedWorkDone(); return new Float32Array(await r.sim.solver.readBodies()); };
+const fromBuilt = (b: Float32Array, built: Float32Array, i: number) => Math.hypot(b[i * BODY_FLOATS] - built[i * BODY_FLOATS], b[i * BODY_FLOATS + 1] - built[i * BODY_FLOATS + 1]);
+const quatOf = (b: Float32Array, i: number) => b.subarray(i * BODY_FLOATS + B_ROT, i * BODY_FLOATS + B_ROT + 4);
+const worldOf = (b: Float32Array, i: number, r: number[]) => { const p = rotate(vec3(), quatOf(b, i), r); return [p[0] + b[i * BODY_FLOATS], p[1] + b[i * BODY_FLOATS + 1], p[2] + b[i * BODY_FLOATS + 2]]; };
+const tiltOf = (b: Float32Array, i: number) => (Math.acos(Math.min(1, Math.abs(rotate(vec3(), quatOf(b, i), [0, 0, 1])[2]))) * 180) / Math.PI;
+
+/** One brick's steps `from`-`to` under a rule: its velocity, and every contact on it from the step's records. */
+async function traceBrick(on: boolean, slot: number, from: number, to: number): Promise<void> {
+  const r = makePyramid(on);
+  const built = await bodiesOf(r);
+  const m = built[slot * BODY_FLOATS + B_SIZE + 3], weight = m * 10;
+  console.log(`\n### ${on ? 'stickByForce' : 'default'}: slot ${slot} (built at ${f(built[slot * BODY_FLOATS + 2], 2)} m), mass ${f(m, 3)} kg (weight ${f(weight, 2)} N at g 10), dt ${f(r.dt, 5)}`);
+  let before = built;
+  const stuckBefore = new Map<string, { stick: boolean; offset: number; born: number }>();
+  for (let step = 1; step <= to; step++) {
+    r.step();
+    if (step < from - 4) continue;
+    const b = await bodiesOf(r);
+    const contacts = (await r.sim.solver.readContactList()).filter((c) => c.a === slot || c.b === slot);
+    const v = [b[slot * BODY_FLOATS + B_VEL], b[slot * BODY_FLOATS + B_VEL + 1]], v0 = [before[slot * BODY_FLOATS + B_VEL], before[slot * BODY_FLOATS + B_VEL + 1]];
+    const dv = [v[0] - v0[0], v[1] - v0[1]];
+    const normal = [0, 0];
+    let friction = 0;
+    const lines: string[] = [];
+    const seen = new Set<string>();
+    for (const c of contacts) {
+      const other = c.a === slot ? c.b : c.a, key = `${c.a}:${c.b}:${c.feature}`;
+      seen.add(key);
+      const was = stuckBefore.get(key);
+      // The force on A is along +normal for a pushing λ_n (< 0); on B the opposite
+      const sign = c.a === slot ? -1 : 1;
+      normal[0] += sign * c.lam[0] * c.normal[0];
+      normal[1] += sign * c.lam[0] * c.normal[1];
+      const lt = Math.hypot(c.lam[1], c.lam[2]);
+      friction += lt;
+      const pa = worldOf(b, c.a, c.rA), pb = worldOf(b, c.b, c.rB), d = [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]];
+      const dn = d[0] * c.normal[0] + d[1] * c.normal[1] + d[2] * c.normal[2];
+      const offset = Math.hypot(d[0] - dn * c.normal[0], d[1] - dn * c.normal[1], d[2] - dn * c.normal[2]);
+      const born = was?.born ?? step;
+      if (step >= from) lines.push(`      with slot ${other} (built at ${f(built[other * BODY_FLOATS + 2], 2)} m)${c.a === slot ? '' : ' [brick is B]'}: normal (${c.normal.map((x) => f(x, 3)).join(', ')}), λ_n ${f(c.lam[0], 2)} (${f(Math.abs(c.lam[0]) / weight, 1)}× weight), |λ_t| ${f(lt, 2)}, / cone ${f(lt / (0.5 * Math.abs(c.lam[0]) || NaN), 3)}; at the step's start ${was ? (was.stick ? `stuck, anchors ${f(was.offset * 1000, 2)} mm apart` : 'not stuck') : 'new'}; age ${step - born}; ends ${c.stick ? 'stuck' : 'not stuck'}, anchors ${f(offset * 1000, 2)} mm apart, depth ${f(-dn * 1000, 2)} mm; tangential penalty ${e(Math.max(c.pen[1], c.pen[2]))}`);
+      stuckBefore.set(key, { stick: c.stick, offset, born });
+    }
+    for (const key of [...stuckBefore.keys()]) if (!seen.has(key)) stuckBefore.delete(key);
+    if (step >= from) {
+      const byNormal = [(r.dt * normal[0]) / m, (r.dt * normal[1]) / m];
+      console.log(`  step ${step}: height ${f(b[slot * BODY_FLOATS + 2], 3)} m, vertical speed ${f(b[slot * BODY_FLOATS + B_VEL + 2], 3)}, tilt ${f(tiltOf(b, slot), 2)}°; horizontal velocity (${f(v[0], 3)}, ${f(v[1], 3)}) m/s, change (${f(dv[0], 3)}, ${f(dv[1], 3)}) = ${f(Math.hypot(dv[0], dv[1]), 3)}; from built ${f(fromBuilt(b, built, slot) * 1000, 2)} mm; the normal rows alone would give (${f(byNormal[0], 3)}, ${f(byNormal[1], 3)}) = ${f(Math.hypot(byNormal[0], byNormal[1]), 3)}; the friction rows at most ${f((r.dt * friction) / m, 3)}; contacts ${contacts.length}`);
+      if (lines.length) console.log(lines.join('\n'));
+    }
+    before = b;
+  }
+  r.sim.destroy();
+}
+
 if (want('brick')) {
-  const scene = allScenes3D.find((x) => x.name === 'Pyramid')!;
-  const make = (on: boolean) => {
-    const opts = scene.options ?? {};
-    const own = typeof scene.params === 'function' ? scene.params(opts) : scene.params;
-    const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
-    const sim = createGpuSim3D(gpu, scene.name, params, undefined, undefined, undefined, on ? { stickByForce: true } : {});
-    return { sim, step: () => { Object.assign(sim.params, params); sim.step(); }, dt: (params as { dt?: number }).dt ?? 1 / 60 };
-  };
-  const bodiesOf = async (r: ReturnType<typeof make>) => { await gpu.queue.onSubmittedWorkDone(); return new Float32Array(await r.sim.solver.readBodies()); };
-  const h = (b: Float32Array, built: Float32Array, i: number) => Math.hypot(b[i * BODY_FLOATS] - built[i * BODY_FLOATS], b[i * BODY_FLOATS + 1] - built[i * BODY_FLOATS + 1]);
   // Pass 1
   let worst = -1, T = 0;
   {
-    const r = make(true);
+    const r = makePyramid(true);
     const built = await bodiesOf(r);
     const n = Math.floor(built.length / BODY_FLOATS);
     const track: Float32Array[] = [];
     for (let k = 1; k <= 600; k++) { r.step(); if (k <= 200 || k === 600) track.push(await bodiesOf(r)); }
     const end = track[track.length - 1];
     let most = 0;
-    for (let i = 0; i < n; i++) if (end[i * BODY_FLOATS + B_SIZE + 3] > 0 && h(end, built, i) > most) { most = h(end, built, i); worst = i; }
-    T = track.findIndex((b) => h(b, built, worst) > 0.005) + 1;
+    for (let i = 0; i < n; i++) if (end[i * BODY_FLOATS + B_SIZE + 3] > 0 && fromBuilt(end, built, i) > most) { most = fromBuilt(end, built, i); worst = i; }
+    T = track.findIndex((b) => fromBuilt(b, built, worst) > 0.005) + 1;
     console.log(`brick, pass 1 (the option): slot ${worst}, built at height ${f(built[worst * BODY_FLOATS + 2], 2)} m, ${f(most * 1000, 2)} mm from built at 600; first over 5 mm at step ${T}`);
     r.sim.destroy();
   }
-  const quat = (b: Float32Array, i: number) => b.subarray(i * BODY_FLOATS + B_ROT, i * BODY_FLOATS + B_ROT + 4);
-  const world = (b: Float32Array, i: number, r: number[]) => { const p = rotate(vec3(), quat(b, i), r); return [p[0] + b[i * BODY_FLOATS], p[1] + b[i * BODY_FLOATS + 1], p[2] + b[i * BODY_FLOATS + 2]]; };
-  for (const on of [true, false]) {
-    const r = make(on);
-    const built = await bodiesOf(r);
-    const m = built[worst * BODY_FLOATS + B_SIZE + 3], weight = m * 10;
-    console.log(`\n### brick, ${on ? 'stickByForce' : 'default'}: slot ${worst}, mass ${f(m, 3)} kg (weight ${f(weight, 2)} N at g 10), dt ${f(r.dt, 5)}`);
-    let before = built;
-    const stuckBefore = new Map<string, { stick: boolean; offset: number; born: number }>();
-    for (let step = 1; step <= T + 6; step++) {
-      r.step();
-      if (step < T - 12) continue;
-      const b = await bodiesOf(r);
-      const contacts = (await r.sim.solver.readContactList()).filter((c) => c.a === worst || c.b === worst);
-      const v = [b[worst * BODY_FLOATS + B_VEL], b[worst * BODY_FLOATS + B_VEL + 1]], v0 = [before[worst * BODY_FLOATS + B_VEL], before[worst * BODY_FLOATS + B_VEL + 1]];
-      const dv = [v[0] - v0[0], v[1] - v0[1]];
-      const normal = [0, 0];
-      let friction = 0;
-      const lines: string[] = [];
-      const seen = new Set<string>();
-      for (const c of contacts) {
-        const other = c.a === worst ? c.b : c.a, key = `${c.a}:${c.b}:${c.feature}`;
-        seen.add(key);
-        const was = stuckBefore.get(key);
-        // The force on A is along +normal for a pushing λ_n (< 0); on B the opposite
-        const sign = c.a === worst ? -1 : 1;
-        normal[0] += sign * c.lam[0] * c.normal[0];
-        normal[1] += sign * c.lam[0] * c.normal[1];
-        const lt = Math.hypot(c.lam[1], c.lam[2]);
-        friction += lt;
-        const pa = world(b, c.a, c.rA), pb = world(b, c.b, c.rB), d = [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]];
-        const dn = d[0] * c.normal[0] + d[1] * c.normal[1] + d[2] * c.normal[2];
-        const offset = Math.hypot(d[0] - dn * c.normal[0], d[1] - dn * c.normal[1], d[2] - dn * c.normal[2]);
-        const born = was?.born ?? step;
-        if (step >= T - 8) lines.push(`      with slot ${other} (built at ${f(built[other * BODY_FLOATS + 2], 2)} m)${c.a === worst ? '' : ' [brick is B]'}: normal (${c.normal.map((x) => f(x, 3)).join(', ')}), λ_n ${f(c.lam[0], 2)} (${f(Math.abs(c.lam[0]) / weight, 1)}× weight), |λ_t| ${f(lt, 2)}, / cone ${f(lt / (0.5 * Math.abs(c.lam[0]) || NaN), 3)}; at the step's start ${was ? (was.stick ? `stuck, anchors ${f(was.offset * 1000, 2)} mm apart` : 'not stuck') : 'new'}; age ${step - born}; ends ${c.stick ? 'stuck' : 'not stuck'}, anchors ${f(offset * 1000, 2)} mm apart, depth ${f(-dn * 1000, 2)} mm; tangential penalty ${e(Math.max(c.pen[1], c.pen[2]))}`);
-        stuckBefore.set(key, { stick: c.stick, offset, born });
-      }
-      for (const key of [...stuckBefore.keys()]) if (!seen.has(key)) stuckBefore.delete(key);
-      if (step >= T - 8) {
-        const byNormal = [(r.dt * normal[0]) / m, (r.dt * normal[1]) / m];
-        console.log(`  step ${step}: height ${f(b[worst * BODY_FLOATS + 2], 3)} m, vertical speed ${f(b[worst * BODY_FLOATS + B_VEL + 2], 3)}; horizontal velocity (${f(v[0], 3)}, ${f(v[1], 3)}) m/s, change (${f(dv[0], 3)}, ${f(dv[1], 3)}) = ${f(Math.hypot(dv[0], dv[1]), 3)}; from built ${f(h(b, built, worst) * 1000, 2)} mm; the normal rows alone would give (${f(byNormal[0], 3)}, ${f(byNormal[1], 3)}) = ${f(Math.hypot(byNormal[0], byNormal[1]), 3)}; the friction rows at most ${f((r.dt * friction) / m, 3)}; contacts ${contacts.length}`);
-        if (lines.length) console.log(lines.join('\n'));
-      }
-      before = b;
-    }
+  for (const on of [true, false]) await traceBrick(on, worst, T - 8, T + 6);
+}
+
+// ---- upstream of the thrown brick (stated in the header before its run) ----------------------------------------------------
+
+if (want('brick2')) {
+  const LAST = 65;
+  const runs: Float32Array[][] = [];
+  let built: Float32Array = new Float32Array(0);
+  for (const on of [false, true]) {
+    const r = makePyramid(on);
+    built = await bodiesOf(r);
+    const track: Float32Array[] = [built];
+    for (let k = 1; k <= LAST; k++) { r.step(); track.push(await bodiesOf(r)); }
+    runs.push(track);
     r.sim.destroy();
+  }
+  const n = Math.floor(built.length / BODY_FLOATS);
+  const bricks = Array.from({ length: n }, (_, i) => i).filter((i) => built[i * BODY_FLOATS + B_SIZE + 3] > 0);
+  // A brick has landed once its vertical speed has risen above −1 m/s after falling
+  const landed = (track: Float32Array[], i: number, k: number) => { for (let j = 1; j <= k; j++) if (track[j][i * BODY_FLOATS + B_VEL + 2] > -1 && track[j - 1][i * BODY_FLOATS + B_VEL + 2] < -1) return j; return 0; };
+  for (let k = 20; k <= LAST; k += 5) console.log(`brick2, step ${k}: landed bricks tilted over 2°: default ${bricks.filter((i) => landed(runs[0], i, k) && tiltOf(runs[0][k], i) > 2).length}, stickByForce ${bricks.filter((i) => landed(runs[1], i, k) && tiltOf(runs[1][k], i) > 2).length}; largest tilt ${f(Math.max(...bricks.map((i) => tiltOf(runs[0][k], i))), 2)}° / ${f(Math.max(...bricks.map((i) => tiltOf(runs[1][k], i))), 2)}°; largest height difference between the rules ${f(Math.max(...bricks.map((i) => Math.abs(runs[0][k][i * BODY_FLOATS + 2] - runs[1][k][i * BODY_FLOATS + 2]))) * 1000, 1)} mm`);
+  const first: { step: number; slot: number }[][] = [[], []];
+  for (const [which, other] of [[1, 0], [0, 1]] as const) {
+    const seen = new Set<number>();
+    for (let k = 1; k <= LAST && first[which].length < 10; k++) for (const i of bricks) {
+      if (seen.has(i) || !(tiltOf(runs[which][k], i) > 2 && tiltOf(runs[other][k], i) < 1)) continue;
+      seen.add(i);
+      first[which].push({ step: k, slot: i });
+    }
+    console.log(`brick2, the first bricks tilted over 2° under ${which ? 'the option' : 'the default'} while under 1° under the other: ${first[which].map((x) => `slot ${x.slot} (built at ${f(built[x.slot * BODY_FLOATS + 2], 2)} m, landed at step ${landed(runs[which], x.slot, x.step) || 'not yet'} / ${landed(runs[other], x.slot, x.step) || 'not yet'}) at step ${x.step}: ${f(tiltOf(runs[which][x.step], x.slot), 2)}° against ${f(tiltOf(runs[other][x.step], x.slot), 2)}°`).join('; ') || 'none'}`);
+  }
+  for (const slot of [112, 111]) for (const [which, label] of [[0, 'default'], [1, 'stickByForce']] as const) {
+    console.log(`brick2, slot ${slot}, ${label}, steps 50-63: ${Array.from({ length: 14 }, (_, j) => 50 + j).map((k) => { const b = runs[which][k], o = slot * BODY_FLOATS; return `${k}: z ${f(b[o + 2], 3)} tilt ${f(tiltOf(b, slot), 2)}° v (${f(b[o + B_VEL], 2)}, ${f(b[o + B_VEL + 1], 2)}, ${f(b[o + B_VEL + 2], 2)})`; }).join('; ')}`);
+  }
+  if (first[1].length) {
+    const { step, slot } = first[1][0];
+    console.log(`\nbrick2, tracing slot ${slot} over steps ${step - 3}-${step + 2}`);
+    for (const on of [true, false]) await traceBrick(on, slot, step - 3, step + 2);
   }
 }
 
