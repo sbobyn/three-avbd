@@ -53,6 +53,22 @@
 //            the option has fewer bricks over 10 mm from built at every window end and a smaller largest move in at
 //            least 4 of 5 windows; its kinetic-energy median is higher than the default's in at least 3 of 5 windows
 //            (#371's fluctuation at the top), by under 10×.
+//
+// Added 2026-12-06 after `landing` and `sensitivity` first ran (outcomes at the end of this header), before `apart` ran:
+//   apart    what the 16-22 mm between the runs is made of. `landing` showed the horizontal moves from built (up to
+//            24 mm by step 120) are the landing's, nearly equal in both runs (row means within 0.7 mm), and
+//            `sensitivity` showed neither run is chaotic at 1 µm by step 300. #371 read a 54 mm "drift" over 300-600
+//            against a largest horizontal move of 27 mm, so the large moves are vertical. Both rules to step 3,000;
+//            at steps 120, 300, 600, 1,200 and 3,000: the largest pose difference between the runs, its brick's row,
+//            and its horizontal and vertical parts; the RMS horizontal and RMS vertical difference; and each run's
+//            sag (the ideal rest height 0.25 + 0.5 row less the brick's z; the solver's own rest holds each contact
+//            COLLISION_MARGIN, 10 mm, deep, so 10 mm a row is its floor): the top brick's and the RMS over bricks.
+//            Predicted: at 300 and 600 the largest difference is at least 80% vertical and in the top four rows
+//            (the stack's depth, summed up the rows, recovering at different rates); the RMS horizontal difference
+//            is under 2 mm at every mark; both runs' top brick sags over 100 mm at step 300 and the sag falls toward
+//            the margin's floor (160 mm for the top brick: so "over 100" is weak; sharper: over 250 mm at step 120,
+//            under 200 mm by 3,000); the run with the smaller top sag at 600 is the option's (kept anchors, less
+//            spreading: a guess, even odds).
 
 import { COLLISION_MARGIN, type Rigid } from '../src/avbd3d/ref/body.ts';
 import { Manifold, type Contact } from '../src/avbd3d/ref/manifold.ts';
@@ -234,6 +250,21 @@ if (want('long')) {
         ke = [];
       }
     }
+  }
+}
+
+if (want('apart')) {
+  const a = pyramid(false), b = pyramid(true);
+  const sag = (s: Solver) => s.bodies.slice(1).map((body, i) => 0.25 + 0.5 * rowOf[i + 1] - body.positionLin[2]);
+  for (let step = 1; step <= 3000; step++) {
+    a.step();
+    b.step();
+    if (![120, 300, 600, 1200, 3000].includes(step)) continue;
+    const pa = poses(a), pb = poses(b), d = apart(pa, pb);
+    const worst = d.indexOf(Math.max(...d));
+    const h = pa.map((p, i) => Math.hypot(p[0] - pb[i][0], p[1] - pb[i][1])).slice(1), v = pa.map((p, i) => Math.abs(p[2] - pb[i][2])).slice(1);
+    const sa = sag(a), sb = sag(b);
+    console.log(`apart, step ${step}: largest difference ${mm(d[worst])} mm at brick ${worst} (row ${rowOf[worst]}): horizontal ${mm(h[worst - 1])}, vertical ${mm(v[worst - 1])}; RMS horizontal ${mm(rms(h))}, RMS vertical ${mm(rms(v))}; largest horizontal ${mm(Math.max(...h))}, largest vertical ${mm(Math.max(...v))}; sag top brick / RMS mm: default ${mm(sa[sa.length - 1])} / ${mm(rms(sa))}, stickByForce ${mm(sb[sb.length - 1])} / ${mm(rms(sb))}`);
   }
 }
 
