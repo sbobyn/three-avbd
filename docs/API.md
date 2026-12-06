@@ -3815,6 +3815,30 @@ world.update(frameSeconds);
   friction 1 move 1.4 mm in 1 s at f = 1 and 2.47 m at f = 0 (free slide 2.45 m); set before or after the set is
   placed, the state after 120 steps is bit for bit that of a set made with the value; set on a held set, the
   particles slide from the next step.
+- `world.addParticles({ ..., damping? })` and `set.damping` (2026-12-06, STE-3657, [RODS_DESIGN](RODS_DESIGN.md) §6
+  decision 8; source: branch `ste-3657-particle-damping` from `main` at `8cf22af`): an opt-in velocity damping rate
+  for the whole set, 1/s, default 0. It is [per-body velocity damping](#per-body-velocity-damping--2026-11-10-ste-3328)'s
+  linear rate for particles, matched in semantics, bounds and storage: each particle's incoming velocity decays by
+  `exp(-damping × dt)` once a step, in the built-in warm start before the inertial target; the rate is a number
+  whose f32 is finite and within [0, 1000], with a finite product with `dt` (`world.dt = ` checks damped sets too);
+  it is written to the particle slots' aux record (`A_LINEAR_DAMPING`, gravity scale 1, angular rate 0) with
+  `GpuSolver3D.setBodyAux`. No shader, layout, stride or binding is new or changed, so a World without the option
+  compiles and writes what it did; rate 0 takes no branch and steps bit for bit as no option. The name is a body's
+  (`damping`), a number where a body's is `{ linear, angular }`: a particle has no rotation. It is **not** the
+  `damping` of a distance, bending or tet element (β in seconds, on that element's own strain rate, which never
+  damps a swing): this one damps every motion, free fall and rigid swings included. A pinned particle (mass 0) is
+  not damped. The setter follows `set.friction`: checked as `addParticles` checks it, a throw changes nothing, it
+  throws on a removed set, and it applies from the next step. A removed set's slots go back to the default
+  record. Throws with a custom solve module (as body damping refuses). The snapshot fingerprint holds a rate above
+  0 (an undamped set's line is unchanged, so older snapshots restore as before). Limits: `World.describe` reports
+  a damped set as a gap (no scene spec field yet); the CPU reference has no velocity damping for bodies or
+  particles, so there is no reference comparison; one rate a set, not per particle.
+  `tests-gpu/particle-damping.gpu.test.ts`, M4 Max only: a free particle's speed within 0.004% of `2·exp(-t)` at
+  dt 1/60 and 1/240; a 16-segment pendulum rope's swing energy at rate 0.5/s over the same rope undamped is 0.371,
+  0.154 and 0.053 at 2, 4 and 6 s against `exp(-0.5 t)` = 0.368, 0.135, 0.050; the rope-field scene's swept and
+  ball-struck ropes at rate 1/s are at 0.045 m/s 8 s after the bar stops (undamped 3.07 m/s) once the bar is moved
+  out of their reach. Two stated bounds were missed and are recorded in the test's header and
+  [FINDINGS](FINDINGS.md) (2026-12-06).
 - `world.addDistanceConstraints(set, pairs, { stiffness, rest? })`, pairs `[i, j]` each or
   flat, or `world.addDistanceConstraints([[endA, endB], ...], options)` with ends `{ set, index }`,
   `{ body, anchor? }` (body-local) or `{ point }` (world), at least one end of each a particle.

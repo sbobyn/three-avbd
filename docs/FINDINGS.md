@@ -2,6 +2,43 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Particle damping (opt-in `addParticles({ damping })`): the body damping record already applies to particles; a swept rope field comes to rest at 1/s once the bar is out of reach; two stated bounds missed (STE-3657)
+
+**What it is.** docs/RODS_DESIGN.md §6 decision 8 asked whether the per-slot record rigid bodies use for damping
+applies to particles. It does: the built-in warm start reads it for every slot, particles included, so the option
+writes a body's linear rate (1/s) to the set's slots and nothing else changes. No shader is new or changed. Matched
+to `BodyOptions.damping.linear` (semantics, bounds, storage); not to the elements' Rayleigh `damping` (seconds).
+
+**How measured.** `tests-gpu/particle-damping.gpu.test.ts`, bounds in its header before each first run (commits
+`df98d2b`, then `829ac2e` for 2b and 5b). Headless Dawn on the M4 Max only. No timing.
+
+| | Stated | Measured | |
+| --- | --- | --- | --- |
+| 1. Free particle, 1/s, 2 s, dt 1/60 and 1/240 | within 1% of 2·exp(−t) | within 0.004% | held |
+| 2. Pendulum rope (16 segments), 0.5/s: energy over the undamped rope's, zero at straight rest length | within 20% of exp(−0.5 t) at 2, 4, 6 s | 0.348, 0.117, **−0.005** against 0.368, 0.135, 0.050 | 2 and 4 s held; **6 s missed** |
+| 2b. The same, zero at a rope hanging at rest (stated after 2's run) | the same | 0.371, 0.154, 0.053 | held |
+| 3. Rate 0: `damping: 0`, no option, and set then unset, 240 steps | bit for bit | identical | held |
+| 4. Setter, then a new set in the removed set's slot | 1% of decay; 1e-4 undamped | within | held |
+| 5. Rope field (256 ropes, bar, 3 balls) at 1/s: fastest particle 8 s after the bar parks | ≤ 0.5 m/s | 1.252, 0.419, **1.985** m/s at 2, 4, 8 s | **missed** |
+| 5b. The same with the bar moved 1.2 m on, out of reach (stated after 5's run) | ≤ 0.5 m/s | 0.770, 0.254, 0.045 m/s (undamped: 3.371, 3.494, 3.074) | held |
+
+**The two misses.**
+
+- *2 at 6 s* is the measure, not the decay: hard links sag slightly under the rope's weight, so a rope at rest reads
+  about 0.4 mJ below "straight at rest length", which is all the damped rope has left at 6 s. 2b takes the zero from
+  a rope at rest.
+- *5* is the scene, not the damping. With damping the swing is gone (no particle over 0.5 m/s from 4 to 6 s; fastest
+  0.13 m/s at 6 s). Then ropes of the last two columns, carried off by the bar and left draped over it where it
+  parks (0.68 m from the last column, inside a rope's reach), slide off between 7 and 9 s and fall at about 2 m/s.
+  At 3/s the same happens (1.42 m/s at 8 s). The rope-field page (PR #398) parks its bar there too.
+
+**Also seen** in the undamped rope: its swing energy fell from 22.2 to 8.9 mJ in 6 s with no damping asked for (the
+step's own losses at dt 1/120, 10 iterations), about 0.15/s. The undamped rope field's fastest particle falls far
+more slowly than that (3.37 to 3.07 m/s from 2 to 8 s); why was not looked into.
+
+**Not done.** No scene spec field (`World.describe` reports a damped set as a gap). No CPU reference (it has no
+velocity damping for bodies either). One rate a set. Not wired into a page.
+
 ## 2026-12-06 — Rope field on the public API: 131,072 rope segments hold their length and none are lost; the ropes do not come to rest (stated bound missed); step costs taken under load (STE-3657)
 
 **What was measured.** `examples/rope-field` (PR #398): ropes of 32 segments (5 cm, 0.05 kg/m, radius 12 mm), pinned at
