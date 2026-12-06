@@ -243,15 +243,6 @@ export class Solver implements SolverParams {
    */
   stickSlipLimit = Infinity;
   /**
-   * Stick depth limit (m; STE-3767, 2026-12-06), not in the demo, with stickByForce only: Infinity (the default) runs
-   * stickByForce as it is. A finite limit clears the bit, after the force test, while the contact is that deep or
-   * deeper at the step's end (−(C_n + α·C0_n) of the last iteration): a body caught deep inside another at a fast
-   * landing is pushed out with fresh anchors each step, as by default (docs/FINDINGS.md 2026-12-06 "Why
-   * `stickByForce` throws"). Manifold contacts (./manifold.ts) only. The GPU's counterpart is
-   * GpuSolverOptions.stickDepthLimit.
-   */
-  stickDepthLimit = Infinity;
-  /**
    * Carried round slip (STE-3767, 2026-12-05), not in the demo: false (the default) runs the code above, in which a round
    * pair (a capsule on either side) takes fresh anchors every step, so the slip friction let through in one step is
    * not recovered in the next and a capsule at rest on a slope creeps (0.70-0.75 mm per 600 steps on 6°, μ 0.6). Its

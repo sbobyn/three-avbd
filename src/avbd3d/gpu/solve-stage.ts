@@ -32,7 +32,7 @@ import { type SolveStability, stabilityParticlesWGSL, stabilityWGSL } from './wg
 import { type checkDeepContacts, deepContactsWGSL } from './wgsl-deep-contacts.ts';
 import { clashParallelWGSL } from './wgsl-clash-parallel.ts';
 import { stepStartArmsWGSL } from './wgsl-step-start-arms.ts';
-import { stickByForceSolveWGSL, stickDepthLimitWGSL, stickSlipLimitWGSL } from './wgsl-stick-by-force.ts';
+import { stickByForceSolveWGSL, stickSlipLimitWGSL } from './wgsl-stick-by-force.ts';
 import { DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-particles.ts';
 import { limitParticlesWGSL, limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { aeroParticlesWGSL } from './wgsl-aero.ts';
@@ -215,8 +215,6 @@ export interface SolveStageOptions {
   stickByForce?: boolean;
   /** With stickByForce: the slip limit `code` was made with (./wgsl-stick-by-force.ts stickSlipLimitWGSL), which the native-sensor variant gets too. Default none. */
   stickSlipLimit?: number;
-  /** With stickByForce: the depth limit `code` was made with (./wgsl-stick-by-force.ts stickDepthLimitWGSL), which the native-sensor variant gets too. Default none. */
-  stickDepthLimit?: number;
   /** Whether `code` was made with the gyroscopic midpoint predictor (./wgsl-gyroscopic-midpoint.ts), which the native-sensor variant gets too. Default false. */
   gyroscopicMidpoint?: boolean;
   /** The position-precision variant `code` was made with (./wgsl-position-precision.ts), which primalParticles and the native-sensor variant get too. Default none. */
@@ -292,7 +290,6 @@ export class SolveStage3D {
   private readonly frictionPenaltyReset: boolean;
   private readonly stickByForce: boolean;
   private readonly stickSlipLimit: number | undefined;
-  private readonly stickDepthLimit: number | undefined;
   private readonly gyroscopicMidpoint: boolean;
   private positionPrecision: PositionPrecision | null;
   private readonly stability: Readonly<SolveStability> | null;
@@ -323,7 +320,6 @@ export class SolveStage3D {
     this.frictionPenaltyReset = options.frictionPenaltyReset ?? false;
     this.stickByForce = options.stickByForce ?? false;
     this.stickSlipLimit = options.stickSlipLimit;
-    this.stickDepthLimit = options.stickDepthLimit;
     this.gyroscopicMidpoint = options.gyroscopicMidpoint ?? false;
     this.positionPrecision = options.positionPrecision ?? null;
     this.stability = options.stability ?? null;
@@ -443,7 +439,7 @@ export class SolveStage3D {
     const d = this.device;
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    const code = clashParallelWGSL(stickDepthLimitWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.stickDepthLimit), this.clashParallel);
+    const code = clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashParallel);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });

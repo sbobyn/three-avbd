@@ -368,6 +368,15 @@
 //              2 anywhere (unlike the slip limit's 14, 7, 2, 7, 9, 1). If 5 mm still throws in 3 or more of 20 the
 //              push-out is not where the option's difference is made, and the rule is withdrawn (its src change
 //              reverted).
+//
+// `brick7` outcome (2026-12-06, GPU, load 39-44). Runs of 20 with a brick over 40 mm: depth limit 50 mm 0; 20 mm 2 (190,
+// 176 mm); 10 mm 2 (125, 216); 5 mm 2 (41, 217); 2 mm 1 (56); 5 mm with the 3 mm slip limit 3 (224, 174, 236). "At most 1
+// at 5 mm and at 10 mm": MISSED (2 and 2). "0 of 20 at one of the depths": held, at 50 mm, the loosest, which 20 runs
+// cannot tell from the 2 of 20 beside it. "No rise of more than 2 as the depth falls": held. The depth limit takes the
+// option's 14 of 20 to 0-2, as the slip limit's best values do, and like them does not give the default's 0 of 20 at
+// any value that is not the draw: even stick by force confined to contacts under 2 mm deep throws once in 20. The rule
+// is WITHDRAWN: `stickDepthLimit` existed in commit 3689220 only (src/avbd3d/gpu/wgsl-stick-by-force.ts stickDepthLimitWGSL
+// and the reference's Solver.stickDepthLimit) and the commit after it restores src to main's; `brick7` runs only there.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -906,6 +915,7 @@ if (want('brick6') || want('brick7')) {
   const rules6: [string, object][] = [['default', {}], ['stickByForce', { stickByForce: true }], ...[10, 5, 3, 2, 1, 0.5].map((x): [string, object] => [`limit ${x} mm`, { stickByForce: true, stickSlipLimit: x / 1000 }])];
   const rules7: [string, object][] = [...[50, 20, 10, 5, 2].map((x): [string, object] => [`depth limit ${x} mm`, { stickByForce: true, stickDepthLimit: x / 1000 }]), ['depth limit 5 mm, slip limit 3 mm', { stickByForce: true, stickDepthLimit: 0.005, stickSlipLimit: 0.003 }]];
   const rules = [...(want('brick6') ? rules6 : []), ...(want('brick7') ? rules7 : [])];
+  if (want('brick7') && !('stickDepthLimit' in new Solver())) { console.log('brick7: stickDepthLimit was withdrawn (header); it exists in commit 3689220 only'); process.exit(0); }
   const opts = pyramidScene.options ?? {};
   const own = typeof pyramidScene.params === 'function' ? pyramidScene.params(opts) : pyramidScene.params;
   const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };

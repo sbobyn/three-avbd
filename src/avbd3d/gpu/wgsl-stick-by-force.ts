@@ -75,29 +75,6 @@ export function stickSlipLimitWGSL(code: string, limit: number | undefined): str
   );
 }
 
-/** The stick bit's write stickByForceSolveWGSL adds to the dual (above). */
-const HELD_KEY = '    contacts[c].key = (k.key & ~STICK_BIT) | select(0u, STICK_BIT, held);\n';
-
-/**
- * Stick depth limit (STE-3767, 2026-12-06; GpuSolverOptions.stickDepthLimit, the reference's Solver.stickDepthLimit): a
- * solve module made with stickByForce (`code`, through stickSlipLimitWGSL or not), its bit also clear while the
- * contact is `depth` metres or more deep (−(C_n + α·C0_n) of the dual's iteration). Why: a brick that lands at 10 m/s
- * is caught 130-180 mm inside the one below and pushed out over many steps; stick by force during that push-out
- * changes how the rows stand while the next ones land (docs/FINDINGS.md 2026-12-06 "Why `stickByForce` throws").
- * `depth` undefined: `code` itself, byte for byte. The limit is a constant of the module's text.
- */
-export function stickDepthLimitWGSL(code: string, depth: number | undefined): string {
-  if (depth === undefined) return code;
-  return rewrite(
-    code,
-    HELD_KEY,
-    '    // Stick depth limit (./wgsl-stick-by-force.ts): not stuck while the contact is that deep\n' +
-      `    contacts[c].key = (k.key & ~STICK_BIT) | select(0u, STICK_BIT, held && -(e.C.x + pc.alpha * k.c0x) < ${f32(depth)});\n`,
-    "the dual's stick write (stickByForce)",
-    'stickDepthLimitWGSL',
-  );
-}
-
 /** copyContacts' copy of a contact (./wgsl-collision.ts makeContactsTemplate). */
 const COPY_K = '    var k = prevContacts[prev.ids.z + i];\n';
 const COPY_K_FORCE =
