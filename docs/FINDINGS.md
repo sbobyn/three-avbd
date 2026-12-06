@@ -44,7 +44,7 @@ None lost in any pour.
   most of the depth back, but gives up speculative points wherever one point touches: 6 of 256 through at 80 m/s.
 - **`deepturn` gives up none where it matters.** A capsule in the pour passes the sweep test by its turn; a shot
   passes it by its speed. `deep`'s rule only under `minSpeed`: the shots are `plain`'s, and the depth is 1.62–1.77
-  cm, about 70% of the way from `plain` (2.07 mean) back to `off` (1.46).
+  cm (mean 1.69), about 60% of the way from `plain` (mean 2.07) back to `off` (mean 1.46); `deep` is about 75%.
 - **Why `deep` works is not isolated.** Keeping the touching point beside the open ones (`third`) does little, so it
   is the open points' presence, not the touching point's absence. Their idle stiffness (`inert`), their inherited
   force (`nolam`) and the touching point losing its inherited penalty (`follow`) each do little or nothing.
@@ -60,7 +60,7 @@ held. Z1 (`nolam` to 1.3–1.6 cm): missed. Z2: held. F1 (`follow` to at most 1.
 **For the lead.** The ruling's condition (the candidate works, then build it opt-in) is not met, so nothing is
 built. What could be built as an opt-in variant is `deepturn`: one rule in the capsule-triangle slot fill of the
 CCD geometry module, so `ccd` off and today's `ccd` would compile as they do. It touches capsules against meshes
-and heightfields only (ragdoll parts are boxes, compound pieces take another path), recovers about 70% of the
+and heightfields only (ragdoll parts are boxes, compound pieces take another path), recovers about 60% of the
 depth, and its mechanism is not understood. Not measured: capsules that are compound children.
 
 ## 2026-12-06 — `stickByForce` as a default: the Pyramid explained, what else changes, the cost; it throws bodies as they land, so not as it is; an opt-in `stickSlipLimit` removes most of that (STE-3767)
