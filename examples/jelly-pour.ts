@@ -20,8 +20,10 @@
 // 0 compiles the World's damping variant, a pause of a shader compile), as are solver iterations, opacity and the
 // colour range. Density, particle radius and contact margin are fixed at creation and apply on Pour again, which
 // rebuilds the World. At the defaults the scene is given no option at all.
-// A live material change writes three words a tet (135 a cube) and one a particle to the GPU queue: about 200,000
-// small writes for 512 cubes each frame a slider moves. Its cost is not measured.
+// A live material change is one buffer write a cube for its tets and one small compute pass a cube for its
+// friction: about 1,000 queue calls for 512 cubes each frame a slider moves, measured headless at 38 to 108 ms an
+// application on an M4 Max under load (tests-gpu/tet-setters-writes.gpu.test.ts), so a drag at 512 cubes may still
+// drop frames; not measured in a browser.
 // A wave is placed after a readback of where the cubes are (the only readback: none is made to draw).
 //
 // NOT CHECKED IN A BROWSER. This page was written and changed with no browser, dev server, screenshot or renderer
