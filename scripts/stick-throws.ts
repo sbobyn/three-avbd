@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -27,9 +27,42 @@
 //              least 4 (the 976 J event is one of #360's spin-ups, which stepStartArms removes; about 65%). The
 //              page with the 3 mm limit: none thrown in any pour; moving count within 30% of the page's in at least
 //              4 of 5. Nothing lost under any setting.
+//
+// Added 2026-12-06 while `compounds` ran, before `bridge` ran:
+//   bridge     why the option throws, in the CPU reference: the Bridge (src/avbd3d/ref/scenes.ts; #386: 3 boxes off
+//              the deck in 14 of 20 runs with the option, none by default, none at 50 iterations), run 0 (as built),
+//              default and option, 1,200 steps.
+//              The measure: friction's work. For every contact, every step, the tangential rows' work on the pair,
+//              W = −(λ_1 ΔC_1 + λ_2 ΔC_2), where λ is the step's final force and ΔC the anchors' relative move
+//              along the tangents over the step (world anchors at the step's end minus at its start, the poses
+//              saved by this script). Coulomb friction only takes energy from relative sliding: W ≤ 0. W > 0 is a
+//              contact pushing its bodies along the way they slide: a spring paying back, which friction cannot do.
+//              Per contact-step also: whether its anchors were kept (the bit set at the step's start), the kept
+//              offset |C0_t|, the tangential penalty, λ_n, |λ_t| / (μ|λ_n|) (1 is the cone clamp), and its age (steps
+//              since its feature key appeared in its manifold).
+//              Readouts per rule: the sum of positive W and of negative W over 0-300, 300-600, 600-1,200; the
+//              positive W split by kept / fresh and by age under 30 / from 30; the ten contact-steps with the
+//              largest W, in full. Each box's mechanical energy (kinetic + m g z) per step: the ten largest
+//              one-step gains. For each box that ends under z 3 with the option: the last step it has a loaded
+//              contact, the positive W it took part in over the 120 steps before, and its largest such contact-step.
+//              The hypothesis to test: a contact that stuck by force during a landing keeps anchors from a moment
+//              when the bodies were still moving; the offset is paid back as a spring push when the normal force
+//              rises (the cone, μ|λ_n|, is what bounds it).
+//              Predicted (about 55% that the hypothesis is the cause): the option's positive W over 0-1,200 is at
+//              least 5× the default's; at least 80% of the option's positive W is on kept anchors with an offset
+//              over 1 mm; at least 7 of its ten largest are on contacts under 30 steps old, and in at least 7 the
+//              force is inside the cone (ratio under 0.99: the clamp is not what applies); each fallen box takes
+//              part in a contact-step of at least 0.5 J of positive W in the 120 steps before it leaves (0.5 J is a
+//              1 kg box at 1 m/s). If instead the positive W is small beside the boxes' energy gains (under a tenth
+//              of the ten largest gains), the cause is elsewhere (the normal rows, or the planks' joints) and this
+//              part says so.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { Manifold } from '../src/avbd3d/ref/manifold.ts';
+import { rotate, transform, vec3 } from '../src/avbd3d/ref/math.ts';
+import { sceneByName } from '../src/avbd3d/ref/scenes.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 import { execSync } from 'node:child_process';
@@ -40,8 +73,9 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-if (skip || !device) { console.log(`skipped: ${skip}`); process.exit(0); }
-const gpu = device;
+const gpuParts = ['compounds'];
+if ((parts.length === 0 || parts.some((p) => gpuParts.includes(p))) && (skip || !device)) { console.log(`skipped: ${skip}`); process.exit(0); }
+const gpu = device!;
 
 /** A body record's kinetic energy (½ m v² + ½ ω·Iω in the principal frame), linear speed and angular speed. */
 function record(b: Float32Array, i: number) {
@@ -115,6 +149,97 @@ if (want('compounds')) {
     console.log(`\n### compounds, ${setting.name} (${load()})`);
     console.log(rows.join('\n'));
     console.log(`  summary: pours with a thrown compound ${sum.thrown.filter((x) => x > 0).length} of 5 (${sum.thrown.join(', ')}); largest KE sample ${sum.most.map(e).join(', ')} J; fastest ${sum.fastest.map((x) => f(x, 2)).join(', ')} m/s; largest spin ${sum.spin.map((x) => f(x, 1)).join(', ')} rad/s; lost ${sum.lost.join(', ')}; moving ${sum.moving.join(', ')}`);
+  }
+}
+
+// ---- friction's work in the reference (stated in the header before its run) ----------------------------------------------
+
+type Row = { step: number; a: number; b: number; feature: number; kept: boolean; offset: number; pen: number; ln: number; ratio: number; age: number; w: number };
+
+/** One reference run with every contact-step's tangential work on its pair, and every body's mechanical energy a step. */
+function workRun(build: (s: Solver) => void, set: (s: Solver) => void, steps: number, g: number) {
+  const s = new Solver();
+  build(s);
+  set(s);
+  const index = new Map(s.bodies.map((b, i) => [b, i] as const));
+  const rows: Row[] = [];
+  const stuck = new Map<string, boolean>(), born = new Map<string, number>();
+  const energy: number[][] = [], loaded: number[] = s.bodies.map(() => 0);
+  const xA = vec3(), xB = vec3();
+  const mech = () => s.bodies.map((b) => {
+    if (!(b.mass > 0)) return 0;
+    const q = b.positionAng, w = rotate(vec3(), [-q[0], -q[1], -q[2], q[3]], b.velocityAng);
+    return 0.5 * b.mass * (b.velocityLin[0] ** 2 + b.velocityLin[1] ** 2 + b.velocityLin[2] ** 2) + 0.5 * (b.moment[0] * w[0] * w[0] + b.moment[1] * w[1] * w[1] + b.moment[2] * w[2] * w[2]) + b.mass * g * b.positionLin[2];
+  });
+  energy.push(mech());
+  for (let step = 1; step <= steps; step++) {
+    const start = s.bodies.map((b) => ({ p: [...b.positionLin], q: [...b.positionAng] }));
+    s.step();
+    const seen = new Set<string>();
+    for (const m of s.forces) {
+      if (!(m instanceof Manifold)) continue;
+      const a = index.get(m.bodyA!)!, b = index.get(m.bodyB)!, n = m.basis;
+      for (const c of m.contacts) {
+        const key = `${a}:${b}:${c.feature}`;
+        seen.add(key);
+        if (!born.has(key)) born.set(key, step);
+        const kept = stuck.get(key) === true;
+        // The anchors' relative move over the step along the tangents
+        const d = [0, 0, 0];
+        for (const [sign, pose] of [[1, null], [-1, start]] as const) {
+          transform(xA, pose ? pose[a].p : m.bodyA!.positionLin, pose ? pose[a].q : m.bodyA!.positionAng, c.rA);
+          transform(xB, pose ? pose[b].p : m.bodyB.positionLin, pose ? pose[b].q : m.bodyB.positionAng, c.rB);
+          for (let k = 0; k < 3; k++) d[k] += sign * (xA[k] - xB[k]);
+        }
+        const d1 = n[3] * d[0] + n[4] * d[1] + n[5] * d[2], d2 = n[6] * d[0] + n[7] * d[1] + n[8] * d[2];
+        const lt = Math.hypot(c.lambda[1], c.lambda[2]), bound = m.friction * Math.abs(c.lambda[0]);
+        if (c.lambda[0] < 0) { loaded[a] = step; loaded[b] = step; }
+        rows.push({ step, a, b, feature: c.feature, kept, offset: Math.hypot(c.C0[1], c.C0[2]), pen: Math.max(c.penalty[1], c.penalty[2]), ln: c.lambda[0], ratio: bound > 0 ? lt / bound : NaN, age: step - born.get(key)!, w: -(c.lambda[1] * d1 + c.lambda[2] * d2) });
+        stuck.set(key, c.stick);
+      }
+    }
+    for (const key of [...stuck.keys()]) if (!seen.has(key)) { stuck.delete(key); born.delete(key); }
+    energy.push(mech());
+  }
+  return { s, rows, energy, loaded };
+}
+
+if (want('bridge')) {
+  const STEPS = 1200, G = 10;
+  const scene = sceneByName('Bridge');
+  const probe = new Solver();
+  scene.build(probe);
+  const name = (i: number) => (probe.bodies[i].mass > 0 ? (probe.bodies[i].size[1] > 2 ? `plank ${i}` : `box ${i}`) : (probe.bodies[i].size[1] > 2 && probe.bodies[i].size[0] < 2 ? `end plank ${i}` : `ground ${i}`));
+  const show = (r: Row) => `step ${r.step}, ${name(r.a)} on ${name(r.b)}: W ${f(r.w, 4)} J; anchors ${r.kept ? 'kept' : 'fresh'}, offset ${f(r.offset * 1000, 2)} mm, age ${r.age}, λ_n ${f(r.ln, 2)}, |λ_t| / cone ${f(r.ratio, 3)}, tangential penalty ${e(r.pen)}`;
+  console.log(`bridge, CPU reference, run 0, ${STEPS} steps, gravity ${-probe.gravity} (mechanical energy uses g ${G})`);
+  const fallen: number[] = [];
+  for (const on of [false, true]) {
+    const { s, rows, energy, loaded } = workRun((x) => scene.build(x), (x) => { x.stickByForce = on; }, STEPS, G);
+    const label = on ? 'stickByForce' : 'default';
+    const sum = (rs: Row[]) => rs.reduce((t, r) => t + r.w, 0);
+    const pos = rows.filter((r) => r.w > 0), neg = rows.filter((r) => r.w < 0);
+    const win = (rs: Row[], lo: number, hi: number) => sum(rs.filter((r) => r.step > lo && r.step <= hi));
+    console.log(`\n### bridge, ${label}: contact-steps ${rows.length}, kept ${rows.filter((r) => r.kept).length}`);
+    console.log(`  positive W: ${f(sum(pos), 3)} J (0-300 ${f(win(pos, 0, 300), 3)}, 300-600 ${f(win(pos, 300, 600), 3)}, 600-1,200 ${f(win(pos, 600, 1200), 3)}); negative W: ${f(sum(neg), 3)} J (${f(win(neg, 0, 300), 3)}, ${f(win(neg, 300, 600), 3)}, ${f(win(neg, 600, 1200), 3)})`);
+    console.log(`  positive W on kept anchors ${f(sum(pos.filter((r) => r.kept)), 3)} J (with an offset over 1 mm ${f(sum(pos.filter((r) => r.kept && r.offset > 1e-3)), 3)}), on fresh ${f(sum(pos.filter((r) => !r.kept)), 3)}; on contacts under 30 steps old ${f(sum(pos.filter((r) => r.age < 30)), 3)}, from 30 ${f(sum(pos.filter((r) => r.age >= 30)), 3)}; inside the cone (ratio under 0.99) ${f(sum(pos.filter((r) => r.ratio < 0.99)), 3)}`);
+    const top = [...pos].sort((x, y) => y.w - x.w).slice(0, 10);
+    console.log(`  the ten largest W:\n${top.map((r) => `    ${show(r)}`).join('\n')}`);
+    const gains: { step: number; body: number; gain: number }[] = [];
+    for (let k = 1; k < energy.length; k++) energy[k].forEach((x, i) => { if (s.bodies[i].mass > 0 && s.bodies[i].size[1] <= 2) gains.push({ step: k, body: i, gain: x - energy[k - 1][i] }); });
+    gains.sort((x, y) => y.gain - x.gain);
+    console.log(`  boxes' ten largest one-step gains of mechanical energy: ${gains.slice(0, 10).map((x) => `${name(x.body)} step ${x.step} ${f(x.gain, 3)} J`).join('; ')}`);
+    const down = s.bodies.map((b, i) => (b.mass > 0 && b.positionLin[2] < 3 ? i : -1)).filter((i) => i >= 0);
+    console.log(`  bodies under z 3 at ${STEPS}: ${down.length ? down.map(name).join(', ') : 'none'}`);
+    if (on) fallen.push(...down);
+    for (const i of on ? down : fallen) {
+      // The last step it rests on the deck's bodies: a loaded contact with a plank or a box, not the ground
+      let last = 0;
+      for (const r of rows) if ((r.a === i || r.b === i) && r.ln < 0 && probe.bodies[r.a].mass > 0 && probe.bodies[r.b].mass > 0 && r.step > last) last = r.step;
+      const mine = pos.filter((r) => (r.a === i || r.b === i) && r.step > last - 120 && r.step <= last);
+      const most = [...mine].sort((x, y) => y.w - x.w)[0];
+      const gain = gains.filter((x) => x.body === i && x.step > last - 120 && x.step <= last)[0];
+      console.log(`  ${name(i)}${on ? '' : ' (fallen with the option)'}: last loaded contact with a plank or box at step ${last} (any body: ${loaded[i]}); positive W it took part in over the 120 steps before: ${f(sum(mine), 3)} J; its largest: ${most ? show(most) : 'none'}; its largest one-step energy gain there: ${gain ? `step ${gain.step} ${f(gain.gain, 3)} J` : 'none'}`);
+    }
   }
 }
 
