@@ -1,0 +1,356 @@
+// STE-3760, the lead's ruling of 2026-12-06, trace (c): tests-gpu/heightfield-capsule.gpu.test.ts:699. 4,096 capsules
+// dropped on a 513² heightfield and on the same surface as a static mesh; the test bounds the heightfield's 99th
+// percentile depth (how far a capsule is inside its resting line at 10 s) at the mesh's + 2 mm. Old default: 1.32 cm
+// against 1.44 cm. New default: 2.21 cm against 1.99 cm, 2.2 mm over. Measurement only: no solver change, no edit to
+// the test. Headless Dawn on the M4 Max only; depths and speeds, no timings. No M1 or GTX 1080 figures.
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts
+//
+// The scene, its depth measure and their helpers are copied from the test as it is at this commit (its lines 17-37,
+// 56-68, 76-91, 93, 96-116 and 600-670); the copy of terrainPour takes World options and also returns each capsule's
+// depth, speed and whether it passes the solver's sweep test at the 10 s read.
+// Runs: `ccd: false` and the default, on the heightfield and on the mesh, unperturbed and with gravity's y scaled by
+// 1 + k × 1e-6 (k = 1..4): the 99th and 99.9th percentiles, the deepest, the lost, and heightfield less mesh.
+// Predictions (stated before the first run, 2026-12-06):
+//   C1 the unperturbed runs reproduce the test's figures (1.32 and 1.44 cm; 2.21 and 1.99 cm).
+//   C2 the shift is real and on both surfaces: the default's 99th percentile is above `ccd: false`'s in at least 4 of
+//      the 5 pairs on the heightfield and in at least 4 of 5 on the mesh.
+//   C3 the test's bound is inside the spread: heightfield less mesh at the 99th percentile changes sign, or ranges
+//      over more than 2 mm, across the 5 runs of each setting.
+//   C4 (a guess at the mechanism) a capsule rolling down a slope passes the sweep test well under 4.8 m/s (its test
+//      is |v| + |ω| × 0.5 m, 3.5 |v| for a capsule of radius 0.2 rolling about its axis), and a padded capsule rides
+//      deeper: in the default, capsules passing the sweep test at 10 s are at least 3 times as common past the 99th
+//      percentile as among all capsules. If they are no more common there, the depth is not the pad's.
+//
+// Part `dose` (added 2026-12-06 after the first run: C1, C2 and C3 held; C4 held for the default at 3.1 times, and
+// `ccd: false` showed 2.6 times for capsules that would pass, so fast capsules are deep either way and C4 does not
+// separate the pad from the speed):
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts dose
+//
+// The guess: a padded capsule in a closed contact carries CCD_IMPACT_BIT, so its contact starts the next step with
+// no warm start (wgsl-ccd.ts), and a capsule rolling downhill is padded step after step. `ccd: false`,
+// `ccd: { minSpeed }` at 1.2, 2.4, 4.8 (the default's), 9.6, 19.2 and 1000 m/s, k = 0..2, both surfaces; and the share
+// past 2 cm among capsules that pass the 4.8 m/s sweep test at 10 s against the rest.
+// Predictions (stated before the first run of this part, 2026-12-06):
+//   D1 minSpeed 1000 gives `ccd: false`'s figures exactly at each k (CCD's modules are in, and never act).
+//   D2 the mean 99th percentile over the 3 runs does not rise from one minSpeed to the next larger, on each surface,
+//      and at 19.2 it is inside `ccd: false`'s range of the first run (1.32-1.63 cm heightfield, 1.38-1.45 cm mesh).
+//   D3 the depth is the padded capsules': among capsules passing the 4.8 m/s test at 10 s, the share past 2 cm at
+//      minSpeed 4.8 is at least twice `ccd: false`'s; among the rest the two shares are within a factor of 1.5.
+// Note (2026-12-06, after the run): the `dose` lines print "passing the 4.8 m/s test", but the copy of terrainPour
+// classifies by the World's own minSpeed, so in each minSpeed arm the split is by that arm's threshold (4.8 only for
+// `ccd: false` and minSpeed 4.8, which is all D3 uses). The printed label is wrong for the other arms; not rerun.
+//
+// (2026-12-06, on main for part `variants`: main refuses `ccd: false`, so the arms named so are a World made without
+// `ccd`, which is CCD off there. The earlier parts' figures were measured on #384's branch.)
+//
+// Part `variants` (2026-12-06, the lead's ruling on #384: test the candidate by a script-only override first). The
+// override rewrites the geometry contacts module's text as the device compiles it (createShaderModule is wrapped here;
+// nothing in src changes). `ccd: true` throughout, on main, where `ccd` is still opt-in.
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts variants
+//
+//   plain    no override.
+//   warm     a padded closed contact keeps its warm start: CCD_IMPACT_BIT is still set and never acted on.
+//   anchors  a speculative manifold's contacts pin static-friction anchors again (the other thing a padded pair loses).
+//   both     warm and anchors.
+//   first    the candidate fix: the bit marks a closed padded contact only in the step it closes (its matched
+//            contact of the step before was open, or there was none), so a contact that stays closed keeps its warm
+//            start from its second step on.
+// Each: the capsule pour on both surfaces, k = 0..2 (99th percentile, lost), and the landing protection the bit was
+// made for (tests-gpu/ccd-rebound.gpu.test.ts's shot, copied, into its static mesh wall, with gravity: a box and a
+// hull cube at density 1 at 50, 100 and 200 m/s and density 1000 at 50 m/s; the fastest any moves back out in the
+// 12 steps after it stops, the test's bound 0.1 m/s).
+// Predictions (stated before the first run of this part, 2026-12-06):
+//   V1 `warm` brings the 99th percentile back inside `ccd: false`'s 1.3-1.6 cm on both surfaces in all 3 runs, none lost.
+//   V2 `anchors` alone does not: at least 1.9 cm in all 3 runs on both surfaces.
+//   V3 `warm` loses the landing protection: at least one shot moves back out faster than 0.1 m/s (the dense one, over
+//      1 m/s); `plain` has none.
+//   V4 `first` does both: 1.3-1.6 cm on both surfaces in all 3 runs, none lost, and no shot back out faster than 0.1 m/s.
+
+import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
+import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
+import { random } from '../tests/helpers/meshes.ts';
+import { device, skip } from '../tests-gpu/device.ts';
+
+if (skip || !device) {
+  console.log(`skipped: ${skip}`);
+  process.exit(0);
+}
+const gpu = device;
+
+// ---- Copied from tests-gpu/heightfield-capsule.gpu.test.ts ---------------------------------------------------------------
+
+
+type V = ArrayLike<number>;
+const sub = (a: V, b: V): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a: V, b: V): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const scale = (a: V, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a: V, b: V) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: V, b: V): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a: V) => Math.hypot(a[0], a[1], a[2]);
+const unit = (a: V): Vec3 => scale(a, 1 / norm(a));
+const angle = (a: V, b: V) => Math.acos(Math.min(1, Math.max(-1, dot(a, b) / (norm(a) * norm(b)))));
+const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+/** v turned by unit quaternion q (x, y, z, w), and by its inverse. */
+const turn = (q: V, v: V): Vec3 => {
+  const t = scale(cross(q, v), 2);
+  return add(add(v, scale(t, q[3])), cross(q, t));
+};
+const unturn = (q: V, v: V): Vec3 => turn([-q[0], -q[1], -q[2], q[3]], v);
+const axisAngle = (axis: V, a: number): Quat => {
+  const u = unit(axis);
+  return [u[0] * Math.sin(a / 2), u[1] * Math.sin(a / 2), u[2] * Math.sin(a / 2), Math.cos(a / 2)];
+};
+const MARGIN = 0.01;
+const steps = (world: World, n: number) => {
+  for (let k = 0; k < n; k++) world.step();
+};
+
+/** Heights on a rows × columns grid of `size` from a function of the sample's own-frame x and z. */
+function grid(rows: number, columns: number, size: [number, number], height: (x: number, z: number) => number): number[] {
+  return Array.from({ length: rows * columns }, (_, s) => {
+    const i = Math.floor(s / columns), j = s % columns;
+    return height((j / (columns - 1) - 0.5) * size[0], (i / (rows - 1) - 0.5) * size[1]);
+  });
+}
+
+const corner = (hf: Heightfield, [i, j]: [number, number]): Vec3 => [hf.xs[j], hf.local[i * hf.columns + j], hf.zs[i]];
+
+/** Local y of the surface under (x, z) (local), or null over a hole or off the grid. */
+function surfaceY(hf: Heightfield, x: number, z: number): number | null {
+  const u = (x - hf.xs[0]) / hf.cell[0], v = (z - hf.zs[0]) / hf.cell[1];
+  const j = Math.min(Math.max(Math.floor(u), 0), hf.columns - 2), i = Math.min(Math.max(Math.floor(v), 0), hf.rows - 2);
+  if (u < 0 || v < 0 || u > hf.columns - 1 || v > hf.rows - 1 || !heightfieldSolid(hf, i, j)) return null;
+  const fu = u - j, fv = v - i;
+  const t = 2 * (i * (hf.columns - 1) + j) + (fu >= fv ? 0 : 1);
+  const [a, b, c] = heightfieldCorners(hf, t).map((k) => corner(hf, k));
+  const n = cross(sub(b, a), sub(c, a));
+  return a[1] - (n[0] * (x - a[0]) + n[2] * (z - a[2])) / n[1];
+}
+
+// --- The oracle (f64): WC-5's capsule-triangle rules (wgsl-geometry.ts CAPSULE_TRIANGLE_WGSL), as written out in
+// capsule-mesh.gpu.test.ts, over the heightfield's triangles -------------------------------------------------------
+const FACE = 1, EDGE_0 = 2, VERTEX_0 = 5, SECOND_END = 8;
+/** Closest point of triangle abc to p and its region (Ericson 5.1.5, in f64). */
+function closest(p: V, a: V, b: V, c: V): [Vec3, number] {
+  const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
+  const d1 = dot(ab, ap), d2 = dot(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return [[a[0], a[1], a[2]], VERTEX_0];
+  const bp = sub(p, b);
+  const d3 = dot(ab, bp), d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return [[b[0], b[1], b[2]], VERTEX_0 + 1];
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return [add(a, scale(ab, d1 / (d1 - d3))), EDGE_0];
+  const cp = sub(p, c);
+  const d5 = dot(ab, cp), d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return [[c[0], c[1], c[2]], VERTEX_0 + 2];
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return [add(a, scale(ac, d2 / (d2 - d6))), EDGE_0 + 2];
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return [add(b, scale(sub(c, b), (d4 - d3) / (d4 - d3 + (d5 - d6)))), EDGE_0 + 1];
+  const den = 1 / (va + vb + vc);
+  return [add(a, add(scale(ab, vb * den), scale(ac, vc * den))), FACE];
+}
+
+
+/** Distance (f64) from local point p to the triangles of the cells within two of it, negative below the surface. */
+function surfaceDistance(hf: Heightfield, p: Vec3): number {
+  const s = surfaceY(hf, p[0], p[2]);
+  if (s === null) return Infinity;
+  const j0 = Math.floor((p[0] - hf.xs[0]) / hf.cell[0]), i0 = Math.floor((p[2] - hf.zs[0]) / hf.cell[1]);
+  let best = Infinity;
+  for (let i = Math.max(0, i0 - 2); i <= Math.min(hf.rows - 2, i0 + 2); i++) for (let j = Math.max(0, j0 - 2); j <= Math.min(hf.columns - 2, j0 + 2); j++) {
+    for (const t of [2 * (i * (hf.columns - 1) + j), 2 * (i * (hf.columns - 1) + j) + 1]) {
+      const [a, b, c] = heightfieldCorners(hf, t).map((k) => corner(hf, k));
+      best = Math.min(best, norm(sub(p, closest(p, a, b, c)[0])));
+    }
+  }
+  return p[1] < s ? -best : best;
+}
+
+async function terrainPour(device: GPUDevice, as: 'heightfield' | 'mesh', extra: Partial<WorldOptions>) {
+  const N = 4096;
+  const rows = 513, columns = 513, size: [number, number] = [256, 256];
+  const heights = grid(rows, columns, size, (x, z) => 2 * Math.sin(x / 9) * Math.cos(z / 13) + 0.3 * Math.sin(x / 1.7 + z / 2.3));
+  const hf = prepareHeightfield({ heights, rows, columns, size });
+  const world = await World.create({ device, maxBodies: N + 4, ...extra });
+  try {
+    if (as === 'heightfield') world.addHeightfield({ heights, rows, columns, size, friction: 0.5 });
+    else world.addStaticMesh(heightfieldTriangles(hf), { friction: 0.5 });
+    const rand = random(37);
+    const r = 0.2, h = 0.3;
+    const capsules: Body[] = [];
+    for (let k = 0; k < N; k++) {
+      const x = -120 + 240 * ((k % 64) + 0.5 * rand()) / 64, z = -120 + 240 * (Math.floor(k / 64) + 0.5 * rand()) / 64;
+      const y = surfaceY(hf, x, z)! + hf.center[1];
+      const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], Math.PI * rand());
+      capsules.push(world.addCapsule({ radius: r, halfLength: h, position: [x, y + 1 + rand(), z], rotation, velocity: [rand() - 0.5, 0, rand() - 0.5], friction: 0.5 })!);
+    }
+    // Lost: not finite, or a centre below the surface under it by more than the one-sided thickness (min(r, 10 cm))
+    // at any read. Deepest at the end: how far a capsule's segment (9 points) is inside its resting line (r - margin
+    // from the triangles)
+    const lost = new Set<Body>();
+    let deepest = 0;
+    const depths: number[] = [];
+    const perCapsule: { depth: number; speed: number; sweeps: boolean }[] = [];
+    const minSpeed = world.ccd?.minSpeed ?? 4.8;
+    for (let k = 0; k < 6; k++) {
+      steps(world, 100);
+      await world.read();
+      for (const b of capsules) {
+        const [x, y, z] = b.position;
+        const s = surfaceY(hf, x, z);
+        if (![x, y, z].every(Number.isFinite) || (s !== null && y - hf.center[1] < s - 0.1)) lost.add(b);
+        if (k < 5 || s === null) continue;
+        const u = turn(b.rotation, [0, 1, 0]);
+        let mine = -Infinity;
+        for (let i = 0; i <= 8; i++) {
+          const p = add(sub(b.position, [0, hf.center[1], 0]), scale(u, h * (i / 4 - 1)));
+          mine = Math.max(mine, r - MARGIN - surfaceDistance(hf, p));
+        }
+        depths.push(mine);
+        // The solver's sweep test (wgsl-ccd.ts ccdMoverTo) at this read; the capsule's bounding radius is h + r
+        const v = norm(b.velocity), w = norm(b.angularVelocity) * (h + r);
+        perCapsule.push({ depth: mine, speed: v, sweeps: v > minSpeed || (w > 0 && v + w > minSpeed) });
+        deepest = Math.max(deepest, mine);
+      }
+    }
+    await device.queue.onSubmittedWorkDone();
+    const t1 = performance.now();
+    steps(world, 200);
+    await device.queue.onSubmittedWorkDone();
+    const ms = (performance.now() - t1) / 200;
+    const counters = await world.solver.readCounters();
+    const storage = await world.readContactStorage();
+    depths.sort((a, b) => a - b);
+    const percentiles = [0.5, 0.99, 0.999].map((f) => depths[Math.floor(f * depths.length)]);
+    return { rows: perCapsule, lost: lost.size, deepest, percentiles, past2cm: depths.filter((x) => x > 0.02).length, ms, counters, overflowSteps: storage.overflowSteps, heldSteps: storage.heldSteps };
+  } finally {
+    world.destroy();
+  }
+}
+
+// (Copied with their neighbours, not used here)
+void [angle, clamp, unturn, SECOND_END];
+
+// ---- The runs ----------------------------------------------------------------------------------------------------------
+
+const cm = (x: number) => `${(100 * x).toFixed(2)}`;
+if (process.argv[2] === 'variants') {
+  const { gridMesh } = await import('../tests/helpers/meshes.ts');
+  const IMPACT_LAM = '      lam = select(prev.lam, vec3f(0.0), (prev.key & 0x40000000u) != 0u);\n';
+  const ANCHORS = 'if (stick != 0u && !speculative && (key & SDF_ROLLING_BIT) == 0u) {';
+  const KEY = 'select(0u, 0x40000000u, speculative && dot(basis[0], d) <= 0.0 && (key & SDF_ROLLING_BIT) == 0u)';
+  const J = '    var j = -1;\n';
+  type Variant = 'plain' | 'warm' | 'anchors' | 'both' | 'first';
+  let variant: Variant = 'plain';
+  const applied: Record<string, number> = {};
+  const real = gpu.createShaderModule.bind(gpu);
+  gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
+    let code = d.code;
+    if (variant !== 'plain' && code.includes(KEY)) {
+      const swap = (from: string, to: string) => {
+        if (code.split(from).length !== 2) throw new Error(`variants: ${JSON.stringify(from)} is not there once in ${d.label}`);
+        code = code.replace(from, to);
+      };
+      if (variant === 'warm' || variant === 'both') swap(IMPACT_LAM, '      lam = prev.lam;\n');
+      if (variant === 'anchors' || variant === 'both') swap(ANCHORS, 'if (stick != 0u && (key & SDF_ROLLING_BIT) == 0u) {');
+      if (variant === 'first') {
+        swap(J, J + '    var ccdWasClosed = false;\n');
+        swap(IMPACT_LAM, IMPACT_LAM + '      ccdWasClosed = prev.c0x <= params.contactMargin;\n');
+        swap(KEY, KEY.replace('speculative &&', 'speculative && !ccdWasClosed &&'));
+      }
+      applied[`${variant}: ${d.label}`] = (applied[`${variant}: ${d.label}`] ?? 0) + 1;
+    }
+    return real({ ...d, code });
+  };
+  // Copied from tests-gpu/ccd-rebound.gpu.test.ts (its lines 25-49), the mesh wall with gravity only
+  const R = 0.05, S = Math.SQRT1_2, DT = 1 / 60;
+  const CUBE: number[] = [];
+  for (let k = 0; k < 8; k++) CUBE.push(k & 1 ? R : -R, k & 2 ? R : -R, k & 4 ? R : -R);
+  const shot = async (kind: 'box' | 'hull', speed: number, density: number) => {
+    const world = await World.create({ device: gpu, maxBodies: 8, ccd: true });
+    try {
+      world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
+      world.addStaticMesh(gridMesh(4, 4, 1), { position: [0, 2, 0], rotation: [0, 0, -S, S] as Quat });
+      const common = { position: [2 + 0.5 * speed * DT, 2, 0] as Vec3, velocity: [-speed, 0, 0] as Vec3, density };
+      const b: Body = kind === 'box' ? world.addBox({ size: [2 * R, 2 * R, 2 * R], ...common })! : world.addHull({ points: CUBE, ...common })!;
+      let hit = 0, passed = false, rebound = 0;
+      for (let s = 1; hit === 0 ? s <= 12 : s <= hit + 12; s++) {
+        world.step();
+        await world.read();
+        if (b.position[0] < 0) passed = true;
+        if (hit === 0 && !passed && Math.abs(b.velocity[0]) < 0.1 * speed) hit = s;
+        if (hit > 0) rebound = Math.max(rebound, b.velocity[0]);
+      }
+      return { hit, passed, rebound };
+    } finally {
+      world.destroy();
+    }
+  };
+  for (const v of ['plain', 'warm', 'anchors', 'both', 'first'] as Variant[]) {
+    variant = v;
+    const field: string[] = [], mesh: string[] = [];
+    let lost = 0;
+    for (let k = 0; k <= 2; k++) {
+      const g = k ? { gravity: [0, -9.81 * (1 + k * 1e-6), 0] as Vec3 } : {};
+      const f = await terrainPour(gpu, 'heightfield', { ccd: true, ...g }), m = await terrainPour(gpu, 'mesh', { ccd: true, ...g });
+      field.push(`${cm(f.percentiles[1])} (${f.past2cm})`);
+      mesh.push(`${cm(m.percentiles[1])} (${m.past2cm})`);
+      lost += f.lost + m.lost;
+    }
+    const shots: string[] = [];
+    let worst = 0, failed = 0;
+    for (const kind of ['box', 'hull'] as const) for (const [density, speed] of [[1, 50], [1, 100], [1, 200], [1000, 50]]) {
+      const r = await shot(kind, speed, density);
+      worst = Math.max(worst, r.rebound);
+      if (r.hit === 0 || r.passed || r.rebound >= 0.1) failed++;
+      shots.push(`${kind}/${density}/${speed} ${r.rebound.toFixed(3)}${r.hit === 0 ? ' (never stopped)' : ''}${r.passed ? ' (passed)' : ''}`);
+    }
+    console.log(`${v}: 99th percentile cm (past 2 cm), k = 0-2: heightfield ${field.join(', ')}; mesh ${mesh.join(', ')}; lost ${lost}; mesh-wall shots: fastest back out ${worst.toFixed(3)} m/s, ${failed} of 8 past the test's bound (${shots.join(', ')})`);
+  }
+  console.log(`modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
+  process.exit(0);
+}
+if (process.argv[2] === 'dose') {
+  const arms: [string, Partial<WorldOptions>][] = [['ccd: false', {}], ...[1.2, 2.4, 4.8, 9.6, 19.2, 1000].map((m) => [`minSpeed ${m}`, { ccd: { minSpeed: m } }] as [string, Partial<WorldOptions>])];
+  for (const [name, extra] of arms) {
+    const p99: number[][] = [[], []];
+    const past = [[0, 0], [0, 0]]; // [passing the 4.8 m/s test, the rest] × [past 2 cm, all]
+    for (let k = 0; k <= 2; k++) {
+      const g = k ? { gravity: [0, -9.81 * (1 + k * 1e-6), 0] as Vec3 } : {};
+      for (const [s, as] of (['heightfield', 'mesh'] as const).entries()) {
+        const r = await terrainPour(gpu, as, { ...extra, ...g });
+        p99[s].push(r.percentiles[1]);
+        for (const x of r.rows) {
+          past[x.sweeps ? 0 : 1][1]++;
+          if (x.depth > 0.02) past[x.sweeps ? 0 : 1][0]++;
+        }
+      }
+    }
+    const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
+    console.log(`${name}: 99th percentile (cm), k = 0-2, heightfield ${p99[0].map(cm).join(' ')} (mean ${cm(mean(p99[0]))}), mesh ${p99[1].map(cm).join(' ')} (mean ${cm(mean(p99[1]))}); past 2 cm: ${past[0][0]} of ${past[0][1]} passing the 4.8 m/s test (${((100 * past[0][0]) / past[0][1]).toFixed(2)}%), ${past[1][0]} of ${past[1][1]} of the rest (${((100 * past[1][0]) / past[1][1]).toFixed(3)}%)`);
+  }
+  process.exit(0);
+}
+for (const [name, extra] of [['ccd: false', {}], ['the default', {}]] as [string, Partial<WorldOptions>][]) {
+  console.log(`\n${name}: 99th / 99.9th percentile / deepest (cm), heightfield then mesh, and heightfield less mesh at the 99th (mm)`);
+  const all: { depth: number; speed: number; sweeps: boolean }[] = [];
+  const deep: { depth: number; speed: number; sweeps: boolean }[] = [];
+  for (let k = 0; k <= 4; k++) {
+    const g = k ? { gravity: [0, -9.81 * (1 + k * 1e-6), 0] as Vec3 } : {};
+    const field = await terrainPour(gpu, 'heightfield', { ...extra, ...g });
+    const mesh = await terrainPour(gpu, 'mesh', { ...extra, ...g });
+    console.log(`  k = ${k}: ${cm(field.percentiles[1])} / ${cm(field.percentiles[2])} / ${cm(field.deepest)}; ${cm(mesh.percentiles[1])} / ${cm(mesh.percentiles[2])} / ${cm(mesh.deepest)}; ${((field.percentiles[1] - mesh.percentiles[1]) * 1000).toFixed(2)} mm; lost ${field.lost} and ${mesh.lost}; past 2 cm ${field.past2cm} and ${mesh.past2cm}`);
+    for (const r of [field, mesh]) {
+      all.push(...r.rows);
+      deep.push(...r.rows.filter((x) => x.depth >= r.percentiles[1]));
+    }
+  }
+  const share = (rows: typeof all) => rows.filter((x) => x.sweeps).length / rows.length;
+  const median = (rows: typeof all) => [...rows].map((x) => x.speed).sort((a, b) => a - b)[Math.floor(rows.length / 2)];
+  console.log(`  capsules passing the sweep test at 10 s (as the default would test them): ${(100 * share(all)).toFixed(2)}% of all ${all.length}, ${(100 * share(deep)).toFixed(2)}% of the ${deep.length} at or past the 99th percentile; median speed ${median(all).toFixed(3)} m/s of all, ${median(deep).toFixed(3)} m/s of those`);
+}
+process.exit(0);
