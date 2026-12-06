@@ -18,6 +18,18 @@
 //   its slots and the calls must equal that count).
 // Results must stay bit for bit: tests-gpu/tet-setters.gpu.test.ts (A)–(G) unchanged, with their recorded hashes.
 //
+// First run on the batched setters (2026-12-06, M4 Max, Dawn; bound committed in 9d3f541, where the test failed as
+// meant: 405 calls for one cube's setMaterial, 207,360 for all, 64 and 32,768 for the friction): held. 1 call for one
+// setMaterial and 512 for all; 1 and 512 for the friction (its one call is the 16-byte parameters of a compute pass
+// that sets the word: the friction shares its vec4 with the position the solver writes, so those records cannot be
+// written whole from the host). Time of one application of both to the 512 cubes, median of 5: before 490.10 ms
+// in the calls (490.19 ms until the queue was done; load average 14.1), after 37.81 ms (39.12 ms; load 13.2).
+// tests-gpu/tet-setters.gpu.test.ts' hashes are the recorded ones. At that first run the second test's scene had
+// no handle in two runs (its three handles were one run each, one call each); the scene was then reordered to make
+// one, and asserts that it has.
+// Second run (the reordered scene): a handle of 135 tets in 2 runs made 2 calls; the time was 108.49 ms in the calls
+// at load average 24.2, so the time moves with the machine's load (other workers) by a factor of about 3.
+//
 // Logged, not asserted (M4 Max, Dawn; other workers share the GPU, so the load is logged with it): the wall time of
 // one application to the 512 cubes, the calls themselves and then until the queue has done the work
 // (onSubmittedWorkDone), the median of 5.
@@ -98,13 +110,16 @@ gpuTest('setters\' writes: a handle whose tets are not at consecutive slots make
   const pour = new JellyPour(world, 8);
   pour.pourWave(0);
   world.flushCommands();
-  // Free the first cube's tets and half of the third's worth of room is then reused out of order by new tets
+  // Free the first cube's 135 slots; ten tets take the lowest ten of them, and the cube's tets added again take the
+  // other 125 and ten new slots past the end: two runs
   const [a, b] = pour.cubes;
   a.tets.remove();
   world.flushCommands();
-  const again = world.addTets(a.set, a.tets.tets, { youngs: 1e5, poisson: 0.3 });
   const more = world.addTets(b.set, b.tets.tets.subarray(0, 4 * 10), { youngs: 1e5, poisson: 0.3 });
   world.flushCommands();
+  const again = world.addTets(a.set, a.tets.tets, { youngs: 1e5, poisson: 0.3 });
+  world.flushCommands();
+  assert.equal(runs(again.slots), 2, 'the scene has a handle in two runs');
   for (const t of [again, more, b.tets]) {
     const expected = runs(t.slots);
     const { calls } = counting(device, () => t.setMaterial({ youngs: 6e4 }));

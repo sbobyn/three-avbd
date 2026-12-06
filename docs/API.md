@@ -3927,6 +3927,17 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
     changed friction, and the fingerprint holds the handles' values: it restores into a World whose tets and sets
     were set the same way, and resumes bit for bit (`6fa32740`); a World left at the first material or friction
     refuses it (`World.SnapshotError`).
+  - **Cost** (2026-12-06, the same branch; `tests-gpu/tet-setters-writes.gpu.test.ts`, bound stated and committed
+    before the batched code): one `setMaterial` call writes its tets' records again whole (the World holds every
+    word; a tet record holds nothing the solver writes), one `writeBuffer` call a run of consecutive slots, so one
+    call for a body whose tets were placed together. One friction change is one 16-byte `writeBuffer` and one
+    submission of a small compute pass that sets the word in every record of the set (the friction shares its vec4
+    with the position the solver writes, so those records cannot be written whole from the host); the pass is
+    compiled at the first friction change and binds the body buffer and one uniform. In the jelly pour scene at
+    512 cubes, one application of both to every cube is 512 + 512 calls, where a write a word was 207,360 +
+    32,768. Wall time of that application on the M4 Max, median of 5, other workers on the GPU: 490 ms before
+    (load average 14); after, 38 ms (load 13) and 108 ms (load 24) in two runs. The states of (A) to (G) above
+    are the same hashes.
   - Not live: a tet's rest shape, a particle's radius and mass (`unpin(i, mass)` aside), and the World's
     `particlePairMarginFraction`.
 - `TET_ATTRIBUTES` (2026-12-06, on the main entry): the names of the attributes a `TetMesh`'s geometry carries

@@ -3797,9 +3797,24 @@ export class World {
     checkRayleighDamping(damping, what);
     // The damping variant now, so a World that cannot hold it says so before anything changes
     if (damping > 0) this.solver.enableTetDamping();
-    if (tets.slots.length) this.solver.setTetMaterial(tets.slots, mu, lambda, damping);
+    if (tets.slots.length) this.solver.setTetMaterial(tets.slots, this.tetSpecs(tets, { mu, lambda, damping }));
     // Tets not placed yet are placed with the handle's values
     tets.setMaterialValues({ youngs, poisson, mu, lambda, damping });
+  }
+
+  /** A handle's tets as the solver takes them (appendTets, setTetMaterial), with `material`'s μ, λ and β. */
+  private tetSpecs(t: TetElements, material: { mu: number; lambda: number; damping: number }) {
+    const base = this.solver.particleBase + t.set.offset;
+    return Array.from({ length: t.count }, (_, e) => ({
+      x: Array.from(t.tets.subarray(4 * e, 4 * e + 4), (i) => base + i),
+      inverse: t.inverse.subarray(9 * e, 9 * e + 9),
+      edges: t.edges.subarray(9 * e, 9 * e + 9),
+      volume: t.volume[e],
+      mu: material.mu,
+      lambda: material.lambda,
+      on: t.enabled,
+      ...(material.damping > 0 ? { damping: material.damping } : {}),
+    }));
   }
 
   /** @internal ParticleSet.friction. */
@@ -4407,17 +4422,7 @@ export class World {
       const pending = this.pendingTets;
       this.pendingTets = [];
       for (const t of pending) {
-        const specs = Array.from({ length: t.count }, (_, e) => ({
-          x: Array.from(t.tets.subarray(4 * e, 4 * e + 4), (i) => slot(t.set, i)),
-          inverse: t.inverse.subarray(9 * e, 9 * e + 9),
-          edges: t.edges.subarray(9 * e, 9 * e + 9),
-          volume: t.volume[e],
-          mu: t.mu,
-          lambda: t.lambda,
-          on: t.enabled,
-          ...(t.damping > 0 ? { damping: t.damping } : {}),
-        }));
-        t.slots = this.solver.appendTets(specs);
+        t.slots = this.solver.appendTets(this.tetSpecs(t, t));
         this.tetSets.add(t);
         if (t.collide) this.solver.excludeParticlePairs(tetExclusions(t.tets, t.slots).map(({ a, b, slot: k }) => ({ a: t.set.offset + a, b: t.set.offset + b, slot: k })));
       }

@@ -2142,17 +2142,52 @@ ${particleArgs}    ` }),
     this.manifoldsValid = false;
   }
 
+  /** setParticleFriction's pass (made at its first call; no other stage holds it). */
+  private frictionPass: { pipeline: GPUComputePipeline; params: GPUBuffer; bind: GPUBindGroup } | null = null;
+
   /**
    * @internal World (ParticleSet.friction, 2026-12-06, STE-3658): the friction of the `count` particles from region
    * slot `first`, from the next step's contacts (a contact's friction is read from its bodies' records when it is
-   * found, each step). One word of each record (pos.w); nothing else changes.
+   * found, each step). One word of each record (pos.w); nothing else changes. The word shares its vec4 with the
+   * position the solver writes, so the records cannot be written again whole from the host: one small compute pass
+   * sets the word of every record in the range (one 16-byte writeBuffer for its parameters and one submission,
+   * whatever the count), compiled at the first call. It binds the body buffer and one uniform.
    */
   setParticleFriction(first: number, count: number, friction: number): void {
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (!(Number.isInteger(first) && Number.isInteger(count) && first >= 0 && count >= 0 && first + count <= this.particleCount)) throw new RangeError(`setParticleFriction: slots ${first} to ${first + count - 1} are not particles in the region`);
     if (!(friction >= 0 && Number.isFinite(Math.fround(friction)))) throw new RangeError(`setParticleFriction: friction is finite and at least 0, not ${friction}`);
-    const word = new Float32Array([friction]);
-    for (let k = first; k < first + count; k++) this.device.queue.writeBuffer(this.bodyBuffer, ((this.particleBase + k) * BODY_FLOATS + B_POS + 3) * 4, word);
+    if (!count) return;
+    if (!this.frictionPass) {
+      const module = this.device.createShaderModule({
+        label: 'setParticleFriction',
+        code: `
+struct Params { first: u32, count: u32, friction: f32, pad: u32 }
+@group(0) @binding(0) var<storage, read_write> bodies: array<vec4f>;
+@group(0) @binding(1) var<uniform> params: Params;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= params.count) { return; }
+  bodies[(params.first + id.x) * ${BODY_FLOATS / 4}u + ${B_POS / 4}u].w = params.friction;
+}`,
+      });
+      const pipeline = this.device.createComputePipeline({ label: 'setParticleFriction', layout: 'auto', compute: { module, entryPoint: 'main' } });
+      const params = this.device.createBuffer({ label: 'setParticleFriction params', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const bind = this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: this.bodyBuffer } }, { binding: 1, resource: { buffer: params } }] });
+      this.frictionPass = { pipeline, params, bind };
+    }
+    const { pipeline, params, bind } = this.frictionPass;
+    const words = new ArrayBuffer(16);
+    new Uint32Array(words).set([this.particleBase + first, count]);
+    new Float32Array(words)[2] = friction;
+    this.device.queue.writeBuffer(params, 0, words);
+    const encoder = this.device.createCommandEncoder({ label: 'setParticleFriction' });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bind);
+    pass.dispatchWorkgroups(Math.ceil(count / 64));
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
   }
 
   /** Throws (naming `what`) before anything changes if `bodies` holds a particle: rigid body slots hold rigid bodies. */
@@ -3364,22 +3399,43 @@ ${particleArgs}    ` }),
 
   /**
    * @internal World (TetElements.setMaterial, 2026-12-06, STE-3658): tet elements' μ and λ (Pa) and strain-rate
-   * damping β (s), from the next step, as setDistanceStiffness writes a distance element's: three words of each
-   * record, nothing else (a tet record holds no solver state: no penalty, no λ to start afresh). A β above 0
-   * compiles the damping rows first if they are not compiled yet (enableTetDamping; a failure leaves the solver
-   * and the records as they were); they stay compiled when β goes back to 0. Checked before anything is written.
+   * damping β (s), from the next step. `specs[k]` is slot `slots[k]`'s whole element as appendTets takes it (the
+   * World holds it), and each record is written again whole, as appendTets wrote it, in one writeBuffer call a run
+   * of consecutive slots (a body's tets placed together are one run): a tet record holds nothing the solver
+   * writes (no penalty, no λ; layout.ts T_TET), so the words that do not change are written with the bits they
+   * have. The info records are not touched. A β above 0 compiles the damping rows first if they are not compiled
+   * yet (enableTetDamping; a failure leaves the solver and the records as they were); they stay compiled when β
+   * goes back to 0. Checked before anything is written.
    */
-  setTetMaterial(slots: readonly number[], mu: number, lambda: number, damping: number): void {
+  setTetMaterial(slots: readonly number[], specs: readonly { x: ArrayLike<number>; inverse: ArrayLike<number>; edges: ArrayLike<number>; volume: number; mu: number; lambda: number; on?: boolean; damping?: number }[]): void {
     if (this.destroyed) throw new Error('Solver is destroyed');
-    for (const slot of slots) if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_TET)) throw new Error(`setTetMaterial: joint slot ${slot} is not a tet element`);
-    for (const [name, v] of [['mu', mu], ['lambda', lambda]] as const) {
-      if (!(v > 0 && Number.isFinite(Math.fround(v)) && Math.fround(v) > 0)) throw new RangeError(`setTetMaterial: ${name} is finite and above 0 as f32, not ${v}`);
+    if (specs.length !== slots.length) throw new Error(`setTetMaterial: ${slots.length} slots and ${specs.length} elements`);
+    for (const [k, slot] of slots.entries()) {
+      if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_TET)) throw new Error(`setTetMaterial: joint slot ${slot} is not a tet element`);
+      const { x, mu, lambda, damping } = specs[k];
+      // The element must be the one in the slot: its first two ends are the info record's
+      if (!(x?.length === 4 && x[0] === this.info[slot * 4 + 1] && x[1] === this.info[slot * 4 + 2])) throw new Error(`setTetMaterial: element ${k} is not the tet in joint slot ${slot}`);
+      for (const [name, v] of [['mu', mu], ['lambda', lambda]] as const) {
+        if (!(v > 0 && Number.isFinite(Math.fround(v)) && Math.fround(v) > 0)) throw new RangeError(`setTetMaterial: ${name} is finite and above 0 as f32, not ${v}`);
+      }
+      checkRayleighDamping(damping ?? 0, 'setTetMaterial');
     }
-    checkRayleighDamping(damping, 'setTetMaterial');
-    if (damping > 0) this.enableTetDamping();
-    const words = { [J_TET_MU]: new Float32Array([mu]), [J_TET_LAMBDA]: new Float32Array([lambda]), [J_TET_DAMPING]: new Float32Array([damping]) };
-    for (const slot of slots) {
-      for (const [offset, word] of Object.entries(words)) this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + Number(offset)) * 4, word);
+    if (specs.some((spec) => (spec.damping ?? 0) > 0)) this.enableTetDamping();
+    const order = slots.map((_, k) => k).sort((p, q) => slots[p] - slots[q]);
+    const o = new Float32Array(order.length * JOINT_FLOATS);
+    order.forEach((k, at) => {
+      const { x, inverse, edges, volume, mu, lambda, on, damping } = specs[k];
+      const record = o.subarray(at * JOINT_FLOATS, (at + 1) * JOINT_FLOATS);
+      writeTetWords(record, inverse, edges, volume, mu, lambda, damping ?? 0);
+      if (on === false) record[J_TET_ON] = 0;
+      record[J_TET_ENDS] = x[2];
+      record[J_TET_ENDS + 1] = x[3];
+    });
+    for (let k = 0; k < order.length; ) {
+      let e = k + 1;
+      while (e < order.length && slots[order[e]] === slots[order[e - 1]] + 1) e++;
+      this.device.queue.writeBuffer(this.storage.jointBuffer, slots[order[k]] * JOINT_FLOATS * 4, o, k * JOINT_FLOATS, (e - k) * JOINT_FLOATS);
+      k = e;
     }
   }
 
@@ -5427,6 +5483,8 @@ ${particleArgs}    ` }),
 
   destroy(): void {
     this.worldAnchorRows.clear();
+    this.frictionPass?.params.destroy();
+    this.frictionPass = null;
     this.solve?.release();
     this.islands?.destroy();
     this.sleepStage?.destroy();
