@@ -2,6 +2,82 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Rope field follow-up: damping 1/s brings the swept field to rest on the fixed scene; rope-on-rope contact only works with spheres that touch along the rope; one ball-depth bound missed on the changed scene (STE-3657)
+
+**What changed in the scene** (`examples/rope-field-scene.ts`). The bar turns and parks 1.5 m outside the field (0.6
+before: ropes stayed draped over the parked bar and slid off seconds later); a ball is removed 4 s after its throw
+and the ground is wider (balls rolled off its edge and fell for ever). `buildRopeField` takes `damping`,
+`selfCollision` and `radius`; without them the ropes are as before. All of it headless Dawn on the M4 Max; the page
+has not been opened in a browser.
+
+**Bounds, each stated before its first run** (commits `1ac5553`, `7c0dcd0`, `c056a83`).
+
+| | Stated | Measured | |
+| --- | --- | --- | --- |
+| 5c. Bound 5 of the damping test as first stated, on the changed scene: 256 ropes, damping 1/s, bar across once, 3 balls; fastest particle 8 s after the bar parks | ≤ 0.5 m/s | 0.788, 0.263, 0.028 m/s at 2, 4, 8 s (undamped 3.72, 3.37, 3.08) | held |
+| Rope field bound 2 (undamped), re-measured on the changed scene: stretch while swept | ≤ 6% | 4.59% | held |
+| deepest inside the bar | ≤ 2 cm | none (7.4 mm outside) | held |
+| **deepest inside a ball** | ≤ 3 cm | **32.6 mm** (19.2 mm on the old scene) | **missed** |
+| "comes to rest", undamped (not asserted since its first miss) | ≤ 0.5 m/s at 8 s | 3.08 m/s | missed as before |
+| Rope field bound 3, 4,096 ropes: stretch | ≤ 6% | 3.45% (3.00% before) | held |
+| C1. Contact runs: finite, none lost, no overflow, stretch ≤ 6% | all four runs | 4.58 to 4.80% | held |
+| **C2. Page ropes (radius 12 mm): crossings with contact on** | ≤ 10% of off | **3,973 against 3,154 (126%)** | **missed** |
+| C3. Spheres that touch (radius 25 mm): crossings with contact on | ≤ 10% of off | 0 against 3,540 | held |
+| C4. Thick ropes with contact, every preset, 2.5 s | finite, no overflow | finite, 0 | held (weak at 4,096: the bar has only reached the edge) |
+| C5. 4,096 thick ropes with contact, one whole crossing, 3 balls | finite, none lost, no overflow, stretch ≤ 6% | 3.52%, 0 lost, 0 overflow; 45,751 pairs, 9 colours | held |
+
+- *The ball-depth miss* is on the undamped rope-field test, whose solver and bounds are unchanged; the crossing is
+  longer (4.88 s against 2.99 s), so the balls meet ropes the bar has already gathered. A ball moves 58 mm a step.
+  Stated bound kept, dated, no longer asserted on this scene.
+- *A crossing* is two segments of different ropes whose triple product (d1 × d2)·(q0 − p0) changes sign between
+  one step and the next while their lines' nearest points are inside both segments and they are over 17° from
+  parallel; counted every step over the bar's crossing and 2 s after (`tests-gpu/rope-field-contact.gpu.test.ts`).
+- *Why C2 fails.* `setSelfCollision` is sphere against sphere. Along a rope the centres are 50 mm apart and a
+  sphere is 24 mm across, so another rope's sphere passes between two of them. Contact at the page's radius costs
+  pairs and colours and stops nothing. With radius 25 mm (spheres touching along the rope) nothing crossed.
+
+**Rope-on-rope contact, so:** usable only as "thick ropes" (radius half a segment). The page has that as a switch,
+at every count. For thin ropes (and hair) it needs segment-against-segment contact or far shorter segments; this is
+docs/RODS_DESIGN.md decision 6's ground.
+
+**Step cost, quiet machine** (2026-12-06 16:40, no lock file; two runs kept, 1-minute load average 7.1 → 6.5 and
+6.5 → 6.4; a third at 16:19 began at 8.0 and ended at 34 and is discarded). Wall ms a step over 60 steps after 2 s
+of sweeping, the two runs: thin ropes without contact / with / thick with.
+
+| Ropes | Segments | off | on | thick, on | pairs off / on / thick | colours |
+| --- | --- | --- | --- | --- | --- | --- |
+| 16 | 512 | 4.42, 1.53 | 3.25, 3.31 | 2.85, 2.69 | 37 / 62 / 199 | 3 / 6 / 7 |
+| 64 | 2,048 | 4.08, 1.68 | 5.06, 1.87 | 6.51, 2.41 | 310 / 628 / 1,087 | 3 / 6 / 8 |
+| 256 | 8,192 | 6.12, 1.69 | 2.53, 1.95 | 3.04, 2.46 | 1,184 / 2,352 / 4,577 | 3 / 6 / 8 |
+| 1,024 | 32,768 | 2.57, 1.92 | 3.06, 3.01 | 3.32, 3.28 | 1,388 / 2,346 / 4,139 | 4 / 6 / 7 |
+| 4,096 | 131,072 | 10.50, 5.51 | 6.51, 6.70 | 11.05, 4.90 | 124 / 207 / 434 | 3 / 5 / 6 |
+
+The two runs differ by more than contact does, so the times say only that contact is not a large cost at these
+pair counts: in the steadier second run it adds 0.2 to 1.1 ms thin and 0.7 to 1.4 ms thick up to 1,024 ropes. At
+4,096 ropes the bar has not yet entered the field when the timing is taken, so that row is not a cost of contact.
+The one figure with the bar deep in 4,096 thick ropes is C5's 14.5 ms a step, with a read every 12 steps, on a
+loaded machine (load 52 to 71): not a cost figure. A quiet whole-crossing time at 4,096 is not measured.
+
+**The damping slider's start, 1/s.** The disturbed case at 256 ropes on the changed scene, per rate (one run each,
+any load: these are states, not times):
+
+| Rate (1/s) | Fastest particle 2 / 4 / 8 s after the bar parks (m/s) | Under 0.5 m/s from | Farthest the bar carries a rope's tip (m) |
+| --- | --- | --- | --- |
+| 0 | 3.72 / 3.37 / 3.08 | never in 10 s | 1.55 |
+| 0.25 | 2.52 / 1.87 / 1.22 | not in 10 s (0.77 at 10 s) | 1.52 |
+| 0.5 | 1.60 / 0.99 / 0.32 | 7 s | 1.48 |
+| 1 | 0.79 / 0.26 / 0.03 | 3 s | 1.39 |
+| 2 | 0.19 / 0.02 / 0.00 | 2 s | 1.33 |
+| 3 | 0.03 / 0.00 / 0.00 | 1 s | 1.27 |
+| 5 | 0.00 / 0.00 / 0.00 | 1 s | 1.22 |
+
+1/s is the lowest rate tried that settles the field within a few seconds (3 s), and it costs the least of the
+bar's effect among the rates that do (the tip is carried 1.39 m against 1.55 m). A rope falling freely at 1/s tops
+out at g/rate = 9.8 m/s, above anything the ropes reach here (5.4 m/s); at 3/s that is 3.3 m/s and a released rope
+would visibly fall slowly. How it looks is for the browser check.
+
+**Scene spec.** `particleSets[i].damping` (version 4): docs/SCENE_SPEC.md. Undamped documents are unchanged.
+
 ## 2026-12-06 — Particle damping (opt-in `addParticles({ damping })`): the body damping record already applies to particles; a swept rope field comes to rest at 1/s once the bar is out of reach; two stated bounds missed (STE-3657)
 
 **What it is.** docs/RODS_DESIGN.md §6 decision 8 asked whether the per-slot record rigid bodies use for damping
