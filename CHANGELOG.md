@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-### Changed
+### Changed defaults
 
-- **Default change.** `clashFallback` is `'parallel'` by default in `World.create`, `GpuSolver3D` and the playground (it was `'serial'`). A colour holding bodies the colouring left clashing is now solved like any other colour instead of chunk after chunk in one workgroup, which removes the stalled steps the serial path caused (6-44 times the median step in 11 of 47 shipped scenes on an M4 Max; Brick Ring 110k's worst step 404-408 ms against 38-41 ms). What it gives up: a run with clashing bodies is no longer repeatable bit for bit. Roll back by passing `clashFallback: 'serial'`, or by reverting this one commit. Kept on `'serial'` without being asked: the picture scenes, the harness backends, `World.load`, the determinism tools, the flag-pole page and solvers with a custom solve module. A `World.save` snapshot now records the value (not checked at restore). Measured on an M4 Max only (STE-3768; docs/FINDINGS.md 2026-12-06).
+- `ccdTurnCompounds` now follows `ccd` (2026-12-06; it was opt-in, default off): with `ccd` on, the turn check after the solve also takes dynamic compounds, so a `ccd` scene that holds compounds steps differently. `ccd` off, the library default, is unchanged byte for byte and bit for bit. The way back: `ccdTurnCompounds: false` (STE-3746).
+- **Default change.** `clashFallback` is `'parallel'` by default in `World.create`, `GpuSolver3D` and the playground (it was `'serial'`). A colour holding bodies the colouring left clashing is now solved like any other colour instead of chunk after chunk in one workgroup, which removes the stalled steps the serial path caused (6-44 times the median step in 11 of 47 shipped scenes on an M4 Max; Brick Ring 110k's worst step 404-408 ms against 38-41 ms). What it gives up: a run with clashing bodies is no longer repeatable bit for bit. Roll back by passing `clashFallback: 'serial'`, or by reverting this one commit. Kept on `'serial'` without being asked: the picture scenes, the harness backends, the determinism tools, the flag-pole page and solvers with a custom solve module. `World.load` takes the new default as `World.create` does (a spec records no solver setting): a loaded scene repeats bit for bit only with `clashFallback: 'serial'` in its options. A `World.save` snapshot now records the value (not checked at restore). Measured on an M4 Max only (STE-3768; docs/FINDINGS.md 2026-12-06).
 
 ### Added
 

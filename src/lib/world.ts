@@ -364,17 +364,20 @@ export interface WorldOptions {
    * colour's pass, so a run with pending bodies is not repeatable bit for bit. `'serial'` (the default until
    * 2026-12-06): one workgroup, chunk after chunk, repeatable, at a cost that grows with the colour's size (stalled
    * steps); pass it where a run must repeat bit for bit (a replay, a `save` / `restore` compared bit for bit).
-   * `World.load` makes a 'serial' World unless its options say otherwise. A snapshot records the value and does not
+   * `World.load` takes the same default (a spec records no solver setting): a loaded scene repeats only with 'serial' in
+   * its options. A snapshot records the value and does not
    * check it (as `stepStartArms`): it restores into a World with either setting and continues with that World's.
    * Measured on an M4 Max only; docs/API.md "Clashing-colour fallback".
    */
   clashFallback?: 'serial' | 'parallel';
   /**
-   * Opt-in, default false (STE-3746; absent or false: the World compiles exactly what it did). With `ccd` on, the turn
+   * Follows `ccd` by default since 2026-12-06 (the owner's decision; opt-in before, STE-3746): with `ccd` on, the turn
    * check after the solve (which pushes a box's or hull's corners that a turn within the step took through a fixed
    * body back out) also takes dynamic compounds: every part's points against every pair the compound has with a fixed
-   * body. No effect while `ccd` is off. Not part of what a snapshot checks: a snapshot restores into a World with either
-   * setting and continues with that World's. Measured on an M4 Max only; docs/API.md "CCD turn check for compounds".
+   * body. `false` leaves compounds out of the turn check, as `ccd` ran before this default. No effect while `ccd` is
+   * off (the default): the World then compiles and computes exactly what it did, whatever this is. Not part of what a
+   * snapshot checks: a snapshot restores into a World with either setting and continues with that World's. Measured
+   * on an M4 Max only; docs/API.md "CCD turn check for compounds".
    */
   ccdTurnCompounds?: boolean;
   /**
@@ -1912,7 +1915,7 @@ export class World {
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
       ...(options.clashFallback !== undefined ? { clashFallback: options.clashFallback } : {}),
-      ...(options.ccdTurnCompounds ? { ccdTurnCompounds: true } : {}),
+      ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),

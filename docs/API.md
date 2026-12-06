@@ -63,7 +63,7 @@ flowchart TD
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   Solve -. "ccd on, 2026-12-04 STE-3732 (branch ste-3732-ccd-impulse): the CCD touching pass adds speculative pushes to pending sets (eighth storage binding), carried until the begin takes them" .-> Events
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
-  Solve -. "ccd on and WorldOptions.ccdTurnCompounds, 2026-12-05 STE-3746 (branch ste-3746-compound-turn): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
+  Solve -. "ccd on (unless WorldOptions.ccdTurnCompounds is false; opt-in 2026-12-05 STE-3746, part of ccd since 2026-12-06, branch ste-3746-ccd-includes-compounds): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
@@ -2696,6 +2696,12 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
     difference in energy or speed that separates the builds; it has no body-against-body depth measure.
   - Do not use it where a run must replay (determinism tests, picture scenes, snapshots compared bit for bit).
   - M4 Max only; unmeasured on an M1 or a GTX 1080 and in a browser.
+  - **Not the default** (2026-12-06, `scripts/clash-parallel-safety.ts`, source `ste-3768-parallel-default` from `main`
+    at `8a6fa99`). Over 1,800 steps 12 of 13 shipped and reference scenes stayed within their bounds against serial
+    (no NaN, nothing through the ground, body-against-body depth from the solver's contact records no deeper than
+    serial's). On the flag pole page parallel's flag ends swinging, and gains energy with no ball thrown, where
+    serial's hangs still; a serial run nudged by 1 µm does the same in 2 runs of 12. FINDINGS 2026-12-06 "Is
+    `clashFallback: 'parallel'` safe as the default?".
 
 ### Release sliding anchors (opt-in) — 2026-12-05, STE-3764
 
@@ -5223,8 +5229,8 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - two dynamic bodies;
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
-      boxes and hulls against fixed bodies they have contacts with, since the turn check (STE-3746, below), and with
-      `ccdTurnCompounds` compounds too. Since
+      boxes, hulls and (since 2026-12-06; not with `ccdTurnCompounds: false`) compounds against fixed bodies they
+      have contacts with, since the turn check (STE-3746, below). Since
       STE-3746 step 1 a body whose turn alone brings it over `minSpeed` gets that pad (turning movers, below).
   - Fast bodies still collide with each other as before, discretely.
 - **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
@@ -5288,9 +5294,18 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   `makeCcdTurnWGSL(hulls, compounds)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts), `GpuSolverOptions` and
   `WorldOptions` `ccdTurnCompounds`; tests in
   [`tests-gpu/ccd-turn-compounds.gpu.test.ts`](../tests-gpu/ccd-turn-compounds.gpu.test.ts) and
-  [`tests/ccd-turn-compounds-variant.test.ts`](../tests/ccd-turn-compounds-variant.test.ts)). Opt-in, boolean, default
-  off, fixed at construction. It has no effect while `ccd` is off. As for `stepStartArms`, it is not part of what a
+  [`tests/ccd-turn-compounds-variant.test.ts`](../tests/ccd-turn-compounds-variant.test.ts)). Boolean, fixed at
+  construction. It has no effect while `ccd` is off. As for `stepStartArms`, it is not part of what a
   snapshot checks: a snapshot restores into a World with either setting and continues with that World's.
+  - **Default: follows `ccd`, since 2026-12-06** (the owner's decision; `main` at `b63697c` plus the
+    `ste-3746-ccd-includes-compounds` branch; opt-in and default off from 2026-12-05 until then). Absent, a World
+    or `GpuSolver3D` with `ccd` on runs the compound turn check; `ccdTurnCompounds: false` leaves compounds out, which
+    is what `ccd` ran before. With `ccd` off (the library default) no turn module is made either way: the same
+    shaders byte for byte and the same results bit for bit as before
+    ([`ccd-includes-compounds.gpu.test.ts`](../tests-gpu/ccd-includes-compounds.gpu.test.ts),
+    [`ccd-includes-compounds.test.ts`](../tests/ccd-includes-compounds.test.ts)). A `ccd` scene without compounds
+    compiles the compound text but steps bit for bit as with `false`. An existing `ccd` scene that holds compounds
+    changes. [FINDINGS](FINDINGS.md) 2026-12-06 "`ccd` covers compounds".
   - The turn check's gate and plane are as above; a dynamic compound now passes the gate too. Every part's points are
     tested against every fixed-body manifold the compound has: a box part's 8 corners, a hull part's vertices, a
     sphere's centre and a capsule's two end centres less the radius. The push and the velocity change are the turn
