@@ -22,6 +22,10 @@
 //   6. It passes through itself and never winds up: at least 50 edges through triangles at 2 s, and its waist over
 //      0.4 m again at 6 s.
 // Recorded, not bounded: the largest edge strain, the time a step takes.
+//
+// First run (2026-12-06): all held. With self-collision: crossings 0 up to 6 s, 43 at 8 s, 100 at 10 s, 375 at 12 s;
+// waist 0.081 m at 6 s, 0.079 m at 12 s; largest edge strain 316%; held rows off by under 0.001 mm; no overflow.
+// Without: 211 crossings at 2 s, 12 at 6 s, waist 0.496 m at 6 s, largest edge strain 95%.
 
 import assert from 'node:assert/strict';
 import { buildNedoTwist, selfIntersections, SHEET, sheetState, twistAngleAt, worldOptions } from '../examples/nedo-twist-scene.ts';

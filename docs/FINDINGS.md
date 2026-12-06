@@ -2,6 +2,104 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — NeDO twisting cloth: the cloth passes through itself. With `selfCollision` (vertex against vertex, the only cloth self-contact there is) a sheet wrung between two turning rows winds into a rope and no edge pierces it for the first 2 of 6 turns; then its edges are stretched past twice their length, the particle spheres stop covering it, and 4,571 edges end up through its triangles. Without `selfCollision` it goes through itself within half a turn. 600 Hz, 20 iterations and a stiffer cloth do not help (STE-3691, a page, no library change; what a self-contact slice needs is at the end)
+
+Source: branch `ste-3691-nedo-twist` from `main` at `9272d6b`. Scene `examples/nedo-twist-scene.ts` (page
+`examples/nedo-twist.html`), a scene after NeDO's example (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
+its published parameters (`examples/configs/twist.yaml`, the set-up in `examples/scenes.py`); no code or assets of
+theirs. Headless Dawn on the **M4 Max only**, other workers' GPU runs kept out by the shared lock but the machine
+busy; step times varied twofold between runs of the same setting and are indicative only. Nothing was viewed: no
+browser may run on this machine. Script `scripts/nedo-twist.ts`; every run's series in
+`docs/measurements/nedo-twist-2026-12-06.json`. The GPU test's bounds were committed at `3256349` before its first
+run; all held.
+
+**The scene.** A sheet held along its lowest and highest rows; each row turns about the vertical axis, the two in
+opposite senses, 3 turns each at 60°/s (18 s, 6 turns between the ends), then holds. No gravity. The rows stay 1 m
+apart, so the twist must stretch the sheet whatever its stiffness.
+
+| | NeDO | Here |
+|---|---|---|
+| Twist, gravity, density (0.4 kg/m²), friction (0.2) | as above | the same |
+| Sheet | their own mesh; size and vertex count not published | 1 m square, 41 × 41 particles (`THREE.PlaneGeometry`) |
+| Contact | radius 1.5 mm | particle spheres of 12.5 mm (half the spacing), vertex against vertex |
+| Cloth model | membrane, tri_ke 50, tri_ka 50, bending 0.005 (their units) | a spring on each edge, 50 N/m; quadratic bending 1e-4 N·m |
+| Held rows | vertices prescribed | pinned to two kinematic targets (`addTargets`, `attach` with `'pin'`) |
+| Step | 1/600 s, 10 iterations | 1/240 s, 10 iterations |
+
+**What exists for cloth self-contact, and what does not.**
+- A cloth's own particles do not collide with each other at all unless `addCloth({ selfCollision: true })` (or
+  `world.setSelfCollision(set, true)`) is asked for. That is the default, and it is what the rope worker met.
+- With it, each particle is a sphere of `thickness` and collides with every other self-colliding particle, of its
+  own cloth or another's, except pairs joined by an edge or opposite across one. Vertex against vertex only.
+- There is no vertex–triangle contact, no edge–edge contact, no continuous detection between particles (contact is
+  found once a step from positions), and nothing that untangles a cloth once it is through itself.
+
+**Measured: does it pass through itself? Yes, both ways.** "Crossings" is the number of (edge, triangle) pairs of
+the sheet, sharing no particle, where the edge's segment goes through the triangle (`selfIntersections`, brute
+force on the CPU; 0 for a sheet that has not passed through itself). One sheet, read every 0.5 s to 20 s. "Waist"
+is the farthest from the axis of the particles that began in the middle fifth of the height (0.5 m flat).
+
+| Time (turns between the ends) | 2 s (0.67) | 4 s (1.33) | 6 s (2) | 8 s (2.67) | 12 s (4) | 16 s (5.33) | 20 s (6, held) |
+|---|---|---|---|---|---|---|---|
+| `selfCollision` on: crossings | 0 | 0 | 0 | 43 | 375 | 2,254 | 4,571 |
+| on: largest edge strain | 105% | 160% | 219% | 259% | 316% | 345% | 415% |
+| on: waist | 0.133 m | 0.091 m | 0.081 m | 0.072 m | 0.079 m | 0.071 m | 0.071 m |
+| off: crossings | 211 | 0 | 12 | 241 | 0 | 27 | 34 |
+| off: largest edge strain | 71% | 72% | 8% | 69% | 3% | 72% | 7% |
+| off: waist | 0.319 m | 0.343 m | 0.496 m | 0.319 m | 0.493 m | 0.336 m | 0.436 m |
+
+- **Off** (a cloth's default): the first crossing is at 1.5 s, half a turn between the ends. The sheet goes through
+  itself each time the rows have turned a further turn each and is flat again every 6 s (waist back at 0.49 m,
+  strain under 10%). It never winds up.
+- **On**: the sheet winds into a rope about 14 cm across and no edge pierces a triangle up to 6 s, two turns
+  between the ends. The first crossings are at 6.5 s; from there they grow to 4,571 at the end (of 4,880 edges
+  against 3,200 triangles), and stay when the rows stop. Two runs gave the same counts.
+- **Why it gives way at two turns.** Vertex spheres keep two layers apart only while they cover the sheet: a
+  radius of at least 0.36 of the spacing (docs/API.md "Self-collision"). The radius here is half the rest spacing,
+  but by 4 s the most stretched edges are 2.6 times their rest length and by 6 s 3.2 times, so there the spheres
+  are 0.19 and 0.16 of the spacing and a vertex of another layer goes between them. The stretch is the scene's:
+  the held rows stay 1 m apart while the sheet winds.
+- **What did not help** (each one run, `selfCollision` on):
+
+| Setting | First crossing | Crossings at 20 s | Largest strain |
+|---|---|---|---|
+| 240 Hz, 10 iterations, 50 N/m (the page) | 6.5 s | 4,571 | 416% |
+| 600 Hz (NeDO's step) | 6.5 s | 3,582 | 398% |
+| 20 iterations | 7.0 s | 4,349 | 406% |
+| 200 N/m | 3.0 s | 4,683 | 467% |
+| 500 N/m at 600 Hz | 3.0 s | 3,741 | 335% |
+
+  A stiffer cloth passes through sooner, and is stretched as much: the strain is set by the geometry. A strain
+  limit was not tried; with the rows held apart it cannot be met.
+- No contact overflow and no held step in any run. The held particles sat on their turned rows to under a
+  thousandth of a millimetre.
+- **Cost**: one sheet (1,681 particles) took 7.4 to 21 ms a step wrung with `selfCollision` across runs of the same
+  setting (machine load), 2.9 ms in the test's run without it. At four steps a frame the page is slower than real
+  time on this machine under this load; the page's status line shows the speed and offers at most four sheets.
+
+**What a self-contact slice needs** (not built; in the order that this scene suggests):
+1. **Vertex–triangle contact for cloth against cloth** (itself or another): a particle against the triangles of the
+   mesh, with the triangle's three particles sharing the reaction by barycentric weights. This is the piece whose
+   absence is measured above: it covers a stretched or coarse sheet where spheres do not. It needs triangle
+   candidates per particle (the particle broadphase finds particle pairs today; a triangle is three of them, so
+   either triangles enter the grid by their bounds or a particle's candidate triangles are those of the particles
+   it is near), a contact record with four bodies (today's manifold has two: the solve's rows, colouring and
+   adjacency all assume a pair), and the exclusion of a particle's own triangles.
+2. **Edge–edge contact**, for two folds crossing where neither has a vertex near the other's face: the same
+   four-particle record with two and two weights. Without it, vertex–triangle alone still lets a coarse edge saw
+   through another.
+3. **Something for the step in between**: contact is found once a step from positions, so two layers closing by
+   more than a thickness in a step are found on the wrong side. For particle pairs `particleCcd` pads the search by
+   the closing speed; triangles would need the same, or a line search that stops a step before a crossing.
+4. **A side that persists**: a particle found on the wrong side of a triangle is pushed further through. Each
+   contact needs the side it began on kept while it lasts (the manifold's reuse of contacts is where it would
+   live), or untangling done as its own pass.
+5. **The four-body record's cost on the M1 and GTX 1080**: more candidates per particle and a wider record; the
+   8-storage-buffer limit a pipeline has is already close in the particle solve.
+6. **A bound to hold it to**: this page. `tests-gpu/nedo-twist.gpu.test.ts` bound 5 pins the defect (at least 100
+   crossings at 12 s); a slice that works turns that into 0 crossings through all six turns, and the page's switch
+   and status line show it.
+
 ## 2026-12-06 — `frictionPenaltyReset` against the default: it fixes sliding distance and riders, and it throws bodies in brick walls and rings (lost in 5 of 5 nudged runs on two scenes, none by default) and leaves piles moving longer; not a default as it is (STE-3763, measurement only, nothing flipped)
 
 Default against `frictionPenaltyReset: true`, `scripts/friction-reset-default.ts`, on `main` at `7a7c801`. Headless
