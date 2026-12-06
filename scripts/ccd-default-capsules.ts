@@ -157,6 +157,21 @@
 // Predictions (stated before the first run of this part, 2026-12-06):
 //   F1 `follow` brings the 99th percentile to at most 1.67 cm (`deep`'s worst) on both surfaces in all 3 runs, none lost.
 //   F2 `follow` lets no more capsules through than `plain` at each speed (0, 0, 1).
+//
+// Part `variants7` (2026-12-06, after `variants6`: F1 missed, `follow` gives 1.84-1.94 cm and 1.91-2.24 cm; F2 held,
+// 0, 0, 0. Six guesses at why `deep` works have missed; the mechanism is not isolated.) What is measured: `nofat`
+// removes the cost and capsule CCD with it; `deep` removes most of the cost and lets 6 of 256 through at 80 m/s where
+// `plain` lets 1. A capsule in the pour passes the sweep test by its turn (median 1.1 m/s among the deep ones); a shot
+// passes it by its speed. So `deep`'s rule only for a capsule that is under the speed threshold itself:
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts variants7
+//
+//   deepturn  as `deep`, where the capsule's own speed against the surface is at most minSpeed (it is padded for
+//             its turn); a capsule over minSpeed keeps every speculative point, as `plain`.
+// The pours and the shots as `variants2`, for `deepturn`.
+// Predictions (stated before the first run of this part, 2026-12-06):
+//   G1 `deepturn` gives `deep`'s depths: at most 1.67 cm on both surfaces in all 3 runs, none lost.
+//   G2 `deepturn` lets through what `plain` does: 0, 0 and 1.
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -403,7 +418,8 @@ if (process.argv[2] === 'variants') {
   console.log(`modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
   process.exit(0);
 }
-if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || process.argv[2] === 'variants4' || process.argv[2] === 'variants5' || process.argv[2] === 'variants6') {
+if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || process.argv[2] === 'variants4' || process.argv[2] === 'variants5' || process.argv[2] === 'variants6' || process.argv[2] === 'variants7') {
+  const seven = process.argv[2] === 'variants7';
   const six = process.argv[2] === 'variants6';
   const LONE = '    if (j < 0 && prevCount == 1u && kept == 1u) { j = i32(prevFirst); }\n';
   const three = process.argv[2] === 'variants3', four = process.argv[2] === 'variants4', five = process.argv[2] === 'variants5';
@@ -413,7 +429,7 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
   const FAT = 'capsuleTriangle(p0, d, r + ccdT,';
   const LO = '      if (fresh || ti < lt[best] || (ti == lt[best] && key < lk[best])) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; }\n';
   const HI = '      if (fresh || ti > ht[best] || (ti == ht[best] && key < hk[best])) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; }\n';
-  type Variant = 'off' | 'plain' | 'nofat' | 'deep' | 'third' | 'inert' | 'nolam' | 'follow';
+  type Variant = 'off' | 'plain' | 'nofat' | 'deep' | 'third' | 'inert' | 'nolam' | 'follow' | 'deepturn';
   const DEEPEST = '      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; }\n';
   const COUNT = '    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT);\n';
   const Q = '      let q = select(lq[i], hq[i], j == 1u);\n', W = '      let w = select(lw[i], hw[i], j == 1u);\n', K = 'select(lk[i], hk[i], j == 1u)';
@@ -448,7 +464,7 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
       code = code.replace(ROWS, '    let ccdPen = select(k.pen, vec3f(0.0), ev.F.x == 0.0 && k.c0x > params.contactMargin);\n' + ROWS.replaceAll('k.pen.', 'ccdPen.'));
       applied[variant] = (applied[variant] ?? 0) + 1;
     }
-    if ((variant === 'nofat' || variant === 'deep' || variant === 'third') && code.includes(FAT)) {
+    if ((variant === 'nofat' || variant === 'deep' || variant === 'third' || variant === 'deepturn') && code.includes(FAT)) {
       const swap = (from: string, to: string) => {
         if (code.split(from).length !== 2) throw new Error(`variants2: ${JSON.stringify(from)} is not there once in ${d.label}`);
         code = code.replace(from, to);
@@ -463,7 +479,7 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
         swap(K, 'select(select(lk[i], hk[i], j == 1u), ccdDk[i], ccdD)');
         code += '\nvar<private> ccdDq: array<vec3f, 4>;\nvar<private> ccdDw: array<vec3f, 4>;\nvar<private> ccdDk: array<u32, 4>;\n';
       } else {
-        swap(LO, '      let ccdOpen = select(0u, 1u, depth < 0.0);\n' +
+        swap(LO, (variant === 'deepturn' ? '      let ccdOpen = select(0u, 1u, depth < 0.0 && length(ccdW) <= params.fineGrid.w * params.dt);\n' : '      let ccdOpen = select(0u, 1u, depth < 0.0);\n') +
           '      if (fresh || ccdOpen < ccdLo[best] || (ccdOpen == ccdLo[best] && (ti < lt[best] || (ti == lt[best] && key < lk[best])))) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; ccdLo[best] = ccdOpen; }\n');
         swap(HI, '      if (fresh || ccdOpen < ccdHi[best] || (ccdOpen == ccdHi[best] && (ti > ht[best] || (ti == ht[best] && key < hk[best])))) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; ccdHi[best] = ccdOpen; }\n');
         code += '\nvar<private> ccdLo: array<u32, 4>;\nvar<private> ccdHi: array<u32, 4>;\n';
@@ -491,7 +507,7 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
       world.destroy();
     }
   };
-  for (const v of (six ? ['follow'] : five ? ['nolam'] : four ? ['inert'] : three ? ['plain', 'third'] : ['off', 'plain', 'nofat', 'deep']) as Variant[]) {
+  for (const v of (seven ? ['deepturn'] : six ? ['follow'] : five ? ['nolam'] : four ? ['inert'] : three ? ['plain', 'third'] : ['off', 'plain', 'nofat', 'deep']) as Variant[]) {
     variant = v;
     const extra: Partial<WorldOptions> = v === 'off' ? {} : { ccd: true };
     const through: string[] = [];
