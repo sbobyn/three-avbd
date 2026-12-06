@@ -169,6 +169,9 @@
 //                  end), 7 runs an arm in turn: A, ccd 1 m/s; A', the same again; B, the option at 1 m/s; D, no
 //                  ccd. Medians. B / A counts only if A' / A is within 1%; otherwise indicative. The machine is
 //                  shared (load printed). Predicted: C1 (55%) B / A at most 1.10; A / D at most 1.30.
+//                  Added 2026-12-06 after `option-scenes` (the ragdoll pile's pairs wanted read 3,378 → 7,029 and
+//                  its colours 5 → 9 with the option at 1 m/s), before `cost` ran: the same four arms on the
+//                  ragdoll pile page (200), steps 1-600. Predicted: C2 (50%) B / A at most 1.25.
 //   bridge         the playground's GPU Bridge, 5 runs a rule (run 0 as built, 1-4 one body built 10 µm along x, as
 //                  scripts/stick-default-gpu.ts `ensemble`), 900 steps, the fastest body over steps 300-900 sampled
 //                  every 10: runs with one over 2.6 m/s (that section's threshold: 0 of 5 by default, 4 with
@@ -434,22 +437,26 @@ if (parts.includes('option-scenes')) {
 }
 
 if (parts.includes('cost')) {
-  console.log(`\n### cost: Box Pile (4k), steps 1-300, wall clock of the run (${load()})`);
-  const arms: [string, object, object][] = [['A: ccd 1 m/s', {}, { ccdMinSpeed: 1 }], ['A\': ccd 1 m/s', {}, { ccdMinSpeed: 1 }], ['B: the option at 1 m/s', { ccdDynamic: true }, { ccdMinSpeed: 1 }], ['D: no ccd', {}, {}]];
-  const times: number[][] = arms.map(() => []);
-  for (let rep = 0; rep < 8; rep++) for (const [i, [, so, pa]] of arms.entries()) {
-    const r = simScene('Box Pile (4k)', 300, so, pa);
-    await gpu.queue.onSubmittedWorkDone();
-    const t0 = performance.now();
-    for (let k = 1; k <= 300; k++) { r.step(); if (k % 50 === 0) await gpu.queue.onSubmittedWorkDone(); }
-    await gpu.queue.onSubmittedWorkDone();
-    const t = performance.now() - t0;
-    r.destroy();
-    if (rep > 0) times[i].push(t / 300);  // the first round warms the pipelines
+  console.log(`\n### cost: wall clock of the run (${load()})`);
+  const arms: [string, object, object, object][] = [['A: ccd 1 m/s', {}, { ccdMinSpeed: 1 }, { ccd: { minSpeed: 1 } }], ['A\': ccd 1 m/s', {}, { ccdMinSpeed: 1 }, { ccd: { minSpeed: 1 } }], ['B: the option at 1 m/s', { ccdDynamic: true }, { ccdMinSpeed: 1 }, OPTION(1)], ['D: no ccd', {}, {}, {}]];
+  const scenes: [string, number, (a: (typeof arms)[0]) => Runner | Promise<Runner>][] = [['Box Pile (4k)', 300, (a) => simScene('Box Pile (4k)', 300, a[1], a[2])], ['ragdoll pile (200, the page)', 600, (a) => ragdollScene(600, a[3])]];
+  for (const [scene, steps, make] of scenes) {
+    const times: number[][] = arms.map(() => []);
+    for (let rep = 0; rep < 8; rep++) for (const [i, arm] of arms.entries()) {
+      const r = await make(arm);
+      await gpu.queue.onSubmittedWorkDone();
+      const t0 = performance.now();
+      for (let k = 1; k <= steps; k++) { r.step(); if (k % 50 === 0) await gpu.queue.onSubmittedWorkDone(); }
+      await gpu.queue.onSubmittedWorkDone();
+      const t = performance.now() - t0;
+      r.destroy();
+      if (rep > 0) times[i].push(t / steps);  // the first round warms the pipelines
+    }
+    const med = times.map((t) => [...t].sort((a, b) => a - b)[t.length >> 1]);
+    console.log(`  ${scene}, steps 1-${steps}:`);
+    arms.forEach(([name], i) => console.log(`    ${name}: median ${f(med[i], 3)} ms a step (${times[i].map((t) => f(t, 3)).join(', ')})`));
+    console.log(`    A' / A ${f(med[1] / med[0], 3)}; B / A ${f(med[2] / med[0], 3)}; A / D ${f(med[0] / med[3], 3)} (${Math.abs(med[1] / med[0] - 1) <= 0.01 ? 'the A / A control is within 1%' : 'the A / A control is NOT within 1%: indicative only'}; ${load()})`);
   }
-  const med = times.map((t) => [...t].sort((a, b) => a - b)[t.length >> 1]);
-  arms.forEach(([name], i) => console.log(`  ${name}: median ${f(med[i], 3)} ms a step (${times[i].map((t) => f(t, 3)).join(', ')})`));
-  console.log(`  A' / A ${f(med[1] / med[0], 3)}; B / A ${f(med[2] / med[0], 3)}; A / D ${f(med[0] / med[3], 3)} (${Math.abs(med[1] / med[0] - 1) <= 0.01 ? 'the A / A control is within 1%' : 'the A / A control is NOT within 1%: indicative only'}; ${load()})`);
 }
 
 if (parts.includes('bridge')) {
