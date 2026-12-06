@@ -2,7 +2,7 @@
 // furniture, and the generated ground. The scene itself runs through World in tests-gpu/compounds-page.gpu.test.ts.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { COUNTS, countAt, groundHeight, groundHeights, JITTER, KINDS, MIX, PILE, PITCH, pileLayout, positionOf, PRESETS, SLIDER_STEPS, SPREAD, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
+import { COUNTS, countAt, groundHeight, groundHeights, JITTER, KINDS, MIX, PAGE_OPTIONS, pageOptions, PILE, PITCH, pileLayout, positionOf, PRESETS, SLIDER_STEPS, SPREAD, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { composeCompound } from '../src/lib/compound.ts';
 import { prepareHeightfield } from '../src/queries/heightfield.ts';
 import { shapeOf } from './helpers/compounds.ts';
@@ -59,4 +59,13 @@ test('compounds page: the generated ground is a valid 257² heightfield in u16 q
     const e = TERRAIN.size / 2;
     for (const [x, z] of [[e, t * e], [-e, t * e], [t * e, e], [t * e, -e]]) assert.ok(groundHeight(x, z) > inner + 2, `rim at (${x}, ${z})`);
   }
+});
+
+test('compounds page: it runs stepStartArms and stickByForce unless the address turns one off, and the scene\'s World options hold neither', () => {
+  assert.deepEqual(PAGE_OPTIONS, { stepStartArms: true, stickByForce: true });
+  assert.deepEqual(pageOptions(''), PAGE_OPTIONS);
+  assert.deepEqual(pageOptions('?stepStartArms=0'), { stepStartArms: false, stickByForce: true });
+  assert.deepEqual(pageOptions('?stickByForce=off&stepStartArms=on'), { stepStartArms: true, stickByForce: false });
+  assert.deepEqual(pageOptions('?stepStartArms=0&stickByForce=0'), { stepStartArms: false, stickByForce: false });
+  assert.deepEqual(Object.keys(worldOptions(pileLayout(COUNTS.start))).sort(), ['dt', 'iterations', 'maxBodies']);
 });
