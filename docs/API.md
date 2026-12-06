@@ -6248,6 +6248,12 @@ contact watch's buffers already had `COPY_SRC`). The format stays version 2 (hea
   them too. Restore keeps those (refusing if one is missing) with their saved removal steps. Lifetime
   IDs are carried because a World built by the same code allocates the same IDs. The fingerprint adds
   each body's `reportContacts`.
+  - **The events section is written in one form** (2026-12-06, STE-3772; `ContactWatch.canonicalEvents`, source
+    `src/lib/contacts.ts`). The steps append events with an atomic counter, so two events of one step are stored in
+    either order by thread timing, and records already read stay in the buffer. `World.save` puts the unread
+    records in order (step, type, bodies) and zeroes the records past them, which nothing reads. No format or
+    version change; older snapshots restore as before. The order events of one step are given to listeners in is
+    still the buffer's (compare them as sorted lists).
 - **Resume test** (`tests-gpu/world-snapshot.gpu.test.ts`, twice: fixed storage with a body pool, and
   adaptive storage with sleep): a ground, a fixed sensor gate reporting contacts, a platform moved by
   `moveTo`, 8 boxes (half reporting) with a standing force on one, and, with the pool, 4 leases with
