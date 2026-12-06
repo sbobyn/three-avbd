@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -84,9 +84,52 @@
 //              iterations the plank slopes under 11.31° at all three steps under both rules (the deck sags less), so
 //              no column should topple there. If so, the Bridge at 10 iterations is not the option throwing: it is
 //              the option holding a column that the 10-iteration deck tips, where the default's creep lets it shear.
+//
+// `bridge2` outcome (2026-12-06). At 10 iterations the deck bounces the column: box 41's height runs 5.9 → 8.6 → 6.9
+// → 8.6 m over steps 100-350 and it is on no plank over 120-170 (in flight), under both rules; the plank's slope runs
+// −2.6° to −13.9°. "Slopes over 14° in 200-350 with the option": MISSED (10.73° at most; 13.09° at 190). The upper
+// four boxes (42-45) do tilt as a block with the option: 2-4° at step 100, 11-13° at 170 (the end of the flight),
+// 16-18° at 200, 23-25° at 220, down at 290-330: past the block's tipping angle (four boxes on box 41: atan(0.5/2) =
+// 14.04°) and over. "Under 10 mm of sliding between them before the tilt passes 5°": MISSED as measured (30-55 mm),
+// but that readout is the boxes' centres along x, which a tilt alone moves by sin(tilt) × 1 m (208 mm at 12°): it
+// does not tell sliding from tilting, a readout fault of mine. By default the same block tilts to 11.6-12.8° at step
+// 200, under 14.04°, and rocks back (1° by 280): "the default's plank within 2° at step 200": held (−10.46° against
+// −9.63°); "shears instead, every tilt under 5°": MISSED (it tilts too, 12.8°, and comes back; by that same readout
+// fault nothing here measures shear). At 50 iterations the plank slopes 3.3-6.0° at the three steps, box 41 stays at
+// 8.95-9.41 m (no bounce) and no tilt passes 1.9° under either rule: held.
+// So the Bridge is not a throw and not friction paying back. The 10-iteration deck throws the column 2.7 m up; it
+// lands rocking; with the option the block's rock peaks 5° higher (already 2-4° against 0.6-1° at step 100, after
+// the first landing on a 10° plank) and passes its tipping angle, which the default's misses by 1.2°. A marginal
+// event on a deck that the converged solve does not bounce.
+//
+// Added 2026-12-06 after `bridge2` ran, before `brick` ran:
+//   brick      the GPU Pyramid's thrown brick (#386: playground Pyramid, option alone; slot 113, row 13, passing 5,
+//              10, 25, 50 mm from built at steps 63, 63, 64, 66; 53 mm at 600). Built as the playground builds it,
+//              run 0, the option and the default. Pass 1: the brick furthest from built at 600 with the option and
+//              the step T it first passes 5 mm. Pass 2 (fresh builds; the GPU repeats itself): steps T−8 to T+6,
+//              each step for that brick under each rule: its horizontal velocity and the step's change in it; and
+//              every contact on it from the step's contact records: the other body, the normal's horizontal part,
+//              λ_n, |λ_t| / (μ|λ_n|), the stick bit, the tangential penalty, and the anchors' separation along the
+//              plane at the step's end from the poses (the offset a kept anchor carries into the next step).
+//              Accounting: the horizontal velocity change the normal rows alone would give, dt Σ(λ_n n_h) / m, and
+//              the most the friction rows could give, dt Σ|λ_t| / m, beside the change measured.
+//              The hypothesis (the lead's): a contact that stuck by force as the brick landed keeps anchors from a
+//              moment the bodies were moving, and the offset is paid back when the normal force rises. After the
+//              Bridge I give it about 40%.
+//              Predicted if it holds: in the step with the brick's largest gain of horizontal speed (over 0.3 m/s)
+//              the normal rows account for under 30% of it and the friction rows' bound covers it; a contact on
+//              the brick is stuck at the start of that step with its anchors 3-10 mm apart at the end of the step
+//              before (#386: a 3 mm limit removes the throw, 10 mm does not), under 5 steps old, with a λ_n over ten
+//              times the brick's weight (a landing) and its friction inside the cone; by default the same brick's
+//              largest one-step gain over these steps is under a third of the option's. If instead the normal rows
+//              account for over 70% (a side face pushing), the hypothesis fails here too and this part says so.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
+import { gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
+import { allScenes3D } from '../src/avbd3d/sim.ts';
+import { backendParams3D } from '../src/ui/viewer-ui.ts';
 import { Manifold } from '../src/avbd3d/ref/manifold.ts';
 import { rotate, transform, vec3 } from '../src/avbd3d/ref/math.ts';
 import { sceneByName } from '../src/avbd3d/ref/scenes.ts';
@@ -101,7 +144,7 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-const gpuParts = ['compounds'];
+const gpuParts = ['compounds', 'brick'];
 if ((parts.length === 0 || parts.some((p) => gpuParts.includes(p))) && (skip || !device)) { console.log(`skipped: ${skip}`); process.exit(0); }
 const gpu = device!;
 
@@ -315,6 +358,83 @@ if (want('bridge2')) {
       if (!rel0.length) rel0.push(...rel);
       console.log(`  step ${step}: ${plank < 0 ? 'box 41 on no plank' : `box 41 on plank ${plank}, slope ${f(slope(s, plank), 2)}°`}; tilts 41-45 ${tilts.map((t) => f(t, 2)).join(', ')}°; x from the body below, change since the first row, mm: ${rel.map((r, k) => f((r - rel0[k]) * 1000, 1)).join(', ')}; heights ${COLUMN.map((i) => f(s.bodies[i].positionLin[2], 2)).join(', ')}`);
     }
+  }
+}
+
+// ---- the GPU Pyramid's thrown brick (stated in the header before its run) ------------------------------------------------
+
+if (want('brick')) {
+  const scene = allScenes3D.find((x) => x.name === 'Pyramid')!;
+  const make = (on: boolean) => {
+    const opts = scene.options ?? {};
+    const own = typeof scene.params === 'function' ? scene.params(opts) : scene.params;
+    const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
+    const sim = createGpuSim3D(gpu, scene.name, params, undefined, undefined, undefined, on ? { stickByForce: true } : {});
+    return { sim, step: () => { Object.assign(sim.params, params); sim.step(); }, dt: (params as { dt?: number }).dt ?? 1 / 60 };
+  };
+  const bodiesOf = async (r: ReturnType<typeof make>) => { await gpu.queue.onSubmittedWorkDone(); return new Float32Array(await r.sim.solver.readBodies()); };
+  const h = (b: Float32Array, built: Float32Array, i: number) => Math.hypot(b[i * BODY_FLOATS] - built[i * BODY_FLOATS], b[i * BODY_FLOATS + 1] - built[i * BODY_FLOATS + 1]);
+  // Pass 1
+  let worst = -1, T = 0;
+  {
+    const r = make(true);
+    const built = await bodiesOf(r);
+    const n = Math.floor(built.length / BODY_FLOATS);
+    const track: Float32Array[] = [];
+    for (let k = 1; k <= 600; k++) { r.step(); if (k <= 200 || k === 600) track.push(await bodiesOf(r)); }
+    const end = track[track.length - 1];
+    let most = 0;
+    for (let i = 0; i < n; i++) if (end[i * BODY_FLOATS + B_SIZE + 3] > 0 && h(end, built, i) > most) { most = h(end, built, i); worst = i; }
+    T = track.findIndex((b) => h(b, built, worst) > 0.005) + 1;
+    console.log(`brick, pass 1 (the option): slot ${worst}, built at height ${f(built[worst * BODY_FLOATS + 2], 2)} m, ${f(most * 1000, 2)} mm from built at 600; first over 5 mm at step ${T}`);
+    r.sim.destroy();
+  }
+  const quat = (b: Float32Array, i: number) => b.subarray(i * BODY_FLOATS + B_ROT, i * BODY_FLOATS + B_ROT + 4);
+  const world = (b: Float32Array, i: number, r: number[]) => { const p = rotate(vec3(), quat(b, i), r); return [p[0] + b[i * BODY_FLOATS], p[1] + b[i * BODY_FLOATS + 1], p[2] + b[i * BODY_FLOATS + 2]]; };
+  for (const on of [true, false]) {
+    const r = make(on);
+    const built = await bodiesOf(r);
+    const m = built[worst * BODY_FLOATS + B_SIZE + 3], weight = m * 10;
+    console.log(`\n### brick, ${on ? 'stickByForce' : 'default'}: slot ${worst}, mass ${f(m, 3)} kg (weight ${f(weight, 2)} N at g 10), dt ${f(r.dt, 5)}`);
+    let before = built;
+    const stuckBefore = new Map<string, { stick: boolean; offset: number; born: number }>();
+    for (let step = 1; step <= T + 6; step++) {
+      r.step();
+      if (step < T - 12) continue;
+      const b = await bodiesOf(r);
+      const contacts = (await r.sim.solver.readContactList()).filter((c) => c.a === worst || c.b === worst);
+      const v = [b[worst * BODY_FLOATS + B_VEL], b[worst * BODY_FLOATS + B_VEL + 1]], v0 = [before[worst * BODY_FLOATS + B_VEL], before[worst * BODY_FLOATS + B_VEL + 1]];
+      const dv = [v[0] - v0[0], v[1] - v0[1]];
+      const normal = [0, 0];
+      let friction = 0;
+      const lines: string[] = [];
+      const seen = new Set<string>();
+      for (const c of contacts) {
+        const other = c.a === worst ? c.b : c.a, key = `${c.a}:${c.b}:${c.feature}`;
+        seen.add(key);
+        const was = stuckBefore.get(key);
+        // The force on A is along +normal for a pushing λ_n (< 0); on B the opposite
+        const sign = c.a === worst ? -1 : 1;
+        normal[0] += sign * c.lam[0] * c.normal[0];
+        normal[1] += sign * c.lam[0] * c.normal[1];
+        const lt = Math.hypot(c.lam[1], c.lam[2]);
+        friction += lt;
+        const pa = world(b, c.a, c.rA), pb = world(b, c.b, c.rB), d = [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]];
+        const dn = d[0] * c.normal[0] + d[1] * c.normal[1] + d[2] * c.normal[2];
+        const offset = Math.hypot(d[0] - dn * c.normal[0], d[1] - dn * c.normal[1], d[2] - dn * c.normal[2]);
+        const born = was?.born ?? step;
+        if (step >= T - 8) lines.push(`      with slot ${other} (built at ${f(built[other * BODY_FLOATS + 2], 2)} m)${c.a === worst ? '' : ' [brick is B]'}: normal (${c.normal.map((x) => f(x, 3)).join(', ')}), λ_n ${f(c.lam[0], 2)} (${f(Math.abs(c.lam[0]) / weight, 1)}× weight), |λ_t| ${f(lt, 2)}, / cone ${f(lt / (0.5 * Math.abs(c.lam[0]) || NaN), 3)}; at the step's start ${was ? (was.stick ? `stuck, anchors ${f(was.offset * 1000, 2)} mm apart` : 'not stuck') : 'new'}; age ${step - born}; ends ${c.stick ? 'stuck' : 'not stuck'}, anchors ${f(offset * 1000, 2)} mm apart, depth ${f(-dn * 1000, 2)} mm; tangential penalty ${e(Math.max(c.pen[1], c.pen[2]))}`);
+        stuckBefore.set(key, { stick: c.stick, offset, born });
+      }
+      for (const key of [...stuckBefore.keys()]) if (!seen.has(key)) stuckBefore.delete(key);
+      if (step >= T - 8) {
+        const byNormal = [(r.dt * normal[0]) / m, (r.dt * normal[1]) / m];
+        console.log(`  step ${step}: height ${f(b[worst * BODY_FLOATS + 2], 3)} m, vertical speed ${f(b[worst * BODY_FLOATS + B_VEL + 2], 3)}; horizontal velocity (${f(v[0], 3)}, ${f(v[1], 3)}) m/s, change (${f(dv[0], 3)}, ${f(dv[1], 3)}) = ${f(Math.hypot(dv[0], dv[1]), 3)}; from built ${f(h(b, built, worst) * 1000, 2)} mm; the normal rows alone would give (${f(byNormal[0], 3)}, ${f(byNormal[1], 3)}) = ${f(Math.hypot(byNormal[0], byNormal[1]), 3)}; the friction rows at most ${f((r.dt * friction) / m, 3)}; contacts ${contacts.length}`);
+        if (lines.length) console.log(lines.join('\n'));
+      }
+      before = b;
+    }
+    r.sim.destroy();
   }
 }
 
