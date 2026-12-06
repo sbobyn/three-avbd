@@ -45,6 +45,9 @@
 //      over 100× its weight (it is squeezed), and its tangential penalties at the floor.
 //   B2 the default's same brick on that step has no row with tangential penalties at the floor among its sticking
 //      contacts.
+// (2026-12-06, after the first run: the 20 m/s trigger caught the ball's own blow, a brick from 0.10 to 29.42 m/s at
+// step 25 against the default's 19.14: not a throw. The trigger from here on: the first step a body ends over 45 m/s,
+// 1.5 times the ball's speed, having gained over 15 m/s in that step. B1-B3 stand as written and are read against it.)
 //   B3 with the option at least a third of all contacts have floor tangential penalties in the 20 steps before;
 //      by default under a tenth.
 //
@@ -204,13 +207,13 @@ if (part === 'trace') {
       for (let i = 0; i < Math.floor(b.length / BODY_FLOATS); i++) {
         if (!dynamic(b, i)) continue;
         const gain = speedOf(b, i) - speedOf(prev, i);
-        if (!(gain <= 20) && (jump < 0 || gain > after - before)) { jump = s; who = i; before = speedOf(prev, i); after = speedOf(b, i); }
+        if (!(gain <= 15) && !(speedOf(b, i) <= 45) && (jump < 0 || gain > after - before)) { jump = s; who = i; before = speedOf(prev, i); after = speedOf(b, i); }
       }
       prev = b;
     }
     solver.destroy();
   }
-  if (jump < 0) { console.log(`trace, ${c.name}, run ${k}: no body gains 20 m/s in one step in 900 steps`); process.exit(0); }
+  if (jump < 0) { console.log(`trace, ${c.name}, run ${k}: no body ends a step over 45 m/s having gained 15 in it, in 900 steps`); process.exit(0); }
   console.log(`trace, ${c.name}, run ${k}: body ${who} goes from ${before.toFixed(2)} to ${after.toFixed(2)} m/s at step ${jump}`);
   // Pass 2: both rules to that step, with contacts
   for (const on of [true, false]) {
