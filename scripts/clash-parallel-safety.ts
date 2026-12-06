@@ -23,7 +23,8 @@
 //   serial     3 runs, `clashFallback: 'serial'`;
 //   perturbed  3 runs, serial, one dynamic body (a different one each run: the dynamic slots at 1/4, 1/2 and 3/4 of
 //              the list) moved 1 µm along x before the first step (one f32 ulp where 1 µm is under an ulp; the size
-//              used is printed). Serial is repeatable, so these give the scene's own sensitivity (its chaos);
+//              used is printed). [Plumbing fix after the first 120-step check, 2026-12-06: a World uploads its bodies
+//              with its first step, so the body is moved after step 1, in every scene; the ground is found then too.] Serial is repeatable, so these give the scene's own sensitivity (its chaos);
 //   parallel   3 runs, `clashFallback: 'parallel'`.
 // "The serial family" below is the 6 serial and perturbed runs.
 // Cadence: one step a "frame", the GPU awaited after every step, as cap-hits.ts (a readback the sim or World starts
@@ -106,7 +107,7 @@ import { buildFlagPole, WORLD as FLAG_POLE_WORLD } from '../examples/flag-pole-s
 import { buildParticleSheet, WORLD as SHEET_WORLD } from '../examples/particle-sheet-scene.ts';
 import { buildMassRatio, START_RATIO, worldOptions as massRatioOptions } from '../examples/showcase-mass-ratio-scene.ts';
 import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
-import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, C_MANIFOLDS, C_STEP_HELD, CONTACT_WORDS, J_DIST_REST, J_PEN_LIN, J_RA, J_RB, JOINT_FLOATS, K_RB, MANIFOLD_WORDS, T_DISTANCE, T_HINGE, T_JOINT, T_SWING_TWIST } from '../src/avbd3d/gpu/layout.ts';
+import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, C_MANIFOLDS, C_STEP_HELD, CONTACT_WORDS, J_DIST_REST, J_PEN_LIN, J_RA, J_RB, JOINT_FLOATS, K_RB, MANIFOLD_WORDS, SHAPE_BOX, T_DISTANCE, T_HINGE, T_JOINT, T_SWING_TWIST } from '../src/avbd3d/gpu/layout.ts';
 import { type ClashFallback, type GpuCounters3D, gpuParams3D, type GpuSolver3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
 import { allScenes3D, sceneData3D } from '../src/avbd3d/sim.ts';
 import { C_CLASHES, C_CONTACTS, COUNTER_WORDS } from '../src/core/gpu-layout.ts';
@@ -262,18 +263,21 @@ async function one(make: Make, kind: Run['kind'], repeat: number): Promise<Run> 
   const up = [...s.params.up], g = Math.abs(s.params.gravity);
   const axis = up.findIndex((u) => Math.abs(u) > 0.9), h1 = (axis + 1) % 3, h2 = (axis + 2) % 3;
   const sign = Math.sign(up[axis]);
-  // The start: the ground (the fixed box with the largest footprint) and the perturbed body
-  const b0 = await readBodies();
-  let ground = -1, foot = 0;
-  for (let i = 0; i < b0.length / BODY_FLOATS; i++) {
-    const o = i * BODY_FLOATS, f = b0[o + B_SIZE + h1] * b0[o + B_SIZE + h2];
-    if (!(b0[o + B_SIZE + 3] > 0) && b0[o + B_ANGVEL + 3] === 0 && f > foot) { ground = i; foot = f; }
-  }
-  const go = ground * BODY_FLOATS;
-  const top = ground < 0 ? -Infinity : sign * b0[go + B_POS + axis] + b0[go + B_SIZE + axis] / 2;
+  // After the first step (a World uploads its bodies with it): the ground (the fixed box with the largest footprint)
+  // and the perturbed body
+  let b0 = new Float32Array(0), ground = -1, go = 0, top = -Infinity, note = '';
   const onGround = (b: Float32Array, o: number) => ground >= 0 && Math.abs(b[o + B_POS + h1] - b0[go + B_POS + h1]) < b0[go + B_SIZE + h1] / 2 && Math.abs(b[o + B_POS + h2] - b0[go + B_POS + h2]) < b0[go + B_SIZE + h2] / 2;
-  let note = '';
-  if (kind === 'perturbed') {
+  const start = (b: Float32Array) => {
+    b0 = b;
+    let foot = 0;
+    for (let i = 0; i < b0.length / BODY_FLOATS; i++) {
+      const o = i * BODY_FLOATS, f = b0[o + B_SIZE + h1] * b0[o + B_SIZE + h2];
+      if (!(b0[o + B_SIZE + 3] > 0) && b0[o + B_ANGVEL + 3] === SHAPE_BOX && f > foot) { ground = i; foot = f; }
+    }
+    go = ground * BODY_FLOATS;
+    top = ground < 0 ? -Infinity : sign * b0[go + B_POS + axis] + b0[go + B_SIZE + axis] / 2;
+    run.hasGround = ground >= 0;
+    if (kind !== 'perturbed') return;
     const dyn: number[] = [];
     for (let i = 0; i < b0.length / BODY_FLOATS; i++) if (b0[i * BODY_FLOATS + B_SIZE + 3] > 0) dyn.push(i);
     const i = dyn[Math.floor((dyn.length * (repeat + 1)) / 4)], o = i * BODY_FLOATS + B_POS;
@@ -281,12 +285,12 @@ async function one(make: Make, kind: Run['kind'], repeat: number): Promise<Run> 
     let now = Math.fround(was + 1e-6);
     if (now === was) { const f = new Float32Array([was]), u = new Uint32Array(f.buffer); u[0] += was >= 0 ? 1 : -1; now = f[0]; }
     gpu.queue.writeBuffer(s.bodyBuffer, o * 4, new Float32Array([now]));
-    note = `slot ${i} moved ${((now - was) * 1e6).toFixed(3)} µm along x`;
-  }
+    run.note = `slot ${i} moved ${((now - was) * 1e6).toFixed(3)} µm along x after step 1`;
+  };
   const ms: number[] = [], pendingAt: [number, number][] = [];
   const run: Run = {
     kind, note, load: at, jobs, slots: 0, dynamic: 0, pendingSteps: 0, pendingLate: 0, pendingList: '', pendingMost: 0, held: 0,
-    nonFinite: 0, underMost: 0, underEnd: 0, lostThrough: 0, fellOff: 0, hasGround: ground >= 0, reach: 0, topSpeed: 0, peakKinetic: 0, gain: 0, gainStep: 0, kineticEnd: 0,
+    nonFinite: 0, underMost: 0, underEnd: 0, lostThrough: 0, fellOff: 0, hasGround: false, reach: 0, topSpeed: 0, peakKinetic: 0, gain: 0, gainStep: 0, kineticEnd: 0,
     jointGap: 0, hardStart: -1, hardEnd: 0, strain: 0,
     depth: { bodyWindow: 0, bodyAll: 0, bodyEnd: { deepest: 0, deep: 0 }, staticWindow: 0, staticAll: 0, staticEnd: { deepest: 0, deep: 0 } }, depthReads: 0,
     moving: 0, pos: new Float32Array(0), med: 0, worst: 0, worstStep: 0, over5: 0, over10: 0,
@@ -302,6 +306,7 @@ async function one(make: Make, kind: Run['kind'], repeat: number): Promise<Run> 
     const [cw, b, jw] = await Promise.all([s.read(s.storage.counterBuffer, COUNTER_WORDS * 4), readBodies(), s.read(s.storage.jointBuffer, s.jointCount * JOINT_FLOATS * 4)]);
     const c = new Uint32Array(cw), j = new Float32Array(jw);
     const held = c[C_STEP_HELD] !== 0, pending = held ? 0 : c[C_CLASHES];
+    if (n === 1) start(b);
     if (held) run.held++;
     if (pending > 0) { pendingAt.push([n, pending]); windowLeft = WINDOW + 1; }
     // Bodies and particles
