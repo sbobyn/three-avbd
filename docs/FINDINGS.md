@@ -2,6 +2,86 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `ccd` on by default, the five bounds traced, (b) ragdolls on stairs: chance. With every ragdoll nudged the two settings interleave (old default 1.64–4.32% still moving, new 1.32–2.68%, 6 runs each), and the old default is over the 2% bound in 5 of its 6; CCD's paths act on ragdoll parts in the first 5 s only (STE-3760, measurement only, no solver change)
+
+The second of the five bounds: `tests-gpu/hinges-scene.gpu.test.ts:85`, 200 ragdolls (2,200 parts) dropped on
+stairs, at most 2% of the parts faster than 0.1 over the last second of 30 s. Old default 1.77%, new default 3.77%.
+
+Measured with `scripts/ccd-default-trace.ts` (parts `ragdolls`, `ragdolls2`, `ragdolls3`, `ragdolls4`), headless
+Dawn on the M4 Max only. Poses, velocities, contacts and joint angles; no timings. No M1 or GTX 1080 figures. Each
+part's predictions were committed before it first ran (`c90b21f`, `446de6e`, `894cd5b`, `9ccadcb`); misses are
+recorded below, not moved. Built, stepped and read as the test does (dt 1/60, 1,800 steps).
+
+**Verdict: a chaotic difference, not a defect in CCD and not a cost of it.** The test's 1.77% and 3.77% are two
+draws of one distribution. A fix in CCD would not remove the failure; the bound is one the scene misses under the
+old default too, in most nudged runs.
+
+**1. The spread, every ragdoll nudged** (gravity's y scaled by 1 + k × 1e-6, each setting):
+
+| k | 0 (the test) | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|---|
+| `ccd: false`, % still moving | 1.77 | 1.64 | 2.77 | 2.27 | 2.23 | 4.32 | 2.91 |
+| the default, % still moving | 3.77 | 2.68 | 1.32 | 2.64 | 2.18 | 2.18 | 1.59 |
+| `ccd: false`, moving parts at 30 s (ragdolls with one) | | 21 (10) | 36 (14) | 27 (7) | 21 (6) | 40 (14) | 64 (14) |
+| the default, the same | | 51 (17) | 17 (8) | 33 (10) | 41 (18) | 15 (8) | 24 (12) |
+
+Over the 6 nudged runs the old default is over 2% in 5 and the new default in 4; the default is above `ccd: false`
+in 2 of the 6 pairs; 65 against 73 ragdolls have a moving part. The unmoved pair (1.77 against 3.77) is inside both
+ranges.
+
+**2. A trap in the first attempt.** Moving one ragdoll's first body by 1 to 5 µm gave 1.73–1.86% for `ccd: false`
+and 3.77–4.55% for the default, no overlap, and I read that as a real difference (and wrote so in the script's
+header for `ragdolls2`). It is not: the other 199 ragdolls mostly never touch the nudged one, so those 6 runs are
+nearly one sample. A nudge for a scene of many separate groups has to reach every group.
+
+**3. Which CCD path acts on ragdoll parts** (the default, every body read after every step):
+
+| | 0–5 s | 5–10 s | 10–15 s | 15–30 s |
+|---|---|---|---|---|
+| Body-steps passing the sweep test | 7,664 | 0 | 1 | 0 |
+| Open turn gates | 383 | 0 | 0 | 0 |
+| Turn-check pushes | 4 | 0 | 0 | 0 |
+
+- **Speculative contacts between limbs: never.** CCD pads only a dynamic body against a fixed one
+  (`src/avbd3d/gpu/wgsl-ccd.ts`); limb against limb is the ordinary contact under either setting.
+- **Against the steps or the floor: 1,668 body-steps** of the 7,664 passing the sweep test end the step with a
+  stairs contact (shin 674, forearm 328, pelvis 280, thigh 174, torso 124, head 63, upper arm 25). The other 5,996
+  are parts in the air: the test passes and nothing is padded (thigh 1,334, pelvis 1,079, upper arm 1,010, head
+  1,004, torso 617, forearm 581, shin 371).
+- **The turn check: 4 pushes in the whole run**, all on forearms: steps 33 (9.1 and 9.2 mm) and 37 (1.6 and
+  2.2 mm). Its gate was open on 383 body-steps (thigh 152, pelvis 126, upper arm 65, forearm 39, shin 1).
+- **Nothing in the last second.** With CCD turned off for the last second the default ends at 3.77% unchanged, and
+  `ccd: false` with CCD turned on for it ends at 1.77%. CCD on for the first 5 s only ends at 3.77%; off for them
+  and on after, 1.77%. So CCD changes the fall, as any nudge does, and does nothing to a ragdoll that has landed.
+
+**4. How they end** (the 6 nudged runs of each setting, moving parts at 30 s):
+
+| | `ccd: false` | the default |
+|---|---|---|
+| Moving parts | 209 | 181 |
+| Touching neither a step nor the floor (hanging) | 95 (45%) | 75 (41%) |
+| With a limited hinge within 0.02 rad of a limit or past it | 96 (46%) | 103 (57%) |
+| All parts with a hinge at a limit, for scale | 6,544 of 13,200 (50%) | 5,585 of 13,200 (42%) |
+| Pelvises on the floor, on the steps (unmoved run) | 35, 165 | 34, 166 |
+
+No different kind of pose: the same share hang, the same share sit at a joint limit (as half of all parts do), and
+the ragdolls lie in the same places. A moving part is a ragdoll draped over a stair edge that keeps creeping; how
+many there are is the draw. At 60 s the unmoved runs are 1.27% and 3.23%: it does not settle out.
+
+**Predictions.** R1 (the unmoved runs reproduce 1.77% and 3.77%): held. R2 (CCD busy in the fall, idle in the last
+second): held. R3 (the last second is not where the difference is made): held. R4 (the ranges overlap under a
+one-ragdoll nudge): missed, 1.73–1.86% against 3.77–4.55%; the nudge was the wrong one (2 above). R5 (the first
+5 s decide a run): held. R6 (at least 15 more pelvises on the steps under the default): missed, 166 against 165.
+R7 (at 60 s the default is still above 2% and above `ccd: false`): held for the unmoved pair. R8 (the difference
+survives every ragdoll nudged, 5 of 6 pairs and 1.5 times the ragdolls): missed, 2 of 6 pairs and 73 against 65.
+R9 (at least 70% of sweep-test body-steps are limbs'; at least half have no stairs contact): the first missed
+(58.7%), the second held (78%). R10 (the two settings end alike, within 15 points): held (45 against 41%; 46
+against 57%).
+
+**For the owner.** The test is not edited. Its bound of 2% is one the old default misses in 5 of 6 nudged runs
+(up to 4.32%), so it was passing by its draw. A bound that holds for this scene under either setting would be near
+5% over nudged runs, or a median over several; that is a proposal, not a change made here.
+
 ## 2026-12-06 — Does `ccd` on add energy? No: where CCD acts it removes energy (−7,831 J over the showcase-scale pile's 119 steps after the shot, +14 J in the 15 steps where it adds); the rises are the solver's own, 176 J in a case where CCD never acts (STE-3760, measurement only, no solver change)
 
 The entry below left this open: over 6 nudged runs of the showcase-scale pile, 5 of the default's sums of one-step
