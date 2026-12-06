@@ -121,6 +121,11 @@
 // (the cap keeps a loaded row stiff). Q2 movers over 1 mm: unknown, about even that Box Pile (4k) still reads WORSE
 // (the option: 600 against 98).
 //
+// piles, `normal` (2026-12-06, the first run): Q1 held, none WORSE. Q2: Box Pile (4k) reads DIFFERENT-CHAOTIC (129
+// movers, 86-271, against 98, 70-155). showcase-scale DIFFERENT-CHAOTIC (9,563 against 8,818), ragdoll-pile DIFFERENT
+// (energy 0.051 against 0.047 J, fastest body the same 0.884 m/s). The compounds page as shipped is the default's to
+// 0.00 mm: the rule is in its solve module (checked on a recording device) and changed nothing there.
+//
 // Outcomes: docs/FINDINGS.md 2026-12-06 "Why `frictionPenaltyReset` throws". Predictions stay as written.
 
 import { brickGables, brickRing, wallSmash } from '../src/avbd3d/bench-scenes.ts';

@@ -65,6 +65,7 @@ flowchart TD
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
   Solve -. "ccd on (unless WorldOptions.ccdTurnCompounds is false; opt-in 2026-12-05 STE-3746, part of ccd since 2026-12-06, branch ste-3746-ccd-includes-compounds): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
   Commands -. "opt-in WorldOptions.ccdCapsuleTouchingFirst with ccd, 2026-12-06 STE-3760 (branch ste-3760-capsule-touching-first): the ccd mesh and heightfield geometry module keeps a touching capsule point in its slot before an open one (text rewrite, no buffer or pass added)" .-> Collision
+  Commands -. "opt-in WorldOptions.frictionPenaltyCap, 2026-12-06 STE-3763 (branch ste-3763-reset-throws): the contact dual lowers a clamped friction row's penalties to mu times its normal penalty (solve module text only)" .-> Solve
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
@@ -1225,7 +1226,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
-| `src/avbd3d/gpu/wgsl-friction-reset.ts` | Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
+| `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
 | `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). Added 2026-12-06: `stickSlipLimitWGSL`, the opt-in `stickSlipLimit` beside it (the bit is also cleared when the anchors are that far apart along the plane; one line of the dual; `tests/stick-slip-limit.test.ts`, `tests-gpu/stick-slip-limit.gpu.test.ts`). |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
@@ -2529,6 +2530,35 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A deep contact recovers 1% a step"
   chair leaves at 114 rad/s and 6.3 m/s. With `depth: 0.1` the interlock is inside `depth` and the pour's fastest
   body is 0.04 m/s. A lower `speed` does not help: `{ 0.9, 0.05, 0.5 }` still launches at 5.4 m/s, because 2 mm a step
   is under its 8.3 mm cap.
+
+### Friction penalty cap (opt-in) — 2026-12-06, STE-3763
+
+```ts
+const world = await World.create({ device, maxBodies, frictionPenaltyCap: true });
+// on the solver: new GpuSolver3D(device, ref, { frictionPenaltyCap: true }); fixed at construction
+```
+
+Source: `main` at `9272d6b` plus the `ste-3763-reset-throws` branch:
+[`wgsl-friction-reset.ts`](../src/avbd3d/gpu/wgsl-friction-reset.ts) (`frictionPenaltyResetWGSL(code, on, cap)`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts), [`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts),
+[`world.ts`](../src/lib/world.ts) (`WorldOptions.frictionPenaltyCap`); tests
+[`friction-cap.gpu.test.ts`](../tests-gpu/friction-cap.gpu.test.ts) and
+[`friction-cap-variant.test.ts`](../tests/friction-cap-variant.test.ts). Measured on an M4 Max under headless Dawn only
+([FINDINGS](FINDINGS.md) 2026-12-06 "Why `frictionPenaltyReset` throws"); no cost claimed.
+
+- **What.** In an iteration where the friction cone clamped a contact's force, the contact dual lowers the contact's
+  two tangential penalties to μ × its normal penalty (never under `PENALTY_MIN`, never raised). It is the same branch
+  of `dualManifold` that `frictionPenaltyReset` writes, with a gentler rule; the two cannot be on together.
+- **Why not the reset.** The reset leaves a clamped row a constant force with no stiffness. A brick pinched under a
+  ball carries 1,000 N of friction on 0.25 kg; with a few iterations its rows do not balance and it steps by metres.
+  The cap keeps a squeezed row's stiffness in proportion to its load.
+- **Measured.** A settled 2 m/s slide stops at 0.962× Coulomb's distance (1.254× by default); the rider's gap is
+  3.6 mm (86 mm by default); on slopes it gives the default's figures. Brick Walls 27k and Brick Ring 110k lose no
+  body in 5 of 5 runs, where `frictionPenaltyReset` loses bodies in 5 of 5.
+- **Limits.** GPU only, no reference counterpart. After a push up a 20° slope the box slides back 222 mm (112 mm by
+  default, 78 mm with the reset). Default off; off, every shader is the default's byte for byte.
+- **Data flow.** `WorldOptions` → `GpuSolverOptions` → the solve module text (all three places a solve module is
+  assembled) → `SolveStage3D`. No buffer, binding, pipeline or pass added.
 
 ### Friction penalty reset (opt-in) — 2026-12-05, STE-3763
 

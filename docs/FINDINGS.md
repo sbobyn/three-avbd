@@ -2,6 +2,80 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Why `frictionPenaltyReset` throws: a brick pinched under the ball carries 1,000 N of friction on rows the reset left with no stiffness, and steps by metres; not the clash path, not `startAtRest`, and worse with more iterations. Lowering a clamped row to μ × its normal penalty instead (`frictionPenaltyCap`, opt-in) loses no body in 5 of 5 on Brick Walls 27k and Brick Ring 110k and keeps the slide at 0.962× Coulomb (STE-3763)
+
+`scripts/friction-reset-throws.ts` on `main` at `9272d6b`, branch `ste-3763-reset-throws`. Headless Dawn on the M4 Max
+only; no M1 or GTX 1080 figure; no timings. Variants are script-only rewrites of the solve module's text; the one
+built is in `src` behind an option, default off. Predictions were committed before each run and are listed with
+their misses at the end.
+
+**The smallest case.** One wall of 210 bricks and one ball (`brickGables(s, 1, 1, 20, [0])`, 3 iterations): the
+option throws a brick in 1 of 3 runs (2 of 5 in a later part), the default in none. Brick Walls 27k throws in every
+run, at read 50, the same under `'serial'` and `'parallel'`.
+
+**The first throw** (one wall, run 0, `'serial'`). Brick 73 goes from 10.95 to 106.14 m/s in step 34. It is pinched
+between the ball and the brick under it: the ball's two contacts press it with 3,115 and 3,328 N; it weighs 2.45 N.
+
+| The same brick, the same step | Tangential penalties on its rows | Friction on a row |
+|---|---|---|
+| default | 590–8,268 on every row | up to 859 N |
+| `frictionPenaltyReset` | 1.0 (the floor) on four of ten rows | 1,005 and 1,326 N on a row at the floor |
+
+A clamped row is a constant force. The reset takes away its stiffness as well, which is right for a box sliding
+under its own weight and wrong here: the bound is a squeeze's, three iterations leave the rows unbalanced, and what
+is left acts on m/dt² = 900 with nothing else in the way. That is metres in an iteration.
+
+**What it is not** (Brick Walls 27k, 5 runs each, thrown runs):
+
+| Arm | Thrown |
+|---|---|
+| the option, `'serial'` | 5 of 5, first at read 50 |
+| the option, `'parallel'` | 5 of 5, first at read 50 |
+| the option, `startAtRest` off | 5 of 5, first at read 80 |
+| the option, 10 iterations | 5 of 5: 70–175 bodies, up to 60,567 m/s, from read 40 |
+
+More iterations make it worse, not better. Before the ball arrives, rows at the floor are 3–28% of all contacts
+with the option and 0–15% by default, so the reset also fires on resting contacts that are not new.
+
+**Variants** of what a clamped row's tangential penalties become. Thrown runs on Brick Walls (3), one wall (5),
+Wall Smash (5), `'serial'`:
+
+| Variant | Thrown | Settled push at 1, 2 m/s | Rider gap, 10 it |
+|---|---|---|---|
+| default | 0, 0, 0 | +21.6%, +25.6% | 86 mm |
+| the option (to 1.0) | 3, 2, 2 | −7.9%, −3.9% | 0.3 mm |
+| `half` (halved each clamped iteration) | 0, 0, 1 | not run | not run |
+| `floor01`, `floor05`, `floor2` (to bound / 1, 5, 20 cm) | 0, 0, 1; 0, 0, 0; 0, 0, 0 | `floor05`: −7.9%, −3.9% | `floor05`: 0.3 mm |
+| `normal` (to μ × the row's normal penalty) | 0, 0, 0 | −4.3%, −3.6% | 3.6–3.7 mm |
+
+Confirmed as shipped (`'parallel'`, 5 runs, runs with a body lost): Brick Walls 27k default 0, the option 5,
+`normal` 0, `floor05` 0. Brick Ring 110k: 0, 5, 0, 0. Both variants clear the lead's bar (0 of 5 lost on both, slide
+within 10% of Coulomb). Brick Walls' five runs read the same figures, so there they are one run, not five.
+
+**Built: `normal`, as `frictionPenaltyCap`.** It has no length to choose, and on slopes it gives the default's
+figures to the digit, where the option and `floor05` creep inside the friction angle and read +7.2% at 27°. Its own
+test (`tests-gpu/friction-cap.gpu.test.ts`, bounds stated first): slide 0.962× Coulomb (1.254× by default); Brick
+Walls 27k throws none in 300 steps where the reset throws 5; rider gap 3.6 mm (85.6 mm by default). All three held
+on the first run.
+
+**What it gives up, and the piles.** After a push up a 20° slope the box slides back 222 mm (112 mm by default, 78
+mm with the option); down 20° and up 26° it is the default's (1,495 and 77 mm). On the scenes the option left with
+more bodies moving and nothing thrown (5 nudged runs to step 900): Box Pile (4k) 129 movers against the default's
+98, ranges overlapping (the option: 600); showcase-scale 9,563 against 8,818 (the option: 10,722); ragdoll-pile
+energy 0.051 against 0.047 J and the same fastest body (the option: 0.30 J, 6.8 m/s); the compounds page as shipped
+the default's to 0.00 mm. None reads worse by the ensemble rule.
+
+**Predictions.** A1 missed, by my measure: bricks that fall off the ground's edge read as thrown (116–128 m/s after
+10 s of falling); the measure was replaced, dated, and `find` left as it ran. A2, A4, A5 held. A3 could not be read.
+B1, B2 held; B3 missed (3–28%, not a third). C1, C2 held; **C3 missed** (10 iterations is worse). D1, D4 held; D2
+missed (`half` throws in none of Brick Walls); D3 half (`floor01` throws once, `floor2` never). D5 held for
+`floor05` and **missed for `normal`**, which keeps the gains I said it would lose. D6 held. Q1 held; Q2: not worse.
+The trace's first trigger (a gain of 20 m/s) caught the ball's own blow and was replaced, dated.
+
+**Unknown.** The default at 10 iterations on Brick Walls has one body at 130 m/s at read 630 in 5 of 5 runs; not
+looked into. `frictionPenaltyCap` was not run across the full scene table, only the scenes above. Why the push up
+20° slides back farther. No reference counterpart exists for either option. No cost was measured.
+
 ## 2026-12-06 — `frictionPenaltyReset` against the default: it fixes sliding distance and riders, and it throws bodies in brick walls and rings (lost in 5 of 5 nudged runs on two scenes, none by default) and leaves piles moving longer; not a default as it is (STE-3763, measurement only, nothing flipped)
 
 Default against `frictionPenaltyReset: true`, `scripts/friction-reset-default.ts`, on `main` at `7a7c801`. Headless
