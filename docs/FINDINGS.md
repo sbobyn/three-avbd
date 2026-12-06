@@ -2,6 +2,77 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — The pair capacity `ccd` needs: nothing more on the 15 shipped pages (most wanted within −1.5% to +0.1% of no `ccd`, never over 74% of the buffer); the one scene that overflowed, the test's compound pile, needs a start of 5 pairs a slot against 4. 17 a slot would cost 4.25 times the pair buffer for nothing (STE-3760, measurement and a proposal only, no capacity changed)
+
+Trace (d) of the five bounds (on #384's branch) found the 1,000-compound test pile overflowing its broadphase pair
+buffer by 7 pairs of 4,400 with `ccd` on, and that a start of 17 a slot cured it. The lead's ruling of 2026-12-06:
+measure what `ccd` needs across the shipped scenes and what 17 a slot costs; no default capacity change.
+
+Measured with `scripts/ccd-pair-capacity.ts` on `main` (`c8a7174`), headless Dawn on the M4 Max only. Counts and
+bytes; no timings. No M1 or GTX 1080 figures. The 15 World pages as `scripts/cap-hits.ts` builds them (start count,
+the page's interactions), 600 steps, without `ccd` and with `ccd: true`; the counter buffer read raw after every
+step, so the reads change nothing and storage grows as on the page. Predictions were committed before each first
+run (`52a19b7`, `7916f5b`); misses are recorded below, not moved.
+
+| Scene | Slots | Most pairs wanted, no `ccd` | with `ccd` | A slot | Fullest the buffer got | Smallest start that never overflows, a slot (no `ccd`, `ccd`) |
+|---|---|---|---|---|---|---|
+| compounds | 2,001 | 3,361 | 3,365 (+0.1%) | 1.68 | 38% | 1, 1 |
+| terrain | 4,001 | 7,869 | 7,753 (−1.5%) | 1.97 | 49% | 1, 1 |
+| kinematic-meshes | 2,003 | 3,000 | 3,000 | 1.50 | 37% | 1, 1 |
+| showcase-scale | 20,013 | 59,579 | 59,397 (−0.3%) | 2.98 | 74% | 2, 2 |
+| showcase-mass-ratio | 4,049 | 31,006 | 31,006 | 7.66 | 50% | 8, 8 |
+| ragdoll-pile | 2,220 | 3,332 | 3,323 (−0.3%) | 1.50 | 38% | 1, 1 |
+| ragdoll-cloth | 11,280 | 4,699 | 4,699 | 0.42 | 10% | 1, 1 |
+| cloth-pile | 8,448 | 10,213 | 10,213 | 1.21 | 30% | 1, 1 |
+| jelly-pour | 16,640 | 6,181 | 6,181 | 0.37 | 9% | 1, 1 |
+| cape-crowd | 2,816 | 2,770 | 2,770 | 0.98 | 25% | 1, 1 |
+| garment-crowd | 2,816 | 2,372 | 2,372 | 0.84 | 21% | 1, 1 |
+| flag-field | 3,072 | 0 | 0 | 0 | 0% | 1, 1 |
+| tablecloth | 16,640 | 20,586 | 20,586 | 1.24 | 31% | 2, 2 |
+| flag-pole | 1,256 | 99 | 99 | 0.08 | 2% | 1, 1 |
+| particle-sheet | 452 | 40 | 40 | 0.09 | 1% | 1, 1 |
+| **test pile** (`compounds.gpu.test.ts`, run 2) | 1,100 | 6,169 | 6,170 | 5.61 | 95%, 98% | **4, 5** |
+
+- **No page overflows its pair buffer, with or without `ccd`**, and none sets the pairs bit on any step. (The
+  compounds page has 8 held steps in both settings; they are another buffer's, not the pairs'.)
+- **`ccd` barely moves the demand.** On 9 pages the most wanted is the same to the pair; elsewhere it is within
+  −1.5% to +0.1%. The pad widens a fast body's box for a few steps and the pile's size sets the peak.
+- **Today's start is the larger of 4,096, 4 a slot and twice the pairs the scene starts with.** The last is what
+  covers showcase-mass-ratio, which wants 7.66 a slot at step 1 and has 15.2 a slot by then. (The table's "smallest
+  start" is computed from the wanted series with the World's rule, grow to twice the demand at a readback every 10
+  steps when over 80% full; it leaves out that sizing from the starting pairs.)
+- **The test pile is the exception because everything lands at once in a small World**: 2,823 wanted at step 70
+  (64% of 4,400, under the 80% that grows) and 4,407 at step 80. Without `ccd` it is 4,321 at step 80: 98% full and
+  no overflow. A start of 5 a slot (5,500) clears it with `ccd`; its most wanted over the run is 5.61 a slot, which
+  growth reaches in time.
+
+**What 17 a slot would cost.** A pair record is 8 bytes and no other buffer is sized by the pair capacity, so a
+start of n a slot is 8 n bytes a slot: 32 bytes a slot today, 136 at 17.
+
+| Scene | Pair buffer at the start today | At 17 a slot |
+|---|---|---|
+| test pile (1,100 slots) | 0.03 MB | 0.14 MB |
+| compounds (2,001) | 0.06 MB | 0.26 MB |
+| terrain (4,001) | 0.12 MB | 0.52 MB |
+| ragdoll-cloth (11,280) | 0.34 MB | 1.46 MB |
+| jelly-pour, tablecloth (16,640) | 0.51 MB | 2.16 MB |
+| showcase-scale (20,013) | 0.61 MB | 2.60 MB |
+
+Small in megabytes, and 4.25 times the buffer for a need no page has. 17 was my figure in trace (d) (twice what
+the overflow had grown to), not a measured need; 5 a slot is.
+
+**Predictions.** P1 (`ccd` raises the most wanted by at most 5% in every scene): held, +0.1% at most. P2 (no page
+overflows its pair buffer): held. P3 (at most 8 a slot everywhere, and above 4 a slot on at least 3 pages): the
+first held (7.66), the second missed, one page. P4 (the smallest start is the same with and without `ccd` on at
+least 13 pages): held, all 15. Q1 (the test pile needs 5 a slot with `ccd` and 4 without, and wants under 6 a slot
+in both): held.
+
+**Proposal, not made.** Leave the default start as it is: `ccd` needs no more on any shipped page. The test pile
+passes `storage.perBody.pairs: 6` beside its `staged: 4` (6,600: clear of both settings' 4,407 by a third), which
+makes it hold-free under either setting; that is a test edit and the owner's call. A fix for the general case,
+were one wanted, is in the growth rule (a demand that grows 1.5 times between readbacks passes a buffer that was
+64% full), not in a larger start for every World.
+
 ## 2026-12-06 — Why `ccd` leaves capsules deeper on terrain: not the impact bit (it never acts on a capsule). It is the triangle hits the pad adds; a slot rule that lets a touching point keep its place over an open one, for a capsule padded only by its turn, takes the 99th percentile from 2.0–2.2 cm to 1.6–1.8 cm with no capsule more through a mesh. Seven script-only variants; the mechanism under the rule is not isolated; nothing in `src` changed (STE-3760)
 
 The trace of `tests-gpu/heightfield-capsule.gpu.test.ts:699` (entry (c) of the five bounds, on #384's branch) found
