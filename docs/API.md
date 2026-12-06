@@ -64,6 +64,7 @@ flowchart TD
   Solve -. "ccd on, 2026-12-04 STE-3732 (branch ste-3732-ccd-impulse): the CCD touching pass adds speculative pushes to pending sets (eighth storage binding), carried until the begin takes them" .-> Events
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
   Solve -. "ccd on (unless WorldOptions.ccdTurnCompounds is false; opt-in 2026-12-05 STE-3746, part of ccd since 2026-12-06, branch ste-3746-ccd-includes-compounds): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
+  Commands -. "opt-in WorldOptions.ccdCapsuleTouchingFirst with ccd, 2026-12-06 STE-3760 (branch ste-3760-capsule-touching-first): the ccd mesh and heightfield geometry module keeps a touching capsule point in its slot before an open one (text rewrite, no buffer or pass added)" .-> Collision
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
@@ -5370,6 +5371,23 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - Its own layout and bind groups (six storage buffers); with `ccd` off nothing is made or dispatched.
   - Measured on the M4 Max (FINDINGS 2026-12-04 "CCD turn check"): with `exactSpin`, the 24 tilted bullets no longer
     cross the wall and the pour loses 1 0 0 (20.33 a run on average without the check).
+- **CCD capsule slot rule** (STE-3760, 2026-12-06; branch `ste-3760-capsule-touching-first` from `main` at
+  `7a7c801`; `ccdCapsuleTouchingFirstWGSL(code, on)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts),
+  `GpuSolverOptions` and `WorldOptions` `ccdCapsuleTouchingFirst`; tests in
+  [`tests-gpu/ccd-capsule-touching-first.gpu.test.ts`](../tests-gpu/ccd-capsule-touching-first.gpu.test.ts) and
+  [`tests/ccd-capsule-touching-first-variant.test.ts`](../tests/ccd-capsule-touching-first-variant.test.ts)).
+  Boolean, fixed at construction, **opt-in, default off**. It has no effect while `ccd` is off.
+  - What it changes: in the `ccd` mesh and heightfield geometry module, a capsule's manifold slot keeps two points,
+    the lowest and the highest triangle. With the option each candidate is ranked first by whether it is open
+    (gap over 0 at the capsule's own radius) while the capsule's sweep is no longer than `ccd.minSpeed · dt`, that
+    is, while the capsule is padded only by its turn: a touching point takes the place before an open one. A capsule
+    that sweeps further than that (one that could tunnel) is ranked as `ccd` alone ranks it.
+  - Data flow: `WorldOptions` → `GpuSolverOptions` → `CollisionStage3D` → a text rewrite of the `ccd` geometry
+    module (two `var<private>` arrays of 4; no buffer, binding, pipeline or pass added). Off, the module is the
+    text `ccd` compiles today, and without `ccd` the default's.
+  - Covers a lone capsule and a compound's capsule children (one routine). Not part of what a snapshot checks.
+  - Measured on the M4 Max under headless Dawn ([FINDINGS](FINDINGS.md) 2026-12-06 "`ccdCapsuleTouchingFirst`").
+    Why the rule works is not isolated.
 - **Turn check for compounds** (STE-3746, 2026-12-05; branch `ste-3746-compound-turn` from `main` at `c74f42a`;
   `makeCcdTurnWGSL(hulls, compounds)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts), `GpuSolverOptions` and
   `WorldOptions` `ccdTurnCompounds`; tests in

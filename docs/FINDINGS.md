@@ -2,6 +2,88 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `ccdCapsuleTouchingFirst` (opt-in): the capsule slot rule built as a World option gives the script's figures to the digit (99th percentile 1.62–1.77 cm against 1.99–2.21 cm, shots 0, 0, 1); compounds' capsule children gain nothing because `ccd` costs them nothing; the ragdoll scenes are unchanged bit for bit; why the rule works is still not isolated after ten more variants (STE-3760)
+
+The lead's ruling on #390: build `deepturn` as an opt-in. It is `WorldOptions.ccdCapsuleTouchingFirst`
+(`GpuSolverOptions` the same; `ccdCapsuleTouchingFirstWGSL` in `src/avbd3d/gpu/wgsl-ccd.ts`), default off, branch
+`ste-3760-capsule-touching-first` from `main` at `7a7c801`. With `ccd`, a capsule's point that touches a mesh or
+heightfield triangle is not displaced from its manifold slot by a point still open, while the capsule's sweep is no
+longer than `ccd.minSpeed · dt`. Off, `ccd` on and `ccd` off compile the text they compile today
+(`tests/ccd-capsule-touching-first-variant.test.ts`), and it does nothing without `ccd`.
+
+Measured with `tests-gpu/ccd-capsule-touching-first.gpu.test.ts` and `scripts/ccd-default-capsules.ts` (parts
+`option`, `scenes`, `why`), headless Dawn on the M4 Max only. Depths and counts; no timings. No M1 or GTX 1080
+figures. Bounds and predictions were committed before each first run (`0b668c8` and the three script commits after).
+
+**The pours and the shots** (99th percentile depth, cm, k = 0..2; 256 capsules fired down at a one-sided mesh):
+
+| | Heightfield | Mesh | Through at 20, 40, 80 m/s |
+|---|---|---|---|
+| 4,096 capsules, no `ccd` (#390) | 1.32, 1.56, 1.63 | 1.44, 1.38, 1.45 | 28, 75, 99 |
+| 4,096 capsules, `ccd` (#390) | 2.21, 2.13, 2.00 | 1.99, 2.00, 2.10 | 0, 0, 1 |
+| 4,096 capsules, the option | 1.74, 1.65, 1.66 | 1.77, 1.62, 1.68 | 0, 0, 1 |
+| 1,024 rafts, no `ccd` | 0.63, 0.64, 0.65 | 0.63, 0.63, 0.64 | 9 at 40 m/s |
+| 1,024 rafts, `ccd` | 0.58, 0.59, 0.61 | 0.62, 0.62, 0.62 | 0 at 40 m/s |
+| 1,024 rafts, the option | 0.62, 0.63, 0.63 | 0.63, 0.63, 0.63 | 0 at 40 m/s |
+
+None lost in any pour. A raft is a compound of two parallel capsules of the pour's size, 0.5 m apart; its depths
+are over its capsules.
+
+- **The option is the script's `deepturn` to the digit shown**, on both surfaces, in all three runs, and in the
+  shots.
+- **Compounds' capsule children: nothing to recover.** A raft lies flat on two capsules and does not tumble; `ccd`
+  leaves it no deeper than no `ccd` (0.4–0.5 mm shallower on the heightfield), and the option puts it within 0.5 mm
+  of either. The rule covers children (one routine) and does them no harm; it is not evidence that it helps a
+  compound that tumbles, which was not built.
+- **The ragdoll scenes do not change.** 200 capsule ragdolls on the staircase and the hinges page's box ragdolls,
+  30 s each, `clashFallback: 'serial'`: the body records with `ccd` and with `ccd` and the option are equal bit for
+  bit. Moving (over 0.1 m/s or rad/s) in the last second, the worst of 6 reads: 1.1% of 2,200 and 3.8% of 2,200,
+  the same under both. The stairs are boxes; the rule is in the mesh and heightfield module only.
+- **The terrain page** (4,000 bodies, 2,018 capsules, 600 steps, `'serial'`): 3,405 bodies moved over 1 mm in the
+  last second with `ccd`, 3,437 with the option; none lost under either. The two runs differ (positions by up to
+  39.6 m: the pour is still running at step 600 and bodies roll down different hills), so this says nothing is
+  lost and nothing settles sooner or later by more than 1%, not that the scene rests.
+
+**Why it works: not isolated.** #390 left it open after `third`, `inert`, `nolam` and `follow`, each tried alone.
+Tried here, on the pours:
+
+| Variant (script-only overrides, composed) | Heightfield | Mesh |
+|---|---|---|
+| `third+follow` | 2.00, 1.98, 1.82 | 2.02, 1.88, 2.06 |
+| `third+inert` | 1.88, 1.91, 1.79 | 2.03, 2.14, 2.09 |
+| `third+nolam` | 1.92, 1.86, 1.82 | 2.10, 2.06, 1.99 |
+| `third+far` (open points staged 1 m off: in the manifold, never pushing) | 1.97, 2.10, 1.90 | 2.01, 2.14, 2.23 |
+| `far` | 2.07, 2.04, 1.90 | 1.91, 2.12, 1.92 |
+| `third+follow+far` | 1.90, 1.98, 2.00 | 2.34, 2.23, 2.14 |
+| `third+follow+inert+nolam` | 1.93, 1.94, 1.97 | 2.14, 2.14, 1.95 |
+| `deep+deepest` (a slot with two touching points gives its deepest alone) | 16.62, 16.71, 16.74 | 16.69, 17.01, 16.93 |
+| `nofat+deepest` (no pad; every slot gives its deepest alone) | 16.76, 16.64, 16.62 | 16.80, 16.61, 16.75 |
+
+- **It is not the open points pushing.** Staged 1 m off, where they can never push, beside a kept touching point
+  (`third+far`), the pour is as deep as `ccd` alone. Nor is it their stiffness, their inherited force or the
+  touching point's lost penalty, alone or together.
+- **A slot's two points are what hold a lying capsule**: with one point a slot the capsules lie 17 cm in (none
+  lost). That is a different thing from the 4 mm: `third` keeps a touching point beside two open ones and is as deep
+  as `ccd` alone.
+- What remains, untested: the rule keeps the lowest and the highest *touching* points along the segment, and
+  `third` keeps the lowest and highest of *all* hits plus the deepest. Which two points span the slot may be what
+  matters (their keys, and so which force each inherits; the slot's normal is the deepest hit's either way). No
+  variant here separates that from the rule itself.
+
+**Bounds and predictions.** T1 (the option at most 1.85 cm, 2 mm under `ccd`, none lost): held, 1.74 and 1.77
+against 2.21 and 1.99. T2 (shots as `ccd`): held. T3 (rafts within 1 mm, none lost, no more than one more through):
+held. T4 (`ccd` scenes without capsules on meshes, and the option without `ccd`, bit for bit): held. O1 (the
+option's pours are `deepturn`'s to the digit): held. O2 (rafts lose nothing to `ccd`, the option within 1 mm):
+held. N1 (ragdoll scenes bit for bit): held. N2 (terrain page movers within 20%, none lost): held. H1 (one of
+`third+follow`, `third+far` reaches `deep`): **missed**. H2 (`far` stays at `plain`): held. H3 (`third+inert`,
+`third+nolam` at least 1.8 cm): `third+nolam` held; `third+inert` missed by one run at 1.79. I1, I2: **void**, the
+variant kept a slot's first point, not its deepest, and every capsule turned through the surface (recorded in the
+script, not a result). J1, J2 (the corrected variant at least 1.9 and 1.8 cm): held by the letter at 16.6–17.0 cm,
+which is not the cost they were written to find.
+
+**Unknown.** Why the rule works. A compound of capsules that tumbles. Any timing: none was taken. Any machine but
+this one.
+
 ## 2026-12-06 — Contact events of one step reach listeners in a fixed order (64 boxes landing together: 19 of 19 later runs delivered another order before, 0 of 19 after); two pairs sharing a hash slot change saved bytes only, never events or bodies, and `World.save` now writes the pair sets in one form too (STE-3772, behaviour change)
 
 **Behaviour change.** Roll back by reverting the commit "Contact events within a step are delivered in a fixed order".
