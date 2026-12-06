@@ -1,0 +1,240 @@
+// STE-3767, stickByForce as a default candidate: the reference Pyramid explained. Which contacts decide differently
+// from step 23, what that does to the stack, and which run is nearer an independent yardstick. Measurement only; CPU
+// reference on the M4 Max: poses and contact records, no timings. Follows scripts/pyramid-stick-probe.ts (#371), which
+// found where the runs part (step 23, 100 contacts kept with the option and re-anchored by default) and left the end
+// state as "mixed".
+//
+//   node --experimental-transform-types --no-warnings scripts/stick-default-pyramid.ts [landing] [yardstick] [sensitivity] [long]
+//
+// The scene: scenePyramid, 136 bricks 1 × 0.5 × 0.5 (μ 0.5) at x pitch 1.01, rows 0.85 m apart, all released at once:
+// the bottom row falls 0.25 m, each further row lands 0.35 m later. dt 1/60, 10 iterations, g 10 unless said.
+//
+// The yardsticks, stated before any run:
+//   Y1 the ideal rigid answer. Every brick's load and every landing is vertical, on flat faces that contain the load
+//      (a brick rests on two bricks, overlapping 0.50 and 0.49 m), so a rigid Coulomb pyramid with no bounce ends with
+//      every brick at the x, y it was built at, level. Horizontal move from built and tilt are then errors, whatever
+//      the rule. (The rest height is not used: the solver holds a margin and its own depth.)
+//   Y2 the reference itself refined: iterations 10 → 200 at 1/60, and dt 1/60 → 1/240, compared at the same times
+//      (5 s and 10 s). If both rules' refined runs agree with each other and with Y1, the yardstick does not depend on
+//      the rule.
+//   Y3 the default's own sensitivity: one brick moved 1 µm at the start. If that alone moves the end state by as much
+//      as the option does, the 16-22 mm is the size of any change, not a property of the option.
+//
+// Parts and predictions, written 2026-12-06 before the first run (the commit that adds this file precedes it):
+//   landing  default and stickByForce stepped together to step 120.
+//            (1) At step 22 (the last step the runs are equal), every contact whose bit the two rules set differently,
+//                by pair (ground-row 0, row 0-row 1), with its force as a share of the cone and its anchors' tangential
+//                gap at the step's end. Predicted: all set by the option and clear by default, force under 0.1 of the
+//                cone, gap over 10 µm; none the other way.
+//            (2) Steps 23-120, each run on its own path: of loaded contact-steps, the share whose anchors were kept
+//                from the step before, for the ground's contacts and for brick-brick contacts. Predicted: by default
+//                under half kept in both groups over 23-60 (a landing moves every brick over 10 µm a step); with the
+//                option over 90%.
+//            (3) Mean and largest horizontal move from built, per row 0-3 and overall, at steps 22, 23, 26, 30, 40,
+//                60, 90, 120. Predicted: by step 120 the default's bottom row has moved at least twice as far as the
+//                option's (each landing above shifts it, and a re-taken anchor forgets the shift).
+//   yardstick  both rules at (iterations, dt): (10, 1/60), (20, 1/60), (50, 1/60), (100, 1/60), (200, 1/60),
+//            (10, 1/120), (10, 1/240), (50, 1/240), (200, 1/240). At 5 s and 10 s: largest and RMS horizontal move
+//            from built (Y1), largest tilt, bricks over 1 mm and over 10 mm from built, deepest penetration, kinetic
+//            energy; and the largest and RMS pose distance of every run from each rule's finest run (200, 1/240).
+//            Predicted: Y1 holds as the limit: at (200, 1/240) both rules under 2 mm largest horizontal move at 10 s,
+//            and within 1 mm of each other; the move falls monotonically with iterations at 1/60 for both rules. At
+//            (10, 1/60) the option is nearer Y1 than the default in RMS horizontal move at 10 s, by under 2×
+//            ("modestly better", my guess; about even odds it is the other way or a tie within 10%).
+//   sensitivity  the default with brick 8 (the bottom row's middle) built 1 µm further along x, and the option the
+//            same, each against its own unperturbed run: largest pose difference at steps 100, 300, 600 and the first
+//            step over 1 mm. Predicted: the default's own 1 µm run ends at least 5 mm from the default at step 600
+//            (within 4× of the option's 22 mm), and the option's is of the same order: the Pyramid at 10 iterations
+//            is a chaotic path, and 16-22 mm is what any change gives.
+//   long     both rules to step 3,000. Per 600-step window: bricks moving over 1 mm and over 10 mm, the largest
+//            move; the kinetic energy every 10 steps (median and largest). At each window's end: bricks over 10 mm
+//            from built, the largest horizontal move, the largest tilt, the deepest penetration, bricks that moved
+//            over 10 µm in the last step. Predicted: neither stops by 3,000 (both have bricks over 10 µm a step);
+//            the option has fewer bricks over 10 mm from built at every window end and a smaller largest move in at
+//            least 4 of 5 windows; its kinetic-energy median is higher than the default's in at least 3 of 5 windows
+//            (#371's fluctuation at the top), by under 10×.
+
+import { COLLISION_MARGIN, type Rigid } from '../src/avbd3d/ref/body.ts';
+import { Manifold, type Contact } from '../src/avbd3d/ref/manifold.ts';
+import { rotate, transform, vec3 } from '../src/avbd3d/ref/math.ts';
+import { scenePyramid } from '../src/avbd3d/ref/scenes.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+
+const parts = process.argv.slice(2);
+const want = (p: string) => parts.length === 0 || parts.includes(p);
+
+type V = number[];
+const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a: ArrayLike<number>, b: ArrayLike<number>): V => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const len3 = (a: ArrayLike<number>) => Math.hypot(a[0], a[1], a[2]);
+const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
+const mm = (x: number, d = 2) => f(x * 1000, d);
+const um = (x: number, d = 1) => f(x * 1e6, d);
+const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : NaN; };
+const rms = (xs: number[]) => Math.sqrt(xs.reduce((t, x) => t + x * x, 0) / Math.max(1, xs.length));
+const ratio = (lam: ArrayLike<number>, mu: number) => (lam[0] < 0 && mu > 0 ? Math.hypot(lam[1], lam[2]) / (mu * Math.abs(lam[0])) : Infinity);
+const label = (on: boolean) => (on ? 'stickByForce' : 'default');
+
+const SIZE = 16;
+/** Row of body index i (0 is the ground; bricks in creation order, row y has SIZE − y bricks). */
+const rowOf: number[] = [-1];
+for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE - y; x++) rowOf.push(y);
+
+function pyramid(stickByForce: boolean, iterations = 10, div = 1, nudge?: (s: Solver) => void): Solver {
+  const s = new Solver();
+  scenePyramid(s);
+  s.stickByForce = stickByForce;
+  s.iterations = iterations;
+  s.dt = s.dt / div;
+  nudge?.(s);
+  return s;
+}
+const index = (s: Solver) => new Map<Rigid, number>(s.bodies.map((b, i) => [b, i]));
+const poses = (s: Solver) => s.bodies.map((b) => [...b.positionLin, ...b.positionAng]);
+const manifolds = (s: Solver) => s.forces.filter((m): m is Manifold => m instanceof Manifold);
+/** Horizontal move of every brick from where it was built (the ground left out). */
+const moved = (at: V[], built: V[]) => at.slice(1).map((p, i) => Math.hypot(p[0] - built[i + 1][0], p[1] - built[i + 1][1]));
+/** Tilt of each brick's z axis from vertical, degrees. */
+const tilts = (s: Solver) => s.bodies.slice(1).map((b) => (Math.acos(Math.min(1, Math.abs(rotate(vec3(), b.positionAng, [0, 0, 1])[2]))) * 180) / Math.PI);
+const apart = (x: V[], y: V[]) => x.map((p, i) => len3(sub(p, y[i])));
+const deepest = (s: Solver) => Math.max(0, ...manifolds(s).flatMap((m) => m.contacts.map((c) => -(c.C0[0] - COLLISION_MARGIN))));
+function kinetic(s: Solver): number {
+  let e = 0;
+  for (const b of s.bodies) {
+    if (!(b.mass > 0)) continue;
+    const q = b.positionAng, w = rotate(vec3(), [-q[0], -q[1], -q[2], q[3]], b.velocityAng);
+    e += 0.5 * b.mass * dot(b.velocityLin, b.velocityLin) + 0.5 * (b.moment[0] * w[0] * w[0] + b.moment[1] * w[1] * w[1] + b.moment[2] * w[2] * w[2]);
+  }
+  return e;
+}
+/** The anchors' tangential gap at the current poses (world), a contact's slip as its kept anchors would measure it. */
+function gap(m: Manifold, c: Contact): number {
+  const a = transform(vec3(), m.bodyA!.positionLin, m.bodyA!.positionAng, c.rA), b = transform(vec3(), m.bodyB.positionLin, m.bodyB.positionAng, c.rB);
+  const d = sub(a, b), n = [m.basis[0], m.basis[1], m.basis[2]], dn = dot(d, n);
+  return len3([d[0] - dn * n[0], d[1] - dn * n[1], d[2] - dn * n[2]]);
+}
+
+if (want('landing')) {
+  const a = pyramid(false), b = pyramid(true);
+  const ia = index(a), ib = index(b);
+  const built = poses(a);
+  const key = (ix: Map<Rigid, number>, m: Manifold, c: Contact) => `${ix.get(m.bodyA!)}-${ix.get(m.bodyB)}-${c.feature.toString(16)}`;
+  const group = (ix: Map<Rigid, number>, m: Manifold) => { const r = [rowOf[ix.get(m.bodyA!)!], rowOf[ix.get(m.bodyB)!]].sort((x, y) => x - y); return r[0] < 0 ? 'ground' : 'brick'; };
+  const keptStats = { default: { ground: [0, 0, 0, 0], brick: [0, 0, 0, 0] }, stickByForce: { ground: [0, 0, 0, 0], brick: [0, 0, 0, 0] } };
+  let lastA = new Map<string, V3like>(), lastB = new Map<string, V3like>();
+  type V3like = ArrayLike<number>;
+  const marks = [22, 23, 26, 30, 40, 60, 90, 120];
+  for (let step = 1; step <= 120; step++) {
+    a.step();
+    b.step();
+    for (const [s, ix, last, name] of [[a, ia, lastA, 'default'], [b, ib, lastB, 'stickByForce']] as const) {
+      const now = new Map<string, V3like>();
+      for (const m of manifolds(s)) for (const c of m.contacts) {
+        const k = key(ix, m, c);
+        now.set(k, c.rA);
+        if (step >= 23 && c.lambda[0] < 0) {
+          const st = keptStats[name][group(ix, m)], w = step <= 60 ? 0 : 2;
+          st[w + 1]++;
+          if (last.get(k) === c.rA) st[w]++;
+        }
+      }
+      if (name === 'default') lastA = now; else lastB = now;
+    }
+    if (step === 22) {
+      const same = JSON.stringify(poses(a)) === JSON.stringify(poses(b));
+      const cb = new Map<string, { m: Manifold; c: Contact }>();
+      for (const m of manifolds(b)) for (const c of m.contacts) cb.set(key(ib, m, c), { m, c });
+      const rows = new Map<string, { n: number; ratios: number[]; gaps: number[] }>();
+      let total = 0, other = 0;
+      for (const m of manifolds(a)) for (const c of m.contacts) {
+        total++;
+        const o = cb.get(key(ia, m, c));
+        if (!o || o.c.stick === c.stick) continue;
+        if (c.stick && !o.c.stick) { other++; continue; }
+        const g = `${group(ia, m)} (rows ${[rowOf[ia.get(m.bodyA!)!], rowOf[ia.get(m.bodyB)!]].sort((x, y) => x - y).join('-')})`;
+        const r = rows.get(g) ?? rows.set(g, { n: 0, ratios: [], gaps: [] }).get(g)!;
+        r.n++;
+        r.ratios.push(ratio(c.lambda, m.friction));
+        r.gaps.push(gap(m, c));
+      }
+      console.log(`landing (1), step 22: poses ${same ? 'equal' : 'DIFFER'}; ${total} contacts; set by default and clear with the option: ${other}`);
+      for (const [g, r] of rows) console.log(`  ${g}: ${r.n} set by the option, clear by default; force / cone median ${f(median(r.ratios), 4)}, largest ${f(Math.max(...r.ratios), 4)}; anchors' tangential gap median ${um(median(r.gaps))} µm, smallest ${um(Math.min(...r.gaps))}, largest ${um(Math.max(...r.gaps))}`);
+    }
+    if (marks.includes(step)) {
+      for (const s of [a, b]) {
+        const mv = moved(poses(s), built);
+        const per = [0, 1, 2, 3].map((y) => { const xs = mv.filter((_, i) => rowOf[i + 1] === y); return `row ${y} ${um(xs.reduce((t, x) => t + x, 0) / xs.length)} / ${um(Math.max(...xs))}`; });
+        console.log(`landing (3), step ${step}, ${label(s === b)}: horizontal move from built, mean / largest µm: ${per.join('; ')}; all ${um(mv.reduce((t, x) => t + x, 0) / mv.length)} / ${um(Math.max(...mv))}`);
+      }
+    }
+  }
+  for (const name of ['default', 'stickByForce'] as const) {
+    const k = keptStats[name], pc = (n: number, d: number) => (d ? f((n / d) * 100, 1) : '-');
+    console.log(`landing (2), ${name}: loaded contact-steps with kept anchors, steps 23-60 / 61-120: ground ${pc(k.ground[0], k.ground[1])}% of ${k.ground[1]} / ${pc(k.ground[2], k.ground[3])}% of ${k.ground[3]}; brick-brick ${pc(k.brick[0], k.brick[1])}% of ${k.brick[1]} / ${pc(k.brick[2], k.brick[3])}% of ${k.brick[3]}`);
+  }
+}
+
+if (want('yardstick')) {
+  const grid: [number, number][] = [[10, 1], [20, 1], [50, 1], [100, 1], [200, 1], [10, 2], [10, 4], [50, 4], [200, 4]];
+  const out = new Map<string, { at: V[][]; line: string[] }>();
+  let built: V[] = [];
+  for (const [it, div] of grid) for (const on of [false, true]) {
+    const s = pyramid(on, it, div);
+    built = poses(s);
+    const at: V[][] = [], line: string[] = [];
+    for (let step = 1; step <= 600 * div; step++) {
+      s.step();
+      if (step === 300 * div || step === 600 * div) {
+        const p = poses(s), mv = moved(p, built), t = tilts(s);
+        at.push(p);
+        line.push(`horizontal from built largest ${mm(Math.max(...mv))} mm, RMS ${mm(rms(mv))}; over 1 mm ${mv.filter((x) => x > 1e-3).length}, over 10 mm ${mv.filter((x) => x > 1e-2).length}; tilt largest ${f(Math.max(...t), 3)}°; deepest ${mm(deepest(s))} mm; KE ${kinetic(s).toExponential(2)} J`);
+      }
+    }
+    out.set(`${it}/${div}/${on}`, { at, line });
+    console.log(`yardstick ${label(on)}, ${it} iterations, dt 1/${60 * div}:\n  5 s: ${line[0]}\n  10 s: ${line[1]}`);
+  }
+  const fine = [out.get('200/4/false')!, out.get('200/4/true')!];
+  const d = (x: V[], y: V[]) => { const v = apart(x, y); return `${mm(Math.max(...v))} / ${mm(rms(v))}`; };
+  console.log(`yardstick, the two finest runs (200, 1/240) from each other, largest / RMS mm: 5 s ${d(fine[0].at[0], fine[1].at[0])}; 10 s ${d(fine[0].at[1], fine[1].at[1])}`);
+  for (const [it, div] of grid) for (const on of [false, true]) {
+    const r = out.get(`${it}/${div}/${on}`)!;
+    console.log(`yardstick distance, ${label(on)} (${it}, 1/${60 * div}), largest / RMS mm at 5 s; 10 s: from the default's finest ${d(r.at[0], fine[0].at[0])}; ${d(r.at[1], fine[0].at[1])}; from the option's finest ${d(r.at[0], fine[1].at[0])}; ${d(r.at[1], fine[1].at[1])}`);
+  }
+}
+
+if (want('sensitivity')) {
+  for (const on of [false, true]) {
+    const base = pyramid(on), nudged = pyramid(on, 10, 1, (s) => { s.bodies[8].positionLin[0] += 1e-6; s.bodies[8].initialLin[0] += 1e-6; });
+    const at: string[] = [];
+    let first = 0;
+    for (let step = 1; step <= 600; step++) {
+      base.step();
+      nudged.step();
+      const dmax = Math.max(...apart(poses(base), poses(nudged)));
+      if (!first && dmax > 1e-3) first = step;
+      if (step === 100 || step === 300 || step === 600) at.push(`step ${step} ${mm(dmax, 3)} mm`);
+    }
+    console.log(`sensitivity, ${label(on)} with brick 8 built 1 µm along x, from its own unperturbed run: ${at.join(', ')}; first over 1 mm at step ${first || 'never'}`);
+  }
+}
+
+if (want('long')) {
+  for (const on of [false, true]) {
+    const s = pyramid(on);
+    const built = poses(s);
+    let start = poses(s), prev = start, ke: number[] = [];
+    for (let step = 1; step <= 3000; step++) {
+      if (step % 600 === 0) prev = poses(s);
+      s.step();
+      if (step % 10 === 0) ke.push(kinetic(s));
+      if (step % 600 === 0) {
+        const p = poses(s), win = apart(p, start).slice(1), mv = moved(p, built), last = apart(p, prev).slice(1);
+        console.log(`long ${label(on)}, steps ${step - 600}-${step}: moved over 1 mm ${win.filter((x) => x > 1e-3).length}, over 10 mm ${win.filter((x) => x > 1e-2).length}, largest ${mm(Math.max(...win))} mm; KE median ${median(ke).toExponential(2)} J, largest ${Math.max(...ke).toExponential(2)}; at the end: over 10 mm from built ${mv.filter((x) => x > 1e-2).length}, largest horizontal ${mm(Math.max(...mv))} mm, RMS ${mm(rms(mv))}; tilt largest ${f(Math.max(...tilts(s)), 3)}°; deepest ${mm(deepest(s))} mm; bricks over 10 µm in the last step ${last.filter((x) => x > 1e-5).length}`);
+        start = p;
+        ke = [];
+      }
+    }
+  }
+}
+
+process.exit(0);
