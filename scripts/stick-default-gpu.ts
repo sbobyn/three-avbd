@@ -59,6 +59,18 @@
 //            with sleep FASTER with the option, at least 10% (more of it asleep: under the default most of it creeps
 //            over the sleep speed). With the machine as loaded as it is (load averages 30-100 while this was written),
 //            under half of the windows will have an A/A within 1%.
+//
+// Added 2026-12-06 after `scenes` reached the playground's Pyramid (default and default again equal to the digit;
+// the option 62.6 / 57.7 mm from the default at 300 / 600, median 3.7-3.9 mm; all three at rest at 600), before
+// `pyramid` ran:
+//   pyramid  the playground's Pyramid (GPU, its page parameters) against the ideal rigid answer the reference's
+//            refinement confirmed (scripts/stick-default-pyramid.ts Y1: no brick moves horizontally from where it was
+//            built; at 200 iterations the reference's largest horizontal move is 0.01-0.03 mm under both rules). Both
+//            rules to step 1,800: the largest and RMS horizontal move from built and the bricks over 10 mm, at 300,
+//            600, 1,200 and 1,800; the bricks moving over 10 µm in the last step; the largest move over 600-1,800.
+//            Predicted: the option's RMS horizontal move is below the default's at all four marks, by under 2× (the
+//            reference at 10 iterations: 7.85 against 9.53 mm at 600); both are at rest from 600 (their RMS changes
+//            under 0.1 mm over 600-1,800, no brick moving over 1 mm).
 
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
@@ -530,6 +542,38 @@ if (want('cost')) {
         await gpu.queue.onSubmittedWorkDone();
       }
     }
+  }
+}
+
+// ---- pyramid (stated in the header before its run) ---------------------------------------------------------------------------
+
+if (parts.includes('pyramid')) {
+  const make = lists.find((l) => l.name === 'playground: Pyramid')!.make;
+  for (const on of [false, true]) {
+    const r = await make(on);
+    const built = (await snap(r)).bodies;
+    let at600: Float32Array | null = null;
+    for (let n = 1; n <= 1800; n++) {
+      await r.step(n);
+      if (n % 10 === 0) await r.settle();
+      if (n === 1799 || n === 300 || n === 600 || n === 1200 || n === 1800) {
+        const b = (await snap(r)).bodies;
+        if (n === 1799) { at600 = at600 ?? b; (r as unknown as { prev: Float32Array }).prev = b; continue; }
+        const h: number[] = [];
+        for (let i = 0; i < count(b); i++) if (b[i * BODY_FLOATS + B_SIZE + 3] > 0) h.push(Math.hypot(b[i * BODY_FLOATS] - built[i * BODY_FLOATS], b[i * BODY_FLOATS + 1] - built[i * BODY_FLOATS + 1]));
+        const rmsH = Math.sqrt(h.reduce((a, x) => a + x * x, 0) / h.length);
+        let extra = '';
+        if (n === 600) at600 = b;
+        if (n === 1800) {
+          const prev = (r as unknown as { prev: Float32Array }).prev;
+          let movers = 0, drift = 0;
+          for (let i = 0; i < count(b); i++) if (b[i * BODY_FLOATS + B_SIZE + 3] > 0) { if (moved(b, prev, i) > 1e-5) movers++; drift = Math.max(drift, moved(b, at600!, i)); }
+          extra = `; over 10 µm in the last step ${movers}; largest move 600-1,800 ${mm(drift, 3)} mm`;
+        }
+        console.log(`pyramid (GPU), ${on ? 'stickByForce' : 'default'}, step ${n}: ${h.length} bricks, built finite ${Array.from(built.subarray(0, 3)).every(Number.isFinite)}; horizontal from built largest ${mm(Math.max(...h), 2)} mm, RMS ${mm(rmsH, 2)}, over 10 mm ${h.filter((x) => x > 0.01).length}${extra}`);
+      }
+    }
+    r.destroy();
   }
 }
 
