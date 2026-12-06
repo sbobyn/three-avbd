@@ -2,6 +2,329 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `stickByForce` on the GPU: the reference's rule ported as an opt-in; bounds 1–5 hold; bound 6 (tipped tables alone on the pour's terrain) is missed, 0 of 8, so the pour and the cost were not run (STE-3767)
+
+Source: `main` at `3807704` plus the `ste-3767-gpu-stick-by-force` branch. It adds `GpuSolverOptions.stickByForce`
+and `WorldOptions.stickByForce`, both off by default. No fixture, pinned hash, digest or bound was touched, and no
+existing test was edited.
+
+Headless Dawn on the M4 Max (`apple · metal-3`): poses and contact records. **No timings were taken (bound 8 not
+run), and there are no M1 or GTX 1080 figures.** Every figure is a measurement unless it is labelled as a bound.
+
+**The rule.** This is the merged rule of #370, not a changed one. The lead had not ruled on #371 (the Pyramid's
+divergence) when this was built, and #371 proposes no change.
+
+**What was built** (`src/avbd3d/gpu/wgsl-stick-by-force.ts`).
+- Three text rewrites, made only when the option is on. Each names the exact line it extends and throws if that line
+  is not found exactly once. With the option off, every module is the default's text (string equality,
+  `tests/stick-by-force-variant.test.ts`).
+- No binding is added, and no layout changes.
+- The option is refused with a custom solve or contacts module. `World.create` refuses a non-boolean.
+
+| Site | Decision |
+|---|---|
+| The contact dual (`dualManifold`, after its penalty write) | Sets the bit when λ_n < 0 and \|λ_t\| < 0.99 μ\|λ_n\| (`e.F` clamped, `e.bounds`), and clears it otherwise, at the cone too. This is the reference's `heldByForce`. It composes with `frictionPenaltyReset`, whose rewrite is the line before. |
+| `copyContacts` (`reuseContacts`) | **Honours the bit**, as the lead expected. It used to keep anchors whatever the bit said. Now a contact whose bit is clear has its B anchor moved under A's along the tangents, so its tangential C0 is zero, as fresh anchors would give. |
+| `emitStaged`'s compound child-pair reuse | The same edit, for the same reason. |
+| The narrowphase, `emitStaged`'s matched warm start, the CCD variants (`wgsl-ccd.ts`) | No change. They already keep anchors only while the bit is set, under their own extra conditions, and now follow the new bit. |
+| `wgsl-sdf-bridge.ts` | No change. It keeps an SDF contact's anchors only while the bit is set, with its own relocation test, so **SDF contacts are covered** through the dual's bit. Not measured. |
+| `wgsl-friction-reset.ts` | No change. It composes, as above. |
+| `wgsl-release-sliding-anchors.ts` | No change. It composes (other lines) and is redundant where the rule applies, as in the reference. Not measured on the GPU together. |
+| `sensor-preparation.ts` | No change. It clears a sensor's bit, and a sensor's λ is 0, so the dual leaves it clear. |
+| `wgsl-step-start-arms.ts`, `wgsl-solve.ts`'s sphere-feature test, `solver.ts` upload and readback | No change. They mask or carry the bit. |
+
+**Bounds 1–5** (`tests-gpu/stick-by-force.gpu.test.ts`; the bounds and per-cell expectations were committed before
+the first run). All held.
+
+| Bound | Figure | Expectation |
+|---|---|---|
+| 1. Off byte-identical; on, an 8-storage-buffer device | Identical; no validation error | Held |
+| 2. Seeded single steps with the option on in both (the envelope of `release-sliding-anchors.gpu.test.ts` item 9) | All 12 cells agree (20° push, flat push, Stack, Static Friction): λ ≤ 6.9e-4 of max(1, \|λ_n\|), poses ≤ 1.2e-6, no tie. Stick bits equal on every matched contact (logged). | Held |
+| 3. 35° within 1% of Coulomb | −0.22% (default −0.24%) | **Missed twice:** within 0.2% of Coulomb (−0.2155%), and within 0.01% of the default (+0.024%) |
+| 3. Flat stop within 2% of the default | +0.0017% (392.37 mm) | Held |
+| 3. 20° slide-back, `releaseSlidingAnchors` off, ≤ 1 mm | 0.03 mm (default 113.7 mm) | Held |
+| 4. Stack and pile within 0.05 mm of the default at step 300 | 0.0039 and 0.0017 mm | Held |
+| 5. Roll within 0.1% of the default | Sphere +0.0000%, capsule +0.0004% | Held |
+
+**Bound 6: missed as written, 0 of 8** (`scripts/gpu-stick-by-force.ts tables`).
+- The setup repeats #366's `pick` and `alone`. The pick reproduces the same 8 tables and 4 controls. The default run
+  reproduces #366's alone table to 0.01 mm.
+- Per window, in mm (0–600 is the settle; the bound counts the three windows after 600):
+
+| Table | Default: 0–600, 600–1,200, 1,200–1,800, 1,800–2,400 | `stickByForce` |
+|---|---|---|
+| 260 | 214.82, 22.02, 5.96, 5.21 | 204.89, **32.14**, 2.30, 0.20 |
+| 1754 | 303.52, 18.87, 16.22, 15.20 | 254.09, **5.77**, 0.23, 0.11 |
+| 530 | 100.32, 50.79, 12.45, 11.34 | 104.00, **4.11**, 0.31, 0.07 |
+| 1112 | 87.48, 10.07, 9.62, 10.27 | 84.90, **2.14**, 0.27, 0.09 |
+| 998 | 91.85, 30.00, 25.54, 24.00 | 57.07, **2.04**, 0.39, 0.16 |
+| 224 | 94.43, 26.92, 31.73, 22.63 | 89.85, **13.60**, **1.55**, **31.30** |
+| 1166 | 60.69, 59.94, 48.51, 28.66 | 57.25, **66.10**, **54.53**, **36.59** |
+| 1244 | 80.07, 22.40, 7.35, 6.14 | 78.89, **28.69**, **2.15**, **1.65** |
+| control 2 | 15.84, 5.35, 4.89, 4.89 | 6.09, 0.15, 0.00, 0.00 |
+| control 338 | 6.09, 0.02, 0.01, 0.00 | 0.77, 0.01, 0.01, 0.00 |
+| control 506 | 5.87, 0.06, 0.02, 0.00 | 0.97, 0.07, 0.02, 0.00 |
+| control 548 | 6.77, 3.48, 3.37, 3.29 | 1.11, 0.01, 0.05, 0.02 |
+
+- Expectations against the figures:
+  - Missed: 8 of 8 at most 0.5 mm a window after 600. No table met it over 600–1,200.
+  - Missed for 530 (104.00 against 100.32 mm): the settle under the default's.
+  - Held: the controls at most 0.5 mm a window after 600, including 2 and 548, which creep by default.
+- What the figures show. None of this was measured further.
+  - **Five tables hold once they have settled** (260, 1754, 530, 1112, 998): 0.07–0.39 mm a window from step 1,800,
+    against 5–24 mm by default. Their settle takes longer than the 600 steps the bound allows.
+  - **Three do not.**
+    - 1166 moves more than by default in every window.
+    - 224 moves 31.3 mm over 1,800–2,400, more than the default's 22.6 mm.
+    - 1244 still moves 1.65–2.15 mm a window.
+  - #366's trace of 1166, without the option, found it on its top and two legs. Its top's heaviest point switched
+    between two triangles, with fresh keys at those steps, and 0–19% of the picked tables' load was at the cone.
+    Fresh keys and the cone are both places the rule cannot keep anchors. Whether either moves 1166, 224 or 1244
+    here was not measured.
+- **Stopped there**, under the lead's rule for a miss of bounds 1–6. There was no adjustment and no retry.
+  - Bound 7, the 2,000 pour with its window table, kinetic energy, deep counts and **bodies lost**, was not run.
+  - Bound 8, the cost against the A/A, was not run.
+  - Both are in the script, with their expectations, ready to run.
+
+**Not covered.** SDF contacts are covered by construction but not measured. The option together with
+`releaseSlidingAnchors` or `carryRoundSlip` (which has no GPU port) was not measured. Neither were meshes, nor
+compounds other than the tables.
+
+**Added 2026-12-05, after the lead's ruling on bound 6.**
+- The ruling: bound 6 is missed, 0 of 8, recorded as written, with no replacement. #372 stays a draft and does not
+  merge on the lead's authority; the lead puts it to Steven with the figures.
+- The lead asked for bounds 7 and 8 as logged figures (bodies lost still bounded at 0) and one trace each of tables
+  1166 and 224. Predictions were committed before each run, and the trace's one rerun was committed before it ran.
+  M4 Max, `apple · metal-3`.
+
+**Bound 7, the 2,000 pour to step 3,000** (`scripts/gpu-stick-by-force.ts pour`).
+- **Lost: 0 with the option.** Held.
+- The default run reproduces #362's counts exactly.
+
+| Window | > 1 mm, default / option | > 10 mm | > 100 mm (largest, mm) | KE median per sample, J |
+|---|---|---|---|---|
+| 600–1,200 | 1,823 / 721 | 584 / 131 | 11 (397) / 8 (2,683) | 0.494 / 4.12 |
+| 1,200–1,800 | 1,855 / 577 | 527 / 83 | 7 (1,025) / 8 (1,301) | 0.420 / 0.603 |
+| 1,800–2,400 | 1,872 / 545 | 516 / 63 | 9 (950) / 5 (146) | 0.606 / 0.468 |
+| 2,400–3,000 | 1,872 / 514 | 488 / 51 | 7 (262) / 6 (274) | 0.131 / 0.351 |
+
+- **Fewer movers.** With the option, compounds moving more than 1 mm fall to 27–40% of the default's, and those moving
+  more than 10 mm to 10–22%.
+- **No fewer large events.** Compounds moving more than 100 mm are about as many as by default. The largest, 2,683 mm,
+  is in the first window.
+- **Kinetic energy.** The median is higher in three of the four windows, 8.3× in the first. The largest sample is 976 J
+  there, against 63 J by default.
+- **Deep counts.** These are contacts with stored C0_n under −0.05 m at steps 600, 1,200, …, 3,000: 3, 2, 1, 1, 1 with
+  the option against 6, 6, 4, 4, 4. None is under −0.10 m in either run.
+- Expectations: under half at > 1 mm, held. Under a fifth at > 10 mm, missed in the first window (22%). About as many at
+  > 100 mm, held. The KE median under the default's, missed in three windows. Deep counts within 2×, missed from step
+  1,800, where there are fewer.
+- What raises the kinetic energy in the first window was not traced.
+
+**Bound 8, the cost** (`cost`, three runs). This is the falling 2,000 pour from step 30: 5 rounds of 30 steps per
+World, ordered without, with, then without again (the A/A). **M4 Max only.**
+- With / without: 1.014, 0.986, 0.988. The A/A: 1.005, 0.999, 1.001.
+- Every run counts, and every ratio is outside 1%, in both directions. The expectation of 0.99–1.01 is missed.
+- No other GPU process ran; the CPU load average was 12–20.
+- The World with the option has fewer contacts at the end of the window, 14,553 against 14,589: its trajectory differs.
+
+**The trace** (`trace`): the `tables` World again, its contacts and bodies read after every step.
+- Both runs reproduce `tables` to 0.01 mm.
+- The default rule, recomputed from the buffers, equals the default run's bit on 99.4% of loaded contact-steps.
+- **Readout errors in the first run**, corrected before the rerun:
+  - Σθ summed f32 noise, about 0.04° a step.
+  - Σ|d| included jitter.
+  - Step 1's start poses were read before the upload.
+  - The rerun uses the net move and net turn per 100 steps.
+- Loads below are |λ_n|-weighted. "Penalty" is the friction row's (the larger of pen.y and pen.z).
+- **1166 (worse than the default in every window): a rocking cycle, with its heaviest point re-keyed every cycle.**
+  - The table lies on its top. Every 10–11 steps it moves from a 3-point support to an 8-point support (on three
+    parts) and back.
+  - On three points (3–4 steps), it slides 0.17–0.50 mm a step. The heaviest point there carries about 250 N, 70% of
+    the load, at 0.0–1.2% of its cone, with a penalty of 5–190. The other points' penalties are 2,200–5,500.
+    - That point's |C0_t| grows 0.09 → 1.24 mm while the table moves 1.33 mm. Its anchors are kept but hold
+      nothing.
+  - On eight points (about 6 steps), it moves 0.03–0.06 mm a step.
+  - At each landing, the heaviest point's key changes: triangle 46836 ↔ 47350 and feature 28 ↔ 29. So its anchors
+    are re-taken and its penalty starts again.
+  - The points that lifted carried no load, so the force rule cleared their bit (λ_n not pushing). They are
+    re-anchored at each landing too.
+  - One point, kept since step 1, stays loaded throughout (89–127 N), at 34–45% of its cone. The table turns 1.1–1.4° per 100
+    steps about an axis 7° from vertical (a yaw), and the default turns the same way (1.0–1.2°).
+  - Load at the cone is 2%. The slope under it is 6.4°, against atan 0.6 = 31.0°.
+  - **Of the lead's cases:**
+    - Not (ii).
+    - Not (iii): no load is on anchors kept 60+ steps with |C0_t| ≥ 1 mm.
+    - Not (i) as stated ("fresh keys each step"): over its moving steps, 3% of the load is on fresh keys
+      (6% more on points whose bit was cleared).
+    - It is **(iv), a rocking cycle, in which (i)'s contact-identity change hits the heaviest point once a cycle**.
+  - What makes the key change: the point moves to the other triangle's slot, with another feature, as the table rocks.
+    Why the table rocks was not measured; #366's candidate T4 (points entering and leaving the set) is not ruled out.
+  - Predictions held: the key changing every 8–12 steps between two triangles, the anchors re-taken, and the penalty,
+    |λ_t| and |C0_t| figures. Missed: "the feature the same". The rocking was not predicted.
+- **224 (worse late, 1,800–2,400): two top points, and the stiffer one slides.**
+  - It holds over 1,200–1,800: 0.12–0.70 mm net per 100 steps, moving on 183 of 600 steps, with 98% of the load
+    on kept anchors and none at the cone.
+    - There one point (triangle 51871, feature 1) is kept for about 700 steps, at 76% of its cone with |C0_t|
+      2.7–2.9 mm. The stated tests flag this window (iii), but the table is still in it.
+  - From step 1,800 it moves again: 1.6 → 14.1 mm per 100 steps by 2,200–2,300. It turns 1.3–2.0° per 100 steps
+    about axes 18–39° from vertical, then 70° (a tilt), against the default's 0.35–0.70°.
+  - The listing over steps 2,240–2,260 shows the mechanism:
+    - The same point (51871/1), penalty 3.3e3, is kept 10–17 steps, reaches the cone, has its bit cleared and is
+      re-anchored, over and over.
+    - Beside it, a soft point (penalty 2.4e2–5.6e2) holds 3–21% of its cone while its |C0_t| grows 2.1 → 5.6 mm.
+  - The slope under it is 16.5°: not (ii).
+  - **Of the lead's cases: (iv) over 600–1,200 and 1,800–2,400.** The tangential load goes to the stiff point, which
+    slides at the cone, while the soft kept point holds little.
+  - Whether the release of the 700-step anchor at about 1,800 pulled the table, (iii), was not listed step by step, so
+    it is not shown.
+  - The prediction "the point at the cone 10× stiffer than each kept point" is missed as written: 13.8× at 2,240,
+    falling to 5.9× at 2,260.
+- **The five that hold only from step 1,800: settling from being placed, as the 12° slab was.**
+  - Their net move per 100 steps falls over 600–1,800:
+    - 1754: 3.1 → 0.02 mm.
+    - 530: 1.3 → 0.03 mm.
+    - 1112: 1.1 → 0.03 mm.
+    - 998: 0.63 → 0.08 mm.
+    - 260: one slide of 24.4 mm over 600–700, then 2.0 → 0.15 mm.
+  - The prediction (at least 10× in 4 of 5) held; 998 fell 7.6×.
+  - By default the same tables keep a steady 1.6–4.1 mm per 100 steps.
+  - So bound 6's window, starting at step 600, was too early for these five. As ruled, it is recorded, not moved.
+- **Common to 1166 and 224.** A kept anchor holds only as much as its friction row's penalty lets it. With the
+  reference's β (1e4), that penalty ramps by 1e4·|C| an iteration. Points that are re-anchored often, or that slip
+  little, stay soft (10¹–10² against 10³ on the others), so the tangential load goes elsewhere. Nothing beyond these
+  readouts was measured.
+
+**Added 2026-12-05, the pour's kinetic energy (the lead's second request after the ruling).**
+- The script is `scripts/gpu-stick-by-force.ts`, parts `energy` and `seeds`. Its predictions are in the header,
+  committed before the run (12443b8).
+- The pour is the same 2,000, read every 10 steps to step 600 and every step after, as #360's probe. Eight Worlds:
+  - seed 2000 (the page's), four Worlds: default; `stickByForce`; `stickByForce` with `stepStartArms`; and
+    `stepStartArms` alone;
+  - seeds 2001 and 2002, default and `stickByForce`.
+- M4 Max, `apple · metal-3`. Lost: 0 in all eight. Held steps 7–8 of 3,000.
+- **Checks, all held.**
+  - The default reproduces #360: largest moves 397.4, 1,024.8 and 949.8 mm; 24 compounds over 1 J; largest gain
+    +508.6 J.
+  - `stepStartArms` alone reproduces #360's control: > 100 mm 13, 10, 8, 2; largest gain +9.21 J; all (b).
+  - The option reproduces `pour`: 721, 131 and 8 over 600–1,200; largest move 2,683.2 mm; KE median 4.12 J and
+    largest 976 J. So this change of read cadence left both trajectories alone.
+
+**1. The 976 J sample and the 2,683 mm move are one event: table 62 and chair 1086, class (d).**
+- At step 670 the two hold 971 of the 976 J: chair 1086 has 531.5 J (5.08 m/s, 15.7 rad/s), table 62 has 439.4 J
+  (3.49 m/s, 15.0 rad/s). They are within 0.6 m of each other, at about (23.4, −23.4).
+- **The event.** Over steps 640–700 the two spin up together on the pile.
+  - Their spin rises by 1.7–2.2 rad/s a step, never 10 in one step.
+  - The table rises as it does (centre 0.49 → 0.76 m above the ground over steps 664–670).
+  - The table's KE goes 14 → 310 J (steps 640–680); it is under 0.1 J again by step 760.
+  - Table 62's 2,683 mm is this event.
+- **The energy.** Over one step, the chair's group (2 compounds) gains **+162.9 J** (step 666). The table's group (3)
+  gains **+124.5 J** (step 667). That is 32% and 19% of their groups' KE before the step.
+- By #360's rule this is (d), energy gain without a spin jump, the class of #360's table 374 and chair 1398. Table 62
+  and chair 1086 are also the bodies of #360's `ccd: true` events.
+- The same two of #360's default event, 374 and 1398, gain energy with the option too, later:
+  - chair 1398's group +175.9 J at step 1,620;
+  - table 374's group +205.7 J at step 2,839, giving the 410 J sample at step 2,840.
+- Against the predictions:
+  - Held: one event; it (table 62) is the 2,683 mm mover; class (d); |ω| over 10 rad/s.
+  - **Missed:** "one compound holds at least 80%": one holds 54%, the pair 99.5%. "Mostly as spin": rotation holds
+    40% of the chair's energy and 50% of the table's.
+
+**2. Not the option's: with `stepStartArms` no event gains energy, and over three seeds the option has fewer and
+smaller events.**
+
+| Seed 2000 | Compounds over 1 J in one step | Largest gain | Five largest | Largest sample per window, every step (J) |
+|---|---|---|---|---|
+| Default | 24 | +508.6 J | four (d), one (b) | 64.7, 1,760, 454, 25.3 |
+| `stickByForce` | 16 | +126.7 J | four (d), one (b) | 976, 210, 21.6, 410 |
+| `stickByForce`, `stepStartArms` | 3 | +3.49 J | **all (b)** | 6.5, 1.8, 4.2, 18.7 |
+| `stepStartArms` | 16 | +9.21 J | all (b) | 17.3, 48.0, 91.6, 18.6 |
+
+| Seed | Over 1 J: default / option | Largest sample per window, every step, default / option (J) | KE median per window, default / option (J) |
+|---|---|---|---|
+| 2000 | 24 / 16 | 64.7 / 976, 1,760 / 210, 454 / 21.6, 25.3 / 410 | 0.494 / 4.12, 0.420 / 0.603, 0.606 / 0.468, 0.131 / 0.351 |
+| 2001 | 18 / 3 | 25.8 / 30.1, 36.3 / 4.78, 52.1 / 2.53, 9.55 / 3.04 | 0.463 / 0.614, 0.228 / 0.287, 0.181 / 0.091, 0.179 / 0.071 |
+| 2002 | 14 / 8 | 21.5 / 15.8, 18.7 / 3.78, 11.2 / 10.0, 8.43 / 7.76 | 0.305 / 0.266, 0.202 / 0.153, 0.190 / 0.116, 0.234 / 0.075 |
+
+- **Largest sample.** The option's is above the default's in 3 of the 12 windows: at seed 2000 in 600–1,200 and
+  2,400–3,000, and at seed 2001 in 600–1,200.
+- **KE median.** The option's is higher in 5 of 12 windows: three at seed 2000, two at 2001, none at 2002.
+- **Seeds 2001 and 2002.** No compound gains more than 9 J in one step with either rule. The five largest gains:
+  - by default, three (d) and two (b) at 2001 (groups +0.5 to +2.1 J), and all (b) at 2002;
+  - with the option, all (b) at 2001, and four (b) and one (d) at 2002 (its group +8.7 J).
+- With both options at seed 2000, the KE median per window is 0.184, 0.111, 0.106 and 0.054 J. That is under the
+  default's and under `stepStartArms` alone (0.510, 0.334, 0.216, 0.140) in every window.
+- **Predictions, all held:**
+  - with both options, all five (b) and the largest gain under 20 J;
+  - the option's count over 1 J within 12–48 at seed 2000 (16);
+  - its largest sample above the default's in 3–9 of 12 windows (3).
+- None of the other reading's tests was met: no (a) or (d) with `stepStartArms`; above the default in 3 of 12
+  windows, not 10 or more; the count over 1 J lower, not double, at all three seeds.
+- **So the 976 J event is the trajectory's draw of #360's energy-gaining events, not the option's.** Those are the
+  events `stepStartArms` removes. The option changes which bodies meet them and when: table 62 and chair 1086 met
+  them at 640–700 here, as they did under `ccd`.
+
+**3. The median: a few fast bodies, and the rest are slower with the option.**
+- **Each body's speed is lower.** With the option, the median body speed is **0.12–0.13 mm/s** in every window at
+  every seed. By default it is 0.69–0.72 mm/s, about 5.5× faster.
+- **The fast tail is lower too.** The 95th percentile is 1.4–2.2 mm/s against 2.2–3.0 mm/s, lower in all 12 windows.
+- **A handful of bodies set the total.** At the median sample, the 5 bodies with the most KE hold:
+  - with the option, 87–97% of the total at seed 2000, 65–81% at 2001 and 60–72% at 2002;
+  - by default, 55–90%, 57–65% and 58–66%.
+- **The rest hold less.** The total without those 5 is lower with the option in all 12 windows, for example 0.145 J
+  against 0.154 J in 600–1,200 at seed 2000.
+- **Plainly:** the higher median of the per-step total comes from a handful of moving bodies. The other compounds
+  move about five times slower with the option than without it. Which five hold the 4.12 J median in 600–1,200 at
+  seed 2000 was not listed.
+- The predictions held: median and 95th lower in every window at every seed; the top 5 over half in 600–1,200 at seed
+  2000 (97%); the remainder under the default's.
+
+**4. Carrying a contact over a heightfield triangle change (from the code; nothing built or run).**
+- **Where the match is made.** A compound child's contact with a heightfield is warm-started in `emitStaged`
+  (`src/avbd3d/gpu/wgsl-geometry.ts`), in two steps:
+  - It looks in the child's previous manifold with this heightfield: the same pair and child, and the normal closest
+    to the new one, if within 5° (`previousChildManifold`, `GEOMETRY_MERGE_COS`). There it takes the exact key: child
+    (bits 22–25), hashed triangle (5–21) and feature (0–4).
+  - On a miss, `matchNearest` (on by default) takes that manifold's nearest point within `NEAREST_FRACTION` (0.05)
+    of the compound's smallest side. A match carries the penalty, λ and stick bit, and with the bit the anchors.
+- **So a key change can already carry over,** if the normal is within 5° and the point is that near.
+- **1166's heaviest point is not a body feature.**
+  - Its features 28 and 29 are `POLY_SHAPE_FACE` plus clip index (12, 13). The table's face is the reference, and the
+    point is a clipped corner of the terrain triangle under it, keyed by the triangle and its place in the clip.
+  - So when the support passes to the next row's triangle, both the triangle and the feature change by construction.
+    Only triangle-face points (features 1–15) key a shape vertex.
+  - In the trace this point's penalty restarted (14 at step 1,153, against 130 the step before), so neither match
+    found it. Which condition failed, the 5° normal or the distance, was not measured.
+- **Input for a later issue:**
+  - key the shape-face points by the shape's own feature (face and clip edge) rather than by the triangle; or
+  - widen the nearest match for them.
+  - Either must respect the 2026-12-04 note in `polyTriKey`: a key that moves to another point keeps the first
+    point's anchors.
+
+**Added 2026-12-05, the creased-cell slabs as a test (after #375).** #375 (STE-3769, on main; FINDINGS 2026-12-05
+"Why a slab slides on a creased cell") found that a slab on a creased heightfield cell creeps by default through #366's
+lock-out. It moves 11–14 µm a step, over the 10 µm stick threshold, so its anchors are re-taken every step. Friction
+stays at 0.2 of the cone. In its comparison run on this branch, the option stopped the ridge and the valley.
+- The three slabs are now `tests-gpu/stick-by-force-creased-cell.gpu.test.ts`: coplanar, ridge and valley at 1.13° on
+  the 6° cell, default and with the option, through World at dt 1/60 and 10 iterations, as `scripts/valley-slab.ts`
+  runs them.
+- Its bounds were **set 2026-12-05 after the scratch figures of #375 were seen** (the lead's):
+  - With the option, the ridge and the valley move ≤ 0.5 mm over 600–1,200 and ≤ 0.1 mm over 1,200–1,800.
+  - The coplanar slab moves ≤ 0.1 mm in both windows, with and without the option.
+  - By default, the ridge and the valley move ≥ 3 mm a window, so the test fails if the scene stops testing anything.
+  - With the option, the stick bit is on at least 90% of |λ_n| at step 1,200.
+- First run (M4 Max), all held, and #375's figures repeat to the printed digits:
+
+| Slab | default, mm a window | option, mm a window | stick bit at step 1,200 (default; option) |
+|---|---|---|---|
+| coplanar | 0.02, 0.00 | 0.02, 0.00 | 100%; 100% |
+| ridge | 5.94, 6.62 | 0.02, 0.01 | 100%; 100% |
+| valley | 8.44, 7.81 | 0.29, 0.05 | 0%; 100% |
+
+- The ridge's default has the bit on 100% of the load at step 1,200, against 43% over 600–1,800 in #375. Its two
+  clipped points change key every step, so one step is not its average. This is logged, not asserted.
+- Bound 6's record above is unchanged.
+
 ## 2026-12-05 — `clashFallback: 'parallel'` (opt-in): Brick Ring 110k's stalled steps are the serial clashing-colour fallback; with clashing colours run as before STE-2858 its worst step falls from 404-408 ms to 38-41 ms and no step costs over 5 times the median; the clashing bodies' results are then not repeatable (STE-3768)
 
 Source: branch `ste-3768-clash-parallel` from `main` at `3ba2acc`: the option at `1c190a4`, `scripts/clash-parallel.ts`
