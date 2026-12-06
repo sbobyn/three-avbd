@@ -50,6 +50,15 @@
 //   P8 The other rigid pours (compounds, showcase-scale, kinematic meshes, ragdoll pile): early 1.00-1.06, late
 //      0.98-1.03, in every run that counts.
 //   P9 Mass ratio, cloth pile, box pile: 0.99-1.02 in both windows, in every run that counts.
+// Quiet-GPU rerun, results (2026-12-06, 13:13-13:18, load averages 2.1-4.1, under the workers'
+// GPU lock from 13:14:52; 39 of 48 rows count):
+//   P6 MISSED (2026-12-06): mass ratio has no row that counts (A'/A 0.932-0.975 in all six: the third World is the
+//      faster) and the cloth pile's early window one of three; every other scene and window has at least two.
+//   P7 Terrain 4,000 late 1.072-1.082: held. MISSED (2026-12-06) early: 1.255-1.256, above 1.10-1.22.
+//   P8 held for compounds (0.998-1.003, 1.005-1.008), showcase-scale (1.037-1.050, 1.025-1.027) and kinematic
+//      meshes (1.011-1.018, 1.012-1.014). MISSED (2026-12-06) for the ragdoll pile: 1.114-1.117 and 1.045-1.047.
+//   P9 held for the cloth pile (0.992; 1.002-1.013). MISSED (2026-12-06) for the box pile: 1.060-1.081 and
+//      1.046-1.055. Mass ratio: not measured (no row counts).
 
 import os from 'node:os';
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';

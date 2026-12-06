@@ -2,6 +2,167 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Quiet-GPU reruns of the cost figures: `'parallel'` cuts Brick Ring 110k's worst step from 410–412 ms to 39–41 ms at the same median; Brick Ring 28k is slower with `'parallel'` in steps 301–600 in every run, by 0.3–18%, not a fixed 5–9%; `ccd` costs 25.5% on the terrain pour while it falls and 7–8% settled, 11% and 5% on the ragdoll pile, 6–8% and 5% on the box pile, 0–5% elsewhere (STE-3768 / STE-3760, measurement only, scripts and docs)
+
+Source: branch `quiet-gpu-reruns-20261206` from `main` at `4c51811`: three scripts and this entry, nothing under `src/`
+or the tests. Predictions were committed in the script headers at `921ad1f`, before any rerun; misses are marked
+below and in the headers. Headless Dawn, **M4 Max only**; nothing here says anything about an M1 or a GTX 1080, and
+nothing was run in a browser.
+
+**Why.** The figures these replace were taken with 3–5 other workers on the GPU, and most were marked "does not
+count". A ratio counts here only where the same setting's runs (the A/A) agree within 1%.
+
+**Two script faults found first, fixed at `921ad1f`.**
+- `scripts/slow-quiet-steps.ts` and `scripts/clash-parallel.ts` passed no `clashFallback` for their "serial" arm.
+  Since #387 made `'parallel'` the default, that arm ran `'parallel'`. Both arms now pass the option. Their earlier
+  runs predate #387 and are as labelled.
+- `scripts/ccd-default-cost.ts` is not on `main`: it comes from #384's branch (`ste-3760-ccd-default` at `8a88646`,
+  not merged), where its B arm was "the default". On `main` `ccd` is still off by default, so that arm would have
+  measured off against off. The arms are now `ccd: null` against `ccd: true`, which mean the same on either branch.
+  It adds the file here; #384 will meet it as an add/add conflict.
+
+**Load.** Printed with every run and row. `clash-parallel.ts`: 12:58–13:02, load averages 4.7–7.9, no other GPU test
+process at any run's start. `ccd-default-cost.ts`: 13:13–13:18, load 2.1–4.1, under the workers' GPU lock from
+13:14:52. `slow-quiet-steps.ts`: 14:44–14:56, load 2.0–3.9, under the lock throughout. A first attempt at it
+(13:02–13:13, no lock yet) had a CPU test run land on its overrides and is not used. The load average never fell
+under 2: a desktop session with browsers was open throughout.
+
+### 1. What the `'parallel'` default bought (`scripts/clash-parallel.ts`, 5 runs a build, interleaved, 600 steps)
+
+"Median" is a run's own over steps 11–600. Ranges are over the 5 runs.
+
+| Scene | Build | Median step | A/A spread | Steps over 2× / 5× / 10× | Worst step | Pending steps after step 10: count, cost each, summed |
+|---|---|---|---|---|---|---|
+| Brick Ring (110k) | serial | 9.48–9.53 ms | 0.5% | 54–58 / 37–38 / 32 | 410.1–411.9 ms (43.2–43.5×), step 390 | 38; 23–412 ms; 7.40–7.44 s |
+| Brick Ring (110k) | parallel | 9.37–9.43 ms | 0.6% | 23–29 / 0 / 0 | 38.7–41.3 ms (4.1–4.4×), step 20 | 27–36; 8.7–41 ms; 0.40–0.48 s |
+| Brick Ring (28k) | serial | 3.25–3.27 ms | 0.6% | 4–5 / 1 / 0 | 22.7–23.2 ms (7.0–7.1×), step 231 | 1; 23 ms |
+| Brick Ring (28k) | parallel | 3.33–3.40 ms | 2.1% | 1–3 / 0 / 0 | 7.3–8.1 ms (2.2–2.4×), steps 14–15 | 2; 4.6–5.3 ms |
+| Ragdolls on Cloth (24k) | serial | 6.10–6.44 ms | 5.6% | 7–10 / 7–8 / 4–5 | 73–79 ms (12.0–12.8×) in four runs; 508 ms in the fifth | 7; 37–88 ms; 0.42–0.48 s |
+| Ragdolls on Cloth (24k) | parallel | 6.13–6.73 ms | 9.8% | 0 / 0 / 0 | 8.5–11.1 ms (1.4–1.7×) | 7; 5.3–9.9 ms; 0.04–0.05 s |
+
+- **Brick Ring 110k:** parallel / serial of the middle runs is 0.991, and it counts (both A/As within 1%). The worst
+  step falls by a factor of 10; the time spent in pending steps falls from 7.4 s to 0.4–0.5 s of a 600-step run.
+- **Brick Ring 28k:** the ratio reads 1.038 and does not count (parallel's runs spread 2.1%). Step 10, outside the
+  compared steps, costs 68–70 ms serial and 4.5–5.1 ms parallel.
+- **Ragdolls on Cloth:** the ratio reads 1.011 and does not count: both builds' fourth and fifth runs were slower
+  (serial 6.20 and 6.44 ms against 6.10–6.11). Serial's fifth run has one step with nothing pending at 508 ms (step
+  421). Not explained; it is in no other run.
+- Serial repeats itself in all three scenes (the same pending lists, no body over 1 cm from the first run's).
+  Parallel's 5 runs end in one state in Brick Ring 28k and the cloth scene and in 5 states in Brick Ring 110k, as on
+  2026-12-05.
+
+Replaces: the timing columns of the 2026-12-05 entry "`clashFallback: 'parallel'` (opt-in)" (3 runs, load 1.7–3.7,
+no other GPU job: they were sound, and these agree with them within 3%: serial 9.24–9.39 ms then, 9.48–9.53 now).
+
+### 2. Brick Ring's slow steps and the 28k question (`scripts/slow-quiet-steps.ts`, parts `base,overrides,dose`)
+
+**Base, 3 runs a build (6 in Brick Ring 28k), order alternating.**
+
+| Scene | Build | Median, steps 11–600 | A/A spread | Median, steps 301–600 | Its spread | Quiet steps over 1.5× in 21–30 and 385–410 |
+|---|---|---|---|---|---|---|
+| Brick Ring (110k) | serial | 10.00–10.08 ms | 0.8% | 10.01–10.10 ms | 0.9% | 10 and 20 |
+| Brick Ring (110k) | parallel | 9.86–9.95 ms | 0.9% | 9.82–9.92 ms | 1.0% | 10 and 12–19 |
+| Brick Ring (28k) | serial | 3.21–3.25 ms | 1.0% | 3.11–3.14 ms | 0.9% | 1–2 and 0 |
+| Brick Ring (28k) | parallel | 3.24–3.54 ms | 9.5% | 3.15–3.70 ms | 17.5% | 1–2 and 0 |
+
+- **Brick Ring 110k:** parallel / serial 0.982 (0.979 over steps 301–600), and it counts. `'parallel'` is 1–2% faster
+  at the median here, as in section 1.
+- **Is Brick Ring 28k 5–9% slower with `'parallel'` in steps 301–600? It is slower in every run, by an amount that
+  changes from run to run.** Parallel's six runs read 3.15, 3.23, 3.70, 3.35, 3.38 and 3.44 ms against serial's
+  3.11–3.14: 0.3% to 18% slower, the middle runs 7.9%. Section 1's five runs read 3.26–3.46 ms against 3.14–3.17
+  (3–10%). The two ranges do not overlap in either script. By the 1% rule no single ratio counts: serial's cost
+  repeats within 0.9% and parallel's does not repeat within 17%, though in section 1 its five runs have the same
+  pending steps and end in one state. Steps 11–100 and 101–300 agree between the builds within 1%. Where the extra
+  time goes in steps 301–600, and why it varies, is not measured here.
+- This script's Brick Ring 110k medians are 10.0 ms where `clash-parallel.ts` read 9.4–9.5 ms two hours earlier with
+  the same scene and steps. Not explained. Ratios are taken within one script's run only.
+
+**Overrides and dose** (the lead's guess of 2026-12-06: the adapted colouring rounds and the grown colour cap).
+
+| Brick Ring 110k, 3 runs each | Median against the controls' middle (serial; parallel) | Quiet steps over 1.5× in the two windows |
+|---|---|---|
+| control (the base setting again) | 0.995–1.017; 0.999–1.002 | 30; 29 |
+| rounds held at 4 | 0.995–1.003; 0.998–1.009 | 17; 18–20 (69–76 steps pending against 26–43) |
+| rounds held at 32 | 1.004–1.007; 1.011–1.016 | 31; 29–31 |
+| cap held at its highest (21) | 1.007–1.010; 1.010–1.030 | 30; 30 |
+| storage presized | 0.997–1.002; 1.000–1.012 | 30; 29–31 |
+| readback without poses | 0.987–0.990; 0.991–1.013 | 30; 29–30 |
+
+- Holding the rounds at 32 or the cap at its highest on every step costs 0.4–3.0% of the median and removes no slow
+  quiet step. Holding the rounds at 4 turns 9–13 of them into pending steps, which are still slow. Serial's controls
+  spread 2.2%, so its rows are good to about 2%; parallel's spread 0.3%.
+- Dose, Brick Ring 28k (control drift 1.5%): a round costs 1.3–4.5 µs, an empty colour 36–43 µs; 28 extra rounds and 8
+  extra colours together cost 0.44 ms on 3.06 ms. Brick Ring 110k's dose does not count (its control drifted 14%); it
+  read +0.43 ms on 9.36 ms.
+- So the first measurement's conclusion stands on timings that count: the rounds and the cap are not where the slow
+  quiet steps' 9–24 ms goes. The adjacency sort is (the entry "Brick Ring's slow steps with nothing pending" below).
+
+Replaces: in the entry "Brick Ring's slow steps with nothing pending" below, the items marked "not measured" (R4, R5,
+R9, R11's `noposes`) and item 3 ("not established either way"); and the Limits line on Brick Ring 28k of the
+2026-12-05 entry "`clashFallback: 'parallel'` (opt-in)" (5–9%).
+
+### 3. `ccd` off against on (`scripts/ccd-default-cost.ts cost`)
+
+Three Worlds a scene through the public API with the scene's own options: A `ccd: null`, B `ccd: true`, A' `ccd: null`.
+Five rounds of 3 batches of 30 steps each, interleaved, in two windows (falling: steps 31–480; settled: steps
+901–1,350), three runs with fresh Worlds. `clashFallback` is the default (`'parallel'`) in every arm. The Worlds with
+and without CCD take different trajectories, so B/A is the cost of the setting on that scene, not of CCD's code at
+equal state. Ranges are over the runs that count.
+
+| Scene | A, ms a step (falling; settled) | B/A falling | Runs that count | B/A settled | Runs that count |
+|---|---|---|---|---|---|
+| terrain 4,000 (4 iterations) | 1.62; 1.71 | **1.255–1.256** | 3 | **1.072–1.082** | 3 |
+| ragdoll pile 200 | 1.35; 1.46 | **1.114–1.117** | 3 | 1.045–1.047 | 3 |
+| box pile 10,000 | 1.86; 1.87 | 1.060–1.081 | 3 | 1.046–1.055 | 3 |
+| showcase-scale 20,000 (4 iterations) | 1.72; 1.68 | 1.037–1.050 | 2 | 1.025–1.027 | 3 |
+| kinematic meshes 2,000 | 1.21; 1.22 | 1.011–1.018 | 3 | 1.012–1.014 | 3 |
+| compounds 2,000 | 4.28; 4.34 | 0.998–1.003 | 3 | 1.005–1.008 | 2 |
+| cloth pile 8 sheets | 2.52; 2.50 | 0.992 | 1 | 1.002–1.013 | 2 |
+| mass ratio 1,000:1 (20 iterations) | 7.83; 7.91 | not measured | 0 | not measured | 0 |
+
+- **The terrain pour's cost is real:** 25.5% while it falls and 7–8% settled, with the A/A at 0.999–1.006 in all six
+  rows. Under load it read 1.16–1.22 and 1.10.
+- **The ragdoll pile (11% falling, 5% settled) and the box pile (6–8% and 5%) also cost more than the 1.00–1.04 first
+  given for other scenes.** Neither had a row that counted before.
+- Mass ratio is not measured: the third World is 2.5–6.8% faster than the first in all six rows, so its A/A never
+  counts. The order the Worlds are made or stepped in matters for that scene; not looked into.
+- The step times are lower than in #384's table for the same scenes: terrain 1.62 ms against 2.14–2.25,
+  showcase-scale 1.7 ms against 10–14, the ragdoll pile 1.35 ms against 3.2–8.5. That table's load was 4–74.
+- Not broken down by phase. Not measured: `lost` (bodies through the ground), which is a count and stands as #384
+  recorded it.
+
+Replaces: the step-cost table and its three bullet points in #384's entry "`ccd` on by default in `World`"
+(2026-12-06, on that branch, not on `main`), and the "2–5% while a pour falls" and "1.00–1.04 at equal state" figures
+of 2026-12-05 "Deep arrivals, follow-up" as the cost of the default on these scenes (those were at equal state, which
+this is not).
+
+### Predictions
+
+Recorded in each script's header with the date. Held: both Brick Ring 110k A/As within 1% in every script; 38 pending
+steps serial; no step over 5× with parallel; R5; R11's `noposes`; the terrain's settled window; compounds,
+showcase-scale, kinematic meshes and the cloth pile. **Missed (2026-12-06):**
+- `clash-parallel.ts`: serial's median (9.48–9.53, not 9.2–9.5 ms) and worst step (410–412, not 400–410 ms);
+  parallel's runs within 1% of serial's middle (0.986–0.993); steps over 2× (up to 29, not 28); Brick Ring 28k
+  serial's median (up to 3.27, not 3.26 ms) and step 231 (up to 23.2 ms); the cloth scene's pending-step cost, worst
+  parallel step (11.09 ms) and both spreads (5.6% and 9.8%, not under 3%).
+- `slow-quiet-steps.ts`: the level of the 110k median (9.86–10.08, not 9.2–9.8 ms); parallel / serial (0.982, not
+  0.99–1.01); **S3 and R9, that the 28k difference is not real**; R4 and S4 on the cost of a round and an empty
+  colour (both below the ranges) and on the dose's drift; parts of S5 (serial's controls 2.2%; `rounds4` leaves 17–20
+  of 29–30 quiet slow steps).
+- `ccd-default-cost.ts`: P6 (mass ratio never counts); P7's falling window (1.255, above 1.10–1.22); P8 for the
+  ragdoll pile; P9 for the box pile.
+
+**Limits.** One machine, one afternoon, a desktop session open (load never under 2). The three scripts ran at
+different times, and one scene's median differs by 5% between two of them. Section 1 ran before the lock existed, on
+`ps` alone. `slow-quiet-steps.ts` prints "other GPU jobs 1" on every run of its locked rerun: its count is a `pgrep`
+over command lines and matched another worker's wrapper shell waiting on the lock; `ps` showed no other `node` GPU
+process when the lock was taken and when it was released. The `profile` and `degree` parts were not rerun (their
+counts stand; their timings of the first run counted already).
+
+Reproduce: `node --experimental-transform-types --no-warnings scripts/clash-parallel.ts 'Brick Ring (110k),Brick Ring (28k),Ragdolls on Cloth (24k)' 5`;
+`… scripts/slow-quiet-steps.ts 'Brick Ring (110k),Brick Ring (28k)' 3 base,overrides,dose`;
+`… scripts/ccd-default-cost.ts cost`.
+
 ## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 51 tests that pin the old default, the serial path or exact equality over pending bodies now ask for `'serial'`, pins unchanged; the gate is green 5 times in 5 (STE-3768, default change)
 
 **Default change.** Roll back by reverting this commit or by passing `clashFallback: 'serial'`.

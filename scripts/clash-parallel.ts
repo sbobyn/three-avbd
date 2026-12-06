@@ -112,6 +112,21 @@
 //       build's 5 medians within 3% (not within 1%: the cloth scene's medians ranged 6.24-7.15 ms on 2026-12-05).
 //   Q16 Serial repeats itself in all three scenes (the same pending lists, no body over 1 cm from serial run 1).
 //
+// Third run, results (2026-12-06, 12:58-13:02, load averages 4.7-7.9, no other GPU test process at any run's start;
+// before the workers' GPU lock existed).
+//   Q12 38 pending steps, 32 steps over 10 times, 5 medians within 0.5%: held. MISSED (2026-12-06) on the median
+//       (9.48-9.53 ms, not 9.2-9.5) and the worst step (410.1-411.9 ms, not 400-410).
+//   Q13 No step over 5 times, worst 38.7-41.3 ms at step 20, 5 medians within 0.6%: held. MISSED (2026-12-06) on
+//       "every run within 1% of serial's middle" (9.37-9.43 against 9.50 ms: 0.986-0.993; middle runs 0.991) and on
+//       the steps over 2 times (23-29, not 23-28).
+//   Q14 Parallel's medians 3.33-3.40 ms (2.1%, so the ratio 1.038 does not count), worst 7.3-8.1 ms, serial's within
+//       0.6%: held. MISSED (2026-12-06) on serial's median (3.25-3.27 ms, not 3.14-3.26) and step 231 (22.7-23.2 ms).
+//   Q15 7 pending steps, parallel none over 2 times, ratio 1.011: held. MISSED (2026-12-06) on serial's pending steps
+//       (37-88 ms, not 36-72: its fifth run), on parallel's worst (11.09 ms, not under 11) and on the spreads: serial
+//       6.10-6.44 ms (5.6%) and parallel 6.13-6.73 ms (9.8%), the fourth and fifth runs of both higher. So the cloth
+//       scene's ratio does not count either. Serial's fifth run has one step (421, nothing pending) at 508 ms.
+//   Q16 held in all three scenes.
+//
 //   node --experimental-transform-types --no-warnings scripts/clash-parallel.ts [scene name,...] [runs]
 
 import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';

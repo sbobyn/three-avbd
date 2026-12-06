@@ -158,6 +158,31 @@
 //       capmax by under 2%, rounds4 and noposes change it by under 1%, presized by under 1% (it allocates what is
 //       there); none removes a quiet slow step of 21-30 or 385-410 (each keeps at least 90% of the control's count).
 //
+// Third run, results (2026-12-06, 14:44-14:56, under the workers' GPU lock, load averages 2.0-3.9. Every run prints
+// "other GPU jobs 1": the count is a pgrep over command lines and matched another worker's wrapper shell waiting on
+// the lock; ps showed no other node GPU process when the lock was taken or released. An earlier attempt the same day,
+// 13:02-13:13 without the lock, had a CPU test run land on its second round of overrides and is not used.)
+//   S1  The A/A held: serial 10.00-10.08 ms (0.8%), parallel 9.86-9.95 ms (0.9%). MISSED (2026-12-06) on the level:
+//       not 9.2-9.8 ms (clash-parallel.ts read 9.37-9.53 ms the same afternoon; not explained).
+//   S2  38 pending steps in every serial run: held. MISSED (2026-12-06) on the ratio: parallel / serial 0.982.
+//   S3, R9  MISSED (2026-12-06). Brick Ring 28k over steps 301-600: serial 3.11-3.14 ms (6 runs, 0.9%), parallel
+//       3.15-3.70 ms (17.5%): the ranges do not overlap, and the middle runs' ratio is 1.079. Serial within 2% and
+//       parallel not within 1%: held. So parallel is slower there in every run, by 0.3% to 18%; by the 1% rule its
+//       ratio does not count as a figure.
+//   R4  Brick Ring 28k (control drift 1.5%): a round 1.3-4.5 µs, an empty colour 36-43 µs: MISSED (2026-12-06), both
+//       below their ranges. Brick Ring 110k's dose does not count (its control drifted 14%: the first block read
+//       10.51 ms). The conclusion held: 28 extra rounds and 8 extra colours cost 0.43-0.44 ms, not 9-24 ms.
+//   S4  MISSED (2026-12-06) on a round (1.3-4.5 µs, not 5-15) and on the drift (1.5% and 14%, not under 1%). An empty
+//       colour under 45 µs: held in Brick Ring 28k.
+//   R5  held: rounds32 raises Brick Ring 110k's median by 0.4-0.7% (serial) and 1.1-1.6% (parallel), capmax by
+//       0.7-1.0% and 1.0-3.0%; the quiet steps over 2 times the base median stay (rounds4 12-13 and 9-13 against
+//       base's 15-16 and 12-16, rounds32 15-17, capmax 19-26).
+//   R11 noposes: the median changes by -1.3% to +1.3% and all 29-30 quiet slow steps stay: held.
+//   S5  MISSED (2026-12-06) in part: serial's controls agree within 2.2%, not 1% (parallel's 0.3%); rounds32 serial
+//       +0.4-0.7%, not 1-4%; capmax parallel up to 3.0%; noposes and parallel's presized up to 1.3% and 1.2%; and
+//       rounds4 leaves 17-20 quiet slow steps of the control's 29-30, because it leaves 69-76 steps pending where
+//       the control has 26-43: those steps are still slow, no longer quiet.
+//
 //   node --experimental-transform-types --no-warnings scripts/slow-quiet-steps.ts [scene name,...] [runs] [parts]
 //   parts: base,profile,overrides,dose,degree (default all). SLOW_QUIET_OUT=<dir> also writes every run's rows as JSON.
 
