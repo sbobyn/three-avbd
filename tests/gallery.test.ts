@@ -173,8 +173,8 @@ test('deployed-link check rejects repository-only targets and accepts built page
 });
 
 test('no built page links to a file the deployed site does not serve', () => {
-  // 37 since the jelly pour page (STE-3658 D5 slice 3, 2026-12-05)
-  assert.equal(PAGES.length, 37);
+  // 38 since the rope field page (STE-3657, 2026-12-06); 37 since the jelly pour page (STE-3658 D5 slice 3, 2026-12-05)
+  assert.equal(PAGES.length, 38);
   assert.deepEqual(PAGES.flatMap(page => deployedLinkProblems(page, read(page))), []);
 });
 

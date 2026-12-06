@@ -54,6 +54,7 @@ export default defineConfig({
         exampleCompounds: 'examples/compounds.html',
         exampleKinematicMeshes: 'examples/kinematic-meshes.html',
         exampleFlagField: 'examples/flag-field.html',
+        exampleRopeField: 'examples/rope-field.html',
         exampleTablecloth: 'examples/tablecloth.html',
         exampleClothPile: 'examples/cloth-pile.html',
         exampleRagdollCloth: 'examples/ragdoll-cloth.html',
