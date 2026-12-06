@@ -21,6 +21,23 @@
 //      is |v| + |ω| × 0.5 m, 3.5 |v| for a capsule of radius 0.2 rolling about its axis), and a padded capsule rides
 //      deeper: in the default, capsules passing the sweep test at 10 s are at least 3 times as common past the 99th
 //      percentile as among all capsules. If they are no more common there, the depth is not the pad's.
+//
+// Part `dose` (added 2026-12-06 after the first run: C1, C2 and C3 held; C4 held for the default at 3.1 times, and
+// `ccd: false` showed 2.6 times for capsules that would pass, so fast capsules are deep either way and C4 does not
+// separate the pad from the speed):
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts dose
+//
+// The guess: a padded capsule in a closed contact carries CCD_IMPACT_BIT, so its contact starts the next step with
+// no warm start (wgsl-ccd.ts), and a capsule rolling downhill is padded step after step. `ccd: false`,
+// `ccd: { minSpeed }` at 1.2, 2.4, 4.8 (the default's), 9.6, 19.2 and 1000 m/s, k = 0..2, both surfaces; and the share
+// past 2 cm among capsules that pass the 4.8 m/s sweep test at 10 s against the rest.
+// Predictions (stated before the first run of this part, 2026-12-06):
+//   D1 minSpeed 1000 gives `ccd: false`'s figures exactly at each k (CCD's modules are in, and never act).
+//   D2 the mean 99th percentile over the 3 runs does not rise from one minSpeed to the next larger, on each surface,
+//      and at 19.2 it is inside `ccd: false`'s range of the first run (1.32-1.63 cm heightfield, 1.38-1.45 cm mesh).
+//   D3 the depth is the padded capsules': among capsules passing the 4.8 m/s test at 10 s, the share past 2 cm at
+//      minSpeed 4.8 is at least twice `ccd: false`'s; among the rest the two shares are within a factor of 1.5.
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -191,6 +208,27 @@ void [angle, clamp, unturn, SECOND_END];
 // ---- The runs ----------------------------------------------------------------------------------------------------------
 
 const cm = (x: number) => `${(100 * x).toFixed(2)}`;
+if (process.argv[2] === 'dose') {
+  const arms: [string, Partial<WorldOptions>][] = [['ccd: false', { ccd: false }], ...[1.2, 2.4, 4.8, 9.6, 19.2, 1000].map((m) => [`minSpeed ${m}`, { ccd: { minSpeed: m } }] as [string, Partial<WorldOptions>])];
+  for (const [name, extra] of arms) {
+    const p99: number[][] = [[], []];
+    const past = [[0, 0], [0, 0]]; // [passing the 4.8 m/s test, the rest] × [past 2 cm, all]
+    for (let k = 0; k <= 2; k++) {
+      const g = k ? { gravity: [0, -9.81 * (1 + k * 1e-6), 0] as Vec3 } : {};
+      for (const [s, as] of (['heightfield', 'mesh'] as const).entries()) {
+        const r = await terrainPour(gpu, as, { ...extra, ...g });
+        p99[s].push(r.percentiles[1]);
+        for (const x of r.rows) {
+          past[x.sweeps ? 0 : 1][1]++;
+          if (x.depth > 0.02) past[x.sweeps ? 0 : 1][0]++;
+        }
+      }
+    }
+    const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
+    console.log(`${name}: 99th percentile (cm), k = 0-2, heightfield ${p99[0].map(cm).join(' ')} (mean ${cm(mean(p99[0]))}), mesh ${p99[1].map(cm).join(' ')} (mean ${cm(mean(p99[1]))}); past 2 cm: ${past[0][0]} of ${past[0][1]} passing the 4.8 m/s test (${((100 * past[0][0]) / past[0][1]).toFixed(2)}%), ${past[1][0]} of ${past[1][1]} of the rest (${((100 * past[1][0]) / past[1][1]).toFixed(3)}%)`);
+  }
+  process.exit(0);
+}
 for (const [name, extra] of [['ccd: false', { ccd: false }], ['the default', {}]] as [string, Partial<WorldOptions>][]) {
   console.log(`\n${name}: 99th / 99.9th percentile / deepest (cm), heightfield then mesh, and heightfield less mesh at the 99th (mm)`);
   const all: { depth: number; speed: number; sweeps: boolean }[] = [];
