@@ -52,9 +52,12 @@ export const DAMPING = 0.005;
 /** Particle radius (m): the beams touch nothing but the ground far below. */
 export const RADIUS = BEAM.cell / 4;
 /** Where a pair's pinned faces are (m): the hanging beam's top, the cantilever's root; pairs stand `pitch` apart. */
-export const PLACE = { height: 1, between: 0.3, pitch: [1.2, 0.25] as const } as const;
-/** The pair counts the page offers and starts at. */
-export const COUNTS = [1, 16, 64, 256, 1024] as const;
+export const PLACE = { height: 2, between: 0.6, pitch: [2, 0.25] as const } as const;
+/**
+ * The pair counts the page offers and starts at. 1,024 pairs (313,344 particles, 786,432 tets) took 1.36 s a frame
+ * headless on an M4 Max under load (docs/FINDINGS.md), so 256 is the most offered.
+ */
+export const COUNTS = [1, 16, 64, 256] as const;
 export const START = 16;
 
 export interface BeamMesh {
@@ -149,6 +152,16 @@ export function hangingStretch(ratio: number): number {
   for (let b = 0; b < BEAM.bands; b++) sum += materials[b % 2].density * (b + 0.5) * l * l;
   return (GRAVITY * sum) / MASS_BEAM.youngs;
 }
+
+/**
+ * Where the same beams rest in the CPU reference solver (m; src/avbd3d/ref, f64, 100 iterations at 1/120 s with every
+ * velocity damped at 8 /s until at rest: scripts/nedo-beams-reference.ts, 2026-12-06): the hanging beam's stretch and
+ * the cantilever's tip deflection, by ratio. At 1,000:1 the reference's cantilever was still moving at 5 s: no value.
+ */
+export const REFERENCE = {
+  mass: { 1: 7.8330e-3, 10: 4.7222e-3, 100: 4.4135e-3, 1000: 4.3826e-3 },
+  stiffness: { 1: 0.491689, 10: 0.449471, 100: 0.444360 },
+} as const;
 
 export interface Beam {
   kind: BeamKind;

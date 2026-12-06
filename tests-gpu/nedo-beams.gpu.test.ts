@@ -5,7 +5,7 @@
 // What the beams are compared with:
 // - The hanging beam: a bar's theory (hangingStretch), and REFERENCE.mass.
 // - The cantilever: REFERENCE.stiffness.
-// REFERENCE is where the same beam rests in the CPU reference solver (src/avbd3d/ref, f64; scripts/nedo-beams-reference.ts
+// REFERENCE (in the scene module) is where the same beam rests in the CPU reference solver (src/avbd3d/ref, f64; scripts/nedo-beams-reference.ts
 // `<kind> <ratio> 100 <3 or 5> 0.005 120 8`): 100 iterations at 1/120 s, with every velocity damped at NeDO's 8 /s so
 // that it comes to rest (fastest particle under 4e-4 m/s at the end; 300 iterations gave 444.365 mm for the cantilever
 // at 100:1 against 444.360). Too slow to run here (0.16 s a step), so the values are written down. At 1,000:1 the
@@ -23,17 +23,15 @@
 //   4. Cantilever at 1:1: tip deflection averaged from 5 to 6 s within 15% of the reference.
 // Recorded, not bounded: both at 2 s (NeDO's duration; their beams are at rest by then, these are not: the header of
 // the scene says why), the fastest particles at 6 s, and everything at 1,000:1 beyond finiteness.
+//
+// First run (2026-12-06): all held. 100:1: stretch 4.398 mm (theory 4.449, reference 4.414), tip 430.1 mm over 5–6 s
+// (reference 444.4), deepest 785.1 mm (1.77 times). 1:1: stretch 7.819 mm (theory 7.848), tip 490.3 mm (reference
+// 491.7). 1,000:1: finite; stretch 4.367 mm, tip 513.6 mm over 5–6 s, deepest 1,799.9 mm.
 
 import assert from 'node:assert/strict';
-import { buildNedoBeams, deflectionOf, hangingStretch, stateOf, stretchOf, worldOptions } from '../examples/nedo-beams-scene.ts';
+import { buildNedoBeams, deflectionOf, hangingStretch, REFERENCE, stateOf, stretchOf, worldOptions } from '../examples/nedo-beams-scene.ts';
 import { World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
-
-/** Where the CPU reference's beams rest (m): the hanging beam's stretch and the cantilever's tip deflection, by ratio. */
-const REFERENCE = {
-  mass: { 1: 7.8330e-3, 10: 4.7222e-3, 100: 4.4135e-3, 1000: 4.3826e-3 },
-  stiffness: { 1: 0.491689, 10: 0.449471, 100: 0.444360 },
-} as const;
 
 async function run(device: GPUDevice, ratio: number) {
   const world = await World.create({ device, ...worldOptions(1) });

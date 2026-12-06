@@ -368,6 +368,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 256 cubes. Drawn as particle spheres (no tet surface renderer yet). Contact is particle against particle, found once a step, so waves are placed just above the pile; cubes spawned inside each other may stay interleaved. Its cost at 256 cubes is not measured yet. Not yet checked in a browser.',
   },
   {
+    id: 'nedo-beams', title: 'Banded beams', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Two soft tet beams in bands of two materials: one hangs (light and heavy bands), one is a cantilever (soft and stiff); a slider sets the ratio, 1:1 to 1,000:1. Scenes after NeDO\'s examples (github.com/zhojyu/nedo).',
+    href: './nedo-beams.html', source: 'examples/nedo-beams.ts', thumb: 'nedo-beams.svg', thumbKind: 'illustration',
+    thumbAlt: 'Two striped soft beams: one hanging from a ceiling block, one a cantilever folded down at the wall',
+    limits: 'Starts at 16 pairs and 100:1, 120 Hz with 30 iterations (NeDO: 15). No velocity damping for particles exists, so the cantilever swings for seconds where NeDO\'s is at rest in 2 s. The page turns the solver\'s start-at-rest rule off; with it on the cantilever creeps instead of falling. At 1,000:1 the cantilever\'s tip swings to 1.8 m on a 0.4 m beam. Headless on an M4 Max under load a frame took 40 ms at one pair. Not yet checked in a browser.',
+  },
+  {
     id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Ragdolls dropped in layers onto a cloth pinned at its edges like a trampoline, 10 to 450 of them (110 to 4,950 bodies) on one 100 × 100 particle cloth.',
     href: './ragdoll-cloth.html', source: 'examples/ragdoll-cloth.ts', thumb: 'ragdoll-cloth.svg', thumbKind: 'illustration',
