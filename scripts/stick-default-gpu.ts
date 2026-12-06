@@ -81,6 +81,34 @@
 //            Predicted: it is one brick in the top three rows (built over 12 m up), moved within 30 steps during its
 //            own landing (a slide as it lands, before step 200), not a creep; without it the option's RMS at 600 is
 //            below the default's (also without that brick) and its largest within 20% of the default's.
+//
+// Added 2026-12-06 after `scenes` and `brick` ran, before `ensemble` ran:
+//   `scenes` outcome: the GPU repeats itself exactly on every scene (default against default again 0.000 mm), so its
+//   run-to-run difference gives no scale and the header's DIFFERENT-CHAOTIC never applies. WORSE by the rule: Box
+//   Pile (4k), Jointed Drop (34k) and pages: ragdoll-cloth, each on its kinetic energy at step 600 (42×, 3× and 17×
+//   the default's: one or a few fast bodies), a single instant on a single path. `brick`: the Pyramid's largest move
+//   is one brick thrown 50 mm in three steps as it lands. The reference's Bridge (stick-default-ref.ts `bridge`) drops
+//   3 boxes off the deck in 14 of 20 runs with the option and in none by default.
+//   ensemble  a scale for the GPU, and the candidate fix. Rules: default; stickByForce; stickByForce with the new
+//            opt-in stickSlipLimit (GpuSolverOptions / World `stickSlipLimit`, the reference's Solver.stickSlipLimit:
+//            a contact whose anchors are that far apart along the plane is not stuck either) at 10 mm and at 3 mm.
+//            Five runs of each: run 0 as built, runs 1-4 with one dynamic body (number k N / 5 of the N dynamic ones)
+//            built 10 µm further along x (1 µm is under an f32's step at these positions). To step 900. Scenes: the
+//            playground's Pyramid, Box Pile (4k) and Jointed Drop (34k), built from the scene's own builder with the
+//            page's parameters; pages: ragdoll-cloth, compounds and basic.
+//            Per run: the kinetic energy every 10 steps over 300-900 (median and largest), the fastest body in any
+//            sample, bodies moving over 1 mm over 840-900, lost bodies; the largest pose difference from run 0 at
+//            900. Pyramid also: horizontal move from built at 900 (largest, RMS, bricks over 10 mm and over 40 mm).
+//            Check: run 0 of the default and of the option reproduce `scenes`' step-600 kinetic energy for the
+//            playground scenes built this way, or the difference is reported.
+//            Predicted: Box Pile, Jointed Drop and ragdoll-cloth are chaotic under every rule (the perturbed runs end
+//            over 100 mm from run 0). The option's largest kinetic-energy sample, as the median of its five runs, is
+//            over 2× the default's in at least two of those three (the sweep's WORSE is the rule's, as the Bridge's
+//            was); with the 10 mm limit it is within 2× of the default's in all three (about even odds: it rests on
+//            the guess in stick-default-ref.ts, which `limit` there tests first). Pyramid: a brick over 40 mm in at
+//            least 3 of the option's 5 runs, in none of the default's, and in at most 1 with the 10 mm limit.
+//            compounds: bodies moving over 1 mm over 840-900 under half the default's in every run with the option;
+//            with the 10 mm limit within 30% of the option's; with 3 mm, more than with 10 mm.
 
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
@@ -609,6 +637,95 @@ if (parts.includes('brick')) {
   for (const [k, t] of tracks.entries()) {
     const e = t.h[599].filter((_, i) => i !== worst && t.h[599][i] > 0), top = t.h[599].map((x, i) => ({ x, i })).sort((a, b) => b.x - a.x).slice(0, 5);
     console.log(`brick, ${k ? 'stickByForce' : 'default'}, without slot ${worst} at 600: RMS ${mm(Math.sqrt(e.reduce((a, x) => a + x * x, 0) / e.length), 2)} mm, largest ${mm(Math.max(...e), 2)}; the five largest: ${top.map((o) => `slot ${o.i} (built at ${f(t.z[o.i], 2)} m) ${mm(o.x, 2)}`).join(', ')}`);
+  }
+}
+
+// ---- ensemble (stated in the header before its run) ---------------------------------------------------------------------------
+
+if (parts.includes('ensemble')) {
+  type Rule = { name: string; opts: { stickByForce?: true; stickSlipLimit?: number } };
+  const rules: Rule[] = [{ name: 'default', opts: {} }, { name: 'stickByForce', opts: { stickByForce: true } }, { name: 'limit 10 mm', opts: { stickByForce: true, stickSlipLimit: 0.01 } }, { name: 'limit 3 mm', opts: { stickByForce: true, stickSlipLimit: 0.003 } }];
+  type Built = { r: Runner; pyramid: boolean };
+  const playground = (name: string) => async (rule: Rule, k: number): Promise<Built> => {
+    const scene = allScenes3D.find((x) => x.name === name)!;
+    const opts = scene.options ?? {};
+    const own = typeof scene.params === 'function' ? scene.params(opts) : scene.params;
+    const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
+    const ref = new Solver();
+    scene.build(ref, opts);
+    const dyn = ref.bodies.filter((b) => b.mass > 0);
+    if (k > 0) { const b = dyn[Math.floor((k * dyn.length) / 5)]; b.positionLin[0] += 1e-5; b.initialLin[0] += 1e-5; }
+    const solver = new GpuSolver3D(gpu, ref, { bodyCapacity: ref.bodies.length + 16, capacity: scene.capacity?.(opts), ...rule.opts });
+    Object.assign(solver.params, params, { up: REF_UP });
+    return { r: { solver, step: () => { Object.assign(solver.params, params, { up: REF_UP }); solver.step(); }, settle: async () => { solver.adapt(await solver.readCounters()); }, destroy: () => solver.destroy() }, pyramid: name === 'Pyramid' };
+  };
+  const nudge = (world: World, k: number) => {
+    if (k === 0) return;
+    const dyn = world.bodies.filter((b) => !b.fixed);
+    const b = dyn[Math.floor((k * dyn.length) / 5)];
+    b.reset({ position: [b.position[0] + 1e-5, b.position[1], b.position[2]], rotation: [...b.rotation] as Quat, velocity: [...b.velocity] as [number, number, number], angularVelocity: [...b.angularVelocity] as [number, number, number] });
+  };
+  const cases: [string, (rule: Rule, k: number) => Promise<Built>][] = [
+    ['playground: Pyramid', playground('Pyramid')],
+    ['playground: Box Pile (4k)', playground('Box Pile (4k)')],
+    ['playground: Jointed Drop (34k)', playground('Jointed Drop (34k)')],
+    ['pages: ragdoll-cloth', async (rule, k) => { const world = await World.create({ device: gpu, ...ragdollClothOptions(RAGDOLL_CLOTH_START), ...rule.opts }); buildRagdollCloth(world, RAGDOLL_CLOTH_START); nudge(world, k); return { r: worldRunner(world), pyramid: false }; }],
+    ['pages: compounds', async (rule, k) => { const n = COMPOUND_COUNTS.start, world = await World.create({ device: gpu, ...compoundOptions(compoundLayout(n)), ...rule.opts }); const pour = buildCompounds(world, n); while (pour.remaining > 0) pour.fill(1000); nudge(world, k); return { r: worldRunner(world), pyramid: false }; }],
+    ['pages: basic', async (rule, k) => { const rand = random(1); const w = await World.create({ device: gpu, maxBodies: 4000, ...rule.opts }); w.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true }); for (let row = 0; row < 12; row++) for (let i = 0; i < 12 - row; i++) w.addBox({ size: [1, 1, 1], position: [i - (11 - row) / 2, 0.5 + row, 0] }); let link = w.addBox({ size: [1, 1, 1], position: [-8, 12, 0], fixed: true })!; for (let j = 1; j <= 8; j++) { const next = w.addBox({ size: [0.6, 0.9, 0.6], position: [-8, 12 - j, 0] })!; w.addJoint(link, next, { anchorA: [0, -0.5, 0], anchorB: [0, 0.45, 0], breakForce: 150, breakOnPull: true }); link = next; } const rocks = [0, 1, 2].map(() => convexHull(Array.from({ length: 36 }, () => (rand() - 0.5) * 1.6))!); for (let j = 0; j < 18; j++) w.addHull({ shape: rocks[j % 3], position: [6 + (j % 3) * 1.8, 1 + Math.floor(j / 3) * 1.6, (j % 2) - 0.5] }); w.readbackEvery = 30; nudge(w, k); return { r: worldRunner(w), pyramid: false }; }],
+  ];
+  const energy = (b: Float32Array) => {
+    let ke = 0, fastest = 0, lost = 0;
+    for (let i = 0; i < count(b); i++) {
+      const o = i * BODY_FLOATS, m = b[o + B_SIZE + 3];
+      if (!(m > 0)) continue;
+      const v = [b[o + B_VEL], b[o + B_VEL + 1], b[o + B_VEL + 2]];
+      if (![b[o], b[o + 1], b[o + 2]].every(Number.isFinite) || Math.hypot(b[o], b[o + 1], b[o + 2]) > 1000) { lost++; continue; }
+      const w = qrotInv(b.subarray(o + B_ROT, o + B_ROT + 4), b.subarray(o + B_ANGVEL, o + B_ANGVEL + 3));
+      const e = 0.5 * m * dot(v, v) + 0.5 * (b[o + B_MOMENT] * w[0] * w[0] + b[o + B_MOMENT + 1] * w[1] * w[1] + b[o + B_MOMENT + 2] * w[2] * w[2]);
+      if (Number.isFinite(e)) ke += e;
+      fastest = Math.max(fastest, Math.hypot(v[0], v[1], v[2]));
+    }
+    return { ke, fastest, lost };
+  };
+  for (const [name, make] of cases) {
+    if (!picked(name)) continue;
+    console.log(`\n### ensemble, ${name} (${load()}, other jobs ${gpuJobs()})`);
+    for (const rule of rules) {
+      const rows: { med: number; most: number; fastest: number; movers: number; lost: number; end: Float32Array; ke600: number; pyr: string }[] = [];
+      for (let k = 0; k < 5; k++) {
+        const { r, pyramid } = await make(rule, k);
+        const built = (await snap(r)).bodies;
+        const ke: number[] = [];
+        let fastest = 0, lost = 0, s840: Float32Array | null = null, ke600 = NaN;
+        for (let n = 1; n <= 900; n++) {
+          await r.step(n);
+          if (n % 10 === 0) await r.settle();
+          if (n >= 300 && n % 10 === 0) {
+            const b = (await snap(r)).bodies, e = energy(b);
+            ke.push(e.ke);
+            fastest = Math.max(fastest, e.fastest);
+            lost = e.lost;
+            if (n === 600) ke600 = e.ke;
+            if (n === 840) s840 = b;
+          }
+        }
+        const end = (await snap(r)).bodies;
+        let movers = 0;
+        for (let i = 0; i < count(end); i++) if (end[i * BODY_FLOATS + B_SIZE + 3] > 0 && moved(end, s840!, i) > 1e-3) movers++;
+        let pyr = '';
+        if (pyramid) {
+          const h: number[] = [];
+          for (let i = 0; i < count(end); i++) if (end[i * BODY_FLOATS + B_SIZE + 3] > 0) h.push(Math.hypot(end[i * BODY_FLOATS] - built[i * BODY_FLOATS], end[i * BODY_FLOATS + 1] - built[i * BODY_FLOATS + 1]));
+          pyr = `${mm(Math.max(...h), 1)}/${mm(Math.sqrt(h.reduce((a, x) => a + x * x, 0) / h.length), 2)}/${h.filter((x) => x > 0.01).length}/${h.filter((x) => x > 0.04).length}`;
+        }
+        rows.push({ med: median(ke), most: Math.max(...ke), fastest, movers, lost, end, ke600, pyr });
+        r.destroy();
+        await gpu.queue.onSubmittedWorkDone();
+      }
+      const from0 = rows.slice(1).map((x) => mm(apart(x.end, rows[0].end).most, 2));
+      const col = (g: (x: (typeof rows)[0]) => number, fmt: (x: number) => string) => `${fmt(median(rows.map(g)))} (${rows.map((x) => fmt(g(x))).join(', ')})`;
+      console.log(`  ${rule.name}: KE median over 300-900, median of 5 runs (each): ${col((x) => x.med, (x) => x.toExponential(2))} J; largest KE sample ${col((x) => x.most, (x) => x.toExponential(2))} J; fastest body ${col((x) => x.fastest, (x) => f(x, 3))} m/s; over 1 mm over 840-900 ${col((x) => x.movers, (x) => String(x))}; lost ${rows.map((x) => x.lost).join(', ')}; runs 1-4 from run 0 at 900: ${from0.join(', ')} mm; run 0 KE at 600 ${rows[0].ke600.toExponential(2)} J${rows[0].pyr ? `; horizontal from built at 900, largest mm / RMS mm / over 10 mm / over 40 mm: ${rows.map((x) => x.pyr).join('  ')}` : ''}`);
+    }
   }
 }
 
