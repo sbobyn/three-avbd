@@ -3414,7 +3414,14 @@ flowchart LR
   the contact watch word is reserved for reporting. `body.index` remains the reusable GPU slot.
   Pair sets and event payloads use lifetime IDs, including non-reporting partners. Replacing
   a body against the same partner produces end then begin in that step. Event ordering is by
-  step, with ends before begins; order within either kind is GPU-dependent. Delivery captures
+  step, with ends before begins, and within either kind by the bodies' ids, `a.id` then `b.id`
+  (**behaviour change, 2026-12-06, STE-3772**: until then the order within either kind was the
+  order the GPU stored them in, which is thread timing's, so two identical runs could deliver one
+  step's events differently: 19 of 19 later runs of 64 boxes landing together differed from the
+  first. The read sorts them, CPU side only; no shader, buffer or pass changed. Code that relied
+  on the stored order within a step sees another order; roll back by reverting that commit.
+  Source: `ContactWatch.read` in `src/lib/contacts.ts`, `tests-gpu/contact-event-order.gpu.test.ts`,
+  headless Dawn on an M4 Max). Delivery captures
   the event handles and listeners before callbacks run, so listener/body mutations affect
   subsequent batches.
 - Removed identities are retained for up to eight generations per slot. A read drains only
@@ -6284,8 +6291,8 @@ contact watch's buffers already had `COPY_SRC`). The format stays version 2 (hea
     `src/lib/contacts.ts`). The steps append events with an atomic counter, so two events of one step are stored in
     either order by thread timing, and records already read stay in the buffer. `World.save` puts the unread
     records in order (step, type, bodies) and zeroes the records past them, which nothing reads. No format or
-    version change; older snapshots restore as before. The order events of one step are given to listeners in is
-    still the buffer's (compare them as sorted lists).
+    version change; older snapshots restore as before. Events of one step are given to listeners in a fixed order
+    too since the same day (see [Contact events](#contact-events-02)).
 - **Resume test** (`tests-gpu/world-snapshot.gpu.test.ts`, twice: fixed storage with a body pool, and
   adaptive storage with sleep): a ground, a fixed sensor gate reporting contacts, a platform moved by
   `moveTo`, 8 boxes (half reporting) with a standing force on one, and, with the pool, 4 leases with

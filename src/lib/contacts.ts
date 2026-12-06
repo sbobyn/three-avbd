@@ -514,7 +514,8 @@ export class ContactWatch {
   }
 
   /**
-   * The events since the last read (and how many didn't fit), clearing them. `full`: a step since
+   * The events since the last read (and how many didn't fit), clearing them, in one order whatever order the steps
+   * stored them in (since STE-3772, 2026-12-06): step, type (begins before ends), bodies, then the rest. `full`: a step since
    * the last read had more touching pairs than a set holds; those steps' events are unreliable
    * (a pair left out of a set reads as beginning again, or as ending, at the next step).
    */
@@ -535,7 +536,9 @@ export class ContactWatch {
     const f = new Float32Array(bytes);
     const n = Math.min(u[0], this.capacity);
     const events: RawContactEvent[] = [];
-    for (let e = 0; e < n; e++) {
+    // In one order (STE-3772, 2026-12-06): step, type, bodies, then the rest of the record, as World.save's section.
+    // The steps append with an atomic counter, so the buffer's order within a step is thread timing's.
+    for (const e of ContactWatch.recordOrder(u.subarray(4), n)) {
       const o = 4 + e * EVENT_VEC4S * 4;
       events.push({
         kind: u[o] as typeof BEGIN | typeof END,
@@ -547,8 +550,6 @@ export class ContactWatch {
         normal: [f[o + 8], f[o + 9], f[o + 10]],
       });
     }
-    // In step order (within a step, as the GPU wrote them)
-    events.sort((x, y) => x.step - y.step);
     return { events, dropped: u[0] - n, full: u[1] !== 0 };
   }
 
@@ -577,6 +578,21 @@ export class ContactWatch {
   }
 
   /**
+   * The first `n` event records of `u` (EVENT_VEC4S vec4s each, as words) in one order: step, type (begins before
+   * ends), bodies (a, then b), then the rest of the record's words. `read` and `canonicalEvents` (STE-3772).
+   */
+  private static recordOrder(u: Uint32Array, n: number): number[] {
+    const words = EVENT_VEC4S * 4;
+    return Array.from({ length: n }, (_, e) => e).sort((x, y) => {
+      for (const w of [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11]) {
+        const d = u[x * words + w] - u[y * words + w];
+        if (d) return d;
+      }
+      return 0;
+    });
+  }
+
+  /**
    * @internal World.save (STE-3772, 2026-12-06): the events section in one form. The steps append events with an
    * atomic counter, so two events of one step land in either order by thread timing, and records already read stay
    * in the buffer until overwritten: two runs of one simulation held the same events in sections that differed. The
@@ -589,13 +605,7 @@ export class ContactWatch {
     const capacity = Math.floor(events.byteLength / (4 * words));
     const n = Math.min(new Uint32Array(sets.slice(0, 4).buffer)[0], capacity);
     const u = new Uint32Array(events.slice(0, n * words * 4).buffer);
-    const order = Array.from({ length: n }, (_, e) => e).sort((x, y) => {
-      for (const w of [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11]) {
-        const d = u[x * words + w] - u[y * words + w];
-        if (d) return d;
-      }
-      return 0;
-    });
+    const order = ContactWatch.recordOrder(u, n);
     const out = new Uint32Array(capacity * words);
     order.forEach((e, k) => out.set(u.subarray(e * words, (e + 1) * words), k * words));
     const bytes = new Uint8Array(events.byteLength);
