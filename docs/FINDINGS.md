@@ -2,6 +2,69 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `ccd` with sleep: a snapshot's contact events section differed run to run because two contacts ending in one step are stored in either order and stay in the buffer after they are read; `World.save` now writes the section in one form. Not CCD's fault, not sleep's, not the restore's (STE-3772)
+
+`tests-gpu/world-snapshot.gpu.test.ts:314` (the sleep variant of the busy scene) with `ccd: true` added failed 4 of
+10 runs on `main`: the saved-and-continued run and the restored run ended with `contactEvents: 2 bytes` apart.
+
+Measured with `scripts/ccd-sleep-snapshot.ts` on `main` (`c8a7174`), headless Dawn on the M4 Max only. Bytes and
+events; no timings. No M1 or GTX 1080 figures. Predictions were committed before the first run (`ab830eb`); misses
+are recorded below, not moved.
+
+**What differs.** One record of the events buffer, in every differing trial the same one:
+
+| Record 1 of the events buffer, at the end | one run | the other |
+|---|---|---|
+| | `end`, bodies 5 and 4, step 118 | `end`, bodies 11 and 10, step 118 |
+
+- Two contacts end at step 118. The event pass appends with an atomic counter (`emit` in `src/lib/contacts.ts`), so
+  the two records land in either order by thread timing.
+- Both were read and given to listeners at step 118, the same events in both runs (19 after the save, equal as
+  sorted lists in every trial). Records already read are not cleared, so they stay in the buffer until overwritten;
+  record 0 was overwritten later, record 1 never.
+- Saved after every step, the two runs first differ after step 118 (4 bytes: both records), in `contactEvents`
+  only, and in 244 of the 300 steps after. Bodies, contacts, sleep state and every other section are equal
+  throughout.
+
+| | Trials that differ |
+|---|---|
+| `ccd: true`, saved run against restored run | 4 of 10, then 7 of 10 |
+| `ccd: true`, two uninterrupted runs (no restore) | 5 of 10 |
+| no `ccd`, saved run against restored run | 0 of 10 (21 events; no step has two that race) |
+
+So it is not the restore and nothing `World.save` failed to carry (the pending sets of CCD are saved; there is no
+CCD equivalent of the STE-3759 queue missing). `ccd` only moves this scene's events so that two ends share a step.
+Any World whose step has two events from one pass can do it, `ccd` or not, sleep or not.
+
+**The fix.** `World.save` writes the events section in one form (`ContactWatch.canonicalEvents`): the unread
+records (counted by the sets section's first word) in order (step, type, bodies, then the rest of the record), and
+the records past them, which nothing reads, as zeros. CPU side only: no shader, buffer, pass or readback changes;
+the events given to listeners are untouched. No snapshot format or version change: an older snapshot restores as
+before, and a new one restores in an older build.
+
+**Tests** (stated before the fix was applied, `de86298`: fail at least 4 of 10 before, pass 20 of 20 after):
+
+| | Without the fix | With it |
+|---|---|---|
+| `tests-gpu/ccd-sleep-snapshot.gpu.test.ts` (the scene with `ccd: true`, two pairs of runs) | failed 10 of 10 | passed 20 of 20 |
+| `tests/contact-events-canonical.test.ts` (3 tests) | 3 failed (no such function) | 3 passed |
+
+The GPU test fails every time without the fix because it also asserts that no record already read is saved; its
+comparison of the two runs alone would fail in about 3 of 4 runs (two pairs at about 1 in 2 each).
+
+**Predictions.** S1 (`ccd: true` differs in at least 2 of 10, no `ccd` in none): held. S2 (one float, a begin's
+impulse, from the pending sum's order): missed; it is two `end` records swapped, and no float differs. S3 (not the
+restore): held. S4 (the first differing step has a begin of a pair with speculative contacts before it): missed;
+it is a step with two ends.
+
+**Not fixed, for the owner.**
+- The order in which events of one step are given to listeners is still the buffer's, so it can differ run to
+  run. The tests compare sorted lists. Sorting at the read would make it fixed and would change the order existing
+  code sees.
+- The touching sets, the held pairs and CCD's pending sets are hash tables filled by compare-and-exchange; two
+  pairs that hash to one slot would land in either order, and those sections are saved as read. Not seen in any
+  run here (few pairs); a reading of the source, not a measurement.
+
 ## 2026-12-06 — `stickByForce` as a default: the Pyramid explained, what else changes, the cost; it throws bodies as they land, so not as it is; an opt-in `stickSlipLimit` removes most of that (STE-3767)
 
 Source: `main` at `b63697c` plus the `ste-3767-stick-by-force-default` branch. **No default is changed.** It adds
