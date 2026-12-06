@@ -109,6 +109,18 @@
 // On the slopes `normal` is the default's to the digit (27 deg: +0.80% where the option and `floor05` are +7.16%).
 // "lost" in the small cases counts bricks that fell off the ground's edge; it is read on the two large scenes only.
 //
+// confirm ('parallel', 5 runs): D6 held for both. Brick Walls 27k: default 0 of 5 lost, the option 5 of 5, `normal`
+// 0 of 5, `floor05` 0 of 5. Brick Ring 110k: 0, 5, 0, 0 of 5. (Brick Walls' five runs read the same figures: the
+// nudged brick is far from the balls.) `normal` is built as the opt-in `frictionPenaltyCap` (no length to choose,
+// and the default's figures on the slopes).
+//
+// Part `piles variant=<name>`: the scenes the option left worse without throwing anything (2026-12-06 table),
+// scripts/friction-reset-default.ts' `ensemble` (5 nudged runs a rule to step 900, its verdict rule) with the variant
+// in the option's place: Box Pile (4k), pages: compounds as shipped, pages: ragdoll-pile, pages: showcase-scale.
+// Predictions (2026-12-06, before its run), for `normal`: Q1 none of the four WORSE on energy or the fastest body
+// (the cap keeps a loaded row stiff). Q2 movers over 1 mm: unknown, about even that Box Pile (4k) still reads WORSE
+// (the option: 600 against 98).
+//
 // Outcomes: docs/FINDINGS.md 2026-12-06 "Why `frictionPenaltyReset` throws". Predictions stay as written.
 
 import { brickGables, brickRing, wallSmash } from '../src/avbd3d/bench-scenes.ts';
@@ -275,6 +287,13 @@ if (part === 'gains') {
   variant = arg('variant') ?? '';
   console.log(`gains: scripts/friction-reset-default.ts friction riders, with ${variant || 'the option itself'} in the option's place`);
   process.argv = [process.argv[0], process.argv[1], 'friction', 'riders'];
+  await import('./friction-reset-default.ts');
+}
+
+if (part === 'piles') {
+  variant = arg('variant') ?? '';
+  console.log(`piles: scripts/friction-reset-default.ts ensemble, with ${variant || 'the option itself'} in the option's place`);
+  process.argv = [process.argv[0], process.argv[1], 'ensemble', 'only=Box Pile (4k),compounds as shipped,ragdoll-pile,showcase-scale'];
   await import('./friction-reset-default.ts');
 }
 
