@@ -199,7 +199,8 @@
 // 4.92 m/s with 2.8% of its energy (1.37 m/s without the option) and the light one at 0.86. O3 MISSED twice: the
 // stack at ratio 10 reads 16.0, 20.4, 27.6 mm at 5, 10, 20 m/s ("at most 20") and its neighbours 18.7, 24.8, 35.2
 // ("at most 30"); without the option 85.5, 167.1, 329.6 and 18.8, 26.2, 51.9. O4 held (2.7 and 50.1 mm).
-// `option-scenes` outcome (2026-12-06; load 9-47). Q1 held: Pyramid MAX over 20 / 50 / 100 mm per 1,000: 0 / 0 / 0
+// `option-scenes` outcome (2026-12-06; load 9-47). RULING (lead, 2026-12-06): its Pyramid and Box Pile figures are
+// NOT MEASURED (read, control out of bound: `scenes`' S1; the control was not read in these runs). Q1 held: Pyramid MAX over 20 / 50 / 100 mm per 1,000: 0 / 0 / 0
 // at 1 m/s, 242 / 46 / 0 at 4.8 m/s, ccd alone equal to the default. Q2 held: Box Pile 151 / 50 / 12 at 1 m/s (552 /
 // 310 / 130). Q3 MISSED: compounds read 949 landings against ccd alone's 948; the pour does not repeat under this
 // readout (the default's own two runs read 947 and 938, its counters carrying overflow bit 8), so "exactly" had no

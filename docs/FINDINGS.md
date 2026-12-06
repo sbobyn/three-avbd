@@ -63,6 +63,12 @@ step before it touches, so MAX is the measure). Dynamic-dynamic landings, MAX pa
 | compounds pour (the page) | 528 / 203 / 13, 141 mm | 544 / 208 / 16, 227 mm | 543 / 209 / 16, 227 mm | 560 / 222 / 13, 124 mm |
 | ragdoll pile (the page) | 70 / 0 / 0, 39 mm | 77 / 2 / 0, 52 mm | 11 / 0 / 0, 34 mm | 2 / 0 / 0, 26 mm |
 
+**Ruling (lead, 2026-12-06) on this table's Pyramid and Box Pile rows.** The readout's control (the section below,
+S1) was outside its bound on those two scenes in the default's run, so their rows are **not measured**: every figure
+in them, here and in the two bullets on them, is "read, control out of bound". The control was not read in the
+option's runs. The compounds' and ragdolls' rows are measured. What is measured on bricks without this readout: the
+controlled drop above (the overlap of two level bricks) and the Pyramid's 20 runs below (brick displacement).
+
 Storage and colours (peak pairs wanted / manifolds / points; most colours of any step):
 
 | scene | default | the option at 4.8 m/s | the option at 1 m/s |
