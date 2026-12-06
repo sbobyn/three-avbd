@@ -50,6 +50,10 @@
 // 5b. As 5, but after its crossing the bar moves on 1.2 m in 1 s (to 1.88 m from the last column, 2.2 m from its
 //     pins: past a rope's reach) so no rope can stay on it. Fastest particle at most 0.5 m/s 8 s after the bar
 //     stops, with damping 1/s. The same run undamped is printed beside it, not bounded.
+//
+// Their first run, 2026-12-06 (the file as committed at 829ac2e):
+// 2b. Held: 0.371, 0.154 and 0.053 against 0.368, 0.135 and 0.050 (1%, 14% and 6% off).
+// 5b. Held: 0.770, 0.254 and 0.045 m/s at 2, 4 and 8 s. Undamped, the same run: 3.371, 3.494, 3.074 m/s.
 
 import assert from 'node:assert/strict';
 import { World, type Body, type ParticleSet, type Quat, type Vec3 } from '../src/lib/index.ts';
