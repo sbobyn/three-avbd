@@ -80,6 +80,27 @@
 //            worse. Pyramid built at rest: 1 µm stays under 0.1 mm at 600 for both rules (not chaotic; `sensitivity`
 //            read 0.93 mm and 0.001 mm for the dropped Pyramid at 600).
 //
+// Added 2026-12-06 after `wall2` and `chaos` ran, before `bridge` and `jitter` ran:
+//   bridge   `chaos` read, for Bridge: the default's five runs within 0.14-0.20 m of each other at 600 (one 5.5 m),
+//            8, 8, 8, 7, 8 boxes off the deck and no box moving over 0.72 m over 300-600; the option's five with 10,
+//            8, 8, 8, 8 off the deck and a box moving 5.8-6.0 m over 300-600 in two of them (a box leaving the deck
+//            late). Two of five against none of five is too few to call. Twenty runs of each rule to step 1,200 (run
+//            0 as built, runs 1-19 with dynamic body k of 19 evenly spaced ones built 1 µm along x): runs with a
+//            late departure (a body moving over 2 m over 300-600, and over 600-1,200), boxes off the deck (z under
+//            8) at 600 and 1,200 (mean and range), the kinetic energy at 1,200 (median).
+//            Predicted: the difference persists: late departures over 300-600 in at least 4 of 20 with the option
+//            and at most 2 of 20 by default (about 60% confident; within 2 runs of each other would make the 2 of 5
+//            chance); boxes off the deck at 1,200 within 1 of each other in the mean.
+//   jitter   `rest` and `wall2` read, for things built at rest: both rules move millimetres and neither is still
+//            (the option's RMS horizontal move smaller, its kinetic energy at the last step 2-4.5× the default's).
+//            One step's energy is a snapshot. The wall with half bricks and the pyramid built at rest to step
+//            3,000, both rules: per 600-step window the kinetic energy every 10 steps (median, largest), bodies
+//            moving over 1 mm in the window and the largest move; at each window's end the largest and RMS
+//            horizontal move from built.
+//            Predicted: the option's median kinetic energy is within 3× of the default's in every window and above
+//            it in over half of the 10 windows; its RMS horizontal move is below the default's at over half of the
+//            10 window ends. Neither is at rest by 3,000 (medians over 1e-5 J).
+//
 // First run (2026-12-06, slopes, push, friction): outcomes in docs/FINDINGS.md 2026-12-06. A READOUT ERROR in
 // `friction`'s Static part: its "down the ramp" vector was (−cos 30°, 0, −sin 30°), not the scene's downhill
 // (cos 30°, 0, −sin 30°), so its Static accelerations and moves were a mix of −½ the downhill move and the normal's.
@@ -335,6 +356,66 @@ if (want('wall2') || want('chaos')) {
         console.log(`chaos, ${name}, ${label(k === 1)}: 1 µm runs from run 0 at 300 / 600 mm: ${from0.join('; ')}\n  ${per.map((x, i) => `run ${i}: ${x}`).join('\n  ')}`);
       });
       console.log(`chaos, ${name}: the rules' run 0 apart at 300 / 600: ${mm(apartMax(all[0][0].at.get(300)!, all[1][0].at.get(300)!), 3)} / ${mm(apartMax(all[0][0].end, all[1][0].end), 3)} mm`);
+    }
+  }
+}
+
+if (want('bridge')) {
+  const build = (s: Solver) => scenes.find((x) => x.name === 'Bridge')!.build(s);
+  const probe = new Solver();
+  build(probe);
+  const dynamic = probe.bodies.map((b, i) => (b.mass > 0 ? i : -1)).filter((i) => i >= 0);
+  for (const on of [false, true]) {
+    const rows: { late1: boolean; late2: boolean; off600: number; off1200: number; ke: number }[] = [];
+    for (let k = 0; k < 20; k++) {
+      const s = new Solver();
+      build(s);
+      s.stickByForce = on;
+      if (k > 0) { const i = dynamic[Math.floor(((k - 1) * dynamic.length) / 19)]; s.bodies[i].positionLin[0] += 1e-6; s.bodies[i].initialLin[0] += 1e-6; }
+      const at = new Map<number, V[]>();
+      for (let n = 1; n <= 1200; n++) {
+        s.step();
+        if (n === 300 || n === 600 || n === 1200) at.set(n, poses(s));
+      }
+      const far = (a: number, b: number) => Math.max(...at.get(b)!.map((x, i) => len3(sub(x, at.get(a)![i])))) > 2;
+      const off = (n: number) => s.bodies.filter((b, i) => b.mass > 0 && b.size[0] === 1 && b.size[1] === 1 && b.size[2] === 1 && at.get(n)![i][2] < 8).length;
+      rows.push({ late1: far(300, 600), late2: far(600, 1200), off600: off(600), off1200: off(1200), ke: kinetic(s) });
+    }
+    const mean = (xs: number[]) => xs.reduce((a, x) => a + x, 0) / xs.length;
+    const med = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+    console.log(`bridge, ${label(on)}, 20 runs: a body moving over 2 m over 300-600 in ${rows.filter((r) => r.late1).length} runs, over 600-1,200 in ${rows.filter((r) => r.late2).length}; boxes off the deck at 600 mean ${f(mean(rows.map((r) => r.off600)), 2)} (${Math.min(...rows.map((r) => r.off600))}-${Math.max(...rows.map((r) => r.off600))}), at 1,200 mean ${f(mean(rows.map((r) => r.off1200)), 2)} (${Math.min(...rows.map((r) => r.off1200))}-${Math.max(...rows.map((r) => r.off1200))}); KE at 1,200 median ${med(rows.map((r) => r.ke)).toExponential(2)} J; per run off the deck at 1,200: ${rows.map((r) => r.off1200).join(' ')}`);
+  }
+}
+
+if (want('jitter')) {
+  const wall2 = (s: Solver) => {
+    ground(s);
+    for (let r = 0; r < 10; r++) {
+      if (r % 2 === 0) for (let x = 0; x < 12; x++) new Rigid(s, [1, 0.5, 0.5], 1, 0.5, [x - 5.5, 0, 0.25 + r * 0.5]);
+      else {
+        new Rigid(s, [0.5, 0.5, 0.5], 1, 0.5, [-5.75, 0, 0.25 + r * 0.5]);
+        for (let x = 0; x < 11; x++) new Rigid(s, [1, 0.5, 0.5], 1, 0.5, [x - 5, 0, 0.25 + r * 0.5]);
+        new Rigid(s, [0.5, 0.5, 0.5], 1, 0.5, [5.75, 0, 0.25 + r * 0.5]);
+      }
+    }
+  };
+  const med = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+  for (const [name, build] of [['wall with half bricks', wall2], ['pyramid built at rest', restScenes[4][1]]] as [string, (s: Solver) => void][]) for (const on of [false, true]) {
+    const s = new Solver();
+    s.clear();
+    build(s);
+    s.stickByForce = on;
+    const built = poses(s);
+    let start = built, ke: number[] = [];
+    for (let n = 1; n <= 3000; n++) {
+      s.step();
+      if (n % 10 === 0) ke.push(kinetic(s));
+      if (n % 600 === 0) {
+        const p = poses(s), win = p.map((x, i) => len3(sub(x, start[i]))), h = p.map((x, i) => Math.hypot(x[0] - built[i][0], x[1] - built[i][1])).slice(1);
+        console.log(`jitter, ${name}, ${label(on)}, steps ${n - 600}-${n}: KE median ${med(ke).toExponential(2)} J, largest ${Math.max(...ke).toExponential(2)}; moved over 1 mm ${win.filter((x) => x > 1e-3).length}, largest ${mm(Math.max(...win), 2)} mm; at the end horizontal from built largest ${mm(Math.max(...h), 2)} mm, RMS ${mm(rms(h), 2)}`);
+        start = p;
+        ke = [];
+      }
     }
   }
 }
