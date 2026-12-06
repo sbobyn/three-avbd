@@ -82,6 +82,19 @@
 //   Q11 Over the slab, Brick Ring 28k and 110k: no dynamic body's centre under the floor's top in either build;
 //       deepest floor penetration under 50 mm in serial, and parallel's at most serial's + 20 mm.
 //
+// Second run (2026-12-05, Box Pile (32k), Brick Ring (28k), Brick Ring (110k), 3 runs a build; load averages 1.7-2.4,
+// no other GPU test process).
+//   Q9  held: no pending body, no body differing in any run, parallel / serial 1.002 (5.02-5.06 ms in both).
+//   Q10 MISSED (2026-12-05), both parts: the ratio was 1.048 (parallel 3.20-3.39 ms, serial 3.14-3.19), and at step
+//       600 parallel had the lower cap (13 against 14), the same rounds (4) and 2% fewer contacts (272,698 against
+//       278,044). The medians agree over steps 11-100 and 101-300 (within 1%); over 301-600 parallel's three runs,
+//       which end in one state, cost 3.13, 3.37 and 3.50 ms against serial's 3.05-3.11. Not explained.
+//   Q11 held in Brick Ring 28k (none under the floor's top; 34.7 mm serial, 40.8 mm parallel). MISSED (2026-12-05) in
+//       Brick Ring 110k: serial's deepest point over the slab is 468 mm under the floor's top, not under 50 mm
+//       (parallel's 281-412 mm), and one parallel run of three has 1 body's centre under it (serial none).
+//   The first run's timings repeated: Brick Ring 110k serial 9.36-9.39 ms with 32 steps over 10 times and a worst
+//   of 406-408 ms; parallel 9.19-9.42 ms, none over 5 times, worst 38-41 ms (step 20).
+//
 //   node --experimental-transform-types --no-warnings scripts/clash-parallel.ts [scene name,...] [runs]
 
 import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';

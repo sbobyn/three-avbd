@@ -2,6 +2,111 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-05 — `clashFallback: 'parallel'` (opt-in): Brick Ring 110k's stalled steps are the serial clashing-colour fallback; with clashing colours run as before STE-2858 its worst step falls from 404-408 ms to 38-41 ms and no step costs over 5 times the median; the clashing bodies' results are then not repeatable (STE-3768)
+
+Source: branch `ste-3768-clash-parallel` from `main` at `3ba2acc`: the option at `1c190a4`, `scripts/clash-parallel.ts`
+with its predictions at `bc3d32c` (first run) and `c2daf05` (second run), each committed before its run. Headless Dawn,
+**M4 Max only**; nothing here says anything about an M1 or a GTX 1080, and nothing was run in a browser. **Load:** first
+run 2.1-3.7, second run 1.7-2.4; no other GPU test process at any run's start.
+
+**What was asked.** The lead's reading of the frame drops on Brick Ring (110k): since STE-2858 (`82fb1d3`, 2026-10-22) a
+colour holding a pending body runs its chunks one after another in one workgroup, and the entry "How often the shipped
+scenes leave bodies pending at the colour cap" below measured those steps at 20-44 times the median. This is the A/B
+that reading lacked.
+
+**The option.** `clashFallback: 'parallel'` (`GpuSolverOptions`, `WorldOptions`, the playground's `?clashFallback=parallel`)
+launches and solves a clashing colour like any other, as before `82fb1d3`. Default `'serial'`: the modules are main's
+byte for byte. See docs/API.md "Clashing-colour fallback". Nothing was left serial: the rigid primal, the sparse tail,
+the particle colours and the direct variants all take it.
+
+**Method.** `scripts/clash-parallel.ts`: each scene through `createGpuSim3D` at the playground's settings, 3 runs of
+each build, interleaved (serial, parallel, serial, ...), a fresh sim each, 600 steps, the GPU awaited after every step.
+Per step: wall time from submit to queue done, then the pending-body counter read raw. "Median" is the run's own over
+steps 11-600 (steps 1-10 include pipeline compilation). Ranges are over the 3 runs.
+
+| Scene | Build | Median step | Steps of 11-600 over 2× / 5× / 10× the median | Worst step | Steps with pending bodies after step 10: count, their cost, their summed time |
+|---|---|---|---|---|---|
+| Brick Ring (110k) | serial | 9.24-9.35 ms | 57-58 / 38 / 32-33 | 404-408 ms (43.6-43.8×), step 390 | 38; 25-408 ms; 7.3 s |
+| Brick Ring (110k) | parallel | 9.18-9.34 ms | 23-28 / 0 / 0 | 38-41 ms (4.1-4.4×), step 20 | 25-36; 8.7-41 ms; 0.40-0.48 s |
+| Brick Ring (28k) | serial | 3.21-3.26 ms | 3-7 / 1 / 0 | 22.2-22.9 ms (6.8-7.1×), step 231 | 1; 22 ms |
+| Brick Ring (28k) | parallel | 3.48-3.63 ms | 1-4 / 0 / 0 | 7.1-12.0 ms (2.0-3.4×), steps 14-15 | 2; 4.7-5.1 ms |
+| Ragdolls on Cloth (24k) | serial | 6.12-6.45 ms | 7-9 / 7-8 / 4-5 | 70-96 ms (10.9-14.9×) | 7; 36-72 ms; 0.41 s |
+| Ragdolls on Cloth (24k) | parallel | 6.24-7.15 ms | 0 / 0 / 0 | 9.6-10.1 ms (1.3-1.6×) | 7; 5.3-6.7 ms; 0.04 s |
+| Box Pile (32k), second run | serial | 5.02-5.06 ms | 0-1 / 0-1 / 0 | 7.1-38 ms | 0 |
+| Box Pile (32k), second run | parallel | 5.02-5.06 ms | 0-1 / 0-1 / 0-1 | 7.4-94 ms | 0 |
+
+The second run repeated Brick Ring 110k: serial 9.36-9.39 ms, 32 steps over 10×, worst 406-408 ms; parallel 9.19-9.42
+ms, none over 5×, worst 38-41 ms.
+
+What the table shows:
+- **The stalls are the serial fallback.** In Brick Ring 110k the same pending steps cost 25-408 ms serial and 8.7-41 ms
+  parallel. Serial spends 7.3 s of its 600 steps in 38 pending steps; parallel 0.4-0.5 s in 25-36.
+- **Not all of steps 14-27 is the fallback.** Parallel's steps 14-20 still cost 19-41 ms (2-4.4×), and both builds have
+  steps without pending bodies at 2-3× the median: steps 21-27 and about 391-405 (18-33 ms). That is another cost, not
+  looked into here. In the first run parallel's steps over 2× are all in those two ranges.
+- **A step without pending bodies costs the same.** Box Pile (32k) leaves none pending: every run of both builds ends
+  in the same state bit for bit, and the medians agree (ratio 1.002). Its two slow steps (38 ms serial, 94 ms parallel,
+  one run each) have no pending bodies.
+- Brick Ring 28k's step 10 (12 pending, outside the compared steps) cost 65 ms serial and 4.5 ms parallel.
+- Ragdolls on Cloth's 96 ms worst (serial, one run) is step 131, without pending bodies; its pending steps cost
+  36-72 ms.
+
+**Physics at step 600.** From the body buffer. "Under the floor's top" is a dynamic body's centre below z = 0.5; the
+deepest point is a box's lowest corner or a sphere's lowest point below it; both over the ground slab only (second run;
+the first run's counted bricks thrown past the slab's edge and falling). The other columns are the first run's. There
+is no body-against-body depth here: that needs a narrowphase.
+
+| Scene | Build | Non-finite words | Centres under the floor's top, over the slab | Deepest point under it, over the slab | Highest speed | Kinetic energy | Bodies over 1 cm from serial run 1 | From the build's own first run |
+|---|---|---|---|---|---|---|---|---|
+| Brick Ring (110k) | serial | 0 | 0 | 468 mm | 33.1 m/s | 6.44 M | 0, 0, 0 | 0, 0 |
+| Brick Ring (110k) | parallel | 0 | 0, 0, 1 | 281-412 mm | 31.7-35.0 m/s | 6.48-6.54 M | 79,562-82,004 of 110,441 | 78,954 and 79,609 |
+| Brick Ring (28k) | serial | 0 | 0 | 34.7 mm | 57.8 m/s | 1.271 M | 0, 0, 0 | 0, 0 |
+| Brick Ring (28k) | parallel | 0 | 0 | 40.8 mm | 53.5 m/s | 1.195 M | 22,877 of 28,113 | 0, 0 |
+| Ragdolls on Cloth (24k) | serial | 0 | 0 (first run, whole floor) | - | 5.98 m/s | 1,175 | 0, 0, 0 | 0, 0 |
+| Ragdolls on Cloth (24k) | parallel | 0 | 0 (first run, whole floor) | - | 6.11 m/s | 1,333 | 23,542 of 23,612 | 0, 0 |
+
+- No NaN, and no aggregate that separates the builds: energy within 2% in Brick Ring 110k, 6% in 28k and 13% in the
+  cloth scene; speeds within 8%.
+- One parallel run of three in Brick Ring 110k ends with 1 brick's centre under the floor's top; serial has none. Serial
+  itself has a brick 468 mm under it (over the slab), so the floor measure does not separate the builds either.
+- **Serial repeats itself** in every scene: the same pending steps and counts, and no body differing at step 600.
+- **Parallel does not follow serial**: the first clashing step moves bodies and the scenes are chaotic, so most bodies
+  end over 1 cm away. In Brick Ring 110k the parallel runs also differ from each other (the race), with other pending
+  steps and counts (up to 74-120 pending on a step, serial's most is 41). In Brick Ring 28k and Ragdolls on Cloth the
+  three parallel runs ended in one state: there the race did not show in 3 runs, which is not a guarantee.
+- Whether a viewer would see the difference was not judged: nothing was rendered.
+
+**Predictions** (script header; a miss is marked there with its date):
+- Q1 held: serial's median, 38 pending steps, 32-33 steps over 10×, worst 404-408 ms.
+- Q2 (the lead's reading) held on its main bound: no step over 5× with parallel. **Missed** on the steps over 2×
+  (23-28, not at most 12; they include steps 21-27 and 391-405, slow in both builds) and on "pending steps after step
+  20 under 1.5×" (worst 1.60-2.16×, inside the 391-405 range).
+- Q3 held in Brick Ring 110k (0.998) and Ragdolls on Cloth (1.016). **Missed** in Brick Ring 28k (1.090).
+- Q4 held for serial and for parallel in Brick Ring 110k and the cloth scene. **Missed** in Brick Ring 28k: the builds
+  part at step 10 (pending), so parallel's later pending steps are 233-234, not 231.
+- Q5 held on NaN, energy, speed and divergence. **Missed** on the floor: bodies under the floor's top and a deepest
+  point over 1 m in both builds, from bricks past the slab's edge (the measure, corrected in the second run).
+- Q6 held for serial. **Missed** for parallel in one run of three (step 15, no pending bodies, 3.44×).
+- Q7 held but for serial's range: two of its seven pending steps cost 6.0-6.3×, not 8-16×.
+- Q8 held (at most 1 slow step without pending bodies a run).
+- Q9 held (Box Pile: no difference).
+- **Q10 missed**: Brick Ring 28k's ratio was 1.048 in the second run, and parallel's state at step 600 is not the
+  heavier one (cap 13 against 14, 2% fewer contacts).
+- Q11 held in Brick Ring 28k. **Missed** in 110k: serial's deepest point over the slab is 468 mm, and one parallel run
+  has 1 centre under the floor's top.
+
+**Limits.**
+- M4 Max, headless Dawn, 3 runs a build, 600 steps. No M1 or GTX 1080 number. No browser, no frame pacing: the page
+  steps up to 4 times a frame and lands readbacks later than here.
+- Brick Ring 28k's median is 5-9% higher with parallel (3.48-3.63 against 3.21-3.26 ms, then 3.20-3.39 against
+  3.14-3.19). It is in steps 301-600 only, and parallel's three runs there cost 3.13-3.50 ms from one and the same
+  state. Not explained; Box Pile shows it is not a cost of the option on steps without pending bodies.
+- The slow steps without pending bodies (Brick Ring 110k steps 21-27 and 391-405, in both builds) are not explained.
+- The physics comparison is aggregates and a floor measure. It cannot show a pair of bricks pushed into each other by
+  the race, which is what STE-2858's entry says a Jacobi-style update risks.
+- `'parallel'` gives up repeatability on any step with pending bodies. It is a comparison switch and a way to try the
+  playground, not a proposed default.
+
 ## 2026-12-05 — Why a slab slides on a creased cell: #366's stick lock-out, in a steady creep of 11–14 µm a step that never gets under the 10 µm stick threshold; not two manifolds fighting (there is one), not a point at the cone, not the margin; the rate does not depend on the crease angle (0.5°–4°); `stickByForce` (#372, comparison only) stops the valley and the ridge (STE-3769, measurement only, no solver change)
 
 Source: `main` at `830cccc`; `src/` and `tests/` unchanged. The record is `scripts/valley-slab.ts`, parts `trace`,
