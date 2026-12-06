@@ -19,7 +19,7 @@ export type { CompoundPart, BoxPart, SpherePart, CapsulePart, HullPart } from '.
 export type { StaticMeshGeometry, StaticMeshArrays, StaticMeshBufferGeometry, StaticMeshOptions, StaticMeshInfo } from './static-mesh.ts';
 export type { HeightfieldOptions, HeightfieldInfo } from './heightfield.ts';
 export type { CookReport } from '../queries/mesh-cook.ts';
-export { BodyMesh, ParticleMesh, ClothMesh, TetMesh, hullGeometry } from './mesh.ts';
+export { BodyMesh, ParticleMesh, ClothMesh, TetMesh, TET_ATTRIBUTES, hullGeometry } from './mesh.ts';
 export { Cloth } from './cloth.ts';
 export { ParticleSet, DistanceConstraints, Attachment, Target, TargetGroup } from './particles.ts';
 export type { TetElements, TetOptions, AeroElements, AeroOptions, BendingElements, ParticleOptions, DistanceEnd, DistanceOptions, BendingOptions, AttachOptions, TargetPose, Skin, AttachmentSkin, AttachmentInfluence } from './particles.ts';
