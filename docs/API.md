@@ -3674,7 +3674,15 @@ world.update(frameSeconds);
   freed at removal, from the next step. Throws without a particle region. `ParticleSet`: `count`,
   `radius`, `friction`, `alive`, `slot(i)` (its GPU body-buffer slot), `positions` and
   `velocities` (copies), `isPinned(i)`, `pin(i)`, `unpin(i, mass?)`, `remove()` (its constraints
-  and attachments go with it). `world.particleSets` lists them.
+  and attachments go with it). `world.particleSets` lists them. `set.friction = f` (2026-12-06, STE-3658,
+  source branch `ste-3658-tet-setters` from `main` at `8a6fa99`) changes every particle's friction while the set
+  lives, checked as `addParticles` checks it (finite, at least 0; a throw changes nothing): contacts found from the
+  next step use it (one word of each particle's record, `pos.w`, as the solver reads it each step).
+  `world.describe()` states the value it has; a snapshot restores into a World whose set has the same value (the
+  fingerprint holds it). `tests-gpu/tet-setters.gpu.test.ts` (F), M4 Max only: nine particles on a 30° slope of
+  friction 1 move 1.4 mm in 1 s at f = 1 and 2.47 m at f = 0 (free slide 2.45 m); set before or after the set is
+  placed, the state after 120 steps is bit for bit that of a set made with the value; set on a held set, the
+  particles slide from the next step.
 - `world.addDistanceConstraints(set, pairs, { stiffness, rest? })`, pairs `[i, j]` each or
   flat, or `world.addDistanceConstraints([[endA, endB], ...], options)` with ends `{ set, index }`,
   `{ body, anchor? }` (body-local) or `{ point }` (world), at least one end of each a particle.
@@ -3890,8 +3898,40 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   reference to 6.4e-8 m (bound 1e-6 m); a one-tet oscillator's added damping ratio is backward Euler's within 0.14%
   (bound 1%); a translating cube moves as the undamped one to 3.3e-7 m.
 - `TetElements`: `count`, `youngs`, `poisson`, `mu`, `lambda`, `damping`, `holding`, `enabled`, `setEnabled(on)`,
-  `remove()`; removed with its set. Exported as a type only. `world.describe()` reports tets as a gap (no scene
-  spec element yet).
+  `setMaterial(material)`, `remove()`; removed with its set. Exported as a type only. `world.describe()` reports
+  tets as a gap (no scene spec element yet).
+- `tets.setMaterial({ youngs?, poisson?, damping? })` (2026-12-06, STE-3658; source branch `ste-3658-tet-setters`
+  from `main` at `8a6fa99`; `tests-gpu/tet-setters.gpu.test.ts`, `tests/tet-setters.test.ts`; M4 Max only):
+  change the material of every tet of the handle while the World runs. Each value is checked as `addTets` checks it
+  (the same check, `checkTetMaterial`, and the same messages under `TetElements.setMaterial:`); one left out keeps
+  its value; a throw changes nothing. It writes three words of each tet's record (μ, λ, β) and nothing else: a tet
+  holds no solver state, so the rest shape, positions and velocities stand and the tets act with the new material
+  from the next step. `youngs`, `poisson`, `mu`, `lambda` and `damping` then read the new values. Tets not placed
+  yet are placed with them.
+  - **Equal to tets made with the material.** Measured: a hanging 3 × 3 × 3 cube made with E 1e5 Pa, ν 0.3 and set
+    to E 3e4 Pa, ν 0.4 (and to that with β 2 ms) before it is placed, once placed (`flushCommands`), or after 30
+    steps at rest, has after 120 steps the state, bit for bit, of a cube made with that material (hashes `56510424`
+    and `6fa32740`; left at the first material, `38d76992`).
+  - **Damping from 0 to above 0 on a live World.** The damping rows are compiled only once a damped tet exists
+    (`addTets`' rule, unchanged: a World with no damped tet compiles and runs the shaders it did). If they are not
+    compiled yet, `setMaterial` with β above 0 compiles them at the call, synchronously, as the first damped
+    `addTets` does: one particle-primal compile, once a World, so expect a pause of a shader compile at that call
+    (not measured). A World that cannot compile them throws at the call and nothing changes. From the next step
+    the tets are damped. The rows stay compiled when β returns to 0 (β 0 in them steps as the undamped rows do).
+    Measured: a cube stepped 60 times without the rows, then set to β 5 ms, has after 240 more steps the state,
+    bit for bit, of a cube that had the rows from the start with β 0 until step 60 (`4fa97ff8`; never damped:
+    `9b981ece`). A bound stated first for this, the damped cube's fastest particle at most half the undamped
+    one's after 240 steps, **missed**: 2.2e-7 against 1.7e-7 m/s, both round-off, because the cube has settled by
+    then either way; it is recorded in the test's header and no longer asserted.
+  - **Save and restore.** The snapshot's joint records hold the changed μ, λ and β and its body records the
+    changed friction, and the fingerprint holds the handles' values: it restores into a World whose tets and sets
+    were set the same way, and resumes bit for bit (`6fa32740`); a World left at the first material or friction
+    refuses it (`World.SnapshotError`).
+  - Not live: a tet's rest shape, a particle's radius and mass (`unpin(i, mass)` aside), and the World's
+    `particlePairMarginFraction`.
+- `TET_ATTRIBUTES` (2026-12-06, on the main entry): the names of the attributes a `TetMesh`'s geometry carries
+  (`slot`, `ring0`, `ring1`: each surface vertex's particle slot and its ring's), for a page that adds attributes
+  or materials of its own to one.
 - `latticeTets(nx, ny, nz, cell) → { positions, tets }` meshes a box (5 tets a cell, alternating, conforming);
   any other mesh is `{ positions, tets }` of your own (no tetrahedraliser).
 - Validated against the CPU reference's `TetElement` on Dawn: single steps of a deformed cube with one tet

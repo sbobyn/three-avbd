@@ -50,6 +50,7 @@
 //     compiled from the start, β 0), 60 steps, setMaterial({ damping: 5 ms }), 240 steps. Bound: Z's state is bit
 //     for bit Y's (compiling the rows on a live World gives what having them from the start gives), and is not the
 //     state of a World that never set the damping (a different hash: the damping acts).
+//     Its first run (2026-12-06, 3d42b96): held, 4fa97ff8 both ways; never set 9b981ece.
 
 import assert from 'node:assert/strict';
 import { latticeTets, World, type ParticleSet, type TetElements } from '../src/lib/index.ts';
