@@ -70,6 +70,32 @@
 //            no tangential load and no lever-arm change). P11 (75%) recover: alpha 0.9 and deepContacts cut the
 //            steps to recover by over 5×, and change max by under 5 mm.
 //
+// `drop` outcome (2026-12-06; load 4-10). P1: the largest first held everywhere (18.3, 34.0, 80.8, 159.0, 237.1, 315.2,
+// 471.5 mm for v·dt 16.7 … 500) and the mass ratio and the fixed control change it by 0.0 mm; its mean clause MISSED at
+// 1 and 2 m/s (11.1 and 19.4 mm against 8.3 and 16.7: the step's gravity share, 2.7 mm, which the prediction left
+// out). P2 MISSED: the first contact step stops the mover. max equals first at ratio 1 (0.94-0.97 × v·dt for the worst
+// phase at 5 m/s and over, reached before the first contact step): the depth is made in the contact-free step and
+// then held, not added to. P3 MISSED: ratio 10 is 1.5 mm deeper at 10 m/s (160.5 against 159.0) and drives B 2.6 mm
+// past rest into the floor; its ratio-0.1 clause held (equal). P4 held: 338 steps for the worst phase at 10 m/s
+// (median 283); 263 at 5 m/s, 156 at 2 m/s. P5: the energy clause held (at most 0.2% of the incoming); the rebound
+// clause MISSED at 20 and 30 m/s (0.63 and 1.27 m/s; under 0.5 up to 15 m/s). P6 held: fixed B without ccd reads as
+// dynamic B; fixed B with `ccd: true` stops at 10.0-10.6 mm from 5 m/s up, recovered at once, no rebound; dynamic B
+// with `ccd: true` reads as without. No brick passed through at 30 m/s.
+// `stack` outcome (2026-12-06; load 20-27). P7 held: at ratio 1 the stack reads as the single target (159.0 mm at
+// 10 m/s); at ratio 10 it is deeper (167.1 against 160.5 at 10 m/s, 329.6 at 20) and no brick moves 0.1 mm sideways.
+// Not predicted: a heavy brick on the stack rebounds at 0.56-3.58 m/s with 3-7% of its energy, and the stack's own
+// neighbours overlap up to 52 mm.
+// `margin` outcome (2026-12-06). P8: first is unchanged to 0.1 mm at every margin (held). Its second clause MISSED as
+// written (max less the margin moves by 57-94% of v·dt): it was badly posed, the raw max is what does not move
+// (80.8-80.9 and 159.0 mm at 5 and 10 m/s at every margin; at 2 m/s it is first, 34.0, until the margin itself is
+// larger, 50 mm).
+// `first` outcome (2026-12-06; load 9-21). P9 held: only dt changes first (80.8 → 39.7 → 19.7 mm at 5 m/s; 159.0 →
+// 78.8 → 39.2 at 10). P10: "20 / 40 iterations help where 10 leave more" MISSED, 10 leave nothing more at ratio 1 and
+// 2.4 mm at ratio 10; "`massPenalty` off deeper by over 20% of v·dt" MISSED (0.1 mm at ratio 1, 6.2 mm, 7%, at ratio
+// 10); betaLin × 10 and × 100 within 0.1 mm (held); `frictionPenaltyReset` and `stepStartArms` equal to the default
+// to the digit (held). P11: alpha 0.9 recovers in 25-32 steps against 263-338 (held) with a rebound of 0.31-0.81 m/s;
+// `deepContacts` 244-257 steps ("over 5×" MISSED), rebound 0.11-0.58 m/s; max unchanged by both (held).
+//
 // Added 2026-12-06 while `stack`, `margin` and `first` ran, before `scenes` ran (and before `drop`'s outcome was written
 // up; its output had been read: first is kinematic and the first contact step holds it):
 //   scenes   how common deep arrivals between two dynamic bodies are where it matters. Four scenes at their own
@@ -104,6 +130,18 @@
 //               × dt + 5 mm (the controlled case's kinematic bound; a turning body can pass it).
 //            S7 (70%). MAX over 100 mm past rest is at least as common as FIRST over 100 mm in the Pyramid and
 //               the Box Pile, by at most 1.5× (piles load a held contact; the single drop's max equalled first).
+
+//
+// `scenes` outcome (2026-12-06; load 10-22). S1 MISSED on two scenes: the control medians are 12.13 mm (Pyramid) and
+// 7.81 mm (Box Pile (4k)), outside 8-12 by 0.13 and 0.19 mm; compounds 9.52 and ragdolls 9.95 held. By the rule as
+// written those two scenes are "not measured by this readout"; their figures are recorded beside that, for the lead
+// to rule on (the convention the control was there to check, compound and capsule anchors, is the part that held).
+// S2 held (240 landings; 546 and 125 per 1,000). S3 MISSED three times: closing speed median 2.92 m/s (a new pair
+// in a tumbling pile is mostly a slow one), FIRST over 50 / 100 mm in 188 / 57 per 1,000. S4 held (4.06 m/s; 196; 4).
+// S5: speed held (1.42 m/s), "over 50 mm under 100" held (0), "over 20 mm in 100-400" MISSED (44). S6 held (100, 96.7,
+// 92.6, 100%). S7: Pyramid held (125 and 125); Box Pile MISSED (MAX over 100 mm in 130 per 1,000 against 57, 2.3×).
+// A caveat of the split: a body asleep reads as fixed, so a World with sleep on counts a landing on a sleeper as
+// dynamic-fixed (the sims here have no sleep).
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { buildRagdollPile, COUNTS as RAGDOLL_COUNTS, pileLayout as ragdollLayout, worldOptions as ragdollOptions } from '../examples/ragdoll-pile-scene.ts';
