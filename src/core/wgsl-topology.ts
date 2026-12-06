@@ -165,7 +165,10 @@ fn keyLess(a: vec2u, b: vec2u) -> bool {
  * are filled (the host clears them before the next step's count). The first of them is the cursor
  * the long lists claim their room with: every thread knows what the fill left in it (body 0's
  * degree), so it needs no pass to reset it. A list that finds no room left (the long lists
- * together hold more than twice the body capacity) is insertion-sorted whole, as before.
+ * together hold more than twice the body capacity) is insertion-sorted whole, as before. Which
+ * list gets which room differs from run to run, so each list writes its room's counters back
+ * when it is done: the buffer ends the same every run (the cursor holds body 0's degree plus
+ * what the long lists asked for).
  */
 const SORT_SHORT = 32u;
 const SORT_RUN = 16u;
@@ -251,6 +254,12 @@ fn sortAdjacency(@builtin(global_invocation_id) gid: vec3u) {
   for (var a = lo; a < hi; a += SORT_RUN) { sortRun(b, a, min(a + SORT_RUN, hi)); }
   for (var w = SORT_RUN; w < n; w *= 2u) {
     for (var a = lo; a + w < hi; a += 2u * w) { mergeRuns(b, a, a + w, min(a + 2u * w, hi), room); }
+  }
+  // Give the counters back their counts: which list got which room differs from run to run
+  for (var j = at + 1u; j <= at + need; j++) {
+    var count = 0u;
+    if (j < params.bodyCount) { count = atomicLoad(&adj[j + 1u]) - atomicLoad(&adj[j]); }
+    atomicStore(&adj[fill + j], count);
   }
 }
 

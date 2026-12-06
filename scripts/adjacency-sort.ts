@@ -72,6 +72,28 @@
 //      runs are 0.99-1.01. So the kernel costs a step without a long list nothing, and the 1.063 was not the kernel.
 //   B7 Brick Ring 28k 'parallel': no arm's 4 medians agree within 1%, and the three arms' ranges overlap.
 //
+// Control run (2026-12-06, 15:40-15:45, under the lock; another worker's CPU test run landed on Brick Ring 110k's
+// "again run 1" and "before run 2" (21 node test processes; medians 13.04 and 10.75 ms): those two do not count.)
+//   B6 MISSED (2026-12-06) on "each arm's medians within 1%": Brick Ring 28k 'serial' spreads 2.7% (before), 1.9%
+//      (after) and 2.5% (again); Brick Ring 110k's runs that count spread 1.1%, 1.1% and 0.1%. The ratios held:
+//      28k after / before 1.009, again / before 1.007, again / after 0.998; 110k (runs that count) before
+//      9.521-9.630, after 9.490-9.590, again 9.488-9.499 ms: after / before 0.998-1.003 (after's two middle runs), again / before 0.997. With A/As of
+//      2-3% the 28k ratio is good to no better than that: a cost under about 2% there is not excluded by this part;
+//      the sweep (A/A within 1% on 14 cases) reads 0.992-1.004.
+//   B7 held: 8.3%, 1.8% and 4.2%; before 3.247-3.516, after 3.259-3.318, again 3.279-3.417 ms; after / before 1.003.
+//      The first run's 1.063 was this scene's spread under 'parallel' (in either kernel a run's steps 301-600 read
+//      3.2-3.3 ms or 3.5-3.7 ms), not the kernel.
+//
+// Changed after the timed runs above (2026-12-06, 16:10): the kernel now writes its room's counters back when a
+// list is done (n / 2 stores a long list). The full GPU suite found why: `pending-colors.gpu.test.ts` compares the
+// whole adjacency buffer between two solvers, and which list got which room differs from run to run. Every figure
+// above is of the kernel WITHOUT that loop. A recheck with it, `identical,ring 1` (2 runs a kernel). Predictions,
+// committed before it runs:
+//   B8 identical: 0 words differ in all three scenes, as B1.
+//   B9 Brick Ring 110k, after: the adjacency phase on the steps the ball holds 387 or more constraints is 1.3-3.0 ms
+//      (mean 1.9-2.2); steps over 1.5x in 21-30 and 385-410: 1-2; worst step 26.5-28.5 ms; means of steps 21-30
+//      12.4-13.4 ms and of 385-410 11.7-12.6 ms. That is: the loop costs under 0.2 ms on the worst step.
+//
 //   node --experimental-transform-types --no-warnings scripts/adjacency-sort.ts [parts] [runs]
 
 import { createHash } from 'node:crypto';

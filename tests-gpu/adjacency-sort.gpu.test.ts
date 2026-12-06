@@ -165,6 +165,10 @@ async function check(device: GPUDevice, pipelines: Record<'sortAdjacency' | 'sor
     assert.deepEqual(Array.from(before.subarray(list + lo, list + hi)), want, `${c.name}: body ${b}, ${hi - lo} constraints: the kernel as it was against the CPU's stable order`);
   }
   assert.deepEqual(after.subarray(list), before.subarray(list), `${c.name}: every list word for word as the kernel before left it`);
+  // The room is given back: which list got which room differs from run to run, and the buffer must not
+  assert.deepEqual(after.subarray(fill + 1, list), adj.subarray(fill + 1, list), `${c.name}: the fill counters after the first as the fill left them`);
+  const asked = bodies.reduce((n, b) => n + (adj[b + 1] - adj[b] > SORT_SHORT ? (adj[b + 1] - adj[b]) >>> 1 : 0), 0);
+  assert.equal(after[fill], adj[fill] + asked, `${c.name}: the cursor holds body 0's degree and what the long lists asked for`);
 }
 
 function pipelinesOf(device: GPUDevice): Record<'sortAdjacency' | 'sortAdjacencyBefore', GPUComputePipeline> {
