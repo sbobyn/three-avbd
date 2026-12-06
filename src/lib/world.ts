@@ -115,7 +115,7 @@ export interface WorldOptions {
    * (m/s) gets speculative contacts with fixed boxes, spheres and capsules (floors, walls) its step's sweep
    * could reach, which push only once the gap would close, so it cannot pass through a thin fixed body in one
    * step. Default: off, and the World compiles what it did before; once on, the variants stay compiled (also
-   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies, hull
+   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies (opt-in: `ccdDynamic`), hull
    * against a fixed hull, rotation, static meshes and heightfields. Built-in collisions only (no SDF).
    * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following
    * `dt` when it changes. A snapshot restores only into a World with CCD on or off as the saved one had it.

@@ -280,7 +280,11 @@ flowchart TD
   rides in `Params.fineGrid.w` (written 0 before); no binding, layout, buffer, solve or reference text changes, and a
   solver or World without it compiles what it did (the module pins above pass unedited; checked again against `main`
   at `ba29914` on every module of 16 fake-device World scenarios; `tests/ccd-variant.test.ts`;
-  [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343)).
+  [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343)). Since STE-3760 (2026-12-06,
+  source `main` at `5160081` plus the `ste-3760-ccd-dynamic` branch) an opt-in `ccdDynamic` passes those two results
+  through `ccdDynamicBroadphaseWGSL` and `ccdDynamicContactsWGSL`
+  ([`wgsl-ccd-dynamic.ts`](../src/avbd3d/gpu/wgsl-ccd-dynamic.ts)), which pad a pair of dynamic bodies too; without
+  it both are the CCD text unchanged.
   Since WC-13 slice 2 (2026-12-04, source branch `ste-3343-wc13-ccd-geometry` from `main` at `578b71c`, merged with
   `e377947`) `useCcd` also remakes `geometryContacts` and `emitStaged`, when the World has them, through
   `ccdGeometryWGSL` and `ccdEmitStagedWGSL`: meshes, heightfields and compounds get the same speculative contacts,
@@ -719,7 +723,7 @@ flowchart TD
     Cc --> Sv3
     G3 -->|"particleContactDistance > 0"| Cs[broadphase and contacts:<br/>speculative particle variants;<br/>distance in Params.up.w]
     Cs --> Sv3
-    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
+    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w;<br/>with ccdDynamic (2026-12-06, STE-3760) the broadphase and contacts<br/>also pad dynamic pairs, wgsl-ccd-dynamic.ts]
     Cd --> Sv3
     G3 -->|"ccdMinSpeed > 0"| Ct[CcdTurnStage3D, ccd-turn.ts:<br/>ccdTurnCheck after the solve,<br/>makeCcdTurnWGSL in wgsl-ccd.ts]
     Sv3 -->|"after updateVelocities"| Ct
@@ -5263,13 +5267,47 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     slice 2 static meshes (one-sided, double-sided, closed), heightfields and fixed compounds.
   - Not covered:
     - hull against hull (a hull body against a fixed hull, and a compound's hull part against a fixed hull part);
-    - two dynamic bodies;
+    - two dynamic bodies, unless `ccdDynamic` is on (opt-in, 2026-12-06, STE-3760: "Two dynamic bodies" below);
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
       boxes, hulls and (since 2026-12-06; not with `ccdTurnCompounds: false`) compounds against fixed bodies they
       have contacts with, since the turn check (STE-3746, below). Since
       STE-3746 step 1 a body whose turn alone brings it over `minSpeed` gets that pad (turning movers, below).
-  - Fast bodies still collide with each other as before, discretely.
+  - Fast bodies still collide with each other as before, discretely (unless `ccdDynamic`, below).
+- **Two dynamic bodies: `ccdDynamic`** (opt-in, default false; STE-3760, 2026-12-06; source `main` at `5160081` plus
+  the `ste-3760-ccd-dynamic` branch; [`wgsl-ccd-dynamic.ts`](../src/avbd3d/gpu/wgsl-ccd-dynamic.ts):
+  `ccdDynamicBroadphaseWGSL`, `ccdDynamicContactsWGSL`; `GpuSolverOptions` and `WorldOptions` `ccdDynamic`; tests in
+  [`tests-gpu/ccd-dynamic.gpu.test.ts`](../tests-gpu/ccd-dynamic.gpu.test.ts) and
+  [`tests/ccd-dynamic-variant.test.ts`](../tests/ccd-dynamic-variant.test.ts)). Boolean, fixed at construction; no
+  effect while `ccd` is off. Not part of what a snapshot checks (as `ccdTurnCompounds`). Measured on the M4 Max only
+  ([FINDINGS](FINDINGS.md) 2026-12-06 "`ccdDynamic`").
+
+  ```ts
+  const world = await World.create({ renderer, maxBodies: 4096, ccd: { minSpeed: 1 }, ccdDynamic: true });
+  ```
+
+  - **What it does.** Without it two dynamic bodies get a contact only once they overlap, by up to their closing
+    speed × dt (a brick landing on a brick at 10 m/s: up to 159 mm at 1/60), and the contact then holds that depth
+    for hundreds of steps. With it a pair of dynamic bodies closing faster than the `ccd` speed gets `ccd`'s
+    speculative contact, padded by their relative sweep (|Δv|·dt, their turn, and 2·|g|·dt²), and stops at the
+    contact margin: 10.0–13.8 mm at 2–30 m/s for bricks of mass ratios 0.1 to 10.
+  - **Which pairs.** Both bodies dynamic and of a built-in shape: box, sail, sphere, capsule, hull (not hull against
+    hull). Not compounds, meshes or particles: those keep what `ccd` and `particleCcd` give them. A sleeping body
+    reads as fixed and was already covered by `ccd`.
+  - **The speed is `ccd`'s.** `ccd: true` (4.8 m/s at 1/60) leaves a pair closing slower than that at up to 80 mm:
+    on the playground's Pyramid, whose first rows land at 2.6–4.5 m/s, 46 landings in 1,000 still end over 50 mm
+    past rest at 4.8 m/s and none at 1 m/s.
+  - **Not covered.** A pair whose coarse-grid body is the mover (the fine body owns the pair and walks 27 coarse
+    cells); two bodies neither of whose own swept cell walks reaches the other's cell (each walk follows its own
+    sweep, at most 2 more cells); the turn check (fixed bodies only).
+  - **What it changes for a pair it pads.** As for a body sliding on the floor under `ccd`: no stick anchors and no
+    warm start carried from an impact step, for as long as the pair's relative speed (or spin at the bounding
+    radius) stays over the `ccd` speed.
+  - **Composition.** A rewrite of the CCD broadphase and contacts variants (applied after `ccdBroadphaseWGSL` and
+    `ccdContactsWGSL`, before `particleCcd`'s): `ccdPad`'s test for a fixed partner, the pair's owner in `findPairs`
+    (a lower index takes a same-level dynamic pair its swept walk found beyond the higher index's own walk), and
+    the gravity slack. No binding, layout, buffer or pass is added. Off or absent, every module is the text it was
+    (a World's module log is equal with `ccd` on and with it off); `tests/ccd-variant.test.ts`' pin is unchanged.
 - **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
   in [`tests-gpu/ccd-moving-fixed.gpu.test.ts`](../tests-gpu/ccd-moving-fixed.gpu.test.ts)). A fixed body moved by
   `moveTo`, `Target.drive` or `set({ velocity, angularVelocity })` is not a mover. Instead, every pad against a fixed

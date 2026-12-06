@@ -45,8 +45,9 @@
 // follows the sweep only), a body sweeps when its speed and its farthest point's turn, |v| + |ω|·r, pass the
 // threshold, as its pad holds both: a thin part turned into a surface at less than the speed is padded too.
 //
-// Not covered: two dynamic bodies, hull against hull, and the turn of spheres, capsules, sails and compounds (the
-// sweep is the centre's; the turn check is for boxes and hulls).
+// Not covered: two dynamic bodies (unless GpuSolverOptions.ccdDynamic, STE-3760: ./wgsl-ccd-dynamic.ts rewrites these
+// variants), hull against hull, and the turn of spheres, capsules, sails and compounds (the sweep is the centre's; the
+// turn check is for boxes and hulls).
 
 import { BODY_LIFECYCLE_WGSL, C_STAGED, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { GEOMETRY_KIND } from './geometry-buffer.ts';
