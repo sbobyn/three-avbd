@@ -69,9 +69,50 @@
 //            `frictionPenaltyReset` and `stepStartArms` change nothing by more than 2 mm (a level plumb drop has
 //            no tangential load and no lever-arm change). P11 (75%) recover: alpha 0.9 and deepContacts cut the
 //            steps to recover by over 5×, and change max by under 5 mm.
-//   scenes   see below (added after `drop`'s outcome).
+//
+// Added 2026-12-06 while `stack`, `margin` and `first` ran, before `scenes` ran (and before `drop`'s outcome was written
+// up; its output had been read: first is kinematic and the first contact step holds it):
+//   scenes   how common deep arrivals between two dynamic bodies are where it matters. Four scenes at their own
+//            settings: the playground's GPU Pyramid (as scripts/stick-throws.ts builds it) and Box Pile (4k), 300
+//            steps; the compounds page's pour of 2,000 (PAGE_OPTIONS, filled before the first step) and the ragdoll
+//            pile page's 200 ragdolls, 600 steps. Every step: the contact list and the body records.
+//            Definitions. A pair is two body slots with at least one contact point in a step's list. A LANDING is
+//            a pair in step k's list that was in none of the lists of steps k−10..k−1, whose bodies' centres close
+//            along the manifold normal at 1 m/s or more at the start of step k (|(v_a − v_b)·n|, the records read
+//            after step k−1). Dynamic-dynamic: both masses over 0; dynamic-fixed otherwise. A contact point's
+//            depth is −n·(x_a − x_b) for its two anchors (body frame, from the list) at a set of poses: at rest it
+//            is the margin, 10 mm. FIRST: the largest depth among the landing's points at the poses read after
+//            step k−1 (what was already made when the contact first exists). MAX: the largest depth of the pair's
+//            points over steps k..k+10, each list at the poses read after its own step. Both are reported PAST
+//            REST (less the 10 mm margin). Counts are per 1,000 landings: past rest by over 20, 50 and 100 mm.
+//            Also: the closing speed's median, 95th percentile and largest; the share of landings whose FIRST
+//            is at most closing speed × dt + 5 mm; and the control below.
+//            Predicted:
+//            S1 (80%). Control, the readout's own check: over the last 50 steps of each run the median depth of
+//               the points of pairs at least 60 steps old is 8-12 mm in every scene. A scene that misses is
+//               reported as not measured by this readout (compound and capsule anchors may not follow the boxes'
+//               convention).
+//            S2 (70%). Pyramid: at least 150 dynamic-dynamic landings; FIRST past rest over 50 mm in 400-700 per
+//               1,000 and over 100 mm in 100-400 (bricks arrive at 2.6-10 m/s, a phase even over v·dt).
+//            S3 (60%). Box Pile (4k): closing speed median 6-12 m/s; FIRST over 50 mm in over 500 per 1,000 and
+//               over 100 mm in over 250.
+//            S4 (50%). Compounds pour: closing speed median 2-5 m/s; FIRST over 50 mm in 50-300 per 1,000, over
+//               100 mm in under 50.
+//            S5 (50%). Ragdoll pile: closing speed median 1-4 m/s; FIRST over 20 mm in 100-400 per 1,000 and over
+//               50 mm in under 100 (limbs are thin: past half a limb the normal turns over).
+//            S6 (80%). In every scene at least 90% of dynamic-dynamic landings have FIRST at most closing speed
+//               × dt + 5 mm (the controlled case's kinematic bound; a turning body can pass it).
+//            S7 (70%). MAX over 100 mm past rest is at least as common as FIRST over 100 mm in the Pyramid and
+//               the Box Pile, by at most 1.5× (piles load a held contact; the single drop's max equalled first).
 
+import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
+import { buildRagdollPile, COUNTS as RAGDOLL_COUNTS, pileLayout as ragdollLayout, worldOptions as ragdollOptions } from '../examples/ragdoll-pile-scene.ts';
+import { B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
+import { type GpuSolver3D, gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
+import { allScenes3D } from '../src/avbd3d/sim.ts';
 import { World, type Body, type WorldOptions } from '../src/lib/index.ts';
+import { backendParams3D } from '../src/ui/viewer-ui.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 import { execSync } from 'node:child_process';
 
@@ -173,6 +214,109 @@ if (want('first')) {
     ['betaLin × 10', { params: { betaLin: 1e5 } }], ['betaLin × 100', { params: { betaLin: 1e6 } }], ['alpha 0.9', { params: { alpha: 0.9 } }],
   ];
   for (const ratio of [1, 10]) for (const v of [5, 10]) for (const [name, change] of changes) await row(`m_A/m_B ${ratio}, ${v} m/s, ${name}`, { v, ratio, ...change });
+}
+
+// ---- scenes (stated in the header before its run) ---------------------------------------------------------------------------
+
+interface Runner { name: string; solver: GpuSolver3D; step: () => void; destroy: () => void; dt: number; steps: number }
+function simScene(name: string, steps: number, solverOptions: object = {}, extraParams: object = {}): Runner {
+  const scene = allScenes3D.find((x) => x.name === name)!;
+  const opts = scene.options ?? {};
+  const own = typeof scene.params === 'function' ? scene.params(opts) : scene.params;
+  const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}), ...extraParams };
+  const sim = createGpuSim3D(gpu, scene.name, params, undefined, undefined, undefined, solverOptions);
+  return { name, solver: sim.solver, step: () => { Object.assign(sim.params, params); sim.step(); }, destroy: () => sim.destroy(), dt: (params as { dt?: number }).dt ?? 1 / 60, steps };
+}
+async function compoundsScene(steps: number, options: object = {}): Promise<Runner> {
+  const world = await World.create({ device: gpu, ...worldOptions(pileLayout(2000)), ...PAGE_OPTIONS, ...options } as WorldOptions);
+  const scene = buildCompounds(world, 2000);
+  while (scene.remaining > 0) scene.fill(1000);
+  return { name: 'compounds pour (2,000, the page)', solver: world.solver as unknown as GpuSolver3D, step: () => world.step(), destroy: () => world.destroy(), dt: world.dt, steps };
+}
+async function ragdollScene(steps: number, options: object = {}): Promise<Runner> {
+  const count = RAGDOLL_COUNTS.start, world = await World.create({ device: gpu, ...ragdollOptions(ragdollLayout(count)), ...options } as WorldOptions);
+  buildRagdollPile(world, count);
+  return { name: `ragdoll pile (${count}, the page)`, solver: world.solver as unknown as GpuSolver3D, step: () => world.step(), destroy: () => world.destroy(), dt: world.dt, steps };
+}
+
+const MARGIN = 0.01;
+interface LandingCounts { landings: number; first: number[]; max: number[]; speed: number[]; kinematic: number; control: number; controlPoints: number }
+/** The header's landing readout over a run: dynamic-dynamic and dynamic-fixed. */
+async function landings(r: Runner): Promise<{ dd: LandingCounts; df: LandingCounts; contactsPeak: number; pairsPeak: number }> {
+  const read = async () => { await gpu.queue.onSubmittedWorkDone(); return new Float32Array(await r.solver.readBodies()); };
+  const anchor = (b: Float32Array, i: number, x: number[]) => {
+    const o = i * BODY_FLOATS, qx = b[o + B_ROT], qy = b[o + B_ROT + 1], qz = b[o + B_ROT + 2], qw = b[o + B_ROT + 3];
+    const tx = 2 * (qy * x[2] - qz * x[1]), ty = 2 * (qz * x[0] - qx * x[2]), tz = 2 * (qx * x[1] - qy * x[0]);
+    return [b[o] + x[0] + qw * tx + (qy * tz - qz * ty), b[o + 1] + x[1] + qw * ty + (qz * tx - qx * tz), b[o + 2] + x[2] + qw * tz + (qx * ty - qy * tx)];
+  };
+  const depth = (b: Float32Array, c: { a: number; b: number; rA: number[]; rB: number[]; normal: number[] }) => {
+    const xa = anchor(b, c.a, c.rA), xb = anchor(b, c.b, c.rB);
+    return -(c.normal[0] * (xa[0] - xb[0]) + c.normal[1] * (xa[1] - xb[1]) + c.normal[2] * (xa[2] - xb[2]));
+  };
+  const empty = (): LandingCounts => ({ landings: 0, first: [], max: [], speed: [], kinematic: 0, control: NaN, controlPoints: 0 });
+  const dd = empty(), df = empty();
+  const lastSeen = new Map<string, number>(), born = new Map<string, number>();
+  const open: { key: string; until: number; max: number; first: number; speed: number; into: LandingCounts }[] = [];
+  const controlDepths: number[] = [];
+  let prev = await read(), contactsPeak = 0, pairsPeak = 0;
+  for (let k = 1; k <= r.steps; k++) {
+    r.step();
+    const now = await read();
+    const cs = await r.solver.readContactList();
+    const byPair = new Map<string, typeof cs>();
+    for (const c of cs) { const key = `${c.a}:${c.b}`; const l = byPair.get(key); if (l) l.push(c); else byPair.set(key, [c]); }
+    contactsPeak = Math.max(contactsPeak, cs.length); pairsPeak = Math.max(pairsPeak, byPair.size);
+    for (const [key, list] of byPair) {
+      const seen = lastSeen.get(key);
+      if (seen === undefined || k - seen > 1) born.set(key, k);
+      if (seen === undefined || k - seen > 10) {
+        const c = list[0], oa = c.a * BODY_FLOATS, ob = c.b * BODY_FLOATS;
+        const speed = Math.abs((prev[oa + B_VEL] - prev[ob + B_VEL]) * c.normal[0] + (prev[oa + B_VEL + 1] - prev[ob + B_VEL + 1]) * c.normal[1] + (prev[oa + B_VEL + 2] - prev[ob + B_VEL + 2]) * c.normal[2]);
+        if (speed >= 1) {
+          const into = prev[oa + B_SIZE + 3] > 0 && prev[ob + B_SIZE + 3] > 0 ? dd : df;
+          const first = Math.max(...list.map((x) => depth(prev, x))) - MARGIN;
+          open.push({ key, until: k + 10, max: -Infinity, first, speed, into });
+        }
+      }
+      lastSeen.set(key, k);
+      if (k > r.steps - 50 && k - (born.get(key) ?? k) >= 60) for (const x of list) controlDepths.push(depth(now, x));
+    }
+    for (let i = open.length - 1; i >= 0; i--) {
+      const o = open[i], list = byPair.get(o.key);
+      if (list) o.max = Math.max(o.max, ...list.map((x) => depth(now, x) - MARGIN));
+      if (k >= o.until || k === r.steps) {
+        o.into.landings++; o.into.first.push(o.first); o.into.max.push(o.max); o.into.speed.push(o.speed);
+        if (o.first <= o.speed * r.dt + 0.005) o.into.kinematic++;
+        open.splice(i, 1);
+      }
+    }
+    prev = now;
+  }
+  controlDepths.sort((a, b) => a - b);
+  dd.control = df.control = controlDepths.length ? controlDepths[controlDepths.length >> 1] : NaN;
+  dd.controlPoints = df.controlPoints = controlDepths.length;
+  return { dd, df, contactsPeak, pairsPeak };
+}
+function landingLine(label: string, c: LandingCounts, dt: number): string {
+  if (!c.landings) return `    ${label}: no landings at 1 m/s or more`;
+  const per = (xs: number[], t: number) => Math.round((xs.filter((x) => x > t).length / c.landings) * 1000);
+  const sp = [...c.speed].sort((a, b) => a - b), q = (p: number) => sp[Math.min(sp.length - 1, Math.floor(p * sp.length))];
+  return `    ${label}: ${c.landings} landings; closing speed median ${f(q(0.5), 2)}, 95% ${f(q(0.95), 2)}, largest ${f(sp[sp.length - 1], 2)} m/s (median v·dt ${f(q(0.5) * dt * 1000, 0)} mm)` +
+    ` | FIRST past rest over 20 / 50 / 100 mm: ${per(c.first, 0.02)} / ${per(c.first, 0.05)} / ${per(c.first, 0.1)} per 1,000, largest ${f(Math.max(...c.first) * 1000, 0)} mm` +
+    ` | MAX over 20 / 50 / 100 mm: ${per(c.max, 0.02)} / ${per(c.max, 0.05)} / ${per(c.max, 0.1)} per 1,000, largest ${f(Math.max(...c.max) * 1000, 0)} mm | FIRST within v·dt + 5 mm: ${f((c.kinematic / c.landings) * 100, 1)}%`;
+}
+
+if (want('scenes')) {
+  console.log(`\n### scenes: deep arrivals per 1,000 landings (${load()})`);
+  const makers: (() => Runner | Promise<Runner>)[] = [() => simScene('Pyramid', 300), () => simScene('Box Pile (4k)', 300), () => compoundsScene(600), () => ragdollScene(600)];
+  for (const make of makers) {
+    const r = await make();
+    const out = await landings(r);
+    r.destroy();
+    console.log(`  ${r.name}, ${r.steps} steps, dt 1/${Math.round(1 / r.dt)}: control (points of pairs 60+ steps old, last 50 steps) median depth ${f(out.dd.control * 1000, 2)} mm over ${out.dd.controlPoints} points; peak ${out.pairsPeak} pairs, ${out.contactsPeak} points`);
+    console.log(landingLine('dynamic-dynamic', out.dd, r.dt));
+    console.log(landingLine('dynamic-fixed', out.df, r.dt));
+  }
 }
 
 process.exit(0);
