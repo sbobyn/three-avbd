@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [ragdolls2] [ragdolls3] [ragdolls4] [pile-steps] [elbow]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [ragdolls2] [ragdolls3] [ragdolls4] [pile-steps] [elbow] [elbow2]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -232,6 +232,23 @@
 //        in at least one step, or is pushed by the turn check), which `ccd: false`'s cannot be.
 //     H4 (a guess) the staging is CCD's to undo in those steps: the default with CCD off for steps 28-46 opens the
 //        elbow more than 30° again, and `ccd: false` with CCD on for them keeps it under 30°.
+//
+// elbow2: `elbow` found H1 held with two corrections to this header (the default's figure is 0.1°, not 6.5°: the
+//   test's message is in degrees; and the part's "at the test's reads" column printed the running worst, so read
+//   66.3° off the step-40 row), H2 missed (no hinge past 30° under the default in any of the 7 runs; 3 of 7 under
+//   `ccd: false`, and the 7 runs are only two trajectories in 60 steps, odd k and even k), H3 missed (the forearm
+//   never passes the sweep test, touches no stair and is not pushed in steps 28-46; it slows from 4.15 to 2.46 m/s
+//   at step 35 with nothing touching it), H4 half missed (CCD off for steps 28-46 gives 9.2°; on for them 0.1°).
+//   So something else in ragdoll 131 is caught by CCD around step 34 and the forearm never reaches the stair.
+//   (1) Run 2, steps 30-40, each setting, every part of ragdoll 131: speed, the sweep test, a stair contact, a push.
+//   (2) Whether the default still opens a hinge 30° past a limit anywhere: each setting, k = 0..6, every hinge read
+//       after every step of the first 300 (5 s, the whole fall).
+//   Predictions (stated before the first run, 2026-12-06):
+//     H5 under the default a part of ragdoll 131 other than the left forearm passes the sweep test and touches a
+//        stair in steps 32-35, at least one step before that part touches under `ccd: false`.
+//     H6 the limit row is as weak as it was: over 300 steps the default opens a hinge more than 30° past its limit
+//        in at least 2 of the 7 runs. If it does in none while `ccd: false` does in several, the default does not
+//        close the defect but does keep it from being staged, and that is the finding.
 
 import { buildRagdollStairs, WORLD as HINGE_WORLD } from '../examples/hinges-scene.ts';
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
@@ -1007,7 +1024,70 @@ async function elbow() {
   console.log(`run 2, the default with CCD off for steps 28-46: elbow ${deg(off.elbow)}°, worst ${off.worst}, ${off.over30} past 30°; ccd: false with CCD on for them: elbow ${deg(on.elbow)}°, worst ${on.worst}, ${on.over30} past 30°`);
 }
 
+async function elbow2() {
+  console.log('\n== elbow2: what CCD catches in ragdoll 131, and whether a hinge still opens 30° past its limit');
+  const { perturbedGravity } = await import('../tests-gpu/chaotic-counts.ts');
+  const make = (k: number, extra: Partial<WorldOptions>) => World.create({ device: gpu, maxBodies: HINGE_WORLD.maxBodies, gravity: perturbedGravity(k), storage: { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 12 } }, ...extra });
+  const arms: [string, Partial<WorldOptions>][] = [['ccd: false', { ccd: false }], ['the default', {}]];
+  for (const [name, extra] of arms) {
+    const world = await make(2, extra);
+    try {
+      const scene = buildRagdollStairs(world);
+      const fixed = new Set(scene.stairs.map((b) => b.index));
+      const minSpeed = 0.08 / world.dt;
+      const lines: string[] = [];
+      let previous: Float32Array | null = null;
+      for (let s = 1; s <= 40; s++) {
+        world.step();
+        if (s < 29) continue;
+        const b = await world.solver.readBodies();
+        if (previous) {
+          const touching = new Set<number>();
+          for (const c of await world.solver.readContactList()) {
+            if (fixed.has(c.a)) touching.add(c.b);
+            if (fixed.has(c.b)) touching.add(c.a);
+          }
+          const cells = scene.ragdolls[131].bodies.map((body, i) => {
+            const o = body.index * BODY_FLOATS;
+            const speed = len(v3(previous!, o + B_VEL)), spin = len(v3(previous!, o + B_ANGVEL)) * previous![o + B_MOMENT + 3];
+            const moved = len(v3(b, o + B_POS).map((v, a) => v - b[o + B_INITIAL_POS + a] - b[o + B_VEL + a] * world.dt));
+            const marks = `${speed > minSpeed || (spin > 0 && speed + spin > minSpeed) ? 'P' : ''}${touching.has(body.index) ? 'T' : ''}${moved > 1e-5 ? `X${f(moved * 1000, 1)}` : ''}`;
+            return marks ? `${PARTS[i]}${i} ${f(speed, 1)} ${marks}` : '';
+          }).filter(Boolean);
+          lines.push(`    step ${s}: ${cells.join('; ') || 'none'}`);
+        }
+        previous = b;
+      }
+      console.log(`${name}, run 2, ragdoll 131's parts that pass the sweep test (P), touch a stair (T) or are pushed (X mm), with speed at the step's start:\n${lines.join('\n')}`);
+    } finally {
+      world.destroy();
+    }
+  }
+  for (const [name, extra] of arms) {
+    const rows: string[] = [];
+    for (let k = 0; k <= 6; k++) {
+      const world = await make(k, extra);
+      try {
+        const joints = buildRagdollStairs(world).ragdolls.flatMap((d) => d.joints);
+        const past = joints.map(() => 0);
+        for (let s = 1; s <= 300; s++) {
+          world.step();
+          await world.read();
+          joints.forEach((j, i) => {
+            if (j.type === 'hinge' && j.limits) past[i] = Math.max(past[i], j.limits[0] - j.angle, j.angle - j.limits[1]);
+          });
+        }
+        rows.push(`k = ${k}: ${past.filter((x) => x > Math.PI / 6).length} past 30°, worst ${f((Math.max(...past) * 180) / Math.PI, 1)}°, overflowSteps ${(await world.readContactStorage()).overflowSteps}`);
+      } finally {
+        world.destroy();
+      }
+    }
+    console.log(`${name}, 300 steps, hinges more than 30° past a limit: ${rows.join('; ')}`);
+  }
+}
+
 if (want('elbow')) await elbow();
+if (want('elbow2')) await elbow2();
 if (want('scale')) await scale();
 if (want('ragdolls')) await ragdolls();
 if (want('ragdolls2')) await ragdolls2();
