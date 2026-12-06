@@ -43,6 +43,22 @@ machine's 1-minute load average between 65 and 209 from other work. Indicative o
 | 1,024 | 32,768 | 8.9, 11.7, 8.2, 17.4 |
 | 4,096 | 131,072 | 32.9, 29.4, 54.7, 53.5 |
 
+**Step cost on a quiet machine** (2026-12-06, 15:05, the same test and commit `a944598`; no lock file, 1-minute load
+average 7.7 before the first run and 7.0 after the last, each run kept: under 10 before and after). Wall clock,
+one device, three runs:
+
+| Ropes | Segments | ms a step (three runs) | ns a segment (lowest) |
+| --- | --- | --- | --- |
+| 16 | 512 | 1.70, 1.87, 2.25 | 3,300 |
+| 64 | 2,048 | 2.62, 2.10, 2.37 | 1,030 |
+| 256 | 8,192 | 2.48, 2.09, 2.56 | 255 |
+| 1,024 | 32,768 | 4.02, 2.46, 3.06 | 75 |
+| 4,096 | 131,072 | 6.70, 8.72, 4.32 | 33 |
+
+Under load the same counts read 3 to 8 times this. At 120 steps a second (8.3 ms a step) two of three runs at
+131,072 segments fit and one did not; every smaller count fits with room. Still wall clock with a wait for the GPU
+every 10 steps, with the bar sweeping and two balls, on the M4 Max: not a GPU pass time and not the M1 or GTX 1080.
+
 **What the page does without** (feeds docs/RODS_DESIGN.md §6). The first and third the public API cannot express; the
 second it can, and the page does not use it:
 
