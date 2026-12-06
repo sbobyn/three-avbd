@@ -1,0 +1,330 @@
+{
+  "date": "2026-12-06T20:36:43.340Z",
+  "machine": "M4 Max, headless Dawn",
+  "rows": [
+    {
+      "spheres": 1,
+      "particles": 13005,
+      "hz": 300,
+      "iterations": 12,
+      "particleIterations": null,
+      "particleCcd": false,
+      "cloth": {},
+      "steppedAsThePage": true,
+      "steps": 1799,
+      "radiusMm": 11,
+      "finite": true,
+      "sphereClearanceMm": {
+        "ever": 8.397716902567714,
+        "from1s": 8.779384659855726
+      },
+      "groundClearanceMm": {
+        "ever": 1.6620472306385636,
+        "from1s": 8.044378831982613
+      },
+      "order": {
+        "vertices": 10404,
+        "measured": 6070,
+        "ordered": 6036
+      },
+      "turnDegAt4s": [
+        221,
+        198,
+        185,
+        174,
+        166
+      ],
+      "turnDegAt6s": [
+        221,
+        198,
+        185,
+        174,
+        166
+      ],
+      "strain": {
+        "peak": 0.2989529956751513,
+        "maxAt6s": 0.2453882476655762,
+        "meanAt6s": 0.004884006882955391
+      },
+      "closestPairMm": {
+        "from5s": 20.829991730256545,
+        "ever": 10.99386715739848
+      },
+      "heldSteps": 0,
+      "overflowBits": 0,
+      "contacts": 7280,
+      "demand": {
+        "pairs": 7284,
+        "manifolds": 7280,
+        "contacts": 7280
+      },
+      "capacity": {
+        "pairs": 106088,
+        "manifolds": 106088,
+        "contacts": 212176
+      },
+      "particleCcdReachCapped": null,
+      "particleCcdCapped": null,
+      "frameMs": {
+        "median": 25.96741699999984,
+        "p95": 26.966040999999677,
+        "stepsPerFrame": 5
+      },
+      "beside": [
+        "slow-quiet-steps.ts slow-quiet-steps.ts",
+        "slow-quiet-steps.ts slow-quiet-steps.ts",
+        "dynamic-landings.ts",
+        "dynamic-landings.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts"
+      ]
+    },
+    {
+      "spheres": 2,
+      "particles": 26010,
+      "hz": 300,
+      "iterations": 12,
+      "particleIterations": null,
+      "particleCcd": false,
+      "cloth": {},
+      "steppedAsThePage": true,
+      "steps": 1799,
+      "radiusMm": 11,
+      "finite": true,
+      "sphereClearanceMm": {
+        "ever": 8.451871032718438,
+        "from1s": 8.451871032718438
+      },
+      "groundClearanceMm": {
+        "ever": 1.5909881331026554,
+        "from1s": 7.7987476252019405
+      },
+      "order": {
+        "vertices": 10404,
+        "measured": 6258,
+        "ordered": 6224
+      },
+      "turnDegAt4s": [
+        224,
+        200,
+        188,
+        176,
+        168
+      ],
+      "turnDegAt6s": [
+        224,
+        200,
+        188,
+        176,
+        168
+      ],
+      "strain": {
+        "peak": 0.29895245775474444,
+        "maxAt6s": 0.22533773553976055,
+        "meanAt6s": 0.004912545854500102
+      },
+      "closestPairMm": {
+        "from5s": 20.850313424639392,
+        "ever": 13.696713801435273
+      },
+      "heldSteps": 0,
+      "overflowBits": 0,
+      "contacts": 14738,
+      "demand": {
+        "pairs": 14747,
+        "manifolds": 14738,
+        "contacts": 14738
+      },
+      "capacity": {
+        "pairs": 210128,
+        "manifolds": 210128,
+        "contacts": 420256
+      },
+      "particleCcdReachCapped": null,
+      "particleCcdCapped": null,
+      "frameMs": {
+        "median": 36.703166000002966,
+        "p95": 38.26299999999901,
+        "stepsPerFrame": 5
+      },
+      "beside": [
+        "slow-quiet-steps.ts slow-quiet-steps.ts",
+        "slow-quiet-steps.ts slow-quiet-steps.ts",
+        "dynamic-landings.ts",
+        "dynamic-landings.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "wgsl-ccd-dynamic.ts wgsl-ccd-dynamic.ts",
+        "dynamic-landings.ts"
+      ]
+    },
+    {
+      "spheres": 4,
+      "particles": 52020,
+      "hz": 300,
+      "iterations": 12,
+      "particleIterations": null,
+      "particleCcd": false,
+      "cloth": {},
+      "steppedAsThePage": true,
+      "steps": 1799,
+      "radiusMm": 11,
+      "finite": true,
+      "sphereClearanceMm": {
+        "ever": 7.764290711561456,
+        "from1s": 7.764290711561456
+      },
+      "groundClearanceMm": {
+        "ever": 1.6641352558508515,
+        "from1s": 7.522721774876118
+      },
+      "order": {
+        "vertices": 10404,
+        "measured": 6286,
+        "ordered": 6255
+      },
+      "turnDegAt4s": [
+        226,
+        202,
+        190,
+        178,
+        170
+      ],
+      "turnDegAt6s": [
+        226,
+        202,
+        190,
+        178,
+        170
+      ],
+      "strain": {
+        "peak": 0.2989542741356559,
+        "maxAt6s": 0.24779686154056457,
+        "meanAt6s": 0.004853153339502024
+      },
+      "closestPairMm": {
+        "from5s": 20.83393675157537,
+        "ever": 11.99131633931965
+      },
+      "heldSteps": 0,
+      "overflowBits": 0,
+      "contacts": 29399,
+      "demand": {
+        "pairs": 29425,
+        "manifolds": 29399,
+        "contacts": 29399
+      },
+      "capacity": {
+        "pairs": 418208,
+        "manifolds": 418208,
+        "contacts": 836416
+      },
+      "particleCcdReachCapped": null,
+      "particleCcdCapped": null,
+      "frameMs": {
+        "median": 65.82366699999693,
+        "p95": 66.99524999999994,
+        "stepsPerFrame": 5
+      },
+      "beside": [
+        "slow-quiet-steps.ts slow-quiet-steps.ts",
+        "slow-quiet-steps.ts slow-quiet-steps.ts",
+        "dynamic-landings.ts",
+        "dynamic-landings.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "wgsl-ccd-dynamic.ts wgsl-ccd-dynamic.ts",
+        "dynamic-landings.ts"
+      ]
+    },
+    {
+      "spheres": 9,
+      "particles": 117045,
+      "hz": 300,
+      "iterations": 12,
+      "particleIterations": null,
+      "particleCcd": false,
+      "cloth": {},
+      "steppedAsThePage": true,
+      "steps": 1799,
+      "radiusMm": 11,
+      "finite": true,
+      "sphereClearanceMm": {
+        "ever": 7.795039345882077,
+        "from1s": 7.795039345882077
+      },
+      "groundClearanceMm": {
+        "ever": 1.6499834600836039,
+        "from1s": 7.8400494530797005
+      },
+      "order": {
+        "vertices": 10404,
+        "measured": 6130,
+        "ordered": 6103
+      },
+      "turnDegAt4s": [
+        228,
+        204,
+        192,
+        180,
+        173
+      ],
+      "turnDegAt6s": [
+        228,
+        204,
+        192,
+        181,
+        173
+      ],
+      "strain": {
+        "peak": 0.29895243091515167,
+        "maxAt6s": 0.21795024674285313,
+        "meanAt6s": 0.0049557839095283164
+      },
+      "closestPairMm": {
+        "from5s": 20.83799146560027,
+        "ever": 11.913721787457385
+      },
+      "heldSteps": 0,
+      "overflowBits": 0,
+      "contacts": 65506,
+      "demand": {
+        "pairs": 65551,
+        "manifolds": 65506,
+        "contacts": 65506
+      },
+      "capacity": {
+        "pairs": 938408,
+        "manifolds": 938408,
+        "contacts": 1876816
+      },
+      "particleCcdReachCapped": null,
+      "particleCcdCapped": null,
+      "frameMs": {
+        "median": 162.515625,
+        "p95": 167.48391700000502,
+        "stepsPerFrame": 5
+      },
+      "beside": [
+        "slow-quiet-steps.ts slow-quiet-steps.ts",
+        "slow-quiet-steps.ts slow-quiet-steps.ts",
+        "dynamic-landings.ts",
+        "dynamic-landings.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts",
+        "rope-options.ts"
+      ]
+    }
+  ]
+}

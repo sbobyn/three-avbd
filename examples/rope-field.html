@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rope field · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Rope field</h1>
+      <p>Hanging ropes, 16 to 4,096 of them (131,072 segments at the top), with a bar sweeping through them and
+      balls thrown through them. Every rope is 32 particles under a pinned one, joined by
+      <code>addDistanceConstraints</code> with a 2% strain limit; the bar is a fixed capsule moved by
+      <code>moveTo</code>, the balls are spheres. The ropes are drawn as ribbons straight from the GPU. Pick how
+      many, stop the bar, and throw balls with the button or Space.</p>
+      <p><strong>Not yet checked in a browser:</strong> this page has only been built and its scene run headless
+      (Dawn, M4 Max). Look first at whether the ropes draw at all and face the camera, whether they drape over
+      the bar without passing through it, and how long they keep swinging.</p>
+      <div class="row"><label for="count">Ropes</label><output id="countText" for="count"></output>
+        <input type="range" id="count" min="0" max="100" step="1" disabled /></div>
+      <div class="row" id="presets" role="group" aria-label="Rope count presets"></div>
+      <div class="row"><label for="sweep">Sweep the bar</label><input type="checkbox" id="sweep" disabled />
+        <button type="button" id="throw" disabled>Throw a ball</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/rope-field.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./rope-field.ts"></script>
+  </body>
+</html>
