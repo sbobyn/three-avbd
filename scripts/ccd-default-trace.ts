@@ -1,0 +1,191 @@
+// STE-3760, the lead's ruling of 2026-12-06: trace the five physics bounds that `ccd` on by default moved, before the
+// default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
+// and counters, no timings. No M1 or GTX 1080 figures.
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale]
+//
+// Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
+// its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
+//
+// scale: tests-gpu/showcase-scale.gpu.test.ts:95. The test's run of 1,000 bodies (examples/showcase-scale-scene.ts,
+//   its worldOptions: dt 1/60, 4 iterations), a ball fired at step 181, 300 steps, built and stepped as the test does
+//   (a wait for the GPU every 10 steps); the test failed with a pile body 7.07 m from the middle (arena half-width
+//   6.50 m, walls 4 m high and 2 m thick, their inner faces at ±6.50) where the old default had 6.30 m.
+//   Arms: `ccd: false`; the default; `ccd: true, ccdTurnCompounds: false`.
+//   Per arm: the farthest pile body at the end (slot, shape, position) and every pile body past 6.50 m. Then the arm
+//   again with every body float read after each step from 181 (the read cadence is checked: the farthest body's end
+//   position must match the first run's to 1e-6 m, or the mismatch is reported), and for the default's farthest body:
+//     - its position, speed and spin each step, and the step it first passes 6.50 m, with its height there;
+//     - `pushed`: |pos − initialPos − vel·dt| above 1e-5 m after a step. The solve sets vel = (pos − initialPos)/dt;
+//       only the CCD turn check moves a body after that (wgsl-ccd.ts ccdTurnCheck), so this marks its pushes;
+//     - `gate`: the turn check's gate recomputed (turn over the step × bounding radius above minSpeed·dt);
+//     - `sweeping`: |v| above minSpeed at the step's start (it gets speculative pads);
+//     - its contacts with fixed bodies (the floor and walls) after the step, and `speculative`: such a contact while
+//       the body's surface is more than twice the contact margin from that fixed box (a pad, not an overlap);
+//     - the energy (kinetic and potential, m g y) of the pile and ball each step: the largest one-step rise after the
+//       ball's first contact, in both arms.
+//   Then the scale of chaos: 8 more runs of `ccd: false` and of the default with the ball's start moved k µm along x
+//   (k = 1..8): the farthest body and the pile bodies past 6.50 m in each.
+//   Predictions (stated before the first run, 2026-12-06):
+//     S1 the default reproduces the test's 7.07 m and `ccd: false` its 6.30 m; reading every step does not change
+//        either (as #360 found for the compounds pour).
+//     S2 the default's farthest body is not inside the wall: at the end its centre is above the wall's top (y > 4 m
+//        less its own half-size) or beyond its outer face (> 8.5 m); it was thrown by the ball and landed on the
+//        wall's 2 m top. If it is inside the wall (|x| or |z| within 6.5-8.5 m and y under 4 m), S2 is wrong and CCD
+//        or the solve put a body through a wall face.
+//     S3 no turn-check push on that body in the 5 steps before it first passes 6.50 m, and no speculative contact
+//        with a wall in those steps (my guess: the difference is upstream, in how the ball's hit spread).
+//     S4 no energy from nowhere: after the ball's first contact the pile-and-ball energy never rises by more than 1%
+//        of its value in one step, in either arm.
+//     S5 `ccd: true, ccdTurnCompounds: false` is the default bit for bit (the scene has no compound).
+//     S6 chaos: with 1 µm moves of the ball, `ccd: false` puts a body past 6.50 m in at least 1 run of 8, and the
+//        default in no more than 3 runs more than `ccd: false` does. If `ccd: false` never does and the default does
+//        in most, the default is worse here by more than chance.
+
+import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
+import { B_ANGVEL, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { type Body, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
+import { device, skip } from '../tests-gpu/device.ts';
+
+if (skip || !device) {
+  console.log(`skipped: ${skip}`);
+  process.exit(0);
+}
+const gpu = device;
+const parts = process.argv.slice(2);
+const want = (p: string) => parts.length === 0 || parts.includes(p);
+const f = (v: number, d = 3) => v.toFixed(d);
+const v3 = (b: Float32Array, o: number) => [b[o], b[o + 1], b[o + 2]];
+const len = (v: number[]) => Math.hypot(...v);
+
+// ---- scale ------------------------------------------------------------------------------------------------------------
+
+const SETTLE = 180, AFTER = 120, AWAIT = 10;
+
+interface ScaleRun {
+  reach: number;
+  farthest: { slot: number; k: number; position: number[] };
+  past: { slot: number; position: number[] }[];
+  last: Float32Array;
+  log: string[];
+  energyRise: { step: number; rise: number; of: number };
+}
+
+async function scaleRun(extra: Partial<WorldOptions>, every: boolean, nudge = 0, watch: number | null = null): Promise<ScaleRun> {
+  const count = COUNTS.min;
+  const layout = scaleLayout(count);
+  const world = await World.create({ device: gpu, ...scaleOptions(layout), ...extra });
+  try {
+    const scene = buildScale(world, count);
+    scene.fill();
+    const fixed = new Set(scene.arena.map((b) => b.index));
+    const aim: Vec3 = [0, layout.latticeHeight * 0.25, 0];
+    const dt = world.dt, minSpeed = world.ccd?.minSpeed ?? Infinity, margin = world.solver.params.contactMargin;
+    const g = Math.hypot(...world.gravity);
+    const log: string[] = [];
+    let previous: Float32Array | null = null;
+    let energyBefore = NaN, touched = false, passedAt = 0;
+    const energyRise = { step: 0, rise: 0, of: 0 };
+    let ball: Body | null = null;
+    const energy = (b: Float32Array) => {
+      let e = 0;
+      for (const body of [...scene.pile, ...(ball ? [ball] : [])]) {
+        const o = body.index * BODY_FLOATS, m = b[o + B_SIZE + 3];
+        const q = [b[o + B_ROT], b[o + B_ROT + 1], b[o + B_ROT + 2], b[o + B_ROT + 3]];
+        const w = v3(b, o + B_ANGVEL);
+        // ω in the body's frame: rotate by the conjugate
+        const t = [2 * (-q[1] * w[2] + q[2] * w[1]), 2 * (-q[2] * w[0] + q[0] * w[2]), 2 * (-q[0] * w[1] + q[1] * w[0])];
+        const wb = [w[0] + q[3] * t[0] + (-q[1] * t[2] + q[2] * t[1]), w[1] + q[3] * t[1] + (-q[2] * t[0] + q[0] * t[2]), w[2] + q[3] * t[2] + (-q[0] * t[1] + q[1] * t[0])];
+        e += 0.5 * m * len(v3(b, o + B_VEL)) ** 2 + 0.5 * (b[o + B_MOMENT] * wb[0] ** 2 + b[o + B_MOMENT + 1] * wb[1] ** 2 + b[o + B_MOMENT + 2] * wb[2] ** 2) + m * g * b[o + B_POS + 1];
+      }
+      return e;
+    };
+    for (let step = 1; step <= SETTLE + AFTER; step++) {
+      if (step === SETTLE + 1) ball = scene.fire([nudge, layout.wallHeight + 6, layout.half * 0.7], aim);
+      world.step();
+      if (step % AWAIT === 0) await gpu.queue.onSubmittedWorkDone();
+      if (!every || step <= SETTLE) continue;
+      const b = await world.solver.readBodies();
+      // Energy: from the ball's first contact (its speed changes by more than gravity's g·dt)
+      const e = energy(b);
+      if (previous && ball) {
+        const o = ball.index * BODY_FLOATS;
+        if (!touched && Math.abs(len(v3(b, o + B_VEL)) - len(v3(previous, o + B_VEL))) > 2 * g * dt) touched = true;
+        else if (touched && e - energyBefore > energyRise.rise) Object.assign(energyRise, { step, rise: e - energyBefore, of: energyBefore });
+      }
+      energyBefore = e;
+      if (watch !== null) {
+        const o = watch * BODY_FLOATS;
+        const pos = v3(b, o + B_POS), vel = v3(b, o + B_VEL), start = v3(b, o + B_INITIAL_POS);
+        const reach = Math.max(Math.abs(pos[0]), Math.abs(pos[2]));
+        const before = previous ? len(v3(previous, o + B_VEL)) : 0;
+        const pushed = len(pos.map((p, a) => p - start[a] - vel[a] * dt));
+        const q = [b[o + B_ROT], b[o + B_ROT + 1], b[o + B_ROT + 2], b[o + B_ROT + 3]], p0 = [b[o + B_INITIAL_ROT], b[o + B_INITIAL_ROT + 1], b[o + B_INITIAL_ROT + 2], b[o + B_INITIAL_ROT + 3]];
+        const turn = 2 * Math.acos(Math.min(Math.abs(q[3] * p0[3] + q[0] * p0[0] + q[1] * p0[1] + q[2] * p0[2]), 1));
+        const gate = turn * b[o + B_MOMENT + 3] > minSpeed * dt;
+        const walls = (await world.solver.readContactList()).filter((c) => (c.a === watch && fixed.has(c.b)) || (c.b === watch && fixed.has(c.a)));
+        const radius = b[o + B_MOMENT + 3];
+        // Speculative: a contact with a fixed box while the body's bounding sphere is clear of that box by 2 margins
+        const speculative = walls.filter((c) => {
+          const other = c.a === watch ? c.b : c.a, oo = other * BODY_FLOATS;
+          const d = [0, 1, 2].map((a) => Math.max(Math.abs(pos[a] - b[oo + B_POS + a]) - b[oo + B_SIZE + a] / 2, 0));
+          return len(d) - radius > 2 * margin;
+        }).length;
+        if (!passedAt && reach > layout.half) passedAt = step;
+        log.push(`  step ${step}: pos (${pos.map((p) => f(p)).join(', ')}), reach ${f(reach)}, |v| ${f(len(vel), 2)} (start ${f(before, 2)}${before > minSpeed ? ', sweeping' : ''}), |ω| ${f(len(v3(b, o + B_ANGVEL)), 1)}, gate ${gate ? 'yes' : 'no'}, pushed ${pushed > 1e-5 ? `${(pushed * 1000).toFixed(2)} mm` : 'no'}, fixed contacts ${walls.length} (speculative ${speculative})${passedAt === step ? '  <-- first past the wall face' : ''}`);
+      }
+      previous = b;
+    }
+    await gpu.queue.onSubmittedWorkDone();
+    const last = await world.solver.readBodies();
+    if (world.error) throw world.error;
+    let farthest = { slot: -1, k: -1, position: [0, 0, 0] }, reach = 0;
+    const past: ScaleRun['past'] = [];
+    scene.pile.forEach((body, k) => {
+      const position = v3(last, body.index * BODY_FLOATS + B_POS);
+      const r = Math.max(Math.abs(position[0]), Math.abs(position[2]));
+      if (r > reach) { reach = r; farthest = { slot: body.index, k, position }; }
+      if (r > layout.half) past.push({ slot: body.index, position });
+    });
+    return { reach, farthest, past, last, log, energyRise };
+  } finally {
+    world.destroy();
+  }
+}
+
+async function scale() {
+  const layout = scaleLayout(COUNTS.min);
+  console.log(`\n== scale: 1,000 bodies, arena half-width ${layout.half} m, walls ${layout.wallHeight} m high and 2 m thick, ball fired at step ${SETTLE + 1}, ${SETTLE + AFTER} steps`);
+  const arms: [string, Partial<WorldOptions>][] = [['ccd: false', { ccd: false }], ['the default', {}], ['ccd: true, ccdTurnCompounds: false', { ccd: true, ccdTurnCompounds: false }]];
+  const first: Record<string, ScaleRun> = {};
+  const where = (p: number[]) => `(${p.map((v) => f(v)).join(', ')})`;
+  for (const [name, extra] of arms) {
+    const r = first[name] = await scaleRun(extra, false);
+    console.log(`${name}: farthest ${f(r.reach, 2)} m, slot ${r.farthest.slot} (pile body ${r.farthest.k}) at ${where(r.farthest.position)}; past ${layout.half} m: ${r.past.length}${r.past.length ? ` [${r.past.map((p) => `slot ${p.slot} ${where(p.position)}`).join('; ')}]` : ''}`);
+  }
+  const same = (a: Float32Array, b: Float32Array) => a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+  console.log(`S5: ccd: true with ccdTurnCompounds: false is ${same(first['the default'].last, first['ccd: true, ccdTurnCompounds: false'].last) ? 'bit for bit the default' : 'NOT the default bit for bit'}`);
+  for (const [name, extra] of arms.slice(0, 2)) {
+    const slot = first['the default'].farthest.slot;
+    const r = await scaleRun(extra, true, 0, slot);
+    const d = len(r.farthest.position.map((p, a) => p - first[name].farthest.position[a]));
+    console.log(`\n${name}, read every step from ${SETTLE + 1}: farthest ${f(r.reach, 2)} m, slot ${r.farthest.slot}; ${r.farthest.slot === first[name].farthest.slot && d < 1e-6 ? 'the same end position as without the reads' : `DIFFERS from the run without the reads (slot ${first[name].farthest.slot}, ${(d * 1000).toFixed(3)} mm apart)`}`);
+    console.log(`  largest one-step energy rise after the ball's first contact: ${f(r.energyRise.rise, 2)} J of ${f(r.energyRise.of, 1)} J at step ${r.energyRise.step} (${f((100 * r.energyRise.rise) / (r.energyRise.of || 1), 3)}%)`);
+    console.log(`  slot ${slot} (the default's farthest body), each step:`);
+    for (const line of r.log) console.log(line);
+  }
+  console.log('\nchaos: the ball\'s start moved k µm along x');
+  for (const [name, extra] of arms.slice(0, 2)) {
+    const rows: string[] = [];
+    let runs = 0;
+    for (let k = 1; k <= 8; k++) {
+      const r = await scaleRun(extra, false, k * 1e-6);
+      if (r.past.length) runs++;
+      rows.push(`${f(r.reach, 2)}${r.past.length ? ` (${r.past.length} past, y ${r.past.map((p) => f(p.position[1], 2)).join(' ')})` : ''}`);
+    }
+    console.log(`${name}: farthest per run ${rows.join(', ')}; runs with a body past ${layout.half} m: ${runs} of 8`);
+  }
+}
+
+if (want('scale')) await scale();
+process.exit(0);
