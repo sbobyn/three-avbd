@@ -59,9 +59,45 @@
 //   C2 startAtRest off still throws (within 2 runs): not startAtRest.
 //   C3 10 iterations throws in fewer runs than 3 iterations.
 //
+// Outcome of `trace` (2026-12-06, one wall, run 0): brick 73 goes from 10.95 to 106.14 m/s at step 34. It is pinched
+// between the ball (normal force 3,115 and 3,328 N on a brick that weighs 2.45 N) and the brick under it. Under the
+// option several of its rows have tangential penalties at the floor, 1.0, while carrying friction at the cone's bound
+// (1,005 and 1,326 N on one row); by default the same brick on the same step has tangential penalties of 590-8,268 on
+// every row. B1 held. B2 held. B3 MISSED: floor rows are 3-28% of contacts in the 20 steps before the ball's blow
+// with the option, not a third, and 0-15% by default, not under a tenth in the first steps.
+// Reading: a clamped row is a constant force with no stiffness. Where the bound is a squeeze's (1,000 N on 0.25 kg)
+// and 3 iterations leave the rows unbalanced, the body's step is that force over m/dt² (900): metres an iteration.
+//
+// Part `screen`: script-only variants of what a clamped row's tangential penalties become (the option sets both to
+// PENALTY_MIN, 1.0), each on Brick Walls 27k (runs k = 0..2), one wall and Wall Smash 2k (k = 0..4), 'serial',
+// thrown by `find2`'s measure, beside the default and the option:
+//   half      each is halved (not under 1.0) every dual iteration it is clamped.
+//   floor05   each is lowered to max(1.0, bound / 0.05 m), bound = μ|F_n|: never raised; a row whose bound is small
+//             (a 27 g box: 0.03 N) goes to the floor as the option's, a squeezed row keeps bound / 5 cm.
+//   floor01, floor2   the same with 0.01 m and 0.2 m.
+//   normal    each is lowered to max(1.0, μ × the row's normal penalty).
+//   node --experimental-transform-types --no-warnings scripts/friction-reset-throws.ts screen
+// Part `gains variant=<name>`: scripts/friction-reset-default.ts' `friction` and `riders` parts run with that variant
+// in the option's place (its column is still printed as frictionPenaltyReset).
+// Part `confirm variant=<name>`: Brick Ring 110k (4 iterations) and Brick Walls 27k, as shipped ('parallel'), 5 runs:
+// the default, the option, the variant; runs with a body LOST (not finite or over 1 km out: the measure of the
+// 2026-12-06 table) and runs with one thrown.
+// The lead's bar for building one as an opt-in: 0 of 5 lost on both scenes AND the slide within 10% of Coulomb.
+// Predictions (2026-12-06, before the first run of each):
+//   D1 screen controls: the default throws nowhere; the option throws in 3 of 3 of Brick Walls and at least 1 of 5
+//      of each of the others.
+//   D2 `half` still throws in at least 2 of 3 of Brick Walls (at 3 iterations a squeezed row is at an eighth in a step).
+//   D3 `floor05` and `floor01` throw in no run of any case; `floor2` throws in at least one.
+//   D4 `normal` throws in no run.
+//   D5 gains: `floor05` keeps the rested flat pushes at 1 and 2 m/s within 10% of Coulomb and the sine rider's gap at
+//      10 iterations under 0.03 m in all three startAtRest cells (the bounds there are far under 1.0 × 5 cm).
+//      `normal` does not (a resting row's normal penalty is about m/dt², so its tangential penalties stay near half
+//      of it): the 2 m/s push over 10% long.
+//   D6 confirm, for the variant that passes `screen` and `gains`: 0 of 5 lost on both scenes; the option 5 of 5.
+//
 // Outcomes: docs/FINDINGS.md 2026-12-06 "Why `frictionPenaltyReset` throws". Predictions stay as written.
 
-import { brickGables, wallSmash } from '../src/avbd3d/bench-scenes.ts';
+import { brickGables, brickRing, wallSmash } from '../src/avbd3d/bench-scenes.ts';
 import { B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { type GpuContact, gpuParams3D, GpuSolver3D, type GpuSolverOptions, REF_UP } from '../src/avbd3d/gpu/solver.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -83,7 +119,14 @@ const arg = (name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(
 // ---- Script-only variants of the reset (part `variants`; none until the trace is read) -------------------------------------
 const RESET = '      pen.y = PENALTY_MIN;\n      pen.z = PENALTY_MIN;\n';
 let variant = '';
-const VARIANTS: Record<string, string> = {};
+const floorAt = (l: number) => `      let ccFloor = max(PENALTY_MIN, e.bounds / ${l});\n      pen.y = min(pen.y, ccFloor);\n      pen.z = min(pen.z, ccFloor);\n`;
+const VARIANTS: Record<string, string> = {
+  half: '      pen.y = max(PENALTY_MIN, 0.5 * pen.y);\n      pen.z = max(PENALTY_MIN, 0.5 * pen.z);\n',
+  floor05: floorAt(0.05),
+  floor01: floorAt(0.01),
+  floor2: floorAt(0.2),
+  normal: '      let ccFloor = max(PENALTY_MIN, mf.geo.w * pen.x);\n      pen.y = min(pen.y, ccFloor);\n      pen.z = min(pen.z, ccFloor);\n',
+};
 const applied: Record<string, number> = {};
 const real = gpu.createShaderModule.bind(gpu);
 gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
@@ -106,6 +149,7 @@ const CASES: Case[] = [
   { name: 'Brick Walls 27k', build: (s) => brickGables(s, 8, 16, 20, [2, 5]), iterations: 3 },
   { name: 'Wall Smash 2k', build: (s) => wallSmash(s), iterations: 10 },
 ];
+const RING: Case = { name: 'Brick Ring 110k', build: (s) => brickRing(s), iterations: 4 };
 type Arm = { on: boolean; clash?: 'serial' | 'parallel'; startAtRest?: boolean; iterations?: number; variant?: string };
 const nudgeBy = (x: number) => { let d = 1e-6; while (Math.fround(x + d) === Math.fround(x)) d *= 2; return d; };
 const RUNS = 5;
@@ -129,10 +173,10 @@ const dynamic = (b: Float32Array, i: number) => b[i * BODY_FLOATS + B_SIZE + 3] 
 const gone = (b: Float32Array, i: number) => { const o = i * BODY_FLOATS; return ![b[o], b[o + 1], b[o + 2]].every(Number.isFinite) || Math.hypot(b[o], b[o + 1], b[o + 2]) > 1000; };
 
 /** One run to `steps`: thrown bodies (the set over all reads), the fastest, and the first read with one thrown. */
-async function run(c: Case, arm: Arm, k: number, steps = 900): Promise<{ thrown: number; fastest: number; first: number }> {
+async function run(c: Case, arm: Arm, k: number, steps = 900): Promise<{ thrown: number; fastest: number; first: number; lost: number }> {
   const { solver, step } = make(c, arm, k);
   try {
-    const thrown = new Set<number>();
+    const thrown = new Set<number>(), lost = new Set<number>();
     let fastest = 0, first = -1;
     for (let s = 1; s <= steps; s++) {
       step();
@@ -142,12 +186,13 @@ async function run(c: Case, arm: Arm, k: number, steps = 900): Promise<{ thrown:
       for (let i = 0; i < Math.floor(b.length / BODY_FLOATS); i++) {
         if (!dynamic(b, i)) continue;
         const v = speedOf(b, i);
+        if (gone(b, i)) lost.add(i);
         if (Number.isFinite(v)) fastest = Math.max(fastest, v);
         const o = i * BODY_FLOATS + B_VEL, notDown = Math.hypot(b[o], b[o + 1], Math.max(0, b[o + 2]));
         if (legacy ? gone(b, i) || !(v <= 100) : !Number.isFinite(v) || (v > 100 && notDown > 60)) { thrown.add(i); if (first < 0) first = s; }
       }
     }
-    return { thrown: thrown.size, fastest, first };
+    return { thrown: thrown.size, fastest, first, lost: lost.size };
   } finally {
     solver.destroy();
   }
@@ -155,8 +200,8 @@ async function run(c: Case, arm: Arm, k: number, steps = 900): Promise<{ thrown:
 
 const legacy = part === 'find';
 const picked = (name: string) => { const only = arg('case'); return !only || name.toLowerCase().includes(only.toLowerCase()); };
-const summary = (rs: { thrown: number; fastest: number; first: number }[]) =>
-  `thrown in ${rs.filter((r) => r.thrown > 0).length} of ${rs.length} runs (bodies ${rs.map((r) => r.thrown).join(', ')}; first read ${rs.map((r) => r.first).join(', ')}; fastest ${rs.map((r) => r.fastest.toFixed(1)).join(', ')} m/s)`;
+const summary = (rs: { thrown: number; fastest: number; first: number; lost: number }[]) =>
+  `lost in ${rs.filter((r) => r.lost > 0).length} of ${rs.length}; thrown in ${rs.filter((r) => r.thrown > 0).length} of ${rs.length} runs (bodies ${rs.map((r) => r.thrown).join(', ')}; first read ${rs.map((r) => r.first).join(', ')}; fastest ${rs.map((r) => r.fastest.toFixed(1)).join(', ')} m/s)`;
 
 if (part === 'find' || part === 'find2') {
   for (const c of CASES) {
@@ -184,6 +229,39 @@ if (part === 'arms') {
     for (let k = 0; k < RUNS; k++) rs.push(await run(c, arm, k));
     console.log(`arms, ${c.name}, ${name}: ${summary(rs)}`);
   }
+}
+
+if (part === 'screen') {
+  const names = args.filter((a) => a.startsWith('variant=')).map((a) => a.slice(8));
+  const arms: [string, Arm][] = [['default', { on: false }], ['frictionPenaltyReset', { on: true }], ...(names.length ? names : Object.keys(VARIANTS)).map((v) => [v, { on: true, variant: v }] as [string, Arm])];
+  for (const [name, arm] of arms) {
+    for (const [cname, n] of [['Brick Walls 27k', 3], ['one wall', 5], ['Wall Smash 2k', 5]] as [string, number][]) {
+      const c = CASES.find((x) => x.name === cname)!;
+      const rs = [];
+      for (let k = 0; k < n; k++) rs.push(await run(c, arm, k));
+      console.log(`screen, ${name}, ${cname}: ${summary(rs)}`);
+    }
+  }
+}
+
+if (part === 'confirm') {
+  const v = arg('variant');
+  const arms: [string, Arm][] = [['default', { on: false, clash: 'parallel' }], ['frictionPenaltyReset', { on: true, clash: 'parallel' }], ...(v ? [[v, { on: true, clash: 'parallel', variant: v }] as [string, Arm]] : [])];
+  for (const c of [CASES.find((x) => x.name === 'Brick Walls 27k')!, RING]) {
+    if (!picked(c.name)) continue;
+    for (const [name, arm] of arms) {
+      const rs = [];
+      for (let k = 0; k < RUNS; k++) rs.push(await run(c, arm, k));
+      console.log(`confirm, ${c.name} ('parallel'), ${name}: ${summary(rs)}`);
+    }
+  }
+}
+
+if (part === 'gains') {
+  variant = arg('variant') ?? '';
+  console.log(`gains: scripts/friction-reset-default.ts friction riders, with ${variant || 'the option itself'} in the option's place`);
+  process.argv = [process.argv[0], process.argv[1], 'friction', 'riders'];
+  await import('./friction-reset-default.ts');
 }
 
 if (part === 'trace') {
