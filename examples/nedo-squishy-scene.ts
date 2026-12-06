@@ -20,8 +20,9 @@
 //   contact: a small enough thing could pass between them. Two balls rest on each other node against node.
 // - The masses are a quarter of each tet's on its corners, scaled so the ball weighs what a 0.3 m sphere of their
 //   density does (the tets fill only the nodes' sphere).
-// - Step and iterations (WORLD) against their 1/300 s and 15: see scripts/nedo-squishy.ts' sweep in docs/FINDINGS.md
-//   "NeDO squishy ball".
+// - Step and iterations (WORLD): 1/120 s and 10 against their 1/300 s and 15, so that hundreds can be poured (two
+//   steps a frame, not five). It costs the bounce: the ball comes back up 69 mm here and 95 mm at their settings
+//   (docs/FINDINGS.md "NeDO squishy ball").
 // - The World's start-at-rest rule (STE-3773) is left as it is. The ball is released from rest, which is where the
 //   rule holds a tet body back, but this ball's particles are heavy for its stiffness and it loses little: its
 //   centre has dropped 1.005 of ½gt² at 0.25 s with the rule and 1.023 without (the integrator's own figure is

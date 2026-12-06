@@ -24,6 +24,10 @@
 //      0.20 m (the balls are 0.3 m across); every ball's volume at least 0.90 of rest; no contact overflow or held
 //      step; the fastest particle at the end under 0.5 m/s.
 // Recorded, not bounded: the time a step takes.
+//
+// First run (2026-12-06): all held. One ball: drop 1.0048 of ½gt², first touch 0.317 s, top down to 0.215 m, lowest
+// point −20.2 mm, volume 0.928 to 1.001, back up 69 mm; at 4 s centre 0.1256 m, 0.085 m sideways, 0.002 m/s, volume
+// 0.995. 64 poured: 0 lost, closest centres 0.242 m, least volume 0.939, fastest 0.0027 m/s, no overflow.
 
 import assert from 'node:assert/strict';
 import { ballState, NedoSquishy, THEIRS, worldOptions } from '../examples/nedo-squishy-scene.ts';
