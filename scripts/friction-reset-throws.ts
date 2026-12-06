@@ -95,6 +95,20 @@
 //      of it): the 2 m/s push over 10% long.
 //   D6 confirm, for the variant that passes `screen` and `gains`: 0 of 5 lost on both scenes; the option 5 of 5.
 //
+// Outcomes (2026-12-06, first runs). find2: A4 held, A5 held (Brick Walls 3 of 3, one wall 1 of 3; Wall Smash 1 of 3).
+// arms (run on Brick Walls 27k, where every run throws, not on one wall): C1 held, 'serial' 5 of 5 and 'parallel' 5
+// of 5, the first throw at read 50 in both. C2 held, startAtRest off 5 of 5 (first at read 80). C3 MISSED: at 10
+// iterations the option throws 70-175 bodies in 5 of 5, up to 60,567 m/s, from read 40; more iterations is worse.
+// (The default at 10 iterations, not a shipped setting for this scene, has one body at 130 m/s at read 630 in 5 of
+// 5: not looked into.)
+// screen: D1 held (default 0 of 3, 0 of 5, 0 of 5; the option 3 of 3, 2 of 5, 2 of 5). D2 MISSED: `half` throws in
+// 0 of 3 of Brick Walls (1 of 5 of Wall Smash). D3: `floor05` held (none); `floor01` missed (1 of 5 of Wall Smash,
+// 118.5 m/s at read 770); `floor2` missed the other way (none thrown). D4 held (`normal`: none).
+// gains: D5 held for `floor05` (-7.9% and -3.9%; rider gaps 0.0003 m) and MISSED for `normal`, which keeps them too:
+// -4.3% and -3.6% at 1 and 2 m/s, the fresh late pushes at 2 and 4 m/s -1.4% and -1.7%, rider gaps 0.0036-0.0037 m.
+// On the slopes `normal` is the default's to the digit (27 deg: +0.80% where the option and `floor05` are +7.16%).
+// "lost" in the small cases counts bricks that fell off the ground's edge; it is read on the two large scenes only.
+//
 // Outcomes: docs/FINDINGS.md 2026-12-06 "Why `frictionPenaltyReset` throws". Predictions stay as written.
 
 import { brickGables, brickRing, wallSmash } from '../src/avbd3d/bench-scenes.ts';
@@ -245,8 +259,8 @@ if (part === 'screen') {
 }
 
 if (part === 'confirm') {
-  const v = arg('variant');
-  const arms: [string, Arm][] = [['default', { on: false, clash: 'parallel' }], ['frictionPenaltyReset', { on: true, clash: 'parallel' }], ...(v ? [[v, { on: true, clash: 'parallel', variant: v }] as [string, Arm]] : [])];
+  const vs = args.filter((a) => a.startsWith('variant=')).map((a) => a.slice(8));
+  const arms: [string, Arm][] = [['default', { on: false, clash: 'parallel' }], ['frictionPenaltyReset', { on: true, clash: 'parallel' }], ...vs.map((v) => [v, { on: true, clash: 'parallel', variant: v }] as [string, Arm])];
   for (const c of [CASES.find((x) => x.name === 'Brick Walls 27k')!, RING]) {
     if (!picked(c.name)) continue;
     for (const [name, arm] of arms) {
