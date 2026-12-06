@@ -109,6 +109,23 @@
 //            least 3 of the option's 5 runs, in none of the default's, and in at most 1 with the 10 mm limit.
 //            compounds: bodies moving over 1 mm over 840-900 under half the default's in every run with the option;
 //            with the 10 mm limit within 30% of the option's; with 3 mm, more than with 10 mm.
+//
+// Added 2026-12-06 while `ensemble` ran (its Pyramid rows read: a brick over 40 mm in 4 of the option's 5 runs, 228 mm
+// in two; in none of the default's; in 4 of 5 with the 10 mm limit; in none with 3 mm, RMS 7.66-8.00 against the
+// default's 8.54-8.77) and after the reference's `limit` read (stick-default-ref.ts: Bridge runs with a late
+// departure 0 of 20 by default, 14 with the option, 3 at 10 mm, 3 at 3 mm, 1 at 1 mm; the slab, the slopes, the
+// pushes and the Pyramid at 3 mm as the option's), before any `limit=` run:
+//   again    the candidate measured on everything again: `limit=0.003` makes "the option" stickByForce with
+//            stickSlipLimit 3 mm in `friction`, `scenes`, `pyramid`, `brick`, and in scripts/gpu-stick-by-force.ts
+//            `tables2`. The rules and readouts are those parts' own.
+//            Predicted: friction: every slope to 26.45° holds (300-600 within 0.05 mm); stop distances within 0.1% of
+//            the option's; the move after every stop at most 0.25 mm. scenes: of the option's three WORSE (Box Pile
+//            (4k), Jointed Drop (34k), ragdoll-cloth) at most one is WORSE (about even odds: `ensemble` has Box Pile
+//            chaotic under every rule); of its five BETTER (Brick Walls, Wall Smash, Breakable Wall, compounds,
+//            showcase-scale) at least four stay BETTER; no scene SAME with the option becomes WORSE. pyramid: largest
+//            under 30 mm at 600 and 1,800, RMS under the default's 8.74, at rest. brick: slot 113 does not pass
+//            10 mm. tables2: the five tables' windows after 2,400 all at most 0.2 mm and at least four of the five
+//            stopped by 2,400 by that part's criterion; the four controls stop.
 
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
@@ -167,7 +184,9 @@ const mm = (x: number, d = 3) => f(x * 1000, d);
 const pct = (x: number, d = 2) => `${x >= 0 ? '+' : ''}${f(100 * x, d)}%`;
 const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const median = (v: number[]) => (v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : NaN);
-const option = (on: boolean) => (on ? { stickByForce: true } : {});
+// limit=<metres>: "the option" is then stickByForce with that stickSlipLimit (the `again` runs, header)
+const LIMIT = named('limit') === undefined ? undefined : Number(named('limit'));
+const option = (on: boolean): { stickByForce?: true; stickSlipLimit?: number } => (on ? { stickByForce: true, ...(LIMIT === undefined ? {} : { stickSlipLimit: LIMIT }) } : {});
 const random = (seed: number) => {
   let a = seed >>> 0;
   return () => {

@@ -70,6 +70,33 @@
 //            under 200 mm by 3,000); the run with the smaller top sag at 600 is the option's (kept anchors, less
 //            spreading: a guess, even odds).
 
+//
+// Outcomes (2026-12-06, CPU reference, M4 Max; the full figures are in docs/FINDINGS.md 2026-12-06). Predictions as
+// written above; a MISSED one stays as written.
+//   landing      Step 22 poses equal. 132 contacts set by the option and clear by default at step 23 (40 on the ground,
+//                92 between rows 0 and 1), force 0.0008-0.0011 of the cone at the median (largest 0.0347), anchors
+//                143-155 µm apart at the median (12-371); none the other way: held. Kept-anchor share: the default
+//                under half early (ground 9.1%, bricks 1.5% over 23-60): held. The option "over 90%": MISSED (ground
+//                82.0% then 98.9%, bricks 59.0% then 74.7%). Row 0 at step 120 "at least twice as far by default":
+//                MISSED (2,052 µm against 1,679).
+//   sensitivity  The default: 0.001 mm at 100 and 300, 0.928 mm at 600 (over 1 mm first at step 595). The option:
+//                0.001 mm throughout. "At least 5 mm by 600 in the default": MISSED. Neither run is chaotic at 1 µm
+//                over 600 steps, so the 16-22 mm between the rules is the rule, not the size of any change.
+//   apart        "Mostly vertical": MISSED. Horizontal, in the upper rows: 13.15 mm at 120 (brick 134, row 14; 12.76
+//                horizontal, 3.20 vertical), 16.07 at 300, 22.02 at 600 (brick 125, row 11), 21.59 at 1,200, 28.28 at
+//                3,000.
+//   long         Bricks over 10 mm from built at the five window ends: 42, 36, 29, 42, 45 by default; 23, 18, 19, 15,
+//                14 with the option: held (fewer at every end). RMS 9.53, 9.53, 8.85, 10.31, 10.67 against 7.85, 7.41,
+//                7.40, 7.03, 7.05. "KE median higher with the option in at least 3 windows": MISSED (lower in 4 of
+//                5). "Largest window move smaller with the option in at least 4 of 5": MISSED (8.09, 12.27, 10.50,
+//                4.84 against 8.94, 9.11, 8.32, 7.28). Neither stops (104 against 55 movers at 3,000): held.
+//   yardstick    Y1 is the limit at 1/60: 200 iterations give 0.02 / 0.01 mm (largest / RMS) by default and 0.01 /
+//                0.01 with the option; at (200, 1/240) 0.90 / 0.35 and 0.62 / 0.23, the two 0.84 / 0.31 mm apart.
+//                "Monotone in iterations": MISSED (20 iterations are worse than 10 for both: 35.16 / 11.28 and
+//                34.32 / 11.22 against 26.99 / 9.53 and 25.71 / 7.85). At 10 iterations the option is nearer Y1 at
+//                every dt: 1/60 as above, 1/120 36.75 / 10.10 against 84.88 / 15.95, 1/240 39.55 / 12.74 against
+//                109.61 / 32.85.
+
 import { COLLISION_MARGIN, type Rigid } from '../src/avbd3d/ref/body.ts';
 import { Manifold, type Contact } from '../src/avbd3d/ref/manifold.ts';
 import { rotate, transform, vec3 } from '../src/avbd3d/ref/math.ts';
