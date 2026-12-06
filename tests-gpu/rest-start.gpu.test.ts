@@ -20,6 +20,9 @@
 //   5. Rigid bodies keep the rule: a stack of six boxes on a floor, 240 steps, every box's position with 'rigid'
 //      within 1e-6 m of the default World's.
 // Recorded, not bounded: whether 1's two modes and 5's two Worlds agree to the bit.
+//
+// First run (2026-12-06): all held. Cantilever 430.12 mm with 'rigid' and with false (to the bit; deepest 785.1),
+// 62.10 mm with true. Cube 0.9926 with 'rigid', 0.8867 with true; sheet 1.0162 with both. Stack: difference 0 m.
 
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
