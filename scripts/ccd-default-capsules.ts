@@ -172,6 +172,55 @@
 // Predictions (stated before the first run of this part, 2026-12-06):
 //   G1 `deepturn` gives `deep`'s depths: at most 1.67 cm on both surfaces in all 3 runs, none lost.
 //   G2 `deepturn` lets through what `plain` does: 0, 0 and 1.
+//
+// Part `option` (2026-12-06, the lead's ruling on #390: build `deepturn` as an opt-in). It is now the World option
+// `ccdCapsuleTouchingFirst` (src/avbd3d/gpu/wgsl-ccd.ts ccdCapsuleTouchingFirstWGSL); no override in this part.
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts option
+//
+// The pours and the shots as `variants7`, with `{ ccd: true, ccdCapsuleTouchingFirst: true }`; and what #390 did not
+// measure: rafts (a compound of two parallel capsules of the pour's size, 0.5 m apart), 1,024 poured on both
+// surfaces, k = 0..2, without `ccd`, with it, and with the option (the 99th percentile over their capsules, lost).
+// Predictions (stated before the first run of this part, 2026-12-06; tests-gpu/ccd-capsule-touching-first.gpu.test.ts
+// had run at k = 0 by then: capsules 1.74 and 1.77 cm, rafts 0.58 against 0.62 cm and 0.62 against 0.63 cm):
+//   O1 the option's pours are `deepturn`'s to the digit shown: heightfield 1.74, 1.65, 1.66; mesh 1.77, 1.62, 1.68;
+//      none lost; through 0, 0, 1.
+//   O2 rafts: `ccd` costs them no depth to begin with (within 1 mm of no `ccd` at each k on both surfaces: a raft
+//      lies flat on two capsules and does not tumble), and the option is within 1 mm of `ccd` alone; none lost.
+//
+// Part `scenes` (2026-12-06): the scenes #390 did not measure, `ccd: true` against `ccd: true` with the option,
+// `clashFallback: 'serial'` so that a run repeats.
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts scenes
+//
+// The capsule ragdolls on the staircase (examples/capsule-ragdolls-scene.ts, 200) and the box ragdolls with the
+// hinged chain's stairs (examples/hinges-scene.ts), 30 s each: the share of bodies faster than 0.1 (m/s or rad/s,
+// the larger) over the last second, the fastest, and whether the two runs' body records are equal at the end.
+// The terrain page (examples/terrain-scene.ts at its start count: its bodies on a heightfield), 600 steps: bodies
+// moving over 1 mm over steps 540-600, lost, and the largest pose difference between the two runs.
+// Predictions (stated before the first run of this part, 2026-12-06):
+//   N1 both ragdoll scenes: the records are equal bit for bit (stairs are boxes; the rule is in the mesh and
+//      heightfield module only), so the moving fraction is the same number.
+//   N2 the terrain page: differs only if it pours capsules; then movers within 20% of `ccd` alone, none lost under
+//      either.
+//
+// Part `why` (2026-12-06): why the rule works. Six guesses have missed, each tried alone. `third` (the touching point
+// kept beside the open ones) did little, and `inert`, `nolam` and `follow` did little on `plain`, where the touching
+// point is displaced, so none of the three was tried with the touching point in place. Overrides composed with `+`:
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts why [<variant>+<variant> ...]
+//
+//   far      a point staged open (its gap along the slot's normal over 0 at the capsule's own radius) is staged 1 m
+//            further off: it is in the manifold and can never push.
+//   third+follow, third+inert, third+nolam, third+far, plain+far (written `far`), third+follow+far,
+//   third+follow+inert+nolam. The pours only (k = 0..2, both surfaces): the shots are not what is asked.
+// Predictions (stated before the first run of this part, 2026-12-06). `deep` is 1.57-1.67 cm, `third` 1.82-2.05:
+//   H1 at least one of `third+follow` and `third+far` reaches `deep`'s depths (at most 1.67 cm on both surfaces in
+//      all 3 runs). If `third+follow`: the cost is the touching point starting from the penalty floor each time it
+//      changes triangle, which a lone point escapes. If `third+far`: it is the open points pushing. If neither, the
+//      mechanism stays unisolated.
+//   H2 `far` alone stays at `plain`'s (at least 1.9 cm in all runs): the touching point is still displaced.
+//   H3 `third+inert` and `third+nolam` are no better than `third` (at least 1.8 cm in all runs).
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -274,8 +323,10 @@ function surfaceDistance(hf: Heightfield, p: Vec3): number {
   return p[1] < s ? -best : best;
 }
 
-async function terrainPour(device: GPUDevice, as: 'heightfield' | 'mesh', extra: Partial<WorldOptions>) {
-  const N = 4096;
+/** (Part `option`) A raft's two capsules in its own frame: parallel, along y, 0.5 m apart. */
+const RAFT = [-0.25, 0.25];
+async function terrainPour(device: GPUDevice, as: 'heightfield' | 'mesh', extra: Partial<WorldOptions>, kind: 'capsule' | 'raft' = 'capsule') {
+  const N = kind === 'capsule' ? 4096 : 1024, side = Math.sqrt(N);
   const rows = 513, columns = 513, size: [number, number] = [256, 256];
   const heights = grid(rows, columns, size, (x, z) => 2 * Math.sin(x / 9) * Math.cos(z / 13) + 0.3 * Math.sin(x / 1.7 + z / 2.3));
   const hf = prepareHeightfield({ heights, rows, columns, size });
@@ -287,10 +338,11 @@ async function terrainPour(device: GPUDevice, as: 'heightfield' | 'mesh', extra:
     const r = 0.2, h = 0.3;
     const capsules: Body[] = [];
     for (let k = 0; k < N; k++) {
-      const x = -120 + 240 * ((k % 64) + 0.5 * rand()) / 64, z = -120 + 240 * (Math.floor(k / 64) + 0.5 * rand()) / 64;
+      const x = -120 + 240 * ((k % side) + 0.5 * rand()) / side, z = -120 + 240 * (Math.floor(k / side) + 0.5 * rand()) / side;
       const y = surfaceY(hf, x, z)! + hf.center[1];
       const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], Math.PI * rand());
-      capsules.push(world.addCapsule({ radius: r, halfLength: h, position: [x, y + 1 + rand(), z], rotation, velocity: [rand() - 0.5, 0, rand() - 0.5], friction: 0.5 })!);
+      const o = { position: [x, y + 1 + rand(), z] as Vec3, rotation, velocity: [rand() - 0.5, 0, rand() - 0.5] as Vec3, friction: 0.5 };
+      capsules.push(kind === 'capsule' ? world.addCapsule({ radius: r, halfLength: h, ...o })! : world.addCompound({ parts: RAFT.map((px) => ({ shape: 'capsule' as const, radius: r, halfLength: h, position: [px, 0, 0] as Vec3 })), ...o })!);
     }
     // Lost: not finite, or a centre below the surface under it by more than the one-sided thickness (min(r, 10 cm))
     // at any read. Deepest at the end: how far a capsule's segment (9 points) is inside its resting line (r - margin
@@ -310,11 +362,15 @@ async function terrainPour(device: GPUDevice, as: 'heightfield' | 'mesh', extra:
         if (k < 5 || s === null) continue;
         const u = turn(b.rotation, [0, 1, 0]);
         let mine = -Infinity;
-        for (let i = 0; i <= 8; i++) {
-          const p = add(sub(b.position, [0, hf.center[1], 0]), scale(u, h * (i / 4 - 1)));
-          mine = Math.max(mine, r - MARGIN - surfaceDistance(hf, p));
+        for (const px of kind === 'capsule' ? [0] : RAFT) {
+          const c = add(b.position, turn(b.rotation, [px, 0, 0]));
+          mine = -Infinity;
+          for (let i = 0; i <= 8; i++) {
+            const p = add(sub(c, [0, hf.center[1], 0]), scale(u, h * (i / 4 - 1)));
+            mine = Math.max(mine, r - MARGIN - surfaceDistance(hf, p));
+          }
+          depths.push(mine);
         }
-        depths.push(mine);
         // The solver's sweep test (wgsl-ccd.ts ccdMoverTo) at this read; the capsule's bounding radius is h + r
         const v = norm(b.velocity), w = norm(b.angularVelocity) * (h + r);
         perCapsule.push({ depth: mine, speed: v, sweeps: v > minSpeed || (w > 0 && v + w > minSpeed) });
@@ -418,7 +474,8 @@ if (process.argv[2] === 'variants') {
   console.log(`modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
   process.exit(0);
 }
-if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || process.argv[2] === 'variants4' || process.argv[2] === 'variants5' || process.argv[2] === 'variants6' || process.argv[2] === 'variants7') {
+if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || process.argv[2] === 'variants4' || process.argv[2] === 'variants5' || process.argv[2] === 'variants6' || process.argv[2] === 'variants7' || process.argv[2] === 'why') {
+  const why = process.argv[2] === 'why';
   const seven = process.argv[2] === 'variants7';
   const six = process.argv[2] === 'variants6';
   const LONE = '    if (j < 0 && prevCount == 1u && kept == 1u) { j = i32(prevFirst); }\n';
@@ -429,16 +486,24 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
   const FAT = 'capsuleTriangle(p0, d, r + ccdT,';
   const LO = '      if (fresh || ti < lt[best] || (ti == lt[best] && key < lk[best])) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; }\n';
   const HI = '      if (fresh || ti > ht[best] || (ti == ht[best] && key < hk[best])) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; }\n';
-  type Variant = 'off' | 'plain' | 'nofat' | 'deep' | 'third' | 'inert' | 'nolam' | 'follow' | 'deepturn';
+  type Variant = string;
   const DEEPEST = '      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; }\n';
   const COUNT = '    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT);\n';
   const Q = '      let q = select(lq[i], hq[i], j == 1u);\n', W = '      let w = select(lw[i], hw[i], j == 1u);\n', K = 'select(lk[i], hk[i], j == 1u)';
   let variant: Variant = 'plain';
+  // (`why`: overrides composed with `+`)
+  const has = (v: string) => variant.split('+').includes(v);
+  const ON_MESH = '      let onMesh = cm + qrotate(qm, q - nl * dot(q - w, nl));\n';
   const applied: Record<string, number> = {};
   const real = gpu.createShaderModule.bind(gpu);
   gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
     let code = d.code;
-    if (variant === 'follow' && code.includes(LONE)) {
+    if (has('far') && code.includes(FAT)) {
+      if (code.split(ON_MESH).length !== 2) throw new Error(`why: the staged mesh point is not there once in ${d.label}`);
+      code = code.replace(ON_MESH, '      let onMesh = cm + qrotate(qm, q - nl * (dot(q - w, nl) + select(0.0, 1.0, dot(q - w, nl) - r > 0.0)));\n');
+      applied[`${variant}: far`] = (applied[`${variant}: far`] ?? 0) + 1;
+    }
+    if (has('follow') && code.includes(LONE)) {
       if (code.split(LONE).length !== 2) throw new Error(`variants6: the lone-contact line is not there once in ${d.label}`);
       code = code.replace(LONE, LONE +
         '    if (j < 0 && speculative && dot(basis[0], (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB)) <= 0.0) {\n' +
@@ -454,23 +519,23 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
         '    }\n');
       applied[variant] = (applied[variant] ?? 0) + 1;
     }
-    if (variant === 'nolam' && code.includes(OPEN)) {
+    if (has('nolam') && code.includes(OPEN)) {
       if (code.split(OPEN).length !== 2) throw new Error(`variants5: the open contact's line is not there once in ${d.label}`);
       code = code.replace(OPEN, OPEN + '    if (speculative && dot(basis[0], d) > 0.0) { lam = vec3f(0.0); }\n');
       applied[variant] = (applied[variant] ?? 0) + 1;
     }
-    if (variant === 'inert' && code.includes(ROWS)) {
+    if (has('inert') && code.includes(ROWS)) {
       if (code.split(ROWS).length !== 2) throw new Error(`variants4: the rows are not there once in ${d.label}`);
       code = code.replace(ROWS, '    let ccdPen = select(k.pen, vec3f(0.0), ev.F.x == 0.0 && k.c0x > params.contactMargin);\n' + ROWS.replaceAll('k.pen.', 'ccdPen.'));
       applied[variant] = (applied[variant] ?? 0) + 1;
     }
-    if ((variant === 'nofat' || variant === 'deep' || variant === 'third' || variant === 'deepturn') && code.includes(FAT)) {
+    if ((has('nofat') || has('deep') || has('third') || has('deepturn')) && code.includes(FAT)) {
       const swap = (from: string, to: string) => {
         if (code.split(from).length !== 2) throw new Error(`variants2: ${JSON.stringify(from)} is not there once in ${d.label}`);
         code = code.replace(from, to);
       };
-      if (variant === 'nofat') swap(FAT, 'capsuleTriangle(p0, d, r,');
-      else if (variant === 'third') {
+      if (has('nofat')) swap(FAT, 'capsuleTriangle(p0, d, r,');
+      else if (has('third')) {
         swap(DEEPEST, '      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; ccdDq[best] = hit.q[i]; ccdDw[best] = hit.w[i]; ccdDk[best] = key; }\n');
         swap(COUNT, '    let ccdThird = sd[i] >= 0.0 && length(ccdDq[i] - lq[i]) > GEOMETRY_SAME_POINT && length(ccdDq[i] - hq[i]) > GEOMETRY_SAME_POINT;\n' +
           '    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT) + select(0u, 1u, ccdThird);\n');
@@ -479,7 +544,7 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
         swap(K, 'select(select(lk[i], hk[i], j == 1u), ccdDk[i], ccdD)');
         code += '\nvar<private> ccdDq: array<vec3f, 4>;\nvar<private> ccdDw: array<vec3f, 4>;\nvar<private> ccdDk: array<u32, 4>;\n';
       } else {
-        swap(LO, (variant === 'deepturn' ? '      let ccdOpen = select(0u, 1u, depth < 0.0 && length(ccdW) <= params.fineGrid.w * params.dt);\n' : '      let ccdOpen = select(0u, 1u, depth < 0.0);\n') +
+        swap(LO, (has('deepturn') ? '      let ccdOpen = select(0u, 1u, depth < 0.0 && length(ccdW) <= params.fineGrid.w * params.dt);\n' : '      let ccdOpen = select(0u, 1u, depth < 0.0);\n') +
           '      if (fresh || ccdOpen < ccdLo[best] || (ccdOpen == ccdLo[best] && (ti < lt[best] || (ti == lt[best] && key < lk[best])))) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; ccdLo[best] = ccdOpen; }\n');
         swap(HI, '      if (fresh || ccdOpen < ccdHi[best] || (ccdOpen == ccdHi[best] && (ti > ht[best] || (ti == ht[best] && key < hk[best])))) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; ccdHi[best] = ccdOpen; }\n');
         code += '\nvar<private> ccdLo: array<u32, 4>;\nvar<private> ccdHi: array<u32, 4>;\n';
@@ -507,11 +572,12 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
       world.destroy();
     }
   };
-  for (const v of (seven ? ['deepturn'] : six ? ['follow'] : five ? ['nolam'] : four ? ['inert'] : three ? ['plain', 'third'] : ['off', 'plain', 'nofat', 'deep']) as Variant[]) {
+  const whyList = process.argv.length > 3 ? process.argv.slice(3) : ['third+follow', 'third+inert', 'third+nolam', 'third+far', 'far', 'third+follow+far', 'third+follow+inert+nolam'];
+  for (const v of (why ? whyList : seven ? ['deepturn'] : six ? ['follow'] : five ? ['nolam'] : four ? ['inert'] : three ? ['plain', 'third'] : ['off', 'plain', 'nofat', 'deep']) as Variant[]) {
     variant = v;
     const extra: Partial<WorldOptions> = v === 'off' ? {} : { ccd: true };
     const through: string[] = [];
-    for (const speed of [20, 40, 80]) through.push(`${speed} m/s ${await shots(speed, extra)}`);
+    if (!why) for (const speed of [20, 40, 80]) through.push(`${speed} m/s ${await shots(speed, extra)}`);
     if (v === 'off') { console.log(`off: capsules through the mesh of 256: ${through.join(', ')}`); continue; }
     const field: string[] = [], mesh: string[] = [];
     let lost = 0;
@@ -525,6 +591,102 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
     console.log(`${v}: 99th percentile cm (past 2 cm), k = 0-2: heightfield ${field.join(', ')}; mesh ${mesh.join(', ')}; lost ${lost}; capsules through the mesh of 256: ${through.join(', ')}`);
   }
   console.log(`modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
+  process.exit(0);
+}
+if (process.argv[2] === 'option') {
+  const RULE: Partial<WorldOptions> = { ccd: true, ccdCapsuleTouchingFirst: true };
+  const height = (x: number, z: number) => 2 * Math.sin(x / 9) * Math.cos(z / 13) + 0.3 * Math.sin(x / 1.7 + z / 2.3);
+  const { gridMesh } = await import('../tests/helpers/meshes.ts');
+  const through: number[] = [];
+  for (const speed of [20, 40, 80]) {
+    const world = await World.create({ device: gpu, maxBodies: 300, ...RULE });
+    try {
+      world.addStaticMesh(gridMesh(66, 66, 0.5, height), { friction: 0.5 });
+      const rand = random(41);
+      const capsules: Body[] = [];
+      for (let k = 0; k < 256; k++) {
+        const x = -14 + 28 * ((k % 16) + 0.5 * rand()) / 16, z = -14 + 28 * (Math.floor(k / 16) + 0.5 * rand()) / 16;
+        const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], Math.PI * rand());
+        capsules.push(world.addCapsule({ radius: 0.2, halfLength: 0.3, position: [x, height(x, z) + 3, z], rotation, velocity: [0, -speed, 0], friction: 0.5 })!);
+      }
+      steps(world, 40);
+      await world.read();
+      through.push(capsules.filter((b) => !(b.position[1] > height(b.position[0], b.position[2]) - 1)).length);
+    } finally {
+      world.destroy();
+    }
+  }
+  for (const kind of ['capsule', 'raft'] as const) {
+    for (const [name, extra] of (kind === 'capsule' ? [['the option', RULE]] : [['ccd: false', {}], ['ccd', { ccd: true }], ['the option', RULE]]) as [string, Partial<WorldOptions>][]) {
+      const field: string[] = [], mesh: string[] = [];
+      let lost = 0;
+      for (let k = 0; k <= 2; k++) {
+        const g = k ? { gravity: [0, -9.81 * (1 + k * 1e-6), 0] as Vec3 } : {};
+        const f = await terrainPour(gpu, 'heightfield', { ...extra, ...g }, kind), m = await terrainPour(gpu, 'mesh', { ...extra, ...g }, kind);
+        field.push(`${cm(f.percentiles[1])} (${f.past2cm})`);
+        mesh.push(`${cm(m.percentiles[1])} (${m.past2cm})`);
+        lost += f.lost + m.lost;
+      }
+      console.log(`${kind}s, ${name}: 99th percentile cm (past 2 cm), k = 0-2: heightfield ${field.join(', ')}; mesh ${mesh.join(', ')}; lost ${lost}`);
+    }
+  }
+  console.log(`the option: capsules through the mesh of 256 at 20, 40, 80 m/s: ${through.join(', ')}`);
+  process.exit(0);
+}
+if (process.argv[2] === 'scenes') {
+  const { buildCapsuleRagdollStairs, capsuleRagdollWorld } = await import('../examples/capsule-ragdolls-scene.ts');
+  const hinges = await import('../examples/hinges-scene.ts');
+  const terrain = await import('../examples/terrain-scene.ts');
+  const ARMS: [string, Partial<WorldOptions>][] = [['ccd', { ccd: true, clashFallback: 'serial' }], ['the option', { ccd: true, ccdCapsuleTouchingFirst: true, clashFallback: 'serial' }]];
+  const rate = (b: Body) => Math.max(norm(b.velocity), norm(b.angularVelocity));
+  for (const [scene, options, build] of [
+    ['capsule ragdolls on the stairs (200)', capsuleRagdollWorld(), (w: World) => buildCapsuleRagdollStairs(w).ragdolls.flatMap((d) => d.bodies)],
+    ['box ragdolls on the stairs (hinges page)', hinges.WORLD, (w: World) => hinges.buildRagdollStairs(w).ragdolls.flatMap((d) => d.bodies)],
+  ] as [string, { maxBodies: number }, (w: World) => Body[]][]) {
+    const records: Uint8Array[] = [];
+    for (const [name, extra] of ARMS) {
+      const world = await World.create({ device: gpu, ...options, ...extra });
+      try {
+        const bodies = build(world);
+        steps(world, 1740);
+        let worst = 0, fastest = 0;
+        for (let k = 0; k < 6; k++) {
+          steps(world, 10);
+          await world.read();
+          worst = Math.max(worst, bodies.filter((b) => rate(b) > 0.1).length / bodies.length);
+          fastest = Math.max(fastest, ...bodies.map(rate));
+        }
+        records.push(new Uint8Array(await world.solver.readBodies()));
+        console.log(`${scene}, ${name}: moving (over 0.1) in the last second, the worst of 6 reads ${(100 * worst).toFixed(1)}% of ${bodies.length}; fastest ${fastest.toFixed(2)}`);
+      } finally {
+        world.destroy();
+      }
+    }
+    const same = records[0].length === records[1].length && records[0].every((x, i) => x === records[1][i]);
+    console.log(`${scene}: the body records at 30 s are ${same ? 'equal bit for bit' : 'DIFFERENT'}`);
+  }
+  const ends: Vec3[][] = [];
+  for (const [name, extra] of ARMS) {
+    const layout = terrain.terrainLayout(terrain.COUNTS.start);
+    const world = await World.create({ device: gpu, ...terrain.worldOptions(layout), ...extra });
+    try {
+      const scene = terrain.buildTerrain(world, terrain.COUNTS.start);
+      const pile = scene.fill();
+      const capsules = pile.filter((b) => b.shape === 'capsule').length;
+      steps(world, 540);
+      await world.read();
+      const before = pile.map((b) => [...b.position] as Vec3);
+      steps(world, 60);
+      await world.read();
+      const movers = pile.filter((b, i) => norm(sub(b.position, before[i])) > 1e-3).length;
+      const lost = pile.filter((b) => !b.position.every(Number.isFinite) || b.position[1] < terrain.terrainHeight(b.position[0], b.position[2]) - 1).length;
+      ends.push(pile.map((b) => [...b.position] as Vec3));
+      console.log(`terrain page (${pile.length} bodies, ${capsules} capsules), ${name}: moving over 1 mm over steps 540-600: ${movers}; lost ${lost}`);
+    } finally {
+      world.destroy();
+    }
+  }
+  console.log(`terrain page: largest difference in position between the two runs at step 600: ${Math.max(...ends[0].map((p, i) => norm(sub(p, ends[1][i])))).toExponential(2)} m`);
   process.exit(0);
 }
 if (process.argv[2] === 'dose') {
