@@ -2,6 +2,231 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `ccd` on by default in `World`: `ccd: false` reproduces the old default's pinned fingerprints; on three pours it loses 0 bodies where the old default loses 2 of 10,000 in one; the terrain page's pour costs 16–22% more a step while it falls; 61 existing tests fail (56 pin the old default, 5 are physics bounds), none edited; most cost rows do not count on a shared GPU (STE-3760)
+
+Source: `main` at `b63697c` plus the `ste-3760-ccd-default` branch, stacked on `ste-3746-ccd-includes-compounds`
+(#382). The owner decided on 2026-12-06 that `ccd` is on by default. **Roll back by reverting the commit "STE-3760: ccd
+on by default" or by passing `ccd: false`.** No existing test, bound, pin, hash, digest or fixture was edited;
+`src/avbd*/ref/` and the 2D oracle are untouched.
+
+Headless Dawn on the M4 Max (`apple · metal-3`) only. **No M1 or GTX 1080 figures.** Other workers shared the GPU:
+the load average is given with each timing.
+
+**What changed** (`src/lib/world.ts`, `src/lib/world-validation.ts`).
+- A World built without `ccd` runs `ccd: true` (the recommended speed, 0.08 m / dt: 4.8 m/s at 1/60).
+- `ccd: false` is accepted (it was a TypeError) and is off, as `null` and `{ minSpeed: 0 }` are.
+- `GpuSolver3D` is not changed. Its `params.ccdMinSpeed` still defaults to 0. A solver has no `ccd` option, its speed
+  would depend on `dt`, and every reference parity test, the playground and `scripts/bench3d-gpu.ts` drive it directly.
+  **This is my reading of the brief, for the lead to confirm**: the brief named `GpuSolver3D` and `World`.
+
+**What `ccd` conflicts with, and what was done.**
+
+| Conflict | Before | Now |
+|---|---|---|
+| SDF collisions, or any collision backend on the solver | `ccd` on throws at the step | The default is off while a backend is active and comes back after. A `ccd` the caller chose still throws. |
+| Custom shaders | `ccd` on throws when the variants compile | The default is off. A chosen `ccd` still throws. |
+| A snapshot saved with CCD off (every snapshot before this default) | Restores only into a World with CCD off | A World whose `ccd` is still the default takes the snapshot's CCD on or off, then continues bit for bit. A World whose `ccd` was passed or set refuses as before. |
+| `alpha` above 0.999 | Refused at the step with `ccd` on | The same, now by default. `alpha` is settable only through `world.solver.params`. Not handled: reported. |
+| `particleCcd`, sleeping, `ccdTurnCompounds` | Independent of `ccd` | Unchanged. With #382, the default now also runs the compound turn check. |
+| `World.load` of a described scene | Takes `ccd` from its options | The same, so a scene loaded without `ccd` now runs it. Not handled: reported. |
+
+- A World that has already stepped with the default and then restores an old snapshot keeps the CCD variants compiled
+  with the threshold at 0. That state was not compared bit for bit with a World that never had CCD on.
+- The comparison pages run SDF collisions, so their AVBD side still has no CCD, as their metadata says.
+- The compounds page's caption says "no continuous collision yet". It is now wrong. It is not changed here because
+  #379 edits the same line.
+
+**`ccd: false` is the default as it was** (`tests/ccd-default.test.ts`).
+- `tests/mesh-variant.test.ts`' five scenarios (rigid bodies, native hulls, fixed storage, particles, capsules) are
+  built the same way and run with `ccd: false`. Their device logs (every buffer, write, module, layout, pipeline, bind
+  group and dispatch) hash to the fingerprints that file pins for the default World (`REWIND_FINGERPRINTS`).
+- `ccd: null` and `{ minSpeed: 0 }` give the same logs. The default gives the log of `ccd: true`.
+- On Dawn (`tests-gpu/ccd-default.gpu.test.ts`): the default steps bit for bit as `ccd: true`; `false`, `null` and
+  `minSpeed 0` as each other; the snapshot and SDF rules above hold.
+- **One of my stated expectations missed on its first run.** The first bullet scene started at x = 0 at 1 m a step, so
+  a step landed on the wall and the box stopped without CCD too (2.883 m, against 2.884 m). The clause is logged, not
+  asserted. A second scene, stated before its run, starts at x = 0.5: 2.896 m by default, 120.5 m with `ccd: false`.
+
+**Bodies lost through the ground** (`scripts/ccd-default-cost.ts lost`, one run each, read every 60 steps).
+
+| Pour | Steps | Lost with `ccd: false` | Lost by default |
+|---|---|---|---|
+| Compounds 2,000 | 600 | 0 | 0 |
+| Compounds 10,000 | 180 | 2 | 0 |
+| Terrain 4,000 | 600 | 0 | 0 |
+
+P5 held: 0 and 0; at most 5 and no more by default; 0 and 0.
+
+**Step cost** (`scripts/ccd-default-cost.ts cost`). Per scene three Worlds: A `ccd: false`, B the default, A'
+`ccd: false`. Five rounds of 3 batches of 30 steps each, interleaved, in two windows, three runs. A ratio counts only
+where A'/A is within 1%. The Worlds take different trajectories, so B/A is the cost of the default on that scene.
+
+| scene | run | window | A ms/step | B ms/step | B/A | A'/A | counts | held A/B/A' | load |
+|---|---|---|---|---|---|---|---|---|---|
+| compounds 2,000 | 1 | early (from step 31) | 5.666 | 6.019 | 1.062 | 1.074 | no | 48/48/48 | 13.1 32.9 42.7 |
+| compounds 2,000 | 1 | late (from step 901) | 6.155 | 6.196 | 1.007 | 1.002 | yes | 48/48/48 | 11.2 31.5 42.0 |
+| compounds 2,000 | 2 | early (from step 31) | 6.114 | 6.089 | 0.996 | 0.946 | no | 48/48/48 | 10.3 30.7 41.6 |
+| compounds 2,000 | 2 | late (from step 901) | 6.169 | 6.362 | 1.031 | 1.045 | no | 48/48/48 | 8.4 28.9 40.7 |
+| compounds 2,000 | 3 | early (from step 31) | 6.179 | 5.785 | 0.936 | 0.833 | no | 48/48/48 | 8.2 28.5 40.5 |
+| compounds 2,000 | 3 | late (from step 901) | 5.506 | 5.424 | 0.985 | 0.941 | no | 48/48/48 | 14.3 28.8 40.3 |
+| terrain 4,000 | 1 | early (from step 31) | 2.253 | 2.677 | 1.188 | 1.013 | no | 0/0/0 | 25.9 30.9 41.0 |
+| terrain 4,000 | 1 | late (from step 901) | 2.029 | 2.054 | 1.012 | 0.964 | no | 0/0/0 | 53.8 36.8 43.0 |
+| terrain 4,000 | 2 | early (from step 31) | 2.181 | 2.669 | 1.223 | 1.005 | yes | 0/0/0 | 61.1 38.6 43.6 |
+| terrain 4,000 | 2 | late (from step 901) | 2.504 | 2.450 | 0.979 | 0.912 | no | 0/0/0 | 74.0 41.7 44.6 |
+| terrain 4,000 | 3 | early (from step 31) | 2.144 | 2.493 | 1.163 | 1.001 | yes | 0/0/0 | 68.7 41.1 44.4 |
+| terrain 4,000 | 3 | late (from step 901) | 1.835 | 2.016 | 1.099 | 1.004 | yes | 0/0/0 | 63.2 40.8 44.3 |
+| showcase-scale 20,000 | 1 | early (from step 31) | 10.054 | 10.359 | 1.030 | 1.110 | no | 82/82/82 | 55.0 40.1 44.0 |
+| showcase-scale 20,000 | 1 | late (from step 901) | 13.640 | 13.660 | 1.001 | 0.979 | no | 82/82/82 | 38.0 37.4 42.9 |
+| showcase-scale 20,000 | 2 | early (from step 31) | 13.430 | 14.763 | 1.099 | 0.931 | no | 82/82/82 | 33.5 36.4 42.4 |
+| showcase-scale 20,000 | 2 | late (from step 901) | 14.998 | 14.760 | 0.984 | 1.048 | no | 82/82/82 | 27.2 34.5 41.4 |
+| showcase-scale 20,000 | 3 | early (from step 31) | 13.934 | 13.949 | 1.001 | 0.962 | no | 82/82/82 | 24.4 33.4 40.8 |
+| showcase-scale 20,000 | 3 | late (from step 901) | 13.915 | 13.594 | 0.977 | 0.963 | no | 82/82/82 | 25.5 32.8 40.3 |
+| kinematic meshes 2,000 | 1 | early (from step 31) | 8.513 | 8.572 | 1.007 | 1.015 | no | 0/0/0 | 24.2 32.1 40.0 |
+| kinematic meshes 2,000 | 1 | late (from step 901) | 5.944 | 6.790 | 1.142 | 1.042 | no | 0/0/0 | 24.0 31.7 39.7 |
+| kinematic meshes 2,000 | 2 | early (from step 31) | 7.928 | 7.928 | 1.000 | 1.020 | no | 0/0/0 | 23.6 31.4 39.5 |
+| kinematic meshes 2,000 | 2 | late (from step 901) | 9.431 | 8.976 | 0.952 | 0.958 | no | 0/0/0 | 23.0 30.6 39.0 |
+| kinematic meshes 2,000 | 3 | early (from step 31) | 9.342 | 9.212 | 0.986 | 1.005 | yes | 0/0/0 | 23.1 30.4 38.8 |
+| kinematic meshes 2,000 | 3 | late (from step 901) | 7.863 | 7.688 | 0.978 | 1.019 | no | 0/0/0 | 22.7 29.7 38.3 |
+| ragdoll pile 200 | 1 | early (from step 31) | 8.507 | 7.805 | 0.917 | 0.904 | no | 0/0/0 | 22.9 29.5 38.1 |
+| ragdoll pile 200 | 1 | late (from step 901) | 8.682 | 9.429 | 1.086 | 1.074 | no | 0/0/0 | 20.9 28.5 37.5 |
+| ragdoll pile 200 | 2 | early (from step 31) | 8.020 | 8.311 | 1.036 | 1.034 | no | 0/0/0 | 19.4 27.9 37.2 |
+| ragdoll pile 200 | 2 | late (from step 901) | 5.721 | 5.831 | 1.019 | 0.926 | no | 0/0/0 | 16.5 26.7 36.6 |
+| ragdoll pile 200 | 3 | early (from step 31) | 3.186 | 3.538 | 1.110 | 0.986 | no | 0/0/0 | 15.8 26.4 36.4 |
+| ragdoll pile 200 | 3 | late (from step 901) | 5.647 | 5.632 | 0.997 | 0.974 | no | 0/0/0 | 15.0 25.9 36.1 |
+| mass ratio 1,000:1 | 1 | early (from step 31) | 18.454 | 14.090 | 0.764 | 0.851 | no | 0/0/0 | 10.9 23.6 34.9 |
+| mass ratio 1,000:1 | 1 | late (from step 901) | 12.840 | 12.078 | 0.941 | 0.958 | no | 0/0/0 | 7.9 21.5 33.6 |
+| mass ratio 1,000:1 | 2 | early (from step 31) | 17.515 | 17.257 | 0.985 | 1.001 | yes | 0/0/0 | 6.3 19.8 32.6 |
+| mass ratio 1,000:1 | 2 | late (from step 901) | 16.068 | 16.184 | 1.007 | 1.003 | yes | 0/0/0 | 5.2 17.6 31.1 |
+| mass ratio 1,000:1 | 3 | early (from step 31) | 16.257 | 15.847 | 0.975 | 0.967 | no | 0/0/0 | 5.1 16.3 30.2 |
+| mass ratio 1,000:1 | 3 | late (from step 901) | 17.552 | 17.062 | 0.972 | 0.948 | no | 0/0/0 | 3.9 14.6 28.9 |
+| cloth pile 8 sheets | 1 | early (from step 31) | 5.985 | 5.416 | 0.905 | 0.937 | no | 0/0/0 | 3.9 14.3 28.6 |
+| cloth pile 8 sheets | 1 | late (from step 901) | 5.714 | 5.879 | 1.029 | 1.084 | no | 0/0/0 | 3.7 13.7 28.2 |
+| cloth pile 8 sheets | 2 | early (from step 31) | 6.141 | 5.792 | 0.943 | 0.972 | no | 0/0/0 | 3.7 13.4 27.9 |
+| cloth pile 8 sheets | 2 | late (from step 901) | 7.900 | 7.999 | 1.012 | 0.950 | no | 0/0/0 | 3.6 12.9 27.5 |
+| cloth pile 8 sheets | 3 | early (from step 31) | 7.203 | 7.529 | 1.045 | 1.010 | yes | 0/0/0 | 4.1 12.7 27.2 |
+| cloth pile 8 sheets | 3 | late (from step 901) | 5.495 | 5.269 | 0.959 | 1.016 | no | 0/0/0 | 4.2 12.3 26.8 |
+| box pile 10,000 | 1 | early (from step 31) | 4.830 | 4.865 | 1.007 | 1.023 | no | 33/33/33 | 3.8 11.9 26.5 |
+| box pile 10,000 | 1 | late (from step 901) | 4.876 | 5.165 | 1.059 | 0.890 | no | 33/33/33 | 3.7 11.7 26.3 |
+| box pile 10,000 | 2 | early (from step 31) | 5.072 | 4.704 | 0.927 | 0.964 | no | 33/33/33 | 4.1 11.5 26.0 |
+| box pile 10,000 | 2 | late (from step 901) | 4.166 | 4.513 | 1.083 | 1.030 | no | 33/33/33 | 4.0 11.2 25.8 |
+| box pile 10,000 | 3 | early (from step 31) | 4.263 | 4.280 | 1.004 | 0.971 | no | 33/33/33 | 3.9 11.1 25.6 |
+| box pile 10,000 | 3 | late (from step 901) | 4.032 | 4.490 | 1.113 | 1.052 | no | 33/33/33 | 4.0 10.8 25.4 |
+
+- **Only 9 of 48 windows count.** P4 (the A/A within 1% in 2 of 3 runs of every scene and window) is **missed**: it
+  held for the terrain's early window and the mass ratio's two windows only. The load average was 4–74 during the run.
+- **Terrain 4,000, early window: 1.223 and 1.163; late window: 1.099** (one run). **P1 (1.00–1.06) and P2 (0.98–1.03)
+  are missed.** This scene runs 4 iterations, so collision is a larger share of its step. Not broken down further.
+- Compounds 2,000, late: 1.007. P2 held on the one window that counts. No early window counts.
+- Kinematic meshes, early: 0.986. P1 missed, below its range.
+- Mass ratio: 0.985 early, 1.007 late. P3 (0.99–1.02) missed early by 0.005.
+- Cloth pile, early: 1.045. P3 missed.
+- Showcase-scale, the ragdoll pile and the box pile: no window counts. Nothing can be said about them from this run.
+- Compounds, showcase-scale and the box pile held 48, 82 and 33 steps in every World before the timed windows (the
+  same count in A, B and A').
+- The benchmark scenes (`scripts/bench3d-gpu.ts`) drive `GpuSolver3D`, which is unchanged, so they were not timed.
+- **The run should be repeated on a quiet GPU before the cost is relied on.**
+
+**The gate.** `env -u COLLAPSE_BUILDING pnpm check` exits 1 at the CPU tests. The stages were run one by one:
+typecheck passed; CPU tests 1,399 of 1,443 passed, 44 failed, 0 skipped; GPU tests 920 of 937 passed, 17 failed, 0
+skipped; `vite build` and `build:lib` passed. 61 existing tests fail (two of them are #382's own new tests).
+
+**CPU failures: 44, all pins of the old default (category a).** Each pins what a World built without `ccd` compiles
+or logs: a SHA-256 of the device log, a module's text, or a module count. Old value: the pinned hash or text of the
+World without CCD. New value: the same World with the CCD variants and the turn module (for example
+`tests/mesh-variant.test.ts:172`, "adaptive, 8 storage buffers": `33d6902a…`, 3,052 log lines, becomes `27d355b8…`,
+3,059). Proposed for each, not made: the test passes `ccd: false` where it means the old
+default, which keeps its pin; `tests/mesh-variant.test.ts` already does this for two earlier default changes
+(`OPT_OUT`, `HOLD`).
+
+| Assertion | Test |
+|---|---|
+| `tests/aero.test.ts:138` | addCloth without aero (absent or false) makes, writes, compiles and dispatches what origin/main did |
+| `tests/bending.test.ts:153` | addCloth without bending (absent or 0) makes, writes, compiles and dispatches what origin/main did |
+| `tests/body-frame-inertia-variant.test.ts:214` | without bodyFrameInertia (absent or false) a World and a GpuSolver3D do exactly what origin/main did |
+| `tests/capsule-variant.test.ts:171` | a World that never adds a capsule makes, writes, compiles and dispatches what origin/main did |
+| `tests/capsule-variant.test.ts:198` | the capsule contacts and raycast modules are compiled only once a capsule arrives |
+| `tests/ccd-includes-compounds.test.ts:36` | ccd off: a World makes and encodes the same with ccdTurnCompounds absent, true and false, and no turn module |
+| `tests/ccd-turn-compounds-variant.test.ts:71` | ccdTurnCompounds compiles the compound turn module with ccd on, the default without it, and nothing with ccd off |
+| `tests/ccd-variant.test.ts:184` | a World with both options compiles CCD contacts with the particle margin; each alone compiles none of the other |
+| `tests/ccd-variant.test.ts:218` | without ccd (or with minSpeed 0) no CCD module is compiled and the threshold is 0 |
+| `tests/ccd-variant.test.ts:227` | with ccd the broadphase and contacts variants compile from the first step, carry the threshold, and stay when it is turned off |
+| `tests/ccd-variant.test.ts:241` | ccd refuses anything but true, null or a finite speed of at least 0 |
+| `tests/clash-parallel-variant.test.ts:79` | a World without the option compiles main's modules, byte for byte, and none of the variant |
+| `tests/cloth-strain-limit.test.ts:91` | addCloth without a strain limit (absent, 0, null) makes, writes, compiles and dispatches what origin/main did |
+| `tests/cloth-tethers.test.ts:203` | addCloth without tethers (absent, false or null) makes, writes, compiles and dispatches what origin/main did; with them the limit modules appear |
+| `tests/compound-variant.test.ts:99` | the first compound compiles the geometry path with its compound variants, once, and no wider layout |
+| `tests/compound-variant.test.ts:134` | a compound with a static mesh or heightfield, either added first, recompiles geometryContacts with the parts' triangle code, no wider |
+| `tests/compound-variant.test.ts:160` | hull parts: the first compiles the hull part variant once, on 8 storage buffers, no wider; a mesh after it adds their triangle code |
+| `tests/compound-variant.test.ts:300` | refusals that remain, each changing nothing; meshes, heightfields and particles accepted; capabilities.compounds |
+| `tests/heightfield-columns-variant.test.ts:72` | a World with solidHeightfields 'columns' compiles the columns modules; true and false what they did |
+| `tests/heightfield.test.ts:310` | a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11) |
+| `tests/heightfield.test.ts:325` | the first heightfield compiles geometryContacts' heightfield variant (and the geometry path if it is the first geometry), then the raycast variant |
+| `tests/heightfield.test.ts:452` | boxes and hulls (WC-8): a heightfield compiles their geometryContacts variant as a mesh does, in either order, with no layout added |
+| `tests/heightfield.test.ts:500` | with capsules, geometryContacts is the capsule and heightfield variant in either order; capsules warn for neither |
+| `tests/mesh-variant.test.ts:172` | a World with no geometry body makes, writes, compiles and dispatches what origin/main did (case 11) |
+| `tests/mesh-variant.test.ts:200` | the geometry variants are compiled only once a static mesh arrives, with no layout grown (case 11) |
+| `tests/mesh-variant.test.ts:253` | capsules (WC-5): a mesh World without them compiles WC-4's geometry modules; with them only geometryContacts changes, in either order |
+| `tests/mesh-variant.test.ts:311` | boxes and hulls (WC-6): only a dynamic one with a mesh compiles their geometryContacts variant, in either order, with no layout added |
+| `tests/particle-ccd-variant.test.ts:104` | without particleCcd nothing of it is compiled and the counter block is 16 words; with it, every broadphase and contacts module made carries it, and 18 |
+| `tests/pool-sensors.test.ts:76` | copied sensor template prewarms once; leases/reset/release/reacquire/ordinary reuse own their flags and IDs |
+| `tests/rayleigh-damping.test.ts:151` | addCloth without damping (absent or 0) makes, writes, compiles and dispatches what origin/main did |
+| `tests/self-collision.test.ts:125` | addCloth without selfCollision (absent or false) makes, writes, compiles and dispatches what origin/main did |
+| `tests/sleeping-gpu-host.test.ts:65` | without sleep, a World makes, writes, compiles, binds and dispatches exactly what main did |
+| `tests/sleeping-gpu-host.test.ts:74` | a World made with sleep undefined or false is the World made without it (S3 part 2) |
+| `tests/sleeping-gpu-host.test.ts:186` | a World with sleep: everything it did without is still done, in order; the pushes read a sleeping body's kept mass |
+| `tests/sleeping-gpu-host.test.ts:210` | a World with sleep (directPrimal by default since 2026-12-04): what the World without sleep and with directPrimal did, plus the sleep stage |
+| `tests/sleeping-gpu-host.test.ts:233` | S4: a sleeping World's contact watch is the same watch (its module, layout and dispatches) plus its held-pairs pass, at 7 storage buffers |
+| `tests/speculative-variant.test.ts:192` | a World or solver without particleContactDistance makes, writes, compiles and dispatches what origin/main did |
+| `tests/speculative-variant.test.ts:207` | particleContactDistance set to 0 (at create or after) is the same as not setting it |
+| `tests/speculative-variant.test.ts:231` | the speculative variants compile from the first step with the distance on, carry it in Params.up.w and add no binding |
+| `tests/strain-limit.test.ts:205` | without a strain limit, Worlds and solvers with distance elements make, write, compile and dispatch what origin/main did |
+| `tests/strain-limit.test.ts:222` | strainLimit 0 is the option's absence: the same fingerprints as origin/main |
+| `tests/tet-damping-variant.test.ts:142` | (S) without damped tets every module is the text it was on main (pinned) |
+| `tests/world-particles.test.ts:163` | a World without particles or targets makes, writes, compiles and dispatches what origin/main did |
+| `tests/world-particles.test.ts:362` | a World with particles and targets but no pins makes, writes and dispatches what origin/main (46a00a8) did, apart from the targets module text |
+
+Two of these are not log pins:
+- `tests/ccd-variant.test.ts:241` asserts `world.ccd` is null on a World built without `ccd`. It is now 4.8 m/s.
+- `tests/ccd-includes-compounds.test.ts:36` is #382's own new test: its "ccd off" World is built without `ccd`.
+
+**GPU failures: 17.** Twelve use a World built without `ccd` as their "without CCD" arm (category a). Proposed, not
+made: that arm passes `ccd: false`.
+
+| Assertion | Test | What it pins | Old | New |
+|---|---|---|---|---|
+| `tests-gpu/ccd-geometry.gpu.test.ts:170` | bullets stop at a static mesh wall | without CCD the bullet passes | passes | stops |
+| `tests-gpu/ccd-geometry.gpu.test.ts:218` | bullets onto a hilly heightfield | without CCD it ends under the ground | under | above |
+| `tests-gpu/ccd-geometry.gpu.test.ts:315` | compounds stop at a box wall and a mesh wall | without CCD some pass | some | none |
+| `tests-gpu/ccd-geometry.gpu.test.ts:355` | chairs and tables keep their legs out of the terrain | without CCD some are lost at 20 m/s | some | none |
+| `tests-gpu/ccd-geometry.gpu.test.ts:405` | a table turning a leg into the floor | without CCD the leg is deeper than 20 mm at step 1 | over 20 mm | 12.9 mm |
+| `tests-gpu/ccd-moving-fixed.gpu.test.ts:132` | a fast moving wall pushes a resting box | without CCD the wall passes the box | passed | 0.24 m ahead |
+| `tests-gpu/ccd-moving-fixed.gpu.test.ts:215` | a spun fixed arm | without CCD the arm passes the box | passed | ahead |
+| `tests-gpu/ccd.gpu.test.ts:98` | a World without it compiles nothing | `world.ccd` null and no CCD module | null | 4.8 m/s |
+| `tests-gpu/ccd.gpu.test.ts:152` | a snapshot restores only with CCD as saved | a World built without `ccd` refuses a snapshot saved with CCD on | refused | restored (the default takes the snapshot's) |
+| `tests-gpu/ccd.gpu.test.ts:201` | bullets stop at a 2 cm wall | without CCD the bullet passes | passes | stops |
+| `tests-gpu/compound-hulls.gpu.test.ts:452` | a thin compound with a hull part stops at a thin wall | without CCD some pass | some | none |
+| `tests-gpu/ccd-includes-compounds.gpu.test.ts:50` | #382's own "ccd off" test | bit for bit across `ccdTurnCompounds` with `ccd` off | equal | differs (CCD is on) |
+
+Five are physics bounds that the default moved (category b). Each was run again alone once and failed the same way.
+
+| Assertion | Test | Bound | Old (default before) | New (default now) |
+|---|---|---|---|---|
+| `tests-gpu/showcase-scale.gpu.test.ts:95` | 1,000 bodies stay inside the arena after a ball is fired | farthest body within 6.50 m | 6.30 m | **7.07 m: a body left the arena** |
+| `tests-gpu/hinges-scene.gpu.test.ts:85` | 200 ragdolls on stairs settle | at most 2% still moving in the last second | 1.77% | 3.77% |
+| `tests-gpu/heightfield-capsule.gpu.test.ts:699` | 4,096 capsules on a heightfield, against the same surface as a mesh | 99th percentile depth within 2 mm of the mesh's | 1.32 cm against 1.44 cm | 2.21 cm against 1.99 cm |
+| `tests-gpu/compounds.gpu.test.ts:226` | a pile of 1,000 compounds settles, three runs | no step overflows storage | 0, 0, 0 | 0, 0, 1 (held) |
+| `tests-gpu/hinge-limit-floor.gpu.test.ts:55` | a ragdoll's elbow opens 66° past its limit by default | the defect: at least 30° | 66.3° | 0.1° |
+
+- The showcase-scale failure is the one to look at first: with CCD on, a body ends 0.57 m outside the arena wall
+  after the ball is fired. Not traced.
+- The hinge-limit-floor test asserts a known defect ("when a default closes it, invert this"). In this run the
+  default no longer shows it. One run of one ragdoll; not a claim that CCD fixes hinge limits.
+- The other three got worse by the test's own measure. Not traced.
+
+**Four more GPU tests failed on the first run and were fixed in `src`, not in the tests.** They set a collision
+backend on the solver directly (`tests-gpu/sdf-dense-pile.gpu.test.ts` twice, `sdf-dense-plane`, `world-contracts`),
+and the default threw at the step. The default is now also applied at each step, off while a backend is active.
+
 ## 2026-12-06 — `ccd` covers compounds: `ccdTurnCompounds` follows `ccd` unless set false (a default change); `ccd` off is unchanged byte for byte and bit for bit; one existing test pins the old default's turn module and fails, not edited (STE-3746)
 
 Source: `main` at `b63697c` plus the `ste-3746-ccd-includes-compounds` branch. The owner decided on 2026-12-06 that
