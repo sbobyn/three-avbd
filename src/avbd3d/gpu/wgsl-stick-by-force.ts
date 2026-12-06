@@ -48,6 +48,33 @@ export function stickByForceSolveWGSL(code: string, on: boolean): string {
   return rewrite(code, DUAL_PEN, DUAL_PEN_FORCE, "dualManifold's penalty write", 'stickByForceSolveWGSL');
 }
 
+/** The force test stickByForceSolveWGSL adds to the dual (above). */
+const HELD_FORCE = `    let held = e.F.x < 0.0 && length(e.F.yz) < ${STICK_FORCE_FRACTION} * e.bounds;\n`;
+
+/** A WGSL f32 literal of `x` (always with a decimal point or an exponent). */
+const f32 = (x: number): string => { const t = String(x); return /[.e]/.test(t) ? t : `${t}.0`; };
+
+/**
+ * Stick slip limit (STE-3767, 2026-12-06; GpuSolverOptions.stickSlipLimit, the reference's Solver.stickSlipLimit): a
+ * solve module made with stickByForce (`code`), its force test extended so that a contact whose anchors are `limit`
+ * metres or more apart along the contact plane at the step's end (|C_t + α·C0_t| of the dual's iteration) is not
+ * stuck either; it takes fresh anchors next step, as one at the cone does. Why: with the force test alone a soft
+ * friction row (a landing, a re-keyed point) lets the anchors come apart by centimetres while "stuck", and the row
+ * then pulls the body back toward where it first touched (docs/FINDINGS.md 2026-12-06). `limit` undefined: `code`
+ * itself, so stickByForce alone compiles what it did, byte for byte. The limit is a constant of the module's text.
+ */
+export function stickSlipLimitWGSL(code: string, limit: number | undefined): string {
+  if (limit === undefined) return code;
+  return rewrite(
+    code,
+    HELD_FORCE,
+    '    // Stick slip limit (./wgsl-stick-by-force.ts): not stuck once the anchors are that far apart along the plane\n' +
+      `    let held = e.F.x < 0.0 && length(e.F.yz) < ${STICK_FORCE_FRACTION} * e.bounds && length(e.C.yz + pc.alpha * vec2f(k.c0y, k.c0z)) < ${f32(limit)};\n`,
+    "the dual's force test (stickByForce)",
+    'stickSlipLimitWGSL',
+  );
+}
+
 /** copyContacts' copy of a contact (./wgsl-collision.ts makeContactsTemplate). */
 const COPY_K = '    var k = prevContacts[prev.ids.z + i];\n';
 const COPY_K_FORCE =
