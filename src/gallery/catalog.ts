@@ -358,7 +358,7 @@ export const ENTRIES: Entry[] = [
     description: 'Hanging ropes, 16 to 4,096 of them (131,072 segments), swept by a moving bar and hit by thrown balls: particles and strain-limited distance constraints, drawn as ribbons straight from the solver.',
     href: './rope-field.html', source: 'examples/rope-field.ts', thumb: 'rope-field.svg', thumbKind: 'illustration',
     thumbAlt: 'Rows of pale ropes hanging from a dark ceiling, pushed aside by a grey bar crossing them, with a red ball flying through',
-    limits: 'Starts at 256 ropes. Ropes do not collide with each other, have no bending stiffness or twist, and nothing damps their swing. The largest counts are slow. Not yet checked in a browser.',
+    limits: 'Starts at 256 ropes. Thin ropes pass through each other; the thick-ropes switch makes them collide. No bending stiffness or twist. The largest counts are slow. Not yet checked in a browser.',
   },
   {
     id: 'tablecloth', title: 'Tablecloth pull', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', unlisted: true, dimension: '3D',

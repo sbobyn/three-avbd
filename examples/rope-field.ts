@@ -5,7 +5,10 @@
 // their particle's position (and its two neighbours', for the rope's direction) from the solver's body
 // buffer in the vertex shader (three-avbd/advanced's body layout): nothing is read back to draw. The bar
 // and the balls are two BodyMeshes. The count control rebuilds the World (the old one and its meshes are
-// destroyed first). Not yet checked in a browser: its scene runs headless in
+// destroyed first). The damping slider sets the ropes' velocity damping rate live (ParticleSet.damping); the
+// thick-ropes switch rebuilds with spheres that touch along each rope and collide with each other
+// (World.setSelfCollision), the only build in which ropes stop passing through one another
+// (tests-gpu/rope-field-contact.gpu.test.ts). Not yet checked in a browser: its scene runs headless in
 // tests-gpu/rope-field.gpu.test.ts, and the ribbon's shader has never been compiled by a browser.
 
 import { attribute, cameraPosition, cross, normalize, storage, transformNormalToView, uint, varying } from 'three/tsl';
@@ -13,7 +16,7 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
 import { B_POS, BODY_FLOATS } from '../src/lib/advanced.ts';
-import { BALL, BAR, buildRopeField, COUNTS, countAt, DAMPING, FIELD, GROUND_BEYOND, particleAt, positionOf, PRESETS, ROPE, ROPE_PARTICLES, type RopeField, SLIDER_STEPS, worldOptions } from './rope-field-scene.ts';
+import { BALL, BAR, buildRopeField, COUNTS, countAt, DAMPING, FIELD, GROUND_BEYOND, particleAt, positionOf, PRESETS, ROPE, ROPE_PARTICLES, type RopeField, SLIDER_STEPS, THICK, worldOptions } from './rope-field-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -24,12 +27,13 @@ const presetBox = document.getElementById('presets')!;
 const sweepBox = document.getElementById('sweep') as HTMLInputElement;
 const dampingSlider = document.getElementById('damping') as HTMLInputElement;
 const dampingText = document.getElementById('dampingText') as HTMLOutputElement;
+const thickBox = document.getElementById('thick') as HTMLInputElement;
 const throwButton = document.getElementById('throw') as HTMLButtonElement;
 const startup = startExample(status);
 
 /** Most steps one frame runs (two make a 60 Hz frame): slower frames run the ropes in slow motion. */
 const MAX_STEPS = 2;
-/** A ribbon is drawn this many rope radii wide, so thin ropes stay visible from across the field. */
+/** A thin rope's ribbon is drawn this many rope radii wide, so it stays visible from across the field; a thick rope's is its own width. */
 const RIBBON_WIDTH = 1.6;
 const COLORS: readonly number[] = [0xd9c9a3, 0xc9b182, 0xe6dcc0, 0xbfa26b];
 const fmt = (n: number) => n.toLocaleString('en-US');
@@ -83,7 +87,8 @@ function ribbons(world: World, field: RopeField, material: THREE.MeshStandardNod
   const toCamera = normalize(cameraPosition.sub(own));
   // Across the rope as seen: a rope pointing straight at the camera has no such direction and draws thin
   const across = normalize(cross(at(s.z).sub(at(s.y)), toCamera));
-  material.positionNode = own.add(across.mul(side.mul(RIBBON_WIDTH * ROPE.radius)));
+  // The set's radius: the thin ropes' or the thick ones'
+  material.positionNode = own.add(across.mul(side.mul((field.set.radius === ROPE.radius ? RIBBON_WIDTH : 1) * field.set.radius)));
   material.normalNode = transformNormalToView(normalize(varying(toCamera.add(across.mul(side.mul(0.9))))));
   material.colorNode = attribute('ropeColor', 'vec3');
   material.side = THREE.DoubleSide;
@@ -131,6 +136,9 @@ try {
   let sweeping = true;
   /** The ropes' damping rate (1/s): live on the set, and what the next build starts with. */
   let damping: number = DAMPING.start;
+  /** Thick ropes that collide with each other (THICK), from the next build. */
+  let thick = false;
+  let wantedCount: number = COUNTS.start;
 
   function teardown(run: Run) {
     for (const mesh of run.meshes) {
@@ -148,7 +156,7 @@ try {
     const world = await World.create({ renderer, ...worldOptions(count) });
     if (startup.stopped) { world.destroy(); return; }
     world.maxSubsteps = MAX_STEPS;
-    const field = buildRopeField(world, count, { damping });
+    const field = buildRopeField(world, count, { damping, ...(thick ? THICK : {}) });
     field.sweeping = sweeping;
     const ropeMaterial = new THREE.MeshStandardNodeMaterial({ roughness: 0.9 });
     const materials: THREE.Material[] = [
@@ -186,7 +194,7 @@ try {
 
     holder.run = { world, field, meshes, materials,
       window: { start: performance.now(), frames: 0, steps: 0, cpu: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0, cpuMs: 0 } };
-    caption.textContent = 'The first step builds its shaders and buffers and can take a second. The public World API has no GPU step timer, so the step cost is shown as steps per second and simulation speed (steps × dt ÷ time); update() CPU is encoding and submitting only. Ropes do not collide with each other, have no bending stiffness or twist, and nothing damps their swing.';
+    caption.textContent = 'The first step builds its shaders and buffers and can take a second. The public World API has no GPU step timer, so the step cost is shown as steps per second and simulation speed (steps × dt ÷ time); update() CPU is encoding and submitting only. Thin ropes pass through each other (their particles are too far apart along the rope to stop it); thick ropes collide. Neither has bending stiffness or twist.';
   }
 
   // One rebuild at a time: a request made while one runs replaces the waiting one
@@ -205,7 +213,7 @@ try {
     }
   }
   const request = (count: number) => {
-    wanted = count;
+    wanted = wantedCount = count;
     if (!rebuilding) startup.guard(drain());
   };
 
@@ -243,6 +251,11 @@ try {
     showDamping();
     if (holder.run) holder.run.field.set.damping = damping;
   });
+  thickBox.checked = thick;
+  thickBox.addEventListener('change', () => {
+    thick = thickBox.checked;
+    request(wantedCount);
+  });
   sweepBox.checked = sweeping;
   sweepBox.addEventListener('change', () => {
     sweeping = sweepBox.checked;
@@ -257,14 +270,14 @@ try {
   };
   addEventListener('keydown', onKey);
   startup.own(onKey, callback => removeEventListener('keydown', callback));
-  slider.disabled = sweepBox.disabled = throwButton.disabled = dampingSlider.disabled = false;
+  slider.disabled = sweepBox.disabled = throwButton.disabled = dampingSlider.disabled = thickBox.disabled = false;
   choose(COUNTS.start);
 
   const lines = (run: Run): string => {
     const { field, world, shown } = run;
     const { ropes, segments, particles } = field.counts;
     return [
-      `Ropes:        ${fmt(ropes)} (${fmt(segments)} segments, ${fmt(particles)} particles)`,
+      `Ropes:        ${fmt(ropes)} (${fmt(segments)} segments, ${fmt(particles)} particles)${field.set.radius === ROPE.radius ? '' : ', thick, colliding with each other'}`,
       `Bodies:       the bar${field.sweeping ? '' : ' (stopped)'} and ${field.balls.length} of ${BALL.keep} balls`,
       `Frame time:   ${shown.frameMs.toFixed(1)} ms (${(shown.frameMs > 0 ? 1000 / shown.frameMs : 0).toFixed(0)} fps), drawing included`,
       `Steps/s:      ${shown.stepsPerSecond.toFixed(0)} of ${(1 / world.dt).toFixed(0)}: simulation at ×${shown.speed.toFixed(2)} real time`,

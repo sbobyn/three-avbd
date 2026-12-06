@@ -35,7 +35,7 @@
 //     the bar sweeping and two balls: every particle finite and no overflow.
 
 import assert from 'node:assert/strict';
-import { buildRopeField, COUNTS, crossingSeconds, FIELD, particleAt, pinAt, PRESETS, ROPE, ROPE_LENGTH, ROPE_PARTICLES, type RopeField, worldOptions } from '../examples/rope-field-scene.ts';
+import { buildRopeField, COUNTS, crossingSeconds, FIELD, particleAt, pinAt, PRESETS, ROPE, ROPE_LENGTH, ROPE_PARTICLES, type RopeField, THICK, worldOptions } from '../examples/rope-field-scene.ts';
 import { World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
@@ -180,13 +180,10 @@ for (const [radius, bound] of [[ROPE.radius, 'C2'], [ROPE.segment / 2, 'C3']] as
   });
 }
 
-/** The ropes C3 held for: spheres that touch along the rope, colliding with each other. */
-const THICK = { selfCollision: true, radius: ROPE.segment / 2 } as const;
-
 gpuTest('rope field contact: step time, pairs and colours at every preset with rope-on-rope contact off, on, and on with thick ropes (reported; C4)', async (device) => {
   for (const count of PRESETS) {
     const line: string[] = [];
-    for (const [name, options] of [['off', {}], ['on', { selfCollision: true }], ['thick and on', THICK]] as const) {
+    for (const [name, options] of [['off', {}], ['on', { selfCollision: true }], ['thick and on', THICK]] as const satisfies readonly (readonly [string, object])[]) {
       const world = await World.create({ device, ...worldOptions(count) });
       try {
         const field: RopeField = buildRopeField(world, count, options);

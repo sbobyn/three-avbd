@@ -39,6 +39,8 @@ export const FIELD = { spacing: 0.1, top: 2.4 } as const;
 export const BAR = { radius: 0.08, height: 1.3, margin: 0.3, speed: 1.5, clear: 1.5 } as const;
 /** A thrown ball (radius m, mass kg), its speed (m/s), how many stay in the World and the seconds one lasts. */
 export const BALL = { radius: 0.15, mass: 2, speed: 7, keep: 12, life: 4 } as const;
+/** The page's "thick ropes" switch: spheres that touch along the rope (radius half a segment), colliding with each other. */
+export const THICK: RopeFieldOptions = { selfCollision: true, radius: ROPE.segment / 2 };
 /** How far the ground reaches past the bar's turn along x (m): more than BALL.speed × BALL.life. */
 export const GROUND_BEYOND = 32;
 /** The damping control's range (1/s) and where the page starts (why: docs/FINDINGS.md, 2026-12-06). */
