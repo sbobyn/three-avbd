@@ -141,6 +141,22 @@
 // Predictions (stated before the first run of this part, 2026-12-06):
 //   Z1 `nolam` brings the 99th percentile back inside 1.3-1.6 cm on both surfaces in all 3 runs, none lost.
 //   Z2 `nolam` lets no more capsules through than `plain` at each speed (0, 0, 1).
+//
+// Part `variants6` (2026-12-06, after `variants5`: Z1 missed, `nolam` is `plain` nearly to the digit; Z2 held.) Read in
+// emitStaged's warm start: a contact takes last step's penalty and force by key (the triangle and feature), and "a
+// lone contact follows a lone contact": a manifold of one point takes over the one point of last step's whatever its
+// key, so a capsule rolling from triangle to triangle keeps its ramped penalty. With the pad a manifold has open
+// points beside the touching one, is not lone, and the touching point on a new triangle starts from the penalty
+// floor: soft, so deeper. `deep` removes the open points and makes it lone again, which is why it works.
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts variants6
+//
+//   follow   in a speculative manifold, a touching point with no key match follows last step's touching point
+//            when each step has exactly one (open points not counted). Open points are all kept.
+// The pours and the shots as `variants2`, for `follow`.
+// Predictions (stated before the first run of this part, 2026-12-06):
+//   F1 `follow` brings the 99th percentile to at most 1.67 cm (`deep`'s worst) on both surfaces in all 3 runs, none lost.
+//   F2 `follow` lets no more capsules through than `plain` at each speed (0, 0, 1).
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -387,7 +403,9 @@ if (process.argv[2] === 'variants') {
   console.log(`modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
   process.exit(0);
 }
-if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || process.argv[2] === 'variants4' || process.argv[2] === 'variants5') {
+if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || process.argv[2] === 'variants4' || process.argv[2] === 'variants5' || process.argv[2] === 'variants6') {
+  const six = process.argv[2] === 'variants6';
+  const LONE = '    if (j < 0 && prevCount == 1u && kept == 1u) { j = i32(prevFirst); }\n';
   const three = process.argv[2] === 'variants3', four = process.argv[2] === 'variants4', five = process.argv[2] === 'variants5';
   const OPEN = '    if (speculative && dot(basis[0], d) > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }\n';
   const ROWS = '    addRow(&acc, l0, cross(r, l0), k.pen.x, ev.F.x);\n    addRow(&acc, l1, cross(r, l1), k.pen.y, ev.F.y);\n    addRow(&acc, l2, cross(r, l2), k.pen.z, ev.F.z);\n';
@@ -395,7 +413,7 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
   const FAT = 'capsuleTriangle(p0, d, r + ccdT,';
   const LO = '      if (fresh || ti < lt[best] || (ti == lt[best] && key < lk[best])) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; }\n';
   const HI = '      if (fresh || ti > ht[best] || (ti == ht[best] && key < hk[best])) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; }\n';
-  type Variant = 'off' | 'plain' | 'nofat' | 'deep' | 'third' | 'inert' | 'nolam';
+  type Variant = 'off' | 'plain' | 'nofat' | 'deep' | 'third' | 'inert' | 'nolam' | 'follow';
   const DEEPEST = '      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; }\n';
   const COUNT = '    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT);\n';
   const Q = '      let q = select(lq[i], hq[i], j == 1u);\n', W = '      let w = select(lw[i], hw[i], j == 1u);\n', K = 'select(lk[i], hk[i], j == 1u)';
@@ -404,6 +422,22 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
   const real = gpu.createShaderModule.bind(gpu);
   gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
     let code = d.code;
+    if (variant === 'follow' && code.includes(LONE)) {
+      if (code.split(LONE).length !== 2) throw new Error(`variants6: the lone-contact line is not there once in ${d.label}`);
+      code = code.replace(LONE, LONE +
+        '    if (j < 0 && speculative && dot(basis[0], (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB)) <= 0.0) {\n' +
+        '      var ccdNow = 0u;\n' +
+        '      for (var q = 0u; q < kept; q++) {\n' +
+        '        if (dot(basis[0], bitcast<vec3f>(staging[at + 2u + 2u * q].xyz) - bitcast<vec3f>(staging[at + 3u + 2u * q].xyz)) <= 0.0) { ccdNow += 1u; }\n' +
+        '      }\n' +
+        '      var ccdWas = 0u;\n      var ccdAt = -1;\n' +
+        '      for (var c = prevFirst; c < prevFirst + prevCount; c++) {\n' +
+        '        if (prevContacts[c].c0x <= params.contactMargin) { ccdWas += 1u; ccdAt = i32(c); }\n' +
+        '      }\n' +
+        '      if (ccdNow == 1u && ccdWas == 1u) { j = ccdAt; }\n' +
+        '    }\n');
+      applied[variant] = (applied[variant] ?? 0) + 1;
+    }
     if (variant === 'nolam' && code.includes(OPEN)) {
       if (code.split(OPEN).length !== 2) throw new Error(`variants5: the open contact's line is not there once in ${d.label}`);
       code = code.replace(OPEN, OPEN + '    if (speculative && dot(basis[0], d) > 0.0) { lam = vec3f(0.0); }\n');
@@ -457,7 +491,7 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
       world.destroy();
     }
   };
-  for (const v of (five ? ['nolam'] : four ? ['inert'] : three ? ['plain', 'third'] : ['off', 'plain', 'nofat', 'deep']) as Variant[]) {
+  for (const v of (six ? ['follow'] : five ? ['nolam'] : four ? ['inert'] : three ? ['plain', 'third'] : ['off', 'plain', 'nofat', 'deep']) as Variant[]) {
     variant = v;
     const extra: Partial<WorldOptions> = v === 'off' ? {} : { ccd: true };
     const through: string[] = [];
