@@ -210,6 +210,27 @@
 //      18 / 3, 2002 14 / 8); the option's largest every-step sample above the default's in 3 of 12 windows.
 //   3. Held: per-body median |v| 0.12-0.13 mm/s with the option against 0.69-0.72 by default, and the 95th percentile
 //      lower, in all 12 windows; top 5 share 97% in 600-1,200 at seed 2000; the total without them lower in all 12.
+//
+// Added 2026-12-06 (STE-3767, the owner's question whether the option can be the default): `tables2`, the single-table
+// measurement again with a later window. Bound 6 above stays on record as written: MISSED, 0 of 8; this does not
+// replace it, and its window (from step 600) is not moved. Stated before `tables2` first ran (the commit that adds it
+// precedes its run):
+//
+// tables2: the same pick and the same alone World (12 tables on the pour's terrain from their step-600 poses, both
+//   rules), run to step 4,800 instead of 2,400, positions every 100 steps.
+//   Stopped, the criterion: a table has stopped at the first step (a multiple of 100) from which every later 100-step
+//   chunk's net move, to step 4,800, is at most 0.1 mm (1 µm a step on average, a tenth of the default rule's 10 µm).
+//   The window: steps 2,400-4,800, four windows of 600. Why 2,400: `trace` read the five tables that hold (260, 1754,
+//   530, 1112, 998) at 0.02-0.15 mm net per 100 steps over 1,700-1,800 and falling (7.6-155× over 600-1,800), so the
+//   slowest two (260 at 0.15, 998 at 0.08) should be under 0.1 a few hundred steps later; 2,400 leaves 600 steps
+//   beyond 1,800 and is the end of what has been seen, so nothing in the window has been looked at.
+//   Bound (mine, for those five only): with the option each has stopped by step 2,400 by the criterion, and moves at
+//   most 0.5 mm in each of the four windows; by default each moves at least 3 mm in each of them (it read 5-24 mm a
+//   window over 1,800-2,400).
+//   Logged, no bound: 1166, 224, 1244 and the four controls. Predicted: 1166 has not stopped by 4,800 with the option
+//   (its rocking cycle); 1244 stops between 2,400 and 4,800 (1.65 mm over 1,800-2,400 and falling); 224 has not (it
+//   started moving again at 1,800); the controls have stopped by 2,400 with the option.
+//   Check: the first four windows reproduce `tables` to 0.01 mm, or the difference is reported.
 
 import { buildCompounds, COUNTS, DROP, groundHeight, groundHeights, JITTER, KINDS, MIX, PILE, PITCH, pileLayout, TERRAIN, worldOptions } from '../examples/compounds-scene.ts';
 import { B_POS, B_ROT, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, STICK_BIT } from '../src/avbd3d/gpu/layout.ts';
@@ -817,3 +838,54 @@ if (want('seeds')) {
     await energy('stickByForce', seed, { stickByForce: true });
   }
 }
+
+// ---- tables2 (2026-12-06; stated in the header before its run) ------------------------------------------------------------
+
+if (want('tables2') && parts.includes('tables2')) {
+  const END = 4800, CHUNK = 100;
+  const { picked, controls } = await pick();
+  const list = [...picked, ...controls];
+  const runAlone = async (on: boolean): Promise<V[][]> => {
+    const w = await World.create({ device: gpu, ...worldOptions(pileLayout(COUNTS.start)), maxBodies: list.length + 1, ...option(on) });
+    try {
+      const n = TERRAIN.samples;
+      w.addHeightfield({ heights: groundHeights(), rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction });
+      const bodies = list.map((r, k) => {
+        const b = w.addCompound({ parts: [...KINDS.table], position: [0, 40 + 3 * k, 0], ...PILE })!;
+        b.reset({ position: r.p as [number, number, number], rotation: r.q as Quat, velocity: [0, 0, 0], angularVelocity: [0, 0, 0] });
+        return b;
+      });
+      const at: V[][] = [positions(bodies)];
+      await run(w, 1, END, async (step) => { if (step % CHUNK === 0) at.push(positions(bodies)); });
+      console.log(`  (${label(on)}: ${await held(w)})`);
+      return at;
+    } finally {
+      w.destroy();
+    }
+  };
+  const runsAt = [await runAlone(false), await runAlone(true)];
+  const five = new Set([260, 1754, 530, 1112, 998]);
+  let ok = 0;
+  console.log('tables2, alone on the pour\'s terrain to step 4,800; |d| per 600-step window (mm), windows 0-600 … 4,200-4,800; stopped by the criterion (every later 100-step net move ≤ 0.1 mm):');
+  list.forEach((r, k) => {
+    const out = runsAt.map((at) => {
+      const chunks = at.slice(1).map((p, c) => len(sub(p[k], at[c][k])));
+      let stopped = chunks.length;
+      while (stopped > 0 && chunks[stopped - 1] <= 1e-4) stopped--;
+      const windows = Array.from({ length: END / WIN }, (_, i) => len(sub(at[(i + 1) * 6][k], at[i * 6][k])));
+      return { windows, stopped: stopped * CHUNK, last: Math.max(...chunks.slice(-24)) };
+    });
+    const [d, o] = out;
+    let verdict = '';
+    if (five.has(r.i)) {
+      const held5 = o.stopped <= 2400 && o.windows.slice(4).every((x) => x <= 5e-4) && d.windows.slice(4).every((x) => x >= 3e-3);
+      if (held5) ok++;
+      verdict = held5 ? ' [bound held]' : ' [bound MISSED]';
+    }
+    const st = (x: { stopped: number }) => (x.stopped >= END ? 'not by 4,800' : `step ${x.stopped}`);
+    console.log(`  ${k < picked.length ? 'picked' : 'control'} table ${r.i}: default ${d.windows.map((x) => mm(x)).join(', ')} (stopped: ${st(d)}; largest 100-step move over 2,400-4,800 ${mm(d.last, 3)}); stickByForce ${o.windows.map((x) => mm(x)).join(', ')} (stopped: ${st(o)}; largest 100-step move over 2,400-4,800 ${mm(o.last, 3)})${verdict}`);
+  });
+  console.log(`tables2 bound (the five that hold): ${ok} of 5 stopped by 2,400 with the option, at most 0.5 mm in each window after, and at least 3 mm a window by default: ${ok === 5 ? 'held' : 'MISSED'}`);
+}
+
+process.exit(0);
