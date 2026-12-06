@@ -384,6 +384,11 @@ flowchart TD
   solver would use; its integrate layout gains adjacency (5) and manifolds (8), read-only (four storage buffers), and
   its group is made per contact parity in `SolveStage3D.bind`. Without it every module, layout and group is unchanged
   ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)).
+  Since STE-3773 (2026-12-06, source `main` at `6b2fbc1` plus the `ste-3773-start-at-rest` branch) World
+  `startAtRest: 'rigid'` (`GpuSolverOptions.startAtRestRigidOnly`) likewise makes the `warmStartBodies` pipeline alone
+  from a module of its own, [`wgsl-rest-start.ts`](../src/avbd3d/gpu/wgsl-rest-start.ts)'s rewrite of its slow test
+  (the line before the rest test, so the two rewrites compose into one module); layout and group are the default's.
+  Without it every module, layout and group is unchanged ([Start at rest](#start-at-rest-world-option--2026-12-06-ste-3773)).
   Since STE-3748 (2026-12-04, source `main` at `fcccd86` plus the `ste-3748-rotating-compaction` branch) an opt-in
   `rotatingCompaction` compiles the topology module with colour compaction's priority re-hashed by the step number
   (`makeTopologyWGSL`'s eighth argument) and keeps the colour adaptation at 8 Jones-Plassmann rounds or more; without
@@ -1224,6 +1229,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
+| `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
 | `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). Added 2026-12-06: `stickSlipLimitWGSL`, the opt-in `stickSlipLimit` beside it (the bit is also cleared when the anchors are that far apart along the plane; one line of the dual; `tests/stick-slip-limit.test.ts`, `tests-gpu/stick-slip-limit.gpu.test.ts`). |
@@ -2064,6 +2070,39 @@ times): Wall smash 2k 2.439 → 2.475 ms a step (+1.5 %; GPU solve 1.704 → 1.8
 existing rare elbow-limit burst in the 200 box ragdolls on stairs (a body at rest reaching 20 to 100
 rad/s in one step) occurred in 3 of 11 trajectories, against 1 of 11 without. FINDINGS gives the
 recommendation on the World default and the pinned tests a change of default would touch.
+
+### Start at rest (World option) — 2026-12-06, STE-3773
+
+```ts
+const world = await World.create({ device, maxBodies, maxParticles, startAtRest: 'rigid' }); // or false; default true
+// on the solver: new GpuSolver3D(device, ref, { startAtRestRigidOnly: true }), fixed at construction;
+// false is solver.params.startAtRest = false, read each step
+```
+
+Source: `main` at `6b2fbc1` plus the `ste-3773-start-at-rest` branch; measured headless on an M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-06 "Start at rest holds a soft body up"). The rest start (Stage 8m) starts a dynamic
+body slower than `REST_SPEED` (0.1 m/s) from its step-start pose, which keeps tall rigid stacks from pumping at few
+iterations. Particles are bodies to it, and it holds a soft body up: a particle held by stiff elements moves only a
+small share of the way to its inertial target in one sweep, so from its step-start position a tet body gains a
+fraction of g·dt² a step, stays under 0.1 m/s, and is started at rest again.
+
+| `startAtRest` | Rigid bodies | Particles | What is compiled |
+|---|---|---|---|
+| `true` (default, or absent) | rule on | rule on | exactly what the World compiled before |
+| `'rigid'` | rule on | never started at rest | `warmStartBodies` alone from its own module (one line rewritten, a named line that fails loudly if moved); same layout and group |
+| `false` | rule off | rule off | the default's modules; `world.solver.params.startAtRest` is false |
+
+- **Measured** (`tests-gpu/rest-start.gpu.test.ts`, `scripts/rest-start.ts`). The NeDO cantilever at 100:1 hangs
+  430.1 mm over 5 to 6 s with `'rigid'` and with `false` (the two agree to the bit; CPU reference 444.4 mm) and 62.1 mm
+  with `true`. A 1e5 Pa jelly cube released from rest has dropped 0.993 of ½gt² at 0.5 s with `'rigid'`, 0.887 with
+  `true`. A cloth sheet falls the same in every mode (1.016). A stack of six boxes steps identically with `'rigid'`
+  and the default (largest difference 0 m).
+- **Not fixed by it.** A stiff tet body released from rest falls slowly in every mode: a 1e7 Pa cube has dropped
+  0.17 of ½gt² at 0.5 s with `'rigid'` or `false` (0.0003 with `true`). The warm start's share of gravity begins at
+  zero and grows only by what each solve achieves (FINDINGS, same entry).
+- `'rigid'` composes with `startAtRestMovingSupport` (one `warmStartBodies` module with both rewrites). It is GPU
+  only: the CPU reference has no `startAtRest`. `'rigid'` is refused with custom solve shaders at the solver.
+- The default is unchanged. FINDINGS lists what a change of default would touch.
 
 ### Moving support (opt-in) — 2026-12-05, STE-3761
 
@@ -3122,8 +3161,9 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   default settings a body riding a platform that reverses can be left behind: once it is slower than 0.1 m/s it keeps
   its speed while the platform turns away, and slides off. In the measured scene (`scripts/rider-reversal.ts`) 40
   iterations (`WorldOptions.iterations` or `world.iterations`), or `startAtRest` off, avoids it; what either costs
-  elsewhere is not measured. `startAtRest` is not a World option: it is reached only as
-  `world.solver.params.startAtRest` (GpuSolver3D's parameter, on by default, read each step). Since 2026-12-05
+  elsewhere is not measured. Until 2026-12-06 `startAtRest` was not a World option and was reached only as
+  `world.solver.params.startAtRest` (GpuSolver3D's parameter, on by default, read each step); since STE-3773 it is
+  `WorldOptions.startAtRest` ([Start at rest](#start-at-rest-world-option--2026-12-06-ste-3773)). Since 2026-12-05
   (STE-3761, branch `ste-3761-moving-support`) `WorldOptions.startAtRestMovingSupport: true` avoids it with
   `startAtRest` kept on: a body touching a fixed body that moves this step is not started at rest, and the same rider
   stays within 0.0856 m of a Coulomb block, as with `startAtRest` off; still scenes are byte-identical and the 110k
