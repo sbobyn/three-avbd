@@ -240,6 +240,20 @@
 //              option run was under 1 mm from the brick it lands on at the end of the step before (gap as in brick4).
 //              If (a) holds but the limit's runs have odd ones out as often as the option's, the limit works after
 //              the catch, not before it, and that is where to look next.
+//
+// `brick5` outcome (2026-12-06, GPU, load 22-47). Landings caught / tunnelled / between, over runs 0-4:
+//   default                  52/20/63 in four runs, 53/20/62 in run 2; no odd one out; none thrown.
+//   stickByForce             run 0 and 4: 51/21/63, odd one out slot 112 (step 61, gap before 0.289 and 0.288 mm), one
+//                            brick thrown 53-54 mm; runs 1 and 3: 50/20/65, no odd one out by this criterion, six bricks
+//                            thrown, largest 228 and 227 mm; run 2: 52/20/63, none thrown.
+//   stickByForce, 3 mm limit 52/20/63 in all five; no odd one out; none thrown.
+// (a) held at its bound, 13 of 15: the two runs that miss are the option's two largest throws, whose landings differ
+// from the default's by two bricks "between" (40-100 mm) that the caught/tunnelled criterion does not flag. (b) "at
+// least one odd one out in at least 4 of the option's 5": MISSED (2 of 5); the default's and the limit's none: held.
+// (c) held for the two there are. What the counts show beyond the predictions: all four thrown runs have a landing
+// pattern different from 52/20/63, and every run with that pattern (11 of 15) throws nothing; the 3 mm limit gives the
+// default's pattern in all five runs, so it acts before the catch (it keeps the rows standing as the default's do while
+// they land), not after it.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
