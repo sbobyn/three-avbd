@@ -2,6 +2,151 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Deep landings between moving bodies: the depth is made in one contact-free step (up to closing speed × dt, 159 mm at 10 m/s) and then held for 260–340 steps; no solver setting but dt changes it; 546 of 1,000 Pyramid brick landings start over 50 mm deep; a design note recommends `ccd`'s speculative contacts for dynamic pairs (STE-3760, measurement and design, no solver change)
+
+`scripts/dynamic-landings.ts` (parts `drop`, `stack`, `margin`, `first`, `scenes`), definitions and predictions
+committed before each run, outcomes in the script's header. Headless Dawn on the M4 Max (`apple · metal-3`), other
+workers on the machine (load 4–27); poses and contact lists only, no timings. **Nothing here is about an M1 or a GTX
+1080.** No `src/` change.
+
+**The controlled case.** World defaults (dt 1/60, 10 iterations, margin 10 mm). A Pyramid brick (1 × 0.5 × 1 m, 0.5 m
+thick) rests on a fixed floor; the same brick is added level above it moving down at v, at 8 phases of the step.
+Overlap is geometric (10 mm at rest). *First*: the overlap when the pair's first contact exists. *Max*: the largest
+after. *Recover*: steps until within 5 mm of rest for good. Mass ratio 1, the worst of 8 phases:
+
+| v (m/s) | v·dt (mm) | first, mean / largest (mm) | max (mm) | recover, median / worst (steps) | rebound (m/s) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 16.7 | 11.1 / 18.3 | 18.3 | 0 / 51 | 0.00 |
+| 2 | 33.3 | 19.4 / 34.0 | 34.0 | 83 / 156 | 0.01 |
+| 5 | 83.3 | 44.4 / 80.8 | 80.8 | 205 / 263 | 0.04 |
+| 10 | 166.7 | 86.1 / 159.0 | 159.0 | 283 / 338 | 0.08 |
+| 15 | 250.0 | 127.7 / 237.1 | 237.1 | 325 / 378 | 0.36 |
+| 20 | 333.3 | 169.4 / 315.2 | 315.2 | 350 / 405 | 0.63 |
+| 30 | 500.0 | 252.7 / 471.5 | 471.5 | 365 / 432 | 1.27 |
+
+- **The depth is kinematic.** A contact is made only where shapes overlap at the step start, so the pair's first
+  contact finds whatever one free step made: evenly from 0 to v·dt by phase. The largest over 8 phases is 0.94–1.10 ×
+  v·dt at every speed.
+- **The first contact step stops the mover and holds the depth; it does not undo it.** Max equals first (predicted
+  1.0–2.5 × v·dt with more sinking: MISSED). Kinetic energy after is at most 0.2% of the incoming.
+- **Recovery is α's 1% a step**: 338 steps (5.6 s) at 10 m/s. For that time the brick stands inside the one below.
+- **Mass ratio does not matter**: m_A / m_B of 0.1, 1 and 10 give the same first to 0.0 mm; ratio 10 is 1.5 mm deeper
+  at 10 m/s and drives the target 2.6 mm into the floor ("deeper by 30% of v·dt": MISSED).
+- **A stack of 5** reads as the single target at ratio 1 (159.0 mm at 10 m/s). A brick 10 times heavier is a little
+  deeper (167.1 mm), rebounds at 0.56–3.58 m/s with 3–7% of its energy, and the stack's own neighbours overlap up to
+  52 mm. No brick moves 0.1 mm sideways.
+- **The contact margin does not matter**: first is unchanged to 0.1 mm at margins of 2.5, 5, 10, 20 and 50 mm (the
+  margin enters C0 only). The prediction's second clause, on max less the margin, was badly posed and MISSED as
+  written.
+- **Controls.** The same drop on a FIXED brick reads the same without `ccd`. With `ccd: true` it stops at 10.0–10.6
+  mm from 5 m/s up (its 4.8 m/s), recovered at once, no rebound. On the dynamic brick `ccd: true` changes nothing: the
+  pair is not covered.
+
+**One change at a time** (`first`; 5 and 10 m/s, ratio 1; ratio 10 reads alike):
+
+| change | first, largest (mm) | max (mm) | recover, worst (steps) | rebound (m/s) |
+| --- | --- | --- | --- | --- |
+| default | 80.8 / 159.0 | 80.8 / 159.0 | 263 / 338 | 0.04 / 0.08 |
+| 20 or 40 iterations | same | same | 263 / 337 | 0.04 / 0.09 |
+| dt 1/120 | 39.7 / 78.8 | 39.7 / 78.8 | 177 / 260 | 0.03 / 0.12 |
+| dt 1/240 | 19.7 / 39.2 | 19.7 / 39.2 | 64 / 173 | 0.02 / 0.19 |
+| `frictionPenaltyReset`, `stepStartArms` | same | same | same | same |
+| `massPenalty` off | 80.9 / 159.0 | 80.9 / 159.0 | 263 / 337 | 0.04 / 0.08 |
+| betaLin × 10, × 100 | same | same | 262 / 325–331 | 0.04 / 0.26–0.36 |
+| `deepContacts` { 0.9, 0.05, 1 } | same | same | 244 / 257 | 0.11 / 0.58 |
+| alpha 0.9 | same | same | 25 / 31 | 0.31 / 0.81 |
+
+So the soft first step of a late contact (STE-3763's ramp) is **not** the cause of the depth: the start of the
+penalty, its ramp, the iteration count and the friction reset change neither first nor max. Only a shorter step
+does, in proportion. A faster recovery (alpha 0.9) removes the long hold and pays for it with a rebound of 0.3–0.8
+m/s. Missed: "20 / 40 iterations help where 10 leave more", "`massPenalty` off deeper by over 20% of v·dt" (0.1 mm;
+6.2 mm at ratio 10), "`deepContacts` recovers over 5× sooner".
+
+**How common, where it matters** (`scenes`). A *landing* is a pair of bodies new to the contact list (in none of the
+10 steps before) whose centres close along the normal at 1 m/s or more. A point's depth is the separation of its two
+anchors along the normal; FIRST is the largest at the poses before the pair's first contact step, MAX the largest over
+the next 10 steps, both past rest (less the 10 mm margin). Each scene at its own settings, dt 1/60.
+
+| scene | pairs | landings | closing speed, median / 95% / largest (m/s) | FIRST over 20 / 50 / 100 mm, per 1,000 | MAX over 20 / 50 / 100 mm, per 1,000 | largest FIRST / MAX (mm) |
+| --- | --- | --- | --- | --- | --- | --- |
+| GPU Pyramid, 300 steps | dynamic-dynamic | 240 | 7.28 / 11.00 / 12.19 | 875 / 546 / 125 | 875 / 525 / 125 | 168 / 167 |
+| Box Pile (4k), 300 steps | dynamic-dynamic | 13,270 | 2.92 / 10.51 / 15.11 | 416 / 188 / 57 | 552 / 310 / 130 | 241 / 403 |
+| | dynamic-fixed | 920 | 4.17 / 7.95 / 12.20 | 467 / 147 / 22 | 665 / 253 / 35 | 178 / 181 |
+| compounds pour, 2,000 (the page), 600 steps | dynamic-dynamic | 947 | 4.06 / 6.93 / 7.39 | 496 / 196 / 4 | 531 / 207 / 13 | 118 / 141 |
+| | dynamic-fixed | 1,907 | 4.63 / 7.21 / 7.50 | 581 / 246 / 16 | 699 / 254 / 15 | 132 / 137 |
+| ragdoll pile, 200 (the page), 600 steps | dynamic-dynamic | 527 | 1.42 / 2.54 / 3.71 | 44 / 0 / 0 | 70 / 0 / 0 | 37 / 39 |
+| | dynamic-fixed | 1,803 | 2.35 / 3.75 / 4.25 | 204 / 13 / 0 | 428 / 35 / 0 | 77 / 79 |
+
+- **The Pyramid is the worst case**: every brick above the first row lands on two dynamic bricks at 2.6–12 m/s; over
+  half of those landings start more than 50 mm deep and one in eight more than 100 mm (a brick is 500 mm thick).
+- **Box Pile**: one landing in five starts over 50 mm deep; and unlike the single drop the depth grows after first
+  contact (MAX over 100 mm in 130 per 1,000 against 57: "at most 1.5×" MISSED), to 403 mm.
+- **Compounds**: one in five over 50 mm, almost none over 100 mm; landings on the ground are as deep as landings on
+  each other (the page runs without `ccd`).
+- **Ragdolls**: none over 50 mm between limbs; they meet at 1.4 m/s.
+- FIRST is within closing speed × dt + 5 mm in 92.6–100% of landings in every scene: the controlled case's rule.
+- **The readout's control missed on two scenes as written.** The median depth of points of pairs 60 or more steps
+  old was to be 8–12 mm: Pyramid 12.13, Box Pile 7.81, compounds 9.52, ragdolls 9.95. By the rule fixed before the
+  run the Pyramid's and Box Pile's rows are "not measured by this readout"; they are recorded here beside that
+  statement for the lead to rule on. The thing the control was written to catch, compound and capsule anchors not
+  following the boxes' convention, is the part that held.
+- A sleeping body reads as fixed, so with sleep on a landing on a sleeper counts as dynamic-fixed.
+- Missed besides: Box Pile's closing speed (median 2.92 m/s against a predicted 6–12) and its counts (188 and 57
+  against over 500 and over 250); ragdolls over 20 mm (44 against 100–400).
+
+**What this says about `stickByForce` on the Pyramid** (2026-12-06, "Why `stickByForce` throws"). A brick's landing
+depth is its phase: anything from 0 to 168 mm, decided by where in the step it met the row below. Bricks of one row
+therefore stand at different heights for five seconds, and a stick rule that holds what it touches holds them
+there. The remedy is at the landing, not in the stick rule.
+
+### Design note: what to do about it
+
+| option | what it does to first | to recovery | cost and risk |
+| --- | --- | --- | --- |
+| (a) speculative contacts for dynamic pairs | removes it: the fixed control stops at 10.0–10.6 mm at 5–30 m/s | nothing left to recover | more pairs and contacts while bodies close fast; a wider cell walk for fast bodies; the open rows carry stiffness without force |
+| (b) a clamp or a stiffer / pre-warmed first contact | none (measured: penalty start, ramp, iterations, friction reset all 0.0–0.1 mm) | alpha 0.9: 25–31 steps, with a 0.3–0.8 m/s rebound | cheap; trades depth for energy; cannot touch the phase lottery |
+| (c) substeps | in proportion to dt (1/240 at 10 m/s still 39 mm) | in proportion | the whole step again per substep, for every body or a per-island mechanism that does not exist |
+| (d) upstream | the reference as ported here (`src/avbd3d/ref`) makes contacts only on overlap (`collide.ts`), with the 10 mm margin against flicker and α against a deep contact's energy; it has no continuous collision | | none to adopt |
+
+**(a) is the one to build**, as an opt-in beside `ccd`, because only it changes what was measured: the depth exists
+before the solver sees the pair.
+
+*What the fixed-geometry machinery already provides* ([`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts)): the pad
+(`ccdPad`, the sweep's length plus the turn); the broadphase tests grown by it and the cell walk along a sweep
+(`ccdReach`, at most 2 more cells each way); the narrowphase colliding one shape grown by the pad and moving its
+points back to the surface; the open row, c0x = (gap + margin) / (1 − α), which carries no force until the step
+closes the gap; no stick anchors on a padded pair; the impact step's push not carried on (`CCD_IMPACT_BIT`); the
+sweep test that keeps a body passing an edge from being stopped (`ccdSweepHits`). And since STE-3734 every one of
+those reads the *other* body's velocity and spin (`ccdSurface`, written for a moving fixed body): the sweep is
+already relative.
+
+*What a dynamic pair adds.*
+- **Who is padded.** `ccdPad` returns 0 for a dynamic partner in both modules; that test goes, for built-in shapes
+  (boxes, sails, spheres, capsules, hulls). In the narrowphase one body of the pair must be the mover (one shape
+  grows): the higher index.
+- **Pad size.** The relative sweep, |Δv|·dt, plus 2·|g|·dt²: `ccdSweepTo` gives the mover gravity's share and the
+  partner none, which is short by up to that when the partner is the one falling. At 10 m/s and 1/60 the pad is
+  167 + 5 mm.
+- **Who finds the pair.** A same-level dynamic pair is emitted by its higher index, whose cell walk follows its own
+  sweep. A resting body of a higher index does not walk towards a fast one arriving: the lower index, whose swept
+  walk did find it, must emit the pair when the owner's walk does not reach.
+- **Extra pairs and contact records.** One manifold per closing pair, one step early (up to 8 points for boxes).
+  On the Pyramid at most 2 per landing brick; in a pile, every pair closing above the `ccd` speed whose sweep meets
+  the partner's box. To be measured (pairs wanted, contacts, the pair buffer: the 2026-12-06 capacity section).
+- **Colouring.** A speculative manifold is a constraint between two dynamic bodies one step before they touch, so
+  the graph gains that edge one step early; the count of colours in a pile should not change, the landing front's
+  may. To be measured.
+- **Not covered by this slice**: compounds and meshes (the geometry path has its own pads, against fixed pieces
+  only), hull against hull (neither can grow), a coarse-level mover onto a fine-level body, two fast bodies neither
+  of whose own sweeps reaches the other's cell, the turn check.
+- **Risks to measure**: speculative rows add penalty stiffness without force (the 2026-12-05 design note); a pair
+  sliding or spinning against each other above the `ccd` speed loses its stick anchors and its warm start every
+  step, as a body sliding on the floor under `ccd` does today; `ccd: true`'s speed (4.8 m/s at 1/60) leaves landings
+  under it at up to 80 mm, so the Pyramid's first rows (2.6–4.5 m/s) need a lower `minSpeed`.
+
+(b) is worth keeping in mind only as recovery for what (a) does not cover; its rebound says not as a default. (c)
+is not proposed.
+
 ## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 51 tests that pin the old default, the serial path or exact equality over pending bodies now ask for `'serial'`, pins unchanged; the gate is green 5 times in 5 (STE-3768, default change)
 
 **Default change.** Roll back by reverting this commit or by passing `clashFallback: 'serial'`.
