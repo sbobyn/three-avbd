@@ -47,6 +47,27 @@ scene any stick by force during the landing sequence re-draws which brick is cau
 touch. No stick rule is proposed. What both rules share is the landing itself: bricks meeting at
 10 m/s tunnel 130–180 mm (`ccd` does not cover two dynamic bodies).
 
+**The 1 and 2 mm slip limits on the 3 mm list** (`limits`; the commands are in the script header).
+
+| readout | default | option | 3 mm | 2 mm | 1 mm |
+| --- | --- | --- | --- | --- | --- |
+| Pyramid, thrown runs of 20 | 0 | 14 | 2 | 7 | 9 |
+| reference Bridge, late departures of 20 | 0 | 14 | 3 | 2 | 1 |
+| GPU Bridge, runs of 5 with a body over 2.6 m/s | 0 | 4 | 1 | 1 | 2 |
+| `basic`, runs of 5 with a body over 0.5 m/s | 0 | 1 | 0 | 0 | 2 |
+| tables 260, 1754, 530, 1112 stopped by step 2,400 | 0 | 4 | 4 | 1 | 0 |
+| compounds, movers / largest sample (J), one run | 538 / 76 | 112 / 976 | 128 / 110 | 167 / 93 | 304 / 333 |
+| scenes WORSE / BETTER, single runs | | 3 / 5 | 4 / 2 | 4 / 1 | 3 / 3 |
+
+The GPU Bridge's deck swings at 2.45–2.57 m/s by default in every run, so its bound "none over
+1 m/s by default" MISSED and the row reads against 2.6 m/s. Mona Lisa Tower (5 runs a rule, energy
+median over steps 300–900): default 10.2–18.9 J, the option 14.8–30.2, 3 mm 13.3–22.7; the ranges
+overlap, so #386's single-run 7.62 / 12.7 / 25.5 J did not separate the rules; nothing lost under
+any. Friction is the option's to the digit at both limits. Also missed: "none thrown at 2 and
+1 mm" (Pyramid), "the four tables stop at 2 mm", "`basic` under 0.5 m/s at 1 mm". A smaller limit
+gives up the tables' hold (the option's gain) without buying back the Pyramid. `basic` has no
+reference build, so its ensemble is the GPU's only.
+
 **The fresh flat push** (`push`, `push2`; the default rule, the two rules agree to the digit). A
 0.3 m box, μ 0.5, 2 m/s, 10 iterations, 1/60 s; Coulomb 407.7 mm.
 

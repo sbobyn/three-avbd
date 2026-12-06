@@ -377,6 +377,32 @@
 // any value that is not the draw: even stick by force confined to contacts under 2 mm deep throws once in 20. The rule
 // is WITHDRAWN: `stickDepthLimit` existed in commit 3689220 only (src/avbd3d/gpu/wgsl-stick-by-force.ts stickDepthLimitWGSL
 // and the reference's Solver.stickDepthLimit) and the commit after it restores src to main's; `brick7` runs only there.
+//
+// `limits` outcome (2026-12-06, GPU and reference, load 12-56).
+//   Pyramid ensemble (5 runs): a brick over 40 mm in 0 by default, 0 at 3 mm, 1 at 2 mm (226 mm), 3 at 1 mm: "none at
+//     2 mm and at 1 mm": MISSED (brick6 has the 20-run counts).
+//   Reference Bridge at 2 mm: a late departure in 2 of 20: "at most 3": held.
+//   GPU Bridge: the default's fastest body over 300-900 is 2.45-2.57 m/s in all five runs (the deck swings): "by default
+//     none over 1 m/s": MISSED, so the reading is against 2.6 m/s: the option 8.4, 11.7, 5.7, 2.4, 6.5 m/s (4 of 5 over);
+//     10 mm 2 of 5 (6.7, 8.6); 3 mm 1 (4.3); 2 mm 1 (3.1); 1 mm 2 (6.7, 6.9). Nothing lost, 88 movers throughout.
+//   basic: fastest body over 0.5 m/s in 0 of 5 at 2 mm (largest 0.20) and 2 of 5 at 1 mm (2.6, 2.7 m/s): "none at 2 mm
+//     and 1 mm": MISSED at 1 mm (3 mm: 0.40 in one run; the default 0.012-0.019).
+//   Mona Lisa Tower: KE median over 300-900 per run: default 10.2-18.9 J, the option 14.8-30.2, 10 mm 14.3-22.1, 3 mm
+//     13.3-22.7; "each rule spans over 2×": MISSED for all but the option (1.9×, 2.0×, 1.5×, 1.7×); "every range
+//     overlaps the default's": held. Movers 27,486-28,295 by default and at 1 mm, 22,874-25,475 with the option and
+//     at 10, 3 and 2 mm. Nothing lost.
+//   compounds: the 10 µm nudge changes nothing there (the five runs of a rule agree to the digit), so one run a rule:
+//     largest sample 76, 110, 93, 333 J and movers 538, 128, 167, 304 for the default, 3, 2, 1 mm. ragdoll-cloth: the
+//     3, 2 and 1 mm rows agree to the digit shown, not explained.
+//   tables2: of the four that stop at 3 mm (260, 1754, 530, 1112), stopped by 2,400 at 2 mm: 260 only (530 and 1112 at
+//     4,700 and 4,600, 1754 not by 4,800): "the four stop at 2 mm": MISSED. At 1 mm none of the four stops by 4,800:
+//     "at least one does not": held. The hold on the tipped tables goes as the limit falls.
+//   friction: 26.45° holds (−0.018 mm over 300-600) and the rested flat stop is the option's to the digit (515.154 mm)
+//     at both: held.
+//   scenes (single runs, step-600 rule): 2 mm 4 WORSE (Soft Body, Box Pile (4k), Mona Lisa Tower, ragdoll-cloth), 1
+//     BETTER (flag-pole); 1 mm 3 WORSE (Soft Body, Mona Lisa Tower, ragdoll-cloth), 3 BETTER (Breakable Wall, Box Pile
+//     (4k), showcase-scale). "No more WORSE than 3 mm's 4": held at both; "no fewer BETTER than 2": MISSED at 2 mm. The
+//     single-run Pyramid: 25.3 mm at 2 mm; at 1 mm slot 113 is thrown 204 mm.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
