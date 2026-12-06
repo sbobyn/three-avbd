@@ -340,6 +340,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 2,000 boxes. Continuous collision treats a moving mesh as still, so a pan moving faster than about a box a step would pass through boxes; these move under 0.08 m a step. On a flat turntable 54 of 10,000 slid off the edge; the dish\'s rim keeps them. Not yet checked in a browser.',
   },
   {
+    id: 'cooked-props', title: 'Cooked props', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Rocks, brackets, rings, cups and five more meshes made in code, each given a box, sphere, capsule or hull collider by three-avbd/cook, and 250 to 10,000 of them poured into a yard.',
+    href: './cooked-props.html', source: 'examples/cooked-props.ts', thumb: 'cooked-props.svg', thumbKind: 'illustration',
+    thumbAlt: 'Grey rocks, orange brackets, blue rings and green cups heaped in a walled yard, some drawn with their wireframe hull colliders',
+    limits: 'Starts at 2,000 props. One convex collider each: a ring\'s hole and a cup\'s hollow are filled (a hull holds 1.2 and 3.6 times the mesh\'s volume), so nothing threads or nests. Capsules and hulls cannot share a World, so a capsule level applies to every model. Mass comes from the mesh but the body sits at the collider\'s centre. Not yet checked in a browser.',
+  },
+  {
     id: 'flag-field', title: 'Flag field', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Flags on poles in gusty wind, 1 to 1,024 of them: one cloth with aerodynamic triangles pushed by World.wind, a 2% strain limit, drawn straight from the solver.',
     href: './flag-field.html', source: 'examples/flag-field.ts', thumb: 'flag-field.svg', thumbKind: 'illustration',
