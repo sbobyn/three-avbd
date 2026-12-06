@@ -221,6 +221,24 @@
 //      mechanism stays unisolated.
 //   H2 `far` alone stays at `plain`'s (at least 1.9 cm in all runs): the touching point is still displaced.
 //   H3 `third+inert` and `third+nolam` are no better than `third` (at least 1.8 cm in all runs).
+// Outcome (2026-12-06, the first run): H1 MISSED. `third+follow` 1.82-2.06, `third+far` 1.90-2.23, and no other
+// composition under 1.79. Open points that cannot push, beside a kept touching point, cost as much as open points
+// that can. H2 held (`far` 1.90-2.12). H3: `third+nolam` held (1.82-2.10); `third+inert` missed by one run (1.79 on
+// the heightfield, the rest 1.88-2.14), which is not better than `third` by anything a run does not move.
+//
+// Part `why`, second round (2026-12-06, after the outcome above). What `deep` does that `third` does not: where two
+// of a slot's hits touch, `deep` keeps both (the lowest and the highest touching along the segment) and `third`
+// keeps one (the deepest) beside two open ones.
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts why deep+one nofat+one
+//
+//   one      with `deep`: a slot whose two points both touch gives only the first. With `nofat`: every slot gives
+//            only its first point (no pad, so this is a World without capsule CCD keeping one point a slot).
+// Predictions (stated before the first run of this round, 2026-12-06):
+//   I1 `deep+one` gives the depth back to `plain`: at least 1.9 cm on both surfaces in all 3 runs.
+//   I2 `nofat+one` is deeper than `nofat` (1.32-1.63) by the same cost: at least 1.8 cm in all runs.
+//   Both holding would say the cost is a capsule resting on one touching point a slot where it had two. Either
+//   missing leaves the mechanism unisolated.
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -548,7 +566,9 @@ if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3' || proces
           '      if (fresh || ccdOpen < ccdLo[best] || (ccdOpen == ccdLo[best] && (ti < lt[best] || (ti == lt[best] && key < lk[best])))) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; ccdLo[best] = ccdOpen; }\n');
         swap(HI, '      if (fresh || ccdOpen < ccdHi[best] || (ccdOpen == ccdHi[best] && (ti > ht[best] || (ti == ht[best] && key < hk[best])))) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; ccdHi[best] = ccdOpen; }\n');
         code += '\nvar<private> ccdLo: array<u32, 4>;\nvar<private> ccdHi: array<u32, 4>;\n';
+        if (has('one')) swap(COUNT, '    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT && !(ccdLo[i] == 0u && ccdHi[i] == 0u));\n');
       }
+      if (has('nofat') && has('one')) swap(COUNT, '    let count = 1u;\n');
       applied[variant] = (applied[variant] ?? 0) + 1;
     }
     return real({ ...d, code });
