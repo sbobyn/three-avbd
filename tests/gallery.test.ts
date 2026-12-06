@@ -173,8 +173,8 @@ test('deployed-link check rejects repository-only targets and accepts built page
 });
 
 test('no built page links to a file the deployed site does not serve', () => {
-  // 37 since the jelly pour page (STE-3658 D5 slice 3, 2026-12-05)
-  assert.equal(PAGES.length, 37);
+  // 40 since the NeDO beams page (STE-3658, 2026-12-06); 39 since the NeDO sheets page (STE-3691, 2026-12-06); 38 since the cooked props page (STE-3770, 2026-12-06); 37 since the jelly pour page (STE-3658 D5 slice 3, 2026-12-05)
+  assert.equal(PAGES.length, 40);
   assert.deepEqual(PAGES.flatMap(page => deployedLinkProblems(page, read(page))), []);
 });
 
@@ -293,7 +293,8 @@ test('labels do not imply features the library lacks', () => {
   assert.doesNotMatch(byId('paper-3d').description, /on cloth/);
   // (d) the 2D solver is not in the published package; the package exports no 2D entry
   const exports = Object.keys(JSON.parse(read('package.json')).exports);
-  assert.deepEqual(exports, ['.', './sdf', './queries', './advanced', './pool']);
+  // './cook' since STE-3770 (2026-12-06); before it the list ended at './pool'
+  assert.deepEqual(exports, ['.', './sdf', './queries', './advanced', './pool', './cook']);
   const twoD = ENTRIES.filter(e => internalLinks(e).some(l => l.page === '2d.html'));
   assert.deepEqual(twoD.map(e => e.id), ['contacts-2d', 'joints-2d', 'scale-2d', 'custom']);
   for (const e of twoD) assert.match(e.limits ?? '', /2D solver is a TypeScript port.*not part of the published three-avbd package/, e.id);

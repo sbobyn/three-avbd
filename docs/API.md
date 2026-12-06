@@ -1191,7 +1191,8 @@ state/lifecycle contracts are unchanged; no solver or persistence format is adde
 ### Entries, persistence and assets
 
 [`package.json`](../package.json) and [`tsconfig.lib.json`](../tsconfig.lib.json) define
-five ESM/type entry points: root, `advanced`, `sdf`, `queries`, `pool`. They emit to `build/`;
+six ESM/type entry points: root, `advanced`, `sdf`, `queries`, `pool`, `cook` (`cook` since 2026-12-06,
+STE-3770; five before). They emit to `build/`;
 the package includes build output, README, license and notices, not the site's fixtures.
 [`vite.config.ts`](../vite.config.ts) separately builds `dist/`: the 3D/2D demos,
 SDF showcase/gears/released scenes, comparison pages, benchmarks/results and examples.
@@ -1238,6 +1239,7 @@ device, settings and provenance must accompany performance claims.
 | `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `avbd-world-3d` (D2-7, 2026-12-03, STE-3655): the backend that loads a scene spec into a `World` (`src/scene/world3d.ts`) and steps it on the spec's track clock, for the version 3 features `avbd-gpu-3d` refuses. `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
 | `src/interaction/` | Dev-only pick, drag and shoot for a running 3D scene, written once (2026-12-03, STE-3648). `interaction3d.ts`: `Interaction3D` over any `Interactive3D` (poses, body sizes and masses, `Commands3D`), `pickBodies`, `ball`, `box`; no solver imports. `commands3d.ts`: `Commands3D` on the CPU reference and the GPU solver, shared by the harness's backends and the playground's sims. Moved out of `src/harness/` so the playground's sims (in `src/avbd3d/`) do not import the harness |
 | `src/queries/` | Independent CPU triangle BVH and shape queries |
+| `src/cook/` | `three-avbd/cook` (2026-12-06, STE-3770): a collider cooked from a triangle mesh on the CPU, its mass, error report, preview and sidecar; reaches the World only through its public `add*` calls ([Colliders from a mesh](#colliders-from-a-mesh-three-avbdcook-mi-1-2026-12-06-ste-3770)) |
 | `src/bake/` | Internal CPU pose-cache draft; no public export or emitted library entry yet |
 | `src/app3d/`, `src/app2d/`, `src/ui/` | Interactive solver demos and shared controls/calibration. The 3D playground loads every scene from its spec and looks, made in one build (`src/avbd3d/sim.ts` `sceneData3D`), into its live sims (`RefSim3D`, `GpuSim3D`: live settings, adaptive GPU storage, HUD stats, cuts, debug geometry), and picks, drags and shoots through `src/interaction/` (2026-12-03). The 2D playground's solver menu is the reference and the WebGPU solver (`PLAYGROUND_BACKENDS`, `playgroundBackend` in `src/avbd2d/sim.ts`); without WebGPU it runs the reference; the SoA solvers are not reachable from it (2026-12-03, STE-3648) |
 | `src/sdf-showcase/`, `src/sdf-released/`, `src/sdf-gears/` | Bounded SDF demos; reference metrics and playback queue policy |
@@ -1503,7 +1505,11 @@ preparation API also include the reference utilities they depend on.
   runtime import; see [static queries](QUERIES.md).
 - **`three-avbd/pool`** (new in 0.4.0): `BodyPool`, fixed-template
   pools in a fixed-storage World (`WorldOptions.storage`); see [Body pools](BODY_LIFECYCLE.md#body-pools).
-- Built by `tsc` from the five public entry points and their transitive dependencies into `build/`
+- **`three-avbd/cook`** (unreleased, 2026-12-06, STE-3770): `cookCollider`, a box, sphere, capsule or
+  convex hull collider from a triangle mesh, with the mesh's mass, an error report, a preview mesh and
+  a sidecar file; see [Colliders from a mesh](#colliders-from-a-mesh-three-avbdcook-mi-1-2026-12-06-ste-3770).
+  No new dependency; the preview helpers import `three`, the rest does not.
+- Built by `tsc` from the six public entry points and their transitive dependencies into `build/`
   (the site builds to `dist/`). The tarball includes that runtime, declarations, README, license
   and third-party notices. Demo assets, benchmarks and test fixtures are excluded.
 
@@ -4019,6 +4025,12 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   where bending is (sleep, islands, fixed storage, a custom solve module; the first call compiles the variants).
   Placed at the next step. Masses are the set's: give each particle a quarter of the mass of each tet it is a
   corner of.
+- **Two materials in one body** (2026-12-06, STE-3658, branch `ste-3658-nedo-beams` from `main` at `7a7c801`; no code
+  change, a use of what is there): there is no per-tet material, but `addTets` may be called more than once on one
+  set, each call with its own tets and its own `youngs`, `poisson` and `damping`; the handles share the set's
+  particles, so the body is one piece. Density is per particle through `masses`. `examples/nedo-beams-scene.ts` builds
+  a beam of eight bands that way (`tests-gpu/nedo-beams.gpu.test.ts`; a `TetMesh` over one material's handles draws
+  that material's bands).
 - `damping` (opt-in, 2026-12-05, STE-3658 roadmap item 2): a strain-rate (Kelvin–Voigt) damping β in seconds, finite
   and at least 0 (a RangeError otherwise, before anything compiles): each tet resists its rate of strain with β times
   its stiffness about rest, so a jiggling body settles; the CPU reference is `TetElement.damping` (stamp D). It never
@@ -6531,6 +6543,98 @@ Source: [`cloth-tethers.ts`](../src/lib/cloth-tethers.ts) (the generator, host s
   `TetherRest` type is); the measurements use it for the cape crowd's hand-built sheets, passing its pairs
   and rests to `addDistanceConstraints` with `{ stiffness: TETHER_STIFFNESS, rest, strainLimit }` as
   `addCloth` does.
+
+### Colliders from a mesh: `three-avbd/cook` (MI-1, 2026-12-06, STE-3770)
+
+Source: `src/cook/`, `src/lib/cook.ts`, branch `ste-3770-cook-slice-1`, inspected 2026-12-06. The first slice of
+[the mesh ingest design](MESH_INGEST_DESIGN.md): one convex collider per mesh. Compounds (`'parts'`),
+decomposition, `'auto'`, a worker and reading glTF files are later slices and are not here. The main entry gained
+no name; nothing in the solver or a shader changed. Measured errors are in FINDINGS (2026-12-06, STE-3770).
+
+```mermaid
+flowchart LR
+  Mesh["Triangle mesh<br/>BufferGeometry or { positions, indices }"] --> Cook["cookCollider(mesh, { level })<br/>CPU, deterministic"]
+  Cook --> Cooked["CookedCollider<br/>shape, frame, hulls, mass, report"]
+  Cooked --> Add["addCollider(world, cooked, options)<br/>world.addBox / addSphere / addCapsule / addHull"]
+  Cooked --> Pool["poolTemplate(cooked)<br/>BodyPool (box, sphere, hull)"]
+  Cooked --> Preview["colliderPreview / colliderGeometry<br/>bodyMeshGeometry for BodyMesh"]
+  Cooked --> Side["colliderSidecar → name.collider.json"]
+  Side --> Read["readColliderSidecar(text, { source })"] --> Cooked
+```
+
+```ts
+import { cookCollider, addCollider, colliderPreview } from 'three-avbd/cook';
+
+const cooked = cookCollider(geometry, { level: 'hull' });   // once per model
+console.log(cooked.report.volume.ratio, cooked.report.surface);
+for (const p of spots) addCollider(world, cooked, { position: p, density: 500 });   // one GPU hull record for all
+scene.add(colliderPreview(cooked, { style: 'wireframe' }));  // in the mesh's frame: parent it to the render mesh
+```
+
+- **`cookCollider(source: CookSource, options: CookOptions): CookedCollider`**. `source` is a
+  `THREE.BufferGeometry` (anything with a `position` attribute and an optional index) or
+  `{ positions, indices? }`. `CookOptions`: `level: 'box' | 'sphere' | 'capsule' | 'hull'` (required);
+  `maxVertices` (hull, whole number 4 to 32, default 32); `fit: 'principal' | 'axes' | 'best'` (box and
+  capsule: the mesh's principal axes, its own axes, or the smaller of the two; default `'principal'`, which is
+  the mesh's own axes when its inertia tensor is already diagonal there); `mass: 'mesh' | 'collider'`
+  (default `'mesh'`); `weldTolerance` (default 1e-6 of the bounding diagonal); `samples` (surface samples a
+  side for the report, 16 to 65,536, default 1024); `seed` (default 1). The same mesh and options give the same
+  collider and the same report, bit for bit, apart from `report.timeMs`.
+  - Box: the tightest box along the frame's axes. Sphere: the smallest enclosing sphere (Welzl). Capsule: along
+    the frame's axis of greatest extent, the smallest radius that encloses the mesh. Hull: `convexHull` of the
+    mesh's vertices; over `maxVertices` it keeps a spread subset, which lies inside the full hull, so a
+    simplified hull can leave mesh outside it (`report.simplified` says from how many to how many vertices and
+    what share of the full hull's volume is kept; `report.surface.meshBeyondCollider` how far the mesh pokes out).
+  - An open, non-manifold or inconsistently wound mesh has no volume: `mass` is null, the report says why
+    (`report.mass.reason`, `report.mesh`), and the body takes the collider's mass. An open mesh's box and
+    capsule use its hull's principal axes.
+- **`CookedCollider`**: `level`; `shape` (`{ shape: 'box', size }`, `{ shape: 'sphere', radius }`,
+  `{ shape: 'capsule', radius, halfLength }` or `{ shape: 'hull', hull }`); `frame` (`{ position, rotation }`,
+  the body's frame in the mesh's frame; a capsule's axis is its local y); `parts` (the same collider as one
+  `CompoundPart` in the mesh's frame); `hulls` (the `HullShape`s it uses: share the cooked object and every body
+  shares one GPU record); `mass` (`SolidMass | null`: the mesh's volume, centre of mass and inertia tensor at
+  unit density); `massProperties` (`{ volume, moments } | null`: what the body takes, per unit density, moments
+  along the body's axes); `report`; `source` (`{ hash, vertices, triangles }`, `hash` is `sceneAssetHash` of the
+  arrays); `options` (resolved).
+- **`ColliderReport`**: `level`, `fit`, `parts`, `hullVertices`, `simplified`, `vertices` and `triangles`
+  (`{ source, welded }`), `volume` (`{ mesh, collider, ratio }`), `surface` (`SurfaceReport`: `diagonal`,
+  `samples`, `seed`, `meshToCollider` and `colliderToMesh` as `{ max, mean }` in metres, `meshBeyondCollider`,
+  `colliderBeyondMesh`), `mass` (`source: 'mesh' | 'collider'`, `reason`, `centerOfMass: 'collider'`,
+  `centerOfMassShift`, `mesh` and `collider` as `{ volume, moments }`, `massRatio`, `momentError`,
+  `productsDropped`), `mesh` (topology: `closed`, `openEdges`, `nonManifoldEdges`, `inconsistentEdges`,
+  `degenerateTriangles`, `flipped`), `notes` (plain sentences), `timeMs` (`{ cook, report }`).
+- **Centre of mass (design decision 7, not solved here).** A body's centre of mass is its collider's centre.
+  With `mass: 'mesh'` the body takes the mesh's volume and its moments about the mesh's own centre of mass read
+  along the body's axes, but still sits at the collider's centre: `report.mass.centerOfMassShift` is the
+  distance between the two and `productsDropped` the share of the tensor off those axes that is lost. Moving the
+  body to the mesh's centre of mass needs a collider offset the single-shape bodies do not have (MI-6).
+- **`addCollider(world, cooked, options?): Body | null`** calls the World's own `addBox`, `addSphere`,
+  `addCapsule` or `addHull` with `massProperties` from the cook; `options` is `BodyOptions` without
+  `massProperties`, and `position`/`rotation` are the mesh's pose (the body's pose is `bodyPose(cooked, pose)`).
+  `colliderBody(cooked, options)` returns the same `{ shape, options }` without a World. The World's limits are
+  its own: a capsule and a hull cannot be live in one World, so a scene cooks either capsules or hulls.
+- **`poolTemplate(cooked, options?): BodyTemplate`** for `three-avbd/pool` (box, sphere and hull; a capsule
+  throws, pools take none). **`bodySize(shape)`**, **`colliderMass(shape)`**, **`meshMassProperties(source)`**
+  (topology and the signed-tetrahedron mass alone), **`COOK_LEVELS`**.
+- **Preview and drawing** (import `three`): `colliderGeometry(cooked, { segments? })` and
+  `colliderPreview(cooked, { style?: 'wireframe' | 'translucent', color?, opacity?, segments? })` return the
+  collider in the mesh's frame (`THREE.LineSegments` or `THREE.Mesh`); `bodyMeshGeometry(cooked, geometry)`
+  re-expresses a render geometry in the body's frame and unit size, for a `BodyMesh` over thousands of bodies.
+- **Sidecar** (decision 6): `colliderSidecar(cooked, { name, file?, density?, friction? }): ColliderSidecar`,
+  `sidecarToJSON(sidecar)`, `readColliderSidecar(textOrObject, { source? }): { sidecar, colliders }`,
+  `sidecarName('chair.glb') === 'chair.collider.json'`, `SIDECAR_FORMAT` (`'three-avbd-collider'`),
+  `SIDECAR_VERSION` (1), `COOKER_VERSION` (1), `ColliderSidecarError` (`reason`: `'format' | 'version' |
+  'stale' | 'invalid'`). The document holds the scene spec's own records (`HullSpec`, `CompoundPartSpec`,
+  checked by `validateSceneSpec`), the mesh's hash and counts, the resolved options and the report without its
+  times, so the same cook writes the same bytes. With `source`, a sidecar cooked from a different mesh is
+  refused as stale. `scripts/cook-collider.ts` writes them for meshes made in code; reading `.glb` files is a
+  later slice.
+- **Also changed**: `convexHull(points, maxVertices = 32)` takes the vertex budget (4 to 32) as an optional
+  second argument; without it the result is what it was, bit for bit (`tests/cook-collider.test.ts`).
+- **Limits**: one convex shape, so holes and hollows are filled; self-intersecting meshes are not detected
+  (their volume counts overlaps twice); a mesh with equal principal moments has no preferred axes, so its
+  principal fit is its own axes. `examples/cooked-props.html` shows all four levels on nine meshes; it has not
+  been seen in a browser.
 
 ### Drawing: `BodyMesh`
 
