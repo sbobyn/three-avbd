@@ -109,7 +109,7 @@ if (sha(before(topologyWGSL)) !== MAIN_2D_SHA256) throw new Error(`the rebuilt "
 type Kernel = 'before' | 'after';
 type Inner = {
   topologyBase: string; topology: { recompile(code: string): void }; topologyCode(bending: boolean, aero: boolean, tet: boolean): string;
-  bending: boolean; aero: boolean; tet: boolean; bodyCount: number; bodies: { dynamic: boolean; sphere: boolean; size: ArrayLike<number> }[];
+  bending: boolean; aero: boolean; tet: boolean; bodyCount: number; blockSlots: number; bodies: { dynamic: boolean; sphere: boolean; size: ArrayLike<number> }[];
   read(b: GPUBuffer, size: number, offset?: number): Promise<ArrayBuffer>; storage: { counterBuffer: GPUBuffer; adjBuffer: GPUBuffer; timing: unknown };
   profileNextStep(cb: (p: StepProfile) => void): void;
 };
@@ -145,13 +145,13 @@ function makeSim(name: string, kernel: Kernel, clashFallback: ClashFallback) {
   useKernel(sim.solver, kernel);
   return { sim, s: sim.solver as unknown as Inner, params };
 }
-/** Each body's constraint-list length after a step: the longest, and the ball's (the largest dynamic sphere). */
+/** Each slot's constraint-list length after a step (rigid bodies and particles): the longest, and the ball's (the largest dynamic sphere). */
 async function lists(s: Inner): Promise<{ most: number; ball: number }> {
-  const start = new Uint32Array(await s.read(s.storage.adjBuffer, (s.bodyCount + 1) * 4));
+  const start = new Uint32Array(await s.read(s.storage.adjBuffer, (s.blockSlots + 1) * 4));
   let most = 0, ball = -1;
-  for (let i = 0; i < s.bodyCount; i++) {
+  for (let i = 0; i < s.blockSlots; i++) {
     most = Math.max(most, start[i + 1] - start[i]);
-    if (s.bodies[i]?.dynamic && s.bodies[i].sphere && (ball < 0 || s.bodies[i].size[0] > s.bodies[ball].size[0])) ball = i;
+    if (i < s.bodyCount && s.bodies[i]?.dynamic && s.bodies[i].sphere && (ball < 0 || s.bodies[i].size[0] > s.bodies[ball].size[0])) ball = i;
   }
   return { most, ball: ball < 0 ? 0 : start[ball + 1] - start[ball] };
 }
