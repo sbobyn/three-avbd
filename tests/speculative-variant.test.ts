@@ -161,9 +161,9 @@ const WORLDS: Record<string, [number, Partial<WorldOptions>]> = {
  * 6677 each). The solver row is the same at both.
  */
 const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
-  'swept sheet, 8 storage buffers': ['41dadcaee91529ec6150aae9e20af54b248975acda4a3eb39cb9a694990e5c64', 6820],
-  'swept sheet, 9 storage buffers (native hulls)': ['39a66c06764aa29c71bad9152737e35a8b3c6b6f82698f5d89d3c0ac96892244', 6820],
-  'solver with particles, 8 storage buffers': ['250ab37285b12e7699cf474e1138389656478e222532d0cac3c78a15429436ea', 2382],
+  'swept sheet, 8 storage buffers': ['b9b88ace562f8a34f16f9a11ed1e3c582d24029c01dd2654264482533d2bab09', 6820], // until 2026-12-06 (STE-3768, adjacency sort): 41dadcaee91529ec6150aae9e20af54b248975acda4a3eb39cb9a694990e5c64
+  'swept sheet, 9 storage buffers (native hulls)': ['5f356352d8a6a402370430df477525c01adf562c93b3bebcb6fec3445f34fd30', 6820], // until 2026-12-06 (STE-3768, adjacency sort): 39a66c06764aa29c71bad9152737e35a8b3c6b6f82698f5d89d3c0ac96892244
+  'solver with particles, 8 storage buffers': ['62d2cb6d5895c53ff32066080e744711211aeec4238a8b1f71028393cc8f07dd', 2382], // until 2026-12-06 (STE-3768, adjacency sort): 250ab37285b12e7699cf474e1138389656478e222532d0cac3c78a15429436ea
 };
 
 /**
@@ -173,9 +173,9 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
-  'swept sheet, 8 storage buffers': ['6e268b40f7dabdcfdab1eb18513639a8b2905a0c0b618b246a257249b242306c', 6820],
-  'swept sheet, 9 storage buffers (native hulls)': ['9af99e85c5e4c7f88b13e253d12de6969ea1fcdba91057bab9289abcf888dd2a', 6820],
-  'solver with particles, 8 storage buffers': ['afa701c20122780c6daeaa72ee1f39607923423ad1b3d29725617d156db8bfff', 2382],
+  'swept sheet, 8 storage buffers': ['b105073ecbfdcb738dd82cf32f0c40663779bbef96b66756e26e876de12f4f05', 6820], // until 2026-12-06 (STE-3768, adjacency sort): 6e268b40f7dabdcfdab1eb18513639a8b2905a0c0b618b246a257249b242306c
+  'swept sheet, 9 storage buffers (native hulls)': ['3524fd9780795518bf29da09e6d1cf8d9273a18d340ef855f6cddc6911af2b30', 6820], // until 2026-12-06 (STE-3768, adjacency sort): 9af99e85c5e4c7f88b13e253d12de6969ea1fcdba91057bab9289abcf888dd2a
+  'solver with particles, 8 storage buffers': ['b72da439bd2143eb5e214b7ad85337b872b3a20acfc5218e5ae8dccf88358f01', 2382], // until 2026-12-06 (STE-3768, adjacency sort): afa701c20122780c6daeaa72ee1f39607923423ad1b3d29725617d156db8bfff
 };
 
 /**
@@ -186,9 +186,9 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
-  'swept sheet, 8 storage buffers': ['01b03bbf7891f0a257219299365bacb893adbbad33fb94240530100f92afc724', 6861],
-  'swept sheet, 9 storage buffers (native hulls)': ['1d185c33142b53c18b7f633e698e3e4ed5d1759803e12839a11555dcbd677282', 6861],
-  'solver with particles, 8 storage buffers': ['afa701c20122780c6daeaa72ee1f39607923423ad1b3d29725617d156db8bfff', 2382],
+  'swept sheet, 8 storage buffers': ['f632fe61e777f684d9fdc33c3b9be318ea08cfa91e7705d06757dc422edfa88e', 6861], // until 2026-12-06 (STE-3768, adjacency sort): 01b03bbf7891f0a257219299365bacb893adbbad33fb94240530100f92afc724
+  'swept sheet, 9 storage buffers (native hulls)': ['e37a45007737aa6381ec070c6170081e259d28cbb3257105d26df667622e21f9', 6861], // until 2026-12-06 (STE-3768, adjacency sort): 1d185c33142b53c18b7f633e698e3e4ed5d1759803e12839a11555dcbd677282
+  'solver with particles, 8 storage buffers': ['b72da439bd2143eb5e214b7ad85337b872b3a20acfc5218e5ae8dccf88358f01', 2382], // until 2026-12-06 (STE-3768, adjacency sort): afa701c20122780c6daeaa72ee1f39607923423ad1b3d29725617d156db8bfff
 };
 
 test('a World or solver without particleContactDistance makes, writes, compiles and dispatches what origin/main did', async () => {

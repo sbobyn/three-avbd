@@ -55,6 +55,7 @@ export default defineConfig({
         exampleKinematicMeshes: 'examples/kinematic-meshes.html',
         exampleCookedProps: 'examples/cooked-props.html',
         exampleFlagField: 'examples/flag-field.html',
+        exampleRopeField: 'examples/rope-field.html',
         exampleTablecloth: 'examples/tablecloth.html',
         exampleClothPile: 'examples/cloth-pile.html',
         exampleRagdollCloth: 'examples/ragdoll-cloth.html',

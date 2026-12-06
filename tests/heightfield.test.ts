@@ -276,8 +276,8 @@ const MAIN_MESH_FINGERPRINTS: Record<number, [string, number]> = {
   // Re-recorded 2026-12-04, lead-authorised (STE-3729): the geometry args buffer gained COPY_SRC, which the log
   // records; simulation results unchanged. Old values: 8: 'b91bf9bc772f84810800b8a8930fe70a202a838fe8cdcfe9ff37ffc05a6d7e4b',
   // 9: '7a65d73ec78c24ac78b63dd34643cb5db2a518f91347ba35a8ed04faecfb5fb0'.
-  8: ['d14e4da700f1469c0ade3be0204271b289972f08d693824ad99ba2ec36883ec2', 2585],
-  9: ['6e34fe50157a07149c26d868d2c5374910b4f2a187de3c27269e01a54f21aac2', 2585],
+  8: ['5c40e8eb62977269c5815e10f90a466d1538b7245470d2611964b292e629de41', 2585], // until 2026-12-06 (STE-3768, adjacency sort): d14e4da700f1469c0ade3be0204271b289972f08d693824ad99ba2ec36883ec2
+  9: ['19c84d6b34569cd7dcad06388e616cb0d53dc6457152b43fe6c487e682cb505e', 2585], // until 2026-12-06 (STE-3768, adjacency sort): 6e34fe50157a07149c26d868d2c5374910b4f2a187de3c27269e01a54f21aac2
 };
 
 /**
@@ -290,8 +290,8 @@ const DEFAULT_MESH_FINGERPRINTS: Record<number, [string, number]> = {
   // Re-recorded 2026-12-04, lead-authorised (STE-3729): the geometry args buffer gained COPY_SRC, which the log
   // records; simulation results unchanged. Old values: 8: '54833106d50a8535c02c93ad16b1ec3b4ae3974c1ff03830083d1bde81193c9f',
   // 9: '037f27940199f471e16a0224c5b135e3e3c060115568361e898945845f692c78'.
-  8: ['1f1f42f6e5194e70d1842868f4990e53c1ea4cd700f439afec118c46bbcf32b1', 2585],
-  9: ['017042d733db97c2577cbf05ff864dc1a4294fa494e09e3370fcb665a303f77d', 2585],
+  8: ['4df690cb7b1681ffdbe967227138fcfc5c6524a55d77f45b3847b2879417ae5c', 2585], // until 2026-12-06 (STE-3768, adjacency sort): 1f1f42f6e5194e70d1842868f4990e53c1ea4cd700f439afec118c46bbcf32b1
+  9: ['eb5bec713f3df2b757e84c8bb80e5df936b9367d295a548b8cc76b7551e523fd', 2585], // until 2026-12-06 (STE-3768, adjacency sort): 017042d733db97c2577cbf05ff864dc1a4294fa494e09e3370fcb665a303f77d
 };
 
 /**
@@ -304,8 +304,8 @@ const REWIND_MESH_FINGERPRINTS: Record<number, [string, number]> = {
   // Re-recorded 2026-12-04, lead-authorised (STE-3729): the geometry args buffer gained COPY_SRC, which the log
   // records; simulation results unchanged. Old values: 8: 'd60132af7175e211883c478227228c7fcc2b078a01d25f8a28b129cf8d95f3c8',
   // 9: '56d9f08c7493a7bc0288c98dead6c9fdc8f6599886333a0e5ec1e297224a30b4'.
-  8: ['c1253392fc9aaca2b0966dd858c0197adab62b1cda09fb63b973c9ce9d243327', 2605],
-  9: ['4b3261c8ba9b5430cf2125f85561981f5ae25938e8a11a74a0a75983d3b98889', 2605],
+  8: ['22ebf5a1bef9fce19749ea2d917693931e3b7553fb06da8b5aaaaa5b7aeb9ced', 2605], // until 2026-12-06 (STE-3768, adjacency sort): c1253392fc9aaca2b0966dd858c0197adab62b1cda09fb63b973c9ce9d243327
+  9: ['82fcc1e5df11590e1abd796a687722b3283be669a197d26279ef796c2787080b', 2605], // until 2026-12-06 (STE-3768, adjacency sort): 4b3261c8ba9b5430cf2125f85561981f5ae25938e8a11a74a0a75983d3b98889
 };
 
 test('a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {
