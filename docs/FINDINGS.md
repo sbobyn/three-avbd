@@ -2,6 +2,75 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Why `stickByForce` throws (STE-3767, part 2): over 20 runs no `stickSlipLimit` keeps the Pyramid's 0 of 20 (3 mm throws in 2, one brick 3.5 m: the 0 of 5 was the draw); a depth limit built from the cause reads 0–2 of 20 and is withdrawn; the fresh flat push's +78.5% is a contact that begins one free step late, not the floor
+
+`scripts/stick-throws.ts` (`brick5`, `brick6`, `brick7`, `push`, `push2`, `limits`), predictions
+committed before each run. M4 Max, headless Dawn, other workers on the GPU (load 19–55); nothing
+here is about an M1 or a GTX 1080. No `src/` change is left by this work.
+
+**This corrects the section of this date "`stickByForce` as a default".** Its candidate,
+`stickByForce` with `stickSlipLimit: 0.003`, rested on 0 of 5 Pyramid runs. Over 20 runs (run 0 as
+built, runs 1–19 with one brick built 10 µm along x; thrown: a brick over 40 mm from its built
+place, horizontally, at step 900):
+
+| rule | runs of 20 with a thrown brick | largest (mm) |
+| --- | --- | --- |
+| default | 0 | 28 |
+| `stickByForce` | 14 | 2,508 |
+| slip limit 10 mm | 14 | 2,492 |
+| slip limit 5 mm | 7 | 212 |
+| slip limit 3 mm | 2 | 3,483 |
+| slip limit 2 mm | 7 | 4,260 |
+| slip limit 1 mm | 9 | 205 |
+| slip limit 0.5 mm | 1 | 221 |
+
+No limit keeps the default's 0 of 20 and the count does not fall steadily with the limit. Predicted
+before the run and held: default 0, the option at least 12, 3 mm at least 2.
+
+**Thrown runs are the runs whose landings differ from the default's** (`brick5`, 5 runs a rule,
+each brick's depth in the row below at the step it lands: caught under 40 mm, tunnelled over
+100 mm, between). The default reads 52 / 20 / 63 (one run 53 / 20 / 62) and throws nothing; the
+option's four thrown runs read 51 / 21 / 63 (twice, slot 112 caught among tunnelling neighbours at a
+gap of 0.289 mm) and 50 / 20 / 65 (twice, the 228 mm throws); its one unthrown run and all five
+3 mm runs read 52 / 20 / 63. Missed: "an odd one out in at least 4 of the option's 5" (2 of 5 by
+that criterion; the other two differ by two bricks "between").
+
+**A rule from the cause, built and withdrawn.** Part 1 puts the option's difference in the steps
+where landed bricks sit 130–180 mm inside the ones below and are pushed out, a state the slip limit
+does not name. `stickDepthLimit` (opt-in with `stickByForce`: a contact that deep or deeper at the
+step's end is not stuck; GPU dual and the reference, a solver without it compiling what it did) on
+the same 20 runs: 50 mm 0, 20 mm 2, 10 mm 2, 5 mm 2, 2 mm 1, and 5 mm with the 3 mm slip limit 3.
+"At most 1 at 5 mm and at 10 mm": MISSED. The 0 at 50 mm, the loosest value, cannot be told from
+the 2 of 20 beside it. The option exists in one commit of this branch only; the next restores `src`
+to main's. Even stick by force confined to contacts under 2 mm deep throws once in 20, so on this
+scene any stick by force during the landing sequence re-draws which brick is caught at its first
+touch. No stick rule is proposed. What both rules share is the landing itself: bricks meeting at
+10 m/s tunnel 130–180 mm (`ccd` does not cover two dynamic bodies).
+
+**The fresh flat push** (`push`, `push2`; the default rule, the two rules agree to the digit). A
+0.3 m box, μ 0.5, 2 m/s, 10 iterations, 1/60 s; Coulomb 407.7 mm.
+
+| case | first contact | stops at step | distance | tangential penalty |
+| --- | --- | --- | --- | --- |
+| floor top at y = 0, any of four floor sizes | step 1 | 25 | 392.3–392.4 mm (−3.8%) | 1.0 while sliding |
+| floor top at y = 100.5, any of four floor sizes | step 2 | 45 | 727.8–727.9 mm (+78.5%) | 318 |
+| top at 0, box built 1 µm above | step 2 | 45 | +70.4% from first contact | 318 |
+| top at 100.5, box built 0.1 mm into the floor | step 1 | 25 | −3.5% | under 20 |
+| top at 100.5 as built, 20 / 50 iterations | step 2 | 31 / 26 | +14.8% / −9.5% | 318 |
+| top at 100.5 as built, `frictionPenaltyReset` | step 2 | 25 | −11.7% | 21 |
+| top at 0, dropped from 10 mm | step 4 | 45 | +55.2% from first contact | 318 |
+
+The floor's size is not the factor ("the 600 m length": MISSED). At y = 100.65 the box is not
+touching in f32, falls 2.7 mm in a free step, and its first contact then takes a tangential penalty
+of 3.3 × m/dt² in the landing step (Σλ_n 1.97 × the weight there). From then on the row's reported
+force is at the cone (1.000 × μΣλ_n, Σλ_n within 1% of the weight) and the box loses 0.0425 m/s a
+step, 0.52 of μg: the 10-iteration solve does not reach the force against that stiffness. This is
+the ramp of the 2026-12-05 section "Where the GPU's slow sliding friction lives", reached by any
+contact that begins a step late; that section's fresh slide overlapped from step 1. It is in the
+default. Missed: "friction under 0.9 of μΣλ_n for 20 steps" (the reported force is at the cone),
+"penalty at most 2" for the box built into the floor (19.6), "`frictionPenaltyReset` within 6%"
+(−11.7%).
+
 ## 2026-12-06 — Why `stickByForce` throws (STE-3767, part 1): the compounds page as shipped throws nothing in 5 pours (the default throws in 2); the Bridge is a marginal tip, not a throw; the Pyramid's thrown brick starts with one brick caught at a 0.29 mm gap among bricks that tunnel 140–180 mm; the kept-anchor payback hypothesis misses in both
 
 `scripts/stick-throws.ts`, each part's criteria and predictions committed before its run and its
