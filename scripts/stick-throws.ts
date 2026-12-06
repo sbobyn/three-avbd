@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -154,6 +154,29 @@
 //              its cone. If the first such brick is tilted in the same step it lands (new contacts only), the
 //              option's stick bit is not what tilts it, and the difference is again upstream or in where the bricks
 //              below it sit.
+//
+// `brick2` outcome (2026-12-06, GPU). To step 60 the rules' bricks are within 3.4 mm in height and no landed brick is
+// tilted over 1° under either. "Slot 112 at step 62 tilted over 2° with the option": MISSED by a little (1.73°;
+// 2.06° at 63; 0.05° by default: the under-1° half held). The first bricks tilted under the option alone are slots
+// 112, 113, 114, all at step 63 ("after step 45, within three rows": held), and under the default alone none. Slot
+// 112's tilt comes in the steps after it stops, but not from a kept anchor at its cone: MISSED. What the trace shows
+// instead: with the option slot 112 (falling at 10.0 m/s) is STOPPED AT STEP 61 at 5.625 m, on slot 109 alone (two
+// new contacts, λ_n 32× its weight), 178 mm above where the default lets it fall to in that same step (5.447 m,
+// still at −10.17 m/s; it lands at step 62 at 5.450 m on 109 and 110). At step 62 it has no loaded contact (109 has
+// dropped away), tilts to 1.73°, and at step 63 slots 113 and 114 land on it, tilted and in the air. So under the
+// option slot 109 was 178 mm too high at step 61, or met 112 on the way up. Upstream again: slot 109.
+//
+// Added 2026-12-06 after `brick2` ran, before `brick3` ran:
+//   brick3     slot 109 (row 11) and the row under it. Both rules, steps 54-62: for slots 109, 110 and every brick
+//              that either of them touches in those steps, the height, vertical speed and tilt each step; then slot
+//              109 traced as the others, steps 57-62, both rules.
+//              Predicted (about 50%): with the option slot 109 moves upward at over 2 m/s at the end of step 60 or
+//              61 (it rebounds from its own landing and meets 112), and by default its vertical speed after landing
+//              stays under 1 m/s; the rebound follows a step in which 109 is over 30 mm deep in a brick below with
+//              the contact stuck on kept anchors (the option keeps the first step's anchors where the default
+//              takes the deepest points afresh), so the push-out is the normal row's, on a contact the option kept.
+//              If 109 does not rebound, the 178 mm is a contact made before the bodies touch, and this part says
+//              which.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -175,7 +198,7 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-const gpuParts = ['compounds', 'brick', 'brick2'];
+const gpuParts = ['compounds', 'brick', 'brick2', 'brick3'];
 if ((parts.length === 0 || parts.some((p) => gpuParts.includes(p))) && (skip || !device)) { console.log(`skipped: ${skip}`); process.exit(0); }
 const gpu = device!;
 
@@ -512,6 +535,26 @@ if (want('brick2')) {
     console.log(`\nbrick2, tracing slot ${slot} over steps ${step - 3}-${step + 2}`);
     for (const on of [true, false]) await traceBrick(on, slot, step - 3, step + 2);
   }
+}
+
+// ---- slot 109 (stated in the header before its run) -------------------------------------------------------------------------
+
+if (want('brick3')) {
+  for (const on of [false, true]) {
+    const r = makePyramid(on);
+    const built = await bodiesOf(r);
+    const tracks: Float32Array[] = [built];
+    const touch = new Set<number>([109, 110]);
+    for (let k = 1; k <= 62; k++) {
+      r.step();
+      tracks.push(await bodiesOf(r));
+      if (k >= 54) for (const c of await r.sim.solver.readContactList()) if (c.a === 109 || c.b === 109 || c.a === 110 || c.b === 110) { touch.add(c.a); touch.add(c.b); }
+    }
+    r.sim.destroy();
+    console.log(`\n### brick3, ${on ? 'stickByForce' : 'default'}: height, vertical speed, tilt over steps 54-62`);
+    for (const i of [...touch].sort((x, y) => x - y)) console.log(`  slot ${i} (built at ${f(built[i * BODY_FLOATS + 2], 2)} m): ${Array.from({ length: 9 }, (_, j) => 54 + j).map((k) => `${k}: ${f(tracks[k][i * BODY_FLOATS + 2], 3)} ${f(tracks[k][i * BODY_FLOATS + B_VEL + 2], 2)} ${f(tiltOf(tracks[k], i), 2)}°`).join('; ')}`);
+  }
+  for (const on of [true, false]) await traceBrick(on, 109, 57, 62);
 }
 
 process.exit(0);
