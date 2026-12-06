@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -56,6 +56,34 @@
 //              1 kg box at 1 m/s). If instead the positive W is small beside the boxes' energy gains (under a tenth
 //              of the ten largest gains), the cause is elsewhere (the normal rows, or the planks' joints) and this
 //              part says so.
+//
+// `bridge` outcome (2026-12-06): the hypothesis does not hold on the Bridge. Positive W over 0-1,200: the default
+// 10.728 J, the option 9.817 J ("at least 5×": MISSED; it is less). 42% of the option's is on kept anchors with an
+// offset over 1 mm (4.146 J; "at least 80%": MISSED). Its ten largest: 8 under 30 steps old and 9 inside the cone
+// (both held), the largest 0.088 J. The fallen boxes (43, 44, 45: the top three of the five-high column at the boxes'
+// −x end) take part in 0.001 J of positive W in the 120 steps before they leave at step 352 ("at least 0.5 J":
+// MISSED), and their largest one-step energy gain there is 0.1-0.5 J. The boxes' largest gains (15 J, steps 71-74)
+// are the landing's bounce under both rules. So the "instead" clause applies: friction's payback is under a tenth of
+// those gains, nothing kicks the three boxes, and they leave 280 steps after the landing. It is not a throw.
+//
+// Added 2026-12-06 after `bridge` ran, before `bridge2` ran:
+//   bridge2    what the column does. A block h tall on a base w on a slope θ with friction μ topples before it slides
+//              when w / h < μ and tan θ > w / h. Here μ 0.5 (slides past 26.57°); the top three boxes as one block
+//              have w / h = 1/3 (topple past 18.43°), the top four 1/4 (14.04°), all five 1/5 (11.31°). A contact
+//              that creeps (the default's: fresh anchors every step) lets a tall column shear slowly instead.
+//              Both rules, run 0, every 10 steps over 100-400, for the column (boxes 41-45, bottom to top) and the
+//              plank carrying box 41 (its largest |λ_n| contact): the plank's slope along x; each box's tilt from
+//              vertical; each box's x relative to the box below (and box 41's relative to the plank, along the
+//              plank). And the plank's slope at steps 200, 300 and 350 at 50 iterations (`bridgeyard`'s refinement),
+//              both rules.
+//              Predicted (about 50%): with the option at 10 iterations the plank under the column slopes over 14°
+//              somewhere in 200-350 and the upper boxes tilt as a block (a tilt over 10° before step 352, with under
+//              10 mm of sliding between them before the tilt passes 5°): it topples, as a stuck column on that
+//              slope should. By default the same plank slopes within 2° of the option's at step 200, and the column
+//              shears instead: over 20 mm of sliding between some pair by step 350 with every tilt under 5°. At 50
+//              iterations the plank slopes under 11.31° at all three steps under both rules (the deck sags less), so
+//              no column should topple there. If so, the Bridge at 10 iterations is not the option throwing: it is
+//              the option holding a column that the 10-iteration deck tips, where the default's creep lets it shear.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -239,6 +267,53 @@ if (want('bridge')) {
       const most = [...mine].sort((x, y) => y.w - x.w)[0];
       const gain = gains.filter((x) => x.body === i && x.step > last - 120 && x.step <= last)[0];
       console.log(`  ${name(i)}${on ? '' : ' (fallen with the option)'}: last loaded contact with a plank or box at step ${last} (any body: ${loaded[i]}); positive W it took part in over the 120 steps before: ${f(sum(mine), 3)} J; its largest: ${most ? show(most) : 'none'}; its largest one-step energy gain there: ${gain ? `step ${gain.step} ${f(gain.gain, 3)} J` : 'none'}`);
+    }
+  }
+}
+
+// ---- the Bridge's column (stated in the header before its run) -----------------------------------------------------------
+
+if (want('bridge2')) {
+  const scene = sceneByName('Bridge');
+  const COLUMN = [41, 42, 43, 44, 45];
+  const deg = (x: number) => (x * 180) / Math.PI;
+  const axis = (q: ArrayLike<number>, v: number[]) => rotate(vec3(), q, v);
+  const under = (s: Solver, box: number) => {
+    let best = -1, most = 0;
+    for (const m of s.forces) {
+      if (!(m instanceof Manifold)) continue;
+      const a = s.bodies.indexOf(m.bodyA!), b = s.bodies.indexOf(m.bodyB);
+      if (a !== box && b !== box) continue;
+      const other = a === box ? b : a;
+      if (!(s.bodies[other].size[1] > 2)) continue;
+      const load = m.contacts.reduce((t, c) => t + Math.abs(Math.min(c.lambda[0], 0)), 0);
+      if (load > most) { most = load; best = other; }
+    }
+    return best;
+  };
+  const slope = (s: Solver, plank: number) => { const x = axis(s.bodies[plank].positionAng, [1, 0, 0]); return deg(Math.atan2(x[2], Math.abs(x[0]))); };
+  for (const iterations of [10, 50]) for (const on of [false, true]) {
+    const s = new Solver();
+    scene.build(s);
+    s.stickByForce = on;
+    s.iterations = iterations;
+    console.log(`\n### bridge2, ${on ? 'stickByForce' : 'default'}, ${iterations} iterations`);
+    const rel0: number[] = [];
+    for (let step = 1; step <= 400; step++) {
+      s.step();
+      const at = iterations === 10 ? step >= 100 && step % 10 === 0 : step === 200 || step === 300 || step === 350;
+      if (!at) continue;
+      const plank = under(s, COLUMN[0]);
+      const tilts = COLUMN.map((i) => deg(Math.acos(Math.min(1, Math.abs(axis(s.bodies[i].positionAng, [0, 0, 1])[2])))));
+      // Each box's centre relative to the one below, along x; box 41's relative to its plank along the plank
+      const rel = COLUMN.map((i, k) => {
+        if (k > 0) return s.bodies[i].positionLin[0] - s.bodies[COLUMN[k - 1]].positionLin[0];
+        if (plank < 0) return NaN;
+        const x = axis(s.bodies[plank].positionAng, [1, 0, 0]), d = [0, 1, 2].map((j) => s.bodies[i].positionLin[j] - s.bodies[plank].positionLin[j]);
+        return d[0] * x[0] + d[1] * x[1] + d[2] * x[2];
+      });
+      if (!rel0.length) rel0.push(...rel);
+      console.log(`  step ${step}: ${plank < 0 ? 'box 41 on no plank' : `box 41 on plank ${plank}, slope ${f(slope(s, plank), 2)}°`}; tilts 41-45 ${tilts.map((t) => f(t, 2)).join(', ')}°; x from the body below, change since the first row, mm: ${rel.map((r, k) => f((r - rel0[k]) * 1000, 1)).join(', ')}; heights ${COLUMN.map((i) => f(s.bodies[i].positionLin[2], 2)).join(', ')}`);
     }
   }
 }
