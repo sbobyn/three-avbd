@@ -2,6 +2,22 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — NeDO beams: one tet body takes two materials today (two `addTets` calls on one set, density in the masses); the hanging beam stretches within 1.2% of a bar's theory at 1:1 to 1,000:1; the cantilever rests within 3.2% of the CPU reference at 100:1 but only with the solver's start-at-rest rule off (on, it creeps: 26 mm where it should hang 444 mm) and 30 iterations (at NeDO's 15 its swing gains energy), and it swings for seconds because particles have no velocity damping (STE-3658, a page, no library change)
+
+Source: branch `ste-3658-nedo-beams` from `main` at `7a7c801`. Scene `examples/nedo-beams-scene.ts` (page
+`examples/nedo-beams.html`), scenes after NeDO's examples (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
+its published parameters (`examples/configs/beam-mass-ratio.yaml`, `beam-stiffness-ratio.yaml`); no code or assets of
+theirs. Measured headless on Dawn on the M4 Max only, with other workers' GPU tests running throughout (load average 30
+to 100); frame times are indicative. Nothing was viewed: no browser may run on this machine. Scripts
+`scripts/nedo-beams.ts` (World) and `scripts/nedo-beams-reference.ts` (CPU reference, f64); scale rows in
+`docs/measurements/nedo-beams-2026-12-06.json`.
+
+**Can the public API give bands their own density and stiffness? Yes, with what is there.** No per-tet material
+exists. A beam is one `ParticleSet`; each material's bands are one `addTets` call on that set (two `TetElements`
+sharing the set's particles, each with its own `youngs`), and a band's density is in the particle masses (a quarter
+of each tet's mass on each corner, `addParticles({ masses })`). The pinned face is `ParticleSet.pin`. A `TetMesh`
+over one material's handles draws that material's bands.
+
 ## 2026-12-06 — NeDO sheets on a sphere: five 51 × 51 sheets on a turning sphere wind up by friction alone (lowest 221°, top 166° of the sphere's 360°) with the layers in order, but only with a cloth as soft as NeDO's, 300 Hz and at least 10 iterations; a frame of five steps took 26 ms at one sphere under load, so real time is not shown (STE-3691, a page, no library change)
 
 Source: branch `ste-3691-nedo-sheets` from `main` at `5160081`. Scene `examples/nedo-sheets-scene.ts` (page
@@ -15,6 +31,68 @@ machine. Script `scripts/nedo-sheets.ts`; scale rows in `docs/measurements/nedo-
 
 | | NeDO | Here | Why |
 |---|---|---|---|
+| Beam | 16 × 2 × 2 cells of 0.025 m, 6 tets a cell, 8 bands of two materials, one end face pinned | the same (153 particles, 384 tets) | |
+| (a) Mass ratio, hanging | densities 10 and 1,000 kg/m³, E 100 kPa, ν 0.3 | the same at 100:1; the slider sets the light bands' density, 1:1 to 1,000:1 | |
+| (b) Stiffness ratio, cantilever | E 10 kPa and 1 MPa, 1,000 kg/m³, ν 0.3 | the same at 100:1; the slider sets the stiff bands' E | |
+| Step | 1/120 s | 1/120 s | |
+| Iterations | 15 | 30 | at 15 the cantilever's swing gains energy (below) |
+| Damping | every velocity at 8 /s | tet strain-rate damping β 5 ms | no velocity damping for particles exists; more β made the swing worse (below) |
+| Duration | 2 s, at rest by then | runs on; read at 2 s and averaged over 5 to 6 s | the cantilever is still swinging at 2 s |
+| Start-at-rest rule | (none) | off, by `world.solver.params.startAtRest` | on, the cantilever creeps (below) |
+
+**References.** The hanging beam: a bar's theory, the free end moving (g / E) ∫ ρ(s) s ds. Both beams: where the same
+beam rests in the CPU reference solver (f64), 100 iterations at 1/120 s, with every velocity damped at 8 /s after
+each step (in the script, on the reference's particles) so that it comes to rest; the fastest particle was under
+4e-4 m/s at the end, and 300 iterations gave 444.365 mm for the cantilever at 100:1 against 444.360.
+
+| Ratio | Hanging stretch, mm: World over 5–6 s / bar theory / reference | Cantilever tip below the wall, mm: World over 5–6 s / reference at rest | World's deepest read, mm | World at 2 s, mm |
+|---|---|---|---|---|
+| 1:1 | 7.819 / 7.848 / 7.833 | 490.3 / 491.7 | 601.6 | 486.3 |
+| 10:1 | 4.713 / 4.758 / 4.722 | 437.1 / 449.5 | 475.3 | not read |
+| 100:1 (NeDO's) | 4.398 / 4.449 / 4.414 | 430.1 / 444.4 | 785.1 | 785.1 |
+| 1,000:1 | 4.367 / 4.418 / 4.383 | 513.6 / none (the reference was still moving at 5 s: 314.9 mm, 0.05 m/s) | 1,799.9 | 1,517.9 |
+
+The World is at the page's settings (120 Hz, 30 iterations, β 5 ms, start-at-rest off), one pair, 6 s, read every
+0.25 s. The beam is 0.4 m long: the cantilever folds at the soft band by the wall and hangs nearly straight down,
+its soft bands stretched.
+
+**Bounds** (`tests-gpu/nedo-beams.gpu.test.ts`; stated and committed at `15d072e` before the test first ran, after
+the script's sweeps had chosen the settings, so the script's readings at 100:1 were known): all held on the first
+run. Nothing non-finite at 1:1, 100:1 and 1,000:1; the hanging stretch within 3% of the bar theory (read: −0.4% at
+1:1, −1.1% at 100:1) and within 2% of the reference at 100:1 (−0.4%); the cantilever's tip over 5 to 6 s within 15%
+of the reference (−0.3% at 1:1, −3.2% at 100:1) and never over twice it at 100:1 (1.77 times).
+
+**What does not work.**
+
+1. **With the World's default start-at-rest rule the cantilever creeps instead of falling.** The rule starts each
+   step's solve of a body slower than 0.1 m/s from where it was. At 100:1 after 6 s the tip was 26 mm down at 15
+   iterations, 62 at 30, 151 at 60 and 317 at 120; 44 mm at 240 Hz × 15 and 69 at 480 Hz × 15; with β 0, 47 mm and
+   with β 20 ms, 11 mm (all against 444 mm). The beam never passes 0.1 m/s, so it never leaves the rule. The hanging
+   beam is unaffected (4.41 mm). With the rule off the World falls as the CPU reference does (which has no such
+   rule). It is not a World option: the scene sets `world.solver.params.startAtRest = false`, the route
+   `docs/API.md` gives, and the page has a switch to show the difference.
+2. **At NeDO's 15 iterations the swing gains energy at 100:1** (rule off): the tip reached 1,002 mm (β 5 ms) and
+   1,105 mm (β 0) within 4 s, on a beam that hangs 444 mm. The CPU reference does the same at 15 iterations (947 mm
+   at 2.25 s). At 30 iterations the deepest read is 785 mm and it settles toward the reference; at 60, 645 mm; 240 Hz
+   × 15, 761 mm.
+3. **No velocity damping for particles**, so the cantilever is still swinging at 2 s where NeDO's is at rest (at 6 s
+   its fastest particle moves 0.8 m/s at 100:1). The tets' β damps deformation only, and more of it made things
+   worse here: at 30 iterations β 20 ms still had the tip up at 90 mm in the last second (deepest read 830 mm), and
+   β 50 ms had it 95 mm above the wall (deepest 822 mm); in the CPU reference β 0.2 s at 60 iterations swung to 1.0
+   to 1.5 m.
+4. **1,000:1 runs and stays finite, and is wrong in the cantilever**: its tip swings to 1.8 m (4 times where it
+   should hang) at 30 iterations and to 1.1 m at 100. The hanging beam at 1,000:1 is within 1.2% of the theory.
+5. **Not real time here under load.** A frame of two steps took 40 ms at 1 pair, 103 at 16, 134 at 64, 84 at 256
+   and 1,363 at 1,024 pairs (313,344 particles, 786,432 tets), with 25 other node processes on the GPU and a load
+   average of 42 to 70; the order of those figures shows the noise. The page offers 1 to 256 pairs. No quiet-GPU
+   figure was taken.
+
+**Small public additions that would close the gaps** (proposals; nothing added here):
+- a velocity damping rate for a particle set (as `BodyOptions.damping.linear` for bodies): NeDO's `damping_rate`,
+  and the swing would die in 2 s;
+- `startAtRest` as a World option, or the rule left off for particles that tets (or cloth) hold, so a soft body
+  under a small load falls without reaching into `world.solver.params`.
+
 | Sheets, sphere, density, friction, timeline | 5 × 1.1 m, 51 × 51, 18° apart; R 0.2 m on the ground; 0.4 kg/m²; 0.6; settle 2 s, one turn in 2 s (smootherstep), hold 2 s | the same | |
 | Step | 1/300 s | 1/300 s | 240 Hz lets the sphere slip, 120 Hz also puts particles under the ground (below) |
 | Iterations | 15 | 12 | 10, 12, 15 and 40 wind the sheets alike; 5 and 8 slip |

@@ -4021,6 +4021,12 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   where bending is (sleep, islands, fixed storage, a custom solve module; the first call compiles the variants).
   Placed at the next step. Masses are the set's: give each particle a quarter of the mass of each tet it is a
   corner of.
+- **Two materials in one body** (2026-12-06, STE-3658, branch `ste-3658-nedo-beams` from `main` at `7a7c801`; no code
+  change, a use of what is there): there is no per-tet material, but `addTets` may be called more than once on one
+  set, each call with its own tets and its own `youngs`, `poisson` and `damping`; the handles share the set's
+  particles, so the body is one piece. Density is per particle through `masses`. `examples/nedo-beams-scene.ts` builds
+  a beam of eight bands that way (`tests-gpu/nedo-beams.gpu.test.ts`; a `TetMesh` over one material's handles draws
+  that material's bands).
 - `damping` (opt-in, 2026-12-05, STE-3658 roadmap item 2): a strain-rate (Kelvin–Voigt) damping β in seconds, finite
   and at least 0 (a RangeError otherwise, before anything compiles): each tet resists its rate of strain with β times
   its stiffness about rest, so a jiggling body settles; the CPU reference is `TetElement.damping` (stamp D). It never

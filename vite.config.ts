@@ -61,6 +61,7 @@ export default defineConfig({
         exampleGarmentCrowd: 'examples/garment-crowd.html',
         exampleJellyPour: 'examples/jelly-pour.html',
         exampleNedoSheets: 'examples/nedo-sheets.html',
+        exampleNedoBeams: 'examples/nedo-beams.html',
       },
     },
   },
