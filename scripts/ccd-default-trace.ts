@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [pile-steps]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -153,6 +153,19 @@
 //     R4 the two arms' ranges over the 6 runs overlap, and `ccd: false` is above 2% in at least 1 of its 6 (the old
 //        default's 1.77% was close to the bound). If the default's lowest is above `ccd: false`'s highest, the
 //        default leaves more ragdolls unsettled and that is its cost here, not chance.
+//
+// pile-steps: `strike` back in the pile. One step at a time CCD's own part there was a loss (−8.1 J and −8.9 J over the
+//   steps it acted, lower in 20 of 22 and 21 of 29 steps that differed; T3's "no fixed sign" missed, in CCD's favour),
+//   and with the default threshold nearly nothing. The pile's sums (5 of 6 default runs above the old default's
+//   median) are still unexplained, so the same measurement on the pile itself: the default's showcase-scale run, and
+//   for each step k from 182 to 300 the same run with CCD off for step k only (checked: the same bodies bit for bit
+//   after step k − 1). The energy change of the pile and ball over step k with CCD, less without.
+//   Predictions (stated before the first run, 2026-12-06):
+//     Q1 the sum over the 119 steps is below +16 J (10% of that run's 160.3 J of rises); my guess is that it is
+//        negative, as in `strike`.
+//     Q2 in no single step does CCD add more than 5 J.
+//     Q3 at step 254 (the run's largest rise, 42.2 J, the ball's) the difference is under 1 J either way: that rise
+//        is the solver's, with or without CCD.
 
 import { buildRagdollStairs, WORLD as HINGE_WORLD } from '../examples/hinges-scene.ts';
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
@@ -664,8 +677,75 @@ async function ragdolls() {
   console.log(`the default with CCD off from step 1741: ${pct(offLate.moving)}; ccd: false with CCD on from step 1741: ${pct(onLate.moving)}`);
 }
 
+// ---- pile-steps -------------------------------------------------------------------------------------------------------
+
+/** Kinetic energy and m g y of body `slot`. */
+function bodyEnergy(b: Float32Array, slot: number, g: number): number {
+  const o = slot * BODY_FLOATS, m = b[o + B_SIZE + 3];
+  const q = [b[o + B_ROT], b[o + B_ROT + 1], b[o + B_ROT + 2], b[o + B_ROT + 3]];
+  const w = v3(b, o + B_ANGVEL);
+  const t = [2 * (-q[1] * w[2] + q[2] * w[1]), 2 * (-q[2] * w[0] + q[0] * w[2]), 2 * (-q[0] * w[1] + q[1] * w[0])];
+  const wb = [w[0] + q[3] * t[0] + (-q[1] * t[2] + q[2] * t[1]), w[1] + q[3] * t[1] + (-q[2] * t[0] + q[0] * t[2]), w[2] + q[3] * t[2] + (-q[0] * t[1] + q[1] * t[0])];
+  return 0.5 * m * len(v3(b, o + B_VEL)) ** 2 + 0.5 * (b[o + B_MOMENT] * wb[0] ** 2 + b[o + B_MOMENT + 1] * wb[1] ** 2 + b[o + B_MOMENT + 2] * wb[2] ** 2) + m * g * b[o + B_POS + 1];
+}
+
+async function pileSteps() {
+  const count = COUNTS.min, layout = scaleLayout(count);
+  const END = SETTLE + AFTER;
+  console.log(`\n== pile-steps: the default's showcase-scale run with CCD off for one step, each step from ${SETTLE + 2} to ${END}`);
+  /** The run; bodies after each step from `readFrom` to `readTo`; CCD off for step `offAt` only. */
+  const run = async (offAt: number, readFrom: number, readTo: number) => {
+    const world = await World.create({ device: gpu, ...scaleOptions(layout) });
+    try {
+      const scene = buildScale(world, count);
+      scene.fill();
+      const saved = world.ccd, g = Math.hypot(...world.gravity);
+      const reads = new Map<number, Float32Array>();
+      let ball: Body | null = null;
+      for (let step = 1; step <= readTo; step++) {
+        if (step === SETTLE + 1) ball = scene.fire([0, layout.wallHeight + 6, layout.half * 0.7], [0, layout.latticeHeight * 0.25, 0]);
+        if (step === offAt) world.ccd = null;
+        if (offAt && step === offAt + 1) world.ccd = saved;
+        world.step();
+        if (step % AWAIT === 0) await gpu.queue.onSubmittedWorkDone();
+        if (step >= readFrom) reads.set(step, await world.solver.readBodies());
+      }
+      const slots = [...scene.pile.map((p) => p.index), ball!.index];
+      const minSpeed = saved?.minSpeed ?? Infinity;
+      return { reads, energy: (b: Float32Array) => slots.reduce((e, slot) => e + bodyEnergy(b, slot, g), 0), ball: ball!.index, minSpeed, slots };
+    } finally {
+      world.destroy();
+    }
+  };
+  const whole = await run(0, SETTLE + 1, END);
+  const same = (a: Float32Array, b: Float32Array) => a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+  let sum = 0, up = 0, down = 0, equal = 0, added = 0, removed = 0;
+  const rows: { k: number; d: number; rise: number }[] = [];
+  for (let k = SETTLE + 2; k <= END; k++) {
+    const without = await run(k, k - 1, k);
+    if (!same(whole.reads.get(k - 1)!, without.reads.get(k - 1)!)) throw new Error(`step ${k}: the rerun is not the run up to step ${k - 1}`);
+    const rise = whole.energy(whole.reads.get(k)!) - whole.energy(whole.reads.get(k - 1)!);
+    const d = rise - (whole.energy(without.reads.get(k)!) - whole.energy(without.reads.get(k - 1)!));
+    sum += d;
+    if (d > 1e-3) { up++; added += d; } else if (d < -1e-3) { down++; removed += d; } else equal++;
+    rows.push({ k, d, rise });
+  }
+  const sweeping = (k: number) => {
+    const b = whole.reads.get(k - 1)!;
+    return whole.slots.filter((slot) => { const o = slot * BODY_FLOATS, v = len(v3(b, o + B_VEL)), w = len(v3(b, o + B_ANGVEL)) * b[o + B_MOMENT + 3]; return v > whole.minSpeed || (w > 0 && v + w > whole.minSpeed); });
+  };
+  console.log(`over ${rows.length} steps, the step's energy change with CCD less without sums to ${f(sum, 2)} J: higher in ${up} steps (+${f(added, 2)} J), lower in ${down} (${f(removed, 2)} J), within 1 mJ in ${equal}`);
+  for (const r of [...rows].sort((x, y) => Math.abs(y.d) - Math.abs(x.d)).slice(0, 8)) {
+    const s = sweeping(r.k);
+    console.log(`  step ${r.k}: ${r.d > 0 ? '+' : ''}${f(r.d, 2)} J (the step's change with CCD ${f(r.rise, 2)} J); bodies passing the sweep test at its start ${s.length}${s.includes(whole.ball) ? ', the ball among them' : ''}`);
+  }
+  const at = rows.find((r) => r.k === 254)!;
+  console.log(`  step 254: ${f(at.d, 2)} J (the step's change with CCD ${f(at.rise, 2)} J); the ball ${sweeping(254).includes(whole.ball) ? 'passes' : 'does not pass'} the sweep test`);
+}
+
 if (want('scale')) await scale();
 if (want('ragdolls')) await ragdolls();
+if (want('pile-steps')) await pileSteps();
 if (want('press')) await press();
 if (want('strike')) await strike();
 if (want('more')) await more();
