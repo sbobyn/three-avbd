@@ -2,6 +2,58 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Rope field on the public API: 131,072 rope segments hold their length and none are lost; the ropes do not come to rest (stated bound missed); step costs taken under load (STE-3657)
+
+**What was measured.** `examples/rope-field` (PR #398): ropes of 32 segments (5 cm, 0.05 kg/m, radius 12 mm), pinned at
+the top, particles joined by strain-limited distance constraints (2e4 N/m, limit 2%), dt 1/120, 10 iterations. A
+capsule bar sweeps through them and balls are thrown. `tests-gpu/rope-field.gpu.test.ts`, bounds written in its header
+before the first run. Headless Dawn on the M4 Max only; the page was not opened in a browser. Why particles and not
+capsule chains: docs/RODS_DESIGN.md §1 (same stretch and cost; a bar through 400 capsule ropes made 3,070 contact
+pairs and 8 colours against 634 and 3).
+
+**Bounds.**
+
+| Case | Stated | Measured | |
+| --- | --- | --- | --- |
+| Own weight, 256 ropes, 4 s: stretch on any step | ≤ 3% | 2.87% | held |
+| stretch at 4 s | ≤ 0.5% | 0.15% | held |
+| fastest particle at 4 s | ≤ 0.01 m/s | 2.07e-4 m/s | held |
+| pins | ≤ 1e-6 m | 1.0e-7 m | held |
+| Bar and three balls through 256 ropes: stretch while swept | ≤ 6% | 4.59% | held |
+| deepest inside the bar | ≤ 2 cm | none (5.3 mm outside at nearest) | held |
+| deepest inside a ball | ≤ 3 cm | 19.2 mm | held |
+| stretch 8 s after the bar parks | ≤ 1% | 0.59% | held |
+| **fastest particle 8 s after the bar parks** | ≤ 0.5 m/s | **3.07 m/s** (3.37 at 2 s, 3.47 at 4 s) | **missed** |
+| 4,096 ropes (131,072 segments), 3 s: stretch | ≤ 6% | 3.00% | held |
+| none lost, nothing non-finite, no overflow | every case | 0 lost, finite, 0 overflow | held |
+
+Colours: 3 at rest, 4 while swept. The same values on four runs (the scenes repeat).
+
+**The miss.** The ropes keep swinging. The bound stays stated in the test header and is no longer asserted (the lead
+accepted this, 2026-12-06); the speeds are still printed.
+
+**Step cost, taken under load.** Wall clock over 60 steps with a wait for the GPU every 10, four runs, with the
+machine's 1-minute load average between 65 and 209 from other work. Indicative only: the spread is the machine.
+
+| Ropes | Segments | ms a step (four runs) |
+| --- | --- | --- |
+| 16 | 512 | 5.8, 8.7, 7.6, 7.7 |
+| 64 | 2,048 | 8.2, 7.4, 6.9, 8.4 |
+| 256 | 8,192 | 10.4, 10.9, 9.3, 9.6 |
+| 1,024 | 32,768 | 8.9, 11.7, 8.2, 17.4 |
+| 4,096 | 131,072 | 32.9, 29.4, 54.7, 53.5 |
+
+**What the page does without** (feeds docs/RODS_DESIGN.md §6). The first and third the public API cannot express; the
+second it can, and the page does not use it:
+
+1. *Damping of a particle's swing.* `addParticles` has no damping, and a distance constraint's `damping` acts along
+   the pair only. This is the missed bound (decision 8).
+2. *Rope against rope.* The page's ropes pass through one another. `world.setSelfCollision(set, true)` exists
+   (particle spheres against each other) and was not turned on or measured here: 12 mm spheres 5 cm apart along a
+   rope leave gaps another rope fits through, and its cost at 135,168 particles is unknown. An earlier draft of the
+   PR said the public API could not express this; that was wrong.
+3. *Bending or twist stiffness along a rope.* The ropes are threads; a skip-one distance row is the only stand-in.
+
 ## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 51 tests that pin the old default, the serial path or exact equality over pending bodies now ask for `'serial'`, pins unchanged; the gate is green 5 times in 5 (STE-3768, default change)
 
 **Default change.** Roll back by reverting this commit or by passing `clashFallback: 'serial'`.
