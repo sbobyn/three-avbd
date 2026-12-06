@@ -804,10 +804,12 @@ export interface GpuSolverOptions {
    */
   clashFallback?: ClashFallback;
   /**
-   * Opt-in, default false (STE-3746, ./wgsl-ccd.ts makeCcdTurnWGSL, docs/API.md "CCD turn check for compounds"): the
-   * CCD turn check after the solve also takes dynamic compounds, every part's points against every pair the compound
-   * has with a fixed body. No effect while CCD is off (GpuParams3D.ccdMinSpeed 0); off, the turn check's text is
-   * exactly the default's. Measured on an M4 Max only.
+   * Default true since 2026-12-06 (the owner's decision; opt-in before, STE-3746, ./wgsl-ccd.ts makeCcdTurnWGSL,
+   * docs/API.md "CCD turn check for compounds"): it follows CCD, so whenever CCD is on the turn check after the solve
+   * also takes dynamic compounds, every part's points against every pair the compound has with a fixed body. No effect
+   * while CCD is off (GpuParams3D.ccdMinSpeed 0, the default): no turn module is made, and the solver compiles and
+   * computes exactly what it did. `false`: the turn check's text is the one without compounds (boxes and hulls only),
+   * as `ccd` ran before this default. Measured on an M4 Max only.
    */
   ccdTurnCompounds?: boolean;
   /**
@@ -1316,7 +1318,7 @@ export class GpuSolver3D {
   readonly stepStartArms: boolean;
   /** GpuSolverOptions.clashFallback. */
   readonly clashFallback: ClashFallback;
-  /** GpuSolverOptions.ccdTurnCompounds. */
+  /** GpuSolverOptions.ccdTurnCompounds (true unless set false: it follows CCD). */
   readonly ccdTurnCompounds: boolean;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
@@ -1661,7 +1663,7 @@ export class GpuSolver3D {
     if (options.clashFallback === 'parallel' && options.shaders?.solve !== undefined) throw new Error("GpuSolver3D: clashFallback 'parallel' needs the built-in solve shaders");
     this.clashFallback = options.clashFallback ?? 'serial';
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new Error('GpuSolver3D: ccdTurnCompounds must be boolean');
-    this.ccdTurnCompounds = options.ccdTurnCompounds ?? false;
+    this.ccdTurnCompounds = options.ccdTurnCompounds ?? true;
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
     if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;

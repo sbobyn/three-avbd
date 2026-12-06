@@ -759,7 +759,8 @@ export function ccdEmitStagedWGSL(code: string): string {
  * Bindings: params, bodies (read-write), this step's contacts and manifolds, the adjacency, counters, and with `hulls`
  * the hull buffer (six storage buffers at the most).
  *
- * With `compounds` (GpuSolverOptions.ccdTurnCompounds, STE-3746; default off, and off the text is what it was), a
+ * With `compounds` (GpuSolverOptions.ccdTurnCompounds, STE-3746; the solver's default since 2026-12-06, and off the
+ * text is what it was), a
  * dynamic compound is checked too, qualified by its turn at its bounding radius (moment.w) as a box: every part's
  * points against every pair it has with a fixed body, its own child's or not. A part's points: a box child's 8 corners,
  * a hull child's vertices, a sphere or capsule child's two end centres moved r against the normal. The compound's
