@@ -2,6 +2,30 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `ccd` on by default exposes a sixth failure: with `ccd` on and sleep, a World's snapshot does not resume to the same contact events every time (`main` with `ccd: true` set: 4 of 10 runs differ). Found by the final gate, not traced (STE-3760, measurement only, no solver change)
+
+`tests-gpu/world-snapshot.gpu.test.ts:314` ("forces, impulses, moveTo, a sensor and contact reporting with sleep
+resume bit-identically, events and all"): the run saved at step 361 and the run restored at step 61 and stepped to
+361 differ in `contactEvents: 2 bytes`. It was not among the 61 failures of this default's first gate; it passed
+there by its draw.
+
+Headless Dawn on the M4 Max only; other workers were using the GPU. The test file, or that test alone, run
+repeatedly; a temporary copy of the file with `ccd` added to its World, deleted after:
+
+| Tree | `ccd` | Runs that failed |
+|---|---|---|
+| this branch (`642cc2e`) | the default (on) | 6 of 8, and 1 of 3 |
+| this branch before `main` was merged (`726953f`) | the default (on) | 1 of 6 |
+| this branch | `ccd: false` | 0 of 6 |
+| `main` (`c8a7174`) | absent (off) | 0 of 8 |
+| `main` (`c8a7174`) | `ccd: true` | 4 of 10 |
+
+So it is an existing fault of `ccd` with sleep that the default exposes, not something this change adds; it is
+there on `main` for anyone who sets `ccd: true` with `sleep: true`. The pooled variant of the same test (fixed
+storage, no sleep) did not fail in any run. It differs run to run on one tree, so something in it depends on
+timing. Not traced: which event, which step, and whether it is the save, the restore or the stepping. The test is
+not edited.
+
 ## 2026-12-06 — `ccd` on by default, the five bounds traced, (e) the elbow that opened 66° past its limit: not closed, no longer staged. A speculative contact catches the ragdoll's pelvis 3 steps earlier, the ragdoll slows as a whole and its forearm never lands on the stair; CCD does nothing to the limit row (STE-3760, measurement only, no solver change)
 
 The fifth bound: `tests-gpu/hinge-limit-floor.gpu.test.ts:55` asserts a known defect (run 2 of the ragdolls on
