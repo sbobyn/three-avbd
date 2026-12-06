@@ -304,6 +304,11 @@ export class Manifold extends Force {
       }
       // Opt-in (Solver.stickByForce): stuck while the force is inside the cone (its last iteration's), whatever |C_t| is
       if (solver.stickByForce) c.stick = heldByForce(c.lambda, this.friction);
+      // Opt-in (Solver.stickSlipLimit, with stickByForce): not stuck once its anchors are that far apart along the plane
+      if (solver.stickByForce && c.stick && solver.stickSlipLimit < Infinity) {
+        const s1 = C[1] + alpha * c.C0[1], s2 = C[2] + alpha * c.C0[2];
+        if (Math.sqrt(s1 * s1 + s2 * s2) >= solver.stickSlipLimit) c.stick = false;
+      }
       // Opt-in (Solver.carryRoundSlip): a round pair's slip so far, as kept anchors would measure it (C0 + J·Δx)
       if (solver.carryRoundSlip && this.rolling) {
         c.slip ??= vec3();

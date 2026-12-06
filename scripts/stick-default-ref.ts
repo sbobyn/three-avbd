@@ -101,6 +101,46 @@
 //            it in over half of the 10 windows; its RMS horizontal move is below the default's at over half of the
 //            10 window ends. Neither is at rest by 3,000 (medians over 1e-5 J).
 //
+// Added 2026-12-06 after `bridge` ran, before `offsets` and `limit` ran:
+//   `bridge` outcome: by default no run of 20 has a body moving over 2 m over 300-600; with the option 14 of 20 do,
+//   and 14 of 20 end with 3 boxes under z 8 at 1,200 against none by default. A READOUT ERROR: "off the deck" as
+//   z under 8 also counts boxes riding the deck's sag at step 600 (7.7 a run by default, none of them at 1,200), so
+//   the step-600 counts mean nothing; at 1,200 the deck's boxes are all over 8 and the count is of boxes on the
+//   ground. `limit` counts boxes under z 3 (on the ground, 10 m below the deck's ends). The prediction (at least 4 of
+//   20 against at most 2) held; this is the option WORSE on this scene, not another path.
+//   The same kind of event on the GPU the same day (scripts/stick-default-gpu.ts): the playground Pyramid's brick
+//   thrown 50 mm in three steps as it lands, Box Pile (4k) and Jointed Drop (34k) with 42× and 3× the default's
+//   kinetic energy at step 600; and #372's pour (a 976 J sample).
+//   A guess at the cause, to be tested, not a finding: the option keeps a contact's anchors while its force is
+//   inside the cone however far apart the anchors are. A friction row whose penalty is soft (new in a landing, or
+//   re-keyed) lets the body move centimetres while "stuck"; the row's error is then that whole offset, its penalty
+//   ramps with it (β|C|), and the row pulls the body back toward where it first touched with up to μ|λ_n|: an elastic
+//   pull, which friction cannot give, and it can throw a light body. The default cannot build such an offset inside
+//   the cone (over 10 µm in a step it re-anchors); it can at the cone (the 222 mm slide-back, which the option
+//   removes).
+//   offsets  the anchors' tangential separation at the step's end (world, along the contact plane) over the loaded
+//            contacts whose bit is set, per 100-step chunk to 600, both rules: the largest, and how many
+//            contact-steps are over 1, 3 and 10 mm. Scenes: Bridge; the Pyramid; #370's slab (1.2 × 0.8 × 0.05 m,
+//            density 500, μ 0.6, on 12°, g 10); the 0.3 m box on 20°, rested 60 steps then pushed 2 m/s up.
+//            Predicted: Bridge with the option has stuck loaded contacts over 10 mm apart in the chunks before 500
+//            (hundreds of contact-steps over 3 mm); by default none over 1 mm. The Pyramid with the option: over 3 mm
+//            during the landings (chunks to 200), by default none over 1 mm. The slab and the pushed box with the
+//            option: never over 3 mm (the slab's anchors read 0.78-0.98 mm at step 300 in #370). The pushed box by
+//            default: over 100 mm (its slide-back).
+//   limit    a new opt-in beside the option, Solver.stickSlipLimit (m; Infinity is the option as merged): the bit is
+//            cleared, after the force test, when |C_t + α·C0_t| is at or over the limit. At ∞ (the option), 10, 3
+//            and 1 mm, and the default for reference:
+//            - Bridge, 20 runs as `bridge`: runs with a body moving over 2 m over 300-600; boxes under z 3 at 1,200.
+//            - the slab on 12°: its move over 300-1,500 (the option held it: −0.026 then 0.092 mm in #370).
+//            - slopes 20°, 26°, 26.45°: the move over 300-600. Pushes up 20°, down 20°, up 26° at 2 m/s: the stop
+//              distance and the largest move after it. Flat push at 2 m/s: the stop distance.
+//            - the Pyramid: largest and RMS horizontal move from built at 600, bricks over 10 mm.
+//            Predicted, if the guess is right (about 60%): at 10 and 3 mm the Bridge has at most 2 of 20 runs with a
+//            late departure (the option: 14) and at most 0.5 boxes on the ground a run in the mean; every limit keeps
+//            the pushes' move after the stop under 1 mm and the slopes within 0.05 mm of the option's; the slab holds
+//            at 10 and 3 mm (within 0.1 mm of the option's) and may not at 1 mm (its anchors sit 0.8-1.0 mm apart);
+//            stop distances within 1% of the option's; the Pyramid at 10 mm within 2 mm RMS of the option's.
+//
 // First run (2026-12-06, slopes, push, friction): outcomes in docs/FINDINGS.md 2026-12-06. A READOUT ERROR in
 // `friction`'s Static part: its "down the ramp" vector was (−cos 30°, 0, −sin 30°), not the scene's downhill
 // (cos 30°, 0, −sin 30°), so its Static accelerations and moves were a mix of −½ the downhill move and the normal's.
@@ -417,6 +457,126 @@ if (want('jitter')) {
         ke = [];
       }
     }
+  }
+}
+
+// ---- the anchors' offsets and the slip limit (stated in the header before their runs) ------------------------------------
+
+function slab(on: boolean): { s: Solver; box: Rigid; up: V } {
+  const s = new Solver();
+  s.stickByForce = on;
+  const th = rad(12), q = [0, -Math.sin(th / 2), 0, Math.cos(th / 2)];
+  const up = [Math.cos(th), 0, Math.sin(th)], normal = [-Math.sin(th), 0, Math.cos(th)];
+  const floor = new Rigid(s, [60, 6, 1], 0, 0.6, [0, 0, 0]);
+  floor.positionAng.set(q);
+  const box = new Rigid(s, [1.2, 0.8, 0.05], 500, 0.6, [0, 1, 2].map((i) => (0.5 + 0.025) * normal[i]));
+  box.positionAng.set(q);
+  return { s, box, up };
+}
+
+if (want('offsets')) {
+  const { Manifold } = await import('../src/avbd3d/ref/manifold.ts');
+  const { transform } = await import('../src/avbd3d/ref/math.ts');
+  const cases: [string, (on: boolean) => { s: Solver; each?: (step: number) => void }][] = [
+    ['Bridge', (on) => { const s = new Solver(); scenes.find((x) => x.name === 'Bridge')!.build(s); s.stickByForce = on; return { s }; }],
+    ['Pyramid', (on) => { const s = new Solver(); scenes.find((x) => x.name === 'Pyramid')!.build(s); s.stickByForce = on; return { s }; }],
+    ['slab on 12°', (on) => ({ s: slab(on).s })],
+    ['box on 20°, pushed 2 m/s up at step 60', (on) => { const { s, box, up } = slope(20, on); return { s, each: (step) => { if (step === 60) box.velocityLin.set(up.map((x) => 2 * x)); } }; }],
+  ];
+  for (const [name, make] of cases) for (const on of [false, true]) {
+    const { s, each } = make(on);
+    const lines: string[] = [];
+    let most = 0, n1 = 0, n3 = 0, n10 = 0, all = 0;
+    for (let step = 1; step <= 600; step++) {
+      s.step();
+      each?.(step);
+      for (const m of s.forces) {
+        if (!(m instanceof Manifold)) continue;
+        for (const c of m.contacts) {
+          if (!c.stick || !(c.lambda[0] < 0)) continue;
+          const a = transform(vec3(), m.bodyA!.positionLin, m.bodyA!.positionAng, c.rA), b = transform(vec3(), m.bodyB.positionLin, m.bodyB.positionAng, c.rB);
+          const d = sub(a, b), nrm = [m.basis[0], m.basis[1], m.basis[2]], dn = dot(d, nrm);
+          const g = len3([d[0] - dn * nrm[0], d[1] - dn * nrm[1], d[2] - dn * nrm[2]]);
+          all++;
+          most = Math.max(most, g);
+          if (g > 1e-3) n1++;
+          if (g > 3e-3) n3++;
+          if (g > 1e-2) n10++;
+        }
+      }
+      if (step % 100 === 0) { lines.push(`${step - 100}-${step}: ${mm(most, 2)} mm, ${n1} / ${n3} / ${n10} of ${all}`); most = 0; n1 = n3 = n10 = all = 0; }
+    }
+    console.log(`offsets, ${name}, ${label(on)}: stuck loaded contacts' largest anchor separation, and contact-steps over 1 / 3 / 10 mm: ${lines.join('; ')}`);
+  }
+}
+
+if (want('limit')) {
+  type Rule = { name: string; on: boolean; limit: number };
+  const rules: Rule[] = [{ name: 'default', on: false, limit: Infinity }, { name: 'stickByForce', on: true, limit: Infinity }, { name: 'limit 10 mm', on: true, limit: 0.01 }, { name: 'limit 3 mm', on: true, limit: 0.003 }, { name: 'limit 1 mm', on: true, limit: 0.001 }];
+  const set = (s: Solver, r: Rule) => { s.stickByForce = r.on; s.stickSlipLimit = r.limit; };
+  const mean = (xs: number[]) => xs.reduce((a, x) => a + x, 0) / xs.length;
+  if (!parts.includes('nobridge')) {
+    const build = (s: Solver) => scenes.find((x) => x.name === 'Bridge')!.build(s);
+    const probe = new Solver();
+    build(probe);
+    const dynamic = probe.bodies.map((b, i) => (b.mass > 0 ? i : -1)).filter((i) => i >= 0);
+    for (const r of rules) {
+      const rows: { late: boolean; ground: number; ke: number }[] = [];
+      for (let k = 0; k < 20; k++) {
+        const s = new Solver();
+        build(s);
+        set(s, r);
+        if (k > 0) { const i = dynamic[Math.floor(((k - 1) * dynamic.length) / 19)]; s.bodies[i].positionLin[0] += 1e-6; s.bodies[i].initialLin[0] += 1e-6; }
+        let p300: V[] = [], p600: V[] = [];
+        for (let n = 1; n <= 1200; n++) {
+          s.step();
+          if (n === 300) p300 = poses(s);
+          if (n === 600) p600 = poses(s);
+        }
+        rows.push({ late: Math.max(...p600.map((x, i) => len3(sub(x, p300[i])))) > 2, ground: s.bodies.filter((b) => b.mass > 0 && b.positionLin[2] < 3).length, ke: kinetic(s) });
+      }
+      console.log(`limit, Bridge, ${r.name}, 20 runs: a body moving over 2 m over 300-600 in ${rows.filter((x) => x.late).length}; bodies under z 3 at 1,200 mean ${f(mean(rows.map((x) => x.ground)), 2)} (${rows.map((x) => x.ground).join(' ')}); KE at 1,200 median ${[...rows.map((x) => x.ke)].sort((a, b) => a - b)[10].toExponential(2)} J`);
+    }
+  }
+  for (const r of rules) {
+    const out: string[] = [];
+    {
+      const { s, box, up } = slab(r.on);
+      set(s, r);
+      let p300: V = [];
+      for (let k = 1; k <= 1500; k++) { s.step(); if (k === 300) p300 = [...box.positionLin]; }
+      out.push(`slab on 12°, down the slope over 300-1,500 ${mm(-dot(sub(box.positionLin, p300), up))} mm`);
+    }
+    for (const deg of [20, 26, 26.45]) {
+      const { s, box, up } = slope(deg, r.on);
+      set(s, r);
+      let p300: V = [];
+      for (let k = 1; k <= 600; k++) { s.step(); if (k === 300) p300 = [...box.positionLin]; }
+      out.push(`${deg}° over 300-600 ${mm(-dot(sub(box.positionLin, p300), up))} mm`);
+    }
+    for (const [name, deg, v] of [['flat', 0, 2], ['up 20°', 20, 2], ['down 20°', 20, -2], ['up 26°', 26, 2]] as [string, number, number][]) {
+      const { s, box, up } = slope(deg, r.on);
+      set(s, r);
+      for (let k = 0; k < 60; k++) s.step();
+      const p0 = [...box.positionLin], sign = Math.sign(v);
+      box.velocityLin.set(up.map((x) => v * x));
+      let stop = 0;
+      for (let k = 1; k <= 600 && !stop; k++) { s.step(); if (sign * dot(box.velocityLin, up) <= 0) stop = k; }
+      const d = sign * dot(sub(box.positionLin, p0), up), ps = [...box.positionLin];
+      let after = 0;
+      for (let k = 1; k <= 300; k++) { s.step(); const m = sign * dot(sub(box.positionLin, ps), up); if (Math.abs(m) > Math.abs(after)) after = m; }
+      out.push(`push ${name} stops after ${mm(d, 2)} mm, then ${mm(after)} mm`);
+    }
+    {
+      const s = new Solver();
+      scenes.find((x) => x.name === 'Pyramid')!.build(s);
+      set(s, r);
+      const built = poses(s);
+      for (let k = 0; k < 600; k++) s.step();
+      const h = poses(s).map((x, i) => Math.hypot(x[0] - built[i][0], x[1] - built[i][1])).slice(1);
+      out.push(`Pyramid at 600 horizontal from built largest ${mm(Math.max(...h), 2)} mm, RMS ${mm(rms(h), 2)}, over 10 mm ${h.filter((x) => x > 0.01).length}`);
+    }
+    console.log(`limit, ${r.name}: ${out.join('; ')}`);
   }
 }
 
