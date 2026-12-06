@@ -4015,7 +4015,7 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   where bending is (sleep, islands, fixed storage, a custom solve module; the first call compiles the variants).
   Placed at the next step. Masses are the set's: give each particle a quarter of the mass of each tet it is a
   corner of.
-- **Two materials in one body** (2026-12-06, STE-3658, branch `ste-3658-nedo-beams` from `main` at `5160081`; no code
+- **Two materials in one body** (2026-12-06, STE-3658, branch `ste-3658-nedo-beams` from `main` at `7a7c801`; no code
   change, a use of what is there): there is no per-tet material, but `addTets` may be called more than once on one
   set, each call with its own tets and its own `youngs`, `poisson` and `damping`; the handles share the set's
   particles, so the body is one piece. Density is per particle through `masses`. `examples/nedo-beams-scene.ts` builds

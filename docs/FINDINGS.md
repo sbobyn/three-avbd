@@ -4,7 +4,7 @@ Measured results that drive design decisions. Newest first. Each entry says how 
 
 ## 2026-12-06 — NeDO beams: one tet body takes two materials today (two `addTets` calls on one set, density in the masses); the hanging beam stretches within 1.2% of a bar's theory at 1:1 to 1,000:1; the cantilever rests within 3.2% of the CPU reference at 100:1 but only with the solver's start-at-rest rule off (on, it creeps: 26 mm where it should hang 444 mm) and 30 iterations (at NeDO's 15 its swing gains energy), and it swings for seconds because particles have no velocity damping (STE-3658, a page, no library change)
 
-Source: branch `ste-3658-nedo-beams` from `main` at `5160081`. Scene `examples/nedo-beams-scene.ts` (page
+Source: branch `ste-3658-nedo-beams` from `main` at `7a7c801`. Scene `examples/nedo-beams-scene.ts` (page
 `examples/nedo-beams.html`), scenes after NeDO's examples (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
 its published parameters (`examples/configs/beam-mass-ratio.yaml`, `beam-stiffness-ratio.yaml`); no code or assets of
 theirs. Measured headless on Dawn on the M4 Max only, with other workers' GPU tests running throughout (load average 30
