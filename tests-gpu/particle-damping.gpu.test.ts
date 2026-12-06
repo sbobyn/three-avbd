@@ -63,6 +63,9 @@
 //     0.5 m/s 8 s after the bar parks; nothing non-finite; none lost), on the changed scene, asserted again.
 //     Stated before its first run. The same run undamped is printed beside it, not bounded.
 // 5b is not run any more: its scene was the old one with the bar moved on, which is what the scene now does itself.
+//
+// 5c's first run, 2026-12-06 (the file as committed at 1ac5553): held. 0.788, 0.263 and 0.028 m/s at 2, 4 and 8 s;
+// the same run undamped 3.717, 3.370 and 3.080 m/s.
 
 import assert from 'node:assert/strict';
 import { buildRopeField, COUNTS, crossingSeconds, FIELD, ROPE_LENGTH, worldOptions } from '../examples/rope-field-scene.ts';

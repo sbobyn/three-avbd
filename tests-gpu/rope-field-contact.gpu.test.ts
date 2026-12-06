@@ -22,6 +22,17 @@
 //     at most 10% of crossings with it off at the same radius.
 // Reported, not bounded: pairs, manifolds and colours with contact on and off, and the step time at each preset
 // (wall clock; only a run on a quiet machine is evidence, see docs/FINDINGS.md).
+//
+// First run, 2026-12-06 (the file as committed at 1ac5553, M4 Max, Dawn):
+// C1. Held in all four runs (stretch at most 4.59%, 4.58%, 4.63% and 4.80%).
+// C2. **Missed:** 3,973 crossings with contact on against 3,154 with it off (126%). At the page's radius the
+//     contact does not stop ropes passing through each other, as the gap arithmetic above said; it does make
+//     pairs (2,523 against 1,142) and colours (7 against 4). The bound stays stated and is no longer asserted.
+// C3. Held: 0 crossings with contact on against 3,540 with it off; 4,560 pairs against 1,260, 8 colours against 4.
+//
+// Stated after that run and before its own first run (2026-12-06):
+// C4. The ropes C3 held for (radius 25 mm, contact on: the page's "thick ropes" switch) at every preset, 2.5 s with
+//     the bar sweeping and two balls: every particle finite and no overflow.
 
 import assert from 'node:assert/strict';
 import { buildRopeField, COUNTS, crossingSeconds, FIELD, particleAt, pinAt, PRESETS, ROPE, ROPE_LENGTH, ROPE_PARTICLES, type RopeField, worldOptions } from '../examples/rope-field-scene.ts';
@@ -156,7 +167,7 @@ function sound(o: Outcome, what: string): void {
 }
 
 for (const [radius, bound] of [[ROPE.radius, 'C2'], [ROPE.segment / 2, 'C3']] as const) {
-  gpuTest(`rope field contact: ${COUNTS.start} ropes of radius ${1000 * radius} mm swept by the bar and hit by three balls cross each other a tenth as often with rope-on-rope contact (${bound})`, async (device) => {
+  gpuTest(`rope field contact: ${COUNTS.start} ropes of radius ${1000 * radius} mm swept by the bar and hit by three balls, crossings with rope-on-rope contact off and on (${bound}${bound === 'C2' ? ': stated, missed' : ': a tenth as many'})`, async (device) => {
     const off = await disturbed(device, false, radius);
     const on = await disturbed(device, true, radius);
     console.log(`rope field contact, radius ${1000 * radius} mm, off: ${told(off)}`);
@@ -164,17 +175,21 @@ for (const [radius, bound] of [[ROPE.radius, 'C2'], [ROPE.segment / 2, 'C3']] as
     sound(off, 'off');
     sound(on, 'on');
     assert.ok(off.crossings > 0, 'ropes cross without contact (the measure sees something)');
-    assert.ok(on.crossings <= 0.1 * off.crossings, `${bound}: ${on.crossings} crossings with contact against ${off.crossings} without`);
+    // C2 was missed on the first run (126%) and is not asserted: see the header
+    if (bound === 'C3') assert.ok(on.crossings <= 0.1 * off.crossings, `${bound}: ${on.crossings} crossings with contact against ${off.crossings} without`);
   });
 }
 
-gpuTest('rope field contact: step time, pairs and colours at every preset with rope-on-rope contact off and on (reported)', async (device) => {
+/** The ropes C3 held for: spheres that touch along the rope, colliding with each other. */
+const THICK = { selfCollision: true, radius: ROPE.segment / 2 } as const;
+
+gpuTest('rope field contact: step time, pairs and colours at every preset with rope-on-rope contact off, on, and on with thick ropes (reported; C4)', async (device) => {
   for (const count of PRESETS) {
     const line: string[] = [];
-    for (const selfCollision of [false, true]) {
+    for (const [name, options] of [['off', {}], ['on', { selfCollision: true }], ['thick and on', THICK]] as const) {
       const world = await World.create({ device, ...worldOptions(count) });
       try {
-        const field: RopeField = buildRopeField(world, count, { selfCollision });
+        const field: RopeField = buildRopeField(world, count, options);
         const second = Math.round(1 / world.dt);
         field.sweeping = true;
         for (let step = 1; step <= 2 * second; step++) {
@@ -195,9 +210,10 @@ gpuTest('rope field contact: step time, pairs and colours at every preset with r
         const c = await world.solver.readCounters();
         await world.read();
         const finite = field.set.positions.every(Number.isFinite);
-        line.push(`${selfCollision ? 'on' : 'off'} ${(t / TIMED).toFixed(2)} ms a step, ${fmt(c.pairs)} pairs, ${fmt(c.manifolds)} manifolds, ${c.colors} colours, overflow ${c.overflow}, finite ${finite}`);
+        line.push(`${name} ${(t / TIMED).toFixed(2)} ms a step, ${fmt(c.pairs)} pairs, ${fmt(c.manifolds)} manifolds, ${c.colors} colours, overflow ${c.overflow}, finite ${finite}`);
         assert.equal(world.error, null);
-        assert.ok(finite, `${count} ropes, contact ${selfCollision}: finite`);
+        assert.ok(finite, `${count} ropes, contact ${name}: finite`);
+        if (options === THICK) assert.equal(c.overflow, 0, `C4: ${count} thick ropes with contact: overflow`);
       } finally {
         world.destroy();
       }

@@ -13,7 +13,7 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
 import { B_POS, BODY_FLOATS } from '../src/lib/advanced.ts';
-import { BALL, BAR, buildRopeField, COUNTS, countAt, FIELD, particleAt, positionOf, PRESETS, ROPE, ROPE_PARTICLES, type RopeField, SLIDER_STEPS, worldOptions } from './rope-field-scene.ts';
+import { BALL, BAR, buildRopeField, COUNTS, countAt, DAMPING, FIELD, GROUND_BEYOND, particleAt, positionOf, PRESETS, ROPE, ROPE_PARTICLES, type RopeField, SLIDER_STEPS, worldOptions } from './rope-field-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -22,6 +22,8 @@ const slider = document.getElementById('count') as HTMLInputElement;
 const countText = document.getElementById('countText') as HTMLOutputElement;
 const presetBox = document.getElementById('presets')!;
 const sweepBox = document.getElementById('sweep') as HTMLInputElement;
+const dampingSlider = document.getElementById('damping') as HTMLInputElement;
+const dampingText = document.getElementById('dampingText') as HTMLOutputElement;
 const throwButton = document.getElementById('throw') as HTMLButtonElement;
 const startup = startExample(status);
 
@@ -127,6 +129,8 @@ try {
   /** The one world on show (null while rebuilding); released before the renderer at shutdown. */
   const holder = startup.own({ run: null as Run | null }, h => { if (h.run) teardown(h.run); h.run = null; });
   let sweeping = true;
+  /** The ropes' damping rate (1/s): live on the set, and what the next build starts with. */
+  let damping: number = DAMPING.start;
 
   function teardown(run: Run) {
     for (const mesh of run.meshes) {
@@ -144,7 +148,7 @@ try {
     const world = await World.create({ renderer, ...worldOptions(count) });
     if (startup.stopped) { world.destroy(); return; }
     world.maxSubsteps = MAX_STEPS;
-    const field = buildRopeField(world, count);
+    const field = buildRopeField(world, count, { damping });
     field.sweeping = sweeping;
     const ropeMaterial = new THREE.MeshStandardNodeMaterial({ roughness: 0.9 });
     const materials: THREE.Material[] = [
@@ -159,7 +163,8 @@ try {
     const balls = new BodyMesh(world, { bodies: 'sphere', material: materials[4] as THREE.NodeMaterial });
     const [hx, hz] = field.layout.half;
     const ground = new THREE.Mesh(planeGeometry, materials[2]);
-    ground.scale.set(2 * hx + 12, 1, 2 * hz + 12);
+    // As long as the scene's ground along the bar's path (a ball rolls on it until it is removed)
+    ground.scale.set(2 * (hx + BAR.clear + BAR.radius + GROUND_BEYOND), 1, 2 * hz + 20);
     // What the ropes hang from: drawn only (their top particles are pinned)
     const ceiling = new THREE.Mesh(planeGeometry, materials[3]);
     ceiling.scale.set(2 * hx + 2 * FIELD.spacing, 1, 2 * hz + 2 * FIELD.spacing);
@@ -226,6 +231,18 @@ try {
   };
   slider.addEventListener('input', () => show(countAt(Number(slider.value))));
   slider.addEventListener('change', () => { request(countAt(Number(slider.value))); slider.blur(); });
+  dampingSlider.min = String(DAMPING.min);
+  dampingSlider.max = String(DAMPING.max);
+  dampingSlider.step = '0.05';
+  dampingSlider.value = String(damping);
+  const showDamping = () => { dampingText.value = damping === 0 ? 'none' : `${damping.toFixed(2)} /s`; };
+  showDamping();
+  // Live: the set takes the rate from the next step, with no rebuild
+  dampingSlider.addEventListener('input', () => {
+    damping = Number(dampingSlider.value);
+    showDamping();
+    if (holder.run) holder.run.field.set.damping = damping;
+  });
   sweepBox.checked = sweeping;
   sweepBox.addEventListener('change', () => {
     sweeping = sweepBox.checked;
@@ -240,7 +257,7 @@ try {
   };
   addEventListener('keydown', onKey);
   startup.own(onKey, callback => removeEventListener('keydown', callback));
-  slider.disabled = sweepBox.disabled = throwButton.disabled = false;
+  slider.disabled = sweepBox.disabled = throwButton.disabled = dampingSlider.disabled = false;
   choose(COUNTS.start);
 
   const lines = (run: Run): string => {
