@@ -54,8 +54,12 @@ export const DURATION = TIMELINE.settle + TIMELINE.spin + TIMELINE.hold;
 export const SPACING = 1.8;
 /** The World's step and iterations, and the margins: a particle rests this fraction of its radius into what it touches. */
 export const WORLD = { dt: 1 / 300, iterations: 12, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1 } as const;
-/** The sphere counts the page offers and starts at (one sphere: NeDO's scene). */
-export const COUNTS = [1, 4, 9, 16, 36, 64, 100] as const;
+/**
+ * The sphere counts the page offers and starts at (one sphere: NeDO's scene). Nine is the most offered: headless on
+ * an M4 Max with other work on the GPU, a 60 Hz frame of five steps took 26 ms at 1 sphere, 37 at 2, 66 at 4 and
+ * 163 at 9 (docs/FINDINGS.md), so none of them reaches real time there and more would be a slide show.
+ */
+export const COUNTS = [1, 2, 4, 9] as const;
 export const START = 1;
 
 /** The sphere's angle about y (rad) at time t (s): 0 through the settle, 2π(6f⁵ − 15f⁴ + 10f³) through the spin, then held. */

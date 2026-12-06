@@ -16,6 +16,11 @@
 //   5. No two particles that no element joins closer than r over the reads from 5 to 6 s (closestPair).
 //   6. The last step overflows no contact storage.
 // Recorded, not bounded: steps held while storage grew, the turns at 6 s, the closest pair over the whole run.
+//
+// First run (2026-12-06, after scripts/nedo-sheets.ts' sweep chose the soft cloth, 300 Hz and 12 iterations; the
+// bounds above unchanged): all six held. Nearest the sphere 8.4 mm ever and 8.7 mm from 1 s, nearest the ground 1.7 mm
+// ever and 8.5 mm from 1 s (r/2 is 5.5 mm); 5,884 of 5,923 measured vertices in order (10,404 vertices); turns at 4 s
+// 221, 198, 185, 174, 166° lowest first; closest pair 20.8 mm from 5 s (11.7 mm ever); 0 steps held, no overflow.
 
 import assert from 'node:assert/strict';
 import { closestPair } from '../examples/cloth-pile-scene.ts';

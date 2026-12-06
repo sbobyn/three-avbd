@@ -10,7 +10,7 @@
 //
 // Run: node --experimental-transform-types --no-warnings scripts/nedo-sheets.ts [1,4,9] [--hz 300] [--iterations n]
 //      [--particle-iterations n] [--particle-ccd [particles]] [--seconds 6] [--stretch N/m] [--bending N·m]
-//      [--strainLimit e] [--friction f] [--json <file>]
+//      [--strainLimit e] [--friction f] [--page] [--json <file>]
 import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { closestPair } from '../examples/cloth-pile-scene.ts';
@@ -40,6 +40,9 @@ for (const name of ['stretch', 'bending', 'strainLimit', 'friction'] as const) {
 }
 const pccdAt = args.indexOf('--particle-ccd');
 const PCCD: boolean | 'particles' = pccdAt < 0 ? false : args[pccdAt + 1] === 'particles' ? (args.splice(pccdAt, 2), 'particles') : (args.splice(pccdAt, 1), true);
+const pageAt = args.indexOf('--page');
+/** Step as the page does: one turnSpheres and one world.update(1/60) a frame (the move slides across the frame's steps). */
+const PAGE = pageAt >= 0 && args.splice(pageAt, 1).length > 0;
 const counts = (args[0] ?? '1').split(',').map(Number);
 const info = gpu.adapterInfo;
 console.log(`adapter: ${[info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown'}`);
@@ -64,13 +67,17 @@ for (const N of counts) {
   const layers = scene.sheets[0];
   const trackers = layers.map((cloth) => new TurnTracker(cloth, scene.centres[0]));
   const stepsPerFrame = Math.round(HZ / 60);
+  world.maxSubsteps = stepsPerFrame;
   let finite = true, sphereEver = -Infinity, groundEver = -Infinity, sphereLate = -Infinity, groundLate = -Infinity;
   let closestLate = Infinity, closestEver = Infinity, turnsAtSpinEnd: number[] = [], strainPeak = -Infinity;
   const frameMs: number[] = [];
   const frames = Math.round(SECONDS * 60);
   for (let frame = 1; frame <= frames; frame++) {
     const t0 = performance.now();
-    for (let k = 0; k < stepsPerFrame; k++) {
+    if (PAGE) {
+      turnSpheres(scene, frame / 60);
+      world.update(1 / 60);
+    } else for (let k = 0; k < stepsPerFrame; k++) {
       turnSpheres(scene, (world.stepCount + 1) * world.dt);
       world.step();
     }
@@ -96,7 +103,7 @@ for (const N of counts) {
   if (world.error) throw world.error;
   const order = layerOrder(scene, 0);
   const row = {
-    spheres: N, particles: scene.counts.particles, hz: HZ, iterations: ITERATIONS, particleIterations: particleIterations ? Number(particleIterations) : null, particleCcd: PCCD, cloth,
+    spheres: N, particles: scene.counts.particles, hz: HZ, iterations: ITERATIONS, particleIterations: particleIterations ? Number(particleIterations) : null, particleCcd: PCCD, cloth, steppedAsThePage: PAGE, steps: world.stepCount,
     radiusMm: 1e3 * r, finite,
     sphereClearanceMm: { ever: -1e3 * sphereEver, from1s: -1e3 * sphereLate }, groundClearanceMm: { ever: -1e3 * groundEver, from1s: -1e3 * groundLate },
     order, turnDegAt4s: turnsAtSpinEnd.map(deg), turnDegAt6s: trackers.map((x) => deg(x.angle)),
