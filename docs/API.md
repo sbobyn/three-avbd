@@ -5198,7 +5198,34 @@ world.particleContactDistance = 0.1;   // or later; 0 turns it off (the variants
 
 ### Continuous collision, first slice (WC-12, 2026-12-04, STE-3343)
 
-Opt-in, off by default. Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main`
+**On by default in `World` since 2026-12-06 (STE-3760, the owner's decision; opt-in and off by default before).**
+Source: `main` at `b63697c` plus the `ste-3760-ccd-default` branch (stacked on `ste-3746-ccd-includes-compounds`),
+[`world.ts`](../src/lib/world.ts). Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-06 "`ccd` on by
+default").
+- A World built without `ccd` runs `ccd: true` (the recommended speed, below). **The way back is `ccd: false`**
+  (`null` and `{ minSpeed: 0 }` are the same): the World then makes, compiles and encodes exactly what the default did
+  before ([`ccd-default.test.ts`](../tests/ccd-default.test.ts) reproduces the fingerprints pinned for the default
+  World before the change).
+- `GpuSolver3D` is unchanged: its `params.ccdMinSpeed` still defaults to 0, so a solver driven directly (the
+  playground, `scripts/bench3d-gpu.ts`, the reference parity tests) runs what it ran.
+- Where CCD cannot run, the default is off instead of a step that throws: while SDF collisions are enabled (or any
+  collision backend is set on the solver), and in a World with custom shaders. It comes back when the backend is
+  removed. A `ccd` the caller passed or set is still refused there at the step, as before.
+- Snapshots: a World whose `ccd` is still the default takes the snapshot's CCD on or off. So a snapshot saved
+  before this default (CCD off) restores into a World built the same way now, with CCD off, and continues bit for
+  bit. A World whose `ccd` was passed or set still refuses a snapshot saved the other way.
+- `particleCcd` and sleeping neither need nor forbid `ccd`; nothing changes for them.
+- `alpha` above 0.999 (settable only through `world.solver.params`), ruled 2026-12-06. The check is
+  `GpuSolver3D.ccdThreshold`, run at every step: with `ccdMinSpeed` above 0 it throws `ccdMinSpeed needs alpha at
+  most 0.999 (the gap is stored over 1 - alpha)`. The reason: an open (speculative) contact stores its whole gap as
+  `c0 = (gap + margin) / (1 - alpha)`, since the solve takes `1 - alpha` of `c0`; at `alpha` 1 that is a division
+  by zero (an infinity in a GPU buffer, which this repo never allows) and just under 1 an f32 that has lost the
+  gap. A default World does not throw there: its default `ccd` is off while `alpha` is above 0.999 (as with a
+  collision backend), `world.ccd` reads `null`, `describe` writes `ccd: false`, and the default is back at the
+  step after `alpha` returns to 0.999 or less. A `ccd` the caller passed or set throws as before.
+- [`ccd-default.gpu.test.ts`](../tests-gpu/ccd-default.gpu.test.ts) holds the above on Dawn.
+
+The section below is as written for the opt-in. Source: branch `ste-3343-wc12-speculative`, from `main` at `66b31bb` and merged with `main`
 at `bff294c`:
 - [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts): `ccdBroadphaseWGSL`, `ccdContactsWGSL`, `CCD_MAX_REACH`;
 - [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts): `useCcd`;
@@ -5838,12 +5865,22 @@ const again = await World.load(spec, { device, dt }); // starts afresh where the
   [FINDINGS](FINDINGS.md) (2026-12-04, STE-3346). (Since STE-3733 slice 1, collision groups, gravity
   scales, damping, `allowSleep` false, `breakTorque`, `yieldTorque`, swing-twist limits and position motors
   are written as version 4 instead: see "Scene spec version 4".)
-- **Not described, by design:** World options (solver settings, `joints` tuning, `ccd`, sleep, storage)
+- **Not described, by design:** World options (solver settings, `joints` tuning, sleep, storage)
   and observers (contact reporting, listeners). They are not part of a spec (decision of 2026-12-02); load
   with the same options.
+- **`ccd` is described** (2026-12-06, STE-3760, the lead's ruling; before that it was one of the options above).
+  `describe` always writes the spec's `ccd`: `true` (the recommended speed, following dt: the default and
+  `ccd: true`), `{ minSpeed }` for a chosen speed, `false` when CCD is off (chosen off, or the default where CCD
+  cannot run). `World.load` and `createSceneWorld` use the spec's `ccd`; **a spec without the key loads with CCD
+  off**, because such a spec was written when off was the default. `ccd` passed in the load options is used in
+  the spec's place. `loadSceneIntoWorld` gives a World whose `ccd` is still its default the spec's (off without
+  one) and leaves a `ccd` the caller chose alone. The key takes no spec version: a version 1 spec with it is
+  still version 1, and a build from before 2026-12-06 reads such a spec and ignores the key (it then runs its
+  own default, CCD off). The CPU reference has no CCD and ignores it. Tests: `tests/ccd-spec.test.ts`.
 - **Checkpoints:** a spec is authored content, not a checkpoint. To continue a saved run exactly,
   `World.load` the spec the World was loaded from **with the same options**, then `restore` the
-  snapshot. `ccd` is one of those options: describe does not refuse a World with it on, and `restore`
+  snapshot. `ccd` may be one of those options (it is used in place of the spec's): describe does not refuse a
+  World with it on, and `restore`
   already refuses a CCD mismatch (`saved with ccd on and this World has it off`). Tested on Dawn with
   `joints.initialPenalty` and `ccd: true`: the restored World and the original step bit for bit alike for
   60 steps.

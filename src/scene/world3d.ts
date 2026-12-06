@@ -189,7 +189,8 @@ export async function createSceneWorld(spec: SceneSpec3D, options: SceneLoadOpti
   validateSceneSpec(spec);
   const { headroom, assets, ...rest } = options;
   const resolved = await resolveSceneAssets(spec, assets);
-  const world = await World.create({ ...rest, ...sceneWorldOptions(spec, headroom) });
+  // ccd (STE-3760): the options' when given, else the spec's; a spec without it predates the default and loads off
+  const world = await World.create({ ...rest, ...sceneWorldOptions(spec, headroom), ccd: rest.ccd !== undefined ? rest.ccd : spec.ccd ?? false });
   try {
     return loadSceneIntoWorld(world, spec, resolved);
   } catch (error) {
@@ -292,6 +293,8 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
   if (problems.length) throw new SceneAssetError(problems);
   world.gravity = gravityVector(spec);
   if (spec.particleContactDistance !== undefined) world.particleContactDistance = spec.particleContactDistance;
+  // ccd (STE-3760): a World whose ccd is still its default takes the spec's, off when the spec has none
+  if (world.ccdIsDefault) world.ccd = spec.ccd ?? false;
   if (spec.wind) world.wind = { velocity: spec.wind.velocity, gust: spec.wind.gust, pressure: spec.wind.pressure, ...(spec.wind.up ? { up: spec.wind.up } : {}) };
 
   // Each spec hull once, made on first use, in its own principal frame (the body's pose is that frame)

@@ -18,6 +18,9 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { convexHull } from '../src/avbd3d/shapes.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;
@@ -171,21 +174,21 @@ const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
 test('a World that never adds a capsule makes, writes, compiles and dispatches what origin/main did', async () => {
   for (const [name, [storage, extra]] of Object.entries(SCENARIOS)) {
     // Without the overflow guard: origin/main's log exactly
-    const { log } = await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false, ...OPT_OUT });
-    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false, ...OPT_OUT })).log, log, `${name}: deterministic`);
+    const { log } = await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false, ...OPT_OUT, ...NO_CCD });
+    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, contactOverflowGuard: false, ...OPT_OUT, ...NO_CCD })).log, log, `${name}: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
     assert.ok(log.some((line) => line.startsWith('module ') && line.includes('fn trace(')), `${name}: the raycast module is in the log`);
     // The guard holding (the default before 2026-12-04): the same, with the guard
-    const guarded = (await noCapsuleWorld(storage, { ...extra, ...OPT_OUT, ...HOLD })).log;
-    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, ...OPT_OUT, ...HOLD })).log, guarded, `${name}, guarded: deterministic`);
+    const guarded = (await noCapsuleWorld(storage, { ...extra, ...OPT_OUT, ...HOLD, ...NO_CCD })).log;
+    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, ...OPT_OUT, ...HOLD, ...NO_CCD })).log, guarded, `${name}, guarded: deterministic`);
     assert.deepEqual([sha(guarded.join('\n')), guarded.length], GUARDED_FINGERPRINTS[name], `${name}, guarded`);
     // The default World before the rewinding guard, under its opt-out: the same, with the update guard and hull vertex contacts too
-    const held = (await noCapsuleWorld(storage, { ...extra, ...HOLD })).log;
-    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, ...HOLD })).log, held, `${name}, hold: deterministic`);
+    const held = (await noCapsuleWorld(storage, { ...extra, ...HOLD, ...NO_CCD })).log;
+    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, ...HOLD, ...NO_CCD })).log, held, `${name}, hold: deterministic`);
     assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS[name], `${name}, hold`);
     // The default World: the same, with the guard rewinding (fixed storage: counting, as before)
-    const plain = (await noCapsuleWorld(storage, extra)).log;
-    assert.deepEqual((await noCapsuleWorld(storage, extra)).log, plain, `${name}, default: deterministic`);
+    const plain = (await noCapsuleWorld(storage, { ...extra, ...NO_CCD })).log;
+    assert.deepEqual((await noCapsuleWorld(storage, { ...extra, ...NO_CCD })).log, plain, `${name}, default: deterministic`);
     assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS[name], `${name}, default`);
   }
 });
@@ -198,7 +201,7 @@ const widestLayout = (log: string[]) => Math.max(...log.filter((l) => l.startsWi
 test('the capsule contacts and raycast modules are compiled only once a capsule arrives', async () => {
   for (const [storage, extra] of [[8, {}], [9, {}], [8, { maxParticles: 16 }]] as [number, Partial<WorldOptions>][]) {
     const f = fakeDevice(storage);
-    const world = await World.create({ device: f.device, maxBodies: 32, ...extra });
+    const world = await World.create({ device: f.device, maxBodies: 32, ...extra, ...NO_CCD });
     world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
     world.addSphere({ radius: 0.2, position: [0, 1, 0] });
     world.step();

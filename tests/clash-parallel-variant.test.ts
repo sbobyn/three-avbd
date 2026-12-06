@@ -19,6 +19,9 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 const count = (code: string, s: string) => code.split(s).length - 1;
 const { from: CLASHING, to: NEVER_SERIAL } = CLASH_PARALLEL_REWRITE;
 const SERIAL_ARGS = 'setArgs(IA_COLOR + 3u * c, select(n, 64u, clashing));';
@@ -79,7 +82,7 @@ const hash = (modules: string[]) => createHash('sha256').update(JSON.stringify(m
 test("a World without the option compiles main's modules, byte for byte, and none of the variant", async () => {
   for (const [name, extra] of Object.entries(SCENES)) {
     for (const [what, options] of [['absent', extra], ["'serial'", { ...extra, clashFallback: 'serial' as const }]] as const) {
-      const off = await scene(options);
+      const off = await scene({ ...options, ...NO_CCD });
       assert.equal(hash(off.modules), MAIN_MODULES[name], `${name}, ${what}: the modules main compiled`);
       assert.ok(off.modules.every((code) => !code.includes(NEVER_SERIAL) && !code.includes(PARALLEL_ARGS) && !code.includes(PARALLEL_PARTICLE_ARGS)), `${name}, ${what}: none of the variant`);
     }

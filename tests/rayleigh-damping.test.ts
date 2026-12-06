@@ -31,6 +31,9 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** tests/bending.test.ts's logging device. */
@@ -149,12 +152,12 @@ test('damping is a variant: the default modules hold none of it; its rewrites ap
 });
 
 test('addCloth without damping (absent or 0) makes, writes, compiles and dispatches what origin/main did', async () => {
-  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({ damping: 0 }, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({}, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({ damping: 0 }, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({})).log), REWIND);
-  assert.equal(sha((await scenario({ damping: 0 })).log), REWIND);
+  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD, ...NO_CCD })).log), MAIN);
+  assert.equal(sha((await scenario({ damping: 0 }, { ...OPT_OUT, ...HOLD, ...NO_CCD })).log), MAIN);
+  assert.equal(sha((await scenario({}, { ...HOLD, ...NO_CCD })).log), DEFAULT);
+  assert.equal(sha((await scenario({ damping: 0 }, { ...HOLD, ...NO_CCD })).log), DEFAULT);
+  assert.equal(sha((await scenario({}, NO_CCD)).log), REWIND);
+  assert.equal(sha((await scenario({ damping: 0 }, NO_CCD)).log), REWIND);
 });
 
 test('addCloth with damping: the damped particle module, and β in every distance and bending record, before and after a repaint', async () => {

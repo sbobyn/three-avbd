@@ -76,7 +76,8 @@ function lowest(kind: Kind, b: Body, axis: 0 | 1): number {
 
 /** The floor (top at y = 0) and a wall 2 cm thick across x = 0, 4 m × 4 m, standing on it. */
 async function wallWorld(device: GPUDevice, ccd: boolean, maxBodies = 8, exactSpin = false): Promise<World> {
-  const world = await World.create({ device, maxBodies, ...(ccd ? { ccd: { minSpeed: 2 } } : {}), ...(exactSpin ? { exactSpin: true } : {}) });
+  // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+  const world = await World.create({ device, maxBodies, ...(ccd ? { ccd: { minSpeed: 2 } } : { ccd: false }), ...(exactSpin ? { exactSpin: true } : {}) });
   world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
   world.addBox({ size: [2 * TH, 4, 4], position: [0, 2, 0], fixed: true });
   return world;
@@ -89,7 +90,8 @@ function addShot(world: World, kind: Kind, position: Vec3, velocity: Vec3, rotat
 }
 
 gpuTest('ccd: a World without it compiles nothing; turned on, the variants compile at the next step and stay', async (device) => {
-  const world = await World.create({ device, maxBodies: 4 });
+  // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+  const world = await World.create({ device, maxBodies: 4, ccd: false });
   try {
     world.addBox({ size: [4, 1, 4], position: [0, -0.5, 0], fixed: true });
     world.addSphere({ radius: R, position: [0, 1, 0] });

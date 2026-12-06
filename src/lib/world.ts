@@ -114,13 +114,20 @@ export interface WorldOptions {
    * docs/WORLD_COLLIDERS_DESIGN.md §5): a dynamic box, sphere, capsule or hull moving faster than `minSpeed`
    * (m/s) gets speculative contacts with fixed boxes, spheres and capsules (floors, walls) its step's sweep
    * could reach, which push only once the gap would close, so it cannot pass through a thin fixed body in one
-   * step. Default: off, and the World compiles what it did before; once on, the variants stay compiled (also
-   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies, hull
-   * against a fixed hull, rotation, static meshes and heightfields. Built-in collisions only (no SDF).
+   * step. **Default: `true`, since 2026-12-06 (STE-3760, the owner's decision; off before).** `ccd: false` (or
+   * `null`) is the way back: the World then compiles and computes exactly what the default did before, byte for
+   * byte and bit for bit. Once on, the variants stay compiled (also settable as `world.ccd`; `false`, `null` or
+   * `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies, hull against a fixed hull. Built-in
+   * collisions only: the default (not a `ccd` passed here or set) is off while SDF collisions are enabled, the
+   * World runs custom shaders, or `solver.params.alpha` is above 0.999, where CCD cannot run; `ccd` set by the
+   * caller there is refused at the step, as before. `World.describe` writes it, and `World.load` takes it from the
+   * spec (off for a spec without it).
    * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following
-   * `dt` when it changes. A snapshot restores only into a World with CCD on or off as the saved one had it.
+   * `dt` when it changes. A snapshot restores only into a World with CCD on or off as the saved one had it, except
+   * that a World whose `ccd` is still the default takes the snapshot's (one saved before this default restores with
+   * CCD off, as it was saved).
    */
-  ccd?: true | { minSpeed: number } | null;
+  ccd?: boolean | { minSpeed: number } | null;
   /**
    * Opt-in dispatch reductions (STE-3690; both default false, and absent the World encodes exactly
    * what it did). `directPrimal`: per-colour primal passes as direct dispatches sized from the
@@ -1929,7 +1936,11 @@ export class World {
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
     if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
-    if (options.ccd) this.setCcd(options.ccd === true ? true : options.ccd.minSpeed);
+    // Default on (STE-3760, 2026-12-06); `ccd: false` or null is the default as it was
+    if (options.ccd === undefined) {
+      this.ccdDefault = true;
+      this.applyDefaultCcd();
+    } else if (options.ccd) this.setCcd(options.ccd === true ? true : options.ccd.minSpeed);
     if (options.particleIterations !== undefined) this.solver.particleIterations = options.particleIterations;
     this.gravity = options.gravity ?? [0, -9.81, 0];
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
@@ -2027,6 +2038,7 @@ export class World {
       pools: [...this.reservations].filter((r) => r.state === 'active').length,
       gravity: this.gravity,
       particleContactDistance: this.particleContactDistance,
+      ccd: this.ccd === null ? false : this.ccdRecommended ? true : { minSpeed: this.ccd.minSpeed },
       rotate,
     };
   }
@@ -2264,9 +2276,33 @@ export class World {
     const minSpeed = this.solver.params.ccdMinSpeed;
     return minSpeed > 0 ? { minSpeed } : null;
   }
-  set ccd(ccd: true | { minSpeed: number } | null) {
+  set ccd(ccd: boolean | { minSpeed: number } | null) {
+    this.ccdDefault = false;
     this.setCcd(checkCcd(ccd, 'World.ccd'));
   }
+  /** True while `ccd` is the World's default: never passed to create, set, or taken from a snapshot. */
+  private ccdDefault = false;
+  /** @internal Whether `ccd` is still the World's default (loadSceneIntoWorld gives such a World the spec's). */
+  get ccdIsDefault(): boolean {
+    return this.ccdDefault;
+  }
+  /**
+   * The default `ccd` (STE-3760): `true`, except where CCD cannot run (a collision backend, which SDF collisions
+   * are, custom shaders, or alpha above 0.999), where the default is off instead of a step that throws. Called at create, when SDF
+   * collisions are enabled or disabled, and at each step (a backend set on the solver directly); it writes only when
+   * that changes. Does nothing once `ccd` was chosen by the caller.
+   */
+  private applyDefaultCcd(): void {
+    if (!this.ccdDefault) return;
+    // alpha above 0.999 (2026-12-06, the lead's ruling): CCD stores an open contact's gap over 1 − alpha
+    // (solver.ts ccdThreshold, which throws there for a ccd the caller chose); the default is off instead
+    const blocked = !!(this.solver.activeCollisionBackend || this.solver.customShaders) || !(this.solver.params.alpha <= 0.999);
+    if (blocked === this.ccdBlocked) return;
+    this.ccdBlocked = blocked;
+    this.setCcd(blocked ? 0 : true);
+  }
+  /** Whether the default was last applied as off (null: not applied yet). */
+  private ccdBlocked: boolean | null = null;
   /** `ccd: true`: minSpeed follows dt (CCD_SWEEP / dt). */
   private ccdRecommended = false;
   private setCcd(minSpeed: number | true): void {
@@ -2341,7 +2377,7 @@ export class World {
         if(this.destroyed)throw new Error('World destroyed during SDF setup');
         if(previous)bridge.inheritHistory(previous,retained);
         if(dead.length)this.solver.setFilters(dead,dead.map(()=>0),dead.map(()=>0));
-        this.solver.setCollisionBackend(bridge);this.sdfBridge=bridge;
+        this.solver.setCollisionBackend(bridge);this.sdfBridge=bridge;this.applyDefaultCcd();
         this.sdfBindings=assigned;this.sdfBroadphase=options;this.sdfDirty=false;this.sdfError=null;
       } catch(error){bridge.destroy();throw error;}
     } finally {this.sdfState=this.sdfBridge?'on':'off';}
@@ -2371,7 +2407,7 @@ export class World {
   }
   disableSdfCollisions(): void {
     if(this.sdfState==='preparing')throw new Error('Await SDF setup before disabling it');
-    if(this.sdfBridge)this.solver.setCollisionBackend(null);
+    if(this.sdfBridge){this.solver.setCollisionBackend(null);this.applyDefaultCcd();}
     this.sdfBridge=null;this.sdfState='off';this.sdfBindings.clear();this.sdfDirty=false;this.sdfError=null;
   }
   /** @internal Mutations are staged while enabled; updateSdfCollisions commits their fields. */
@@ -4629,8 +4665,10 @@ export class World {
       };
       if (this.fingerprint(broken) !== header.fingerprint) throw mismatch('structure fingerprint differs');
       // CCD on or off is part of what the World was built as: restoring the saved params must not switch it (WC-12)
+      // A World whose ccd is still the default takes the snapshot's (STE-3760): one saved before the default was on
+      // restores with CCD off, as it was saved
       const savedCcd = Number(w.params.ccdMinSpeed ?? 0) > 0, hereCcd = this.solver.params.ccdMinSpeed > 0;
-      if (savedCcd !== hereCcd) throw new WorldSnapshotError(`World.restore: the snapshot was saved with ccd ${savedCcd ? 'on' : 'off'} and this World has it ${hereCcd ? 'on' : 'off'}; set world.ccd as the saved World had it, then restore`);
+      if (savedCcd !== hereCcd && !this.ccdDefault) throw new WorldSnapshotError(`World.restore: the snapshot was saved with ccd ${savedCcd ? 'on' : 'off'} and this World has it ${hereCcd ? 'on' : 'off'}; set world.ccd as the saved World had it, then restore`);
       if (this.solver.bodyCount !== header.solver.bodyCount || this.solver.jointCount !== header.solver.jointCount) throw mismatch('solver counts differ');
       const queue = this.solver.checkSleepQueue(header.solver);
       if (queue) throw new WorldSnapshotError(`World.restore: ${queue}`);
@@ -4689,6 +4727,12 @@ export class World {
       this.brokenPlaced.length = 0;
       this.brokenPlaced.push(...w.broken);
       Object.assign(this.solver.params, structuredClone(w.params));
+      if (savedCcd !== hereCcd) {
+        // The default gave way to the snapshot's ccd (a snapshot from before CCD has no ccdMinSpeed: off)
+        this.ccdDefault = false;
+        this.ccdRecommended = false;
+        this.solver.params.ccdMinSpeed = Number(w.params.ccdMinSpeed ?? 0);
+      }
       // Saved with no gravity, its up was the wind's up (STE-3736): this World's wind takes it
       if (this.solver.params.gravity === 0) this.windUp = [...this.solver.params.up] as Vec3;
       this.solver.prepareRestore(header.solver, need('statics', sections.get('statics')?.byteLength ?? 0).byteLength);
@@ -4979,6 +5023,7 @@ export class World {
     this.assertLive('step');
     if (this.snapshotting) throw new Error('World.step: a save or restore is running (await it first)');
     this.assertSdfReady();
+    this.applyDefaultCcd();
     this.drawAlpha = 1;
     const movingKinematics = [...this.moves, ...this.sliding.keys()].some(body => body.enabled) || this.drivenMoving();
     this.flush();

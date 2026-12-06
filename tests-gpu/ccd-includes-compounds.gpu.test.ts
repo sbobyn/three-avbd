@@ -46,8 +46,9 @@ async function frames(device: GPUDevice, extra: Partial<WorldOptions>, compounds
 const same = (a: Float32Array[], b: Float32Array[]) => a.length === b.length && a.every((f, k) => f.length === b[k].length && f.every((v, i) => Object.is(v, b[k][i])));
 
 gpuTest('ccd off: compounds step bit for bit with ccdTurnCompounds absent, true and false', async (device) => {
-  const absent = await frames(device, {}, true);
-  for (const value of [true, false]) assert.ok(same(await frames(device, { ccdTurnCompounds: value }, true), absent), `ccdTurnCompounds ${value}`);
+  // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+  const absent = await frames(device, { ccd: false }, true);
+  for (const value of [true, false]) assert.ok(same(await frames(device, { ccd: false, ccdTurnCompounds: value }, true), absent), `ccdTurnCompounds ${value}`);
 });
 
 gpuTest('ccd on: the default steps bit for bit as ccdTurnCompounds: true, differs from false where a compound turns into the floor, and equals false without compounds', async (device) => {

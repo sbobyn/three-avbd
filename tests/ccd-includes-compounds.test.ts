@@ -19,6 +19,9 @@ import { World, type WorldOptions } from '../src/lib/world.ts';
 import { L_PARTS } from './helpers/compounds.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 /** Everything a World makes and encodes over three steps with a floor, a fast box and an L compound. */
 async function log(extra: Partial<WorldOptions>): Promise<string[]> {
   const f = fakeDevice(8);
@@ -34,10 +37,10 @@ const modules = (l: string[]) => l.filter((x) => x.startsWith('module ')).map((x
 const isTurn = (code: string) => code.includes('fn ccdTurnCheck(');
 
 test('ccd off: a World makes and encodes the same with ccdTurnCompounds absent, true and false, and no turn module', async () => {
-  const absent = await log({});
+  const absent = await log(NO_CCD);
   assert.ok(modules(absent).length > 0);
   assert.deepEqual(modules(absent).filter(isTurn), []);
-  for (const value of [true, false]) assert.deepEqual(await log({ ccdTurnCompounds: value }), absent, `ccdTurnCompounds ${value}`);
+  for (const value of [true, false]) assert.deepEqual(await log({ ccdTurnCompounds: value, ...NO_CCD }), absent, `ccdTurnCompounds ${value}`);
   assert.deepEqual(await log({ ccd: null }), absent, 'ccd: null');
 });
 

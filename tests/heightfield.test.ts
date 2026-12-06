@@ -23,6 +23,9 @@ import { cookTriangleMesh, meshBoxCandidates, triangleBounds } from '../src/quer
 import { heightfieldQueryMesh, heightfieldTriangleFlags, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { gridMesh, random } from './helpers/meshes.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;
@@ -309,13 +312,13 @@ const REWIND_MESH_FINGERPRINTS: Record<number, [string, number]> = {
 
 test('a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {
   for (const storage of [8, 9]) {
-    const { log } = await meshWorld(storage, { ...OPT_OUT, ...HOLD });
-    assert.deepEqual((await meshWorld(storage, { ...OPT_OUT, ...HOLD })).log, log, 'deterministic');
+    const { log } = await meshWorld(storage, { ...OPT_OUT, ...HOLD, ...NO_CCD });
+    assert.deepEqual((await meshWorld(storage, { ...OPT_OUT, ...HOLD, ...NO_CCD })).log, log, 'deterministic');
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_MESH_FINGERPRINTS[storage], `${storage} storage buffers`);
-    const held = (await meshWorld(storage, HOLD)).log;
+    const held = (await meshWorld(storage, { ...HOLD, ...NO_CCD })).log;
     assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_MESH_FINGERPRINTS[storage], `${storage} storage buffers, hold`);
-    const plain = (await meshWorld(storage)).log;
-    assert.deepEqual((await meshWorld(storage)).log, plain, 'default: deterministic');
+    const plain = (await meshWorld(storage, NO_CCD)).log;
+    assert.deepEqual((await meshWorld(storage, NO_CCD)).log, plain, 'default: deterministic');
     assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_MESH_FINGERPRINTS[storage], `${storage} storage buffers, default`);
   }
 });
@@ -325,7 +328,7 @@ const traceModules = (modules: string[]) => modules.filter((code) => code.includ
 test('the first heightfield compiles geometryContacts\' heightfield variant (and the geometry path if it is the first geometry), then the raycast variant', async () => {
   // After a mesh: only geometryContacts again, as its variant, on the same layout (no new bind group layout)
   const f = fakeDevice(8);
-  const world = await World.create({ device: f.device, maxBodies: 32 });
+  const world = await World.create({ device: f.device, maxBodies: 32, ...NO_CCD });
   world.addSphere({ radius: 0.2, position: [0, 1, 0] });
   world.addStaticMesh(floor());
   world.step();
@@ -359,7 +362,7 @@ test('the first heightfield compiles geometryContacts\' heightfield variant (and
   // First geometry: the four geometry modules with the variant in place of the mesh-only geometryContacts
   for (const particles of [false, true]) {
     const h = fakeDevice(8);
-    const w = await World.create({ device: h.device, maxBodies: 32, ...(particles ? { maxParticles: 8 } : {}) });
+    const w = await World.create({ device: h.device, maxBodies: 32, ...(particles ? { maxParticles: 8 } : {}), ...NO_CCD });
     w.addSphere({ radius: 0.2, position: [0, 1, 0] });
     w.step();
     const n = h.modules.length;
@@ -462,7 +465,7 @@ test('boxes and hulls (WC-8): a heightfield compiles their geometryContacts vari
       const opt = solid ? {} : { solidHeightfields: false };
       // A dynamic box, then a heightfield: the box and heightfield variant; a later mesh compiles no geometry module
       const f = fakeDevice(8);
-      const world = await World.create({ device: f.device, maxBodies: 32, ...opt });
+      const world = await World.create({ device: f.device, maxBodies: 32, ...opt, ...NO_CCD });
       world.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
       world.step();
       let before = f.modules.length;
@@ -476,7 +479,7 @@ test('boxes and hulls (WC-8): a heightfield compiles their geometryContacts vari
       world.destroy();
       // A heightfield, then a dynamic box and a native hull: each remakes geometryContacts only, on the same layout
       const g = fakeDevice(9);
-      const other = await World.create({ device: g.device, maxBodies: 32, ...opt });
+      const other = await World.create({ device: g.device, maxBodies: 32, ...opt, ...NO_CCD });
       other.addHeightfield(field());
       other.step();
       assert.ok(!g.modules.some((code) => code.includes('fn polyContacts(')), 'no box variant before a box');
@@ -509,7 +512,7 @@ test('with capsules, geometryContacts is the capsule and heightfield variant in 
       const capsuleHeightfield = solidHeightfieldsWGSL(makeGeometryContactsWGSL(true, true), solid);
       // Capsules and a mesh first, then a heightfield
       const f = fakeDevice(8);
-      const world = await World.create({ device: f.device, maxBodies: 32, ...opt });
+      const world = await World.create({ device: f.device, maxBodies: 32, ...opt, ...NO_CCD });
       world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [0, 1, 0] });
       world.addStaticMesh(floor());
       world.step();
@@ -521,7 +524,7 @@ test('with capsules, geometryContacts is the capsule and heightfield variant in 
       world.destroy();
       // A heightfield first, then a capsule
       const h = fakeDevice(8);
-      const other = await World.create({ device: h.device, maxBodies: 32, ...opt });
+      const other = await World.create({ device: h.device, maxBodies: 32, ...opt, ...NO_CCD });
       other.addHeightfield(field());
       other.step();
       const n = h.modules.length;

@@ -26,6 +26,9 @@ import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { gridMesh } from './helpers/meshes.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;
@@ -172,16 +175,16 @@ const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
 test('a World with no geometry body makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {
   const got: Record<string, [string, number]> = {};
   for (const [name, [storage, extra, capsule]] of Object.entries(SCENARIOS)) {
-    const { log } = await noMeshWorld(storage, { ...extra, ...OPT_OUT, ...HOLD }, capsule);
-    assert.deepEqual((await noMeshWorld(storage, { ...extra, ...OPT_OUT, ...HOLD }, capsule)).log, log, `${name}: deterministic`);
+    const { log } = await noMeshWorld(storage, { ...extra, ...OPT_OUT, ...HOLD, ...NO_CCD }, capsule);
+    assert.deepEqual((await noMeshWorld(storage, { ...extra, ...OPT_OUT, ...HOLD, ...NO_CCD }, capsule)).log, log, `${name}: deterministic`);
     got[name] = [sha(log.join('\n')), log.length];
   }
   assert.deepEqual(got, MAIN_FINGERPRINTS);
   for (const [name, [storage, extra, capsule]] of Object.entries(SCENARIOS)) {
-    const { log: held } = await noMeshWorld(storage, { ...extra, ...HOLD }, capsule);
+    const { log: held } = await noMeshWorld(storage, { ...extra, ...HOLD, ...NO_CCD }, capsule);
     assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS[name], `${name}, hold`);
-    const { log } = await noMeshWorld(storage, extra, capsule);
-    assert.deepEqual((await noMeshWorld(storage, extra, capsule)).log, log, `${name}, default: deterministic`);
+    const { log } = await noMeshWorld(storage, { ...extra, ...NO_CCD }, capsule);
+    assert.deepEqual((await noMeshWorld(storage, { ...extra, ...NO_CCD }, capsule)).log, log, `${name}, default: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], REWIND_FINGERPRINTS[name], `${name}, default`);
   }
 });
@@ -201,7 +204,7 @@ test('the geometry variants are compiled only once a static mesh arrives, with n
   for (const [storage, extra] of [[8, {}], [9, {}], [8, { maxParticles: 16 }]] as [number, Partial<WorldOptions>][]) {
     const particles = Boolean(extra.maxParticles);
     const f = fakeDevice(storage);
-    const world = await World.create({ device: f.device, maxBodies: 32, ...extra });
+    const world = await World.create({ device: f.device, maxBodies: 32, ...extra, ...NO_CCD });
     world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
     world.addSphere({ radius: 0.2, position: [0, 1, 0] });
     world.step();
@@ -267,7 +270,7 @@ test('capsules (WC-5): a mesh World without them compiles WC-4\'s geometry modul
       const particles = Boolean(extra.maxParticles);
       // A mesh, then a capsule: the capsule narrowphase and geometryContacts' capsule variant, no layout
       const f = fakeDevice(storage);
-      const world = await World.create({ device: f.device, maxBodies: 32, ...extra });
+      const world = await World.create({ device: f.device, maxBodies: 32, ...extra, ...NO_CCD });
       world.addSphere({ radius: 0.2, position: [0, 1, 0] });
       world.addStaticMesh(floor());
       world.step();
@@ -291,7 +294,7 @@ test('capsules (WC-5): a mesh World without them compiles WC-4\'s geometry modul
 
       // A capsule, then a mesh: the geometry modules with the capsule variant in place of the plain one
       const g = fakeDevice(storage);
-      const other = await World.create({ device: g.device, maxBodies: 32, ...extra });
+      const other = await World.create({ device: g.device, maxBodies: 32, ...extra, ...NO_CCD });
       other.addCapsule({ radius: 0.1, halfLength: 0.3, position: [1, 1, 0] });
       other.step();
       const settled = g.modules.length;
@@ -327,7 +330,7 @@ test('boxes and hulls (WC-6): only a dynamic one with a mesh compiles their geom
       const label = `${storage}, ${JSON.stringify(extra)}`;
       // A mesh with a fixed box: the plain module; a dynamic box: its variant; a hull: the hull variant where hulls are native
       const f = fakeDevice(storage);
-      const world = await World.create({ device: f.device, maxBodies: 32, ...extra });
+      const world = await World.create({ device: f.device, maxBodies: 32, ...extra, ...NO_CCD });
       world.addBox({ size: [10, 1, 10], position: [0, -2, 0], fixed: true });
       world.addStaticMesh(floor());
       world.step();
@@ -351,7 +354,7 @@ test('boxes and hulls (WC-6): only a dynamic one with a mesh compiles their geom
 
       // A box, then a mesh: the geometry modules with the box variant in place of the plain one
       const g = fakeDevice(storage);
-      const other = await World.create({ device: g.device, maxBodies: 32, ...extra });
+      const other = await World.create({ device: g.device, maxBodies: 32, ...extra, ...NO_CCD });
       other.addBox({ size: [0.3, 0.3, 0.3], position: [1, 1, 0] });
       other.step();
       const settled = g.modules.length;
@@ -362,7 +365,7 @@ test('boxes and hulls (WC-6): only a dynamic one with a mesh compiles their geom
 
       // A fixed box made dynamic beside a mesh, and a hull alone (no box)
       const h = fakeDevice(storage);
-      const third = await World.create({ device: h.device, maxBodies: 32, ...extra });
+      const third = await World.create({ device: h.device, maxBodies: 32, ...extra, ...NO_CCD });
       const crate = third.addBox({ size: [0.3, 0.3, 0.3], position: [1, 1, 0], fixed: true })!;
       third.addStaticMesh(floor());
       third.step();
@@ -373,7 +376,7 @@ test('boxes and hulls (WC-6): only a dynamic one with a mesh compiles their geom
       third.destroy();
       if (native) {
         const k = fakeDevice(storage);
-        const fourth = await World.create({ device: k.device, maxBodies: 32, ...extra });
+        const fourth = await World.create({ device: k.device, maxBodies: 32, ...extra, ...NO_CCD });
         fourth.addHull({ ...hull, position: [3, 1, 0] });
         fourth.step();
         const settledHull = k.modules.length;

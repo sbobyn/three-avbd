@@ -26,6 +26,9 @@ import { selfCollisionBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-self-collisi
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 const count = (code: string, s: string) => code.split(s).length - 1;
 
 /** Every speculative particle broadphase: self-collision, geometry routing, CCD. */
@@ -102,11 +105,11 @@ async function cloth(extra: Partial<WorldOptions>, ccd = false) {
 }
 
 test('without particleCcd nothing of it is compiled and the counter block is 16 words; with it, every broadphase and contacts module made carries it, and 18', async () => {
-  const off = await cloth({});
+  const off = await cloth(NO_CCD);
   assert.ok(off.modules.every((code) => !code.includes('pccd')));
   assert.deepEqual(off.counterBuffers, [COUNTER_WORDS * 4]);
   for (const ccd of [false, true]) {
-    const on = await cloth({ particleCcd: true }, ccd);
+    const on = await cloth({ particleCcd: true, ...NO_CCD }, ccd);
     assert.deepEqual(on.counterBuffers, [PCCD_COUNTER_WORDS * 4], `ccd ${ccd}`);
     const broad = on.modules.filter((code) => code.includes('fn findPairs('));
     const narrow = on.modules.filter((code) => code.includes('fn narrowphase('));

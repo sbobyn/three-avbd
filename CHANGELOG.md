@@ -4,7 +4,8 @@
 
 ### Changed defaults
 
-- `ccdTurnCompounds` now follows `ccd` (2026-12-06; it was opt-in, default off): with `ccd` on, the turn check after the solve also takes dynamic compounds, so a `ccd` scene that holds compounds steps differently. `ccd` off, the library default, is unchanged byte for byte and bit for bit. The way back: `ccdTurnCompounds: false` (STE-3746).
+- **`ccd` is on by default in `World`** (2026-12-06; it was off): a World built without `ccd` runs `ccd: true`, continuous collision for fast rigid bodies against fixed ones at the recommended speed (4.8 m/s at 1/60). Results differ from before for any World with a body faster than that. The way back: `ccd: false`, which is exactly the default as it was. The default is off while SDF collisions are enabled or with custom shaders, where CCD cannot run. A snapshot saved before this default restores with CCD off, as it was saved. `World.describe` now always writes `ccd` in the spec, and `World.load` loads a spec without it with CCD off (a spec written before this default keeps running as it did); `ccd` in the load options is used in the spec's place. With `solver.params.alpha` above 0.999, where CCD cannot run, the default is off instead of a step that throws (a `ccd` you pass or set still throws there). `GpuSolver3D` driven directly is unchanged: its `params.ccdMinSpeed` stays 0 (STE-3760).
+- `ccdTurnCompounds` now follows `ccd` (2026-12-06; it was opt-in, default off): with `ccd` on, the turn check after the solve also takes dynamic compounds, so a `ccd` scene that holds compounds steps differently. `ccd` off is unchanged byte for byte and bit for bit. The way back: `ccdTurnCompounds: false` (STE-3746).
 
 ### Added
 

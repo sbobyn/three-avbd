@@ -25,6 +25,9 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { latticeTets, snhParameters, TetElement } from '../src/avbd3d/ref/tet.ts';
 import { World } from '../src/lib/world.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;
@@ -89,9 +92,9 @@ function addCube(world: World, at: [number, number, number]) {
  * a tet body with damped distance and bending elements on its particles. `damping`: β on the tets (s), and `late`
  * puts it on the second body only (the first added undamped and stepped).
  */
-async function worldModules(scene: 'tets' | 'rayleigh', damping = 0, late = false) {
+async function worldModules(scene: 'tets' | 'rayleigh', damping = 0, late = false, extra: object = {}) {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 64 });
+  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 64, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const a = addCube(world, [0, 0.5, 0]);
   world.addTets(a, LATTICE.tets, { ...TET, ...(damping > 0 && !late ? { damping } : {}) });
@@ -140,8 +143,8 @@ function inserted(inner: string, outer: string): string[] | null {
 const MAIN = { tets: 'f526f99edeeb965c', rayleigh: 'ed60fa5fced4bc0c', reference: 'a8f7459a3932ae15' };
 
 test('(S) without damped tets every module is the text it was on main (pinned)', async () => {
-  const tets = await worldModules('tets');
-  const rayleigh = await worldModules('rayleigh');
+  const tets = await worldModules('tets', 0, false, NO_CCD);
+  const rayleigh = await worldModules('rayleigh', 0, false, NO_CCD);
   const reference = referenceModules();
   console.log(`tet damping (S) pins: tets ${sha(tets.modules)} (${tets.modules.length} modules), rayleigh ${sha(rayleigh.modules)} (${rayleigh.modules.length}), reference ${sha(reference.modules)} (${reference.modules.length})`);
   assert.equal(sha(tets.modules), MAIN.tets);

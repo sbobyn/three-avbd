@@ -18,6 +18,9 @@ import { selfCollisionBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-self-collisi
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** helpers/fake-device.ts's device, logging every buffer, write (with its bytes), module, pipeline, bind group and dispatch (as tests/bending.test.ts's). */
@@ -123,12 +126,12 @@ test('self-collision is a broadphase variant: the defaults hold none of it; the 
 });
 
 test('addCloth without selfCollision (absent or false) makes, writes, compiles and dispatches what origin/main did', async () => {
-  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({ selfCollision: false }, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({}, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({ selfCollision: false }, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({})).log), REWIND);
-  assert.equal(sha((await scenario({ selfCollision: false })).log), REWIND);
+  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD, ...NO_CCD })).log), MAIN);
+  assert.equal(sha((await scenario({ selfCollision: false }, { ...OPT_OUT, ...HOLD, ...NO_CCD })).log), MAIN);
+  assert.equal(sha((await scenario({}, { ...HOLD, ...NO_CCD })).log), DEFAULT);
+  assert.equal(sha((await scenario({ selfCollision: false }, { ...HOLD, ...NO_CCD })).log), DEFAULT);
+  assert.equal(sha((await scenario({}, NO_CCD)).log), REWIND);
+  assert.equal(sha((await scenario({ selfCollision: false }, NO_CCD)).log), REWIND);
 });
 
 test('addCloth with selfCollision: the broadphase variant, its range after the no-collide list, each hinge\'s opposite vertices excluded', async () => {

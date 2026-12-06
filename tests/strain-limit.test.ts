@@ -25,6 +25,9 @@ import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts'
 import { stabilityParticlesWGSL, stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import { limitParticlesWGSL, limitSolveWGSL } from '../src/avbd3d/gpu/wgsl-strain-limit.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;
@@ -204,9 +207,9 @@ const REWIND = {
 
 test('without a strain limit, Worlds and solvers with distance elements make, write, compile and dispatch what origin/main did', async () => {
   const fingerprints = async (o: object, guard: object = {}) => ({
-    worldAdaptive: sha((await worldScenario({ ...o, ...guard })).join('\n')),
-    worldHinge: sha((await worldScenario({ joints: { alpha: 0.95 }, ...o, ...guard }, {}, true)).join('\n')),
-    worldDirect: sha((await worldScenario({ dispatch: { directPrimal: true, skipRigidPrimal: true }, ...o, ...guard })).join('\n')),
+    worldAdaptive: sha((await worldScenario({ ...o, ...guard, ...NO_CCD })).join('\n')),
+    worldHinge: sha((await worldScenario({ joints: { alpha: 0.95 }, ...o, ...guard, ...NO_CCD }, {}, true)).join('\n')),
+    worldDirect: sha((await worldScenario({ dispatch: { directPrimal: true, skipRigidPrimal: true }, ...o, ...guard, ...NO_CCD })).join('\n')),
     solverParticles: sha(solverScenario(false, o).join('\n')),
     solverRigid: sha(solverScenario(true, o).join('\n')),
   });
@@ -220,12 +223,12 @@ test('without a strain limit, Worlds and solvers with distance elements make, wr
 });
 
 test('strainLimit 0 is the option\'s absence: the same fingerprints as origin/main', async () => {
-  assert.equal(sha((await worldScenario({ ...OPT_OUT, ...HOLD }, { strainLimit: 0 })).join('\n')), MAIN.worldAdaptive);
-  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...OPT_OUT, ...HOLD }, { strainLimit: 0 }, true)).join('\n')), MAIN.worldHinge);
-  assert.equal(sha((await worldScenario(HOLD, { strainLimit: 0 })).join('\n')), DEFAULT.worldAdaptive);
-  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...HOLD }, { strainLimit: 0 }, true)).join('\n')), DEFAULT.worldHinge);
-  assert.equal(sha((await worldScenario({}, { strainLimit: 0 })).join('\n')), REWIND.worldAdaptive);
-  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 } }, { strainLimit: 0 }, true)).join('\n')), REWIND.worldHinge);
+  assert.equal(sha((await worldScenario({ ...OPT_OUT, ...HOLD, ...NO_CCD }, { strainLimit: 0 })).join('\n')), MAIN.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...OPT_OUT, ...HOLD, ...NO_CCD }, { strainLimit: 0 }, true)).join('\n')), MAIN.worldHinge);
+  assert.equal(sha((await worldScenario({ ...HOLD, ...NO_CCD }, { strainLimit: 0 })).join('\n')), DEFAULT.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...HOLD, ...NO_CCD }, { strainLimit: 0 }, true)).join('\n')), DEFAULT.worldHinge);
+  assert.equal(sha((await worldScenario(NO_CCD, { strainLimit: 0 })).join('\n')), REWIND.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...NO_CCD }, { strainLimit: 0 }, true)).join('\n')), REWIND.worldHinge);
 });
 
 test('the strain limit is a variant: the default modules hold none of it; the rewrites apply once to every distance module', () => {

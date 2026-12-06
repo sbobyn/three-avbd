@@ -88,13 +88,13 @@ export function checkParticleContactDistance(distance: unknown, maxParticles: nu
 export const CCD_SWEEP = 0.08;
 
 /**
- * WorldOptions.ccd: true (the recommended speed, CCD_SWEEP / dt), null (off) or `{ minSpeed }`, a finite speed of
- * at least 0 (m/s; 0: off). Returns the speed, or true for the recommended one.
+ * WorldOptions.ccd: true (the recommended speed, CCD_SWEEP / dt), false or null (off) or `{ minSpeed }`, a finite
+ * speed of at least 0 (m/s; 0: off). Returns the speed, or true for the recommended one.
  */
 export function checkCcd(ccd: unknown, what = 'World.ccd'): number | true {
-  if (ccd === null) return 0;
+  if (ccd === null || ccd === false) return 0;
   if (ccd === true) return true;
-  if (typeof ccd !== 'object') throw new TypeError(`${what} must be true, { minSpeed } or null, not ${String(ccd)}`);
+  if (typeof ccd !== 'object') throw new TypeError(`${what} must be true, false, { minSpeed } or null, not ${String(ccd)}`);
   const minSpeed = (ccd as { minSpeed?: unknown }).minSpeed;
   if (!(typeof minSpeed === 'number' && minSpeed >= 0 && Number.isFinite(Math.fround(minSpeed)))) throw new RangeError(`${what}: minSpeed must be a finite speed of at least 0 (m/s), not ${String(minSpeed)}`);
   return minSpeed;
