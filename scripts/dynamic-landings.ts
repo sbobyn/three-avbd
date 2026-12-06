@@ -206,6 +206,14 @@
 // at 4.8 m/s (fastest 2.85, 13.41, 2.79, 2.78, 3.23 m/s) and 5 of 5 at 1 m/s (4.54-14.56 m/s). Not fixed.
 // `compounds` outcome (2026-12-06; load 11-44). P1 held: ccd alone and ccd with ccdDynamic are bit for bit equal at
 // step 2,400. P2 held: none thrown, none lost; spin 6.7, 9.0, 9.0 rad/s; 566, 585, 585 moving.
+// `tables` outcome (2026-12-06; `gpu-stick-by-force.ts tables2 ccd=dynamic`). T1 MISSED as written: 4 of 5, table
+// 998 stopping at step 4,600 (one 100-step move of 0.119 mm). The prediction misquoted the bound it compared with:
+// without ccd the same run reads 4 of 5 with 998 at 4,600 (that script's header, first run), and every figure here
+// equals that record to the digits printed (stops at 1,800, 1,200, 1,300, 900, 4,600). The tables hold as without ccd.
+// `cost` outcome (2026-12-06, two runs; load 49 and 18, other workers' jobs on the machine). C1 and C2 NOT MEASURED:
+// the A / A control read 1.124 and 0.900 on the Box Pile and 1.071 and 0.936 on the ragdolls, outside 1% both times,
+// so no ratio counts. Indicative only: B / A 1.286 and 1.168 on the Box Pile (11.3 → 14.5 and 5.0 → 5.8 ms a step),
+// 1.469 and 1.300 on the ragdolls (9.1 → 13.4 and 2.2 → 2.8); A / D 1.155 and 1.275, 0.913 and 0.975.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { buildRagdollPile, COUNTS as RAGDOLL_COUNTS, pileLayout as ragdollLayout, worldOptions as ragdollOptions } from '../examples/ragdoll-pile-scene.ts';
