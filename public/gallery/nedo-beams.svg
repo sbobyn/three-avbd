@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="Two striped soft beams: one hanging from a ceiling block, one a cantilever folded down at the wall">
+<title>Two striped soft beams: one hanging from a ceiling block, one a cantilever folded down at the wall</title>
+<rect width="320" height="180" fill="#e9e4da"/>
+<g stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round">
+<rect x="62" y="22" width="44" height="8" fill="#8a8f98"/>
+<rect x="74" y="30" width="20" height="16" fill="#f2d0a4"/><rect x="74" y="46" width="20" height="16" fill="#2d3047"/>
+<rect x="74" y="62" width="20" height="16" fill="#f2d0a4"/><rect x="74" y="78" width="20" height="16" fill="#2d3047"/>
+<rect x="74" y="94" width="20" height="16" fill="#f2d0a4"/><rect x="74" y="110" width="20" height="16" fill="#2d3047"/>
+<rect x="74" y="126" width="20" height="16" fill="#f2d0a4"/><rect x="74" y="142" width="20" height="16" fill="#2d3047"/>
+<rect x="176" y="22" width="8" height="44" fill="#8a8f98"/>
+<path d="M184,34 C204,34 214,40 214,54 L196,58 C196,52 192,52 184,54 Z" fill="#f2d0a4"/>
+<path d="M214,54 L218,72 L200,76 L196,58 Z" fill="#2d3047"/><path d="M218,72 L224,92 L205,96 L200,76 Z" fill="#f2d0a4"/>
+<path d="M224,92 L227,108 L209,112 L205,96 Z" fill="#2d3047"/><path d="M227,108 L232,126 L213,130 L209,112 Z" fill="#f2d0a4"/>
+<path d="M232,126 L235,141 L217,145 L213,130 Z" fill="#2d3047"/><path d="M235,141 L239,157 L221,161 L217,145 Z" fill="#f2d0a4"/>
+<path d="M239,157 L242,171 L224,175 L221,161 Z" fill="#2d3047"/>
+</g>
+<g fill="none" stroke="#1f3d52" stroke-width="0.6" stroke-linecap="round" stroke-dasharray="3 3"><path d="M184,34 L300,34"/><path d="M184,54 L300,54"/></g>
+</svg>
