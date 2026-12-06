@@ -23,6 +23,8 @@
 //      a pair whose pending entry was made twice (the race pendingSlot's comment allows) is summed in another order.
 //   S3 it is not the restore: two uninterrupted runs differ the same way, in at least 2 of 10.
 //   S4 the first differing step is a step with a begin event of a pair that had speculative contacts before it.
+// (2026-12-06, the first run: its `ccd: true` trials ran, then it stopped: on main `ccd: false` is refused, so the
+// `ccd: false` arm is a World made without `ccd`. Nothing else changed; rerun whole.)
 
 import { type Body, World, type WorldOptions, type WorldSnapshot } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
@@ -149,7 +151,7 @@ const eventDiff = (x: string[], y: string[]) => {
   return n ? `${n} of ${x.length} events given differ, the first: ${sx.find((e, i) => e !== sy[i])} vs ${sy.find((e, i) => e !== sx[i])}` : `${x.length} events given, the same`;
 };
 
-if (want('trials')) for (const [name, extra] of [['ccd: true', { ccd: true }], ['ccd: false', { ccd: false }]] as [string, Partial<WorldOptions>][]) {
+if (want('trials')) for (const [name, extra] of [['ccd: true', { ccd: true }], ['ccd: false', {}]] as [string, Partial<WorldOptions>][]) {
   let differed = 0;
   for (let t = 0; t < 10; t++) {
     const a = await original(extra, false), b = await resumed(extra, a.saved, false);
