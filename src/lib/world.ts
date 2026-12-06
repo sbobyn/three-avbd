@@ -2270,13 +2270,19 @@ export class World {
   private ccdDefault = false;
   /**
    * The default `ccd` (STE-3760): `true`, except where CCD cannot run (a collision backend, which SDF collisions
-   * are, or custom shaders), where the default is off instead of a step that throws. Does nothing once `ccd` was
-   * chosen by the caller.
+   * are, or custom shaders), where the default is off instead of a step that throws. Called at create, when SDF
+   * collisions are enabled or disabled, and at each step (a backend set on the solver directly); it writes only when
+   * that changes. Does nothing once `ccd` was chosen by the caller.
    */
   private applyDefaultCcd(): void {
     if (!this.ccdDefault) return;
-    this.setCcd(this.solver.activeCollisionBackend || this.solver.customShaders ? 0 : true);
+    const blocked = !!(this.solver.activeCollisionBackend || this.solver.customShaders);
+    if (blocked === this.ccdBlocked) return;
+    this.ccdBlocked = blocked;
+    this.setCcd(blocked ? 0 : true);
   }
+  /** Whether the default was last applied as off (null: not applied yet). */
+  private ccdBlocked: boolean | null = null;
   /** `ccd: true`: minSpeed follows dt (CCD_SWEEP / dt). */
   private ccdRecommended = false;
   private setCcd(minSpeed: number | true): void {
@@ -4968,6 +4974,7 @@ export class World {
     this.assertLive('step');
     if (this.snapshotting) throw new Error('World.step: a save or restore is running (await it first)');
     this.assertSdfReady();
+    this.applyDefaultCcd();
     this.drawAlpha = 1;
     const movingKinematics = [...this.moves, ...this.sliding.keys()].some(body => body.enabled) || this.drivenMoving();
     this.flush();
