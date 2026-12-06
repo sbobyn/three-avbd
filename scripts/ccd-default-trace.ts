@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [pile-steps]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [ragdolls2] [pile-steps]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -166,6 +166,22 @@
 //     Q2 in no single step does CCD add more than 5 J.
 //     Q3 at step 254 (the run's largest rise, 42.2 J, the ball's) the difference is under 1 J either way: that rise
 //        is the solver's, with or without CCD.
+//
+// ragdolls2: follows `ragdolls`, where R4 missed: the two settings do not overlap (1.73-1.86% against 3.77-4.55% over
+//   6 runs each), so this one is not chance. CCD's paths act only in the fall (7,664 body-steps with pad, 383 open
+//   gates and 4 pushes in the first 5 s; 1 body-step after) and turning CCD off for the last second changes nothing
+//   (3.77%): the fall with CCD leaves the ragdolls lying in a way that keeps about twice as many parts moving.
+//   (1) When the difference is made: CCD on for the first 300 steps (5 s) only, and off for them then on.
+//   (2) Whether it lasts: both settings run on to 60 s, the share in the last second of 30 s and of 60 s.
+//   (3) What differs at 30 s, per setting: the moving parts (faster than 0.1) by kind (pelvis, torso, head, upper
+//       arm, forearm, thigh, shin); the ragdolls with a moving part; ragdolls whose pelvis is on the floor (within
+//       0.5 m of it) or on the steps; the moving parts that touch a step, the floor, or neither; and how many parts
+//       touch a step at all.
+//   Predictions (stated before the first run, 2026-12-06):
+//     R5 the first 5 s decide it: CCD on for them only ends above 3%, CCD off for them then on ends below 2%.
+//     R6 (a guess) the default leaves more ragdolls on the steps: at least 15 more pelvises on the steps than under
+//        `ccd: false`, and in both settings at least 80% of the moving parts belong to ragdolls on the steps.
+//     R7 it lasts: at 60 s the default is still above 2% and above `ccd: false`.
 
 import { buildRagdollStairs, WORLD as HINGE_WORLD } from '../examples/hinges-scene.ts';
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
@@ -659,6 +675,67 @@ async function ragdollRun(extra: Partial<WorldOptions>, nudge: number, switchAt 
   }
 }
 
+const PARTS = ['pelvis', 'torso', 'head', 'upper arm', 'upper arm', 'forearm', 'forearm', 'thigh', 'thigh', 'shin', 'shin'];
+
+async function ragdollLong(extra: Partial<WorldOptions>, seconds: number, switchAt = 0) {
+  const world = await World.create({ device: gpu, maxBodies: HINGE_WORLD.maxBodies, ...extra });
+  try {
+    const scene = buildRagdollStairs(world);
+    const bodies = scene.ragdolls.flatMap((d) => d.bodies);
+    const floor = scene.stairs[scene.stairs.length - 1], steps = new Set(scene.stairs.slice(0, -1).map((b) => b.index));
+    const floorTop = floor.position[1] + 0.5;
+    const speed = (b: Body) => Math.max(Math.hypot(...b.velocity), Math.hypot(...b.angularVelocity));
+    const shares: number[] = [];
+    let moving = 0, text = '';
+    for (let s = 1; s <= seconds * 60; s++) {
+      if (switchAt && s === switchAt) world.ccd = world.ccd ? null : true;
+      world.step();
+      const last = s % 1800 > 1740 || s % 1800 === 0;
+      if (s % 10 === 0 || (last && s % 6 === 0)) {
+        await world.read();
+        if (last) moving = Math.max(moving, bodies.filter((b) => speed(b) > 0.1).length / bodies.length);
+      }
+      if (s % 1800 === 0) { shares.push(moving); moving = 0; }
+      if (s === 1800) {
+        const onStep = new Set<number>(), onFloor = new Set<number>();
+        for (const c of await world.solver.readContactList()) for (const [x, y] of [[c.a, c.b], [c.b, c.a]]) {
+          if (steps.has(x)) onStep.add(y);
+          if (x === floor.index) onFloor.add(y);
+        }
+        const kinds: Record<string, number> = {};
+        let dolls = 0, pelvisFloor = 0, movingOnStepDolls = 0, total = 0, touchStep = 0, touchFloor = 0, touchNeither = 0;
+        for (const d of scene.ragdolls) {
+          const low = d.bodies[0].position[1] < floorTop + 0.5;
+          if (low) pelvisFloor++;
+          const m = d.bodies.map((b, k) => [b, k] as const).filter(([b]) => speed(b) > 0.1);
+          if (m.length) dolls++;
+          for (const [b, k] of m) {
+            kinds[PARTS[k]] = (kinds[PARTS[k]] ?? 0) + 1;
+            total++;
+            if (!low) movingOnStepDolls++;
+            if (onStep.has(b.index)) touchStep++; else if (onFloor.has(b.index)) touchFloor++; else touchNeither++;
+          }
+        }
+        text = `at 30 s: ${total} moving parts (${Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join(', ')}) in ${dolls} ragdolls; pelvis on the floor ${pelvisFloor}, on the steps ${scene.ragdolls.length - pelvisFloor}; moving parts of ragdolls on the steps ${movingOnStepDolls}; moving parts touching a step ${touchStep}, the floor only ${touchFloor}, neither ${touchNeither}; parts touching a step ${bodies.filter((b) => onStep.has(b.index)).length}`;
+      }
+    }
+    if (world.error) throw world.error;
+    return { shares, text };
+  } finally {
+    world.destroy();
+  }
+}
+
+async function ragdolls2() {
+  console.log('\n== ragdolls2: when the difference is made, whether it lasts, and what differs');
+  const pct = (x: number) => `${f(100 * x, 2)}%`;
+  console.log(`CCD on for the first 300 steps only: ${pct((await ragdollLong({}, 30, 301)).shares[0])}; off for them, then on: ${pct((await ragdollLong({ ccd: false }, 30, 301)).shares[0])}`);
+  for (const [name, extra] of [['ccd: false', { ccd: false }], ['the default', {}]] as [string, Partial<WorldOptions>][]) {
+    const r = await ragdollLong(extra, 60);
+    console.log(`${name}: ${pct(r.shares[0])} at 30 s, ${pct(r.shares[1])} at 60 s; ${r.text}`);
+  }
+}
+
 async function ragdolls() {
   console.log('\n== ragdolls: 200 ragdolls on stairs, 30 s; the largest share of bodies faster than 0.1 at the reads of the last second (the bound: 2%)');
   const arms: [string, Partial<WorldOptions>][] = [['ccd: false', { ccd: false }], ['the default', {}]];
@@ -739,12 +816,14 @@ async function pileSteps() {
     const s = sweeping(r.k);
     console.log(`  step ${r.k}: ${r.d > 0 ? '+' : ''}${f(r.d, 2)} J (the step's change with CCD ${f(r.rise, 2)} J); bodies passing the sweep test at its start ${s.length}${s.includes(whole.ball) ? ', the ball among them' : ''}`);
   }
+  console.log(`  the steps where CCD adds most: ${[...rows].sort((x, y) => y.d - x.d).slice(0, 5).map((r) => `step ${r.k} +${f(r.d, 2)} J`).join(', ')}`);
   const at = rows.find((r) => r.k === 254)!;
   console.log(`  step 254: ${f(at.d, 2)} J (the step's change with CCD ${f(at.rise, 2)} J); the ball ${sweeping(254).includes(whole.ball) ? 'passes' : 'does not pass'} the sweep test`);
 }
 
 if (want('scale')) await scale();
 if (want('ragdolls')) await ragdolls();
+if (want('ragdolls2')) await ragdolls2();
 if (want('pile-steps')) await pileSteps();
 if (want('press')) await press();
 if (want('strike')) await strike();
