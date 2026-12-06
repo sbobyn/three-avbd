@@ -23,7 +23,8 @@ const make = () => {
   const ref = buildScene3D(scene);
   const n = ref.bodies.length;
   // Worst case for a pile: about 13 neighbours a body, 4 points a box pair
-  return new GpuSolver3D(device, ref, { bodyCapacity: n + 16, capacity: { pairs: 16 * n, manifolds: 8 * n, contacts: 32 * n, colors: 16 } });
+  // 'serial': the clashing-colour fallback that repeats (the default is 'parallel' since 2026-12-06, STE-3768)
+  return new GpuSolver3D(device, ref, { clashFallback: 'serial', bodyCapacity: n + 16, capacity: { pairs: 16 * n, manifolds: 8 * n, contacts: 32 * n, colors: 16 } });
 };
 const a = make();
 const b = make();

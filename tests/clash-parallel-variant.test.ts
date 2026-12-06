@@ -46,7 +46,8 @@ test('every solve and particle module holds clashingColor once; the variant repl
 /** A floor, a box given a slide and (with a particle region) two joined particles, two steps: what is compiled and bound. */
 async function scene(extra: Partial<WorldOptions>) {
   const f = fakeDevice(8);
-  const world = await World.create({ device: f.device, maxBodies: 8, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   world.addBox({ size: [0.3, 0.3, 0.3], position: [0, 0.15, 0], velocity: [2, 0, 0] });
   if (extra.maxParticles) {

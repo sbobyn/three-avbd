@@ -61,10 +61,12 @@ if (!gpuAvailable) {
 const sceneNames = [...allScenes3D.filter((s) => s.gpuOnly && gpuAvailable), ...allScenes3D.filter((s) => !s.gpuOnly)].map((s) => s.name);
 
 /**
- * `?clashFallback=parallel` (STE-3768, opt-in; docs/API.md "Clashing-colour fallback"): the scenes' solvers solve a
- * colour holding pending bodies like any other, as before STE-2858. Absent: the default, serial.
+ * `?clashFallback=serial` (STE-3768; docs/API.md "Clashing-colour fallback"): the scenes' solvers solve a colour
+ * holding pending bodies chunk after chunk in one workgroup (STE-2858, the default until 2026-12-06: repeatable, with
+ * stalled steps). Absent or `parallel`: the solver's default, parallel (the picture scenes stay serial either way:
+ * createGpuSim3D).
  */
-const CLASH_FALLBACK = new URLSearchParams(location.search).get('clashFallback') === 'parallel' ? { clashFallback: 'parallel' as const } : {};
+const CLASH_FALLBACK = new URLSearchParams(location.search).get('clashFallback') === 'serial' ? { clashFallback: 'serial' as const } : {};
 
 /** ms per step of a Custom brick ring of about `bodies` bodies, off screen (no readbacks). */
 async function probe(bodies: number): Promise<number> {

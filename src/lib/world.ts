@@ -231,6 +231,24 @@ export interface WorldOptions {
    */
   releaseSlidingAnchors?: boolean;
   /**
+   * Opt-in, default false (STE-3767, 2026-12-05; absent or false: the World compiles exactly what it did). A contact is
+   * stuck while its friction force is under 0.99 of its limit, however far it moved in the step
+   * (GpuSolverOptions.stickByForce; the CPU reference's Solver.stickByForce). Without it a contact counts as stuck only
+   * while it moved under 10 µm in the step, so a body that creeps faster than that is re-anchored every step and keeps
+   * creeping (tipped tables on a heightfield). Contacts whose bit is clear also give up their anchors on the reuse path.
+   * Every contact type the dual updates; SDF contacts (enableSdfCollisions) follow the bit through the SDF bridge's own
+   * stick test. Measured on an M4 Max only; docs/API.md "Stick by force".
+   */
+  stickByForce?: boolean;
+  /**
+   * Opt-in, with `stickByForce` only, default absent (STE-3767, 2026-12-06; absent: a World with `stickByForce` compiles
+   * exactly what it did). Metres. A contact whose anchors have come this far apart along the contact plane is not
+   * stuck either, even with its friction force under the limit, and takes fresh anchors next step
+   * (GpuSolverOptions.stickSlipLimit; the CPU reference's Solver.stickSlipLimit). Measured on an M4 Max only;
+   * docs/API.md "Stick by force".
+   */
+  stickSlipLimit?: number;
+  /**
    * Opt-in, default false (STE-3761, 2026-12-05; absent or false: the World compiles exactly what it did). A body
    * touching a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a
    * turntable) is then never started at rest (GpuSolverOptions.startAtRestMovingSupport). Without it a body riding a
@@ -349,19 +367,25 @@ export interface WorldOptions {
    */
   stepStartArms?: boolean;
   /**
-   * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768). `'serial'` (default;
-   * absent or 'serial': the World compiles exactly what it did): one workgroup, chunk after chunk, repeatable, at a
-   * cost that grows with the colour's size. `'parallel'` (opt-in): as any other colour, as before STE-2858; clashing
-   * neighbours then race within their colour's pass, so their results are not repeatable from run to run. Not part
-   * of what a snapshot checks. Measured on an M4 Max only; docs/API.md "Clashing-colour fallback".
+   * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768). `'parallel'` (the
+   * default since 2026-12-06): as any other colour, as before STE-2858; clashing neighbours then race within their
+   * colour's pass, so a run with pending bodies is not repeatable bit for bit. `'serial'` (the default until
+   * 2026-12-06): one workgroup, chunk after chunk, repeatable, at a cost that grows with the colour's size (stalled
+   * steps); pass it where a run must repeat bit for bit (a replay, a `save` / `restore` compared bit for bit).
+   * `World.load` takes the same default (a spec records no solver setting): a loaded scene repeats only with 'serial' in
+   * its options. A snapshot records the value and does not
+   * check it (as `stepStartArms`): it restores into a World with either setting and continues with that World's.
+   * Measured on an M4 Max only; docs/API.md "Clashing-colour fallback".
    */
   clashFallback?: 'serial' | 'parallel';
   /**
-   * Opt-in, default false (STE-3746; absent or false: the World compiles exactly what it did). With `ccd` on, the turn
+   * Follows `ccd` by default since 2026-12-06 (the owner's decision; opt-in before, STE-3746): with `ccd` on, the turn
    * check after the solve (which pushes a box's or hull's corners that a turn within the step took through a fixed
    * body back out) also takes dynamic compounds: every part's points against every pair the compound has with a fixed
-   * body. No effect while `ccd` is off. Not part of what a snapshot checks: a snapshot restores into a World with either
-   * setting and continues with that World's. Measured on an M4 Max only; docs/API.md "CCD turn check for compounds".
+   * body. `false` leaves compounds out of the turn check, as `ccd` ran before this default. No effect while `ccd` is
+   * off (the default): the World then compiles and computes exactly what it did, whatever this is. Not part of what a
+   * snapshot checks: a snapshot restores into a World with either setting and continues with that World's. Measured
+   * on an M4 Max only; docs/API.md "CCD turn check for compounds".
    */
   ccdTurnCompounds?: boolean;
   /**
@@ -1887,6 +1911,8 @@ export class World {
       ...(options.exactSpin ? { exactSpin: true } : {}),
       ...(options.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}),
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
+      ...(options.stickByForce ? { stickByForce: true } : {}),
+      ...(options.stickSlipLimit !== undefined ? { stickSlipLimit: options.stickSlipLimit } : {}),
       ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
@@ -1897,8 +1923,8 @@ export class World {
       ...(options.gridLevels !== undefined ? { gridLevels: options.gridLevels } : {}),
       ...(options.deepContacts !== undefined ? { deepContacts: options.deepContacts } : {}),
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
-      ...(options.clashFallback === 'parallel' ? { clashFallback: 'parallel' as const } : {}),
-      ...(options.ccdTurnCompounds ? { ccdTurnCompounds: true } : {}),
+      ...(options.clashFallback !== undefined ? { clashFallback: options.clashFallback } : {}),
+      ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -2033,6 +2059,9 @@ export class World {
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
     if (options.frictionPenaltyReset !== undefined && typeof options.frictionPenaltyReset !== 'boolean') throw new TypeError(`World.create: frictionPenaltyReset must be true or false, not ${String(options.frictionPenaltyReset)}`);
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new TypeError(`World.create: releaseSlidingAnchors must be true or false, not ${String(options.releaseSlidingAnchors)}`);
+    if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new TypeError(`World.create: stickByForce must be true or false, not ${String(options.stickByForce)}`);
+    if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
+    if (options.stickSlipLimit !== undefined && !options.stickByForce) throw new TypeError('World.create: stickSlipLimit needs stickByForce');
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
@@ -4527,7 +4556,7 @@ export class World {
       this.solver.prepareSave();
       const world: WorldSnapshotState = {
         steps: this.steps, owed: this.owed, dropped: this.dropped, maxSubsteps: this.substeps, readbackEvery: this.readbackEvery,
-        adaptSoon: this.adaptSoon, storageStats: this.storageStats ? structuredClone(this.storageStats) : null,
+        adaptSoon: this.adaptSoon, clashFallback: this.solver.clashFallback, storageStats: this.storageStats ? structuredClone(this.storageStats) : null,
         params: structuredClone(this.solver.params) as unknown as Record<string, unknown>,
         sleepStep: this.sleepStep, sleepCounts: this.sleepCounts ? { ...this.sleepCounts } : null,
         broken: [...this.brokenPlaced],
@@ -4558,6 +4587,9 @@ export class World {
       world.geometry = geometryDigest(await this.solver.readGeometry());
       const watched = this.contactWatch?.snapshotBuffers() ?? [];
       const read = await this.solver.readRanges(watched.map(({ buffer }) => ({ buffer, ranges: [[0, buffer.size]] })));
+      // The events in one form (STE-3772): their order within a step and the records already read are thread timing's
+      const sets = watched.findIndex(({ name }) => name === 'contactSets'), events = watched.findIndex(({ name }) => name === 'contactEvents');
+      if (sets >= 0 && events >= 0) read[events] = ContactWatch.canonicalEvents(read[sets], read[events]);
       gpu.push(...watched.map(({ name }, i) => ({ name, bytes: read[i] })));
       const sections: Record<string, Uint8Array> = {};
       const list: SnapshotSection[] = [];

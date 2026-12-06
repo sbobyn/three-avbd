@@ -30,6 +30,7 @@ async function pour(): Promise<{ bodies: Float32Array; first: number; ms: number
   buildPainting(ref, layout);
   const n = layout.bodies;
   const solver = new GpuSolver3D(device, ref, {
+    clashFallback: 'serial', // a picture scene must repeat (STE-3768; as createGpuSim3D makes it)
     bodyCapacity: ref.bodies.length + n,
     capacity: { pairs: 16 * n, manifolds: 8 * n, contacts: 8 * n, colors: Number(process.env.COLORS ?? 10) },
   });

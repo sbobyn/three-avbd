@@ -51,7 +51,8 @@ function make(device: GPUDevice, f: Fixture, options: { fuse?: boolean; solve?: 
   const ref = new Solver(); ref.gravity = 0; ref.dt = 1 / 120; ref.iterations = 7;
   const bodies = Array.from({ length: f.count }, (_, i) => new Rigid(ref, [0.5, 0.6, 0.7], 1, 0.4, [i * 2, (i % 3) / 32, (i % 5) / 64]));
   for (const [a, b] of f.edges) new Joint(ref, bodies[a], bodies[b], [0, 0, 0], [0.125, 0.0625, 0], 1000, 0);
-  const gpu = new GpuSolver3D(device, ref, { bodyCapacity: 256, spatialSort: false, colorRounds: f.rounds,
+  // clashFallback: 'serial': this pins the serial path's chunks and dispatches (lead's ruling, 2026-12-06, STE-3768)
+  const gpu = new GpuSolver3D(device, ref, { clashFallback: 'serial', bodyCapacity: 256, spatialSort: false, colorRounds: f.rounds,
     ...(options.solve === undefined ? {} : { shaders: { solve: options.solve } }) });
   assert.equal(gpu.fuseSparseColors, false, 'fusion remains opt in');
   gpu.colorCap = f.cap; gpu.fuseSparseColors = options.fuse ?? false;

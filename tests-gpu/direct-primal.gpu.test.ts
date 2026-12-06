@@ -26,7 +26,8 @@ function build(device: GPUDevice, c: BenchCase, options: GpuSolverOptions = {}):
   const particles = ref.bodies.filter((b) => b.particle).length;
   const n = ref.bodies.length;
   const capacity = { pairs: 16 * n, manifolds: 8 * n, contacts: 32 * n, colors: 24 };
-  return new GpuSolver3D(device, ref, { ...(particles ? { maxParticles: particles } : { bodyCapacity: n + 64 }), capacity, ...options });
+  // clashFallback: 'serial': this is an exact-equality test over scenes that leave bodies pending; it pins the serial path (lead's ruling, 2026-12-06, STE-3768)
+  return new GpuSolver3D(device, ref, { clashFallback: 'serial', ...(particles ? { maxParticles: particles } : { bodyCapacity: n + 64 }), capacity, ...options });
 }
 
 async function words(s: GpuSolver3D): Promise<Uint32Array[]> {
