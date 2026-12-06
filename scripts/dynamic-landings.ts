@@ -257,6 +257,30 @@
 //                  Bridge's cause. R4 (50%) with the option, over steps 300-900 under 1% of dynamic-dynamic points
 //                  are open: no speculative row is there when the bodies leave. Default 0, stickByForce at least
 //                  3 of 5 again (80%).
+//
+// `energy` outcome (2026-12-06; load 44, other workers' jobs). E1 held: E never passes its start in any arm or cell
+// (the largest E(k) - E(0) is at step 1 and is negative: 0.00 to -0.11% by default and with `ccd` alone, -0.11 to
+// -9.36% with the option, which stops the brick in that step); free, the peak kinetic energy is 1.0000 of the
+// incoming everywhere. The option adds no energy. E2 held: separation at most 0.006 v with the option (0.016-0.052
+// without), kinetic energy within 0.046 of the inelastic share (ratio 1: 0.454-0.479 against 0.500; the default
+// 0.450-0.466). Not predicted: free at ratio 0.1 the option's momentum reads 0.917-0.998 of the incoming at 30 m/s
+// by phase (default 0.963-0.964). E3 MISSED in its first half: with the option at ratio 10 and 30 m/s A leaves at
+// 5.24 m/s and B is 4.1 mm past rest in the floor, not over 30; its second half held (B fixed: 0.00 m/s at 5-30
+// m/s). The upward speed is not the option's alone: `ccd` ALONE at 1 m/s reads 5.38 m/s at 30 m/s and 3.56 at
+// 20 m/s (B 209 and 154 mm into the floor), the default 1.70 and 0.81; `option-drop`'s "1.37 without the option"
+// was the default without `ccd`. It needs a heavy A, a light dynamic B and the floor under it (none with B fixed,
+// none free, 0.40 m/s at ratio 1, 0.94 at 0.1); which row gives it back was not traced.
+// `bridge-cause` outcome (2026-12-06; load 73, other workers' jobs). Default 0 of 5 and stickByForce 4 of 5 again
+// (held). R1 MISSED: the option at 1 m/s WITHOUT stickByForce reads 5 of 5 over 2.6 m/s, 2 over 4 (3.42, 3.33, 3.67,
+// 7.17, 4.86 m/s), and the first body over 2.6 is a PLANK at step 300 in every run: the option disturbs the deck by
+// itself. R2 held: stickByForce with `ccd` alone 3 of 5 (13.46, 2.56, 2.62, 8.12, 2.49), a box first. With
+// stickByForce and the option 5 of 5, all over 4, a plank first; with stickByForce alone a box first. R3 NOT
+// MEASURED: the landing readout's control is out of bound on the Bridge in all three runs (6.36, 5.03, 5.07 mm); read,
+// control out of bound: MAX over 50 mm in 354 per 1,000 by default, 266 with stickByForce, 18 with stickByForce and
+// the option. R4 held: open dynamic-dynamic points over steps 300-900 are 768 of 103,924 (0.74%) with stickByForce
+// and the option, 592 of 112,538 without stickByForce, 42-56 of 123,014-124,944 in the other rules; over steps 1-100
+// 1,053-1,205 of 20,420-20,637 against 318-329 of 19,302-19,473. No two planks ever share a point (jointed bodies
+// do not collide).
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { buildRagdollPile, COUNTS as RAGDOLL_COUNTS, pileLayout as ragdollLayout, worldOptions as ragdollOptions } from '../examples/ragdoll-pile-scene.ts';
 import { B_ANGVEL, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';

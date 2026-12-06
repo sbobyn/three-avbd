@@ -142,13 +142,81 @@ neither held nor missed. Indicative only: the option over `ccd` at the same spee
 and 1.30 on the ragdolls. The counts above are exact and are the better guide: the ragdoll pile carries 49% more
 manifolds and 9 colours for 5; the Box Pile 10.7% more points and 8 colours for 7.
 
+**Follow-up, same day (the lead's questions; `scripts/dynamic-landings.ts energy` and `bridge-cause`, predictions
+committed before the runs; taken at load 44 and 73 with other workers' jobs, which does not change counts or depths).**
+
+*Does the option add energy?* **No.** The two bricks' kinetic plus potential energy, every step for 120 steps, over
+mass ratios 0.1, 1, 10 × 5, 10, 20, 30 m/s × 8 phases, never passes its starting value in any arm: the largest
+E(k) − E(0) comes at step 1 and is negative, 0.00 to −0.11% of the incoming kinetic energy by default and with `ccd`
+alone, −0.11 to −9.36% with the option (which stops the brick in that step, where the others sink for hundreds). With
+no gravity and no floor the kinetic energy never passes the incoming (peak 1.0000 in every cell), the bricks part
+at no more than 0.006 of the closing speed with the option (0.016–0.052 without), and the kinetic energy left is
+within 0.046 of the perfectly inelastic share (ratio 1: 0.454–0.479 against 0.500; the default 0.450–0.466). Both
+predictions held. No speculative row was found pushing while its gap was open.
+
+The heavy brick's upward speed is **`ccd`'s, not this option's**. On the floor, ratio 10:
+
+| closing speed | default: A up / B into the floor | `ccd` alone at 1 m/s | the option at 1 m/s | the option, B fixed |
+| --- | --- | --- | --- | --- |
+| 20 m/s | 0.81 m/s / 0.0 mm | 3.56 m/s / 153.5 mm | 0.19 m/s / 3.0 mm | 0.00 m/s |
+| 30 m/s | 1.70 m/s / 8.6 mm | 5.38 m/s / 209.2 mm | 5.24 m/s / 4.1 mm | 0.00 m/s |
+
+The "1.37 m/s without the option" above was the default without `ccd`; against `ccd` alone the option is lower at
+20 m/s and equal at 30. It needs a heavy brick, a light dynamic one under it and the floor under that: none with the
+lower brick fixed, none in free space, 0.40 m/s at ratio 1 and 0.94 at 0.1. The prediction that it is the floor
+pressing a deeply sunk B back **missed**: with the option B is 4.1 mm past rest, not over 30. Which row returns the
+5 m/s (69 J of 2,250) was **not traced**. Also not predicted: in free space at ratio 0.1 the pair's momentum with
+the option reads 0.917–0.998 of the incoming by phase at 30 m/s (default 0.963–0.964); at ratio 10 it is 1.000.
+
+*What throws bodies on the Bridge?* Two separate things, and **the option is one of them**. 5 runs a rule, bodies
+over 2.6 m/s over steps 300–900:
+
+| rule | runs of 5 (over 4 m/s) | fastest per run (m/s) | first body over 2.6 m/s |
+| --- | --- | --- | --- |
+| default | 0 (0) | 2.52, 2.55, 2.45, 2.47, 2.57 | none |
+| `stickByForce` | 4 (4) | 8.35, 11.70, 5.70, 2.42, 6.53 | a box |
+| `stickByForce`, `ccd` alone at 1 m/s | 3 (2) | 13.46, 2.56, 2.62, 8.12, 2.49 | a box |
+| the option at 1 m/s, **no** `stickByForce` | **5 (2)** | 3.42, 3.33, 3.67, 7.17, 4.86 | **a plank**, step 300, every run |
+| `stickByForce`, the option at 1 m/s | 5 (5) | 14.56, 4.54, 12.85, 7.33, 10.98 | a plank, step 300, every run |
+
+- `stickByForce` throws boxes with no speculative row between dynamic bodies at all (4 of 5, and 3 of 5 with `ccd`
+  alone: that prediction held). The landing depth is not what it needs: read on the Bridge, landings over 50 mm
+  past rest fall from 266 to 18 per 1,000 with the option and it still throws in 5 of 5. That readout's control is out
+  of bound on the Bridge (6.36, 5.03, 5.07 mm), so by the rule the landing counts are **not measured**: read, control
+  out of bound.
+- The option without `stickByForce` sets the **deck** moving faster than the default's in 5 of 5 runs (a plank over
+  2.6 m/s at the first sample, 3.3–7.2 m/s). The prediction that the rows alone throw nothing **missed**.
+- It is not rows left open late: over steps 300–900 open points between dynamic bodies are 0.5–0.7% of the
+  dynamic-dynamic points with the option (0.03–0.05% without), which held. It is not planks against planks: no two
+  planks ever share a point (jointed bodies do not collide). What the measurement does not separate is whether the
+  box-on-plank rows disagree with the joint rows inside the 10-iteration solve, or only hand the deck the boxes'
+  momentum in one step where the default spreads it over the 260–340 steps of a sunk landing. Either way the fault
+  is the stopped landing on a jointed deck, and it is the option's own.
+
+*What covering compounds would take (design only, not built).* A compound pair is not made by the contacts module
+this option rewrites: its child pairs are found in the geometry stage (`compoundContacts`), staged one manifold a
+touching child pair, and emitted by `emitStaged`. `ccd` already pads there against a fixed body (a round child of
+the mover grows, else the fixed piece it meets; the manifold is staged speculative and takes no stick anchors). For
+two dynamic compounds the same three changes as here are needed in that stage: the pad taken from the relative
+sweep when the other body is dynamic, one owner a pair (the lower index, as here, since the pad is not symmetric),
+and the broadphase slack, which this option's broadphase rewrite already gives every dynamic pair. Storage: the pad
+admits child pairs whose bounding spheres are within the relative sweep, so staged manifolds grow by child pairs,
+not body pairs; with c children a body the bound is c² a body pair before the child sphere test, against 1 here.
+The page's pour already sets overflow bit 8 by default and the staging buffer starts at 1.5 manifolds a body, so its
+capacity has to be measured first, as `ccd`'s pair capacity was. Colours: a compound is one body to the colouring,
+so the cost is the extra body pairs, as on the ragdoll pile (5 → 9) and the Box Pile (7 → 8), not the child pairs.
+Two hull children get no pad today and would stay uncovered. Given the Bridge result above, it should not be built
+before the stopped landing's effect on jointed and stacked bodies is understood.
+
 **Whether this unblocks `stickByForce` as a default.** For the Pyramid, yes: the throw was the landing, and with the
 landing covered the option's 14 of 20 becomes 0 of 20. It is not a full unblock:
 - it needs `ccd` on and a speed under the landings' (the Pyramid's count is 0 at 4.8 m/s too, but 46 landings in
   1,000 are still deep there), and `ccd` is off by default;
 - the Bridge still loses its column with `stickByForce`, with or without the option;
 - compounds are not covered, so the pour's landings are as they were;
-- ragdolls pay 49% more manifolds and 4 more colours at 1 m/s.
+- ragdolls pay 49% more manifolds and 4 more colours at 1 m/s;
+- (follow-up, same day) on the Bridge the option is a fault of its own: without `stickByForce` it sets the deck
+  moving faster than the default's in 5 of 5 runs.
 No default is flipped here.
 
 **Limits and open.** One machine (M4 Max, headless Dawn), no browser run. Not covered: compounds and meshes, hull
