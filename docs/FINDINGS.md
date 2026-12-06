@@ -84,6 +84,756 @@ average 7–22 over the final five runs, up to 68 during the sweep). The CPU ref
 **Limits.** One machine (M4 Max, headless Dawn); nothing is claimed for an M1 or a GTX 1080. No browser run. The 2D
 solver has no serial path and is not part of this.
 
+## 2026-12-06 — The pair capacity `ccd` needs: nothing more on the 15 shipped pages (most wanted within −1.5% to +0.1% of no `ccd`, never over 74% of the buffer); the one scene that overflowed, the test's compound pile, needs a start of 5 pairs a slot against 4. 17 a slot would cost 4.25 times the pair buffer for nothing (STE-3760, measurement and a proposal only, no capacity changed)
+
+Trace (d) of the five bounds (on #384's branch) found the 1,000-compound test pile overflowing its broadphase pair
+buffer by 7 pairs of 4,400 with `ccd` on, and that a start of 17 a slot cured it. The lead's ruling of 2026-12-06:
+measure what `ccd` needs across the shipped scenes and what 17 a slot costs; no default capacity change.
+
+Measured with `scripts/ccd-pair-capacity.ts` on `main` (`c8a7174`), headless Dawn on the M4 Max only. Counts and
+bytes; no timings. No M1 or GTX 1080 figures. The 15 World pages as `scripts/cap-hits.ts` builds them (start count,
+the page's interactions), 600 steps, without `ccd` and with `ccd: true`; the counter buffer read raw after every
+step, so the reads change nothing and storage grows as on the page. Predictions were committed before each first
+run (`52a19b7`, `7916f5b`); misses are recorded below, not moved.
+
+| Scene | Slots | Most pairs wanted, no `ccd` | with `ccd` | A slot | Fullest the buffer got | Smallest start that never overflows, a slot (no `ccd`, `ccd`) |
+|---|---|---|---|---|---|---|
+| compounds | 2,001 | 3,361 | 3,365 (+0.1%) | 1.68 | 38% | 1, 1 |
+| terrain | 4,001 | 7,869 | 7,753 (−1.5%) | 1.97 | 49% | 1, 1 |
+| kinematic-meshes | 2,003 | 3,000 | 3,000 | 1.50 | 37% | 1, 1 |
+| showcase-scale | 20,013 | 59,579 | 59,397 (−0.3%) | 2.98 | 74% | 2, 2 |
+| showcase-mass-ratio | 4,049 | 31,006 | 31,006 | 7.66 | 50% | 8, 8 |
+| ragdoll-pile | 2,220 | 3,332 | 3,323 (−0.3%) | 1.50 | 38% | 1, 1 |
+| ragdoll-cloth | 11,280 | 4,699 | 4,699 | 0.42 | 10% | 1, 1 |
+| cloth-pile | 8,448 | 10,213 | 10,213 | 1.21 | 30% | 1, 1 |
+| jelly-pour | 16,640 | 6,181 | 6,181 | 0.37 | 9% | 1, 1 |
+| cape-crowd | 2,816 | 2,770 | 2,770 | 0.98 | 25% | 1, 1 |
+| garment-crowd | 2,816 | 2,372 | 2,372 | 0.84 | 21% | 1, 1 |
+| flag-field | 3,072 | 0 | 0 | 0 | 0% | 1, 1 |
+| tablecloth | 16,640 | 20,586 | 20,586 | 1.24 | 31% | 2, 2 |
+| flag-pole | 1,256 | 99 | 99 | 0.08 | 2% | 1, 1 |
+| particle-sheet | 452 | 40 | 40 | 0.09 | 1% | 1, 1 |
+| **test pile** (`compounds.gpu.test.ts`, run 2) | 1,100 | 6,169 | 6,170 | 5.61 | 95%, 98% | **4, 5** |
+
+- **No page overflows its pair buffer, with or without `ccd`**, and none sets the pairs bit on any step. (The
+  compounds page has 8 held steps in both settings; they are another buffer's, not the pairs'.)
+- **`ccd` barely moves the demand.** On 9 pages the most wanted is the same to the pair; elsewhere it is within
+  −1.5% to +0.1%. The pad widens a fast body's box for a few steps and the pile's size sets the peak.
+- **Today's start is the larger of 4,096, 4 a slot and twice the pairs the scene starts with.** The last is what
+  covers showcase-mass-ratio, which wants 7.66 a slot at step 1 and has 15.2 a slot by then. (The table's "smallest
+  start" is computed from the wanted series with the World's rule, grow to twice the demand at a readback every 10
+  steps when over 80% full; it leaves out that sizing from the starting pairs.)
+- **The test pile is the exception because everything lands at once in a small World**: 2,823 wanted at step 70
+  (64% of 4,400, under the 80% that grows) and 4,407 at step 80. Without `ccd` it is 4,321 at step 80: 98% full and
+  no overflow. A start of 5 a slot (5,500) clears it with `ccd`; its most wanted over the run is 5.61 a slot, which
+  growth reaches in time.
+
+**What 17 a slot would cost.** A pair record is 8 bytes and no other buffer is sized by the pair capacity, so a
+start of n a slot is 8 n bytes a slot: 32 bytes a slot today, 136 at 17.
+
+| Scene | Pair buffer at the start today | At 17 a slot |
+|---|---|---|
+| test pile (1,100 slots) | 0.03 MB | 0.14 MB |
+| compounds (2,001) | 0.06 MB | 0.26 MB |
+| terrain (4,001) | 0.12 MB | 0.52 MB |
+| ragdoll-cloth (11,280) | 0.34 MB | 1.46 MB |
+| jelly-pour, tablecloth (16,640) | 0.51 MB | 2.16 MB |
+| showcase-scale (20,013) | 0.61 MB | 2.60 MB |
+
+Small in megabytes, and 4.25 times the buffer for a need no page has. 17 was my figure in trace (d) (twice what
+the overflow had grown to), not a measured need; 5 a slot is.
+
+**Predictions.** P1 (`ccd` raises the most wanted by at most 5% in every scene): held, +0.1% at most. P2 (no page
+overflows its pair buffer): held. P3 (at most 8 a slot everywhere, and above 4 a slot on at least 3 pages): the
+first held (7.66), the second missed, one page. P4 (the smallest start is the same with and without `ccd` on at
+least 13 pages): held, all 15. Q1 (the test pile needs 5 a slot with `ccd` and 4 without, and wants under 6 a slot
+in both): held.
+
+**Proposal, not made.** Leave the default start as it is: `ccd` needs no more on any shipped page. The test pile
+passes `storage.perBody.pairs: 6` beside its `staged: 4` (6,600: clear of both settings' 4,407 by a third), which
+makes it hold-free under either setting; that is a test edit and the owner's call. A fix for the general case,
+were one wanted, is in the growth rule (a demand that grows 1.5 times between readbacks passes a buffer that was
+64% full), not in a larger start for every World.
+
+## 2026-12-06 — Why `ccd` leaves capsules deeper on terrain: not the impact bit (it never acts on a capsule). It is the triangle hits the pad adds; a slot rule that lets a touching point keep its place over an open one, for a capsule padded only by its turn, takes the 99th percentile from 2.0–2.2 cm to 1.6–1.8 cm with no capsule more through a mesh. Seven script-only variants; the mechanism under the rule is not isolated; nothing in `src` changed (STE-3760)
+
+The trace of `tests-gpu/heightfield-capsule.gpu.test.ts:699` (entry (c) of the five bounds, on #384's branch) found
+4,096 capsules on terrain 2.0–2.2 cm inside their resting line at the 99th percentile with `ccd` on against 1.3–1.6
+cm without, and named a candidate: `CCD_IMPACT_BIT` on a tumbling capsule's contact every step. The lead's ruling
+of 2026-12-06: test it by a script-only override first.
+
+Measured with `scripts/ccd-default-capsules.ts` (parts `variants` to `variants7`) on `main` (`c8a7174`), headless
+Dawn on the M4 Max only. Depths and counts; no timings. No M1 or GTX 1080 figures. Each variant rewrites a shader
+module's text as the device compiles it (the script wraps `createShaderModule`); `src` is untouched. `ccd: true`
+throughout. Each part's predictions were committed before it ran (`b8213d7`, `1d9ff1c`, and the five commits
+after); misses are recorded below, not moved.
+
+**The pour** (99th percentile depth, cm, runs k = 0..2; `off` is a World without `ccd`) **and what the pad is for**
+(256 capsules fired straight down at a one-sided mesh, how many end under it):
+
+| Variant | Heightfield | Mesh | Through at 20, 40, 80 m/s |
+|---|---|---|---|
+| `off` | 1.32, 1.56, 1.63 | 1.44, 1.38, 1.45 | 28, 75, 99 |
+| `plain` (`ccd: true`) | 2.21, 2.13, 2.00 | 1.99, 2.00, 2.10 | 0, 0, 1 |
+| `warm`, `anchors`, `both`, `first` (the impact bit and the anchors) | `plain`'s to the digit | `plain`'s to the digit | not run |
+| `nofat` (each triangle tested with the capsule's own radius) | 1.32, 1.56, 1.63 | 1.44, 1.38, 1.45 | 28, 75, 99 |
+| `deep` (in a slot a touching point is not displaced by an open one) | 1.58, 1.59, 1.60 | 1.67, 1.62, 1.57 | 0, 0, 6 |
+| `deepturn` (`deep`, only for a capsule under `minSpeed` itself) | 1.74, 1.65, 1.66 | 1.77, 1.62, 1.68 | 0, 0, 1 |
+| `third` (the touching point kept as a third point) | 1.92, 1.88, 1.82 | 2.05, 2.05, 1.99 | 0, 0, 1 |
+| `inert` (an open row that pushes nothing adds no stiffness) | 2.01, 1.98, 2.04 | 1.96, 2.04, 2.20 | 0, 0, 0 |
+| `nolam` (an open contact starts with no force) | 2.21, 2.23, 1.97 | 1.99, 2.00, 2.10 | 0, 0, 1 |
+| `follow` (the touching point follows last step's past open points) | 1.84, 1.87, 1.94 | 2.24, 1.91, 2.05 | 0, 0, 0 |
+
+None lost in any pour.
+
+- **The candidate was wrong.** A capsule's contacts against triangles carry `SDF_ROLLING_BIT`, so they never take
+  the impact bit and never pin anchors. Removing either changes no digit of the pour. (On boxes and hulls the bit
+  does what it was made for: without it 4 of 8 mesh-wall shots move back out, up to 1.82 m/s; with it none.)
+- **The cost is the pad's hits.** CCD tests each triangle with the capsule's radius grown by the pad
+  (`ccdGeometryWGSL`), so triangles it does not touch give points. With the capsule's own radius (`nofat`) the pour
+  is `off`'s to the digit, and so are the shots: no capsule CCD at all.
+- **A pair's slot keeps two points, the lowest and highest along the capsule's segment, whatever their depth.**
+  With the pad, open points near the ends displace a touching point between them. `deep` forbids that and gets
+  most of the depth back, but gives up speculative points wherever one point touches: 6 of 256 through at 80 m/s.
+- **`deepturn` gives up none where it matters.** A capsule in the pour passes the sweep test by its turn; a shot
+  passes it by its speed. `deep`'s rule only under `minSpeed`: the shots are `plain`'s, and the depth is 1.62–1.77
+  cm (mean 1.69), about 60% of the way from `plain` (mean 2.07) back to `off` (mean 1.46); `deep` is about 75%.
+- **Why `deep` works is not isolated.** Keeping the touching point beside the open ones (`third`) does little, so it
+  is the open points' presence, not the touching point's absence. Their idle stiffness (`inert`), their inherited
+  force (`nolam`) and the touching point losing its inherited penalty (`follow`) each do little or nothing.
+
+**Predictions.** V1 (`warm` brings the depth back): missed. V2 (`anchors` alone does not): held, emptily. V3
+(`warm` loses the landing protection, `plain` keeps it): held. V4 (`first` does both): missed. W1 (`nofat` brings
+it back): held. W2 (`deep` to 1.3–1.6 cm): missed narrowly, two mesh runs at 1.62 and 1.67. W3 (`off` and `nofat`
+let capsules through, `plain` and `deep` none): half held; `plain` 1 and `deep` 6 at 80 m/s. X1 (`third` to at
+most 1.67 cm): missed. X2 (`third` no more through than `plain`): held. Y1 (`inert` to 1.3–1.6 cm): missed. Y2:
+held. Z1 (`nolam` to 1.3–1.6 cm): missed. Z2: held. F1 (`follow` to at most 1.67 cm): missed. F2: held. G1
+(`deepturn` to at most 1.67 cm): missed narrowly, 1.62–1.77. G2 (`deepturn` lets through what `plain` does): held.
+
+**For the lead.** The ruling's condition (the candidate works, then build it opt-in) is not met, so nothing is
+built. What could be built as an opt-in variant is `deepturn`: one rule in the capsule-triangle slot fill of the
+CCD geometry module, so `ccd` off and today's `ccd` would compile as they do. It touches capsules against meshes
+and heightfields only (ragdoll parts are boxes, compound pieces take another path), recovers about 60% of the
+depth, and its mechanism is not understood. Not measured: capsules that are compound children.
+
+## 2026-12-06 — `ccd` with sleep: a snapshot's contact events section differed run to run because two contacts ending in one step are stored in either order and stay in the buffer after they are read; `World.save` now writes the section in one form. Not CCD's fault, not sleep's, not the restore's (STE-3772)
+
+`tests-gpu/world-snapshot.gpu.test.ts:314` (the sleep variant of the busy scene) with `ccd: true` added failed 4 of
+10 runs on `main`: the saved-and-continued run and the restored run ended with `contactEvents: 2 bytes` apart.
+
+Measured with `scripts/ccd-sleep-snapshot.ts` on `main` (`c8a7174`), headless Dawn on the M4 Max only. Bytes and
+events; no timings. No M1 or GTX 1080 figures. Predictions were committed before the first run (`ab830eb`); misses
+are recorded below, not moved.
+
+**What differs.** One record of the events buffer, in every differing trial the same one:
+
+| Record 1 of the events buffer, at the end | one run | the other |
+|---|---|---|
+| | `end`, bodies 5 and 4, step 118 | `end`, bodies 11 and 10, step 118 |
+
+- Two contacts end at step 118. The event pass appends with an atomic counter (`emit` in `src/lib/contacts.ts`), so
+  the two records land in either order by thread timing.
+- Both were read and given to listeners at step 118, the same events in both runs (19 after the save, equal as
+  sorted lists in every trial). Records already read are not cleared, so they stay in the buffer until overwritten;
+  record 0 was overwritten later, record 1 never.
+- Saved after every step, the two runs first differ after step 118 (4 bytes: both records), in `contactEvents`
+  only, and in 244 of the 300 steps after. Bodies, contacts, sleep state and every other section are equal
+  throughout.
+
+| | Trials that differ |
+|---|---|
+| `ccd: true`, saved run against restored run | 4 of 10, then 7 of 10 |
+| `ccd: true`, two uninterrupted runs (no restore) | 5 of 10 |
+| no `ccd`, saved run against restored run | 0 of 10 (21 events; no step has two that race) |
+
+So it is not the restore and nothing `World.save` failed to carry (the pending sets of CCD are saved; there is no
+CCD equivalent of the STE-3759 queue missing). `ccd` only moves this scene's events so that two ends share a step.
+Any World whose step has two events from one pass can do it, `ccd` or not, sleep or not.
+
+**The fix.** `World.save` writes the events section in one form (`ContactWatch.canonicalEvents`): the unread
+records (counted by the sets section's first word) in order (step, type, bodies, then the rest of the record), and
+the records past them, which nothing reads, as zeros. CPU side only: no shader, buffer, pass or readback changes;
+the events given to listeners are untouched. No snapshot format or version change: an older snapshot restores as
+before, and a new one restores in an older build.
+
+**Tests** (stated before the fix was applied, `de86298`: fail at least 4 of 10 before, pass 20 of 20 after):
+
+| | Without the fix | With it |
+|---|---|---|
+| `tests-gpu/ccd-sleep-snapshot.gpu.test.ts` (the scene with `ccd: true`, two pairs of runs) | failed 10 of 10 | passed 20 of 20 |
+| `tests/contact-events-canonical.test.ts` (3 tests) | 3 failed (no such function) | 3 passed |
+
+The GPU test fails every time without the fix because it also asserts that no record already read is saved; its
+comparison of the two runs alone would fail in about 3 of 4 runs (two pairs at about 1 in 2 each).
+
+**Predictions.** S1 (`ccd: true` differs in at least 2 of 10, no `ccd` in none): held. S2 (one float, a begin's
+impulse, from the pending sum's order): missed; it is two `end` records swapped, and no float differs. S3 (not the
+restore): held. S4 (the first differing step has a begin of a pair with speculative contacts before it): missed;
+it is a step with two ends.
+
+**Not fixed, for the owner.**
+- The order in which events of one step are given to listeners is still the buffer's, so it can differ run to
+  run. The tests compare sorted lists. Sorting at the read would make it fixed and would change the order existing
+  code sees.
+- The touching sets, the held pairs and CCD's pending sets are hash tables filled by compare-and-exchange; two
+  pairs that hash to one slot would land in either order, and those sections are saved as read. Not seen in any
+  run here (few pairs); a reading of the source, not a measurement.
+
+## 2026-12-06 — Why `stickByForce` throws (STE-3767, part 2): over 20 runs no `stickSlipLimit` keeps the Pyramid's 0 of 20 (3 mm throws in 2, one brick 3.5 m: the 0 of 5 was the draw); a depth limit built from the cause reads 0–2 of 20 and is withdrawn; the fresh flat push's +78.5% is a contact that begins one free step late, not the floor
+
+`scripts/stick-throws.ts` (`brick5`, `brick6`, `brick7`, `push`, `push2`, `limits`), predictions
+committed before each run. M4 Max, headless Dawn, other workers on the GPU (load 19–55); nothing
+here is about an M1 or a GTX 1080. No `src/` change is left by this work.
+
+**This corrects the section of this date "`stickByForce` as a default".** Its candidate,
+`stickByForce` with `stickSlipLimit: 0.003`, rested on 0 of 5 Pyramid runs. Over 20 runs (run 0 as
+built, runs 1–19 with one brick built 10 µm along x; thrown: a brick over 40 mm from its built
+place, horizontally, at step 900):
+
+| rule | runs of 20 with a thrown brick | largest (mm) |
+| --- | --- | --- |
+| default | 0 | 28 |
+| `stickByForce` | 14 | 2,508 |
+| slip limit 10 mm | 14 | 2,492 |
+| slip limit 5 mm | 7 | 212 |
+| slip limit 3 mm | 2 | 3,483 |
+| slip limit 2 mm | 7 | 4,260 |
+| slip limit 1 mm | 9 | 205 |
+| slip limit 0.5 mm | 1 | 221 |
+
+No limit keeps the default's 0 of 20 and the count does not fall steadily with the limit. Predicted
+before the run and held: default 0, the option at least 12, 3 mm at least 2.
+
+**Thrown runs are the runs whose landings differ from the default's** (`brick5`, 5 runs a rule,
+each brick's depth in the row below at the step it lands: caught under 40 mm, tunnelled over
+100 mm, between). The default reads 52 / 20 / 63 (one run 53 / 20 / 62) and throws nothing; the
+option's four thrown runs read 51 / 21 / 63 (twice, slot 112 caught among tunnelling neighbours at a
+gap of 0.289 mm) and 50 / 20 / 65 (twice, the 228 mm throws); its one unthrown run and all five
+3 mm runs read 52 / 20 / 63. Missed: "an odd one out in at least 4 of the option's 5" (2 of 5 by
+that criterion; the other two differ by two bricks "between").
+
+**A rule from the cause, built and withdrawn.** Part 1 puts the option's difference in the steps
+where landed bricks sit 130–180 mm inside the ones below and are pushed out, a state the slip limit
+does not name. `stickDepthLimit` (opt-in with `stickByForce`: a contact that deep or deeper at the
+step's end is not stuck; GPU dual and the reference, a solver without it compiling what it did) on
+the same 20 runs: 50 mm 0, 20 mm 2, 10 mm 2, 5 mm 2, 2 mm 1, and 5 mm with the 3 mm slip limit 3.
+"At most 1 at 5 mm and at 10 mm": MISSED. The 0 at 50 mm, the loosest value, cannot be told from
+the 2 of 20 beside it. The option exists in one commit of this branch only; the next restores `src`
+to main's. Even stick by force confined to contacts under 2 mm deep throws once in 20, so on this
+scene any stick by force during the landing sequence re-draws which brick is caught at its first
+touch. No stick rule is proposed. What both rules share is the landing itself: bricks meeting at
+10 m/s tunnel 130–180 mm (`ccd` does not cover two dynamic bodies).
+
+**The 1 and 2 mm slip limits on the 3 mm list** (`limits`; the commands are in the script header).
+
+| readout | default | option | 3 mm | 2 mm | 1 mm |
+| --- | --- | --- | --- | --- | --- |
+| Pyramid, thrown runs of 20 | 0 | 14 | 2 | 7 | 9 |
+| reference Bridge, late departures of 20 | 0 | 14 | 3 | 2 | 1 |
+| GPU Bridge, runs of 5 with a body over 2.6 m/s | 0 | 4 | 1 | 1 | 2 |
+| `basic`, runs of 5 with a body over 0.5 m/s | 0 | 1 | 0 | 0 | 2 |
+| tables 260, 1754, 530, 1112 stopped by step 2,400 | 0 | 4 | 4 | 1 | 0 |
+| compounds, movers / largest sample (J), one run | 538 / 76 | 112 / 976 | 128 / 110 | 167 / 93 | 304 / 333 |
+| scenes WORSE / BETTER, single runs | | 3 / 5 | 4 / 2 | 4 / 1 | 3 / 3 |
+
+The GPU Bridge's deck swings at 2.45–2.57 m/s by default in every run, so its bound "none over
+1 m/s by default" MISSED and the row reads against 2.6 m/s. Mona Lisa Tower (5 runs a rule, energy
+median over steps 300–900): default 10.2–18.9 J, the option 14.8–30.2, 3 mm 13.3–22.7; the ranges
+overlap, so #386's single-run 7.62 / 12.7 / 25.5 J did not separate the rules; nothing lost under
+any. Friction is the option's to the digit at both limits. Also missed: "none thrown at 2 and
+1 mm" (Pyramid), "the four tables stop at 2 mm", "`basic` under 0.5 m/s at 1 mm". A smaller limit
+gives up the tables' hold (the option's gain) without buying back the Pyramid. `basic` has no
+reference build, so its ensemble is the GPU's only.
+
+**The fresh flat push** (`push`, `push2`; the default rule, the two rules agree to the digit). A
+0.3 m box, μ 0.5, 2 m/s, 10 iterations, 1/60 s; Coulomb 407.7 mm.
+
+| case | first contact | stops at step | distance | tangential penalty |
+| --- | --- | --- | --- | --- |
+| floor top at y = 0, any of four floor sizes | step 1 | 25 | 392.3–392.4 mm (−3.8%) | 1.0 while sliding |
+| floor top at y = 100.5, any of four floor sizes | step 2 | 45 | 727.8–727.9 mm (+78.5%) | 318 |
+| top at 0, box built 1 µm above | step 2 | 45 | +70.4% from first contact | 318 |
+| top at 100.5, box built 0.1 mm into the floor | step 1 | 25 | −3.5% | under 20 |
+| top at 100.5 as built, 20 / 50 iterations | step 2 | 31 / 26 | +14.8% / −9.5% | 318 |
+| top at 100.5 as built, `frictionPenaltyReset` | step 2 | 25 | −11.7% | 21 |
+| top at 0, dropped from 10 mm | step 4 | 45 | +55.2% from first contact | 318 |
+
+The floor's size is not the factor ("the 600 m length": MISSED). At y = 100.65 the box is not
+touching in f32, falls 2.7 mm in a free step, and its first contact then takes a tangential penalty
+of 3.3 × m/dt² in the landing step (Σλ_n 1.97 × the weight there). From then on the row's reported
+force is at the cone (1.000 × μΣλ_n, Σλ_n within 1% of the weight) and the box loses 0.0425 m/s a
+step, 0.52 of μg: the 10-iteration solve does not reach the force against that stiffness. This is
+the ramp of the 2026-12-05 section "Where the GPU's slow sliding friction lives", reached by any
+contact that begins a step late; that section's fresh slide overlapped from step 1. It is in the
+default. Missed: "friction under 0.9 of μΣλ_n for 20 steps" (the reported force is at the cone),
+"penalty at most 2" for the box built into the floor (19.6), "`frictionPenaltyReset` within 6%"
+(−11.7%).
+
+## 2026-12-06 — Why `stickByForce` throws (STE-3767, part 1): the compounds page as shipped throws nothing in 5 pours (the default throws in 2); the Bridge is a marginal tip, not a throw; the Pyramid's thrown brick starts with one brick caught at a 0.29 mm gap among bricks that tunnel 140–180 mm; the kept-anchor payback hypothesis misses in both
+
+`scripts/stick-throws.ts`, each part's criteria and predictions committed before its run and its
+outcome recorded in the header after. M4 Max, headless Dawn, other workers on the GPU (load
+14–65); nothing here is about an M1 or a GTX 1080. No `src/` change.
+
+**The compounds page.** `PAGE_OPTIONS` (`stepStartArms`, `stickByForce`, #379), pours of 1990,
+1995, 2000, 2005 and 2010 compounds, 2,400 steps, records every 5. Thrown: over 3 m/s at a sample
+from step 600. Lost: non-finite, over 1 km away or under y = −50.
+
+| setting | pours with a thrown compound | largest KE sample (J) | fastest (m/s) | largest spin (rad/s) | lost | moving > 1 mm, last 600 steps |
+| --- | --- | --- | --- | --- | --- | --- |
+| both off | 2 of 5 (0, 0, 2, 2, 0) | 74.8, 48.5, 1610, 1830, 26.9 | 2.54, 1.68, 4.29, 6.59, 1.22 | 5.6, 6.4, 28.4, 22.9, 6.2 | 0 | 1872–1896 |
+| `stickByForce` alone | 1 of 5 (0, 0, 2, 0, 0) | 41.3, 374, 976, 14.5, 33.9 | 1.74, 2.20, 5.08, 1.34, 1.65 | 6.3, 10.9, 15.7, 5.5, 5.8 | 0 | 545–575 |
+| the page (both on) | 0 of 5 | 66.1, 15.8, 4.28, 71.0, 11.5 | 2.09, 1.05, 1.17, 1.58, 1.28 | 5.0, 3.3, 6.7, 5.9, 5.3 | 0 | 558–580 |
+| the page + `stickSlipLimit: 0.003` | 0 of 5 | 38.4, 20.6, 97.1, 56.0, 23.8 | 1.79, 1.03, 2.56, 1.29, 1.30 | 4.2, 4.4, 7.3, 4.6, 4.9 | 0 | 556–593 |
+
+The page as shipped is not throwing bodies in these five pours. The 976 J against 76 J of the
+section below was `stickByForce` alone (pour 2000), without `stepStartArms`. The 3 mm limit changes
+nothing resolved on the page. Missed: "both off: none thrown, under 200 J" (the default itself
+throws, #360's spin-ups) and "`stickByForce` alone throws in at least 2 of 5" (1 of 5).
+
+**The Bridge (CPU reference).** The hypothesis (a contact that stuck by force during a landing keeps
+an anchor from when the bodies still moved, and the offset is paid back as a spring impulse) does
+not hold. Friction's positive work (W = −Σ λ_t ΔC_t > 0) over steps 0–1,200 is 10.7 J by default
+and 9.8 J with the option ("at least 5×": MISSED); 42% of the option's is on kept anchors over
+1 mm apart ("at least 80%": MISSED); the three boxes that fall (43, 44, 45, the top of the column
+41–45) take part in 0.001 J of it before they leave at step 352 ("at least 0.5 J": MISSED). What
+happens: at 10 iterations the deck bounces the column about 2.7 m under both rules; with the option
+boxes 42–45 tilt as a block to 16–18° at step 200, past the 14.04° at which four boxes on one tip,
+and fall; by default the block peaks at 11.6–12.8° and rocks back. At 50 iterations there is no
+bounce and no tilt over 1.9° under either rule. Not a throw: a marginal tip on a deck the
+unconverged solve bounces.
+
+**The GPU Pyramid's thrown brick.** Traced upstream in four steps, the hypothesis missing at each:
+slot 113 gains 0.744 m/s sideways at step 63 from friction on two new contacts (age 0, inside the
+cone, within μ × the normal impulse) with slot 112, which stands tilted; slot 112 stands 178 mm
+above its neighbours because at step 61 it was stopped on slot 109, where by default it falls on;
+slot 109 did not rebound (0.45, 0.69, 0.64, 0.15 m/s after landing against 0.41, 0.66, 0.56, 0.13;
+"over 2 m/s": MISSED). Every landed brick here, under both rules, sits 130–180 mm inside the brick
+below: a brick arriving at 10 m/s moves 167 mm a step, gets a contact only once it overlaps, and is
+pushed out slowly. At the end of step 60 the default's row-12 bricks are 1.6–5.6 mm above row 11
+and none has a contact in step 61; with the option slot 112 is 0.289 mm above slot 109, has a
+contact and stops on it, while its neighbours (0.9–6.4 mm) fall on. ("One gap threshold separates
+contact from none": MISSED as stated, slot 111 is also 0.289 mm over 109 by its centre and has
+none.) Rows 13 then arrive at 10 m/s on one brick standing 178 mm proud.
+
+So the brick is thrown by a landing that catches one brick at its first touch among bricks that
+tunnel, decided by under a millimetre; the option's part in this run is the 1–3 mm by which its
+bricks stand differently. Not explained yet: why this goes one way in 4 of 5 nudged runs with the
+option and 0 of 5 by default, and why a 3 mm `stickSlipLimit` removes it. `ccd` does not cover two
+dynamic bodies, so it is not a remedy as it stands.
+
+## 2026-12-06 — `stickByForce` as a default: the Pyramid explained, what else changes, the cost; it throws bodies as they land, so not as it is; an opt-in `stickSlipLimit` removes most of that (STE-3767)
+
+Source: `main` at `b63697c` plus the `ste-3767-stick-by-force-default` branch. **No default is changed.** It adds
+one opt-in beside `stickByForce` (`stickSlipLimit`: the reference's `Solver`, `GpuSolverOptions`, `WorldOptions`);
+`stickByForce: true` alone does what it did. No fixture, pinned hash, digest or bound was touched, and no existing
+test was edited.
+
+CPU reference and headless Dawn on the M4 Max (`apple · metal-3`) only. **There are no M1 or GTX 1080 figures.**
+Other sessions were using the machine and the GPU throughout: load averages ran from 4 to 175, and are printed beside
+each scene and each timing. Poses do not depend on load (the GPU repeats itself to the digit); timings do. Every
+prediction and bound was committed in a script's header before its run; a missed one is recorded as missed, and all
+of them are listed at the end. Scripts: `scripts/stick-default-pyramid.ts`, `scripts/stick-default-ref.ts`,
+`scripts/stick-default-gpu.ts`, `scripts/gpu-stick-by-force.ts tables2`.
+
+**In short.**
+- The Pyramid's 16–22 mm is the rule, not chaos, and the option is the nearer of the two to the ideal answer, modestly.
+- Sliding that should happen is unchanged or nearer Coulomb. Slide-backs, the slab and five of eight tipped tables
+  are fixed. Stacks and piles are the same.
+- **`stickByForce` is worse in one way: it throws bodies as they land.** The reference Bridge loses 3 boxes in 14 of
+  20 runs (0 by default; 0 in the refined reference). The GPU Pyramid throws a brick 50–230 mm in 4 of 5 runs.
+- `stickSlipLimit: 0.003` (new, opt-in) removes the Pyramid's and the pour's throws and keeps most of the creep
+  fixes. It leaves the Bridge at 3 of 20 and gives back one table.
+- Cost: none measurable where the scene's state is the same (Box Columns 100k: 0.995–1.002 over six windows).
+- Recommendation: do not flip the default to `stickByForce` as it is. Section 7.
+
+### 1. The Pyramid explained (CPU reference)
+
+`scripts/stick-default-pyramid.ts`. 136 bricks, all released at once; the bottom row falls 0.25 m and each row above
+lands 0.35 m later. dt 1/60, 10 iterations.
+
+**Where the runs part.** Step 22's poses are equal. At step 23 the bottom row has just landed and is still settling
+sideways by 12–371 µm a step (median 143–155 µm) under almost no tangential force (0.0008–0.0011 of the cone at the
+median, 0.0347 at most). 132 contacts (40 on the ground, 92 between rows 0 and 1) are stuck with the option and not
+by default; none the other way. The default reads "moved over 10 µm" and takes fresh anchors each step, so its
+friction never resists that drift. The option reads "force far inside the cone" and keeps the anchors, so its
+friction pulls the brick back toward where it first touched. Over steps 23–60 the default keeps 9.1% of ground
+contacts' anchors and 1.5% of brick contacts'; the option keeps 82.0% and 59.0%.
+
+**It is the rule, not chaos.** One brick moved 1 µm at the start moves the default's end state by 0.001 mm at steps
+100 and 300 and 0.928 mm at 600; the option's by 0.001 mm throughout. The rules end 16.07 mm apart at 300 and
+22.02 mm at 600. So the 16–22 mm is 24 to 16,000 times what a 1 µm change does, and it is systematic.
+
+**What the difference is.** Horizontal, in the upper rows, made as each row lands: 13.15 mm at step 120 (brick 134,
+row 14: 12.76 horizontal, 3.20 vertical), 16.07 at 300, 22.02 at 600 (brick 125, row 11), 21.59 at 1,200, 28.28 at
+3,000. Both runs spread about 25 mm sideways as they land; they spread differently.
+
+**The yardsticks.** Y1: an ideal rigid Coulomb pyramid ends with every brick at the x, y it was built at (every load
+and landing is vertical), so horizontal move from built is error under either rule. Y2: the reference refined.
+Y2 confirms Y1 and does not depend on the rule: at 200 iterations (dt 1/60) the largest horizontal move over 10 s is
+0.02 mm by default and 0.01 mm with the option.
+
+Horizontal move from built after 10 s, largest / RMS, mm:
+
+| iterations, dt | default | `stickByForce` |
+|---|---|---|
+| 10, 1/60 (as shipped) | 26.99 / 9.53 | 25.71 / 7.85 |
+| 20, 1/60 | 35.16 / 11.28 | 34.32 / 11.22 |
+| 50, 1/60 | 1.83 / 0.69 | 2.35 / 0.59 |
+| 100, 1/60 | 0.06 / 0.02 | 0.08 / 0.02 |
+| 200, 1/60 | 0.02 / 0.01 | 0.01 / 0.01 |
+| 10, 1/120 | 84.88 / 15.95 | 36.75 / 10.10 |
+| 10, 1/240 | 109.61 / 32.85 | 39.55 / 12.74 |
+| 50, 1/240 | 15.05 / 4.46 | 12.51 / 5.23 |
+| 200, 1/240 | 0.90 / 0.35 | 0.62 / 0.23 |
+
+**Which run is more correct.** Against Y1, at the shipped settings, the option is modestly nearer and stays so:
+
+| Steps | Bricks over 10 mm from built, default → option | RMS horizontal, mm |
+|---|---|---|
+| 600 | 42 → 23 | 9.53 → 7.85 |
+| 1,200 | 36 → 18 | 9.53 → 7.41 |
+| 1,800 | 29 → 19 | 8.85 → 7.40 |
+| 2,400 | 42 → 15 | 10.31 → 7.03 |
+| 3,000 | 45 → 14 | 10.67 → 7.05 |
+
+The default's error grows after step 1,800 (its bricks keep creeping); the option's shrinks. Neither run stops: 104
+bricks still move over 10 µm a step at 3,000 by default, 55 with the option. At smaller time steps with 10 iterations
+the option is two to three times nearer. The largest single brick is about the same in both (27.0 → 30.1 mm by
+default over 3,000 steps; 25.7 → 26.0 with the option).
+
+So the 16–22 mm is neither chaos nor the option being worse. Both runs are about 25 mm wrong against the ideal answer
+(an error of 10 iterations, gone by 100), and the option's is the smaller error by RMS and by count. The honest size
+of the win in this scene is modest: RMS 7.85 against 9.53 mm at step 600.
+
+### 2. Is it worse anywhere? The reference
+
+`scripts/stick-default-ref.ts`. dt 1/60, 10 iterations.
+
+**Sliding that should happen is unchanged.** A 0.3 m box (μ 0.5, friction angle 26.565°):
+
+| Case | Default | `stickByForce` |
+|---|---|---|
+| Slopes 10°, 20°, 25°, 26°, 26.45°: move over steps 300–600 | ≤ 0.005 mm | ≤ 0.005 mm |
+| Slopes 27°–45°: acceleration against Coulomb | −0.54% to −0.12% | the same to 0.000% |
+| Flat push 2 m/s (rested first): stop distance | 507.889 mm | 510.941 mm (+0.60%) |
+| Push up 20° at 2 m/s: stop, then slide-back | 233.664 mm, then **−222.202 mm** | 235.622 mm, then −0.015 mm |
+| Push down 20° at 2 m/s: stop, then | 1,586.538 mm, then **−1,491.800 mm** (pulled back up the slope) | 1,586.934 mm, then −0.018 mm |
+| Push up 26° at 2 m/s: stop, then | 212.934 mm, then **−202.473 mm** | 213.449 mm, then 0.007 mm |
+| Dynamic Friction scene: stop distances against each other | | within 0.0046% |
+| Static Friction scene: sliding boxes | +0.91% to +10.3% of Coulomb | the same |
+
+There is no band near the cone where the option creeps: at 26.45° (inside its 0.99–1 band) it moves 0.003 mm over
+300 steps. The rested flat push overshoots Coulomb by 24.6% (default) and 25.3% (option): that is STE-3763's, in both
+rules. The Static Friction scene's boxes that should stay slide in both rules (2,340 to 24 mm over steps 60–600,
+within 0.15% of each other): the option does not fix that scene.
+
+**Things at rest.**
+
+| Scene, 1,200 steps | Default | `stickByForce` |
+|---|---|---|
+| Stack (10), Stack Ratio, 3 × 3 × 3 pile | | 0.0000 mm from the default |
+| Pyramid built touching: RMS horizontal at 300 / 600 / 1,200 | 2.24 / 2.97 / 4.23 mm | 1.60 / 1.83 / 3.38 mm |
+| Wall with half bricks, 12 × 10: RMS horizontal | 5.61 / 4.34 / 4.17 mm | 1.31 / 3.42 / 3.04 mm |
+| Same two to step 3,000: RMS at all 10 window ends | 2.97–7.31 mm | 1.83–3.76 mm, below the default's at all 10 |
+
+Neither rule holds a built wall or pyramid still at 10 iterations (median kinetic energy 2e-4 to 9e-4 J in every
+window under both rules; the option's is above the default's in 6 of 10 windows and within 3× in all). The option's
+bricks end nearer where they were built.
+
+**Every reference scene, to step 600.** Equal bit for bit: Empty, Ground, Spring, Spring Ratio. Within 0.001 mm: Rope,
+Stack, Stack Ratio. Heavy Rope 6.6 mm, Dynamic Friction 0.45 mm, Static Friction 5.5 mm, Breakable 3.8 mm, Pyramid
+22.0 mm. Soft Body 7.5 m and Bridge 12.7 m.
+
+- **Soft Body** is chaotic under both rules (the default's own 1 µm runs end 6–18 m apart): different, not worse.
+- **Bridge is worse with the option.** The default's 1 µm runs stay 135–202 mm apart (one 5.46 m), so this scene is
+  not chaos-limited. Over 20 runs (one as built, 19 with one body moved 1 µm), to step 1,200:
+
+| Rule | Runs with a body moving over 2 m over steps 300–600 | Boxes on the ground (under z 3) at 1,200, mean a run | Kinetic energy at 1,200, median |
+|---|---|---|---|
+| default | 0 of 20 | 0.00 | 0.341 J |
+| `stickByForce` | **14 of 20** | **2.10** (3 boxes in each of the 14) | 1.90 J |
+| with `stickSlipLimit` 10 mm | 3 of 20 | 0.30 | 0.446 J |
+| with `stickSlipLimit` 3 mm | 3 of 20 | 0.45 | 0.843 J |
+| with `stickSlipLimit` 1 mm | 1 of 20 | 0.15 | 0.924 J |
+
+**Which Bridge is right** (`bridgeyard`). The reference refined to 50 iterations, 6 runs a rule: no box leaves the
+deck and no body moves over 2 m over steps 300–600, under either rule (kinetic energy at 1,200: 0.023–0.028 J by
+default, 0.020–0.026 J with the option). So the converged answer keeps the boxes on the deck, and the option at 10
+iterations is further from it than the default. **This is the blocker for `stickByForce` as it is.**
+
+### 3. Is it worse anywhere? The GPU
+
+`scripts/stick-default-gpu.ts`, through `World` and the playground's builders, headless Dawn on the M4 Max.
+
+**Sliding that should happen.** The 0.3 m box, as the reference's:
+
+| Case | Default | `stickByForce` |
+|---|---|---|
+| Slopes 10°–26.45°: move over steps 300–600 | ≤ 0.034 mm | ≤ 0.018 mm |
+| Slopes 27°, 28°, 30°, 35°, 45°: acceleration against Coulomb | +0.80%, −0.60%, −1.51%, −0.58%, −0.54% | +0.01%, −0.00%, −0.85%, −0.51%, −0.26% |
+| Flat push 0.2 / 1 / 2 m/s (rested): move after the stop | −0.599 / −1.073 / −1.403 mm | −0.002 / −0.115 / −0.203 mm |
+| Flat push 2 m/s (rested): stop distance | 512.194 mm | 515.154 mm (+0.58%) |
+| Push up 20°: stop, then slide-back | 233.896 mm, then **−111.657 mm** | 235.722 mm, then −0.027 mm |
+| Push down 20°: stop, then | 1,590.640 mm, then **−1,495.238 mm** | 1,591.398 mm, then −0.032 mm |
+| Push up 26°: stop, then | 213.066 mm, then **−71.352 mm** | 213.569 mm, then −0.018 mm |
+
+Sliding past the cone is at Coulomb or nearer it with the option at every angle. A fresh 2 m/s flat push in this
+script's scene reads 727.814 mm in both rules (+78.5% of Coulomb): equal in both, and not explained here
+(`tests-gpu/stick-by-force.gpu.test.ts` reads 392.37 mm for its own fresh push).
+
+**Every shipped scene, to step 600** (30 playground scenes and 16 page Worlds; three runs each: default, default
+again, option). The GPU repeats itself exactly: default against default again is 0.000 mm on all 46. So one run a rule
+gives no scale for chaos, and the sweep's verdict (fixed before the run: movers over 1 mm over steps 540–600, kinetic
+energy at 600, lost bodies) is of one instant on one path. No rule lost a body in any scene.
+
+| Sweep verdict | Scenes |
+|---|---|
+| SAME (under 0.1 mm) | Empty, Ground, Rope, Heavy Rope, Spring, Spring Ratio, Stack, Stack Ratio, Box Columns (100k), Plastic Beam, kinematic-meshes, cloth-pile, jelly-pour, flag-field, tablecloth, particle-sheet (16) |
+| BETTER | Brick Walls (27k) (movers 1,772 against 2,456), Wall Smash (2k) (606 against 1,120), Breakable Wall (600) (3 against 9), compounds (155 against 616; 0.388 J against 5.96), showcase-scale (0.091 J against 0.258) (5) |
+| WORSE at step 600 | Box Pile (4k) (2.68 J against 0.064), Jointed Drop (34k) (139 J against 45.8), ragdoll-cloth (2.39 J against 0.137) (3) |
+| DIFFERENT, neither | Dynamic Friction (1.96 mm), Static Friction (11.4 mm), Pyramid, Soft Body, Bridge, Breakable, Brick Ring (28k), Brick Ring (110k), Ragdolls on Cloth (24k), Flag in the Wind, Chain Mail, Heavy Pendulum, Box Pile (32k), Starry Night, Mona Lisa Tower, basic, terrain, showcase-mass-ratio, ragdoll-pile, cape-crowd, garment-crowd, flag-pole (22) |
+
+Where a scene's rigid bodies are SAME its particles can still differ (cloth-pile 100 mm, jelly-pour 328 mm): cloth and
+jelly resting on bodies take another path.
+
+**The ensemble: a scale for chaos, and the throws** (`ensemble`: five runs a rule, run 0 as built and four with one
+body built 10 µm along x, to step 900).
+
+| Scene | Default | `stickByForce` | with limit 10 mm | with limit 3 mm |
+|---|---|---|---|---|
+| Pyramid: largest horizontal move from built, mm, each run | 25.7, 26.8, 26.2, 27.6, 25.9 | **52.7, 228.1, 26.0, 227.0, 54.0** | 52.7, 228.6, 26.0, 221.2, 54.0 | 26.8, 27.7, 26.8, 26.2, 27.3 |
+| Pyramid: RMS, mm | 8.54–8.77 | 7.90–39.81 | 7.90–39.86 | 7.66–8.00 |
+| Box Pile (4k): fastest body, m/s, each run | 7.7, 5.0, 4.0, 7.5, 4.7 | **8.4, 8.8, 8.7, 8.8, 9.7** | 7.2, 6.2, 5.4, 5.6, 5.3 | 6.8, 6.2, 5.7, 7.9, 7.1 |
+| Box Pile (4k): kinetic energy, median over 300–900, J | 0.179 (0.094–1.02) | 0.372 (0.203–1.27) | 0.463 (0.075–3.26) | 0.941 (0.043–1.25) |
+| Jointed Drop (34k): kinetic energy, median, J | 77.6 (55.2–188) | 172 (117–297) | 296 (48.7–349) | 115 (69.9–145) |
+| Jointed Drop (34k): largest sample, J | 695 | 708 | 789 | 727 |
+| ragdoll-cloth: kinetic energy, median, J | 0.142 (0.123–0.175) | 0.149 (0.125–0.456) | the option's | the option's |
+| compounds: largest kinetic-energy sample, J | 76.0 | **976** | 111 | 110 |
+| compounds: kinetic energy, median, J | 1.13 | 7.94 | 0.620 | 0.804 |
+| compounds: bodies moving over 1 mm over 840–900 | 538 | 112 | 115 | 128 |
+| basic: largest sample, J, each run | ≤ 4.1e-4 | 1.4e-4, 1.8e-4, **1.98**, 1.5e-4, 1.4e-4 | the same run, 1.98 | 1.5e-4, **0.071**, 1.3e-4, 1.9e-4, 1.5e-4 |
+
+- Box Pile, Jointed Drop and ragdoll-cloth are chaotic under every rule (the 10 µm runs end 0.6–12 m apart), and the
+  sweep's three WORSE do not survive: the largest kinetic-energy sample is the same under both rules, and
+  ragdoll-cloth's medians are equal. They are **different-chaotic**. Two leanings remain inside the scatter: Jointed
+  Drop's median energy is higher with the option (172 against 77.6 J, ranges overlapping), and Box Pile's fastest body
+  is faster in every run (8.4–9.7 against 4.0–7.7 m/s).
+- **The throws are real and are the option's.** The playground Pyramid has a brick over 40 mm from built in 4 of the
+  option's 5 runs (228 mm in two) and in none of the default's. `brick` traced one: built in row 13 of 16, it passes
+  5, 10, 25 and 50 mm at steps 63, 63, 64 and 66, in three steps as it lands. The compounds pour has a 976 J sample
+  (#372's, one of #360's spin events) against 76 J. `basic` has one run of five with a body at 2.2 m/s. Together with
+  the reference Bridge, that is the same fault in five places.
+- Without the thrown brick the option's Pyramid is the better one, as in the reference (RMS 8.22 against 8.76 mm).
+
+### 4. The variant: `stickSlipLimit`
+
+**The guess.** The option keeps a contact's anchors while its force is inside the cone, however far apart the anchors
+have come. A friction row that is soft (new in a landing, or re-keyed) lets the body move millimetres while "stuck";
+the row then pulls it back toward where it first touched, which friction cannot do. The reference's `offsets` reads
+such offsets (Bridge 45 mm in the first 100 steps, the Pyramid 4.9 mm, #370's slab 6.6 mm) but weakens the guess as
+the whole story: the default has large offsets too, at the cone (Bridge 35.6 mm).
+
+**What was built** (opt-in, beside `stickByForce`; `stickByForce: true` alone is unchanged and stays selectable).
+`Solver.stickSlipLimit` in the reference (metres; `Infinity` is the option as merged), `stickSlipLimit` on
+`GpuSolverOptions` and `WorldOptions`. After the force test the bit is also cleared when |C_t + α·C0_t| is at or over
+the limit, so the contact takes fresh anchors the next step. On the GPU it is one more term on one line of the dual
+(`stickSlipLimitWGSL`); no buffer, binding, layout or pass. Absent, every module is `stickByForce`'s text, and off,
+the default's (string equality, `tests/stick-slip-limit.test.ts`). A seeded step agrees with the reference with the
+same limit in both (`tests-gpu/stick-slip-limit.gpu.test.ts`; its "the limit decides a contact" clause missed at
+1 mm, recorded there, and holds at 20 µm).
+
+**Measured on everything again at 3 mm.**
+
+| What | Default | `stickByForce` | with limit 3 mm |
+|---|---|---|---|
+| Reference Bridge: runs of 20 with a late departure | 0 | 14 | **3** (10 mm: 3; 1 mm: 1) |
+| Reference slab on 12°, move over steps 300–1,500 | 1.196 mm | −0.300 mm | −0.087 mm (1 mm: −0.035) |
+| Reference slopes, stop distances, moves after a stop | | | equal to the option's |
+| Reference Pyramid at 600: largest / RMS / over 10 mm | 26.99 / 9.53 / 42 | 25.71 / 7.85 / 23 | 26.73 / 7.98 / 23 (1 mm: 25.82 / 7.37 / 18) |
+| GPU friction (slopes, pushes, slide-backs) | | | equal to the option's to the digit |
+| GPU Pyramid at 1,800: largest / RMS / over 10 mm | 25.74 / 8.76 / 33 | 52.48 / 9.36 / 24 | 26.85 / 7.65 / 26 |
+| GPU Pyramid, 5 runs: a brick over 40 mm | 0 of 5 | 4 of 5 | **0 of 5** |
+| compounds: largest sample / movers | 76 J / 538 | 976 J / 112 | 110 J / 128 |
+| Tipped tables alone (section 5): the five that hold | 0 of 5 | 5 of 5 | **4 of 5** (998 creeps again: 14–17 mm a window; default 19–26) |
+| Sweep at step 600, scenes WORSE | | 3 | 4 (the same three and Mona Lisa Tower: 25.5 J against 7.62; the option alone 12.7) |
+
+- The limit removes the thrown brick, the 976 J sample and Box Pile's faster body, and keeps the slopes, the
+  slide-backs, the slab and four of the five tables.
+- It does not remove the Bridge's fault: 3 of 20 at 3 mm against 0 by default.
+- It costs table 998, which holds with the option alone. A contact that the option holds with its anchors over 3 mm
+  apart is released by the limit and creeps again, though less than by default.
+- 10 mm is not enough (the Pyramid's brick is thrown as before). 1 mm reads better than 3 mm in the reference; it was
+  not run on the GPU.
+- The sweep's WORSE count is not evidence either way: section 3 showed that verdict is one instant on a chaotic
+  path. Mona Lisa Tower was not put through an ensemble.
+
+### 5. The single-table bound, again
+
+`scripts/gpu-stick-by-force.ts tables2`. Bound 6 of 2026-12-05 stays on record as written: **MISSED, 0 of 8**, with its
+window from step 600. This is a new measurement with a window chosen before it ran: the same eight tipped tables and
+four controls, alone on the pour's terrain, run to step 4,800; the window is steps 2,400–4,800 (2,400 is the end of
+what had been seen, so nothing in the window had been looked at). "Stopped" is the first step from which every later
+100-step net move is at most 0.1 mm.
+
+My bound, for the five tables that hold: each has stopped by 2,400 with the option and moves at most 0.5 mm in each
+of the four windows; by default each moves at least 3 mm in each. **MISSED, 4 of 5.**
+
+| Table | Default, mm per 600-step window after 2,400 | `stickByForce` | Stopped (option) |
+|---|---|---|---|
+| 260 | 5.14, 79.76, 132.58, 105.41 | 0.09, 0.03, 0.01, 0.02 | 1,800 |
+| 1754 | 15.01, 15.13, 15.52, 195.38 | 0.04, 0.00, 0.02, 0.00 | 1,200 |
+| 530 | 13.31, 13.54, 12.30, 12.00 | 0.03, 0.01, 0.00, 0.00 | 1,300 |
+| 1112 | 10.66, 18.29, 16.18, 12.88 | 0.04, 0.02, 0.03, 0.02 | 900 |
+| 998 | 26.24, 24.57, 25.40, 19.49 | 0.03, 0.02, 0.03, 0.09 | **4,600** (one 100-step chunk of 0.119 mm) |
+| 224 (logged) | 30.04, 25.27, 16.29, 16.22 | 17.28, 15.43, 16.28, 18.03 | not by 4,800 |
+| 1166 (logged) | 9.88, 2.31, 2.70, 3.42 | 14.45, 4.14, 3.72, 1.82 | 4,600 by the criterion (a 4.220 mm chunk inside the window) |
+| 1244 (logged) | 7.47, 8.96, 9.60, 9.42 | 0.53, 0.09, 0.03, 0.03 | 2,600 |
+
+- The windows half holds for all five (at most 0.09 mm a window, against at least 5.14 mm by default). The stopped
+  half misses for 998, on one chunk 0.019 mm over the criterion.
+- The four controls stop with the option at steps 700, 400, 400 and 400. By default three of the four creep (2, 338
+  and 548: 0.7–1.2 mm per 100 steps).
+- In plain terms: five of eight tipped tables stop within 0.1 mm a window, one more (1244) stops by 2,600, and two do
+  not (224 slides at its cone, 1166 rocks; #372's trace). By default none of the eight stops.
+- The first four windows reproduce the 2026-12-05 `tables` figures.
+
+### 6. Cost
+
+`scripts/stick-default-gpu.ts cost`, M4 Max, headless Dawn. Per case three solvers stepped in lockstep (default,
+option, default again), timed in interleaved batches (6 rounds of 20 steps, the median batch), in an early window
+and again 600 steps later; three runs, a fresh build each. A ratio counts only where that window's default-again /
+default is within 1%. The load averages over the run were 4 to 175. **74 of the 162 windows count.** Over those the
+ratio option / default runs from 0.867 to 1.062, median 0.999.
+
+Cases: the 10 benchmark cases, the 16 page Worlds, and the compounds pour with `sleep: true` (not a shipped setting).
+
+| Case, window | ms/step, default | option / default, runs 1–3 (* does not count) | Contacts, default / option |
+|---|---|---|---|
+| Box columns 100k, early | 3.084 | 0.997, 1.000, 1.001 | 400,000 / 400,000 |
+| Box columns 100k, settled | 2.998 | 0.995, 1.001, 1.002 | 400,000 / 400,000 |
+| Brick ring 110k, early | 9.385 | 0.999, 0.989, 0.982 | 1,165,348 / 1,169,902 |
+| Brick ring 110k, settled | 61.505 | 1.149*, 1.009, 1.081* | 1,065,063 / 1,084,644 |
+| Brick gables 506k, early | 76.051 | 0.989*, 1.014, 1.003* | 4,094,467 / 4,186,639 |
+| Brick gables 506k, settled | 37.937 | 1.017, 0.860*, 0.867 | 4,052,065 / 4,212,792 |
+| Settled pile 32k, early | 2.546 | 1.011, 0.995, 1.004* | 142,511 / 141,139 |
+| Jointed drop 6k, early | 2.770 | 1.031, 1.053*, 0.996 | 17,159 / 17,181 |
+| Jointed drop 6k, settled | 7.311 | 0.904*, 1.060, 1.062 | 23,881 / 24,717 |
+| Jointed drop 34k, settled | 24.538 | 1.208*, 0.955, 1.101* | 135,416 / 106,532 |
+| Brick ring 9k, early / settled | 1.509 / 1.476 | 1.014, 0.969*, 1.026* / 1.019, 0.979*, 0.930* | 46,485 / 45,123 |
+| Brick gables 6.7k, early / settled | 0.889 / 0.713 | 0.952, 0.896*, 0.949* / 0.999, 1.089*, 0.994* | 38,635 / 38,505 |
+| Chain mail 1.6k, early | 3.087 | 1.035*, 0.925, 0.939* | 4 / 7 |
+| pages: terrain, settled | 1.724 | 1.008, 0.999, 0.999 | 11,213 / 11,295 |
+| pages: kinematic-meshes, settled | 1.102 | 0.995, 1.009, 0.994 | 8,000 / 8,000 |
+| pages: compounds, settled | 4.278 | 1.006, 1.010, 1.016* | 15,727 / 15,579 |
+| pages: showcase-scale, settled | 1.664 | 0.987, 0.978, 1.063* | 74,477 / 74,278 |
+| pages: showcase-mass-ratio, settled | 7.526 | **0.949, 0.950, 0.954** | 80,924 / 82,337 |
+| pages: basic, settled | 1.146 | **0.926, 0.919**, 0.947* | 771 / 853 |
+| pages: ragdoll-pile, early | 1.340 | 0.982, 0.994, 0.983* | 2,767 / 2,770 |
+| pages: ragdoll-cloth, early / settled | 19.089 / 24.543 | 1.043*, 0.999*, 1.043 / 1.113*, 0.991, 1.022* | 902 / 902 |
+| pages: cape-crowd, early / settled | 18.673 / 17.955 | 0.953, 1.001, 0.953* / 0.945*, 1.013, 1.003 | 1,342 / 1,342 |
+| pages: tablecloth, settled | 64.431 | 0.898*, 0.996, 1.002 | 19,943 / 19,949 |
+| pages: jelly-pour, garment-crowd, flag-field, flag-pole, particle-sheet (the one or two windows that count) | 7.9–35.2 | 0.986–1.028 | |
+| Not shipped: compounds pour with sleep, settled | 2.354 | 0.879*, 0.837*, **0.840** | 119 / 66 (asleep 1,983 / 1,991) |
+
+Wall smash 2k settled, Chain mail settled, Settled pile 32k settled, Jointed drop 34k early and cloth-pile have no
+window that counts.
+
+- **The rule itself costs nothing measurable.** Where the two rules step the same state, the ratio is 1 to within
+  the noise: Box columns 100k (400,000 contacts in both) 0.995–1.002 over six counting windows; Brick ring 110k early
+  0.982–0.999; terrain 0.999–1.008; kinematic-meshes 0.994–1.009.
+- **Elsewhere the ratio follows the scene's state, not the rule.** The two rules reach different piles with different
+  contact counts, and the cost goes with that. Jointed drop 6k settled is 6% slower in the two windows that count
+  (3.5% more contacts). showcase-mass-ratio settled is 5% **faster** in all three runs, and basic settled 7–8%
+  faster in two; neither was traced to a cause.
+- **Faster with sleep on.** The compounds pour with `sleep: true` is 12–16% faster settled in all three runs, of
+  which one counts (0.840): 66 awake contacts against 119.
+- Under this load a single counting window is weak evidence. Only the cases where all three runs count and agree are
+  claimed above.
+
+### 7. The verdict
+
+**Scenes.** "Different-chaotic" means the scene is chaotic under both rules and the option's figures lie inside the
+default's own scatter.
+
+| | Scenes |
+|---|---|
+| **Better** | Slide-backs after a push up or down a slope (0.02–0.03 mm against 71–1,495 mm). The slab on 12° and tipped tables (5 of 8 stop; 0 by default). Sliding past the cone on the GPU (nearer Coulomb at every angle). Walls and pyramids built at rest (bricks end nearer where built). The reference Pyramid (RMS 7.85 against 9.53 mm). Brick Walls (27k), Wall Smash (2k), Breakable Wall (600), showcase-scale, and compounds by its moving count (112 against 538). |
+| **Same** | Empty, Ground, Rope, Heavy Rope, Spring, Spring Ratio, Stack, Stack Ratio, the 3 × 3 × 3 pile, Box Columns (100k), Plastic Beam, kinematic-meshes, cloth-pile, jelly-pour, flag-field, tablecloth, particle-sheet (rigid bodies; their cloth can differ). Slopes under the friction angle, stop distances (within 0.9%), Dynamic Friction (0.005%), spheres and capsules rolling. |
+| **Worse** | **The throws.** The reference Bridge (3 boxes off the deck in 14 of 20 runs; 0 by default, and 0 in the refined reference). The GPU Pyramid (a brick thrown 50–230 mm in 4 of 5 runs; 0 by default). compounds by its largest energy sample (976 J against 76). basic (a body at 2.2 m/s in 1 of 5 runs). Box Pile (4k)'s fastest body (8.4–9.7 against 4.0–7.7 m/s). |
+| **Different-chaotic** | Soft Body, Box Pile (4k) and (32k), Jointed Drop (34k), ragdoll-cloth (ensembles). By one run each, not shown chaotic and neither better nor worse: Brick Ring (28k) and (110k), Ragdolls on Cloth (24k), Flag in the Wind, Chain Mail, Heavy Pendulum, Starry Night, Mona Lisa Tower, terrain, ragdoll-pile, showcase-mass-ratio, cape-crowd, garment-crowd, flag-pole, Breakable, Static Friction. |
+
+**Recommendation: do not make `stickByForce` the default as it is.** Its creep fixes are real and large, and it costs
+nothing measurable. But it throws bodies as they land, in five scenes, two of them scenes a visitor opens early (the
+playground's default scene, the Pyramid, and the `basic` example), and on the Bridge the refined reference says the default is the right one.
+A user will see a thrown brick; they will not see RMS 7.85 against 9.53 mm.
+
+If the creep fixes are wanted as a default, the candidate is **`stickByForce` with `stickSlipLimit: 0.003`**, not the
+option alone: it removes the Pyramid's brick, the 976 J sample and Box Pile's faster body, and keeps the slide-backs,
+the slab and four of five tables. I would not flip to it yet either. Three things stand between it and a default:
+the reference Bridge is still 3 of 20 against 0; table 998 creeps again; and the limit's value rests on three tried
+values. The next step that would settle it is small: the Bridge and `basic` ensembles at 1 mm and 2 mm on the GPU and
+in the reference, the tables at the same, and a Mona Lisa Tower ensemble.
+
+**What is still unknown.**
+- No M1 or GTX 1080 figure of any kind. Every number here is the M4 Max's.
+- Why the option throws. The offsets guess explains why a 3 mm limit removes the Pyramid's brick and the 976 J
+  sample; it does not explain the Bridge's remaining 3 of 20, and the thrown brick was not traced at the contact.
+- The limit between 1 and 3 mm, and under 1 mm; 1 mm on the GPU.
+- Mona Lisa Tower with the limit (25.5 J against 7.62 at one instant; no ensemble). The GPU Bridge by ensemble.
+- SDF contacts (covered by the rule, never measured). The pages' button interactions (not pressed). `basic`'s rain.
+- The GPU fresh flat push in this script's scene (+78.5% of Coulomb in both rules).
+- Jointed Drop's default energy at step 600 differs between the sweep and the ensemble (45.8 and 23.7 J).
+- Why 20 iterations are worse than 10 on the reference Pyramid, under both rules.
+
+### Predictions
+
+Written and committed before each run; the full wording and every outcome are in the scripts' headers. The misses:
+
+| Part | Prediction (as written, shortened) | Outcome |
+|---|---|---|
+| pyramid `landing` | The option keeps over 90% of anchors over steps 23–60 | MISSED: ground 82.0%, bricks 59.0% |
+| pyramid `landing` | Row 0 moves at least twice as far by default by step 120 | MISSED: 2,052 against 1,679 µm |
+| pyramid `sensitivity` | The default's 1 µm run is at least 5 mm off by step 600 | MISSED: 0.928 mm |
+| pyramid `apart` | The difference is mostly vertical | MISSED: horizontal |
+| pyramid `long` | The option's median kinetic energy is higher in at least 3 of 5 windows | MISSED: lower in 4 of 5 |
+| pyramid `long` | The option's largest window move is smaller in at least 4 of 5 | MISSED |
+| pyramid `yardstick` | The error falls monotonically with iterations | MISSED: 20 iterations are worse than 10, both rules |
+| ref `slopes` | At 26.45° the option creeps 0.05–5 mm | MISSED: 0.003 mm (in the option's favour) |
+| ref `push` | Flat, after the stop, both under 0.05 mm | MISSED for both: −0.30 mm |
+| ref `push` | Down 20°, after the stop, both under 1 mm | MISSED for the default: −1,491.8 mm |
+| ref `friction` | Dynamic Friction within 5% of Coulomb for μ ≤ 2 | MISSED for both: up to +7.67% |
+| ref `rest`, `wall2` | A wall and a pyramid built at rest move under 0.5 mm, the rules within 0.1 mm | MISSED for both rules: millimetres |
+| ref `scenes` | Rope and Heavy Rope equal bit for bit | MISSED: 0.0009 and 6.6 mm |
+| ref `scenes` | Static Friction within 1 mm | MISSED: 5.5 mm |
+| ref `chaos` | The Bridge is chaotic by default (1 m in 3 of 4 runs) | MISSED: 135–202 mm, one 5.46 m |
+| ref `offsets` | By default no stuck contact has anchors over 1 mm apart | MISSED: Bridge 35.6 mm |
+| ref `offsets` | The slab's anchors never over 3 mm with the option | MISSED: 6.63 mm |
+| ref `limit` | Bridge at most 2 of 20 at 10 and 3 mm | MISSED: 3 and 3 |
+| GPU `friction` | Accelerations within 0.1% of each other | MISSED: up to 0.78% (the option nearer Coulomb) |
+| GPU `friction` | Flat, after the stop, both under 0.5 mm | MISSED for the default: up to −1.403 mm |
+| GPU `scenes` | No scene WORSE by the rule | MISSED: 3 (one instant each; the ensemble reads them different-chaotic) |
+| GPU `scenes` | pages: terrain BETTER; Heavy Pendulum, flag-pole, cape-crowd, garment-crowd SAME | MISSED |
+| GPU `pyramid` | The option's RMS below the default's at all four marks | MISSED: 9.37 against 8.74 mm (the thrown brick) |
+| GPU `brick` | The brick was built over 12 m up | MISSED: 11.55 m |
+| GPU `ensemble` | The option's largest energy sample over 2× the default's in two of three piles | MISSED: in none |
+| GPU `ensemble` | The Pyramid's brick thrown in at most 1 of 5 runs with the 10 mm limit | MISSED: 4 |
+| GPU `again` (3 mm) | At most one of the three still WORSE at step 600 | MISSED: all three, and Mona Lisa Tower |
+| GPU `again` (3 mm) | At least four of the five BETTER stay BETTER | MISSED: two stay |
+| GPU `again` (3 mm) | The five tables at most 0.2 mm a window after 2,400 | MISSED for 998: 14–17 mm |
+| `tables2` | The five tables stopped by 2,400 by the criterion | MISSED, 4 of 5: 998 at 4,600 |
+| GPU test, bound 2 | At 1 mm the limit decides a contact in some cell | MISSED: none; holds at 20 µm |
+| GPU `cost` | Early windows that count within 0.98–1.02 in every case | MISSED: 0.925–1.043 |
+| GPU `cost` | Settled windows that count within 0.97–1.03 | MISSED: 0.867–1.062 |
+
+Held, among others: step 22 equal and the 132 contacts one way only; the default keeps under half its anchors early;
+fewer bricks over 10 mm with the option at every window end to 3,000; the refined reference confirms the ideal
+answer under both rules; slopes hold and slide as Coulomb says; stop distances within 2%; the slide-backs (default
+over 50 mm, option under 1 mm); stacks and the pile within 0.01 mm; the Bridge's difference persists over 20 runs;
+at 50 iterations no box leaves under either rule; every limit keeps the pushes, slopes and slab; the 3 mm limit's
+Pyramid under 30 mm and under the default's RMS; the piles chaotic under every rule; the compounds' movers under
+half; under half of the cost windows count; the pour with sleep at least 10% faster.
+
 ## 2026-12-06 — Is `clashFallback: 'parallel'` safe as the default? 12 of 13 shipped and reference scenes are clean over 1,800 steps (no NaN, nothing through the ground, body-against-body depth no deeper than serial's); the flag pole is not: its flag ends swinging where serial's hangs still, and gains energy with no ball thrown. The default is not changed (STE-3768, measurement only, no solver change)
 
 Source: branch `ste-3768-parallel-default` from `main` at `8a6fa99`: `scripts/clash-parallel-safety.ts` only (no `src/`

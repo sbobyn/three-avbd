@@ -241,6 +241,14 @@ export interface WorldOptions {
    */
   stickByForce?: boolean;
   /**
+   * Opt-in, with `stickByForce` only, default absent (STE-3767, 2026-12-06; absent: a World with `stickByForce` compiles
+   * exactly what it did). Metres. A contact whose anchors have come this far apart along the contact plane is not
+   * stuck either, even with its friction force under the limit, and takes fresh anchors next step
+   * (GpuSolverOptions.stickSlipLimit; the CPU reference's Solver.stickSlipLimit). Measured on an M4 Max only;
+   * docs/API.md "Stick by force".
+   */
+  stickSlipLimit?: number;
+  /**
    * Opt-in, default false (STE-3761, 2026-12-05; absent or false: the World compiles exactly what it did). A body
    * touching a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a
    * turntable) is then never started at rest (GpuSolverOptions.startAtRestMovingSupport). Without it a body riding a
@@ -1904,6 +1912,7 @@ export class World {
       ...(options.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}),
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(options.stickByForce ? { stickByForce: true } : {}),
+      ...(options.stickSlipLimit !== undefined ? { stickSlipLimit: options.stickSlipLimit } : {}),
       ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
@@ -2051,6 +2060,8 @@ export class World {
     if (options.frictionPenaltyReset !== undefined && typeof options.frictionPenaltyReset !== 'boolean') throw new TypeError(`World.create: frictionPenaltyReset must be true or false, not ${String(options.frictionPenaltyReset)}`);
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new TypeError(`World.create: releaseSlidingAnchors must be true or false, not ${String(options.releaseSlidingAnchors)}`);
     if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new TypeError(`World.create: stickByForce must be true or false, not ${String(options.stickByForce)}`);
+    if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
+    if (options.stickSlipLimit !== undefined && !options.stickByForce) throw new TypeError('World.create: stickSlipLimit needs stickByForce');
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
@@ -4576,6 +4587,9 @@ export class World {
       world.geometry = geometryDigest(await this.solver.readGeometry());
       const watched = this.contactWatch?.snapshotBuffers() ?? [];
       const read = await this.solver.readRanges(watched.map(({ buffer }) => ({ buffer, ranges: [[0, buffer.size]] })));
+      // The events in one form (STE-3772): their order within a step and the records already read are thread timing's
+      const sets = watched.findIndex(({ name }) => name === 'contactSets'), events = watched.findIndex(({ name }) => name === 'contactEvents');
+      if (sets >= 0 && events >= 0) read[events] = ContactWatch.canonicalEvents(read[sets], read[events]);
       gpu.push(...watched.map(({ name }, i) => ({ name, bytes: read[i] })));
       const sections: Record<string, Uint8Array> = {};
       const list: SnapshotSection[] = [];
