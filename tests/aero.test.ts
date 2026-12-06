@@ -26,6 +26,9 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** tests/bending.test.ts's logging device. */
@@ -136,12 +139,12 @@ test('aero is a variant: the default modules hold none of it; its rewrites apply
 });
 
 test('addCloth without aero (absent or false) makes, writes, compiles and dispatches what origin/main did', async () => {
-  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({ aero: false }, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({}, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({ aero: false }, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({})).log), REWIND);
-  assert.equal(sha((await scenario({ aero: false })).log), REWIND);
+  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD, ...NO_CCD })).log), MAIN);
+  assert.equal(sha((await scenario({ aero: false }, { ...OPT_OUT, ...HOLD, ...NO_CCD })).log), MAIN);
+  assert.equal(sha((await scenario({}, { ...HOLD, ...NO_CCD })).log), DEFAULT);
+  assert.equal(sha((await scenario({ aero: false }, { ...HOLD, ...NO_CCD })).log), DEFAULT);
+  assert.equal(sha((await scenario({}, NO_CCD)).log), REWIND);
+  assert.equal(sha((await scenario({ aero: false }, NO_CCD)).log), REWIND);
 });
 
 test('addCloth with aero: the aero modules and one T_AERO record per triangle, with its third particle and drag', async () => {

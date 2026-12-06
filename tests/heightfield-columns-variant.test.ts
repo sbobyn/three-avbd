@@ -21,6 +21,9 @@ import { heightfieldColumnsWGSL } from '../src/avbd3d/gpu/wgsl-heightfield-colum
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const count = (code: string, s: string) => code.split(s).length - 1;
 const RAISE = 'if (walk.hf.on) { walk = meshBoxWalk(h, walk.lo, vec3f(walk.hi.x, max(walk.hi.y, walk.hf.g.hi.y), walk.hi.z)); }';
@@ -81,7 +84,7 @@ test('a World with solidHeightfields \'columns\' compiles the columns modules; t
         modules.push(d.code);
         return make(d);
       };
-      const world = await World.create({ device, maxBodies: 16, solidHeightfields: solid });
+      const world = await World.create({ device, maxBodies: 16, solidHeightfields: solid, ...NO_CCD });
       assert.equal(world.solver.solidHeightfields, solid);
       world.addBox({ size: [0.5, 0.5, 0.5], position: [0, 2, 0] });
       world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [1, 2, 0] });

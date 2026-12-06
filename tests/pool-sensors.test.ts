@@ -6,6 +6,9 @@ import { BodyPool } from '../src/lib/pool.ts';
 import { convexHull } from '../src/avbd3d/shapes.ts';
 import { MAX_BODY_ID } from '../src/lib/identity.ts';
 import type { StorageLimits } from '../src/avbd3d/gpu/storage-budget.ts';
+
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;
@@ -62,10 +65,10 @@ function fakeDevice() {
 }
 
 const FIXED = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } as const;
-async function world(fixed = false, limit = 8) {
+async function world(fixed = false, limit = 8, extra: object = {}) {
   const fake = fakeDevice();
   (fake.device.limits as Any).maxStorageBuffersPerShaderStage = limit;
-  const w = await World.create({ device: fake.device, maxBodies: 16, ...(fixed ? { storage: FIXED } : {}) });
+  const w = await World.create({ device: fake.device, maxBodies: 16, ...(fixed ? { storage: FIXED } : {}), ...extra });
   return { fake, w };
 }
 function cube() {
@@ -74,7 +77,7 @@ function cube() {
 }
 
 test('copied sensor template prewarms once; leases/reset/release/reacquire/ordinary reuse own their flags and IDs',async()=>{
- const {w,fake}=await world(true);
+ const {w,fake}=await world(true,8,NO_CCD);
  const options={radius:.5,sensor:true};
  const made=await BodyPool.create(w,{capacity:2,template:{kind:'sphere',options}});assert.ok(made.ok);
  options.sensor=false;const p=made.pool;const resources={...fake.counts,buffers:fake.buffers.length};

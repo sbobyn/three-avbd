@@ -28,6 +28,9 @@ import { L_PARTS } from './helpers/compounds.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 import { gridMesh } from './helpers/meshes.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** Every broadphase module (particles, speculative particles, geometry routing, self-collision). */
@@ -189,7 +192,7 @@ test('a World with both options compiles CCD contacts with the particle margin; 
     const ccd = both.filter((code) => code.includes('fn ccdPad('));
     assert.equal(ccd.length, 3, 'broadphase and contacts, then contacts again for the hull');
     assert.ok(ccd.filter((code) => code.includes('fn ccdSweepHits(')).every((code) => code.includes('fn particlePairMargin(')));
-    for (const code of await particleModules({ particleMarginFraction: 0.1 })) assert.ok(!code.includes('ccd'), 'margin alone');
+    for (const code of await particleModules({ particleMarginFraction: 0.1, ...NO_CCD })) assert.ok(!code.includes('ccd'), 'margin alone');
     for (const code of await particleModules({ ccd: { minSpeed: 2 } })) assert.ok(!code.includes('particlePairMargin'), 'ccd alone');
   } finally {
     console.warn = warn;
@@ -216,7 +219,7 @@ async function thrown(extra: Partial<WorldOptions>, after?: (world: World) => vo
 }
 
 test('without ccd (or with minSpeed 0) no CCD module is compiled and the threshold is 0', async () => {
-  for (const extra of [{}, { ccd: null }, { ccd: { minSpeed: 0 } }] as Partial<WorldOptions>[]) {
+  for (const extra of [NO_CCD, { ccd: null }, { ccd: { minSpeed: 0 } }] as Partial<WorldOptions>[]) {
     const r = await thrown(extra);
     assert.equal(r.ccdModules, 0, JSON.stringify(extra));
     assert.deepEqual(r.thresholds, [0, 0, 0]);
@@ -233,7 +236,7 @@ test('with ccd the broadphase and contacts variants compile from the first step,
   assert.equal(off.ccdModules, 2, 'not remade');
   assert.deepEqual(off.thresholds, [2, 2, 0]);
   assert.equal(off.hasCcd, true);
-  const late = await thrown({}, (world) => (world.ccd = { minSpeed: 3 }));
+  const late = await thrown(NO_CCD, (world) => (world.ccd = { minSpeed: 3 }));
   assert.equal(late.ccdModules, 2);
   assert.deepEqual(late.thresholds, [0, 0, 3]);
 });
@@ -244,7 +247,7 @@ test('ccd refuses anything but true, null or a finite speed of at least 0', asyn
     await assert.rejects(World.create({ device: f.device, maxBodies: 4, ccd: { minSpeed } }), RangeError, String(minSpeed));
   }
   await assert.rejects(World.create({ device: f.device, maxBodies: 4, ccd: 3 as Any }), TypeError);
-  const world = await World.create({ device: f.device, maxBodies: 4 });
+  const world = await World.create({ device: f.device, maxBodies: 4, ...NO_CCD });
   assert.throws(() => (world.ccd = { minSpeed: -2 }), RangeError);
   assert.equal(world.ccd, null);
   world.ccd = { minSpeed: 4 };

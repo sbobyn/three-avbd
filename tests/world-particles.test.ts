@@ -26,6 +26,9 @@ import { deviceCapabilities, worldCapabilities } from '../src/lib/capabilities.t
 import * as lib from '../src/lib/index.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;
@@ -164,23 +167,23 @@ test('a World without particles or targets makes, writes, compiles and dispatche
   for (const [name, storage] of [['adaptive', {}], ['fixed', { storage: FIXED }]] as const) {
     // Without the overflow guard: origin/main's log exactly
     const off = { ...storage, contactOverflowGuard: false, ...OPT_OUT };
-    const log = await rigidWorld(off);
-    assert.deepEqual(await rigidWorld(off), log, `${name}: deterministic`);
+    const log = await rigidWorld({ ...off, ...NO_CCD });
+    assert.deepEqual(await rigidWorld({ ...off, ...NO_CCD }), log, `${name}: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
-    assert.deepEqual(await rigidWorld({ ...off, maxParticles: 0, maxTargets: 0 }), log, `${name}: maxParticles and maxTargets 0 are their absence`);
+    assert.deepEqual(await rigidWorld({ ...off, maxParticles: 0, maxTargets: 0, ...NO_CCD }), log, `${name}: maxParticles and maxTargets 0 are their absence`);
     // The guard holding (the default before 2026-12-04): the same, with the guard
-    const guarded = await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD });
-    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD }), guarded, `${name}, guarded: deterministic`);
+    const guarded = await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD, ...NO_CCD });
+    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD, ...NO_CCD }), guarded, `${name}, guarded: deterministic`);
     assert.deepEqual([sha(guarded.join('\n')), guarded.length], GUARDED_FINGERPRINTS[name], `${name}, guarded`);
-    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD, maxParticles: 0, maxTargets: 0 }), guarded, `${name}, guarded: maxParticles and maxTargets 0 are their absence`);
+    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD, maxParticles: 0, maxTargets: 0, ...NO_CCD }), guarded, `${name}, guarded: maxParticles and maxTargets 0 are their absence`);
     // The same, with the update guard too
-    const held = await rigidWorld({ ...storage, ...HOLD });
+    const held = await rigidWorld({ ...storage, ...HOLD, ...NO_CCD });
     assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS[name], `${name}, hold`);
     // The default World: the same, with the guard rewinding
-    const plain = await rigidWorld(storage);
-    assert.deepEqual(await rigidWorld(storage), plain, `${name}, default: deterministic`);
+    const plain = await rigidWorld({ ...storage, ...NO_CCD });
+    assert.deepEqual(await rigidWorld({ ...storage, ...NO_CCD }), plain, `${name}, default: deterministic`);
     assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS[name], `${name}, default`);
-    assert.deepEqual(await rigidWorld({ ...storage, maxParticles: 0, maxTargets: 0 }), plain, `${name}, default: maxParticles and maxTargets 0 are their absence`);
+    assert.deepEqual(await rigidWorld({ ...storage, maxParticles: 0, maxTargets: 0, ...NO_CCD }), plain, `${name}, default: maxParticles and maxTargets 0 are their absence`);
   }
 });
 
@@ -361,22 +364,22 @@ async function particleWorld(contactOverflowGuard?: boolean, extra: Partial<Worl
 
 test('a World with particles and targets but no pins makes, writes and dispatches what origin/main (46a00a8) did, apart from the targets module text', async () => {
   // Without the overflow guard: origin/main's log exactly
-  const log = await particleWorld(false, OPT_OUT);
-  assert.deepEqual(await particleWorld(false, OPT_OUT), log, 'deterministic');
+  const log = await particleWorld(false, { ...OPT_OUT, ...NO_CCD });
+  assert.deepEqual(await particleWorld(false, { ...OPT_OUT, ...NO_CCD }), log, 'deterministic');
   assert.equal(log.filter((l) => l === 'module <targets>').length, 1);
   // Taken on origin/main at 46a00a8 with the same scenario
   assert.deepEqual([sha(log.join('\n')), log.length], ['14ac37f6dfb17bbea795e84a867e552c85d07979cabc204fe146fbf00dc435fa', 7244]);
   // 2026-12-03, STE-3695: the default World's log now includes the contact overflow guard; without
   // it (above) it still equals the origin/main baseline. Recorded on the STE-3695 branch.
-  const guarded = await particleWorld(undefined, { ...OPT_OUT, ...HOLD });
-  assert.deepEqual(await particleWorld(undefined, { ...OPT_OUT, ...HOLD }), guarded, 'guarded: deterministic');
+  const guarded = await particleWorld(undefined, { ...OPT_OUT, ...HOLD, ...NO_CCD });
+  assert.deepEqual(await particleWorld(undefined, { ...OPT_OUT, ...HOLD, ...NO_CCD }), guarded, 'guarded: deterministic');
   assert.deepEqual([sha(guarded.join('\n')), guarded.length], ['e12e28d57b97a1dc0eff23f99d58280462215f0d3e49cfbbff00d6a8eb4448c9', 7399]);
   // With the update guard too (DEFAULT_FINGERPRINTS above), under the rewinding guard's opt-out
-  const held = await particleWorld(undefined, HOLD);
+  const held = await particleWorld(undefined, { ...HOLD, ...NO_CCD });
   assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS.particles);
   // The default World (REWIND_FINGERPRINTS above): the same, with the guard rewinding
-  const plain = await particleWorld();
-  assert.deepEqual(await particleWorld(), plain, 'default: deterministic');
+  const plain = await particleWorld(undefined, NO_CCD);
+  assert.deepEqual(await particleWorld(undefined, NO_CCD), plain, 'default: deterministic');
   assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS.particles);
 });
 

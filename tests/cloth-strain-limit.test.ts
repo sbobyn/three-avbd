@@ -12,6 +12,9 @@ import * as THREE from 'three/webgpu';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** helpers/fake-device.ts's device, logging every buffer, write (with its bytes), module, pipeline, bind group and dispatch. */
@@ -89,14 +92,14 @@ const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND = 'ce8fda391986b504c089112614ad15cbb93a54d8f1232327cf25ea9c88885d80';
 
 test('addCloth without a strain limit (absent, 0, null) makes, writes, compiles and dispatches what origin/main did', async () => {
-  const got = sha((await scenario({})).log);
+  const got = sha((await scenario({}, NO_CCD)).log);
   if (process.env.PRINT_FINGERPRINTS) console.log(got);
   assert.equal(got, REWIND);
-  assert.equal(sha((await scenario({ strainLimit: 0 })).log), REWIND);
-  assert.equal(sha((await scenario({ strainLimit: null })).log), REWIND);
-  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, HOLD)).log), DEFAULT);
-  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.ok(modules((await scenario({})).log).every((m) => !m.includes('limitForce')), 'no strain-limit code compiled');
+  assert.equal(sha((await scenario({ strainLimit: 0 }, NO_CCD)).log), REWIND);
+  assert.equal(sha((await scenario({ strainLimit: null }, NO_CCD)).log), REWIND);
+  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, { ...HOLD, ...NO_CCD })).log), DEFAULT);
+  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, { ...OPT_OUT, ...HOLD, ...NO_CCD })).log), MAIN);
+  assert.ok(modules((await scenario({}, NO_CCD)).log).every((m) => !m.includes('limitForce')), 'no strain-limit code compiled');
 });
 
 test('addCloth with a strain limit: the limit modules appear, the stretch handles carry it (through repaint), the bend handles do not', async () => {

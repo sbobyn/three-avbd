@@ -34,6 +34,9 @@ import { geometryArgsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { DUMBBELL_PARTS, L_PARTS, shapeOf } from './helpers/compounds.ts';
 import { gridMesh } from './helpers/meshes.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;
@@ -99,7 +102,7 @@ test('without compounds every geometry, emit and raycast module is the text it w
 test('the first compound compiles the geometry path with its compound variants, once, and no wider layout', async () => {
   for (const [storage, capsule] of [[8, false], [8, true], [9, false]] as const) {
     const f = fakeDevice(storage);
-    const world = await World.create({ device: f.device, maxBodies: 32 });
+    const world = await World.create({ device: f.device, maxBodies: 32, ...NO_CCD });
     world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
     world.addSphere({ radius: 0.2, position: [0, 1, 0] });
     if (capsule) world.addCapsule({ radius: 0.1, halfLength: 0.3, position: [1, 1, 0] });
@@ -141,7 +144,7 @@ test('a compound with a static mesh or heightfield, either added first, recompil
   for (const [name, add, heightfields] of adds) for (const solid of [false, true]) {
     for (const compoundFirst of [true, false]) {
       const f = fakeDevice(8);
-      const world = await World.create({ device: f.device, maxBodies: 16, ...(solid ? {} : { solidHeightfields: false }) });
+      const world = await World.create({ device: f.device, maxBodies: 16, ...(solid ? {} : { solidHeightfields: false }), ...NO_CCD });
       if (compoundFirst) world.addCompound({ parts: L_PARTS, position: [0, 1, 0] });
       else add(world);
       world.step();
@@ -179,7 +182,7 @@ test('hull parts: the first compiles the hull part variant once, on 8 storage bu
   for (const vertices of [false, true]) {
     const geometry = (...args: Parameters<typeof makeGeometryContactsWGSL>) => compoundHullVertexContactsWGSL(makeGeometryContactsWGSL(...args), vertices);
     const f = fakeDevice(8);
-    const world = await World.create({ device: f.device, maxBodies: 16, ...(vertices ? {} : { hullVertexContacts: false }) });
+    const world = await World.create({ device: f.device, maxBodies: 16, ...(vertices ? {} : { hullVertexContacts: false }), ...NO_CCD });
     world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
     world.step();
     const before = f.modules.length;
@@ -222,7 +225,7 @@ test('hull parts: the first compiles the hull part variant once, on 8 storage bu
   }
   // A world whose compounds have no hull part keeps the variant it had
   const g = fakeDevice(8);
-  const plain = await World.create({ device: g.device, maxBodies: 16 });
+  const plain = await World.create({ device: g.device, maxBodies: 16, ...NO_CCD });
   plain.addCompound({ parts: L_PARTS });
   plain.step();
   assert.ok(!g.modules.some((code) => code.includes('collideHullPieces')));
@@ -300,7 +303,7 @@ const hullPart = (): CompoundPart => ({ shape: 'hull', points: [0, 0, 0, 0.4, 0,
 test('refusals that remain, each changing nothing; meshes, heightfields and particles accepted; capabilities.compounds', async () => {
   const make = async (options: Partial<WorldOptions> = {}, storage = 8) => {
     const f = fakeDevice(storage);
-    return { f, world: await World.create({ device: f.device, maxBodies: 16, ...options }) };
+    return { f, world: await World.create({ device: f.device, maxBodies: 16, ...options, ...NO_CCD }) };
   };
   const unchanged = async (world: World, f: ReturnType<typeof fakeDevice>, add: () => unknown, pattern: RegExp) => {
     const modules = f.modules.length;

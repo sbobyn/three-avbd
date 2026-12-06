@@ -15,6 +15,9 @@ import { TETHER_STIFFNESS } from '../src/lib/cloth.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** A chain of `n` particles along x at 1 m, then turning up y at particle `turn` (an L). */
@@ -202,9 +205,9 @@ const REWIND = 'ce8fda391986b504c089112614ad15cbb93a54d8f1232327cf25ea9c88885d80
 
 test('addCloth without tethers (absent, false or null) makes, writes, compiles and dispatches what origin/main did; with them the limit modules appear', async () => {
   for (const tethers of [undefined, false, null]) {
-    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers }, { ...OPT_OUT, ...HOLD })), MAIN);
-    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers }, HOLD)), DEFAULT);
-    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers })), REWIND);
+    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers }, { ...OPT_OUT, ...HOLD, ...NO_CCD })), MAIN);
+    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers }, { ...HOLD, ...NO_CCD })), DEFAULT);
+    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers }, NO_CCD)), REWIND);
   }
   const on = await scenario({ tethers: true });
   assert.notEqual(sha(on), REWIND);

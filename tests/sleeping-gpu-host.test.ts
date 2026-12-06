@@ -15,6 +15,9 @@ import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 import { jointScene, rigidScene, rigidWorld, solverScenarios } from './helpers/sleep-scenarios.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 const sha = (log: string[]): string => createHash('sha256').update(log.join('\n')).digest('hex');
 
 // Recorded on origin/main 6613509 (before any S3 change): [sha256 of the log joined by newlines, lines].
@@ -63,21 +66,21 @@ test('without sleep, a solver makes, writes, compiles, binds and dispatches exac
 });
 
 test('without sleep, a World makes, writes, compiles, binds and dispatches exactly what main did', async () => {
-  const log = await rigidWorld({ ...OPT_OUT, ...HOLD });
+  const log = await rigidWorld({ ...OPT_OUT, ...HOLD, ...NO_CCD });
   assert.deepEqual([sha(log), log.length], PINNED.world);
-  const held = await rigidWorld(HOLD);
+  const held = await rigidWorld({ ...HOLD, ...NO_CCD });
   assert.deepEqual([sha(held), held.length], DEFAULT.world);
-  const plain = await rigidWorld({});
+  const plain = await rigidWorld(NO_CCD);
   assert.deepEqual([sha(plain), plain.length], REWIND_WORLD);
 });
 
 test('a World made with sleep undefined or false is the World made without it (S3 part 2)', async () => {
   for (const extra of [{ sleep: undefined }, { sleep: false }]) {
-    const log = await rigidWorld({ ...extra, ...OPT_OUT, ...HOLD });
+    const log = await rigidWorld({ ...extra, ...OPT_OUT, ...HOLD, ...NO_CCD });
     assert.deepEqual([sha(log), log.length], PINNED.world, JSON.stringify(extra));
-    const held = await rigidWorld({ ...extra, ...HOLD });
+    const held = await rigidWorld({ ...extra, ...HOLD, ...NO_CCD });
     assert.deepEqual([sha(held), held.length], DEFAULT.world, `${JSON.stringify(extra)}, hold`);
-    const plain = await rigidWorld(extra);
+    const plain = await rigidWorld({ ...extra, ...NO_CCD });
     assert.deepEqual([sha(plain), plain.length], REWIND_WORLD, `${JSON.stringify(extra)}, default`);
   }
 });
@@ -185,9 +188,9 @@ test('with sleep, everything a solver did without it is still done, in order; wh
 // default sleep World is pinned against the no-sleep World with directPrimal in the case after it.
 test('a World with sleep: everything it did without is still done, in order; the pushes read a sleeping body\'s kept mass', async () => {
   for (const [guard, g] of GUARDS) {
-    const plain = await rigidWorld(g);
-    const asleep = await rigidWorld({ sleep: true, dispatch: { directPrimal: false }, ...g });
-    if (guard !== 'hold') assert.deepEqual(await rigidWorld({ sleep: true, dispatch: { directPrimal: false }, contactOverflowGuard: 'rewind' }), asleep, 'rewind is the sleep World\'s default');
+    const plain = await rigidWorld({ ...g, ...NO_CCD });
+    const asleep = await rigidWorld({ sleep: true, dispatch: { directPrimal: false }, ...g, ...NO_CCD });
+    if (guard !== 'hold') assert.deepEqual(await rigidWorld({ sleep: true, dispatch: { directPrimal: false }, contactOverflowGuard: 'rewind', ...NO_CCD }), asleep, 'rewind is the sleep World\'s default');
     const { rest, sleep } = withoutSleep(asleep);
     // The one default module that changes with sleep: the pushes, which bind the sleep state (a fourth
     // binding) and read a sleeping body's kept mass in place of the 0 its record holds; nothing else
@@ -209,8 +212,8 @@ test('a World with sleep: everything it did without is still done, in order; the
 
 test('a World with sleep (directPrimal by default since 2026-12-04): what the World without sleep and with directPrimal did, plus the sleep stage', async () => {
   for (const [guard, g] of GUARDS) {
-    const plain = await rigidWorld({ dispatch: { directPrimal: true }, ...g });
-    const split = withoutSleep(await rigidWorld({ sleep: true, ...g }));
+    const plain = await rigidWorld({ dispatch: { directPrimal: true }, ...g, ...NO_CCD });
+    const split = withoutSleep(await rigidWorld({ sleep: true, ...g, ...NO_CCD }));
     // (With sleep, the direct primal brings the direct dual: its own module and pipeline, compiled only there;
     // 2026-12-04, the primal tail's pipeline, counted here as a third line, is removed: STE-3332)
     const isDualDirect = (l: string) => (l.startsWith('module') && l.includes('fn dualDirect(')) || l.startsWith('pipeline dualDirect ');
@@ -231,8 +234,8 @@ test('a World with sleep (directPrimal by default since 2026-12-04): what the Wo
 });
 
 test('S4: a sleeping World\'s contact watch is the same watch (its module, layout and dispatches) plus its held-pairs pass, at 7 storage buffers', async () => {
-  const plain = await rigidWorld({});
-  const slept = await rigidWorld({ sleep: true });
+  const plain = await rigidWorld(NO_CCD);
+  const slept = await rigidWorld({ sleep: true, ...NO_CCD });
   const watch = (log: string[]) => log.filter((l) => l.startsWith('module') && l.includes('fn touching('));
   assert.equal(watch(plain).length, 1);
   assert.deepEqual(watch(slept), watch(plain), 'the event module is byte-identical');

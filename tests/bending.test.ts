@@ -31,6 +31,9 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** helpers/fake-device.ts's device, logging every buffer, write (with its bytes), module, pipeline, bind group and dispatch (as tests/cloth-strain-limit.test.ts's). */
@@ -151,12 +154,12 @@ test('bending is a variant: the default modules hold none of it; the rewrites ap
 });
 
 test('addCloth without bending (absent or 0) makes, writes, compiles and dispatches what origin/main did', async () => {
-  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({ bending: 0 }, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({}, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({ bending: 0 }, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({})).log), REWIND);
-  assert.equal(sha((await scenario({ bending: 0 })).log), REWIND);
+  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD, ...NO_CCD })).log), MAIN);
+  assert.equal(sha((await scenario({ bending: 0 }, { ...OPT_OUT, ...HOLD, ...NO_CCD })).log), MAIN);
+  assert.equal(sha((await scenario({}, { ...HOLD, ...NO_CCD })).log), DEFAULT);
+  assert.equal(sha((await scenario({ bending: 0 }, { ...HOLD, ...NO_CCD })).log), DEFAULT);
+  assert.equal(sha((await scenario({}, NO_CCD)).log), REWIND);
+  assert.equal(sha((await scenario({ bending: 0 }, NO_CCD)).log), REWIND);
 });
 
 test('addCloth with bending: an element on every hinge, the bending modules, a four-entry adjacency, the records', async () => {

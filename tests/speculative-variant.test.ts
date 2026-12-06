@@ -19,6 +19,9 @@ import { Capsule } from '../src/avbd3d/ref/capsule.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const g = globalThis as Any;
@@ -193,8 +196,8 @@ test('a World or solver without particleContactDistance makes, writes, compiles 
   for (const [pins, options, guard] of [[MAIN_FINGERPRINTS, OPT_OUT, HOLD], [DEFAULT_FINGERPRINTS, {}, HOLD], [REWIND_FINGERPRINTS, {}, {}]] as const) {
     const got: Record<string, [string, number]> = {};
     for (const [name, [storage, extra]] of Object.entries(WORLDS)) {
-      const { log } = await sweptSheetWorld(storage, { ...extra, ...options, ...guard });
-      assert.deepEqual((await sweptSheetWorld(storage, { ...extra, ...options, ...guard })).log, log, `${name}: deterministic`);
+      const { log } = await sweptSheetWorld(storage, { ...extra, ...options, ...guard, ...NO_CCD });
+      assert.deepEqual((await sweptSheetWorld(storage, { ...extra, ...options, ...guard, ...NO_CCD })).log, log, `${name}: deterministic`);
       got[name] = [sha(log.join('\n')), log.length];
     }
     const { log } = sweptSheetSolver(8, options);
@@ -205,11 +208,11 @@ test('a World or solver without particleContactDistance makes, writes, compiles 
 });
 
 test('particleContactDistance set to 0 (at create or after) is the same as not setting it', async () => {
-  const { log } = await sweptSheetWorld(8, { particleContactDistance: 0, ...OPT_OUT, ...HOLD });
+  const { log } = await sweptSheetWorld(8, { particleContactDistance: 0, ...OPT_OUT, ...HOLD, ...NO_CCD });
   assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS['swept sheet, 8 storage buffers']);
-  const { log: held } = await sweptSheetWorld(8, { particleContactDistance: 0, ...HOLD });
+  const { log: held } = await sweptSheetWorld(8, { particleContactDistance: 0, ...HOLD, ...NO_CCD });
   assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS['swept sheet, 8 storage buffers']);
-  const { log: plain } = await sweptSheetWorld(8, { particleContactDistance: 0 });
+  const { log: plain } = await sweptSheetWorld(8, { particleContactDistance: 0, ...NO_CCD });
   assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS['swept sheet, 8 storage buffers']);
   const f = fakeDevice(8);
   const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8 });
@@ -231,7 +234,7 @@ const paramWrites = (writes: { label: string; bytes: Uint8Array }[]) => writes.f
 test('the speculative variants compile from the first step with the distance on, carry it in Params.up.w and add no binding', async () => {
   for (const storage of [8, 9]) {
     const f = fakeDevice(storage);
-    const world = await World.create({ device: f.device, maxBodies: 16, maxParticles: 32, particleContactDistance: 0.05 });
+    const world = await World.create({ device: f.device, maxBodies: 16, maxParticles: 32, particleContactDistance: 0.05, ...NO_CCD });
     world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
     world.addParticles({ positions: sheet(0), radius: 0.01 });
     assert.ok(!f.modules.some((code) => code.includes(SPECULATIVE_CODE) || code.includes(BROADPHASE_CODE)), 'nothing before the first step');
