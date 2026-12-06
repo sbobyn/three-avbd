@@ -202,6 +202,27 @@
 //              side by under 3 mm. If so the thrown brick is a brick caught at its first touch among bricks that
 //              tunnel, decided by a millimetre, and the option's part is only that its bricks stand 1-3 mm
 //              differently after their own landings.
+//
+// `compounds` outcome (2026-12-06, GPU, M4 Max, headless Dawn; load 14-65 with other workers on the GPU). Pours of
+// 1990, 1995, 2000, 2005, 2010 bodies, 2,400 steps. Pours with a thrown compound / largest KE sample (J) / largest
+// spin (rad/s) / moving over 1 mm in the last 600 steps:
+//   both off                    2 of 5 (0,0,2,2,0) / 74.8, 48.5, 1610, 1830, 26.9 / 5.6, 6.4, 28.4, 22.9, 6.2 / 1872-1896
+//   stickByForce alone          1 of 5 (0,0,2,0,0) / 41.3, 374, 976, 14.5, 33.9   / 6.3, 10.9, 15.7, 5.5, 5.8 / 545-575
+//   the page (both on)          0 of 5             / 66.1, 15.8, 4.28, 71.0, 11.5 / 5.0, 3.3, 6.7, 5.9, 5.3   / 558-580
+//   the page + 3 mm slip limit  0 of 5             / 38.4, 20.6, 97.1, 56.0, 23.8 / 4.2, 4.4, 7.3, 4.6, 4.9   / 556-593
+// Nothing lost anywhere (held). "Both off: none thrown, under 200 J": MISSED (2 of 5 pours throw two compounds each,
+// 1.6 and 1.8 kJ: the default itself, #360's spin-ups). "stickByForce alone thrown in at least 2 of 5": MISSED (1 of
+// 5); "over 300 J in at least 2": held (374, 976). "The page: none thrown in at least 4, largest sample within 3× of
+// both off in at least 4": held (0 of 5; every sample at or under both off's). "The page + limit: none thrown, moving
+// within 30%": held. The 976 J against 76 J of #386 was stickByForce alone, pour 2000.
+//
+// `brick4` outcome (2026-12-06, GPU). "One gap threshold separates contact from no contact within 0.2 mm": MISSED as
+// stated: with the option slots 111 and 112 are both 0.289 mm over slot 109 at the end of step 60 and only 112 has a
+// contact in step 61 (the centres' height difference does not see slot 109's tilt). What held: the one pair with a
+// contact is at the smallest gap of either run (0.289 mm); by default the smallest gap is 1.559 mm and the whole row
+// (gaps 1.6-5.6 mm) has no contact in step 61 and falls on at 10.17 m/s; with the option every other pair (0.9-6.4
+// mm) does the same. At the end of step 62 rows 13 are 172-174 mm over row 12 under both rules, except over the
+// option's slot 112: 13 mm inside it, in contact, and slowed to 5.7 m/s in a step where the default's fall on at 10.5.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
