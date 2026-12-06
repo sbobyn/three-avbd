@@ -96,7 +96,8 @@ const FIXED = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, j
  */
 async function world(storage: number, extra: Partial<WorldOptions>) {
   const f = fakeDevice(storage);
-  const w = await World.create({ device: f.device, maxBodies: 64, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const w = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 64, ...extra });
   w.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const boxes = [0, 1, 2, 3].map((i) => w.addBox({ size: [0.2, 0.2, 0.8], position: [i * 0.6, 0.5, 0], rotation: [0, Math.sin(0.3), 0, Math.cos(0.3)] })!);
   w.addSphere({ radius: 0.2, position: [0, 1, 1] });
@@ -136,7 +137,8 @@ function solverLog(bodyFrameInertia?: boolean, options: object = {}) {
   new Joint(scene, ground, a, [0, 0, 2], [0, 0.4, 0]);
   new DistanceConstraint(scene, a, b, [0, -0.4, 0], [0.4, 0, 0], Infinity);
   new Particle(scene, 0.1, 0.05, [0, 2, 2]);
-  const gpu = new GpuSolver3D(f.device, scene, { spatialSort: false, bodyCapacity: 512, hulls: false, directPrimal: true, ...(bodyFrameInertia === undefined ? {} : { bodyFrameInertia }), ...options });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const gpu = new GpuSolver3D(f.device, scene, { clashFallback: 'serial', spatialSort: false, bodyCapacity: 512, hulls: false, directPrimal: true, ...(bodyFrameInertia === undefined ? {} : { bodyFrameInertia }), ...options });
   gpu.step();
   gpu.step();
   gpu.destroy();

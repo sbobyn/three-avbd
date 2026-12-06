@@ -245,7 +245,8 @@ const field = () => ({ heights: bumpy(9, 9), rows: 9, columns: 9, size: [8, 8] a
 /** A World's life with static meshes and no heightfield: meshes added, stepped, cast at, removed and added again. */
 async function meshWorld(storage: number, extra: Partial<WorldOptions> = {}) {
   const f = fakeDevice(storage);
-  const world = await World.create({ device: f.device, maxBodies: 32, maxParticles: 8, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 32, maxParticles: 8, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   world.addSphere({ radius: 0.2, position: [0, 1, 0] });
   const mesh = world.addStaticMesh(floor(), { position: [0, 0.01, 0] })!;

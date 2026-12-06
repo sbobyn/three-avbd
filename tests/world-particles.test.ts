@@ -97,7 +97,8 @@ const FIXED = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, j
  */
 async function rigidWorld(extra: Partial<WorldOptions>): Promise<string[]> {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 300, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 300, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const boxes = [0, 1, 2].map((i) => world.addBox({ size: [0.5, 0.5, 0.5], position: [i * 0.6, 0.3, 0], reportContacts: i === 0 })!);
   const ball = world.addSphere({ radius: 0.2, position: [0, 1, 1] })!;
@@ -326,7 +327,8 @@ test('targets reuse freed records, are null when every record is in use, and ref
  */
 async function particleWorld(contactOverflowGuard?: boolean, extra: Partial<WorldOptions> = {}): Promise<string[]> {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120, ...(contactOverflowGuard === undefined ? {} : { contactOverflowGuard }), ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, maxParticles: 8, maxTargets: 2, dt: 1 / 120, ...(contactOverflowGuard === undefined ? {} : { contactOverflowGuard }), ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const hook = world.addBox({ size: [0.2, 0.2, 0.2], position: [1, 3, 0], fixed: true })!;
   const paddle = world.addBox({ size: [0.5, 0.5, 0.5], position: [3, 0.3, 0], fixed: true })!;

@@ -100,7 +100,8 @@ const sheet = (z: number) => {
  */
 async function sweptSheetWorld(storage: number, extra: Partial<WorldOptions>) {
   const f = fakeDevice(storage);
-  const world = await World.create({ device: f.device, maxBodies: 32, maxParticles: 64, maxTargets: 4, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 32, maxParticles: 64, maxTargets: 4, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const capsule = world.addCapsule({ radius: 0.04, halfLength: 0.15, position: [0.075, 1.075, -0.5], fixed: true })!;
   const paddle = world.addBox({ size: [0.1, 0.4, 0.1], position: [0.075, 1.075, 0.5], fixed: true })!;
@@ -139,7 +140,8 @@ function sweptSheetSolver(storage: number, extra: object = {}) {
   new Rigid(ref, [0.1, 0.1, 0.4], 0, 0.5, [0, 0.3, 1]);
   new Rigid(ref, [0.2, 0.2, 0.2], 1, 0.5, [1, 0, 0.1]);
   for (let i = 0; i < 8; i++) new Particle(ref, 0.01, 0.01, [i * 0.03, 0, 1], [0, 0, 0], 0.4);
-  const gpu = new GpuSolver3D(f.device, ref, { spatialSort: false, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
+  const gpu = new GpuSolver3D(f.device, ref, { clashFallback: 'serial', spatialSort: false, ...extra });
   for (let k = 0; k < 3; k++) gpu.step();
   gpu.step({ reuseManifolds: true });
   gpu.destroy();

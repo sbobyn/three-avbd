@@ -97,7 +97,8 @@ async function block(device: GPUDevice, overflowGuard: 'hold' | 'rewind', holds:
   new Rigid(ref, [40, 1, 40], 0, 0.5, [0, -0.5, 0]);
   const apart: Rigid[] = [];
   for (let i = 0; i < side ** 3; i++) apart.push(new Rigid(ref, [0.5, 0.5, 0.5], 1, 0.5, [(i % 40) * 3 - 60, 2 + Math.floor(i / 40) * 3, 50]));
-  const solver = new GpuSolver3D(device, ref, { ...gpuParams3D(), spatialSort: false, overflowGuard });
+  // clashFallback: 'serial': this is an exact-equality test over scenes that leave bodies pending; it pins the serial path (lead's ruling, 2026-12-06, STE-3768)
+  const solver = new GpuSolver3D(device, ref, { clashFallback: 'serial', ...gpuParams3D(), spatialSort: false, overflowGuard });
   try {
     const scratch = new Solver();
     const dense = apart.map((_, i) => new Rigid(scratch, [0.5, 0.5, 0.5], 1, 0.5, [(i % side) * 0.5 - 3.5, 0.25 + Math.floor(i / side ** 2) * 0.5, (Math.floor(i / side) % side) * 0.5 - 3.5]));
@@ -192,7 +193,8 @@ async function sleepingPile(device: GPUDevice, overflowGuard: 'hold' | 'rewind',
   for (let i = 0; i < 36; i++) for (let l = 0; l < 3; l++) columns.push(new Rigid(ref, [0.5, 0.5, 0.5], 1, 0.5, [(i % 6) * 0.7 - 1.75, Math.floor(i / 6) * 0.7 - 1.75, 0.25 + 0.5 * l]));
   const apart: Rigid[] = [];
   for (let i = 0; i < side ** 3; i++) apart.push(new Rigid(ref, [0.5, 0.5, 0.5], 1, 0.5, [(i % 40) * 1.5 - 30, 30 + Math.floor(i / 40) * 1.5, 0.25]));
-  const solver = new GpuSolver3D(device, ref, { ...gpuParams3D(), spatialSort: false, sleep: defaultSleep(), overflowGuard, ...(direct ? { directPrimal: true, directDual: true } : {}) });
+  // clashFallback: 'serial': this is an exact-equality test over scenes that leave bodies pending; it pins the serial path (lead's ruling, 2026-12-06, STE-3768)
+  const solver = new GpuSolver3D(device, ref, { clashFallback: 'serial', ...gpuParams3D(), spatialSort: false, sleep: defaultSleep(), overflowGuard, ...(direct ? { directPrimal: true, directDual: true } : {}) });
   try {
     let asleep = -1;
     for (let s = 1; s <= 1800 && asleep < 0; s++) {

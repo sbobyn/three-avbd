@@ -2642,7 +2642,6 @@ What stays `'serial'` without being asked, because its contract is a run that re
 | The picture scenes (Starry Night, Mona Lisa Tower) | `createGpuSim3D` passes `'serial'` for a scene with its own `capacity`, unless the caller's solver options say otherwise; `tools/painting-preview.ts` states it | [`clash-fallback-default.test.ts`](../tests/clash-fallback-default.test.ts) |
 | The harness backends (`avbd-gpu-3d`, `avbd-world-3d`) | [`backend.ts`](../src/harness/backend.ts) passes `'serial'` | the same |
 | `tools/determinism.ts`, `tools/world-determinism.ts` | each passes `'serial'` | the same |
-| `World.load` | a spec holds no `clashFallback`, and one written before 2026-12-06 was written under `'serial'`: `createSceneWorld` makes a `'serial'` World unless the load options say `'parallel'` | the same |
 | The flag pole page | the scene's World options (`WORLD`, `examples/flag-pole-scene.ts`) hold `'serial'` (its open instability), and the page's caption says so | the same |
 | A custom solve module (`shaders.solve`) | the default stays `'serial'`, since `'parallel'` is refused with one | the same |
 
@@ -2656,8 +2655,10 @@ Not kept on `'serial'`, and why:
   Worlds, or a run that leaves no body pending.
 - **`rotatingCompaction`.** Its "a run is the same every time" says its priority depends on the step number alone; it
   adds no variation of its own. With `'parallel'` a run with pending bodies still varies.
-- **The scene spec and `describe()`** do not record the value: a spec holds no solver settings (dt, iterations, tuning),
-  and a new key needs a spec version decision, which is the lead's (open, 2026-12-06).
+- **The scene spec, `describe()` and `World.load`** (lead's ruling, 2026-12-06). A spec records no solver setting (dt,
+  iterations, tuning), and `clashFallback` is one, like `stepStartArms` and `stickByForce`: no key, no spec version.
+  `World.load` takes the World's default exactly as `World.create` does, now `'parallel'`. **A loaded scene is
+  repeatable only with `clashFallback: 'serial'` in the load options**, or in a run that leaves no body pending.
 
 Source: `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch (2026-12-05):
 [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts), `GpuSolverOptions.clashFallback`

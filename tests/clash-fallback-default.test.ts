@@ -1,6 +1,7 @@
 // clashFallback's default is 'parallel' since 2026-12-06 (STE-3768; docs/API.md "Clashing-colour fallback"), and what
 // must repeat stays 'serial' without being asked: the picture scenes (createGpuSim3D with a scene `capacity`), the
-// harness backends, World.load, the determinism tools and the flag-pole page. On a recording fake device (no GPU, no
+// harness backends, the determinism tools and the flag-pole page. World.load follows the default as World.create does
+// (lead's ruling, 2026-12-06: a spec records no solver setting). On a recording fake device (no GPU, no
 // shader compilation): which fallback a solver was made with shows in the modules it compiles (the 'parallel' rewrite
 // of clashingColor, src/avbd3d/gpu/wgsl-clash-parallel.ts). GPU behaviour is tests-gpu/clash-parallel.gpu.test.ts and
 // tests-gpu/clash-fallback-snapshot.gpu.test.ts.
@@ -60,8 +61,8 @@ test("World.create: 'parallel' by default, 'serial' when asked", async () => {
   }
 });
 
-test("World.load: 'serial' unless its options say 'parallel' (a spec holds no clashFallback)", async () => {
-  for (const [options, want] of [[{}, 'serial'], [{ clashFallback: 'serial' }, 'serial'], [{ clashFallback: 'parallel' }, 'parallel']] as const) {
+test("World.load: 'parallel' by default as World.create, 'serial' when its options ask (a spec holds no clashFallback)", async () => {
+  for (const [options, want] of [[{}, 'parallel'], [{ clashFallback: 'serial' }, 'serial'], [{ clashFallback: 'parallel' }, 'parallel']] as const) {
     const f = fakeDevice(8);
     const { world } = await World.load(spec(), { device: f.device, ...options });
     assert.equal(world.solver.clashFallback, want);

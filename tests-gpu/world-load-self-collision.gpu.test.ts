@@ -12,7 +12,9 @@ import { gpuTest } from './device.ts';
 import { World, sceneSpecToJSON, type SceneSpec3D } from '../src/lib/index.ts';
 
 const DT = 1 / 120;
-const options = (device: GPUDevice) => ({ device, dt: DT, iterations: 10 }) as const;
+// clashFallback: 'serial' on both Worlds: this is an exact-equality test over a scene with pending bodies, and a loaded
+// scene repeats only with 'serial' (lead's ruling, 2026-12-06, STE-3768)
+const options = (device: GPUDevice) => ({ device, dt: DT, iterations: 10, clashFallback: 'serial' }) as const;
 
 /** Every body (position, rotation, velocity, angular velocity) then every particle (position, velocity), in set order. */
 async function state(world: World): Promise<number[]> {
