@@ -165,7 +165,8 @@ async function worldSheet(device: GPUDevice, limit: number | undefined, iteratio
   const nx = 21;
   const ny = 21;
   const s = 0.05;
-  // clashFallback: 'serial': this is an exact-equality test over a sheet that can leave particles pending (it failed 1 run in 5 without it, 1,238 words); it needs the serial path (lead's ruling, 2026-12-06, STE-3768)
+  // clashFallback: 'serial': this is an exact-equality test over a sheet that can leave particles pending (it failed
+  // 1 gate run in 5 without it, 1,238 words); it needs the serial path (lead's ruling, 2026-12-06, STE-3768)
   const world = await World.create({ clashFallback: 'serial', device, maxBodies: 4, maxParticles: nx * ny, iterations });
   const positions: number[] = [];
   const masses: number[] = [];
