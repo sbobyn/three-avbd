@@ -141,6 +141,14 @@
 //            at 10 and 3 mm (within 0.1 mm of the option's) and may not at 1 mm (its anchors sit 0.8-1.0 mm apart);
 //            stop distances within 1% of the option's; the Pyramid at 10 mm within 2 mm RMS of the option's.
 //
+// Added 2026-12-06 while `limit` ran (its Bridge rows read: default 0 of 20, the option 14, limit 10 mm 3, limit
+// 3 mm 3), before `bridgeyard` ran:
+//   bridgeyard  which Bridge is right? The reference refined, as the Pyramid's Y2: Bridge at 50 iterations (dt 1/60),
+//               6 runs a rule (the first 6 of `limit`'s 20: unperturbed and five 1 µm moves), default and the option;
+//               boxes under z 3 at 1,200, a body moving over 2 m over 300-600, KE at 1,200. Predicted (about 65%): at
+//               50 iterations no box is on the ground in any run of either rule, so the option's 14 of 20 at 10
+//               iterations is the option being further from the converged answer there, not nearer.
+//
 // First run (2026-12-06, slopes, push, friction): outcomes in docs/FINDINGS.md 2026-12-06. A READOUT ERROR in
 // `friction`'s Static part: its "down the ramp" vector was (−cos 30°, 0, −sin 30°), not the scene's downhill
 // (cos 30°, 0, −sin 30°), so its Static accelerations and moves were a mix of −½ the downhill move and the normal's.
@@ -577,6 +585,33 @@ if (want('limit')) {
       out.push(`Pyramid at 600 horizontal from built largest ${mm(Math.max(...h), 2)} mm, RMS ${mm(rms(h), 2)}, over 10 mm ${h.filter((x) => x > 0.01).length}`);
     }
     console.log(`limit, ${r.name}: ${out.join('; ')}`);
+  }
+}
+
+// ---- the Bridge refined (stated in the header before its run) ------------------------------------------------------------
+
+if (want('bridgeyard')) {
+  const build = (s: Solver) => scenes.find((x) => x.name === 'Bridge')!.build(s);
+  const probe = new Solver();
+  build(probe);
+  const dynamic = probe.bodies.map((b, i) => (b.mass > 0 ? i : -1)).filter((i) => i >= 0);
+  for (const on of [false, true]) {
+    const rows: { late: boolean; ground: number; ke: number }[] = [];
+    for (let k = 0; k < 6; k++) {
+      const s = new Solver();
+      build(s);
+      s.stickByForce = on;
+      s.iterations = 50;
+      if (k > 0) { const i = dynamic[Math.floor(((k - 1) * dynamic.length) / 19)]; s.bodies[i].positionLin[0] += 1e-6; s.bodies[i].initialLin[0] += 1e-6; }
+      let p300: V[] = [], p600: V[] = [];
+      for (let n = 1; n <= 1200; n++) {
+        s.step();
+        if (n === 300) p300 = poses(s);
+        if (n === 600) p600 = poses(s);
+      }
+      rows.push({ late: Math.max(...p600.map((x, i) => len3(sub(x, p300[i])))) > 2, ground: s.bodies.filter((b) => b.mass > 0 && b.positionLin[2] < 3).length, ke: kinetic(s) });
+    }
+    console.log(`bridgeyard, 50 iterations, ${on ? 'stickByForce' : 'default'}, 6 runs: a body moving over 2 m over 300-600 in ${rows.filter((x) => x.late).length}; bodies under z 3 at 1,200: ${rows.map((x) => x.ground).join(' ')}; KE at 1,200: ${rows.map((x) => x.ke.toExponential(2)).join(' ')} J`);
   }
 }
 
