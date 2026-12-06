@@ -56,6 +56,17 @@
 //            DIFFERENT. V2 (55%) BETTER on at least 4 of stickByForce's 5. V3 (55%) at least 12 of the 16 SAME
 //            stay SAME (`ccd` at 1 m/s changes any scene with a body over 1 m/s near another). V4 (70%) no scene
 //            loses a body the default keeps and every scene builds.
+//            Outcome (2026-12-06, one run a scene, load 55-130 with other workers' jobs; counts, not timings):
+//            SAME 15, BETTER 4 (Brick Ring (28k), Flag in the Wind (1.5k), Jointed Drop (34k), compounds), WORSE 6
+//            (Soft Body, Brick Walls (27k), Breakable Wall (600), Box Pile (4k), Mona Lisa Tower (50k),
+//            ragdoll-pile), DIFFERENT 19, DIFFERENT-CHAOTIC 2; all 46 built, none lost. V1 MISSED (6 WORSE, and
+//            Jointed Drop is BETTER, 18.8 J against 59.4; the Bridge DIFFERENT as said). V2 MISSED: 1 of the 5
+//            (compounds, 137 movers against 616); Brick Walls (3,687 movers against 2,548) and Breakable Wall (434
+//            against 9) are WORSE, Wall Smash and showcase-scale DIFFERENT. V3 held (15 of 16; Stack DIFFERENT).
+//            V4 held.
+//   scenes ccd=4.8 (added 2026-12-06 after the ccd=1 run, before its own): the same at `ccd: true`'s speed.
+//            Predicted: W1 (50%) WORSE on at most 4 scenes, Brick Walls (27k) and Breakable Wall (600) not among
+//            them (their bricks are hit at over 4.8 m/s only by the projectile). W2 (60%) compounds BETTER again.
 //   cost     per case three solvers: default, stickByForce, default again (the A/A), stepped in lockstep through
 //            the case's lead-in, then timed in interleaved batches (6 rounds of 20 steps each, the queue drained
 //            around each batch; the median batch per solver): the early window. Then 600 more steps in lockstep and
