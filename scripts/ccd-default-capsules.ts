@@ -94,6 +94,21 @@
 //   W2 `deep` does too, none lost.
 //   W3 the shots: `off` and `nofat` let capsules through at 40 and 80 m/s (at least 10 of 256 each); `plain` and
 //      `deep` let none through at any speed.
+//
+// Part `variants3` (2026-12-06, after `variants2`: W1 held, `nofat` is `ccd` off's pours to the digit, so the depth is
+// the grown radius's hits. W2 missed narrowly: `deep` gives 1.58-1.60 cm on the heightfield and 1.57-1.67 cm on the
+// mesh, two mesh runs over 1.6. W3 half held: `off` and `nofat` let 28, 75 and 99 of 256 through; `plain` lets 1
+// through at 80 m/s, not none, and `deep` 6.) `deep` gives up speculative points wherever one point touches. A rule
+// that gives up none:
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts variants3
+//
+//   third    a slot keeps its two points as now (lowest and highest along the segment), and its deepest point too
+//            when that one touches (depth >= 0) and is neither of them: three points in that slot.
+// The pours and the shots as `variants2`, for `plain` and `third`.
+// Predictions (stated before the first run of this part, 2026-12-06):
+//   X1 `third` brings the 99th percentile to at most 1.67 cm (`deep`'s worst) on both surfaces in all 3 runs, none lost.
+//   X2 `third` lets no more capsules through than `plain` at each speed (0, 0, 1).
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -340,24 +355,36 @@ if (process.argv[2] === 'variants') {
   console.log(`modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
   process.exit(0);
 }
-if (process.argv[2] === 'variants2') {
+if (process.argv[2] === 'variants2' || process.argv[2] === 'variants3') {
+  const three = process.argv[2] === 'variants3';
   const { gridMesh } = await import('../tests/helpers/meshes.ts');
   const FAT = 'capsuleTriangle(p0, d, r + ccdT,';
   const LO = '      if (fresh || ti < lt[best] || (ti == lt[best] && key < lk[best])) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; }\n';
   const HI = '      if (fresh || ti > ht[best] || (ti == ht[best] && key < hk[best])) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; }\n';
-  type Variant = 'off' | 'plain' | 'nofat' | 'deep';
+  type Variant = 'off' | 'plain' | 'nofat' | 'deep' | 'third';
+  const DEEPEST = '      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; }\n';
+  const COUNT = '    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT);\n';
+  const Q = '      let q = select(lq[i], hq[i], j == 1u);\n', W = '      let w = select(lw[i], hw[i], j == 1u);\n', K = 'select(lk[i], hk[i], j == 1u)';
   let variant: Variant = 'plain';
   const applied: Record<string, number> = {};
   const real = gpu.createShaderModule.bind(gpu);
   gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
     let code = d.code;
-    if ((variant === 'nofat' || variant === 'deep') && code.includes(FAT)) {
+    if ((variant === 'nofat' || variant === 'deep' || variant === 'third') && code.includes(FAT)) {
       const swap = (from: string, to: string) => {
         if (code.split(from).length !== 2) throw new Error(`variants2: ${JSON.stringify(from)} is not there once in ${d.label}`);
         code = code.replace(from, to);
       };
       if (variant === 'nofat') swap(FAT, 'capsuleTriangle(p0, d, r,');
-      else {
+      else if (variant === 'third') {
+        swap(DEEPEST, '      if (depth > sd[best]) { sd[best] = depth; sn[best] = hit.n; ccdDq[best] = hit.q[i]; ccdDw[best] = hit.w[i]; ccdDk[best] = key; }\n');
+        swap(COUNT, '    let ccdThird = sd[i] >= 0.0 && length(ccdDq[i] - lq[i]) > GEOMETRY_SAME_POINT && length(ccdDq[i] - hq[i]) > GEOMETRY_SAME_POINT;\n' +
+          '    let count = select(1u, 2u, length(hq[i] - lq[i]) > GEOMETRY_SAME_POINT) + select(0u, 1u, ccdThird);\n');
+        swap(Q, '      let ccdD = ccdThird && j + 1u == count;\n      let q = select(select(lq[i], hq[i], j == 1u), ccdDq[i], ccdD);\n');
+        swap(W, '      let w = select(select(lw[i], hw[i], j == 1u), ccdDw[i], ccdD);\n');
+        swap(K, 'select(select(lk[i], hk[i], j == 1u), ccdDk[i], ccdD)');
+        code += '\nvar<private> ccdDq: array<vec3f, 4>;\nvar<private> ccdDw: array<vec3f, 4>;\nvar<private> ccdDk: array<u32, 4>;\n';
+      } else {
         swap(LO, '      let ccdOpen = select(0u, 1u, depth < 0.0);\n' +
           '      if (fresh || ccdOpen < ccdLo[best] || (ccdOpen == ccdLo[best] && (ti < lt[best] || (ti == lt[best] && key < lk[best])))) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; ccdLo[best] = ccdOpen; }\n');
         swap(HI, '      if (fresh || ccdOpen < ccdHi[best] || (ccdOpen == ccdHi[best] && (ti > ht[best] || (ti == ht[best] && key < hk[best])))) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; ccdHi[best] = ccdOpen; }\n');
@@ -386,7 +413,7 @@ if (process.argv[2] === 'variants2') {
       world.destroy();
     }
   };
-  for (const v of ['off', 'plain', 'nofat', 'deep'] as Variant[]) {
+  for (const v of (three ? ['plain', 'third'] : ['off', 'plain', 'nofat', 'deep']) as Variant[]) {
     variant = v;
     const extra: Partial<WorldOptions> = v === 'off' ? {} : { ccd: true };
     const through: string[] = [];
