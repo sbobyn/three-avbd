@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [ragdolls2] [ragdolls3] [ragdolls4] [pile-steps]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike] [ragdolls] [ragdolls2] [ragdolls3] [ragdolls4] [pile-steps] [elbow]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -211,6 +211,27 @@
 //         least half of all of them have no contact with the stairs in that step.
 //     R10 the two settings end alike: the hanging share of the moving parts within 15 points of each other, and
 //         the at-a-limit share within 15 points.
+//
+// elbow: trace (e), tests-gpu/hinge-limit-floor.gpu.test.ts:55. Run 2 of the ragdolls on stairs, storage sized so no
+//   step is held: under the old default ragdoll 131's left forearm lands on a stair near step 36 with its upper arm
+//   free, the torso hangs from the elbow's limit row and the elbow opens 66.3° past its limit; the test asserts that
+//   defect ("When a default closes it, invert this"). Under the new default the elbow is 6.5° past (0.113 rad) and
+//   the assertion fails. CCD does not touch joint rows, so is the defect closed, or did run 2 just stop staging it?
+//   Built, stepped and stored as the test does.
+//   (1) Each setting, runs k = 0..6 (the test's perturbed gravity; k = 2 is the test's), every hinge read after
+//       every step of the first 60: the worst angle past a limit and whose it is, and how many hinges go more than
+//       30° and more than 10° past. The test's own figure (the elbow, read every 10th step) for k = 2.
+//   (2) Run 2, ragdoll 131, steps 28-46, each setting: the left forearm's speed, whether it passes the sweep test,
+//       whether it and its upper arm touch a stair, any turn-check push, and the elbow's angle past its limit.
+//   (3) Run 2, the default with CCD off for steps 28-46 only, and `ccd: false` with CCD on for them only: the elbow.
+//   Predictions (stated before the first run, 2026-12-06):
+//     H1 run 2 reproduces 66.3° under `ccd: false` and 6.5° under the default (the test's reads).
+//     H2 not closed: over the 7 runs the default still has a hinge more than 30° past its limit in at least 2 runs,
+//        and its count of hinges past 30° over the 7 runs is at least half of `ccd: false`'s.
+//     H3 in run 2 the default's forearm is on a CCD path in steps 28-46 (passes the sweep test with a stair contact
+//        in at least one step, or is pushed by the turn check), which `ccd: false`'s cannot be.
+//     H4 (a guess) the staging is CCD's to undo in those steps: the default with CCD off for steps 28-46 opens the
+//        elbow more than 30° again, and `ccd: false` with CCD on for them keeps it under 30°.
 
 import { buildRagdollStairs, WORLD as HINGE_WORLD } from '../examples/hinges-scene.ts';
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
@@ -919,6 +940,74 @@ async function pileSteps() {
   console.log(`  step 254: ${f(at.d, 2)} J (the step's change with CCD ${f(at.rise, 2)} J); the ball ${sweeping(254).includes(whole.ball) ? 'passes' : 'does not pass'} the sweep test`);
 }
 
+async function elbow() {
+  console.log('\n== elbow: the hinge-limit-floor run (ragdolls on stairs, 60 steps)');
+  const { perturbedGravity } = await import('../tests-gpu/chaotic-counts.ts');
+  const deg = (r: number) => f((r * 180) / Math.PI, 1);
+  const RAGDOLL = 131, LEFT_ELBOW = 3, JOINTS = 10;
+  /** `window`: CCD toggled (off if on, on if off) for steps 28-46 only. `rows`: ragdoll 131's steps 28-46. */
+  const run = async (k: number, extra: Partial<WorldOptions>, window = false, rows = false) => {
+    const world = await World.create({ device: gpu, maxBodies: HINGE_WORLD.maxBodies, gravity: perturbedGravity(k), storage: { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 12 } }, ...extra });
+    try {
+      const scene = buildRagdollStairs(world);
+      const fixed = new Set(scene.stairs.map((b) => b.index));
+      const joints = scene.ragdolls.flatMap((d) => d.joints);
+      const past = joints.map(() => 0);
+      let tenth = 0;
+      const mine = scene.ragdolls[RAGDOLL], fore = mine.bodies[5].index, upper = mine.bodies[3].index, e = RAGDOLL * JOINTS + LEFT_ELBOW;
+      const initial = world.ccd;
+      const minSpeed = 0.08 / world.dt;
+      const lines: string[] = [];
+      let previous: Float32Array | null = null;
+      for (let s = 1; s <= 60; s++) {
+        if (window && s === 28) world.ccd = initial ? null : true;
+        if (window && s === 47) world.ccd = initial;
+        world.step();
+        await world.read();
+        joints.forEach((j, i) => {
+          if (j.type === 'hinge' && j.limits) past[i] = Math.max(past[i], j.limits[0] - j.angle, j.angle - j.limits[1]);
+        });
+        if (s % 10 === 0) tenth = past[e];
+        if (!rows || s < 27 || s > 46) continue;
+        const b = await world.solver.readBodies();
+        if (s >= 28 && previous) {
+          const touching = new Set<number>();
+          for (const c of await world.solver.readContactList()) {
+            if (fixed.has(c.a)) touching.add(c.b);
+            if (fixed.has(c.b)) touching.add(c.a);
+          }
+          const o = fore * BODY_FLOATS;
+          const speed = len(v3(previous, o + B_VEL)), spin = len(v3(previous, o + B_ANGVEL)) * previous[o + B_MOMENT + 3];
+          const moved = len(v3(b, o + B_POS).map((v, a) => v - b[o + B_INITIAL_POS + a] - b[o + B_VEL + a] * world.dt));
+          const j = joints[e];
+          const now = j.type === 'hinge' && j.limits ? Math.max(j.limits[0] - j.angle, j.angle - j.limits[1]) : 0;
+          lines.push(`    step ${s}: forearm ${f(speed, 2)} m/s + ${f(spin, 2)} turn${speed > minSpeed || (spin > 0 && speed + spin > minSpeed) ? ' (passes)' : ''}; on a stair: forearm ${touching.has(fore) ? 'yes' : 'no'}, upper arm ${touching.has(upper) ? 'yes' : 'no'}${moved > 1e-5 ? `; pushed ${f(moved * 1000, 1)} mm` : ''}; elbow ${deg(now)}° past`);
+        }
+        previous = b;
+      }
+      const worst = past.indexOf(Math.max(...past));
+      return { past, tenth, elbow: past[e], worst: `${deg(past[worst])}° (ragdoll ${Math.floor(worst / JOINTS)}, joint ${worst % JOINTS})`, over30: past.filter((x) => x > Math.PI / 6).length, over10: past.filter((x) => x > Math.PI / 18).length, overflowSteps: (await world.readContactStorage()).overflowSteps, lines };
+    } finally {
+      world.destroy();
+    }
+  };
+  const arms: [string, Partial<WorldOptions>][] = [['ccd: false', { ccd: false }], ['the default', {}]];
+  for (const [name, extra] of arms) {
+    console.log(`${name}, runs k = 0..6, every hinge after every step:`);
+    for (let k = 0; k <= 6; k++) {
+      const r = await run(k, extra);
+      console.log(`  k = ${k}: worst ${r.worst}; ${r.over30} hinges past 30°, ${r.over10} past 10°; ragdoll 131's left elbow ${deg(r.elbow)}° (at the test's reads ${deg(r.tenth)}°); overflowSteps ${r.overflowSteps}`);
+    }
+  }
+  for (const [name, extra] of arms) {
+    const r = await run(2, extra, false, true);
+    console.log(`${name}, run 2, ragdoll 131's left forearm:\n${r.lines.join('\n')}`);
+  }
+  const off = await run(2, {}, true), on = await run(2, { ccd: false }, true);
+  console.log(`run 2, the default with CCD off for steps 28-46: elbow ${deg(off.elbow)}°, worst ${off.worst}, ${off.over30} past 30°; ccd: false with CCD on for them: elbow ${deg(on.elbow)}°, worst ${on.worst}, ${on.over30} past 30°`);
+}
+
+if (want('elbow')) await elbow();
 if (want('scale')) await scale();
 if (want('ragdolls')) await ragdolls();
 if (want('ragdolls2')) await ragdolls2();
