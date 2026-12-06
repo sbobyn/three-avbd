@@ -115,6 +115,30 @@
 //   R4, R5, R9 and R11's noposes stand as stated, for this run: the overrides, the dose and Brick Ring 28k again,
 //   counting only if no other GPU test process is running (printed with each run).
 //
+// Second run (2026-12-06, the `degree` part only, both scenes; load averages 11-84 with other workers' GPU test
+// suites and scripts running throughout, so NO step time of this run counts; the counts stand).
+//   R12 held in Brick Ring 110k: the ball's list is the longest on every slow quiet step (18 of 18 serial, 25 of 25
+//       parallel), 387-736 constraints; 1-10 over steps 101-380; no other body's list over 18. (Brick Ring 28k: the
+//       ball's list reaches 265-268 at the near wall, step 16, and 150 at the far wall, which it meets before step
+//       380; other bodies at most 18.)
+//   R13 MISSED (2026-12-06) as stated, on timings that do not count: R² 0.77 and 0.86 in Brick Ring 110k, 0.68-0.70 in
+//       28k, whose k was 1.8 times 110k's (74-77 ns against 37-44). After the fact, not predicted: serial repeats
+//       itself step for step (all 600 steps' contacts and pending counts equal), so this run's counts were set against
+//       the first run's two serial profiled runs (load 3.4-4.2): R² 0.934 and 0.946, k 25.8 and 38.0 ns (the second
+//       had two other GPU jobs), and k × constraints² sums to 247 of the 249 ms and 368 of the 370 ms of adjacency
+//       excess on the slow quiet steps.
+//   R14 noball: no pending step after step 10 in any run of either scene or build (held). In Brick Ring 110k the
+//       first run of each build had no slow quiet step in the two windows and the three means within 10% of the
+//       median; MISSED (2026-12-06) in the second (1-2 slow quiet steps, steps 391-405 at 1.12-1.30 times, load
+//       50-84) and in Brick Ring 28k (1-7 slow quiet steps): timings that do not count.
+//   R15 The ball is pending on steps 18, 19 and 20 of Brick Ring 110k and on no other step after step 10, in both
+//       builds: held for the first run's profiled steps over 3 ms (18-20, and step 21 at 3.3-3.6 ms in two runs of
+//       four, the ball not pending). MISSED (2026-12-06) in this run, where 6-34 other steps were over 3 ms under load.
+//   R16 held on the first run's profiled runs (0.33-0.39 ms at 4 rounds, 0.59-0.72 ms at 32: 7-12 µs a round);
+//       this run's (19 and 28 µs) do not count.
+//   R4, R5, R9, R11's noposes: NOT MEASURED. The overrides, the dose and the Brick Ring 28k A/A ran only under
+//       another GPU job (first run) and were not repeated: the machine did not come quiet (load 28-84).
+//
 //   node --experimental-transform-types --no-warnings scripts/slow-quiet-steps.ts [scene name,...] [runs] [parts]
 //   parts: base,profile,overrides,dose,degree (default all). SLOW_QUIET_OUT=<dir> also writes every run's rows as JSON.
 
