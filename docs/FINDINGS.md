@@ -2,6 +2,93 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Does `ccd` on add energy? No: where CCD acts it removes energy (−7,831 J over the showcase-scale pile's 119 steps after the shot, +14 J in the 15 steps where it adds); the rises are the solver's own, 176 J in a case where CCD never acts (STE-3760, measurement only, no solver change)
+
+The entry below left this open: over 6 nudged runs of the showcase-scale pile, 5 of the default's sums of one-step
+energy rises lay above the old default's median. The lead's ruling of 2026-12-06: settle it, since it decides the
+default, with a controlled case in place of the chaotic pile.
+
+Measured with `scripts/ccd-default-trace.ts` (parts `press`, `strike`, `pile-steps`), headless Dawn on the M4 Max
+only. Energies from body records (kinetic plus m g y); no timings. No M1 or GTX 1080 figures. Predictions were
+committed before each part first ran (`55995c9`, `393f9f0`, `a1082ea`); misses are recorded below, not moved.
+
+**Verdict: `ccd` on does not add energy. Where a CCD path acts on a step, that step ends with less energy than the
+same step without it, with small exceptions.** The one-step rises that the entry below counted happen with CCD doing
+nothing: they are the solver pushing a heavy body back out of light ones.
+
+What CCD can act on (read in `src/avbd3d/gpu/wgsl-ccd.ts`): only a dynamic body against a fixed one. Its test for a
+padded pair is |v| above the threshold, or |v| + |ω|·r above it for a spinning body, so a sphere rolling at 2.4 m/s
+passes the default's 4.8 m/s. The lead's premise and mine in the entry below ("the ball is under the threshold")
+missed the spin term; at the pile's largest rise (step 254) the ball does not pass the test either way.
+
+**1. A case where CCD never acts (`press`).** An 84 kg sphere at 3 m/s onto 25 boxes of 0.125 kg on a floor.
+
+| | `ccd: false` | the default | minSpeed 1000 | minSpeed 2.4 | minSpeed 9.6 |
+|---|---|---|---|---|---|
+| Sum of one-step energy rises | 176.16 J | 176.16 J | 176.16 J | 176.16 J | 176.16 J |
+| Largest rise | 68.82 J of 1,053 J, step 71 | the same | the same | the same | the same |
+| Body-steps on a CCD path | 0 | 0 | 0 | 0 | 0 |
+
+- All five are the same bit for bit at every step (checked for `ccd: false` against the default and against
+  minSpeed 1000). No box passes 1.13 m/s.
+- 147 J of the rises is the sphere's, in three steps (71-73): it sinks to 1.255 m and the boxes under it push it back
+  to 1.439 m. This is the solver's behaviour at a mass ratio of 670, with CCD compiled or not.
+
+**2. A case where CCD acts, one step at a time (`strike`).** The sphere along the floor at 4.5 m/s into 30 boxes
+against a fixed wall. The runs barely depend on a micrometre here (sums equal to 0.05 J over 7 runs), so arms compare.
+
+| | `ccd: false` | the default (4.8) | minSpeed 2.4 | minSpeed 1.2 |
+|---|---|---|---|---|
+| Sum of rises, median of 7 runs | 146.16 J | 146.71 J | 129.62 J | 136.74 J |
+| Body-steps with pad (the sphere's) | 0 | 10 (9) | 221 (155) | 280 (167) |
+| Steps with a CCD path | 0 | 9 | 158 | 177 |
+| That step's energy change with CCD less without, summed | n/a | −0.00 J | **−8.13 J** | **−8.92 J** |
+| Steps where CCD is higher / lower / equal | n/a | 0 / 3 / 6 | 2 / 20 / 136 | 8 / 21 / 148 |
+
+- "With CCD less without": the same run with CCD turned off for that one step only, the bodies checked equal bit for
+  bit up to the step before. This is CCD's own part of a step, free of what the run did afterwards.
+- Nearly all of the loss is in steps where a box has pad (−7.53 J and −8.92 J); the sphere's own pad steps give
+  −0.60 J and 0; the turn gate alone gives nothing, and no turn check pushed.
+- The default's 0.55 J more than `ccd: false` in the sum of rises is not from its 9 CCD steps (they change energy by
+  under 0.01 J): it is the solver's rises later in a run that those steps moved slightly.
+
+**3. The pile itself, one step at a time (`pile-steps`).** The default's showcase-scale run, and for each of the 119
+steps after the shot the same run with CCD off for that step only.
+
+| | |
+|---|---|
+| Sum over the 119 steps (with CCD less without) | **−7,831.00 J** |
+| Steps where CCD is lower | 68, totalling −7,845.01 J |
+| Steps where CCD is higher | 15, totalling **+14.02 J**; the largest +5.12 J at step 206, then +2.20, +2.17, +1.82, +1.38 J |
+| Steps within 1 mJ | 36 |
+| The largest | −7,114.78 J at step 202, −494.11 J at 201, −127.32 J at 203: the 84 kg ball arriving at 28 m/s |
+| Step 254 (the run's largest rise, 42.20 J, the ball's) | −0.04 J: the same rise without CCD |
+
+- CCD's large losses are the ball's impact: without CCD for that step it goes deeper and is thrown back.
+- The run's rises sum to 160.3 J; CCD's own additions are 14 J of energy over 15 steps, against 7.8 kJ removed.
+- Not explained: why 5 of 6 default pile runs had larger sums of rises than the old default's median. What is shown
+  is that those rises are not CCD's steps. A pile that CCD stopped differently is a different pile for the solver's
+  own rises; 6 runs of a chaotic scene do not say more.
+
+Predictions, stated in the script's header before each part ran:
+
+| | Prediction | Result |
+|---|---|---|
+| P1 | minSpeed 1000 is `ccd: false` bit for bit: the compiled CCD text alone changes nothing | held |
+| P2 | the default is `ccd: false` bit for bit until a body first has a CCD path | held, emptily: none ever has |
+| P3 | (a guess) CCD adds energy: the default above `ccd: false` in 5 of 7 runs, 2.4 m/s above the default | **missed, 2026-12-06**: all equal in `press`; in `strike` 2.4 and 1.2 m/s are below both |
+| P4 | the mechanism for P3 (boxes with pad under the sphere) | **missed, 2026-12-06**: 0 of the 51 steps where the sphere gains energy |
+| T1 | `strike` exercises CCD at the default threshold: a box passes 4.8 m/s | **missed, 2026-12-06**: the fastest box is 3.93 m/s; the default's 10 pad body-steps are the sphere's 9 and one box's (by spin) |
+| T2 | the medians do not rise as the threshold falls; the default within 30% of `ccd: false` | held |
+| T3 | CCD's own part under 10% of the run's rises, and of no fixed sign | size held (6.3%, 6.5%); **sign missed, 2026-12-06**: lower in 20 of 22 and 21 of 29 steps that differ. CCD removes energy |
+| Q1 | in the pile the sum is below +16 J; my guess negative | held (−7,831 J) |
+| Q2 | no single step where CCD adds more than 5 J | **missed, 2026-12-06**: +5.12 J at step 206 |
+| Q3 | at step 254 the difference is under 1 J | held (−0.04 J) |
+
+A correction made after `strike`'s first run and recorded in the script: its `pad` test first used |v| alone on boxes
+alone, so it reported no CCD path under the default while the default differed from `ccd: false`. The test is now
+the solver's (speed plus spin, the sphere included); the figures above are from the corrected run.
+
 ## 2026-12-06 — `ccd` on by default, the five bounds traced, (a) showcase-scale: the body went over the wall's top, not through it; the kick that sent it is an ordinary squeeze that happens with CCD turned off for that step too; the old default does the same in 3 of 49 nudged runs, the new default in 1 of 49 (STE-3760, measurement only, no solver change)
 
 The lead's ruling of 2026-12-06 on #384: the five physics bounds that `ccd` on by default moved are not edited; each is
