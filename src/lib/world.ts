@@ -4628,6 +4628,14 @@ export class World {
       // The events in one form (STE-3772): their order within a step and the records already read are thread timing's
       const sets = watched.findIndex(({ name }) => name === 'contactSets'), events = watched.findIndex(({ name }) => name === 'contactEvents');
       if (sets >= 0 && events >= 0) read[events] = ContactWatch.canonicalEvents(read[sets], read[events]);
+      // And the pair sets, with the held slots and CCD's pending sets beside them: two pairs with one home slot land in either order
+      if (sets >= 0) {
+        const held = watched.findIndex(({ name }) => name === 'contactHeld'), pending = watched.findIndex(({ name }) => name === 'contactPending');
+        const one = ContactWatch.canonicalSets(read[sets], held >= 0 ? read[held] : null, pending >= 0 ? read[pending] : null);
+        read[sets] = one.sets;
+        if (held >= 0) read[held] = one.held!;
+        if (pending >= 0) read[pending] = one.pending!;
+      }
       gpu.push(...watched.map(({ name }, i) => ({ name, bytes: read[i] })));
       const sections: Record<string, Uint8Array> = {};
       const list: SnapshotSection[] = [];

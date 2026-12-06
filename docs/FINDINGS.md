@@ -2,6 +2,85 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Contact events of one step reach listeners in a fixed order (64 boxes landing together: 19 of 19 later runs delivered another order before, 0 of 19 after); two pairs sharing a hash slot change saved bytes only, never events or bodies, and `World.save` now writes the pair sets in one form too (STE-3772, behaviour change)
+
+**Behaviour change.** Roll back by reverting the commit "Contact events within a step are delivered in a fixed order".
+
+The two items left "Not fixed, for the owner" in the entry "`ccd` with sleep: a snapshot's contact events section"
+below. Headless Dawn on the M4 Max only. Counts of runs, events and bytes; no timings. No M1 or GTX 1080 figures.
+`clashFallback: 'serial'` in every scene here, so that the simulation itself repeats to the bit (no scene has bodies
+that clash; asked for anyway).
+
+**1. The order within a step.** `ContactWatch.read` now puts the records in order before anything sees them: step,
+type, bodies (`a`, then `b`), then the rest of the record, the order `World.save` writes. `World` then puts ends
+before begins within a step, as it always did and as `docs/API.md` stated, so listeners get: steps in order, ends
+before begins, and within either kind the bodies' ids (`a.id`, then `b.id`). Only the order within either kind is
+new; it was the buffer's, which is thread timing's. CPU side only: no shader, buffer, pass or readback changed. A
+mesh pair with several manifolds reports one begin a step as before; which manifold's record it is, is now the first
+in this order rather than the first stored.
+
+`tests-gpu/contact-event-order.gpu.test.ts`: 64 reporting boxes over a floor, apart from each other, land in one step
+(64 begins), are thrown up together (64 ends in one step) and land again. Stated before the change (`91413bc`):
+without it the delivered sequence differs from the first run's in at least 10 of the 19 later runs and the order
+assertion fails in every run; with it 20 of 20 runs deliver one sequence.
+
+| | Later runs of 19 delivering another sequence than the first | Order assertion |
+|---|---|---|
+| Before (3 runs of the test) | 19, 19, 19 | failed 3 of 3 |
+| After (3 runs of the test) | 0, 0, 0 | passed 3 of 3 |
+
+Both statements held.
+
+**2. Two pairs hashing to one slot.** The touching sets, a sleeping World's held slots and `ccd`'s pending sets are
+hash tables filled by compare-and-exchange (`insert`, `pendingSlot`), every step anew. Two pairs with one home slot
+land in either order by thread timing. A scene made to collide (`tests-gpu/contact-set-collisions.gpu.test.ts`): 196
+boxes over a floor, sets of 128 slots, and only the 95 boxes report whose pair with the floor shares its home slot
+with at least two others' (29 chains), so every pair in a set is in a chain. Four variants, 9 later runs against a
+first, saved every 1 to 20 steps, before any fix:
+
+| Variant | Events delivered differ | Bodies differ | `contactSets` | `contactHeld` | `contactPending` |
+|---|---|---|---|---|---|
+| plain | 0 of 9 | 0 of 9 | 9 of 9 | none | none |
+| sleep | 0 of 9 | 0 of 9 | 9 of 9 | 9 of 9 | none |
+| `ccd`, boxes fired down at 30 m/s | 0 of 9 | 0 of 9 | 9 of 9 | none | 9 of 9 |
+| `ccd` and sleep (saved every 20 steps) | 0 of 9 | 0 of 9 | 9 of 9 | 9 of 9 | 0 of 9 |
+
+- **Events and results: no.** A lookup probes from the home slot to the first empty one, so it finds a pair wherever
+  in its chain it landed; `ended` and the carries visit every slot. The events are the same set, and since item 1
+  they are delivered in the same order. Nothing in the solve reads the sets.
+- **Saved bytes: yes**, in every run, and these three sections are not among those the snapshot tests already treat
+  as append-ordered (`grid`, `pairs`, `adjacency`, the contact and manifold buffers, `manifoldHash`, `parked`, which
+  differed in 9 of 9 too, as known). With the default 8,192 pairs (sets of 16,384 slots) two of 100 reporting pairs
+  share a home slot in about 1 World in 4 (100² / (2 × 16,384)), and they race every step.
+- **The fix**, as for the events: `World.save` writes the three sections in one form (`ContactWatch.canonicalSets`).
+  Each set is built again from its entries in order (the pair's key, then the words beside it) by the passes' own
+  probing; words beside an empty slot, which nothing reads, are zeroed. CPU side only, no format or version change; a
+  restored World finds every pair as the saver does.
+
+Stated before the first run with the fix: 0 of 4 later runs differ in any section outside the append-ordered ones, in
+every variant, and a World restored from a mid-run save ends with the saver's snapshot and events. Held: 4 of 4
+variants pass with the fix (2 runs of the file, one of them the gate's), and fail 4 of 4 without it (2 runs of the file with the fix switched
+off). `tests/contact-sets-canonical.test.ts` (3 tests): the 6 insertion orders of three colliding pairs give one form,
+every pair still found with its own held slots and push.
+
+**Existing tests.** None pins the order of events within a step: the gate (`pnpm check`) is green with no existing
+test edited, 1,463 CPU tests and 954 GPU tests passed, 0 failed, 0 skipped (`0ae23de` and `15090e3` together).
+
+**The order chosen.** `World.save`'s section has begins before ends; delivery keeps ends before begins, which
+`docs/API.md` already promised and `tests/identity.test.ts` pins. Begins first would need that pin edited: the lead's
+ruling.
+
+**Still open.**
+- A pair stored twice in a set (a mesh pair's second manifold; `insert` does not look for the pair) keeps, in a
+  sleeping World, whatever stale slots lay beside its second entry: `holdNote` writes beside the first only. Those
+  stale words depend on what sat there in earlier steps, so they can differ by timing where chains shuffle, and
+  `holdCarry` reads them. A reading of the source; not seen, not measured.
+- Under `ccd` a begin's impulse adds the pair's speculative pushes in the order threads added them; with three or
+  more manifolds of one pair all open, the f32 sum can differ in its last bit. A reading of the source; the
+  collision scene's impulses were equal in every run (one manifold a pair).
+- The nine append-ordered sections still differ run to run, as before; a snapshot is not byte-identical between two
+  runs and this entry does not make it so.
+
 ## 2026-12-06 — Particle damping (opt-in `addParticles({ damping })`): the body damping record already applies to particles; a swept rope field comes to rest at 1/s once the bar is out of reach; two stated bounds missed (STE-3657)
 
 **What it is.** docs/RODS_DESIGN.md §6 decision 8 asked whether the per-slot record rigid bodies use for damping

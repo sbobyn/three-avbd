@@ -514,7 +514,8 @@ export class ContactWatch {
   }
 
   /**
-   * The events since the last read (and how many didn't fit), clearing them. `full`: a step since
+   * The events since the last read (and how many didn't fit), clearing them, in one order whatever order the steps
+   * stored them in (since STE-3772, 2026-12-06): step, type (begins before ends), bodies, then the rest. `full`: a step since
    * the last read had more touching pairs than a set holds; those steps' events are unreliable
    * (a pair left out of a set reads as beginning again, or as ending, at the next step).
    */
@@ -535,7 +536,9 @@ export class ContactWatch {
     const f = new Float32Array(bytes);
     const n = Math.min(u[0], this.capacity);
     const events: RawContactEvent[] = [];
-    for (let e = 0; e < n; e++) {
+    // In one order (STE-3772, 2026-12-06): step, type, bodies, then the rest of the record, as World.save's section.
+    // The steps append with an atomic counter, so the buffer's order within a step is thread timing's.
+    for (const e of ContactWatch.recordOrder(u.subarray(4), n)) {
       const o = 4 + e * EVENT_VEC4S * 4;
       events.push({
         kind: u[o] as typeof BEGIN | typeof END,
@@ -547,8 +550,6 @@ export class ContactWatch {
         normal: [f[o + 8], f[o + 9], f[o + 10]],
       });
     }
-    // In step order (within a step, as the GPU wrote them)
-    events.sort((x, y) => x.step - y.step);
     return { events, dropped: u[0] - n, full: u[1] !== 0 };
   }
 
@@ -577,6 +578,21 @@ export class ContactWatch {
   }
 
   /**
+   * The first `n` event records of `u` (EVENT_VEC4S vec4s each, as words) in one order: step, type (begins before
+   * ends), bodies (a, then b), then the rest of the record's words. `read` and `canonicalEvents` (STE-3772).
+   */
+  private static recordOrder(u: Uint32Array, n: number): number[] {
+    const words = EVENT_VEC4S * 4;
+    return Array.from({ length: n }, (_, e) => e).sort((x, y) => {
+      for (const w of [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11]) {
+        const d = u[x * words + w] - u[y * words + w];
+        if (d) return d;
+      }
+      return 0;
+    });
+  }
+
+  /**
    * @internal World.save (STE-3772, 2026-12-06): the events section in one form. The steps append events with an
    * atomic counter, so two events of one step land in either order by thread timing, and records already read stay
    * in the buffer until overwritten: two runs of one simulation held the same events in sections that differed. The
@@ -589,18 +605,61 @@ export class ContactWatch {
     const capacity = Math.floor(events.byteLength / (4 * words));
     const n = Math.min(new Uint32Array(sets.slice(0, 4).buffer)[0], capacity);
     const u = new Uint32Array(events.slice(0, n * words * 4).buffer);
-    const order = Array.from({ length: n }, (_, e) => e).sort((x, y) => {
-      for (const w of [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11]) {
-        const d = u[x * words + w] - u[y * words + w];
-        if (d) return d;
-      }
-      return 0;
-    });
+    const order = ContactWatch.recordOrder(u, n);
     const out = new Uint32Array(capacity * words);
     order.forEach((e, k) => out.set(u.subarray(e * words, (e + 1) * words), k * words));
     const bytes = new Uint8Array(events.byteLength);
     bytes.set(new Uint8Array(out.buffer));
     return bytes;
+  }
+
+  /**
+   * @internal World.save (STE-3772, 2026-12-06): the pair sets, and the held slots and CCD's pending sets beside them,
+   * in one form. The sets are hash tables filled by compare-and-exchange (`insert`, `pendingSlot`), every step anew:
+   * two pairs with one home slot land in either order by thread timing, so two runs of one simulation saved sections
+   * that differed (9 of 9 runs of a scene made to collide, tests-gpu/contact-set-collisions.gpu.test.ts), though they
+   * held the same pairs and gave the same events. Each set is built again from its entries in order (the pair's key,
+   * then the words kept beside it), by the passes' own probing, so every pair is found as before; words beside an
+   * empty slot, which nothing reads, are zeroed. `sets`, `held`, `pending`: the contactSets, contactHeld and
+   * contactPending sections as read (null: none). Returns copies.
+   */
+  static canonicalSets(sets: Uint8Array, held: Uint8Array | null, pending: Uint8Array | null): { sets: Uint8Array; held: Uint8Array | null; pending: Uint8Array | null } {
+    const hash32 = (x0: number): number => {
+      let x = x0 >>> 0;
+      x = Math.imul(x ^ (x >>> 16), 0x7feb352d) >>> 0;
+      x = Math.imul(x ^ (x >>> 15), 0x846ca68b) >>> 0;
+      return (x ^ (x >>> 16)) >>> 0;
+    };
+    const table = new Uint32Array(sets.slice().buffer);
+    const setSlots = (table.length - HEAD_WORDS) / 4;
+    const mask = setSlots - 1;
+    // One set of `words` words a slot (the first two the key: a + 1, b) at `at`, with `extra` words a slot beside it
+    const rebuild = (u: Uint32Array, at: number, words: number, beside: Uint32Array | null, besideAt: number, extra: number) => {
+      const entries: number[][] = [];
+      for (let h = 0; h < setSlots; h++) {
+        if (u[at + h * words] === 0) continue;
+        entries.push([...u.subarray(at + h * words, at + (h + 1) * words), ...(beside ? beside.subarray(besideAt + h * extra, besideAt + (h + 1) * extra) : [])]);
+      }
+      entries.sort((x, y) => {
+        for (let w = 0; w < x.length; w++) if (x[w] !== y[w]) return x[w] - y[w];
+        return 0;
+      });
+      u.fill(0, at, at + setSlots * words);
+      beside?.fill(0, besideAt, besideAt + setSlots * extra);
+      for (const e of entries) {
+        let h = hash32((Math.imul(e[0] - 1, 0x9e3779b1) ^ hash32(e[1])) >>> 0) & mask;
+        while (u[at + h * words] !== 0) h = (h + 1) & mask;
+        u.set(e.slice(0, words), at + h * words);
+        beside?.set(e.slice(words), besideAt + h * extra);
+      }
+    };
+    const slots = held ? new Uint32Array(held.slice().buffer) : null;
+    const pend = pending ? new Uint32Array(pending.slice().buffer) : null;
+    for (const base of [0, setSlots]) {
+      rebuild(table, HEAD_WORDS + 2 * base, 2, slots, 2 * base, 2);
+      if (pend) rebuild(pend, PENDING_WORDS * base, PENDING_WORDS, null, 0, 0);
+    }
+    return { sets: new Uint8Array(table.buffer), held: slots && new Uint8Array(slots.buffer), pending: pend && new Uint8Array(pend.buffer) };
   }
 
   /** @internal Which set is this step's (World.save, World.restore). */
