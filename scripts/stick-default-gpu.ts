@@ -71,6 +71,16 @@
 //            Predicted: the option's RMS horizontal move is below the default's at all four marks, by under 2× (the
 //            reference at 10 iterations: 7.85 against 9.53 mm at 600); both are at rest from 600 (their RMS changes
 //            under 0.1 mm over 600-1,800, no brick moving over 1 mm).
+//
+// Added 2026-12-06 after `pyramid` ran (the prediction MISSED: the option's RMS is 9.37 mm against the default's 8.74
+// at 600, its largest 53.07 against 25.80, with 23 bricks over 10 mm against 33), before `brick` ran:
+//   brick    the option's largest is one figure. Both rules again, every step to 600: for the brick that ends
+//            furthest from built under the option, its height when built (its row), the steps at which its horizontal
+//            move first passes 5, 10, 25 and 50 mm under each rule, and its move at 600 under each; and each rule's
+//            RMS and largest without that one brick, and the five largest bricks' moves.
+//            Predicted: it is one brick in the top three rows (built over 12 m up), moved within 30 steps during its
+//            own landing (a slide as it lands, before step 200), not a creep; without it the option's RMS at 600 is
+//            below the default's (also without that brick) and its largest within 20% of the default's.
 
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
 import { buildCompounds, COUNTS as COMPOUND_COUNTS, pileLayout as compoundLayout, worldOptions as compoundOptions } from '../examples/compounds-scene.ts';
@@ -574,6 +584,31 @@ if (parts.includes('pyramid')) {
       }
     }
     r.destroy();
+  }
+}
+
+if (parts.includes('brick')) {
+  const make = lists.find((l) => l.name === 'playground: Pyramid')!.make;
+  const tracks: { h: number[][]; z: number[] }[] = [];
+  for (const on of [false, true]) {
+    const r = await make(on);
+    const built = (await snap(r)).bodies;
+    const h: number[][] = [];
+    for (let n = 1; n <= 600; n++) {
+      await r.step(n);
+      if (n % 10 === 0) await r.settle();
+      const b = (await snap(r)).bodies;
+      h.push(Array.from({ length: count(b) }, (_, i) => (b[i * BODY_FLOATS + B_SIZE + 3] > 0 ? Math.hypot(b[i * BODY_FLOATS] - built[i * BODY_FLOATS], b[i * BODY_FLOATS + 1] - built[i * BODY_FLOATS + 1]) : 0)));
+    }
+    tracks.push({ h, z: Array.from({ length: count(built) }, (_, i) => built[i * BODY_FLOATS + 2]) });
+    r.destroy();
+  }
+  const end = tracks[1].h[599], worst = end.indexOf(Math.max(...end));
+  const first = (t: number[][], x: number) => { const k = t.findIndex((row) => row[worst] > x); return k < 0 ? 'never' : String(k + 1); };
+  console.log(`brick: slot ${worst}, built at height ${f(tracks[1].z[worst], 2)} m; passes 5 / 10 / 25 / 50 mm at steps: default ${[0.005, 0.01, 0.025, 0.05].map((x) => first(tracks[0].h, x)).join(' / ')}, stickByForce ${[0.005, 0.01, 0.025, 0.05].map((x) => first(tracks[1].h, x)).join(' / ')}; at 600: default ${mm(tracks[0].h[599][worst], 2)} mm, stickByForce ${mm(end[worst], 2)} mm`);
+  for (const [k, t] of tracks.entries()) {
+    const e = t.h[599].filter((_, i) => i !== worst && t.h[599][i] > 0), top = t.h[599].map((x, i) => ({ x, i })).sort((a, b) => b.x - a.x).slice(0, 5);
+    console.log(`brick, ${k ? 'stickByForce' : 'default'}, without slot ${worst} at 600: RMS ${mm(Math.sqrt(e.reduce((a, x) => a + x * x, 0) / e.length), 2)} mm, largest ${mm(Math.max(...e), 2)}; the five largest: ${top.map((o) => `slot ${o.i} (built at ${f(t.z[o.i], 2)} m) ${mm(o.x, 2)}`).join(', ')}`);
   }
 }
 
