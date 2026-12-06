@@ -149,17 +149,29 @@ fn keyLess(a: vec2u, b: vec2u) -> bool {
 }
 
 /**
- * Sort each body's list (insertion sort: a body has a few dozen constraints at most). The
- * atomic fill leaves them in a different order each run, and the primal solve sums them in
- * list order: floating point then rounds differently, and a chaotic pile of bodies amplifies
- * that into a different outcome. Sorted, the same scene steps to the same bits every time.
+ * Sort each body's list. The atomic fill leaves it in a different order each run, and the primal
+ * solve sums a body's constraints in list order: floating point then rounds differently, and a
+ * chaotic pile of bodies amplifies that into a different outcome. Sorted, the same scene steps to
+ * the same bits every time.
+ *
+ * The order is the stable one by adjKey: constraints with equal keys keep the order the fill left
+ * them in. A list of up to SORT_SHORT constraints (every body but one in every shipped scene) is
+ * insertion-sorted, as every list was until 2026-12-06. That costs the square of the length, and a
+ * body touching hundreds of others (Brick Ring's ball: 736) held the whole step up
+ * (docs/FINDINGS.md 2026-12-06), so a longer list is cut into runs of SORT_RUN, each
+ * insertion-sorted, and the runs are merged pairwise, widths doubling: a stable merge, so the
+ * result is the insertion sort's for every list, ties included. A merge copies its right run out
+ * first; the room for that is the adjacency's fill counters, which nothing reads once the lists
+ * are filled (the host clears them before the next step's count). The first of them is the cursor
+ * the long lists claim their room with: every thread knows what the fill left in it (body 0's
+ * degree), so it needs no pass to reset it. A list that finds no room left (the long lists
+ * together hold more than twice the body capacity) is insertion-sorted whole, as before.
  */
-@compute @workgroup_size(64)
-fn sortAdjacency(@builtin(global_invocation_id) gid: vec3u) {
-  let b = gid.x;
-  if (b >= params.bodyCount) { return; }
-  let lo = atomicLoad(&adj[b]);
-  let hi = atomicLoad(&adj[b + 1u]);
+const SORT_SHORT = 32u;
+const SORT_RUN = 16u;
+
+/** Stable insertion sort of adj[list + lo .. list + hi), body b's keys. */
+fn sortRun(b: u32, lo: u32, hi: u32) {
   let list = params.adjListOffset;
   for (var i = lo + 1u; i < hi; i++) {
     let id = atomicLoad(&adj[list + i]);
@@ -173,6 +185,72 @@ fn sortAdjacency(@builtin(global_invocation_id) gid: vec3u) {
       j--;
     }
     atomicStore(&adj[list + j], id);
+  }
+}
+
+/**
+ * Stable merge of the sorted runs adj[list + lo .. list + mid) and adj[list + mid .. list + hi),
+ * both non-empty, through adj[room ..], which holds the right run meanwhile. From the back: of
+ * two equal keys the right run's goes last.
+ */
+fn mergeRuns(b: u32, lo: u32, mid: u32, hi: u32, room: u32) {
+  let list = params.adjListOffset;
+  for (var c = mid; c < hi; c++) { atomicStore(&adj[room + c - mid], atomicLoad(&adj[list + c])); }
+  var i = mid;       // one past the left run's last unplaced
+  var j = hi - mid;  // one past the right run's last unplaced, in the room
+  var k = hi;        // one past the next place to fill
+  var left = atomicLoad(&adj[list + i - 1u]);
+  var leftKey = adjKey(b, left);
+  var right = atomicLoad(&adj[room + j - 1u]);
+  var rightKey = adjKey(b, right);
+  loop {
+    k--;
+    if (keyLess(rightKey, leftKey)) {
+      atomicStore(&adj[list + k], left);
+      i--;
+      if (i <= lo) { break; }
+      left = atomicLoad(&adj[list + i - 1u]);
+      leftKey = adjKey(b, left);
+    } else {
+      atomicStore(&adj[list + k], right);
+      j--;
+      // What is left of the left run is in place
+      if (j == 0u) { return; }
+      right = atomicLoad(&adj[room + j - 1u]);
+      rightKey = adjKey(b, right);
+    }
+  }
+  loop {
+    if (j == 0u) { break; }
+    k--;
+    j--;
+    atomicStore(&adj[list + k], atomicLoad(&adj[room + j]));
+  }
+}
+
+@compute @workgroup_size(64)
+fn sortAdjacency(@builtin(global_invocation_id) gid: vec3u) {
+  let b = gid.x;
+  if (b >= params.bodyCount) { return; }
+  let lo = atomicLoad(&adj[b]);
+  let hi = atomicLoad(&adj[b + 1u]);
+  let n = hi - lo;
+  if (n <= SORT_SHORT) {
+    sortRun(b, lo, hi);
+    return;
+  }
+  // Room for the largest right run (at most half the list), claimed from the fill counters
+  let fill = params.adjFillOffset;
+  let need = n / 2u;
+  let at = atomicAdd(&adj[fill], need) - (atomicLoad(&adj[1]) - atomicLoad(&adj[0]));
+  if (at + need + 1u > params.adjListOffset - fill) {
+    sortRun(b, lo, hi);
+    return;
+  }
+  let room = fill + 1u + at;
+  for (var a = lo; a < hi; a += SORT_RUN) { sortRun(b, a, min(a + SORT_RUN, hi)); }
+  for (var w = SORT_RUN; w < n; w *= 2u) {
+    for (var a = lo; a + w < hi; a += 2u * w) { mergeRuns(b, a, a + w, min(a + 2u * w, hi), room); }
   }
 }
 

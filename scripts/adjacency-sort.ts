@@ -1,0 +1,300 @@
+// What the adjacency sort's long-list path buys and costs (STE-3768, 2026-12-06: sortAdjacency in
+// src/core/wgsl-topology.ts merges a list of more than 32 constraints instead of insertion-sorting it whole; a default
+// shader change, results unchanged). Headless Dawn on the M4 Max only; nothing here says anything about an M1 or a
+// GTX 1080. Nothing runs in a browser.
+//
+// Two kernels, in one process: "after" is the module as shipped; "before" is the same module with the sort's block put
+// back to origin/main's at 4c51811 (BEFORE below, word for word) and the topology pipelines compiled again from it.
+// The script checks the text it rebuilds: the 2D module rebuilt that way must have the sha256 of origin/main's 2D
+// topology module (MAIN_2D_SHA256, taken from `git show 4c51811:src/core/wgsl-topology.ts`).
+//
+// Parts:
+//   identical  Before against after, bit for bit: Brick Ring (110k), Brick Ring (28k) and Ragdolls on Cloth (24k)
+//              through createGpuSim3D at the playground's settings with `clashFallback: 'serial'` (the path that
+//              repeats), 600 steps, the body buffers compared word for word every 100 steps; the longest list of any
+//              body is printed (so it is known the long-list path ran).
+//   ring       Brick Ring (110k) and (28k) with `clashFallback: 'parallel'` (the default since #387, passed
+//              explicitly): 3 runs a kernel and its repeat, interleaved (before, after, before, after, ...), 600
+//              steps, the GPU awaited after every step. Per run: the median over steps 11-600, the steps over 1.5 and
+//              2 times it, the worst step, the means of steps 14-20, 21-30 and 385-410. The A/A is before's runs
+//              against each other. Then one profiled run a kernel (timestamp queries, every step): the adjacency
+//              phase on the steps where the ball holds at least 100 constraints, and its median.
+//   sweep      The benchmark cases (src/avbd3d/bench-cases.ts tiers small, paper and steady, and the deformable
+//              cases; `Brick gables 506k` is left out: three solvers of it at once) with `clashFallback: 'serial'` so
+//              the three solvers of a case stay in one state: A before, B after, A' before. Lockstep through the
+//              case's lead-in, then 5 rounds, each solver in turn, 3 batches of 20 steps with the queue drained before
+//              and after; the row is the median batch's ms a step. B/A counts only where A'/A is within 1%. The three
+//              body buffers are compared word for word at the end.
+//
+// Predictions and bounds, committed before the first run (2026-12-06). A miss is recorded with its date.
+//   B1 identical: no word differs at any checkpoint in any scene; Brick Ring 110k's longest list is over 700.
+//   B2 ring, Brick Ring 110k, profiled: on the steps where the ball holds at least 387 constraints the adjacency
+//      phase is 5-17 ms before and under 1.5 ms after; its median over steps 11-600 is within 5% of before's
+//      (0.33-0.39 ms on 2026-12-06).
+//   B3 ring, Brick Ring 110k: the medians of the two kernels agree within 1% (middle runs); the steps of 21-30 and
+//      385-410 over 1.5 times the median number 25-32 before and at most 3 after; the worst step is 36-42 ms before
+//      and 20-30 ms after (step 20, where the colouring rounds leave the ball pending: about 13 ms of colouring that
+//      this change does not touch).
+//   B4 ring, Brick Ring 28k (the ball holds up to 268 constraints): the medians agree within 2%; the worst step of
+//      11-30 is 7-8.5 ms before and under 6.5 ms after.
+//   B5 sweep: B/A is 0.99-1.01 on every case where the A/A counts, and no case reads over 1.02; the A/A counts on at
+//      least 12 of the 15 cases; no word differs between the three solvers of any case.
+//
+//   node --experimental-transform-types --no-warnings scripts/adjacency-sort.ts [parts] [runs]
+
+import { createHash } from 'node:crypto';
+import { execSync } from 'node:child_process';
+import { topologyWGSL } from '../src/avbd2d/gpu/wgsl-topology.ts';
+import { BENCH_CASES } from '../src/avbd3d/bench-cases.ts';
+import { DEFORMABLE_CASES } from '../src/avbd3d/bench-deformables.ts';
+import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
+import { type ClashFallback, GpuSolver3D, gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
+import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { allScenes3D } from '../src/avbd3d/sim.ts';
+import { C_CLASHES, COUNTER_WORDS, type StepProfile } from '../src/core/gpu-layout.ts';
+import { backendParams3D } from '../src/ui/viewer-ui.ts';
+import { device, skip } from '../tests-gpu/device.ts';
+
+if (skip || !device) {
+  console.log(`skipped: ${skip}`);
+  process.exit(0);
+}
+const gpu = device;
+const PARTS = (process.argv[2] || 'identical,ring,sweep').split(',');
+const RUNS = Number(process.argv[3] || 3);
+const STEPS = 600;
+
+/** The sort's block as origin/main had it at 4c51811, from its doc comment to the colouring's banner. */
+const BEFORE = `/**
+ * Sort each body's list (insertion sort: a body has a few dozen constraints at most). The
+ * atomic fill leaves them in a different order each run, and the primal solve sums them in
+ * list order: floating point then rounds differently, and a chaotic pile of bodies amplifies
+ * that into a different outcome. Sorted, the same scene steps to the same bits every time.
+ */
+@compute @workgroup_size(64)
+fn sortAdjacency(@builtin(global_invocation_id) gid: vec3u) {
+  let b = gid.x;
+  if (b >= params.bodyCount) { return; }
+  let lo = atomicLoad(&adj[b]);
+  let hi = atomicLoad(&adj[b + 1u]);
+  let list = params.adjListOffset;
+  for (var i = lo + 1u; i < hi; i++) {
+    let id = atomicLoad(&adj[list + i]);
+    let key = adjKey(b, id);
+    var j = i;
+    loop {
+      if (j <= lo) { break; }
+      let prev = atomicLoad(&adj[list + j - 1u]);
+      if (!keyLess(key, adjKey(b, prev))) { break; }
+      atomicStore(&adj[list + j], prev);
+      j--;
+    }
+    atomicStore(&adj[list + j], id);
+  }
+}
+
+`;
+const MAIN_2D_SHA256 = 'b3f46f20816cab1c7bff4424bedfc070ca87418dd8c8f76017b13f848a04e77e';
+const SORT_START = "/**\n * Sort each body's list.";
+const SORT_END = '// --- Colouring';
+/** A topology module with the sort's block put back to origin/main's. */
+function before(code: string): string {
+  const a = code.indexOf(SORT_START), z = code.indexOf(SORT_END);
+  if (a < 0 || z < a || code.indexOf(SORT_START, a + 1) >= 0) throw new Error('the topology module no longer holds the sort block as this script expects');
+  return code.slice(0, a) + BEFORE + code.slice(z);
+}
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+if (sha(before(topologyWGSL)) !== MAIN_2D_SHA256) throw new Error(`the rebuilt "before" 2D module is not origin/main's: sha256 ${sha(before(topologyWGSL))}`);
+
+type Kernel = 'before' | 'after';
+type Inner = {
+  topologyBase: string; topology: { recompile(code: string): void }; topologyCode(bending: boolean, aero: boolean, tet: boolean): string;
+  bending: boolean; aero: boolean; tet: boolean; bodyCount: number; bodies: { dynamic: boolean; sphere: boolean; size: ArrayLike<number> }[];
+  read(b: GPUBuffer, size: number, offset?: number): Promise<ArrayBuffer>; storage: { counterBuffer: GPUBuffer; adjBuffer: GPUBuffer; timing: unknown };
+  profileNextStep(cb: (p: StepProfile) => void): void;
+};
+/** Put a solver on the kernel before: its topology text, and the pipelines compiled from it (a later variant compiles from it too). */
+function useKernel(solver: GpuSolver3D, kernel: Kernel): void {
+  if (kernel === 'after') return;
+  const s = solver as unknown as Inner;
+  s.topologyBase = before(s.topologyBase);
+  s.topology.recompile(s.topologyCode(s.bending, s.aero, s.tet));
+}
+
+const load = () => { try { return execSync('uptime').toString().trim().replace(/.*load/, 'load'); } catch { return 'load averages unavailable'; } };
+const gpuJobs = () => { try { return Number(execSync("pgrep -f 'node.*(--test|bench|scripts/|tools/)' | wc -l").toString().trim()) - 1; } catch { return NaN; } };
+const f2 = (x: number) => x.toFixed(2);
+const f3 = (x: number) => x.toFixed(3);
+const median = (v: number[]) => (v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : NaN);
+const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
+const range = (v: number[], f: (x: number) => string = String) => (Math.min(...v) === Math.max(...v) ? f(v[0]) : `${f(Math.min(...v))}-${f(Math.max(...v))}`);
+/** Words differing between two body buffers. */
+function differing(a: Float32Array, b: Float32Array): number {
+  const x = new Uint32Array(a.buffer, a.byteOffset, a.length), y = new Uint32Array(b.buffer, b.byteOffset, b.length);
+  let n = x.length === y.length ? 0 : Math.abs(x.length - y.length);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) n++;
+  return n;
+}
+
+function makeSim(name: string, kernel: Kernel, clashFallback: ClashFallback) {
+  const scene = allScenes3D.find((s) => s.name === name);
+  if (!scene) throw new Error(`no playground scene named ${name}`);
+  const own = typeof scene.params === 'function' ? scene.params(scene.options ?? {}) : scene.params;
+  const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
+  const sim = createGpuSim3D(gpu, name, params, undefined, undefined, undefined, { clashFallback });
+  useKernel(sim.solver, kernel);
+  return { sim, s: sim.solver as unknown as Inner, params };
+}
+/** Each body's constraint-list length after a step: the longest, and the ball's (the largest dynamic sphere). */
+async function lists(s: Inner): Promise<{ most: number; ball: number }> {
+  const start = new Uint32Array(await s.read(s.storage.adjBuffer, (s.bodyCount + 1) * 4));
+  let most = 0, ball = -1;
+  for (let i = 0; i < s.bodyCount; i++) {
+    most = Math.max(most, start[i + 1] - start[i]);
+    if (s.bodies[i]?.dynamic && s.bodies[i].sphere && (ball < 0 || s.bodies[i].size[0] > s.bodies[ball].size[0])) ball = i;
+  }
+  return { most, ball: ball < 0 ? 0 : start[ball + 1] - start[ball] };
+}
+
+async function identical(): Promise<void> {
+  console.log(`\n## identical: before against after, clashFallback 'serial', ${STEPS} steps, body buffers compared every 100 (${load()}, other GPU jobs ${gpuJobs()})`);
+  for (const name of ['Brick Ring (110k)', 'Brick Ring (28k)', 'Ragdolls on Cloth (24k)']) {
+    const a = makeSim(name, 'before', 'serial'), b = makeSim(name, 'after', 'serial');
+    let most = 0, words = 0, checks = 0;
+    for (let n = 1; n <= STEPS; n++) {
+      for (const x of [a, b]) { Object.assign(x.sim.params, x.params); x.sim.step(); }
+      await gpu.queue.onSubmittedWorkDone();
+      most = Math.max(most, (await lists(b.s)).most);
+      if (n % 100 === 0) {
+        const [p, q] = [await a.sim.solver.readBodies(), await b.sim.solver.readBodies()];
+        words += differing(p, q);
+        checks++;
+      }
+    }
+    console.log(`${name}: ${b.s.bodyCount} body slots; longest list of any body over the run ${most}; words differing over ${checks} checkpoints: ${words}`);
+    a.sim.destroy();
+    b.sim.destroy();
+  }
+}
+
+interface Run { kernel: Kernel; ms: number[]; pending: number[]; med: number; load: string; jobs: number; adjacency?: number[]; ball?: number[] }
+async function ringRun(name: string, kernel: Kernel, profiled: boolean): Promise<Run> {
+  const at = load(), jobs = gpuJobs();
+  const { sim, s, params } = makeSim(name, kernel, 'parallel');
+  const ms: number[] = [], pending: number[] = [], adjacency: number[] = [], ball: number[] = [];
+  for (let n = 1; n <= STEPS; n++) {
+    let landed: Promise<StepProfile | undefined> = Promise.resolve(undefined);
+    let restore = () => {};
+    if (profiled && s.storage.timing) {
+      const own = s.profileNextStep;
+      let simCallback: ((p: StepProfile) => void) | null = null;
+      landed = new Promise((resolve) => {
+        s.profileNextStep.call(s, (p) => { simCallback?.(p); resolve(p); });
+        // The sim asks for its own profile every 30 steps: it would replace this one
+        (s as { profileNextStep: Inner['profileNextStep'] }).profileNextStep = (cb) => { simCallback = cb; };
+        setTimeout(() => resolve(undefined), 5000);
+      });
+      restore = () => { (s as { profileNextStep: Inner['profileNextStep'] }).profileNextStep = own; };
+    }
+    await gpu.queue.onSubmittedWorkDone();
+    const t = performance.now();
+    Object.assign(sim.params, params);
+    sim.step();
+    await gpu.queue.onSubmittedWorkDone();
+    ms.push(performance.now() - t);
+    restore();
+    pending.push(new Uint32Array(await s.read(s.storage.counterBuffer, COUNTER_WORDS * 4))[C_CLASHES]);
+    if (profiled) {
+      adjacency.push((await landed)?.adjacency ?? NaN);
+      ball.push((await lists(s)).ball);
+    }
+  }
+  sim.destroy();
+  return { kernel, ms, pending, med: median(ms.slice(10)), load: at, jobs, ...(profiled ? { adjacency, ball } : {}) };
+}
+const win = (r: Run, a: number, z: number) => r.ms.slice(a - 1, z);
+const over = (r: Run, k: number, a = 11, z = STEPS) => win(r, a, z).filter((x) => x > k * r.med).length;
+
+async function ring(): Promise<void> {
+  for (const name of ['Brick Ring (110k)', 'Brick Ring (28k)']) {
+    console.log(`\n## ring: ${name}, clashFallback 'parallel', ${RUNS} runs a kernel and its repeat, interleaved, ${STEPS} steps`);
+    const runs: Run[] = [];
+    for (let k = 0; k < 2 * RUNS; k++) {
+      for (const kernel of ['before', 'after'] as Kernel[]) {
+        const r = await ringRun(name, kernel, false);
+        runs.push(r);
+        const worst = Math.max(...win(r, 11, STEPS));
+        console.log(`${kernel} run ${k + 1} (${r.load}, other GPU jobs ${r.jobs}): median ${f2(r.med)} ms; steps 11-${STEPS} over 1.5× ${over(r, 1.5)}, 2× ${over(r, 2)}; in 21-30 and 385-410 over 1.5× ${over(r, 1.5, 21, 30) + over(r, 1.5, 385, 410)}; worst step ${11 + win(r, 11, STEPS).indexOf(worst)} ${f2(worst)} ms; worst of 11-30 ${f2(Math.max(...win(r, 11, 30)))} ms; means: steps 14-20 ${f2(mean(win(r, 14, 20)))}, 21-30 ${f2(mean(win(r, 21, 30)))}, 385-410 ${f2(mean(win(r, 385, 410)))} ms; pending steps after step 10: ${r.pending.slice(10).filter((p) => p > 0).length}`);
+      }
+    }
+    console.log(`\n### ${name}: summary (${2 * RUNS} runs a kernel)`);
+    for (const kernel of ['before', 'after'] as Kernel[]) {
+      const rs = runs.filter((r) => r.kernel === kernel);
+      console.log(`${kernel}: median ${range(rs.map((r) => r.med), f2)} ms (middle ${f2(median(rs.map((r) => r.med)))}; spread ${(100 * (Math.max(...rs.map((r) => r.med)) / Math.min(...rs.map((r) => r.med)) - 1)).toFixed(1)}%; first ${RUNS} against last ${RUNS}, middle runs: ${f3(median(rs.slice(RUNS).map((r) => r.med)) / median(rs.slice(0, RUNS).map((r) => r.med)))}); over 1.5× ${range(rs.map((r) => over(r, 1.5)))}, 2× ${range(rs.map((r) => over(r, 2)))}; in 21-30 and 385-410 over 1.5× ${range(rs.map((r) => over(r, 1.5, 21, 30) + over(r, 1.5, 385, 410)))}; worst step ${range(rs.map((r) => Math.max(...win(r, 11, STEPS))), f2)} ms; worst of 11-30 ${range(rs.map((r) => Math.max(...win(r, 11, 30))), f2)} ms; means: steps 14-20 ${range(rs.map((r) => mean(win(r, 14, 20))), f2)}, 21-30 ${range(rs.map((r) => mean(win(r, 21, 30))), f2)}, 385-410 ${range(rs.map((r) => mean(win(r, 385, 410))), f2)} ms`);
+    }
+    const mid = (k: Kernel) => median(runs.filter((r) => r.kernel === k).map((r) => r.med));
+    console.log(`after / before, middle runs' medians: ${f3(mid('after') / mid('before'))}`);
+    console.log(`\n### ${name}: profiled, one run a kernel (the adjacency phase from timestamp queries, ms)`);
+    for (const kernel of ['before', 'after'] as Kernel[]) {
+      const r = await ringRun(name, kernel, true);
+      const adj = r.adjacency!, ball = r.ball!;
+      const at = (lo: number, hi = Infinity) => adj.filter((x, i) => i >= 10 && ball[i] >= lo && ball[i] < hi && Number.isFinite(x));
+      const band = (lo: number, hi = Infinity) => (at(lo, hi).length ? `${at(lo, hi).length} steps, ${range(at(lo, hi), f2)} (mean ${f2(mean(at(lo, hi)))})` : 'no step');
+      console.log(`${kernel} (${r.load}, other GPU jobs ${r.jobs}): profiles landed ${adj.filter(Number.isFinite).length} of ${STEPS}; adjacency median over steps 11-${STEPS} ${f3(median(adj.slice(10).filter(Number.isFinite)))}; the ball's most constraints ${Math.max(...ball)}; by the ball's constraints: under 33: ${band(0, 33)}; 33-99: ${band(33, 100)}; 100-386: ${band(100, 387)}; 387 and over: ${band(387)}`);
+      console.log(`  step:constraints:adjacency ms ${[13, 15, 17, 19, 21, 23, 25, 30, 100, 390, 395, 400, 405, 413].map((n) => `${n}:${ball[n - 1]}:${f2(adj[n - 1])}`).join(' ')}`);
+    }
+  }
+}
+
+async function sweep(): Promise<void> {
+  const ROUNDS = 5, BATCHES = 3, PER = 20;
+  console.log(`\n## sweep: A before, B after, A' before; clashFallback 'serial'; ${ROUNDS} rounds of ${BATCHES} batches of ${PER} steps a solver after the case's lead-in`);
+  console.log("| case | bodies | A ms/step | B ms/step | B/A | A'/A | counts | words differing A/B, A/A' | longest list | load |");
+  console.log('|---|---|---|---|---|---|---|---|---|---|');
+  for (const c of [...BENCH_CASES, ...DEFORMABLE_CASES]) {
+    if (c.tier === 'large') continue;
+    const solvers = (['before', 'after', 'before'] as Kernel[]).map((kernel) => {
+      const ref = new Solver();
+      c.build(ref);
+      ref.iterations = c.iterations;
+      const particles = ref.bodies.filter((b) => b.particle).length;
+      const solver = new GpuSolver3D(gpu, ref, { clashFallback: 'serial', ...(particles ? { maxParticles: particles } : { bodyCapacity: ref.bodies.length + 16 }) });
+      useKernel(solver, kernel);
+      return solver;
+    });
+    try {
+      // Lockstep through the lead-in, each solver adapting from its own counters as measureCase does
+      for (let i = 0; i < c.lead; i++) {
+        for (const s of solvers) s.step();
+        if (i % 30 === 29) for (const s of solvers) s.adapt(await s.readCounters());
+      }
+      await gpu.queue.onSubmittedWorkDone();
+      const samples: number[][] = solvers.map(() => []);
+      for (let r = 0; r < ROUNDS; r++) {
+        for (const [k, s] of solvers.entries()) {
+          for (let b = 0; b < BATCHES; b++) {
+            await gpu.queue.onSubmittedWorkDone();
+            const t = performance.now();
+            for (let i = 0; i < PER; i++) s.step();
+            await gpu.queue.onSubmittedWorkDone();
+            samples[k].push((performance.now() - t) / PER);
+          }
+        }
+      }
+      const [a, b, a2] = samples.map(median);
+      const [p, q, p2] = [await solvers[0].readBodies(), await solvers[1].readBodies(), await solvers[2].readBodies()];
+      const most = (await lists(solvers[1] as unknown as Inner)).most;
+      const aa = a2 / a;
+      console.log(`| ${c.name} | ${solvers[0].bodyCount} | ${f3(a)} | ${f3(b)} | ${f3(b / a)} | ${f3(aa)} | ${Math.abs(aa - 1) <= 0.01 ? 'yes' : 'no'} | ${differing(p, q)}, ${differing(p, p2)} | ${most} | ${load().replace('load averages: ', '')} |`);
+    } finally {
+      for (const s of solvers) s.destroy();
+    }
+  }
+}
+
+console.log(`M4 Max, headless Dawn; ${load()}, other GPU jobs ${gpuJobs()}`);
+if (PARTS.includes('identical')) await identical();
+if (PARTS.includes('ring')) await ring();
+if (PARTS.includes('sweep')) await sweep();
+console.log(`\nend: ${load()}, other GPU jobs ${gpuJobs()}`);
+process.exit(0);
