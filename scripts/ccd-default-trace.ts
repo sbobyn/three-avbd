@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -70,6 +70,13 @@
 //     M2 the sums of the energy rises differ by less than a factor of 2 between the arms.
 //     M3 at the default's largest rise more than half of the gain is the ball's (a deep overlap of the 84 kg ball
 //        being pushed out), not a pile body's.
+//
+// energy: follows `more`, where M2 missed: the default's energy rises summed to 160.3 J against 62.2 J in one run
+//   each, nearly all of it the 84 kg ball's (it is pushed up out of the pile it sank into). One run each says nothing
+//   about the spread, so: the same sum over 6 nudged runs of each arm (the ball's start moved 1..6 µm along x).
+//   Prediction (stated before the first run, 2026-12-06):
+//     E1 the two arms' ranges overlap: the default's smallest sum is below `ccd: false`'s largest. If every default
+//        sum is above every `ccd: false` sum, the default adds energy to this scene and that is a finding to chase.
 
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
 import { B_ANGVEL, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -274,7 +281,13 @@ async function more() {
     }
     console.log(`${name}: runs with a body past ${layout.half} m: ${runs} of 40${found.length ? `\n  ${found.join('\n  ')}` : ''}`);
   }
-  for (const [name, extra] of arms) {
+  for (const [name, extra] of arms) console.log(`${name}: ${(await energyRun(extra, 0)).text}`);
+}
+
+/** One run read every step from the shot: the one-step rises of the pile's and ball's energy after the ball's first contact. */
+async function energyRun(extra: Partial<WorldOptions>, nudge: number): Promise<{ sum: number; over: number; text: string }> {
+  const count = COUNTS.min, layout = scaleLayout(count);
+  {
     const world = await World.create({ device: gpu, ...scaleOptions(layout), ...extra });
     try {
       const scene = buildScale(world, count);
@@ -291,7 +304,7 @@ async function more() {
       };
       let sum = 0, over = 0, top = { step: 0, rise: 0, of: 0, text: '' };
       for (let step = 1; step <= SETTLE + AFTER; step++) {
-        if (step === SETTLE + 1) ball = scene.fire([0, layout.wallHeight + 6, layout.half * 0.7], [0, layout.latticeHeight * 0.25, 0]);
+        if (step === SETTLE + 1) ball = scene.fire([nudge, layout.wallHeight + 6, layout.half * 0.7], [0, layout.latticeHeight * 0.25, 0]);
         world.step();
         if (step % AWAIT === 0) await gpu.queue.onSubmittedWorkDone();
         if (step <= SETTLE || !ball) continue;
@@ -315,14 +328,30 @@ async function more() {
         }
         previous = b;
       }
-      console.log(`${name}: one-step energy rises after the ball's first contact sum to ${f(sum, 1)} J; ${over} steps rise by more than 0.5%; the largest ${f(top.rise, 2)} J of ${f(top.of, 1)} J at step ${top.step}: ${top.text}`);
+      return { sum, over, text: `one-step energy rises after the ball's first contact sum to ${f(sum, 1)} J; ${over} steps rise by more than 0.5%; the largest ${f(top.rise, 2)} J of ${f(top.of, 1)} J at step ${top.step}: ${top.text}` };
     } finally {
       world.destroy();
     }
   }
 }
 
+// ---- energy -----------------------------------------------------------------------------------------------------------
+
+async function energy() {
+  console.log('\n== energy: the sum of the one-step energy rises, 6 nudged runs of each arm (1..6 µm)');
+  for (const [name, extra] of [['ccd: false', { ccd: false }], ['the default', {}]] as [string, Partial<WorldOptions>][]) {
+    const sums: number[] = [], overs: number[] = [];
+    for (let k = 1; k <= 6; k++) {
+      const r = await energyRun(extra, k * 1e-6);
+      sums.push(r.sum);
+      overs.push(r.over);
+    }
+    console.log(`${name}: sums ${sums.map((v) => f(v, 1)).join(', ')} J; steps rising by more than 0.5%: ${overs.join(', ')}`);
+  }
+}
+
 if (want('scale')) await scale();
 if (want('more')) await more();
+if (want('energy')) await energy();
 if (want('kick')) await kick();
 process.exit(0);
