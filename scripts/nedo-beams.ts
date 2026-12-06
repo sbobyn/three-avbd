@@ -30,7 +30,7 @@ const ITERATIONS = Number(take('--iterations') ?? WORLD.iterations);
 const damping = Number(take('--damping') ?? DAMPING);
 const SECONDS = Number(take('--seconds') ?? 2);
 const restAt = args.indexOf('--start-at-rest');
-/** Leave the solver's start-at-rest rule on (the World's default; the scene turns it off: its header says why). */
+/** Start particles at rest too (the World's default; the scene keeps the rule for rigid bodies only: its header says why). */
 const START_AT_REST_ON = restAt >= 0 && args.splice(restAt, 1).length > 0;
 const counts = (args[0] ?? '1').split(',').map(Number);
 const beside = (() => {
@@ -43,8 +43,8 @@ const beside = (() => {
 const median = (xs: number[]) => xs.slice().sort((a, b) => a - b)[xs.length >> 1] ?? Number.NaN;
 const rows = [];
 for (const N of counts) {
-  const world = await World.create({ device: gpu, ...worldOptions(N, { dt: 1 / HZ, iterations: ITERATIONS }) });
-  const scene = buildNedoBeams(world, N, ratio, { damping, startAtRest: START_AT_REST_ON });
+  const world = await World.create({ device: gpu, ...worldOptions(N, { dt: 1 / HZ, iterations: ITERATIONS, ...(START_AT_REST_ON ? { startAtRest: true } : {}) }) });
+  const scene = buildNedoBeams(world, N, ratio, { damping });
   const { mass, stiffness } = scene.pairs[0];
   const stepsPerFrame = Math.max(1, Math.round(HZ / 60));
   const frames = Math.round(SECONDS * 60);

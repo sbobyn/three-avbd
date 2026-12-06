@@ -258,6 +258,17 @@ export interface WorldOptions {
    */
   startAtRestMovingSupport?: boolean;
   /**
+   * Opt-in, default true: what the World did (STE-3773, 2026-12-06; absent or true: the World compiles exactly what it
+   * did). The rest start: a dynamic body or particle slower than 0.1 m/s starts each step's solve from where it was
+   * rather than from where its velocity and gravity would carry it, which keeps tall rigid stacks from pumping at
+   * few iterations. It also holds a soft body up: a tet body or stiff cloth released from rest creeps down instead of
+   * falling or sagging (docs/FINDINGS.md 2026-12-06 "Start at rest holds a soft body up"). `'rigid'` keeps the rule
+   * for rigid bodies and never applies it to particles (GpuSolverOptions.startAtRestRigidOnly; only the warm start is
+   * compiled anew); `false` turns it off for everything (`world.solver.params.startAtRest`, no shader change).
+   * Measured on an M4 Max only; docs/API.md "Start at rest".
+   */
+  startAtRest?: boolean | 'rigid';
+  /**
    * Opt-in, default false (STE-3757, 2026-12-05; absent or false: the World draws exactly what it did). BodyMesh then
    * draws each body at a blend of where it was at the start of the last step and where it is now, at `world.alpha`,
    * the share of a step `update` has carried over, so a World stepped below the display rate moves smoothly on screen.
@@ -1914,6 +1925,7 @@ export class World {
       ...(options.stickByForce ? { stickByForce: true } : {}),
       ...(options.stickSlipLimit !== undefined ? { stickSlipLimit: options.stickSlipLimit } : {}),
       ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
+      ...(options.startAtRest === 'rigid' ? { startAtRestRigidOnly: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
@@ -1933,6 +1945,7 @@ export class World {
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
     if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
+    if (options.startAtRest === false) this.solver.params.startAtRest = false;
     if (options.ccd) this.setCcd(options.ccd === true ? true : options.ccd.minSpeed);
     if (options.particleIterations !== undefined) this.solver.particleIterations = options.particleIterations;
     this.gravity = options.gravity ?? [0, -9.81, 0];
@@ -2062,6 +2075,7 @@ export class World {
     if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new TypeError(`World.create: stickByForce must be true or false, not ${String(options.stickByForce)}`);
     if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
     if (options.stickSlipLimit !== undefined && !options.stickByForce) throw new TypeError('World.create: stickSlipLimit needs stickByForce');
+    if (options.startAtRest !== undefined && typeof options.startAtRest !== 'boolean' && options.startAtRest !== 'rigid') throw new TypeError(`World.create: startAtRest must be true, false or 'rigid', not ${String(options.startAtRest)}`);
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
