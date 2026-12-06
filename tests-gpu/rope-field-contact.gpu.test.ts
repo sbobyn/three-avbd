@@ -33,6 +33,14 @@
 // Stated after that run and before its own first run (2026-12-06):
 // C4. The ropes C3 held for (radius 25 mm, contact on: the page's "thick ropes" switch) at every preset, 2.5 s with
 //     the bar sweeping and two balls: every particle finite and no overflow.
+//
+// C4's first run, 2026-12-06: held at every preset (overflow 0, finite). It is weak for the largest counts: after
+// 2.5 s the bar has only reached the edge of 4,096 ropes (434 pairs there against 4,577 at 256 ropes).
+//
+// Stated after that and before its own first run (2026-12-06):
+// C5. The largest count (4,096 ropes, 131,072 segments), thick ropes with contact, one whole crossing of the bar
+//     with three balls thrown, read every 12 steps: every particle finite, none lost, no overflow, the longest
+//     rope's stretch at most 6%. Pairs, colours and the wall time a step over the crossing are printed.
 
 import assert from 'node:assert/strict';
 import { buildRopeField, COUNTS, crossingSeconds, FIELD, particleAt, pinAt, PRESETS, ROPE, ROPE_LENGTH, ROPE_PARTICLES, type RopeField, THICK, worldOptions } from '../examples/rope-field-scene.ts';
@@ -216,5 +224,54 @@ gpuTest('rope field contact: step time, pairs and colours at every preset with r
       }
     }
     console.log(`rope field contact ${fmt(count)} ropes (${fmt(count * ROPE.segments)} segments): ${line.join('; ')}`);
+  }
+});
+
+gpuTest(`rope field contact: ${fmt(COUNTS.max)} thick ropes with rope-on-rope contact through one whole crossing of the bar and three balls (C5)`, async (device) => {
+  const world = await World.create({ device, ...worldOptions(COUNTS.max) });
+  try {
+    const field = buildRopeField(world, COUNTS.max, THICK);
+    const { layout, set } = field;
+    const second = Math.round(1 / world.dt);
+    const crossing = Math.round(crossingSeconds(layout) / world.dt);
+    const throws = [1, 3, 5].map((t) => Math.round(t * second));
+    let finite = true, lost = 0, stretch = 0, pairs = 0, manifolds = 0, colors = 0, overflow = 0;
+    field.sweeping = true;
+    await device.queue.onSubmittedWorkDone();
+    const started = performance.now();
+    for (let step = 1; step <= crossing; step++) {
+      if (throws.includes(step)) assert.ok(field.throwBall(), 'room for a ball');
+      field.advance(world.dt);
+      world.step();
+      if (step % 12 !== 0 && step !== crossing) continue;
+      await world.read();
+      const p = set.positions;
+      for (let k = 0; k < layout.count; k++) {
+        let length = 0;
+        for (let i = 1; i < ROPE_PARTICLES; i++) {
+          const b = 3 * particleAt(k, i), a = b - 3;
+          length += Math.hypot(p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]);
+          if (!(Math.abs(p[b]) <= layout.half[0] + ROPE_LENGTH + 0.5 && Math.abs(p[b + 2]) <= layout.half[1] + ROPE_LENGTH + 0.5 && p[b + 1] >= -0.02 && p[b + 1] <= FIELD.top + ROPE_LENGTH + 0.1)) lost++;
+        }
+        if (!Number.isFinite(length)) finite = false;
+        stretch = Math.max(stretch, length / ROPE_LENGTH - 1);
+      }
+      if (step % 60 === 0) {
+        const c = await world.solver.readCounters();
+        pairs = Math.max(pairs, c.pairs);
+        manifolds = Math.max(manifolds, c.manifolds);
+        colors = Math.max(colors, c.colors);
+        overflow = Math.max(overflow, c.overflow);
+      }
+    }
+    const ms = (performance.now() - started) / crossing;
+    console.log(`rope field contact ${fmt(COUNTS.max)} thick ropes, one crossing (${(crossing * world.dt).toFixed(2)} s, ${crossing} steps) and 3 balls: finite ${finite}, lost ${lost}, stretch at most ${pct(stretch)}; at most ${fmt(pairs)} pairs, ${fmt(manifolds)} manifolds, ${colors} colours, overflow ${overflow}; ${ms.toFixed(2)} ms a step of wall time, a read every 12 steps included`);
+    assert.equal(world.error, null);
+    assert.ok(finite, 'finite');
+    assert.equal(lost, 0, 'none lost');
+    assert.equal(overflow, 0, 'overflow');
+    assert.ok(stretch <= 0.06, `stretch ${stretch}`);
+  } finally {
+    world.destroy();
   }
 });
