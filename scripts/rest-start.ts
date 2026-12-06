@@ -13,7 +13,8 @@
 //           particle and prop over the last half second), then the fast pull to 4 s (the props' largest and mean
 //           horizontal travel).
 //   flag    Four flags: 4 s without wind (the free edge's mean drop below where it started at 0.5, 1, 2 and 4 s, and
-//           the fastest particle at 4 s), then in the page's wind for 4 s (mean particle speed over the last second).
+//           the fastest particle at 4 s), then in the page's wind for 4 s (mean particle speed over the last second);
+//           and as the page starts them, in the wind from the first step (the same, and a corner's sideways move).
 //   jelly   The jelly pour, 64 cubes, each wave as the page pours it, to 4 s after the last: the heap's top, the mean
 //           and fastest particle speed over the last second, the cubes' mean height.
 //
@@ -186,7 +187,23 @@ async function flag(mode: Mode) {
     await steps(world, 360);
     let speed = 0, reads = 0;
     for (let k = 0; k < 12; k++) { await steps(world, 10); speed += stats([set]).speed; reads++; }
-    note({ part: 'flag', mode, flags: 4, particles: 4 * FLAG_PARTICLES, 'no wind: free edge drop m at 0.5, 1, 2, 4 s': drops, 'fastest m/s at 4 s': round(calm.fastest), 'wind 9 m/s: mean speed m/s over 3–4 s': round(speed / reads), finite: stats([set]).finite });
+    // The page's own start: the wind on from the first step
+    const page = await World.create({ device: gpu, ...flagOptions(4), startAtRest: mode });
+    let pageSpeed = 0, sway = 0;
+    try {
+      const windy = buildFlagField(page, 4);
+      const pageMap = windy.cloth.topology.renderToParticle;
+      const tip = pageMap[flagVertex(0, FLAG.nx - 1, 0)];
+      await page.read();
+      const z0 = windy.cloth.set.positions[3 * tip + 2];
+      await steps(page, 360);
+      for (let k = 0; k < 12; k++) {
+        await steps(page, 10);
+        pageSpeed += stats([windy.cloth.set]).speed / 12;
+        sway = Math.max(sway, Math.abs(windy.cloth.set.positions[3 * tip + 2] - z0));
+      }
+    } finally { page.destroy(); }
+    note({ part: 'flag', mode, 'wind 9 m/s from the first step: mean speed m/s over 3–4 s': round(pageSpeed), 'first flag\'s top corner, largest sideways move m over 3–4 s': round(sway), flags: 4, particles: 4 * FLAG_PARTICLES, 'no wind: free edge drop m at 0.5, 1, 2, 4 s': drops, 'fastest m/s at 4 s': round(calm.fastest), 'wind 9 m/s: mean speed m/s over 3–4 s': round(speed / reads), finite: stats([set]).finite });
   } finally { world.destroy(); }
 }
 
