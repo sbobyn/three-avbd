@@ -40,6 +40,38 @@
 //   B5 sweep: B/A is 0.99-1.01 on every case where the A/A counts, and no case reads over 1.02; the A/A counts on at
 //      least 12 of the 15 cases; no word differs between the three solvers of any case.
 //
+// First timed run (2026-12-06, 15:18-15:23, parts ring,sweep, under the workers' GPU lock; a CPU test run of another
+// worker landed on Brick Ring 110k's "after run 3" and "before run 4" (18-19 node test processes, medians 12.93 and
+// 12.00 ms): those two runs do not count. The printed load averages, 4-77, are the one-minute figure decaying after
+// it. The identical part ran earlier, not timed.)
+//   B1 held: no word differs at any of 6 checkpoints in the three scenes; Brick Ring 110k's longest list is 736.
+//   B2 The adjacency phase with the ball at 387 constraints or more: 4.52-15.27 ms before (42 steps, mean 9.87),
+//      1.31-2.82 ms after (43 steps, mean 1.98). MISSED (2026-12-06) on "under 1.5 ms after". The median over steps
+//      11-600 is 0.328 ms before and 0.262 ms after: MISSED (2026-12-06) on "within 5%", on the low side, from one
+//      run a kernel.
+//   B3 Steps of 21-30 and 385-410 over 1.5 times the median: 30-31 before, 1-2 after (5 runs that count each): held.
+//      Worst step 39.0-41.9 ms before and 26.9-28.0 ms after, step 20: held (one "before" run has a 52.8 ms step at
+//      584). The medians: 9.40-9.60 ms before, 9.39-9.88 ms after, middle runs 1.001, but neither kernel's runs agree
+//      within 1% (2.1% and 5.2%), so that ratio does not count.
+//   B4 Worst step of 11-30: 7.77-8.41 ms before, 5.51-5.67 ms after in five runs and 6.90 ms in one: MISSED
+//      (2026-12-06) on "under 6.5 ms" in that run. MISSED (2026-12-06) on the medians: after / before 1.063 (3.29-3.47
+//      ms before, 3.44-3.68 ms after, "after" the higher in 5 of 6 pairs). Under 'parallel' this scene's cost does not
+//      repeat (docs/FINDINGS.md 2026-12-06 "Quiet-GPU reruns": 3.15-3.70 ms from one state), and "before" differs
+//      from "after" in one more thing than the kernel: its topology pipelines are compiled a second time. So this run
+//      cannot say whether the kernel costs Brick Ring 28k anything. The `control` part below is for that.
+//   B5 held on the 14 cases whose A/A counts: B/A 0.992-1.004. Settled pile 32k's A/A is 1.013 and its three solvers
+//      differ from each other (924,031 words A against B, 924,101 A against A', the same kernel): that case does not
+//      repeat between two solvers on origin/main's kernel, so it is no evidence either way. MISSED (2026-12-06) on
+//      "no word differs in any case" for that case.
+//
+// Added after the first timed run: the `control` part. Brick Ring (28k) and (110k) with `clashFallback: 'serial'`
+// (the path that repeats: its A/A was 0.6-0.9% on 2026-12-06) and Brick Ring (28k) with 'parallel', three arms, 4 runs
+// each, interleaved: before; after; and "again", the shipped kernel with its topology pipelines compiled a second time
+// from their own text, as "before"'s are (the control for the recompile). Predictions, committed before it runs:
+//   B6 'serial', both scenes: each arm's 4 medians agree within 1%; after / before and again / before of the middle
+//      runs are 0.99-1.01. So the kernel costs a step without a long list nothing, and the 1.063 was not the kernel.
+//   B7 Brick Ring 28k 'parallel': no arm's 4 medians agree within 1%, and the three arms' ranges overlap.
+//
 //   node --experimental-transform-types --no-warnings scripts/adjacency-sort.ts [parts] [runs]
 
 import { createHash } from 'node:crypto';
@@ -106,7 +138,7 @@ function before(code: string): string {
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 if (sha(before(topologyWGSL)) !== MAIN_2D_SHA256) throw new Error(`the rebuilt "before" 2D module is not origin/main's: sha256 ${sha(before(topologyWGSL))}`);
 
-type Kernel = 'before' | 'after';
+type Kernel = 'before' | 'after' | 'again';
 type Inner = {
   topologyBase: string; topology: { recompile(code: string): void }; topologyCode(bending: boolean, aero: boolean, tet: boolean): string;
   bending: boolean; aero: boolean; tet: boolean; bodyCount: number; blockSlots: number; bodies: { dynamic: boolean; sphere: boolean; size: ArrayLike<number> }[];
@@ -117,7 +149,8 @@ type Inner = {
 function useKernel(solver: GpuSolver3D, kernel: Kernel): void {
   if (kernel === 'after') return;
   const s = solver as unknown as Inner;
-  s.topologyBase = before(s.topologyBase);
+  // 'again': the shipped text, compiled a second time as before's is
+  if (kernel === 'before') s.topologyBase = before(s.topologyBase);
   s.topology.recompile(s.topologyCode(s.bending, s.aero, s.tet));
 }
 
@@ -178,9 +211,9 @@ async function identical(): Promise<void> {
 }
 
 interface Run { kernel: Kernel; ms: number[]; pending: number[]; med: number; load: string; jobs: number; adjacency?: number[]; ball?: number[] }
-async function ringRun(name: string, kernel: Kernel, profiled: boolean): Promise<Run> {
+async function ringRun(name: string, kernel: Kernel, profiled: boolean, clashFallback: ClashFallback = 'parallel'): Promise<Run> {
   const at = load(), jobs = gpuJobs();
-  const { sim, s, params } = makeSim(name, kernel, 'parallel');
+  const { sim, s, params } = makeSim(name, kernel, clashFallback);
   const ms: number[] = [], pending: number[] = [], adjacency: number[] = [], ball: number[] = [];
   for (let n = 1; n <= STEPS; n++) {
     let landed: Promise<StepProfile | undefined> = Promise.resolve(undefined);
@@ -246,6 +279,24 @@ async function ring(): Promise<void> {
   }
 }
 
+async function control(): Promise<void> {
+  const ARMS: Kernel[] = ['before', 'after', 'again'];
+  for (const [name, clashFallback] of [['Brick Ring (28k)', 'serial'], ['Brick Ring (110k)', 'serial'], ['Brick Ring (28k)', 'parallel']] as [string, ClashFallback][]) {
+    console.log(`\n## control: ${name}, clashFallback '${clashFallback}', 4 runs an arm, interleaved, ${STEPS} steps`);
+    const runs: Run[] = [];
+    for (let k = 0; k < 4; k++) {
+      for (const kernel of ARMS) {
+        const r = await ringRun(name, kernel, false, clashFallback);
+        runs.push(r);
+        console.log(`${kernel} run ${k + 1} (${r.load}, other GPU jobs ${r.jobs}): median ${f3(r.med)} ms; over steps 11-100 ${f3(median(win(r, 11, 100)))}, 101-300 ${f3(median(win(r, 101, 300)))}, 301-${STEPS} ${f3(median(win(r, 301, STEPS)))} ms; worst of 11-30 ${f2(Math.max(...win(r, 11, 30)))} ms; pending steps after step 10: ${r.pending.slice(10).filter((p) => p > 0).length}`);
+      }
+    }
+    const meds = (k: Kernel) => runs.filter((r) => r.kernel === k).map((r) => r.med);
+    for (const kernel of ARMS) console.log(`${kernel}: median ${range(meds(kernel), f3)} ms (middle ${f3(median(meds(kernel)))}; spread ${(100 * (Math.max(...meds(kernel)) / Math.min(...meds(kernel)) - 1)).toFixed(1)}%)`);
+    console.log(`middle runs: after / before ${f3(median(meds('after')) / median(meds('before')))}; again / before ${f3(median(meds('again')) / median(meds('before')))}; again / after ${f3(median(meds('again')) / median(meds('after')))}`);
+  }
+}
+
 async function sweep(): Promise<void> {
   const ROUNDS = 5, BATCHES = 3, PER = 20;
   console.log(`\n## sweep: A before, B after, A' before; clashFallback 'serial'; ${ROUNDS} rounds of ${BATCHES} batches of ${PER} steps a solver after the case's lead-in`);
@@ -296,5 +347,6 @@ console.log(`M4 Max, headless Dawn; ${load()}, other GPU jobs ${gpuJobs()}`);
 if (PARTS.includes('identical')) await identical();
 if (PARTS.includes('ring')) await ring();
 if (PARTS.includes('sweep')) await sweep();
+if (PARTS.includes('control')) await control();
 console.log(`\nend: ${load()}, other GPU jobs ${gpuJobs()}`);
 process.exit(0);
