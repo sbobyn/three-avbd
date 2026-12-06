@@ -160,6 +160,557 @@ also has, a nudge away) is to be fixed first, the page kept on `'serial'`, or th
   recorded poses and do not depend on it. The 2D solver (out of scope) has no serial path: bodies its colouring
   leaves clashing are solved with the rest of their colour and only counted (`src/avbd2d/gpu/wgsl-solve.ts:258`).
 
+## 2026-12-06 — `ccd` covers compounds: `ccdTurnCompounds` follows `ccd` unless set false (a default change); `ccd` off is unchanged byte for byte and bit for bit; one existing test pins the old default's turn module and fails, not edited (STE-3746)
+
+Source: `main` at `b63697c` plus the `ste-3746-ccd-includes-compounds` branch. The owner decided on 2026-12-06 that
+compounds are covered whenever `ccd` is on. `GpuSolverOptions.ccdTurnCompounds` now defaults to true (it has no effect
+until CCD is on), and `World` passes the option through only when it is set. **Roll back by reverting the commit or by
+passing `ccdTurnCompounds: false`.** No fixture, pin, hash or existing test was edited; `src/avbd*/ref/` is untouched.
+
+Headless Dawn on the M4 Max (`apple · metal-3`). **No timings were taken and there are no M1 or GTX 1080 figures.**
+The cost and the pours of the opt-in path are in the 2026-12-05 entry "CCD turn check for compounds"; nothing here
+measures them again.
+
+**What changes.**
+- A World or solver with `ccd` on and compounds: the turn check now pushes compounds too. Its trajectory changes.
+- A World with `ccd` on and no compounds: it compiles the compound turn text (one more read-only binding, the hull
+  buffer, six storage buffers) and steps bit for bit as before.
+- A World with `ccd` off, the library default: nothing. No turn module is made.
+- `ccd: true, ccdTurnCompounds: false`: what `ccd: true` was.
+
+**Checked** (statements committed in the branch's first commit before the first run; all held on the first run):
+- `tests/ccd-includes-compounds.test.ts`, on a recording fake device:
+  - with `ccd` off, the whole log (buffers, writes, modules, layouts, pipelines, bind groups, dispatches) is equal with
+    the option absent, true and false, and holds no turn module;
+  - with `ccd` on, absent compiles `makeCcdTurnWGSL(false, true)`, `false` compiles `makeCcdTurnWGSL(false)` (the text
+    whose hash `tests/ccd-turn-compounds-variant.test.ts` pins), and every other module is the same;
+  - `world.ccd = true` after creation takes the compound text too; `GpuSolver3D` has the same default.
+- `tests-gpu/ccd-includes-compounds.gpu.test.ts`:
+  - `ccd` off, a scene with two spinning L compounds: every body float equal every 10 steps over 120, with the option
+    absent, true and false;
+  - `ccd: true`: absent is bit for bit `ccdTurnCompounds: true`; `false` differs on that scene (the check fired); without
+    the compounds, `false` is bit for bit the default;
+  - `ccd: true` and a box, sphere and hull compound on a device limited to 8 storage buffers: no validation error.
+
+**The gate** (`env -u COLLAPSE_BUILDING pnpm check`): exit 1. CPU tests 1,439 of 1,440 passed, 1 failed, 0 skipped.
+`pnpm check` stops there, so the rest was run by hand: GPU tests 933 of 933 passed, 0 skipped; `vite build` and
+`build:lib` passed. Every existing GPU test that runs `ccd` with compounds holds its bounds under the new default.
+
+**The one failure, not edited (the lead rules).**
+- `tests/ccd-turn-compounds-variant.test.ts:77`, in "ccdTurnCompounds compiles the compound turn module with ccd on,
+  the default without it, and nothing with ccd off".
+- It pins default behaviour (which shader text `ccd: true` alone compiles), not a physics bound.
+- Old: a World with `{ ccd: true }` compiles `makeCcdTurnWGSL(false)`, the turn module without compounds.
+- New: it compiles `makeCcdTurnWGSL(false, true)`, the compound one. This is the default change itself.
+- The same file's other pins hold: the hash of the text without compounds (line 21), the undo of the insertions, and
+  no turn module with `ccd` off.
+- Proposed, not made: line 75 passes `{ ccd: true, ccdTurnCompounds: false }`, which keeps the pinned text; the new
+  default's text is asserted in `tests/ccd-includes-compounds.test.ts`.
+- **The lead's ruling (2026-12-06): authorised.** Line 75 now passes `ccdTurnCompounds: false`, with a dated
+  comment naming the old behaviour; its pin is unchanged. A new assertion beside it holds what `{ ccd: true }` alone
+  now compiles, `makeCcdTurnWGSL(false, true)`. The gate after merging `main` at `bc7666e` is in the PR.
+
+**Scripts.**
+- Three scripts compare `ccd` with and without the path through `...(turn ? { ccdTurnCompounds: true } : {})`. Their
+  "without" arm would have become the path. They now pass `ccdTurnCompounds: turn`, so both arms are what they were:
+  `scripts/ccd-cost.ts` (two Worlds), `scripts/landing-probe.ts`, `scripts/spin-probe.ts` (two). Not rerun.
+- Eight more scripts run compounds with `ccd` on and no `ccdTurnCompounds`, as a record of dated measurements:
+  `columns-acceptance`, `pour-drift-probe`, `pour-unrest-probe`, `compound-trace`, `heightfield-gaps`, `colour-cap`,
+  `exact-spin-contacts`, `deep-contacts`. Run again, their `ccd` arms would include the compound turn check and no
+  longer reproduce their recorded figures (`pour-drift-probe` checks one, 81.98 J at step 2,095, and would stop).
+  They are not changed here.
+
+**Not done.** No cost or pour was measured under the new default beyond the tests above. Not seen in a browser.
+
+## 2026-12-06 — The compounds page runs `stepStartArms` and `stickByForce`: over 40 s the pour of 2,000 loses none, its largest spin is 6.7 rad/s against 28.4, and 566 compounds still move more than 1 mm in the last 10 s against 1,872; it is not at rest (STE-3765)
+
+Source: `main` at `b63697c` plus the `ste-3765-compounds-page-options` branch. The page (`examples/compounds.ts`)
+passes `PAGE_OPTIONS` (`examples/compounds-scene.ts`) to `World.create`; `?stepStartArms=0` or `?stickByForce=0` in
+the address turns one off. `worldOptions` is unchanged, so `tests-gpu/compounds-page.gpu.test.ts` runs what it ran. No
+library default, fixture, pin or existing bound was touched. Approved by the owner on 2026-12-06.
+
+Headless Dawn on the M4 Max (`apple · metal-3`), one run: poses and velocities, no timings. **No M1 or GTX 1080
+figures. The page was not seen in a browser.**
+
+**The test** (`tests-gpu/compounds-page-options.gpu.test.ts`): the page's start, 2,000 compounds, 2,400 steps at
+1/60, with the page's options and with neither. Bodies are read every 10 steps. The four bounds were committed
+(`4761a56`) before the first run.
+
+| | Without | With both |
+|---|---|---|
+| Lost (a part more than 0.2 m under the ground, off the terrain or non-finite) | 0 | 0 |
+| Largest angular speed at any read from step 600 | 28.41 rad/s (step 1,780, table 375) | 6.66 rad/s (step 760, jack 1841) |
+| Moved more than 1 mm over steps 1,800–2,400 | 1,872 | 566 |
+| More than 10 mm | 516 | 56 |
+| More than 100 mm (largest) | 9 (949.8 mm) | 3 (273.9 mm) |
+| Faster than 0.5 m/s at the end | 0 | 0 |
+| Overflowing steps (held) | 8 (8) | 7 (7) |
+
+- **Bound 1, none lost with the options: held** (0).
+- **Bound 2, largest angular speed at most 15 rad/s and below the run without: held** (6.66 against 28.41).
+- **Bound 3, at most half as many moving more than 1 mm in the last 600 steps: held** (566 of 1,872, 30%).
+- **Bound 4, every overflowing step held, both runs: held.**
+- The run without the options reproduces the earlier entries' window (1,872, 516, 9, 949.8 mm) and their spin event
+  (a table at step ~1,776–1,780).
+
+**What this does not show.**
+- The pour is not at rest with the options: 566 compounds still move more than 1 mm per 10 s and 3 more than 100 mm.
+- One run, one seed, read every 10 steps: a spin shorter than 10 steps between reads would not be seen.
+- No cost was measured here. `stickByForce` measured 0.986–1.014 of the default on this pour (entry below); the two
+  together were not timed.
+- The test adds about 105 s to the GPU suite on this machine (two Worlds of 2,400 steps, wall clock, shared GPU).
+
+## 2026-12-06 — Brick Ring's slow steps with nothing pending are the adjacency sort of the ball's constraint list: 0.4 ms on a normal step, 15-17 ms while the ball touches 400-736 bricks; the colouring rounds and the cap cost about 0.2 ms, and storage never grew (STE-3768, measurement only, no solver change)
+
+Source: branch `ste-3768-slow-quiet-steps` from `main` at `8a6fa99`: `scripts/slow-quiet-steps.ts` only (no `src/` or
+test change). Predictions were committed in the script header before each run (`67b604b` first run, `853f76d` second);
+misses are marked below. Headless Dawn, **M4 Max only**; nothing here says anything about an M1 or a GTX 1080, and
+nothing was run in a browser.
+
+**Load.** First run: 2.2-4.4 through Brick Ring 110k's base and profiled runs, no other GPU test process at the base
+runs' start. Another worker's GPU script started three minutes in and ran through everything after; the load averages
+then reached 9-10, and 28-84 with other workers' GPU test suites during the second run. **What counts:** the counters
+(constraints, pending bodies, cap and rounds paths, capacities) and Brick Ring 110k's base and profiled timings of the
+first run (A/A 0.7-0.8% a build). **What does not:** every step time of the second run, and the first run's overrides,
+dose and Brick Ring 28k. Brick Ring 110k's median was 11.2-11.4 ms here against 9.2-9.4 ms on 2026-12-05; not explained.
+
+**What was asked.** The entry below left three things open: (1) with `clashFallback: 'parallel'`, Brick Ring 110k's
+steps 14-20 still cost 19-41 ms; (2) in both builds steps 21-27 and about 391-405 run at 2-3 times the median with no
+pending bodies; (3) Brick Ring 28k's median is 5-9% higher with parallel in steps 301-600. The lead's guess, to be
+tested: after a readback reporting clashes `adaptColors` doubles the Jones-Plassmann rounds and grows the cap, and the
+following steps pay for the rounds and the empty colours; storage growth may account for others.
+
+**Method.** Each scene through `createGpuSim3D` at the playground's settings, 600 steps, the GPU awaited after every
+step. Per step: the cap, rounds and capacities it ran with, wall time, then the counters read raw. Profiled runs also
+take the solver's timestamp-query split of every step (`profileNextStep`: collision, adjacency, colouring, solve;
+"rest" is wall time less the profile's total). Timestamp queries work under headless Dawn: 600 of 600 profiles landed.
+The second run reads the adjacency's head after every step (each body's constraint-list length) and the ball's colour
+word, and runs the scene with its ball parked 1 km off the slab (script-only). "Median" is the run's own over steps
+11-600; "slow" is over 1.5 times it; "excess" is time over the median.
+
+**The split** (first run, Brick Ring 110k, profiled; excess summed over the window's slow steps; two runs a build, the
+first of each shown, the second agrees on the shares):
+
+| Build | Window | Slow steps | Excess | Collision | Adjacency | Colouring | Solve | Rest |
+|---|---|---|---|---|---|---|---|---|
+| serial | 21-30, quiet | 10 | 115 ms | 1% | **87%** | 6% | 4% | 3% |
+| serial | 385-410, quiet | 19 | 192 ms | 0% | **77%** | 5% | 4% | 14% |
+| serial | 14-20, pending | 7 | 1,346 ms | 0% | 6% | 3% | **90%** | 0% |
+| parallel | 21-30, quiet | 10 | 118 ms | 0% | **86%** | 6% | 3% | 4% |
+| parallel | 385-410, quiet | 19 | 281 ms | 1% | **82%** | 4% | 11% | 2% |
+| parallel | 14-20, pending | 7 | 139 ms | 1% | **65%** | 31% | 3% | 1% |
+
+A normal step: collision 3.28 ms, adjacency 0.39, colouring 0.46, solve 6.0-6.1, rest 1.1. On the slow steps the
+adjacency phase is 5-17 ms and the other phases are within 10% of normal, apart from colouring on steps 18-20.
+
+**The cause.** The adjacency phase ends with `sortAdjacency` (`src/core/wgsl-topology.ts`): one thread a body
+insertion-sorts that body's constraint list, so the cost is the square of the list's length. Its comment allows "a few
+dozen constraints at most". The scene's ball (8 m radius) is a dynamic body, and it touches hundreds of bricks at once
+as it goes through the near wall and then the far wall:
+
+| Step (serial) | 10 | 13 | 17 | 21 | 25 | 30 | 34 | 101-380 | 390 | 395 | 400 | 405 | 413 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| The ball's constraints | 144 | 479 | 717 | 736 | 596 | 387 | 217 | 1-10 | 305 | 577 | 622 | 564 | 421 |
+| Adjacency phase, ms (first run) | 1.3 | 6.7 | 13.3 | 15.1 | 10.0 | 6.9 | 2.8 | 0.33 | 3.4 | 9.4 | 9.8 | 7.2 | 5.1 |
+
+- The ball's list is the longest on every slow quiet step (18 of 18 serial, 25 of 25 parallel): 387-736 constraints.
+  No other body's list is ever over 18.
+- Serial repeats itself step for step, so the second run's counts were set against the first run's two serial
+  profiled runs (after the fact, not predicted): adjacency excess = k × constraints² fits with R² 0.934 and 0.946,
+  k 25.8 and 38.0 ns (the second run had two other GPU jobs). With that k the ball's list accounts for 247 of the 249 ms
+  and 368 of the 370 ms of adjacency excess on the slow quiet steps. At 730 constraints that is 14-20 ms in one thread.
+- Without the ball there is no pending step after step 10 in any run of either scene or build, and (Brick Ring 110k,
+  the first run of each build) no slow quiet step in either window, with steps 14-20, 21-27 and 391-405 within 10% of
+  the median. Those timings are under load and do not count; the pending counts do.
+- The slow run starts before any clash (steps 11-13 already cost 14-19 ms, at 256-479 constraints) and ends as the
+  ball leaves the wall, about step 34 and step 420. It is not tied to a readback.
+
+**The three items.**
+1. **Parallel's steps 14-20** (19-41 ms): the adjacency sort is 65% of their excess (9.6-17.6 ms a step). Colouring is
+   31%, all of it on steps 18-20 (13.6-14.0 ms against 1.2-1.3 ms on steps 14-17): those are the three steps on which
+   the rounds leave the ball itself pending, and a pending body walks its whole list twice a round, for 16 rounds.
+   Solve is 3%.
+2. **The quiet slow steps, both builds** (21-30 and about 392-412): the adjacency sort, 77-87% of their excess.
+3. **Brick Ring 28k's 5-9% with parallel: not established either way.** No A/A within 1% could be had: the scene ran
+   only under another GPU job (6 runs a build: medians over steps 301-600 of 3.33-3.58 ms serial and 3.29-3.98 ms
+   parallel, the ranges overlapping, the builds' own spreads 7% and 21%). The 2026-12-05 figures were already inside
+   one state's spread (three parallel runs ending in one identical state cost 3.13-3.50 ms). It needs a quiet GPU.
+
+**The lead's guess.**
+- **Rounds:** the path is as guessed (16 through step 20, 32 over steps 21-50, then 4 fewer every 30 steps, back at 4
+  from step 231). But the rounds are the same on steps 21-27 as on steps 28-50, which are not slow, and a round costs
+  7-12 µs: colouring's median is 0.33-0.39 ms at 4 rounds and 0.59-0.72 ms at 32. So 28 extra rounds cost 0.2-0.3 ms,
+  about 2% of a step.
+- **Cap:** it grows by 4-5 after a clashing readback (13 to 18 at step 21, 15-16 to 19-20 at step 391). The solve
+  phase shows no cost from it: 5.81 ms at cap 21 against 5.89 at cap 15 with the same 12 colours in use (one profiled
+  run; inside the noise).
+- **Storage growth:** none. Pairs 1,766,810, manifolds 345,301 and contacts 1,726,504 from step 1 to step 600 in every
+  run; no step overflowed.
+- **More pending bodies under parallel keeping the rounds high:** no. 280-310 steps ran with more than 4 rounds under
+  parallel, 310 under serial (most pending 65-165 against 41).
+
+**Also seen.** Every tenth step's "rest" is 2.7-4.1 ms against 1.1 ms: the sim's readback (the 17.6 MB body buffer).
+Brick Ring 28k's ball reaches 265-268 constraints at the near wall (step 16) and 150 at the far wall; it is pending at
+step 10, the step that cost 65 ms serial on 2026-12-05.
+
+**Predictions** (script header; R1-R11 before the first run, R12-R16 before the second):
+- R1: profiles landed on every step. **Missed** on "rest under 1 ms": 1.12-1.13 ms.
+- R2 (the rounds' path) held.
+- R3: colouring under 25% of the quiet slow steps' excess held (4-6%). **Missed** on the largest share: I said solve's
+  or collision's; it is adjacency's.
+- R6 **missed**: storage never grew, so the `presized` override allocates what is already there and tests nothing.
+- R7 **missed** (my own guess, that the steps carry more contacts or colours): contacts 1.00-1.01 times the following
+  steps', the same 14 colours.
+- R8 (parallel's 14-20 share their largest phase with 21-27), R10 (rounds no longer high under parallel) and R11's A/A
+  (0.7-0.8%) held.
+- R12 (the ball's list is the longest, 300-5,000 constraints, others under 64) held.
+- R13 (R² at least 0.9, one k for both scenes) **missed** as stated: R² 0.77 and 0.86 in Brick Ring 110k, 0.68-0.70 in
+  28k with a k 1.8 times 110k's, on second-run timings that do not count. The after-the-fact fit above is 0.93-0.95.
+- R14 (no ball): no pending step, held. The timing half held in the first run of each build in Brick Ring 110k and
+  **missed** in the second and in 28k (1-7 slow quiet steps), under load.
+- R15 (colouring over 3 ms where the ball is pending): the ball is pending on steps 18-20 and no other; held on the
+  first run's profiles, **missed** on the second run's (6-34 other steps over 3 ms under load).
+- R16 (a round under 20 µs) held on the first run (7-12 µs).
+- **Not measured:** R4 (the dose), R5 (holding the rounds at 4 or 32, the cap at its highest), R9 (Brick Ring 28k's
+  A/A) and R11's `noposes`. They ran only under another GPU job, where the controls' medians ranged 10.8-53 ms.
+
+**Limits.** One machine, one day, a loaded GPU for most of it. The k is from two runs and differs by 1.5 times between
+them. The colouring cost on steps 18-20 is tied to the ball being pending by coincidence of steps (3 of 3, both
+builds), not by an override. Nothing removes the sort itself: the solver's shaders cannot be replaced from a script for
+the topology module, so "no ball" is the nearest override, and it removes the smash with it. Brick Walls, Wall Smash
+and the cannonball were not measured; any dynamic body touching hundreds of others would pay the same sort.
+
+**Options, named only** (the owner's call; none tried): a sort that does not cost the square of the list (or a bound
+on the insertion sort with another path for long lists); leaving long lists unsorted, at the price of the repeatability
+the sort was added for; or keeping the cost and noting it as the scene's. The adaptation rule (rounds, cap) is not
+where this time goes.
+
+Reproduce: `node --experimental-transform-types --no-warnings scripts/slow-quiet-steps.ts` (parts
+`base,profile,overrides,dose,degree`; on a quiet GPU `base,overrides,dose` gives what is not measured above).
+
+## 2026-12-05 — `stickByForce` on the GPU: the reference's rule ported as an opt-in; bounds 1–5 hold; bound 6 (tipped tables alone on the pour's terrain) is missed, 0 of 8, so the pour and the cost were not run (STE-3767)
+
+Source: `main` at `3807704` plus the `ste-3767-gpu-stick-by-force` branch. It adds `GpuSolverOptions.stickByForce`
+and `WorldOptions.stickByForce`, both off by default. No fixture, pinned hash, digest or bound was touched, and no
+existing test was edited.
+
+Headless Dawn on the M4 Max (`apple · metal-3`): poses and contact records. **No timings were taken (bound 8 not
+run), and there are no M1 or GTX 1080 figures.** Every figure is a measurement unless it is labelled as a bound.
+
+**The rule.** This is the merged rule of #370, not a changed one. The lead had not ruled on #371 (the Pyramid's
+divergence) when this was built, and #371 proposes no change.
+
+**What was built** (`src/avbd3d/gpu/wgsl-stick-by-force.ts`).
+- Three text rewrites, made only when the option is on. Each names the exact line it extends and throws if that line
+  is not found exactly once. With the option off, every module is the default's text (string equality,
+  `tests/stick-by-force-variant.test.ts`).
+- No binding is added, and no layout changes.
+- The option is refused with a custom solve or contacts module. `World.create` refuses a non-boolean.
+
+| Site | Decision |
+|---|---|
+| The contact dual (`dualManifold`, after its penalty write) | Sets the bit when λ_n < 0 and \|λ_t\| < 0.99 μ\|λ_n\| (`e.F` clamped, `e.bounds`), and clears it otherwise, at the cone too. This is the reference's `heldByForce`. It composes with `frictionPenaltyReset`, whose rewrite is the line before. |
+| `copyContacts` (`reuseContacts`) | **Honours the bit**, as the lead expected. It used to keep anchors whatever the bit said. Now a contact whose bit is clear has its B anchor moved under A's along the tangents, so its tangential C0 is zero, as fresh anchors would give. |
+| `emitStaged`'s compound child-pair reuse | The same edit, for the same reason. |
+| The narrowphase, `emitStaged`'s matched warm start, the CCD variants (`wgsl-ccd.ts`) | No change. They already keep anchors only while the bit is set, under their own extra conditions, and now follow the new bit. |
+| `wgsl-sdf-bridge.ts` | No change. It keeps an SDF contact's anchors only while the bit is set, with its own relocation test, so **SDF contacts are covered** through the dual's bit. Not measured. |
+| `wgsl-friction-reset.ts` | No change. It composes, as above. |
+| `wgsl-release-sliding-anchors.ts` | No change. It composes (other lines) and is redundant where the rule applies, as in the reference. Not measured on the GPU together. |
+| `sensor-preparation.ts` | No change. It clears a sensor's bit, and a sensor's λ is 0, so the dual leaves it clear. |
+| `wgsl-step-start-arms.ts`, `wgsl-solve.ts`'s sphere-feature test, `solver.ts` upload and readback | No change. They mask or carry the bit. |
+
+**Bounds 1–5** (`tests-gpu/stick-by-force.gpu.test.ts`; the bounds and per-cell expectations were committed before
+the first run). All held.
+
+| Bound | Figure | Expectation |
+|---|---|---|
+| 1. Off byte-identical; on, an 8-storage-buffer device | Identical; no validation error | Held |
+| 2. Seeded single steps with the option on in both (the envelope of `release-sliding-anchors.gpu.test.ts` item 9) | All 12 cells agree (20° push, flat push, Stack, Static Friction): λ ≤ 6.9e-4 of max(1, \|λ_n\|), poses ≤ 1.2e-6, no tie. Stick bits equal on every matched contact (logged). | Held |
+| 3. 35° within 1% of Coulomb | −0.22% (default −0.24%) | **Missed twice:** within 0.2% of Coulomb (−0.2155%), and within 0.01% of the default (+0.024%) |
+| 3. Flat stop within 2% of the default | +0.0017% (392.37 mm) | Held |
+| 3. 20° slide-back, `releaseSlidingAnchors` off, ≤ 1 mm | 0.03 mm (default 113.7 mm) | Held |
+| 4. Stack and pile within 0.05 mm of the default at step 300 | 0.0039 and 0.0017 mm | Held |
+| 5. Roll within 0.1% of the default | Sphere +0.0000%, capsule +0.0004% | Held |
+
+**Bound 6: missed as written, 0 of 8** (`scripts/gpu-stick-by-force.ts tables`).
+- The setup repeats #366's `pick` and `alone`. The pick reproduces the same 8 tables and 4 controls. The default run
+  reproduces #366's alone table to 0.01 mm.
+- Per window, in mm (0–600 is the settle; the bound counts the three windows after 600):
+
+| Table | Default: 0–600, 600–1,200, 1,200–1,800, 1,800–2,400 | `stickByForce` |
+|---|---|---|
+| 260 | 214.82, 22.02, 5.96, 5.21 | 204.89, **32.14**, 2.30, 0.20 |
+| 1754 | 303.52, 18.87, 16.22, 15.20 | 254.09, **5.77**, 0.23, 0.11 |
+| 530 | 100.32, 50.79, 12.45, 11.34 | 104.00, **4.11**, 0.31, 0.07 |
+| 1112 | 87.48, 10.07, 9.62, 10.27 | 84.90, **2.14**, 0.27, 0.09 |
+| 998 | 91.85, 30.00, 25.54, 24.00 | 57.07, **2.04**, 0.39, 0.16 |
+| 224 | 94.43, 26.92, 31.73, 22.63 | 89.85, **13.60**, **1.55**, **31.30** |
+| 1166 | 60.69, 59.94, 48.51, 28.66 | 57.25, **66.10**, **54.53**, **36.59** |
+| 1244 | 80.07, 22.40, 7.35, 6.14 | 78.89, **28.69**, **2.15**, **1.65** |
+| control 2 | 15.84, 5.35, 4.89, 4.89 | 6.09, 0.15, 0.00, 0.00 |
+| control 338 | 6.09, 0.02, 0.01, 0.00 | 0.77, 0.01, 0.01, 0.00 |
+| control 506 | 5.87, 0.06, 0.02, 0.00 | 0.97, 0.07, 0.02, 0.00 |
+| control 548 | 6.77, 3.48, 3.37, 3.29 | 1.11, 0.01, 0.05, 0.02 |
+
+- Expectations against the figures:
+  - Missed: 8 of 8 at most 0.5 mm a window after 600. No table met it over 600–1,200.
+  - Missed for 530 (104.00 against 100.32 mm): the settle under the default's.
+  - Held: the controls at most 0.5 mm a window after 600, including 2 and 548, which creep by default.
+- What the figures show. None of this was measured further.
+  - **Five tables hold once they have settled** (260, 1754, 530, 1112, 998): 0.07–0.39 mm a window from step 1,800,
+    against 5–24 mm by default. Their settle takes longer than the 600 steps the bound allows.
+  - **Three do not.**
+    - 1166 moves more than by default in every window.
+    - 224 moves 31.3 mm over 1,800–2,400, more than the default's 22.6 mm.
+    - 1244 still moves 1.65–2.15 mm a window.
+  - #366's trace of 1166, without the option, found it on its top and two legs. Its top's heaviest point switched
+    between two triangles, with fresh keys at those steps, and 0–19% of the picked tables' load was at the cone.
+    Fresh keys and the cone are both places the rule cannot keep anchors. Whether either moves 1166, 224 or 1244
+    here was not measured.
+- **Stopped there**, under the lead's rule for a miss of bounds 1–6. There was no adjustment and no retry.
+  - Bound 7, the 2,000 pour with its window table, kinetic energy, deep counts and **bodies lost**, was not run.
+  - Bound 8, the cost against the A/A, was not run.
+  - Both are in the script, with their expectations, ready to run.
+
+**Not covered.** SDF contacts are covered by construction but not measured. The option together with
+`releaseSlidingAnchors` or `carryRoundSlip` (which has no GPU port) was not measured. Neither were meshes, nor
+compounds other than the tables.
+
+**Added 2026-12-05, after the lead's ruling on bound 6.**
+- The ruling: bound 6 is missed, 0 of 8, recorded as written, with no replacement. #372 stays a draft and does not
+  merge on the lead's authority; the lead puts it to Steven with the figures.
+- The lead asked for bounds 7 and 8 as logged figures (bodies lost still bounded at 0) and one trace each of tables
+  1166 and 224. Predictions were committed before each run, and the trace's one rerun was committed before it ran.
+  M4 Max, `apple · metal-3`.
+
+**Bound 7, the 2,000 pour to step 3,000** (`scripts/gpu-stick-by-force.ts pour`).
+- **Lost: 0 with the option.** Held.
+- The default run reproduces #362's counts exactly.
+
+| Window | > 1 mm, default / option | > 10 mm | > 100 mm (largest, mm) | KE median per sample, J |
+|---|---|---|---|---|
+| 600–1,200 | 1,823 / 721 | 584 / 131 | 11 (397) / 8 (2,683) | 0.494 / 4.12 |
+| 1,200–1,800 | 1,855 / 577 | 527 / 83 | 7 (1,025) / 8 (1,301) | 0.420 / 0.603 |
+| 1,800–2,400 | 1,872 / 545 | 516 / 63 | 9 (950) / 5 (146) | 0.606 / 0.468 |
+| 2,400–3,000 | 1,872 / 514 | 488 / 51 | 7 (262) / 6 (274) | 0.131 / 0.351 |
+
+- **Fewer movers.** With the option, compounds moving more than 1 mm fall to 27–40% of the default's, and those moving
+  more than 10 mm to 10–22%.
+- **No fewer large events.** Compounds moving more than 100 mm are about as many as by default. The largest, 2,683 mm,
+  is in the first window.
+- **Kinetic energy.** The median is higher in three of the four windows, 8.3× in the first. The largest sample is 976 J
+  there, against 63 J by default.
+- **Deep counts.** These are contacts with stored C0_n under −0.05 m at steps 600, 1,200, …, 3,000: 3, 2, 1, 1, 1 with
+  the option against 6, 6, 4, 4, 4. None is under −0.10 m in either run.
+- Expectations: under half at > 1 mm, held. Under a fifth at > 10 mm, missed in the first window (22%). About as many at
+  > 100 mm, held. The KE median under the default's, missed in three windows. Deep counts within 2×, missed from step
+  1,800, where there are fewer.
+- What raises the kinetic energy in the first window was not traced.
+
+**Bound 8, the cost** (`cost`, three runs). This is the falling 2,000 pour from step 30: 5 rounds of 30 steps per
+World, ordered without, with, then without again (the A/A). **M4 Max only.**
+- With / without: 1.014, 0.986, 0.988. The A/A: 1.005, 0.999, 1.001.
+- Every run counts, and every ratio is outside 1%, in both directions. The expectation of 0.99–1.01 is missed.
+- No other GPU process ran; the CPU load average was 12–20.
+- The World with the option has fewer contacts at the end of the window, 14,553 against 14,589: its trajectory differs.
+
+**The trace** (`trace`): the `tables` World again, its contacts and bodies read after every step.
+- Both runs reproduce `tables` to 0.01 mm.
+- The default rule, recomputed from the buffers, equals the default run's bit on 99.4% of loaded contact-steps.
+- **Readout errors in the first run**, corrected before the rerun:
+  - Σθ summed f32 noise, about 0.04° a step.
+  - Σ|d| included jitter.
+  - Step 1's start poses were read before the upload.
+  - The rerun uses the net move and net turn per 100 steps.
+- Loads below are |λ_n|-weighted. "Penalty" is the friction row's (the larger of pen.y and pen.z).
+- **1166 (worse than the default in every window): a rocking cycle, with its heaviest point re-keyed every cycle.**
+  - The table lies on its top. Every 10–11 steps it moves from a 3-point support to an 8-point support (on three
+    parts) and back.
+  - On three points (3–4 steps), it slides 0.17–0.50 mm a step. The heaviest point there carries about 250 N, 70% of
+    the load, at 0.0–1.2% of its cone, with a penalty of 5–190. The other points' penalties are 2,200–5,500.
+    - That point's |C0_t| grows 0.09 → 1.24 mm while the table moves 1.33 mm. Its anchors are kept but hold
+      nothing.
+  - On eight points (about 6 steps), it moves 0.03–0.06 mm a step.
+  - At each landing, the heaviest point's key changes: triangle 46836 ↔ 47350 and feature 28 ↔ 29. So its anchors
+    are re-taken and its penalty starts again.
+  - The points that lifted carried no load, so the force rule cleared their bit (λ_n not pushing). They are
+    re-anchored at each landing too.
+  - One point, kept since step 1, stays loaded throughout (89–127 N), at 34–45% of its cone. The table turns 1.1–1.4° per 100
+    steps about an axis 7° from vertical (a yaw), and the default turns the same way (1.0–1.2°).
+  - Load at the cone is 2%. The slope under it is 6.4°, against atan 0.6 = 31.0°.
+  - **Of the lead's cases:**
+    - Not (ii).
+    - Not (iii): no load is on anchors kept 60+ steps with |C0_t| ≥ 1 mm.
+    - Not (i) as stated ("fresh keys each step"): over its moving steps, 3% of the load is on fresh keys
+      (6% more on points whose bit was cleared).
+    - It is **(iv), a rocking cycle, in which (i)'s contact-identity change hits the heaviest point once a cycle**.
+  - What makes the key change: the point moves to the other triangle's slot, with another feature, as the table rocks.
+    Why the table rocks was not measured; #366's candidate T4 (points entering and leaving the set) is not ruled out.
+  - Predictions held: the key changing every 8–12 steps between two triangles, the anchors re-taken, and the penalty,
+    |λ_t| and |C0_t| figures. Missed: "the feature the same". The rocking was not predicted.
+- **224 (worse late, 1,800–2,400): two top points, and the stiffer one slides.**
+  - It holds over 1,200–1,800: 0.12–0.70 mm net per 100 steps, moving on 183 of 600 steps, with 98% of the load
+    on kept anchors and none at the cone.
+    - There one point (triangle 51871, feature 1) is kept for about 700 steps, at 76% of its cone with |C0_t|
+      2.7–2.9 mm. The stated tests flag this window (iii), but the table is still in it.
+  - From step 1,800 it moves again: 1.6 → 14.1 mm per 100 steps by 2,200–2,300. It turns 1.3–2.0° per 100 steps
+    about axes 18–39° from vertical, then 70° (a tilt), against the default's 0.35–0.70°.
+  - The listing over steps 2,240–2,260 shows the mechanism:
+    - The same point (51871/1), penalty 3.3e3, is kept 10–17 steps, reaches the cone, has its bit cleared and is
+      re-anchored, over and over.
+    - Beside it, a soft point (penalty 2.4e2–5.6e2) holds 3–21% of its cone while its |C0_t| grows 2.1 → 5.6 mm.
+  - The slope under it is 16.5°: not (ii).
+  - **Of the lead's cases: (iv) over 600–1,200 and 1,800–2,400.** The tangential load goes to the stiff point, which
+    slides at the cone, while the soft kept point holds little.
+  - Whether the release of the 700-step anchor at about 1,800 pulled the table, (iii), was not listed step by step, so
+    it is not shown.
+  - The prediction "the point at the cone 10× stiffer than each kept point" is missed as written: 13.8× at 2,240,
+    falling to 5.9× at 2,260.
+- **The five that hold only from step 1,800: settling from being placed, as the 12° slab was.**
+  - Their net move per 100 steps falls over 600–1,800:
+    - 1754: 3.1 → 0.02 mm.
+    - 530: 1.3 → 0.03 mm.
+    - 1112: 1.1 → 0.03 mm.
+    - 998: 0.63 → 0.08 mm.
+    - 260: one slide of 24.4 mm over 600–700, then 2.0 → 0.15 mm.
+  - The prediction (at least 10× in 4 of 5) held; 998 fell 7.6×.
+  - By default the same tables keep a steady 1.6–4.1 mm per 100 steps.
+  - So bound 6's window, starting at step 600, was too early for these five. As ruled, it is recorded, not moved.
+- **Common to 1166 and 224.** A kept anchor holds only as much as its friction row's penalty lets it. With the
+  reference's β (1e4), that penalty ramps by 1e4·|C| an iteration. Points that are re-anchored often, or that slip
+  little, stay soft (10¹–10² against 10³ on the others), so the tangential load goes elsewhere. Nothing beyond these
+  readouts was measured.
+
+**Added 2026-12-05, the pour's kinetic energy (the lead's second request after the ruling).**
+- The script is `scripts/gpu-stick-by-force.ts`, parts `energy` and `seeds`. Its predictions are in the header,
+  committed before the run (12443b8).
+- The pour is the same 2,000, read every 10 steps to step 600 and every step after, as #360's probe. Eight Worlds:
+  - seed 2000 (the page's), four Worlds: default; `stickByForce`; `stickByForce` with `stepStartArms`; and
+    `stepStartArms` alone;
+  - seeds 2001 and 2002, default and `stickByForce`.
+- M4 Max, `apple · metal-3`. Lost: 0 in all eight. Held steps 7–8 of 3,000.
+- **Checks, all held.**
+  - The default reproduces #360: largest moves 397.4, 1,024.8 and 949.8 mm; 24 compounds over 1 J; largest gain
+    +508.6 J.
+  - `stepStartArms` alone reproduces #360's control: > 100 mm 13, 10, 8, 2; largest gain +9.21 J; all (b).
+  - The option reproduces `pour`: 721, 131 and 8 over 600–1,200; largest move 2,683.2 mm; KE median 4.12 J and
+    largest 976 J. So this change of read cadence left both trajectories alone.
+
+**1. The 976 J sample and the 2,683 mm move are one event: table 62 and chair 1086, class (d).**
+- At step 670 the two hold 971 of the 976 J: chair 1086 has 531.5 J (5.08 m/s, 15.7 rad/s), table 62 has 439.4 J
+  (3.49 m/s, 15.0 rad/s). They are within 0.6 m of each other, at about (23.4, −23.4).
+- **The event.** Over steps 640–700 the two spin up together on the pile.
+  - Their spin rises by 1.7–2.2 rad/s a step, never 10 in one step.
+  - The table rises as it does (centre 0.49 → 0.76 m above the ground over steps 664–670).
+  - The table's KE goes 14 → 310 J (steps 640–680); it is under 0.1 J again by step 760.
+  - Table 62's 2,683 mm is this event.
+- **The energy.** Over one step, the chair's group (2 compounds) gains **+162.9 J** (step 666). The table's group (3)
+  gains **+124.5 J** (step 667). That is 32% and 19% of their groups' KE before the step.
+- By #360's rule this is (d), energy gain without a spin jump, the class of #360's table 374 and chair 1398. Table 62
+  and chair 1086 are also the bodies of #360's `ccd: true` events.
+- The same two of #360's default event, 374 and 1398, gain energy with the option too, later:
+  - chair 1398's group +175.9 J at step 1,620;
+  - table 374's group +205.7 J at step 2,839, giving the 410 J sample at step 2,840.
+- Against the predictions:
+  - Held: one event; it (table 62) is the 2,683 mm mover; class (d); |ω| over 10 rad/s.
+  - **Missed:** "one compound holds at least 80%": one holds 54%, the pair 99.5%. "Mostly as spin": rotation holds
+    40% of the chair's energy and 50% of the table's.
+
+**2. Not the option's: with `stepStartArms` no event gains energy, and over three seeds the option has fewer and
+smaller events.**
+
+| Seed 2000 | Compounds over 1 J in one step | Largest gain | Five largest | Largest sample per window, every step (J) |
+|---|---|---|---|---|
+| Default | 24 | +508.6 J | four (d), one (b) | 64.7, 1,760, 454, 25.3 |
+| `stickByForce` | 16 | +126.7 J | four (d), one (b) | 976, 210, 21.6, 410 |
+| `stickByForce`, `stepStartArms` | 3 | +3.49 J | **all (b)** | 6.5, 1.8, 4.2, 18.7 |
+| `stepStartArms` | 16 | +9.21 J | all (b) | 17.3, 48.0, 91.6, 18.6 |
+
+| Seed | Over 1 J: default / option | Largest sample per window, every step, default / option (J) | KE median per window, default / option (J) |
+|---|---|---|---|
+| 2000 | 24 / 16 | 64.7 / 976, 1,760 / 210, 454 / 21.6, 25.3 / 410 | 0.494 / 4.12, 0.420 / 0.603, 0.606 / 0.468, 0.131 / 0.351 |
+| 2001 | 18 / 3 | 25.8 / 30.1, 36.3 / 4.78, 52.1 / 2.53, 9.55 / 3.04 | 0.463 / 0.614, 0.228 / 0.287, 0.181 / 0.091, 0.179 / 0.071 |
+| 2002 | 14 / 8 | 21.5 / 15.8, 18.7 / 3.78, 11.2 / 10.0, 8.43 / 7.76 | 0.305 / 0.266, 0.202 / 0.153, 0.190 / 0.116, 0.234 / 0.075 |
+
+- **Largest sample.** The option's is above the default's in 3 of the 12 windows: at seed 2000 in 600–1,200 and
+  2,400–3,000, and at seed 2001 in 600–1,200.
+- **KE median.** The option's is higher in 5 of 12 windows: three at seed 2000, two at 2001, none at 2002.
+- **Seeds 2001 and 2002.** No compound gains more than 9 J in one step with either rule. The five largest gains:
+  - by default, three (d) and two (b) at 2001 (groups +0.5 to +2.1 J), and all (b) at 2002;
+  - with the option, all (b) at 2001, and four (b) and one (d) at 2002 (its group +8.7 J).
+- With both options at seed 2000, the KE median per window is 0.184, 0.111, 0.106 and 0.054 J. That is under the
+  default's and under `stepStartArms` alone (0.510, 0.334, 0.216, 0.140) in every window.
+- **Predictions, all held:**
+  - with both options, all five (b) and the largest gain under 20 J;
+  - the option's count over 1 J within 12–48 at seed 2000 (16);
+  - its largest sample above the default's in 3–9 of 12 windows (3).
+- None of the other reading's tests was met: no (a) or (d) with `stepStartArms`; above the default in 3 of 12
+  windows, not 10 or more; the count over 1 J lower, not double, at all three seeds.
+- **So the 976 J event is the trajectory's draw of #360's energy-gaining events, not the option's.** Those are the
+  events `stepStartArms` removes. The option changes which bodies meet them and when: table 62 and chair 1086 met
+  them at 640–700 here, as they did under `ccd`.
+
+**3. The median: a few fast bodies, and the rest are slower with the option.**
+- **Each body's speed is lower.** With the option, the median body speed is **0.12–0.13 mm/s** in every window at
+  every seed. By default it is 0.69–0.72 mm/s, about 5.5× faster.
+- **The fast tail is lower too.** The 95th percentile is 1.4–2.2 mm/s against 2.2–3.0 mm/s, lower in all 12 windows.
+- **A handful of bodies set the total.** At the median sample, the 5 bodies with the most KE hold:
+  - with the option, 87–97% of the total at seed 2000, 65–81% at 2001 and 60–72% at 2002;
+  - by default, 55–90%, 57–65% and 58–66%.
+- **The rest hold less.** The total without those 5 is lower with the option in all 12 windows, for example 0.145 J
+  against 0.154 J in 600–1,200 at seed 2000.
+- **Plainly:** the higher median of the per-step total comes from a handful of moving bodies. The other compounds
+  move about five times slower with the option than without it. Which five hold the 4.12 J median in 600–1,200 at
+  seed 2000 was not listed.
+- The predictions held: median and 95th lower in every window at every seed; the top 5 over half in 600–1,200 at seed
+  2000 (97%); the remainder under the default's.
+
+**4. Carrying a contact over a heightfield triangle change (from the code; nothing built or run).**
+- **Where the match is made.** A compound child's contact with a heightfield is warm-started in `emitStaged`
+  (`src/avbd3d/gpu/wgsl-geometry.ts`), in two steps:
+  - It looks in the child's previous manifold with this heightfield: the same pair and child, and the normal closest
+    to the new one, if within 5° (`previousChildManifold`, `GEOMETRY_MERGE_COS`). There it takes the exact key: child
+    (bits 22–25), hashed triangle (5–21) and feature (0–4).
+  - On a miss, `matchNearest` (on by default) takes that manifold's nearest point within `NEAREST_FRACTION` (0.05)
+    of the compound's smallest side. A match carries the penalty, λ and stick bit, and with the bit the anchors.
+- **So a key change can already carry over,** if the normal is within 5° and the point is that near.
+- **1166's heaviest point is not a body feature.**
+  - Its features 28 and 29 are `POLY_SHAPE_FACE` plus clip index (12, 13). The table's face is the reference, and the
+    point is a clipped corner of the terrain triangle under it, keyed by the triangle and its place in the clip.
+  - So when the support passes to the next row's triangle, both the triangle and the feature change by construction.
+    Only triangle-face points (features 1–15) key a shape vertex.
+  - In the trace this point's penalty restarted (14 at step 1,153, against 130 the step before), so neither match
+    found it. Which condition failed, the 5° normal or the distance, was not measured.
+- **Input for a later issue:**
+  - key the shape-face points by the shape's own feature (face and clip edge) rather than by the triangle; or
+  - widen the nearest match for them.
+  - Either must respect the 2026-12-04 note in `polyTriKey`: a key that moves to another point keeps the first
+    point's anchors.
+
+**Added 2026-12-05, the creased-cell slabs as a test (after #375).** #375 (STE-3769, on main; FINDINGS 2026-12-05
+"Why a slab slides on a creased cell") found that a slab on a creased heightfield cell creeps by default through #366's
+lock-out. It moves 11–14 µm a step, over the 10 µm stick threshold, so its anchors are re-taken every step. Friction
+stays at 0.2 of the cone. In its comparison run on this branch, the option stopped the ridge and the valley.
+- The three slabs are now `tests-gpu/stick-by-force-creased-cell.gpu.test.ts`: coplanar, ridge and valley at 1.13° on
+  the 6° cell, default and with the option, through World at dt 1/60 and 10 iterations, as `scripts/valley-slab.ts`
+  runs them.
+- Its bounds were **set 2026-12-05 after the scratch figures of #375 were seen** (the lead's):
+  - With the option, the ridge and the valley move ≤ 0.5 mm over 600–1,200 and ≤ 0.1 mm over 1,200–1,800.
+  - The coplanar slab moves ≤ 0.1 mm in both windows, with and without the option.
+  - By default, the ridge and the valley move ≥ 3 mm a window, so the test fails if the scene stops testing anything.
+  - With the option, the stick bit is on at least 90% of |λ_n| at step 1,200.
+- First run (M4 Max), all held, and #375's figures repeat to the printed digits:
+
+| Slab | default, mm a window | option, mm a window | stick bit at step 1,200 (default; option) |
+|---|---|---|---|
+| coplanar | 0.02, 0.00 | 0.02, 0.00 | 100%; 100% |
+| ridge | 5.94, 6.62 | 0.02, 0.01 | 100%; 100% |
+| valley | 8.44, 7.81 | 0.29, 0.05 | 0%; 100% |
+
+- The ridge's default has the bit on 100% of the load at step 1,200, against 43% over 600–1,800 in #375. Its two
+  clipped points change key every step, so one step is not its average. This is logged, not asserted.
+- Bound 6's record above is unchanged.
+
 ## 2026-12-05 — `clashFallback: 'parallel'` (opt-in): Brick Ring 110k's stalled steps are the serial clashing-colour fallback; with clashing colours run as before STE-2858 its worst step falls from 404-408 ms to 38-41 ms and no step costs over 5 times the median; the clashing bodies' results are then not repeatable (STE-3768)
 
 Source: branch `ste-3768-clash-parallel` from `main` at `3ba2acc`: the option at `1c190a4`, `scripts/clash-parallel.ts`

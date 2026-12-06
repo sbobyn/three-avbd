@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed defaults
+
+- `ccdTurnCompounds` now follows `ccd` (2026-12-06; it was opt-in, default off): with `ccd` on, the turn check after the solve also takes dynamic compounds, so a `ccd` scene that holds compounds steps differently. `ccd` off, the library default, is unchanged byte for byte and bit for bit. The way back: `ccdTurnCompounds: false` (STE-3746).
+
 ### Added
 
 - `World.create({ releaseSlidingAnchors: true })` (opt-in; `GpuSolverOptions.releaseSlidingAnchors`, and the CPU reference's `Solver.releaseSlidingAnchors`): a contact whose friction was at its limit takes fresh anchors at the start of the next step, so a box pushed from rest, or up a slope, no longer creeps back toward where it rested after it stops (at most 0.22 mm, against up to 353 mm). Sticking contacts are unchanged. Defaults and every shader are unchanged byte for byte, and the reference's oracle fixtures pass as before. Contacts with meshes, heightfields and compounds are covered too (a box or an L-block stopped on them moves 0.00 mm, against up to 353 mm; the compounds page's pours land as without it). Known limits: contacts with SDF bodies are not covered; a contact held within 0.1% of its friction limit counts as sliding (STE-3764).
@@ -20,6 +24,7 @@
 - `examples/jelly-pour.html`: soft cubes poured in waves into an open box, 64 to 512 of them (STE-3658).
 - `World.create({ joints: { hardening: h } })` (opt-in, h in 1/rad; the reference's `Solver.hardening`): a plastic fixed joint's yield grows with its bend, `yieldTorque · (1 + h · bend)`, so it has doubled at a bend of 1/h; a hit bends less and a hit that tore at `breakBend` may hold (STE-3664).
 - `world.addTets(set, tets, { …, damping })` (opt-in, β in seconds; `GpuSolver3D.appendTets`' `damping`): strain-rate damping on tet bodies, so a jiggling body settles; it never damps rigid motion, so a body keeps whatever rigid drift the solve leaks. The first damped body compiles the damping variant; without one every shader is unchanged byte for byte. The jelly pour page takes `?damping=` in ms (STE-3658).
+- `tets.setMaterial({ youngs?, poisson?, damping? })` and `set.friction = f`: change a tet body's material and a particle set's friction while the World runs, from the next step; damping set above 0 on a World with no damped tet compiles the damping variant at the call. `TET_ATTRIBUTES` is exported on the main entry (STE-3658).
 - `TetMesh`: draws tet bodies (`World.addTets`) as their boundary surfaces straight from the GPU, any tet list, one mesh for many bodies, with an optional `offset` along the normal; the jelly pour page draws its cubes with it (`?debug=particles` for the particles) (STE-3658).
 
 ### Shipped in 0.4.0-rc.1 but missing from its notes
