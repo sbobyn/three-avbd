@@ -2,6 +2,67 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Why `ccd` leaves capsules deeper on terrain: not the impact bit (it never acts on a capsule). It is the triangle hits the pad adds; a slot rule that lets a touching point keep its place over an open one, for a capsule padded only by its turn, takes the 99th percentile from 2.0–2.2 cm to 1.6–1.8 cm with no capsule more through a mesh. Seven script-only variants; the mechanism under the rule is not isolated; nothing in `src` changed (STE-3760)
+
+The trace of `tests-gpu/heightfield-capsule.gpu.test.ts:699` (entry (c) of the five bounds, on #384's branch) found
+4,096 capsules on terrain 2.0–2.2 cm inside their resting line at the 99th percentile with `ccd` on against 1.3–1.6
+cm without, and named a candidate: `CCD_IMPACT_BIT` on a tumbling capsule's contact every step. The lead's ruling
+of 2026-12-06: test it by a script-only override first.
+
+Measured with `scripts/ccd-default-capsules.ts` (parts `variants` to `variants7`) on `main` (`c8a7174`), headless
+Dawn on the M4 Max only. Depths and counts; no timings. No M1 or GTX 1080 figures. Each variant rewrites a shader
+module's text as the device compiles it (the script wraps `createShaderModule`); `src` is untouched. `ccd: true`
+throughout. Each part's predictions were committed before it ran (`b8213d7`, `1d9ff1c`, and the five commits
+after); misses are recorded below, not moved.
+
+**The pour** (99th percentile depth, cm, runs k = 0..2; `off` is a World without `ccd`) **and what the pad is for**
+(256 capsules fired straight down at a one-sided mesh, how many end under it):
+
+| Variant | Heightfield | Mesh | Through at 20, 40, 80 m/s |
+|---|---|---|---|
+| `off` | 1.32, 1.56, 1.63 | 1.44, 1.38, 1.45 | 28, 75, 99 |
+| `plain` (`ccd: true`) | 2.21, 2.13, 2.00 | 1.99, 2.00, 2.10 | 0, 0, 1 |
+| `warm`, `anchors`, `both`, `first` (the impact bit and the anchors) | `plain`'s to the digit | `plain`'s to the digit | not run |
+| `nofat` (each triangle tested with the capsule's own radius) | 1.32, 1.56, 1.63 | 1.44, 1.38, 1.45 | 28, 75, 99 |
+| `deep` (in a slot a touching point is not displaced by an open one) | 1.58, 1.59, 1.60 | 1.67, 1.62, 1.57 | 0, 0, 6 |
+| `deepturn` (`deep`, only for a capsule under `minSpeed` itself) | 1.74, 1.65, 1.66 | 1.77, 1.62, 1.68 | 0, 0, 1 |
+| `third` (the touching point kept as a third point) | 1.92, 1.88, 1.82 | 2.05, 2.05, 1.99 | 0, 0, 1 |
+| `inert` (an open row that pushes nothing adds no stiffness) | 2.01, 1.98, 2.04 | 1.96, 2.04, 2.20 | 0, 0, 0 |
+| `nolam` (an open contact starts with no force) | 2.21, 2.23, 1.97 | 1.99, 2.00, 2.10 | 0, 0, 1 |
+| `follow` (the touching point follows last step's past open points) | 1.84, 1.87, 1.94 | 2.24, 1.91, 2.05 | 0, 0, 0 |
+
+None lost in any pour.
+
+- **The candidate was wrong.** A capsule's contacts against triangles carry `SDF_ROLLING_BIT`, so they never take
+  the impact bit and never pin anchors. Removing either changes no digit of the pour. (On boxes and hulls the bit
+  does what it was made for: without it 4 of 8 mesh-wall shots move back out, up to 1.82 m/s; with it none.)
+- **The cost is the pad's hits.** CCD tests each triangle with the capsule's radius grown by the pad
+  (`ccdGeometryWGSL`), so triangles it does not touch give points. With the capsule's own radius (`nofat`) the pour
+  is `off`'s to the digit, and so are the shots: no capsule CCD at all.
+- **A pair's slot keeps two points, the lowest and highest along the capsule's segment, whatever their depth.**
+  With the pad, open points near the ends displace a touching point between them. `deep` forbids that and gets
+  most of the depth back, but gives up speculative points wherever one point touches: 6 of 256 through at 80 m/s.
+- **`deepturn` gives up none where it matters.** A capsule in the pour passes the sweep test by its turn; a shot
+  passes it by its speed. `deep`'s rule only under `minSpeed`: the shots are `plain`'s, and the depth is 1.62–1.77
+  cm (mean 1.69), about 60% of the way from `plain` (mean 2.07) back to `off` (mean 1.46); `deep` is about 75%.
+- **Why `deep` works is not isolated.** Keeping the touching point beside the open ones (`third`) does little, so it
+  is the open points' presence, not the touching point's absence. Their idle stiffness (`inert`), their inherited
+  force (`nolam`) and the touching point losing its inherited penalty (`follow`) each do little or nothing.
+
+**Predictions.** V1 (`warm` brings the depth back): missed. V2 (`anchors` alone does not): held, emptily. V3
+(`warm` loses the landing protection, `plain` keeps it): held. V4 (`first` does both): missed. W1 (`nofat` brings
+it back): held. W2 (`deep` to 1.3–1.6 cm): missed narrowly, two mesh runs at 1.62 and 1.67. W3 (`off` and `nofat`
+let capsules through, `plain` and `deep` none): half held; `plain` 1 and `deep` 6 at 80 m/s. X1 (`third` to at
+most 1.67 cm): missed. X2 (`third` no more through than `plain`): held. Y1 (`inert` to 1.3–1.6 cm): missed. Y2:
+held. Z1 (`nolam` to 1.3–1.6 cm): missed. Z2: held. F1 (`follow` to at most 1.67 cm): missed. F2: held. G1
+(`deepturn` to at most 1.67 cm): missed narrowly, 1.62–1.77. G2 (`deepturn` lets through what `plain` does): held.
+
+**For the lead.** The ruling's condition (the candidate works, then build it opt-in) is not met, so nothing is
+built. What could be built as an opt-in variant is `deepturn`: one rule in the capsule-triangle slot fill of the
+CCD geometry module, so `ccd` off and today's `ccd` would compile as they do. It touches capsules against meshes
+and heightfields only (ragdoll parts are boxes, compound pieces take another path), recovers about 60% of the
+depth, and its mechanism is not understood. Not measured: capsules that are compound children.
+
 ## 2026-12-06 — `ccd` with sleep: a snapshot's contact events section differed run to run because two contacts ending in one step are stored in either order and stay in the buffer after they are read; `World.save` now writes the section in one form. Not CCD's fault, not sleep's, not the restore's (STE-3772)
 
 `tests-gpu/world-snapshot.gpu.test.ts:314` (the sleep variant of the busy scene) with `ccd: true` added failed 4 of
