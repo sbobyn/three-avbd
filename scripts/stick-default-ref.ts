@@ -154,6 +154,52 @@
 // (cos 30°, 0, −sin 30°), so its Static accelerations and moves were a mix of −½ the downhill move and the normal's.
 // Corrected below before the one rerun of `friction`; the prediction stands as written. The Dynamic part was right.
 
+//
+// Outcomes (2026-12-06, CPU reference, M4 Max; the full figures are in docs/FINDINGS.md 2026-12-06). Predictions as
+// written above; a MISSED one stays as written. `bridgeyard`'s outcome is in FINDINGS.
+//   slopes    10-26.45°: both hold, 300-600 within 0.01 mm of each other: held. "26.45°: the option creeps
+//             0.05-5 mm": MISSED (0.003 mm; the default −0.005): no band where the option is worse. 27-45°: the
+//             accelerations are equal (+0.000%), Coulomb −0.54% to −0.12%: held.
+//   push      Stop distances: equal at 0.05, 0.2 and 1 m/s; +0.60% flat at 2 m/s, +0.84% up 20°, +0.02% down 20°,
+//             +0.24% up 26°: held. After the stop: "flat, both under 0.05 mm": MISSED for both rules (−0.303 and
+//             −0.305 mm at 2 m/s; −0.210 and −0.184 at 1 m/s). Up 20° the default slides back 222.202 mm and the
+//             option 0.015; up 26° 202.473 against 0.007: held. "Down 20°, both under 1 mm": MISSED for the default,
+//             which is pulled 1,491.800 mm back up the slope; the option 0.018 mm.
+//   friction  Dynamic: stops within 0.0046% of each other: held. "Within 5% of Coulomb for μ ≤ 2": MISSED for both
+//             (+7.67% at μ 1.58 to +2.48% at μ 0.707). Static (after the readout fix): the sliding boxes are equal in
+//             both rules (+0.91% to +10.3% of Coulomb); the boxes that should stay slide in both (2,340 to 24 mm over
+//             60-600), within 0.15% of each other: held.
+//   rest      Stack, Stack Ratio and the pile: 0.0000 mm apart: held. "Wall and rest pyramid under 0.5 mm and within
+//             0.1 mm of each other": MISSED (the wall crumbles in both, 1.8 m: built wrong, above; the pyramid built
+//             at rest: RMS 2.24, 2.97, 4.23 mm by default and 1.60, 1.83, 3.38 with the option at 300, 600, 1,200; the
+//             rules 6.6-19.8 mm apart). The option's RMS is under the default's in the pyramid: held there.
+//   wall2     MISSED (RMS 5.61, 4.34, 4.17 mm by default; 1.31, 3.42, 3.04 with the option; 13.5, 24.4, 10.9 mm apart).
+//   scenes    Empty, Ground, Spring, Spring Ratio equal bit for bit. "Rope and Heavy Rope bit for bit": MISSED (0.0009
+//             and 6.6 mm). Stack and Stack Ratio 0.0000 mm: held. Dynamic Friction 0.45 mm: held. "Static Friction
+//             within 1 mm": MISSED (2.7 and 5.5 mm). Pyramid 16.07 / 22.02 mm. Soft Body 0.69 / 7.5 m, Bridge 6.8 /
+//             12.7 m, Breakable 3.99 / 3.76 mm.
+//   chaos     Soft Body: chaotic in both rules (1 µm runs end 6-18 m apart): held. "Bridge chaotic in the default, at
+//             least 1 m in 3 of 4": MISSED (135-202 mm, one 5.46 m). The pyramid built at rest: 0.001 mm for both:
+//             held. The dropped Pyramid: 0.001 mm except one run of each rule (0.928 mm default, 5.314 mm option).
+//   bridge    Above: held, and it is the option WORSE on this scene.
+//   jitter    The option's median kinetic energy within 3× of the default's in all 10 windows: held; "above it in
+//             over half": held narrowly (6 of 10). Its RMS horizontal move below the default's at all 10 window ends:
+//             held (the wall 2.37-3.42 against 4.17-6.35 mm; the pyramid 1.83-3.76 against 2.97-7.31). Neither at
+//             rest by 3,000: held.
+//   offsets   Bridge with the option: 67 stuck loaded contact-steps over 10 mm in steps 0-100 (largest 45.36 mm), then
+//             10.6, 12.2, 5.35, 2.78, 2.38 mm: over 10 mm before step 300 only. "By default none over 1 mm": MISSED
+//             (Bridge 35.55 mm, 86 over 10 mm in 500-600; the Pyramid 6.89 mm). "The slab never over 3 mm": MISSED
+//             (6.63 mm in the first 100 steps, 312 contact-steps over 3 mm). The pushed box: 235 mm by default,
+//             0.02 mm with the option: held. So large offsets are not the option's alone, and the guess is weakened.
+//   limit     Bridge runs of 20 with a late departure / boxes on the ground a run: default 0 / 0.00; the option 14 /
+//             2.10; 10 mm 3 / 0.30; 3 mm 3 / 0.45; 1 mm 1 / 0.15. "At most 2 of 20 at 10 and 3 mm": MISSED (3 and
+//             3); "at most 0.5 boxes a run": held. Every limit keeps the pushes (after the stop ≤ 0.305 mm flat,
+//             ≤ 0.018 mm on the slopes, the option's own figures: "under 1 mm" held), the slopes (equal to the
+//             option's) and the stop distances (equal). The slab over 300-1,500: default 1.196 mm, the option −0.300,
+//             10 mm −0.300, 3 mm −0.087, 1 mm −0.035: held at every limit ("may not at 1 mm": it does). The Pyramid at
+//             600 (largest / RMS / over 10 mm): default 26.99 / 9.53 / 42, the option 25.71 / 7.85 / 23, 10 mm the
+//             same, 3 mm 26.73 / 7.98 / 23, 1 mm 25.82 / 7.37 / 18: held.
+
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { rotate, vec3 } from '../src/avbd3d/ref/math.ts';
 import { scenes } from '../src/avbd3d/ref/scenes.ts';
