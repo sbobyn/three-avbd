@@ -23,6 +23,16 @@
 //   A1 the default throws in no run of any case.
 //   A2 the option throws in at least 2 of 3 runs of Brick Walls 27k (it lost bodies in 5 of 5 with 'parallel').
 //   A3 the option throws in at least 1 of 3 runs of gables 6.7k. One wall and four walls: unknown, about even.
+// Outcome (2026-12-06, the first run): A1 MISSED, and by the measure, not the solver: the three small cases read
+// thrown under the default in 3 of 3 runs, first at reads 720-800, fastest 116-128 m/s. Those are bricks pushed off
+// the edge of the ground, in free fall for 10 s and more. A2 held (3 of 3, first at read 50, 325.8 m/s; default 0,
+// fastest 77.8). A3 cannot be read from that run. What is not free fall: one wall, the option, run 0 (read 40,
+// 164.6 m/s); Brick Walls (read 50); Wall Smash, the option, run 1 (read 80, 218.3 m/s).
+// The measure from here on (`find2` and every later part; `find` is left as it ran): THROWN is not finite, or a
+// speed over 100 m/s of which over 60 m/s is not downward (z is up), which a fall cannot give.
+//   node --experimental-transform-types --no-warnings scripts/friction-reset-throws.ts find2
+// Predictions for `find2` (2026-12-06, before its run): A4 the default throws in no run of any case. A5 the option
+// throws in 3 of 3 of Brick Walls 27k and in at least 1 of 3 of one wall (run 0).
 //
 // Part `trace`, on the smallest case `find` shows thrown (or `case=`): the option, run k of the first throw, bodies
 // read every step. The first step a brick's speed rises by more than 20 m/s in one step: that brick, its speed before
@@ -130,7 +140,8 @@ async function run(c: Case, arm: Arm, k: number, steps = 900): Promise<{ thrown:
         if (!dynamic(b, i)) continue;
         const v = speedOf(b, i);
         if (Number.isFinite(v)) fastest = Math.max(fastest, v);
-        if (gone(b, i) || !(v <= 100)) { thrown.add(i); if (first < 0) first = s; }
+        const o = i * BODY_FLOATS + B_VEL, notDown = Math.hypot(b[o], b[o + 1], Math.max(0, b[o + 2]));
+        if (legacy ? gone(b, i) || !(v <= 100) : !Number.isFinite(v) || (v > 100 && notDown > 60)) { thrown.add(i); if (first < 0) first = s; }
       }
     }
     return { thrown: thrown.size, fastest, first };
@@ -139,11 +150,12 @@ async function run(c: Case, arm: Arm, k: number, steps = 900): Promise<{ thrown:
   }
 }
 
+const legacy = part === 'find';
 const picked = (name: string) => { const only = arg('case'); return !only || name.toLowerCase().includes(only.toLowerCase()); };
 const summary = (rs: { thrown: number; fastest: number; first: number }[]) =>
   `thrown in ${rs.filter((r) => r.thrown > 0).length} of ${rs.length} runs (bodies ${rs.map((r) => r.thrown).join(', ')}; first read ${rs.map((r) => r.first).join(', ')}; fastest ${rs.map((r) => r.fastest.toFixed(1)).join(', ')} m/s)`;
 
-if (part === 'find') {
+if (part === 'find' || part === 'find2') {
   for (const c of CASES) {
     if (!picked(c.name)) continue;
     for (const on of [false, true]) {
