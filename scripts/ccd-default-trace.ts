@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -77,6 +77,37 @@
 //   Prediction (stated before the first run, 2026-12-06):
 //     E1 the two arms' ranges overlap: the default's smallest sum is below `ccd: false`'s largest. If every default
 //        sum is above every `ccd: false` sum, the default adds energy to this scene and that is a finding to chase.
+//
+// press: the lead's question of 2026-12-06 after `energy` left it open: does `ccd` on add energy? A controlled case
+//   in place of the chaotic pile. A fixed floor; 25 boxes of 0.5 m and 0.125 kg (density 1) in one 5 × 5 layer at a
+//   0.55 m pitch, left 60 steps; then a sphere of radius 1 m and 84 kg (density 20), its lowest point 0.2 m above the
+//   layer, moving down at 3 m/s (under the 4.8 m/s threshold, as the pile's ball was at its rises), a little off
+//   centre. dt 1/60, 4 iterations, friction 0.5 (the showcase-scale scene's). 180 steps more.
+//   CCD acts only on a dynamic body against a fixed one (wgsl-ccd.ts), so on the boxes against the floor here:
+//     pad   a box that began the step above minSpeed and has a contact with the floor after it. Such a pair is padded:
+//           no static-friction anchors, and a closed contact's λ is not warm-started in the next step (STE-3732,
+//           the impact bit; readContactList strips the bit, so this is the proxy for it);
+//     turn  the turn check's gate open (turn × bounding radius above minSpeed × dt), and `pushed` when it moved the
+//           box (position − step-start position − velocity × dt above 10 µm).
+//   Arms, stepped side by side: `ccd: false`; the default (4.8 m/s); `ccd: { minSpeed: 1000 }` (CCD compiled, nothing
+//   fast enough); `{ minSpeed: 2.4 }`; `{ minSpeed: 9.6 }`.
+//   Per arm: the sum of the one-step rises of the energy (boxes and sphere, kinetic plus m g y) from the sphere's
+//   first contact, the largest rise, the sphere's highest point after its lowest, the fastest box, and the counts of
+//   box-steps with pad, an open turn gate, a push. The first step where the default's bodies differ from
+//   `ccd: false`'s, and the boxes with a CCD path that step. Each step where either of those two arms rises by more
+//   than 0.5%: both arms' rise, the sphere's part, and the default's boxes with pad or a push among those touching
+//   the sphere. Then the sums again for the sphere moved 1..6 µm along x, `ccd: false`, the default and 2.4 m/s.
+//   Predictions (stated before the first run, 2026-12-06):
+//     P1 `minSpeed: 1000` is `ccd: false` bit for bit at every step: the compiled CCD text alone changes nothing.
+//     P2 the default is `ccd: false` bit for bit until a box first has a CCD path (pad or an open gate), and differs
+//        from the step after at the latest.
+//     P3 (a guess, from 5 of the pile's 6 default sums lying above the old default's median) CCD adds energy here:
+//        the default's sum of rises is above `ccd: false`'s in at least 5 of the 7 runs (unmoved and 6 nudged), and
+//        2.4 m/s is above the default in at least 4 of 7. If the sums interleave, this case shows no added energy.
+//     P4 the mechanism, if P3 holds: a box squeezed out from under the sphere fast has its floor contact's λ dropped
+//        each step, so the sphere sinks further and is pushed back harder. Then in the default at least 80% of the
+//        steps where the sphere gains over 0.1 J have a box touching the sphere with pad, and the sphere's lowest
+//        point is lower than under `ccd: false`.
 
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
 import { B_ANGVEL, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -350,7 +381,117 @@ async function energy() {
   }
 }
 
+// ---- press ------------------------------------------------------------------------------------------------------------
+
+const PRESS = { settle: 60, after: 180 };
+
+interface PressStep { e: number; ball: number; ballY: number; pad: number[]; gate: number[]; pushed: number[]; touching: number[]; fastest: number; bodies: Float32Array }
+
+async function pressRun(extra: Partial<WorldOptions>, nudge: number): Promise<PressStep[]> {
+  const world = await World.create({ device: gpu, maxBodies: 32, dt: 1 / 60, iterations: 4, ...extra });
+  try {
+    const floor = world.addBox({ size: [40, 2, 40], position: [0, -1, 0], fixed: true, friction: 0.5 })!;
+    const boxes: Body[] = [];
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) boxes.push(world.addBox({ size: [0.5, 0.5, 0.5], position: [(i - 2) * 0.55, 0.25, (j - 2) * 0.55], density: 1, friction: 0.5 })!);
+    const dt = world.dt, g = Math.hypot(...world.gravity), minSpeed = world.ccd?.minSpeed ?? Infinity;
+    const energyOf = (b: Float32Array, slot: number) => {
+      const o = slot * BODY_FLOATS, m = b[o + B_SIZE + 3];
+      const q = [b[o + B_ROT], b[o + B_ROT + 1], b[o + B_ROT + 2], b[o + B_ROT + 3]];
+      const w = v3(b, o + B_ANGVEL);
+      const t = [2 * (-q[1] * w[2] + q[2] * w[1]), 2 * (-q[2] * w[0] + q[0] * w[2]), 2 * (-q[0] * w[1] + q[1] * w[0])];
+      const wb = [w[0] + q[3] * t[0] + (-q[1] * t[2] + q[2] * t[1]), w[1] + q[3] * t[1] + (-q[2] * t[0] + q[0] * t[2]), w[2] + q[3] * t[2] + (-q[0] * t[1] + q[1] * t[0])];
+      return 0.5 * m * len(v3(b, o + B_VEL)) ** 2 + 0.5 * (b[o + B_MOMENT] * wb[0] ** 2 + b[o + B_MOMENT + 1] * wb[1] ** 2 + b[o + B_MOMENT + 2] * wb[2] ** 2) + m * g * b[o + B_POS + 1];
+    };
+    const out: PressStep[] = [];
+    let ball: Body | null = null, previous: Float32Array | null = null;
+    for (let step = 1; step <= PRESS.settle + PRESS.after; step++) {
+      if (step === PRESS.settle + 1) ball = world.addSphere({ radius: 1, density: 20, position: [0.13 + nudge, 1.7, 0.07], velocity: [0, -3, 0], friction: 0.5 })!;
+      world.step();
+      const b = await world.solver.readBodies();
+      const contacts = await world.solver.readContactList();
+      const onFloor = new Set<number>(), touching = new Set<number>();
+      for (const c of contacts) {
+        const [x, y] = [c.a, c.b];
+        if (x === floor.index) onFloor.add(y);
+        if (y === floor.index) onFloor.add(x);
+        if (ball && x === ball.index) touching.add(y);
+        if (ball && y === ball.index) touching.add(x);
+      }
+      const pad: number[] = [], gate: number[] = [], pushed: number[] = [];
+      let fastest = 0;
+      for (const box of boxes) {
+        const o = box.index * BODY_FLOATS;
+        const pos = v3(b, o + B_POS), vel = v3(b, o + B_VEL), start = v3(b, o + B_INITIAL_POS);
+        fastest = Math.max(fastest, len(vel));
+        if (previous && len(v3(previous, o + B_VEL)) > minSpeed && onFloor.has(box.index)) pad.push(box.index);
+        const q = [b[o + B_ROT], b[o + B_ROT + 1], b[o + B_ROT + 2], b[o + B_ROT + 3]], p0 = [b[o + B_INITIAL_ROT], b[o + B_INITIAL_ROT + 1], b[o + B_INITIAL_ROT + 2], b[o + B_INITIAL_ROT + 3]];
+        const turn = 2 * Math.acos(Math.min(Math.abs(q[3] * p0[3] + q[0] * p0[0] + q[1] * p0[1] + q[2] * p0[2]), 1));
+        if (turn * b[o + B_MOMENT + 3] > minSpeed * dt) gate.push(box.index);
+        if (len(pos.map((v, a) => v - start[a] - vel[a] * dt)) > 1e-5) pushed.push(box.index);
+      }
+      const slots = [...boxes.map((x) => x.index), ...(ball ? [ball.index] : [])];
+      out.push({ e: slots.reduce((e, slot) => e + energyOf(b, slot), 0), ball: ball ? energyOf(b, ball.index) : 0, ballY: ball ? b[ball.index * BODY_FLOATS + B_POS + 1] : NaN, pad, gate, pushed, touching: [...touching].filter((x) => x !== floor.index), fastest, bodies: b });
+      previous = b;
+    }
+    if (world.error) throw world.error;
+    return out;
+  } finally {
+    world.destroy();
+  }
+}
+
+/** From the sphere's first contact: the sum of the one-step rises, and the largest. */
+function pressRises(run: PressStep[]) {
+  const from = run.findIndex((r, k) => k >= PRESS.settle && r.touching.length > 0);
+  let sum = 0, top = 0, at = 0;
+  for (let k = from + 1; k < run.length; k++) {
+    const rise = run[k].e - run[k - 1].e;
+    if (rise > 0) sum += rise;
+    if (rise > top) { top = rise; at = k + 1; }
+  }
+  return { from: from + 1, sum, top, at };
+}
+
+async function press() {
+  console.log(`\n== press: an 84 kg sphere at 3 m/s onto 25 boxes of 0.125 kg on a floor; ${PRESS.settle} steps, then ${PRESS.after}`);
+  const arms: [string, Partial<WorldOptions>][] = [['ccd: false', { ccd: false }], ['the default', {}], ['minSpeed 1000', { ccd: { minSpeed: 1000 } }], ['minSpeed 2.4', { ccd: { minSpeed: 2.4 } }], ['minSpeed 9.6', { ccd: { minSpeed: 9.6 } }]];
+  const runs: Record<string, PressStep[]> = {};
+  const same = (a: Float32Array, b: Float32Array) => a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+  for (const [name, extra] of arms) {
+    const run = runs[name] = await pressRun(extra, 0);
+    const r = pressRises(run);
+    const after = run.slice(PRESS.settle);
+    const low = after.reduce((k, x, i) => (x.ballY < after[k].ballY ? i : k), 0);
+    const count = (pick: (x: PressStep) => number[]) => run.reduce((n, x) => n + pick(x).length, 0);
+    console.log(`${name}: first contact at step ${r.from}; rises sum to ${f(r.sum, 2)} J, the largest ${f(r.top, 2)} J at step ${r.at} (energy ${f(run[r.at - 2].e, 1)} J before it); sphere lowest ${f(after[low].ballY, 4)} m at step ${PRESS.settle + low + 1}, highest after it ${f(Math.max(...after.slice(low).map((x) => x.ballY)), 4)} m, at the end ${f(run[run.length - 1].ballY, 4)} m; fastest box ${f(Math.max(...run.map((x) => x.fastest)), 2)} m/s; box-steps with pad ${count((x) => x.pad)}, gate ${count((x) => x.gate)}, pushed ${count((x) => x.pushed)}`);
+  }
+  const off = runs['ccd: false'], on = runs['the default'];
+  const differs = (a: PressStep[], b: PressStep[]) => a.findIndex((x, k) => !same(x.bodies, b[k].bodies)) + 1;
+  const d1000 = differs(off, runs['minSpeed 1000']);
+  console.log(`P1: minSpeed 1000 ${d1000 ? `differs from ccd: false at step ${d1000}` : 'is ccd: false bit for bit at every step'}`);
+  const first = differs(off, on);
+  const path = on.findIndex((x) => x.pad.length + x.gate.length > 0) + 1;
+  console.log(`P2: the default first differs from ccd: false at step ${first || 'none'}; a box first has a CCD path at step ${path || 'none'}${path ? ` (pad ${on[path - 1].pad.join(' ') || '-'}, gate ${on[path - 1].gate.join(' ') || '-'})` : ''}`);
+  console.log('steps where ccd: false or the default rises by more than 0.5%:');
+  let gains = 0, withPad = 0;
+  for (let k = pressRises(on).from; k < on.length; k++) {
+    const ballGain = on[k].ball - on[k - 1].ball;
+    const padTouching = on[k].pad.filter((x) => on[k].touching.includes(x));
+    if (ballGain > 0.1) { gains++; if (padTouching.length) withPad++; }
+    const rise = [off, on].map((r) => r[k].e - r[k - 1].e);
+    if (rise[0] > 0.005 * off[k - 1].e || rise[1] > 0.005 * on[k - 1].e) console.log(`  step ${k + 1}: ccd: false ${f(rise[0], 2)} J (sphere ${f(off[k].ball - off[k - 1].ball, 2)}), the default ${f(rise[1], 2)} J (sphere ${f(ballGain, 2)}); the default's boxes touching the sphere ${on[k].touching.length}, of them with pad ${padTouching.length}, pushed ${on[k].pushed.filter((x) => on[k].touching.includes(x)).length}; boxes with pad anywhere ${on[k].pad.length}`);
+  }
+  console.log(`P4: the default's steps where the sphere gains over 0.1 J: ${gains}; with a box touching it that has pad: ${withPad}`);
+  console.log('sums of the rises (J), the sphere moved k µm along x, k = 1..6:');
+  for (const [name, extra] of [arms[0], arms[1], arms[3]]) {
+    const sums: string[] = [];
+    for (let k = 1; k <= 6; k++) sums.push(f(pressRises(await pressRun(extra, k * 1e-6)).sum, 2));
+    console.log(`  ${name}: ${sums.join(', ')}`);
+  }
+}
+
 if (want('scale')) await scale();
+if (want('press')) await press();
 if (want('more')) await more();
 if (want('energy')) await energy();
 if (want('kick')) await kick();
