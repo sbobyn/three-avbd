@@ -219,6 +219,43 @@
 // so no ratio counts. Indicative only: B / A 1.286 and 1.168 on the Box Pile (11.3 → 14.5 and 5.0 → 5.8 ms a step),
 // 1.469 and 1.300 on the ragdolls (9.1 → 13.4 and 2.2 → 2.8); A / D 1.155 and 1.275, 0.913 and 0.975.
 
+// Added 2026-12-06 on the lead's follow-up, before either part ran.
+//   energy         does the option add energy (the heavy brick at 30 m/s leaving at 4.92 m/s against 1.37)? Two
+//                  cases over ratios 0.1, 1, 10 × 5, 10, 20, 30 m/s × 8 phases, arms default, `ccd` alone at 1 m/s
+//                  and the option at 1 m/s:
+//                  (floor) `drop`'s case. E = the two bricks' kinetic plus potential energy (m·(v²/2 + g·y);
+//                    level bricks, spin not counted), every step for 120 steps. Reported: the largest E(k) - E(0)
+//                    as a share of the incoming kinetic energy, the step it comes at and the overlap then; A's
+//                    largest upward speed; B's largest depth in the floor past rest. And the option with B FIXED
+//                    at ratio 10.
+//                  (free) no gravity, no floor: A at v meets B at rest. Reported 30 steps after they meet: the
+//                    kinetic energy over the incoming against the perfectly inelastic m_A / (m_A + m_B), the
+//                    separation speed over v, the largest kinetic energy of any step over the incoming, and the
+//                    pair's momentum over the incoming.
+//                  Predicted: E1 (70%) in no arm and no cell does E pass its start by over 1% of the incoming
+//                  kinetic energy (floor), or the kinetic energy pass the incoming by over 1% (free): the option
+//                  adds none. E2 (60%) free, the option: separation speed at most 0.05 v in every cell, ratio 10
+//                  at 30 m/s too, and the kinetic energy within 0.05 of the inelastic share. E3 (60%) the 4.92 m/s
+//                  is the floor's: with the option at ratio 10 and 30 m/s B is pressed over 30 mm past rest into
+//                  the floor (the B-floor pair is not closing at the step start, so it has no speculative row),
+//                  and with B fixed A's upward speed is under 0.5 m/s.
+//   bridge-cause   what throws bodies on the Bridge (40 planks on 78 joints, 50 boxes dropped 1.25 m on them) with
+//                  `stickByForce`: the speculative rows against the joints, or not the landings at all? `bridge`'s
+//                  5 runs a rule, rules: default; stickByForce; stickByForce with `ccd` alone at 1 m/s; the option
+//                  at 1 m/s WITHOUT stickByForce; stickByForce with the option at 1 m/s. Per run: the fastest body
+//                  over steps 300-900, the first sampled step with a body over 2.6 m/s and whether it is a plank or
+//                  a box. Per rule, summed over the samples (every 10 steps) of steps 1-100 and 300-900: points
+//                  between two dynamic bodies, those OPEN (the anchors over 1 mm apart along the normal: a
+//                  speculative row), and those between two planks. And `scenes`' landing readout on the Bridge's
+//                  first 300 steps for default, stickByForce and stickByForce with the option at 1 m/s.
+//                  Predicted: R1 (60%) the option without stickByForce throws nothing: at most 1 of 5 over
+//                  2.6 m/s and none over 4 m/s (the rows alone are not it). R2 (55%) stickByForce with `ccd`
+//                  alone at 1 m/s: at least 3 of 5 (dynamic rows are not needed). R3 (65%) landings: by default
+//                  MAX over 50 mm in over 100 per 1,000 dynamic-dynamic landings; with stickByForce and the option
+//                  under 20 per 1,000, while its runs still read at least 3 of 5: the landing depth is not the
+//                  Bridge's cause. R4 (50%) with the option, over steps 300-900 under 1% of dynamic-dynamic points
+//                  are open: no speculative row is there when the bodies leave. Default 0, stickByForce at least
+//                  3 of 5 again (80%).
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { buildRagdollPile, COUNTS as RAGDOLL_COUNTS, pileLayout as ragdollLayout, worldOptions as ragdollOptions } from '../examples/ragdoll-pile-scene.ts';
 import { B_ANGVEL, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -556,6 +593,146 @@ if (parts.includes('compounds')) {
   let differ = 0;
   for (let i = 0; i < ends[1].length; i++) if (ends[1][i] !== ends[2][i] && !(Number.isNaN(ends[1][i]) && Number.isNaN(ends[2][i]))) differ++;
   console.log(`  ccd alone against ccd with ccdDynamic at step 2,400: ${differ === 0 ? 'bit for bit equal' : `${differ} of ${ends[1].length} record words differ`}`);
+}
+
+
+if (parts.includes('energy')) {
+  console.log(`\n### energy: does the option add energy? (${load()})`);
+  const arms: [string, Partial<WorldOptions>][] = [['default', {}], ['ccd alone at 1 m/s', { ccd: { minSpeed: 1 } } as Partial<WorldOptions>], ['the option at 1 m/s', OPTION(1) as Partial<WorldOptions>]];
+  const dt = 1 / 60, mm = (x: number) => f(x * 1000, 1);
+  const floorCase = async (world: Partial<WorldOptions>, v: number, ratio: number, phase: number, fixedTarget: boolean) => {
+    const w = await World.create({ device: gpu, maxBodies: 16, sleep: false, dt, iterations: 10, gravity: [0, -G, 0], ...world } as WorldOptions);
+    w.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true, friction: 0.5 });
+    const B = w.addBox({ size: SIZE, position: [0, T / 2 - MARGIN, 0], friction: 0.5, fixed: fixedTarget })!;
+    for (let k = 0; k < 60; k++) w.step();
+    await w.read();
+    const rest = B.position[1];
+    const A = w.addBox({ size: SIZE, position: [0, B.position[1] + T + ((phase + 0.5) / PHASES) * v * dt, 0], friction: 0.5, density: ratio, velocity: [0, -v, 0] })!;
+    const mA = ratio * T, mB = fixedTarget ? 0 : T;
+    const energy = (va: number[], ya: number, vb: number[], yb: number) => mA * (0.5 * (va[0] ** 2 + va[1] ** 2 + va[2] ** 2) + G * ya) + mB * (0.5 * (vb[0] ** 2 + vb[1] ** 2 + vb[2] ** 2) + G * yb);
+    const e0 = energy([0, -v, 0], A.position[1], [0, 0, 0], B.position[1]), keIn = 0.5 * mA * v * v;
+    let gain = -Infinity, at = 0, overlapAt = 0, up = 0, floor = 0;
+    for (let k = 1; k <= 120; k++) {
+      w.step();
+      await w.read();
+      const e = energy(A.velocity as number[], A.position[1], B.velocity as number[], B.position[1]);
+      if (e - e0 > gain) { gain = e - e0; at = k; overlapAt = T - (A.position[1] - B.position[1]); }
+      up = Math.max(up, A.velocity[1]); floor = Math.max(floor, rest - B.position[1]);
+    }
+    w.destroy();
+    return { gain: gain / keIn, at, overlapAt, up, floor };
+  };
+  const freeCase = async (world: Partial<WorldOptions>, v: number, ratio: number, phase: number) => {
+    const w = await World.create({ device: gpu, maxBodies: 16, sleep: false, dt, iterations: 10, gravity: [0, 0, 0], ...world } as WorldOptions);
+    const B = w.addBox({ size: SIZE, position: [0, 0, 0], friction: 0.5 })!;
+    const A = w.addBox({ size: SIZE, position: [0, T + ((phase + 0.5) / PHASES) * v * dt + 3 * v * dt, 0], friction: 0.5, density: ratio, velocity: [0, -v, 0] })!;
+    const mA = ratio * T, mB = T, keIn = 0.5 * mA * v * v;
+    let met = 0, peak = 0, ke = NaN, sep = NaN, mom = NaN;
+    for (let k = 1; k <= 60 && !(met && k > met + 30); k++) {
+      w.step();
+      await w.read();
+      const now = 0.5 * mA * A.velocity[1] ** 2 + 0.5 * mB * B.velocity[1] ** 2;
+      peak = Math.max(peak, now / keIn);
+      if (!met && Math.abs(A.velocity[1] + v) > 1e-3) met = k;
+      if (met && k === met + 30) { ke = now / keIn; sep = (A.velocity[1] - B.velocity[1]) / v; mom = (mA * A.velocity[1] + mB * B.velocity[1]) / (-mA * v); }
+    }
+    w.destroy();
+    return { ke, sep, peak, mom };
+  };
+  console.log('  floor (E = kinetic + potential of the two bricks; gain = largest E(k) - E(0) over the incoming kinetic energy, 120 steps; worst phase of 8):');
+  for (const ratio of [0.1, 1, 10]) for (const v of [5, 10, 20, 30]) {
+    const cells: string[] = [];
+    for (const [name, world] of arms) {
+      const rs: Awaited<ReturnType<typeof floorCase>>[] = [];
+      for (let p = 0; p < PHASES; p++) rs.push(await floorCase(world, v, ratio, p, false));
+      const worst = rs.reduce((a, b) => (b.gain > a.gain ? b : a));
+      cells.push(`${name}: gain ${f(worst.gain * 100, 2)}% (step ${worst.at}, overlap ${mm(worst.overlapAt)} mm), A up ${f(Math.max(...rs.map((r) => r.up)), 2)} m/s, B in the floor ${mm(Math.max(...rs.map((r) => r.floor)))} mm`);
+    }
+    console.log(`    m_A/m_B ${ratio}, ${v} m/s | ${cells.join(' | ')}`);
+  }
+  for (const v of [5, 10, 20, 30]) {
+    const rs: Awaited<ReturnType<typeof floorCase>>[] = [];
+    for (let p = 0; p < PHASES; p++) rs.push(await floorCase(OPTION(1) as Partial<WorldOptions>, v, 10, p, true));
+    console.log(`    B FIXED, the option at 1 m/s, density ratio 10, ${v} m/s: gain ${f(Math.max(...rs.map((r) => r.gain)) * 100, 2)}%, A up ${f(Math.max(...rs.map((r) => r.up)), 2)} m/s`);
+  }
+  console.log('  free (no gravity, no floor; 30 steps after they meet; worst phase of 8 for each figure):');
+  for (const ratio of [0.1, 1, 10]) for (const v of [5, 10, 20, 30]) {
+    const cells: string[] = [];
+    for (const [name, world] of arms) {
+      const rs: Awaited<ReturnType<typeof freeCase>>[] = [];
+      for (let p = 0; p < PHASES; p++) rs.push(await freeCase(world, v, ratio, p));
+      const span = (g: (r: (typeof rs)[number]) => number, d: number) => `${f(Math.min(...rs.map(g)), d)}-${f(Math.max(...rs.map(g)), d)}`;
+      cells.push(`${name}: KE after ${span((r) => r.ke, 3)}, separation / v ${span((r) => r.sep, 3)}, peak KE ${f(Math.max(...rs.map((r) => r.peak)), 4)}, momentum ${span((r) => r.mom, 3)}`);
+    }
+    console.log(`    m_A/m_B ${ratio}, ${v} m/s (inelastic KE ${f(ratio / (ratio + 1), 3)}) | ${cells.join(' | ')}`);
+  }
+}
+
+if (parts.includes('bridge-cause')) {
+  console.log(`\n### bridge-cause: what throws bodies on the Bridge (${load()})`);
+  const scene = allScenes3D.find((x) => x.name === 'Bridge')!;
+  const opts = scene.options ?? {};
+  const own = typeof scene.params === 'function' ? scene.params(opts) : scene.params;
+  const base = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
+  const rules: [string, object, object][] = [
+    ['default', {}, {}], ['stickByForce', { stickByForce: true }, {}], ['stickByForce, ccd alone at 1 m/s', { stickByForce: true }, { ccdMinSpeed: 1 }],
+    ['the option at 1 m/s, no stickByForce', { ccdDynamic: true }, { ccdMinSpeed: 1 }], ['stickByForce, the option at 1 m/s', { stickByForce: true, ccdDynamic: true }, { ccdMinSpeed: 1 }],
+  ];
+  for (const [name, so, pa] of rules) {
+    const fastest: number[] = [], firsts: string[] = [];
+    const count = { early: [0, 0, 0], late: [0, 0, 0] };
+    for (let k = 0; k < 5; k++) {
+      const ref = new Solver();
+      scene.build(ref, opts);
+      const dyn = ref.bodies.filter((b) => b.mass > 0);
+      if (k > 0) { const b = dyn[Math.floor((k * dyn.length) / 5)]; b.positionLin[0] += 1e-5; b.initialLin[0] += 1e-5; }
+      const solver = new GpuSolver3D(gpu, ref, { bodyCapacity: ref.bodies.length + 16, capacity: scene.capacity?.(opts), ...so });
+      let most = 0, first = '';
+      for (let n = 1; n <= 900; n++) {
+        Object.assign(solver.params, base, pa, { up: REF_UP });
+        solver.step();
+        if (n % 10 !== 0) continue;
+        solver.adapt(await solver.readCounters());
+        const b = new Float32Array(await solver.readBodies());
+        // A plank is 4 m wide, a box 1 m (whole or half extents)
+        const isPlank = (i: number) => b[i * BODY_FLOATS + B_SIZE + 1] > 1.5;
+        if (n <= 100 || n >= 300) {
+          const into = n <= 100 ? count.early : count.late;
+          const at = (i: number, x: number[]) => {
+            const o = i * BODY_FLOATS, qx = b[o + B_ROT], qy = b[o + B_ROT + 1], qz = b[o + B_ROT + 2], qw = b[o + B_ROT + 3];
+            const tx = 2 * (qy * x[2] - qz * x[1]), ty = 2 * (qz * x[0] - qx * x[2]), tz = 2 * (qx * x[1] - qy * x[0]);
+            return [b[o] + x[0] + qw * tx + (qy * tz - qz * ty), b[o + 1] + x[1] + qw * ty + (qz * tx - qx * tz), b[o + 2] + x[2] + qw * tz + (qx * ty - qy * tx)];
+          };
+          for (const c of await solver.readContactList()) {
+            if (!(b[c.a * BODY_FLOATS + B_SIZE + 3] > 0 && b[c.b * BODY_FLOATS + B_SIZE + 3] > 0)) continue;
+            const xa = at(c.a, c.rA), xb = at(c.b, c.rB);
+            into[0]++;
+            if (c.normal[0] * (xa[0] - xb[0]) + c.normal[1] * (xa[1] - xb[1]) + c.normal[2] * (xa[2] - xb[2]) > 1e-3) into[1]++;
+            if (isPlank(c.a) && isPlank(c.b)) into[2]++;
+          }
+        }
+        if (n < 300) continue;
+        for (let i = 0; i < ref.bodies.length; i++) {
+          if (!(b[i * BODY_FLOATS + B_SIZE + 3] > 0)) continue;
+          const sp = Math.hypot(b[i * BODY_FLOATS + B_VEL], b[i * BODY_FLOATS + B_VEL + 1], b[i * BODY_FLOATS + B_VEL + 2]);
+          if (sp > 2.6 && !first) first = `step ${n}, a ${isPlank(i) ? 'plank' : 'box'}`;
+          most = Math.max(most, sp);
+        }
+      }
+      solver.destroy();
+      fastest.push(most); firsts.push(first || 'none');
+    }
+    console.log(`  ${name}: ${fastest.filter((x) => x > 2.6).length} of 5 runs with a body over 2.6 m/s (${fastest.filter((x) => x > 4).length} over 4); fastest per run ${fastest.map((x) => f(x, 2)).join(', ')} m/s; first over 2.6: ${firsts.join('; ')}`);
+    console.log(`    dynamic-dynamic points, all / open / plank-plank: steps 1-100 ${count.early.join(' / ')}; steps 300-900 ${count.late.join(' / ')}`);
+  }
+  for (const [name, so, pa] of [rules[0], rules[1], rules[4]]) {
+    const r = simScene('Bridge', 300, so, pa);
+    const out = await landings(r);
+    r.destroy();
+    console.log(`  landings, ${name}: control median depth ${f(out.dd.control * 1000, 2)} mm${out.dd.control >= 0.008 && out.dd.control <= 0.012 ? '' : ' (CONTROL OUT OF BOUND, 8-12 mm: NOT MEASURED; read, control out of bound)'}`);
+    console.log(landingLine('dynamic-dynamic', out.dd, r.dt));
+    console.log(landingLine('dynamic-fixed', out.df, r.dt));
+  }
 }
 
 process.exit(0);
