@@ -2,6 +2,68 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `ccd` covers compounds: `ccdTurnCompounds` follows `ccd` unless set false (a default change); `ccd` off is unchanged byte for byte and bit for bit; one existing test pins the old default's turn module and fails, not edited (STE-3746)
+
+Source: `main` at `b63697c` plus the `ste-3746-ccd-includes-compounds` branch. The owner decided on 2026-12-06 that
+compounds are covered whenever `ccd` is on. `GpuSolverOptions.ccdTurnCompounds` now defaults to true (it has no effect
+until CCD is on), and `World` passes the option through only when it is set. **Roll back by reverting the commit or by
+passing `ccdTurnCompounds: false`.** No fixture, pin, hash or existing test was edited; `src/avbd*/ref/` is untouched.
+
+Headless Dawn on the M4 Max (`apple · metal-3`). **No timings were taken and there are no M1 or GTX 1080 figures.**
+The cost and the pours of the opt-in path are in the 2026-12-05 entry "CCD turn check for compounds"; nothing here
+measures them again.
+
+**What changes.**
+- A World or solver with `ccd` on and compounds: the turn check now pushes compounds too. Its trajectory changes.
+- A World with `ccd` on and no compounds: it compiles the compound turn text (one more read-only binding, the hull
+  buffer, six storage buffers) and steps bit for bit as before.
+- A World with `ccd` off, the library default: nothing. No turn module is made.
+- `ccd: true, ccdTurnCompounds: false`: what `ccd: true` was.
+
+**Checked** (statements committed in the branch's first commit before the first run; all held on the first run):
+- `tests/ccd-includes-compounds.test.ts`, on a recording fake device:
+  - with `ccd` off, the whole log (buffers, writes, modules, layouts, pipelines, bind groups, dispatches) is equal with
+    the option absent, true and false, and holds no turn module;
+  - with `ccd` on, absent compiles `makeCcdTurnWGSL(false, true)`, `false` compiles `makeCcdTurnWGSL(false)` (the text
+    whose hash `tests/ccd-turn-compounds-variant.test.ts` pins), and every other module is the same;
+  - `world.ccd = true` after creation takes the compound text too; `GpuSolver3D` has the same default.
+- `tests-gpu/ccd-includes-compounds.gpu.test.ts`:
+  - `ccd` off, a scene with two spinning L compounds: every body float equal every 10 steps over 120, with the option
+    absent, true and false;
+  - `ccd: true`: absent is bit for bit `ccdTurnCompounds: true`; `false` differs on that scene (the check fired); without
+    the compounds, `false` is bit for bit the default;
+  - `ccd: true` and a box, sphere and hull compound on a device limited to 8 storage buffers: no validation error.
+
+**The gate** (`env -u COLLAPSE_BUILDING pnpm check`): exit 1. CPU tests 1,439 of 1,440 passed, 1 failed, 0 skipped.
+`pnpm check` stops there, so the rest was run by hand: GPU tests 933 of 933 passed, 0 skipped; `vite build` and
+`build:lib` passed. Every existing GPU test that runs `ccd` with compounds holds its bounds under the new default.
+
+**The one failure, not edited (the lead rules).**
+- `tests/ccd-turn-compounds-variant.test.ts:77`, in "ccdTurnCompounds compiles the compound turn module with ccd on,
+  the default without it, and nothing with ccd off".
+- It pins default behaviour (which shader text `ccd: true` alone compiles), not a physics bound.
+- Old: a World with `{ ccd: true }` compiles `makeCcdTurnWGSL(false)`, the turn module without compounds.
+- New: it compiles `makeCcdTurnWGSL(false, true)`, the compound one. This is the default change itself.
+- The same file's other pins hold: the hash of the text without compounds (line 21), the undo of the insertions, and
+  no turn module with `ccd` off.
+- Proposed, not made: line 75 passes `{ ccd: true, ccdTurnCompounds: false }`, which keeps the pinned text; the new
+  default's text is asserted in `tests/ccd-includes-compounds.test.ts`.
+- **The lead's ruling (2026-12-06): authorised.** Line 75 now passes `ccdTurnCompounds: false`, with a dated
+  comment naming the old behaviour; its pin is unchanged. A new assertion beside it holds what `{ ccd: true }` alone
+  now compiles, `makeCcdTurnWGSL(false, true)`. The gate after merging `main` at `bc7666e` is in the PR.
+
+**Scripts.**
+- Three scripts compare `ccd` with and without the path through `...(turn ? { ccdTurnCompounds: true } : {})`. Their
+  "without" arm would have become the path. They now pass `ccdTurnCompounds: turn`, so both arms are what they were:
+  `scripts/ccd-cost.ts` (two Worlds), `scripts/landing-probe.ts`, `scripts/spin-probe.ts` (two). Not rerun.
+- Eight more scripts run compounds with `ccd` on and no `ccdTurnCompounds`, as a record of dated measurements:
+  `columns-acceptance`, `pour-drift-probe`, `pour-unrest-probe`, `compound-trace`, `heightfield-gaps`, `colour-cap`,
+  `exact-spin-contacts`, `deep-contacts`. Run again, their `ccd` arms would include the compound turn check and no
+  longer reproduce their recorded figures (`pour-drift-probe` checks one, 81.98 J at step 2,095, and would stop).
+  They are not changed here.
+
+**Not done.** No cost or pour was measured under the new default beyond the tests above. Not seen in a browser.
+
 ## 2026-12-06 — The compounds page runs `stepStartArms` and `stickByForce`: over 40 s the pour of 2,000 loses none, its largest spin is 6.7 rad/s against 28.4, and 566 compounds still move more than 1 mm in the last 10 s against 1,872; it is not at rest (STE-3765)
 
 Source: `main` at `b63697c` plus the `ste-3765-compounds-page-options` branch. The page (`examples/compounds.ts`)

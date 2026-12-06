@@ -72,9 +72,15 @@ test('ccdTurnCompounds compiles the compound turn module with ccd on, the defaul
   const warn = console.warn;
   console.warn = () => {};
   try {
-    const plain = await turnModules({ ccd: true });
+    // ccdTurnCompounds: false (lead's ruling, 2026-12-06): this pins the pre-2026-12-06 default, where `{ ccd: true }`
+    // alone compiled the turn module without compounds; the option now follows ccd (STE-3746)
+    const plain = await turnModules({ ccd: true, ccdTurnCompounds: false });
     assert.equal(plain.length, 1);
     assert.equal(plain[0], makeCcdTurnWGSL(false));
+    // Added 2026-12-06: `{ ccd: true }` alone now compiles the compound turn module
+    const byDefault = await turnModules({ ccd: true });
+    assert.equal(byDefault.length, 1);
+    assert.equal(byDefault[0], makeCcdTurnWGSL(false, true));
     const on = await turnModules({ ccd: true, ccdTurnCompounds: true });
     assert.equal(on.length, 1);
     assert.equal(on[0], makeCcdTurnWGSL(false, true));

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed defaults
+
+- `ccdTurnCompounds` now follows `ccd` (2026-12-06; it was opt-in, default off): with `ccd` on, the turn check after the solve also takes dynamic compounds, so a `ccd` scene that holds compounds steps differently. `ccd` off, the library default, is unchanged byte for byte and bit for bit. The way back: `ccdTurnCompounds: false` (STE-3746).
+
 ### Added
 
 - `World.create({ releaseSlidingAnchors: true })` (opt-in; `GpuSolverOptions.releaseSlidingAnchors`, and the CPU reference's `Solver.releaseSlidingAnchors`): a contact whose friction was at its limit takes fresh anchors at the start of the next step, so a box pushed from rest, or up a slope, no longer creeps back toward where it rested after it stops (at most 0.22 mm, against up to 353 mm). Sticking contacts are unchanged. Defaults and every shader are unchanged byte for byte, and the reference's oracle fixtures pass as before. Contacts with meshes, heightfields and compounds are covered too (a box or an L-block stopped on them moves 0.00 mm, against up to 353 mm; the compounds page's pours land as without it). Known limits: contacts with SDF bodies are not covered; a contact held within 0.1% of its friction limit counts as sliding (STE-3764).
