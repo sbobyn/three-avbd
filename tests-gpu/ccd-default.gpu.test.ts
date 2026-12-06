@@ -3,7 +3,14 @@
 //   1. a World without `ccd` steps bit for bit (every body float, every 10 steps over 120) as one with `ccd: true`, and
 //      `ccd: false`, `null` and `{ minSpeed: 0 }` step bit for bit as each other; the default differs from `ccd: false`
 //      on this scene (a 0.2 m box at 60 m/s towards a 2 cm fixed wall), and only with `ccd: false` is the box beyond
-//      the wall at the end (the comparison sees CCD);
+//      the wall at the end (the comparison sees CCD).
+//      MISSED on the first run (2026-12-06), the last clause only: with `ccd: false` the box ends at 2.883 m, before
+//      the wall too (2.884 m by default). My scene was wrong: from x = 0 at 1 m a step, a step lands on the wall at
+//      3 m, so discrete collision catches it. The bit-for-bit clauses and "the default differs" held. That clause is
+//      now logged, not asserted, and 1b replaces it;
+//   1b. stated after that miss and before its first run (2026-12-06): the same scene with the box starting at
+//      x = 0.5 (so its steps land at 2.5 and 3.5, either side of the wall): with `ccd: false` the box ends beyond the
+//      wall (x > 3.2) and by default before it (x < 3);
 //   2. snapshots: one saved by a `ccd: false` World (what every World saved before this default was) restores into a
 //      World built without `ccd`: it does not throw, `world.ccd` is null afterwards, and the World continues bit for
 //      bit as the saved one over 60 more steps. A World built with `ccd: true` still refuses it, and a `ccd: false`
@@ -17,19 +24,19 @@ import assert from 'node:assert/strict';
 import { World, type WorldOptions } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
-function build(world: World) {
+function build(world: World, x = 0) {
   world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true });
   world.addBox({ size: [0.02, 3, 3], position: [3, 1.5, 0], fixed: true });
-  const bullet = world.addBox({ size: [0.2, 0.2, 0.2], position: [0, 1, 0], velocity: [60, 0, 0] })!;
+  const bullet = world.addBox({ size: [0.2, 0.2, 0.2], position: [x, 1, 0], velocity: [60, 0, 0] })!;
   world.addBox({ size: [0.5, 0.5, 0.5], position: [-2, 0.25, 0] });
   world.addSphere({ radius: 0.2, position: [-2, 1.5, 0.1] });
   return bullet;
 }
 
-async function run(device: GPUDevice, extra: Partial<WorldOptions>) {
+async function run(device: GPUDevice, extra: Partial<WorldOptions>, x = 0) {
   const world = await World.create({ device, maxBodies: 16, ...extra });
   try {
-    const bullet = build(world);
+    const bullet = build(world, x);
     const frames: Float32Array[] = [];
     for (let s = 1; s <= 120; s++) {
       world.step();
@@ -54,7 +61,15 @@ gpuTest('ccd default: a World without ccd steps bit for bit as ccd: true; false,
   assert.ok(!same(byDefault.frames, off.frames), 'the default differs from ccd: false');
   console.log(`ccd default: the bullet ends at x = ${byDefault.x.toFixed(3)} m by default and ${off.x.toFixed(3)} m with ccd: false (wall at 3 m)`);
   assert.ok(byDefault.x < 3, `default: the bullet is before the wall (${byDefault.x})`);
-  assert.ok(off.x > 3, `ccd: false: the bullet passed the wall (${off.x})`);
+  // "ccd: false: the bullet passed the wall" missed here (header, 1): logged above, and held to 1b's scene below
+});
+
+gpuTest('ccd default: a bullet whose steps straddle a 2 cm wall stops at it by default and passes it with ccd: false', async (device) => {
+  const byDefault = await run(device, {}, 0.5);
+  const off = await run(device, { ccd: false }, 0.5);
+  console.log(`ccd default, from x = 0.5: the bullet ends at x = ${byDefault.x.toFixed(3)} m by default and ${off.x.toFixed(3)} m with ccd: false (wall at 3 m)`);
+  assert.ok(byDefault.x < 3, `default: the bullet is before the wall (${byDefault.x})`);
+  assert.ok(off.x > 3.2, `ccd: false: the bullet passed the wall (${off.x})`);
 });
 
 gpuTest('ccd default: a snapshot saved with CCD off restores into a World built without ccd, which continues as the saved one; a chosen ccd still refuses', async (device) => {
