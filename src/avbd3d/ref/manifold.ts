@@ -309,6 +309,8 @@ export class Manifold extends Force {
         const s1 = C[1] + alpha * c.C0[1], s2 = C[2] + alpha * c.C0[2];
         if (Math.sqrt(s1 * s1 + s2 * s2) >= solver.stickSlipLimit) c.stick = false;
       }
+      // Opt-in (Solver.stickDepthLimit, with stickByForce): not stuck while the contact is that deep
+      if (solver.stickByForce && c.stick && -(C[0] + alpha * c.C0[0]) >= solver.stickDepthLimit) c.stick = false;
       // Opt-in (Solver.carryRoundSlip): a round pair's slip so far, as kept anchors would measure it (C0 + J·Δx)
       if (solver.carryRoundSlip && this.rolling) {
         c.slip ??= vec3();

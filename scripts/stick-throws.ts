@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4] [brick5] [push] [push2] [brick6]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4] [brick5] [push] [push2] [brick6] [brick7]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -355,6 +355,19 @@
 // 161 mm): "at least 2 of 20" held; 2 mm 7 (largest 4,260 mm); 1 mm 9; 0.5 mm 1 (221 mm). No limit keeps the default's
 // 0 of 20, and the count does not fall steadily with the limit. The 3 mm value's 0 of 5 in #386 and in `brick5` was the
 // draw: stickByForce with stickSlipLimit 3 mm throws a brick of the Pyramid in 2 of 20 runs, one of them 3.5 m.
+//
+// Added 2026-12-06 after `brick6` ran, before `brick7` ran. The rule (2) points to: the option differs from the default
+// while landed bricks sit 130-180 mm inside the ones below and are pushed out (brick3, brick4); the slip limit does not
+// name that state (a brick pushed straight out barely moves along the surface). A new opt-in names it: with
+// stickByForce, `stickDepthLimit` (m; GpuSolverOptions and the reference's Solver, default absent / Infinity, a solver
+// without it compiling what it did): a contact that deep or deeper at the step's end is not stuck.
+//   brick7     brick6's 20 runs with stickByForce and stickDepthLimit 50, 20, 10, 5 and 2 mm, and 5 mm with
+//              stickSlipLimit 3 mm.
+//              Predicted: (about 65%) at most 1 of 20 thrown at 5 mm and at most 1 at 10 mm; (about 40%) 0 of 20 at one
+//              of the five depths; (about 55%) the count does not rise as the depth falls from 50 to 2 mm by more than
+//              2 anywhere (unlike the slip limit's 14, 7, 2, 7, 9, 1). If 5 mm still throws in 3 or more of 20 the
+//              push-out is not where the option's difference is made, and the rule is withdrawn (its src change
+//              reverted).
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -376,7 +389,7 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4', 'brick5', 'push', 'push2', 'brick6'];
+const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4', 'brick5', 'push', 'push2', 'brick6', 'brick7'];
 if ((parts.length === 0 || parts.some((p) => gpuParts.includes(p))) && (skip || !device)) { console.log(`skipped: ${skip}`); process.exit(0); }
 const gpu = device!;
 
@@ -889,12 +902,14 @@ if (want('push2')) {
 
 // ---- thrown runs of 20 by rule (stated in the header before its run) --------------------------------------------------------
 
-if (want('brick6')) {
-  const rules: [string, object][] = [['default', {}], ['stickByForce', { stickByForce: true }], ...[10, 5, 3, 2, 1, 0.5].map((x): [string, object] => [`limit ${x} mm`, { stickByForce: true, stickSlipLimit: x / 1000 }])];
+if (want('brick6') || want('brick7')) {
+  const rules6: [string, object][] = [['default', {}], ['stickByForce', { stickByForce: true }], ...[10, 5, 3, 2, 1, 0.5].map((x): [string, object] => [`limit ${x} mm`, { stickByForce: true, stickSlipLimit: x / 1000 }])];
+  const rules7: [string, object][] = [...[50, 20, 10, 5, 2].map((x): [string, object] => [`depth limit ${x} mm`, { stickByForce: true, stickDepthLimit: x / 1000 }]), ['depth limit 5 mm, slip limit 3 mm', { stickByForce: true, stickDepthLimit: 0.005, stickSlipLimit: 0.003 }]];
+  const rules = [...(want('brick6') ? rules6 : []), ...(want('brick7') ? rules7 : [])];
   const opts = pyramidScene.options ?? {};
   const own = typeof pyramidScene.params === 'function' ? pyramidScene.params(opts) : pyramidScene.params;
   const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
-  console.log(`\n### brick6: the Pyramid, 20 runs a rule, largest horizontal move from built at step 900 (mm) (${load()})`);
+  console.log(`\n### brick6, brick7: the Pyramid, 20 runs a rule, largest horizontal move from built at step 900 (mm) (${load()})`);
   for (const [name, ruleOpts] of rules) {
     const most: number[] = [];
     for (let k = 0; k < 20; k++) {
