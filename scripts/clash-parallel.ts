@@ -44,13 +44,51 @@
 //   Q8 Noise: in every run of every scene and build, at most 2 steps of 11-600 without pending bodies cost over 5
 //      times the median.
 //
+// First run (2026-12-05, the three scenes, 3 runs a build; load averages 2.1-3.7, no other GPU test process).
+//   Q1 held: medians 9.24-9.35 ms; 38 pending steps after step 10; 32-33 steps over 10 times; worst 404-408 ms.
+//   Q2: no step over 5 times the median, as predicted (worst 38-41 ms at step 20, 4.1-4.4 times; serial's worst 404-408
+//      ms). MISSED (2026-12-05) on the steps over 2 times: 23-28, not at most 12, in steps 14-27 and 391-405; serial
+//      has the same two runs of steps without pending bodies at 2-3 times (21-26, 393-403). MISSED (2026-12-05) on
+//      "every pending step after step 20 under 1.5 times": the worst were 2.16, 2.10 and 1.60 times (steps 401-406 and
+//      390-391, inside that second run of slow steps).
+//   Q3 held in Brick Ring 110k (0.998) and Ragdolls on Cloth (1.016). MISSED (2026-12-05) in Brick Ring 28k: 1.090
+//      (parallel 3.48-3.63 ms, serial 3.21-3.26).
+//   Q4 held for serial (the same pending lists, no body over 1 cm from the first run's, in all three scenes) and for
+//      parallel in Brick Ring 110k (serial's counts through step 19; 25, 27 and 36 pending steps after step 10) and
+//      Ragdolls on Cloth (serial's whole list). MISSED (2026-12-05) in Brick Ring 28k: step 10 itself is pending (12
+//      bodies) and the builds part there; parallel's next pending steps are 233 and 234, serial's is 231.
+//   Q5: no non-finite word; kinetic energy (6.48-6.54 M against 6.44 M) and highest speed (31.7-35.0 against 33.1
+//      m/s) within the factor; 72-74% of the bodies over 1 cm from serial's, and the parallel runs as far from each
+//      other: held. MISSED (2026-12-05): bodies under the floor's top, 9 in serial and 19-25 in parallel, not 0; and
+//      the deepest floor penetration, 1.50-1.64 m in parallel against serial's 1.08 m, not within 2 cm. Both measures
+//      count bodies thrown past the slab's edge and falling (Brick Ring 28k: 233 and 196 bodies, 127 m and 102 m
+//      "deep"); the second run counts over the slab only.
+//   Q6 held for serial (step 231, 6.8-7.1 times). MISSED (2026-12-05) for parallel in one run of three: step 15 (no
+//      pending bodies) cost 3.44 times the median; 2.19 and 2.01 times in the others.
+//   Q7 held on the 7 pending steps (101-110) and on parallel (pending steps at most 1.07 times, no step over 1.61).
+//      MISSED (2026-12-05) on serial's range: steps 108 and 110 cost 6.0-6.3 times, the other five 8.5-11.8.
+//   Q8 held: at most 1.
+//   Not predicted: in Brick Ring 28k and Ragdolls on Cloth the three parallel runs ended in the same state as each
+//   other (no body over 1 cm apart), though not serial's; in Brick Ring 110k they did not.
+//
+// Second run, predictions before it (2026-12-05). Added measures: the run's median over steps 11-100, 101-300 and
+// 301-600; the colour cap, the colouring rounds and the contacts at step 600; bodies differing at all from the first
+// serial run's; and the two floor measures again over the slab only (centre within the ground slab's edges).
+//   Q9  Box Pile (32k), which leaves no body pending: none pending in either build; at step 600 no body differs
+//       from the first serial run's in any run of either build; parallel / serial median 0.98-1.02. So a step
+//       without pending bodies costs the same with the option.
+//   Q10 Brick Ring 28k again: parallel / serial 1.05-1.12, and it is the scene's state, not the kernels: at step 600
+//       parallel has a higher colour cap, more rounds or at least 3% more contacts than serial.
+//   Q11 Over the slab, Brick Ring 28k and 110k: no dynamic body's centre under the floor's top in either build;
+//       deepest floor penetration under 50 mm in serial, and parallel's at most serial's + 20 mm.
+//
 //   node --experimental-transform-types --no-warnings scripts/clash-parallel.ts [scene name,...] [runs]
 
 import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
 import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, C_STEP_HELD, SHAPE_BOX, SHAPE_SPHERE } from '../src/avbd3d/gpu/layout.ts';
 import { type ClashFallback, gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
 import { allScenes3D } from '../src/avbd3d/sim.ts';
-import { C_CLASHES, COUNTER_WORDS } from '../src/core/gpu-layout.ts';
+import { C_CLASHES, C_CONTACTS, COUNTER_WORDS } from '../src/core/gpu-layout.ts';
 import { backendParams3D } from '../src/ui/viewer-ui.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 import { execSync } from 'node:child_process';
@@ -71,15 +109,20 @@ const f2 = (x: number) => x.toFixed(2);
 const median = (v: number[]) => (v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : NaN);
 const range = (v: number[], f: (x: number) => string = String) => (Math.min(...v) === Math.max(...v) ? f(v[0]) : `${f(Math.min(...v))}-${f(Math.max(...v))}`);
 
-type Inner = { read(b: GPUBuffer, size: number, offset?: number): Promise<ArrayBuffer>; storage: { counterBuffer: GPUBuffer } };
-interface Physics { nonFinite: number; dynamic: number; under: number; maxSpeed: number; kinetic: number; deepest: number; pos: Float32Array }
-interface Run { build: ClashFallback; ms: number[]; pending: number[]; held: number; med: number; over: [number, number, number]; worst: { step: number; ms: number }; physics: Physics; load: string; jobs: number; bodies: number }
+type Inner = { colorCap: number; colorRounds: number; read(b: GPUBuffer, size: number, offset?: number): Promise<ArrayBuffer>; storage: { counterBuffer: GPUBuffer } };
+interface Physics { nonFinite: number; dynamic: number; under: number; maxSpeed: number; kinetic: number; deepest: number; underOnSlab: number; deepestOnSlab: number; pos: Float32Array }
+interface Run { build: ClashFallback; ms: number[]; pending: number[]; held: number; med: number; over: [number, number, number]; worst: { step: number; ms: number }; physics: Physics; load: string; jobs: number; bodies: number; windows: [number, number, number]; cap: number; rounds: number; contacts: number }
 
 /** The state at the end of a run (the header's physics list). */
 function physics(b: Float32Array): Physics {
   const n = b.length / BODY_FLOATS;
-  const p: Physics = { nonFinite: 0, dynamic: 0, under: 0, maxSpeed: 0, kinetic: 0, deepest: -Infinity, pos: new Float32Array(n * 3) };
+  const p: Physics = { nonFinite: 0, dynamic: 0, under: 0, maxSpeed: 0, kinetic: 0, deepest: -Infinity, underOnSlab: 0, deepestOnSlab: -Infinity, pos: new Float32Array(n * 3) };
   for (const x of b) if (!Number.isFinite(x)) p.nonFinite++;
+  // The ground slab: the widest body without mass
+  let slab = -1;
+  for (let i = 0; i < n; i++) if (!(b[i * BODY_FLOATS + B_SIZE + 3] > 0) && (slab < 0 || b[i * BODY_FLOATS + B_SIZE] > b[slab * BODY_FLOATS + B_SIZE])) slab = i;
+  const so = slab * BODY_FLOATS;
+  const onSlab = (x: number, y: number) => slab >= 0 && Math.abs(x - b[so + B_POS]) < b[so + B_SIZE] / 2 && Math.abs(y - b[so + B_POS + 1]) < b[so + B_SIZE + 1] / 2;
   for (let i = 0; i < n; i++) {
     const o = i * BODY_FLOATS;
     p.pos.set(b.subarray(o + B_POS, o + B_POS + 3), i * 3);
@@ -87,18 +130,22 @@ function physics(b: Float32Array): Physics {
     if (!(m > 0)) { p.pos[i * 3] = NaN; continue; }
     p.dynamic++;
     const z = b[o + B_POS + 2];
-    if (z < FLOOR_TOP) p.under++;
+    const on = onSlab(b[o + B_POS], b[o + B_POS + 1]);
+    if (z < FLOOR_TOP) { p.under++; if (on) p.underOnSlab++; }
     const v = b.subarray(o + B_VEL, o + B_VEL + 3), w = b.subarray(o + B_ANGVEL, o + B_ANGVEL + 3), I = b.subarray(o + B_MOMENT, o + B_MOMENT + 3);
     p.maxSpeed = Math.max(p.maxSpeed, Math.hypot(v[0], v[1], v[2]));
     p.kinetic += 0.5 * m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) + 0.5 * (I[0] * w[0] * w[0] + I[1] * w[1] * w[1] + I[2] * w[2] * w[2]);
     const shape = b[o + B_ANGVEL + 3], s = b.subarray(o + B_SIZE, o + B_SIZE + 3);
-    if (shape === SHAPE_SPHERE) p.deepest = Math.max(p.deepest, FLOOR_TOP - (z - s[2] / 2));
+    let depth = -Infinity;
+    if (shape === SHAPE_SPHERE) depth = FLOOR_TOP - (z - s[2] / 2);
     else if (shape === SHAPE_BOX) {
       // The box's lowest corner: the world z row of its rotation against its half extents
       const [qx, qy, qz, qw] = b.subarray(o + B_ROT, o + B_ROT + 4);
       const zx = 2 * (qx * qz - qw * qy), zy = 2 * (qy * qz + qw * qx), zz = 1 - 2 * (qx * qx + qy * qy);
-      p.deepest = Math.max(p.deepest, FLOOR_TOP - (z - 0.5 * (Math.abs(zx) * s[0] + Math.abs(zy) * s[1] + Math.abs(zz) * s[2])));
+      depth = FLOOR_TOP - (z - 0.5 * (Math.abs(zx) * s[0] + Math.abs(zy) * s[1] + Math.abs(zz) * s[2]));
     }
+    p.deepest = Math.max(p.deepest, depth);
+    if (on) p.deepestOnSlab = Math.max(p.deepestOnSlab, depth);
   }
   return p;
 }
@@ -136,12 +183,15 @@ async function one(name: string, build: ClashFallback): Promise<Run> {
     pending.push(h ? 0 : c[C_CLASHES]);
   }
   const ph = physics(await sim.solver.readBodies());
+  const contacts = new Uint32Array(await s.read(s.storage.counterBuffer, COUNTER_WORDS * 4))[C_CONTACTS];
+  const cap = s.colorCap, rounds = s.colorRounds;
+  const windows = [[10, 100], [100, 300], [300, STEPS]].map(([a, z]) => median(ms.slice(a, z))) as [number, number, number];
   const bodies = sim.solver.bodyCount;
   sim.destroy();
   const late = ms.slice(10), med = median(late);
   const over = [2, 5, 10].map((k) => late.filter((x) => x > k * med).length) as [number, number, number];
   const worstMs = Math.max(...late);
-  return { build, ms, pending, held, med, over, worst: { step: 11 + late.indexOf(worstMs), ms: worstMs }, physics: ph, load: at, jobs, bodies };
+  return { build, ms, pending, held, med, over, worst: { step: 11 + late.indexOf(worstMs), ms: worstMs }, physics: ph, load: at, jobs, bodies, windows, cap, rounds, contacts };
 }
 
 const pendingSteps = (r: Run) => r.pending.map((p, i) => ({ step: i + 1, p, ms: r.ms[i] })).filter((x) => x.p > 0);
@@ -162,6 +212,7 @@ for (const name of SCENES) {
       console.log(`  steps over 2× (step:ms, * pending): ${over2.slice(0, 60).map((y) => `${y.step}${r.pending[y.step - 1] > 0 ? '*' : ''}:${f2(y.x)}`).join(' ') || '-'}${over2.length > 60 ? ' …' : ''}`);
       const p = r.physics, base = runs[0].physics;
       console.log(`  step ${STEPS}: non-finite ${p.nonFinite}; dynamic ${p.dynamic}, under the floor's top ${p.under}; highest speed ${p.maxSpeed.toFixed(3)} m/s; kinetic energy ${p.kinetic.toFixed(1)}; deepest floor penetration ${(p.deepest * 1000).toFixed(1)} mm; from serial run 1: over 1 cm ${apart(p, base, 0.01)}, over 1 m ${apart(p, base, 1)}`);
+      console.log(`  median over steps 11-100 ${f2(r.windows[0])}, 101-300 ${f2(r.windows[1])}, 301-${STEPS} ${f2(r.windows[2])} ms; at step ${STEPS}: colour cap ${r.cap}, rounds ${r.rounds}, contacts ${r.contacts}; differing at all from serial run 1: ${apart(p, base, 0)}; over the slab: under the floor's top ${p.underOnSlab}, deepest floor penetration ${(p.deepestOnSlab * 1000).toFixed(1)} mm`);
     }
   }
   console.log(`\n### ${name}: summary`);
@@ -170,6 +221,7 @@ for (const name of SCENES) {
     const lists = rs.map((r) => pendingSteps(r).map((x) => `${x.step}:${x.p}`).join(' '));
     console.log(`${build}: median ${range(rs.map((r) => r.med), f2)} ms (middle run ${f2(median(rs.map((r) => r.med)))}); over 2× ${range(rs.map((r) => r.over[0]))}, 5× ${range(rs.map((r) => r.over[1]))}, 10× ${range(rs.map((r) => r.over[2]))}; worst ${range(rs.map((r) => r.worst.ms), f2)} ms (${range(rs.map((r) => r.worst.ms / r.med), f2)}×); pending steps after step 10 ${range(rs.map((r) => pendingSteps(r).filter((x) => x.step > 10).length))}; pending lists ${lists.every((l) => l === lists[0]) ? 'the same in every run' : 'differ between runs'}`);
     console.log(`  step ${STEPS}: non-finite ${range(rs.map((r) => r.physics.nonFinite))}; under the floor's top ${range(rs.map((r) => r.physics.under))}; highest speed ${range(rs.map((r) => r.physics.maxSpeed), (x) => x.toFixed(2))} m/s; kinetic energy ${range(rs.map((r) => r.physics.kinetic), (x) => x.toFixed(0))}; deepest floor penetration ${range(rs.map((r) => r.physics.deepest * 1000), (x) => x.toFixed(1))} mm; over 1 cm from serial run 1: ${rs.map((r) => apart(r.physics, runs[0].physics, 0.01)).join(', ')} of ${rs[0].physics.dynamic}; from the build's own first run: ${rs.map((r) => apart(r.physics, rs[0].physics, 0.01)).join(', ')}`);
+    console.log(`  medians over steps 11-100 ${range(rs.map((r) => r.windows[0]), f2)}, 101-300 ${range(rs.map((r) => r.windows[1]), f2)}, 301-${STEPS} ${range(rs.map((r) => r.windows[2]), f2)} ms; at step ${STEPS}: colour cap ${range(rs.map((r) => r.cap))}, rounds ${range(rs.map((r) => r.rounds))}, contacts ${range(rs.map((r) => r.contacts))}; differing at all from serial run 1: ${rs.map((r) => apart(r.physics, runs[0].physics, 0)).join(', ')}; over the slab: under the floor's top ${range(rs.map((r) => r.physics.underOnSlab))}, deepest floor penetration ${range(rs.map((r) => r.physics.deepestOnSlab * 1000), (x) => x.toFixed(1))} mm`);
   }
   const mid = (b: ClashFallback) => median(runs.filter((r) => r.build === b).map((r) => r.med));
   console.log(`parallel / serial median (middle runs): ${(mid('parallel') / mid('serial')).toFixed(3)}`);
