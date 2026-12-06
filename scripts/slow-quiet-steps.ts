@@ -139,6 +139,25 @@
 //   R4, R5, R9, R11's noposes: NOT MEASURED. The overrides, the dose and the Brick Ring 28k A/A ran only under
 //       another GPU job (first run) and were not repeated: the machine did not come quiet (load 28-84).
 //
+// Third run, on a quiet GPU (2026-12-06, parts base,overrides,dose, both scenes; this worker is the only GPU job, checked
+// with ps before the run and printed with each run). Script fix first, same date: `clashFallback` has defaulted to
+// 'parallel' since #387, and makeSim passed nothing for 'serial', so from #387 on the "serial" arm of this script ran
+// 'parallel'. Both arms now pass the option explicitly. (The first and second runs above predate #387 and are as
+// labelled.) Predictions before this run:
+//   R4, R5, R9 and R11's noposes stand as written above, measured for the first time. My own readings, committed now:
+//   S1  A/A, Brick Ring 110k base: each build's 3 medians within 1% of each other, and 9.2-9.8 ms (the 11.2-11.4 ms of
+//       the first run was the load, not this script).
+//   S2  Brick Ring 110k base: serial 38 pending steps after step 10 in every run; parallel / serial of the middle
+//       runs' medians 0.99-1.01.
+//   S3  Item 3 (R9) is not real: Brick Ring 28k, 6 runs a build, medians over steps 301-600: parallel / serial of the
+//       middle runs 0.97-1.03 and the two builds' ranges overlap. Serial's 6 agree within 2%; parallel's do not agree
+//       within 1% (on 2026-12-05 three parallel runs ending in one state cost 3.13-3.50 ms).
+//   S4  Dose: a round costs 5-15 µs (the first run's profiles gave 7-12), so R4's range (10-60) may miss low; an empty
+//       colour costs under 45 µs, so R4's range (45-230) misses low; the control drifts under 1%.
+//   S5  Overrides, Brick Ring 110k: the controls' medians agree within 1% a build; rounds32 raises the median by 1-4%,
+//       capmax by under 2%, rounds4 and noposes change it by under 1%, presized by under 1% (it allocates what is
+//       there); none removes a quiet slow step of 21-30 or 385-410 (each keeps at least 90% of the control's count).
+//
 //   node --experimental-transform-types --no-warnings scripts/slow-quiet-steps.ts [scene name,...] [runs] [parts]
 //   parts: base,profile,overrides,dose,degree (default all). SLOW_QUIET_OUT=<dir> also writes every run's rows as JSON.
 
@@ -200,7 +219,7 @@ function makeSim(name: string, setting: Setting) {
     ball.velocity = [0, 0, 0];
     ball.angularVelocity = [0, 0, 0];
   }
-  const sim = createGpuSim3D(gpu, name, params, undefined, undefined, data, setting.build === 'serial' ? {} : { clashFallback: setting.build });
+  const sim = createGpuSim3D(gpu, name, params, undefined, undefined, data, { clashFallback: setting.build });
   const s = sim.solver as unknown as Inner;
   // Script-only overrides (the header's list)
   if (setting.rounds !== undefined || setting.cap !== undefined) {

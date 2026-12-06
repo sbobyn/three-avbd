@@ -95,6 +95,23 @@
 //   The first run's timings repeated: Brick Ring 110k serial 9.36-9.39 ms with 32 steps over 10 times and a worst
 //   of 406-408 ms; parallel 9.19-9.42 ms, none over 5 times, worst 38-41 ms (step 20).
 //
+// Third run, on a quiet GPU (2026-12-06, the three scenes, 5 runs a build; this worker is the only GPU job, checked
+// with ps before the run). Script fix first, same date: `clashFallback` has defaulted to 'parallel' since #387 and
+// one() passed nothing for 'serial', so from #387 on this script's "serial" arm ran 'parallel'. Both arms now pass
+// the option explicitly (the two runs above predate #387 and are as labelled). The header's first line is history:
+// 'serial' is no longer the default. Predictions before this run, a clean record of what the new default bought:
+//   Q12 Brick Ring 110k serial, every run: median 9.2-9.5 ms; 38 pending steps after step 10; 32-33 steps over 10
+//       times the median; worst step 400-410 ms. Its 5 medians agree within 1%.
+//   Q13 Brick Ring 110k parallel, every run: median within 1% of serial's middle run (0.99-1.01); no step over 5
+//       times; 23-28 over 2 times; worst step 36-42 ms, at step 20. Its 5 medians agree within 1%.
+//   Q14 Brick Ring 28k: serial median 3.14-3.26 ms, 1 pending step after step 10 (231) at 22-23 ms, its 5 medians
+//       within 2%; parallel's 5 medians do NOT agree within 1% (3.13-3.63 ms on 2026-12-05), its worst step under
+//       12 ms; parallel / serial of the middle runs 0.98-1.06, so by the 1% rule the ratio does not count.
+//   Q15 Ragdolls on Cloth: serial 7 pending steps (101-110) at 36-72 ms each, median 6.1-6.5 ms; parallel no step of
+//       11-600 over 2 times its median, worst under 11 ms; parallel / serial of the middle runs 0.98-1.03; each
+//       build's 5 medians within 3% (not within 1%: the cloth scene's medians ranged 6.24-7.15 ms on 2026-12-05).
+//   Q16 Serial repeats itself in all three scenes (the same pending lists, no body over 1 cm from serial run 1).
+//
 //   node --experimental-transform-types --no-warnings scripts/clash-parallel.ts [scene name,...] [runs]
 
 import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
@@ -179,7 +196,7 @@ async function one(name: string, build: ClashFallback): Promise<Run> {
   const own = typeof scene.params === 'function' ? scene.params(scene.options ?? {}) : scene.params;
   const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
   const at = load(), jobs = gpuJobs();
-  const sim = createGpuSim3D(gpu, name, params, undefined, undefined, undefined, build === 'serial' ? {} : { clashFallback: build });
+  const sim = createGpuSim3D(gpu, name, params, undefined, undefined, undefined, { clashFallback: build });
   const s = sim.solver as unknown as Inner;
   const ms: number[] = [], pending: number[] = [];
   let held = 0;
