@@ -123,10 +123,10 @@ const SCENARIOS: Record<string, [number, Partial<WorldOptions>]> = {
 
 /** SHA-256 of each scenario's log joined by newlines, and its length, taken on origin/main at 46a00a8. */
 const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
-  'adaptive, 8 storage buffers': ['adde7dbe3cd2892ad2ac8ab46584608951d7c067d2035f1eb2bca3258d36ac1e', 2913],
-  'adaptive, 9 storage buffers (native hulls)': ['bc9cdbc8d1acb4bbc994defe338c4a4787c42cd4aef84076883dcc172ed1d686', 2918],
-  'fixed storage, 9 storage buffers': ['ec7f3b3d0dc084b96bf19de1c361a89571fcc7e474b2744c770e5be4d4a793f4', 2936],
-  'particles, 8 storage buffers': ['51ecf07335b0989e9336b1c516482a44b4592fb2592d43f9a0e303e349c365c5', 4800],
+  'adaptive, 8 storage buffers': ['8eb0d794e5d8381fb163bdab555a159faf044e0fad722a55eec63d25e7e651b3', 2913], // until 2026-12-06 (STE-3768, adjacency sort): adde7dbe3cd2892ad2ac8ab46584608951d7c067d2035f1eb2bca3258d36ac1e
+  'adaptive, 9 storage buffers (native hulls)': ['9e7b2983eddcab32b6cd3730e922b9a8a7dd0697de38984da155c36ba4803066', 2918], // until 2026-12-06 (STE-3768, adjacency sort): bc9cdbc8d1acb4bbc994defe338c4a4787c42cd4aef84076883dcc172ed1d686
+  'fixed storage, 9 storage buffers': ['16a573279bd2cea43f45b32e428f6cd94691664cc70ba9ccbbf0bb43a73edbc6', 2936], // until 2026-12-06 (STE-3768, adjacency sort): ec7f3b3d0dc084b96bf19de1c361a89571fcc7e474b2744c770e5be4d4a793f4
+  'particles, 8 storage buffers': ['221199137452148b1351cf7c1a40fb88d53b70f959d3abed34ccde5e001831e5', 4800], // until 2026-12-06 (STE-3768, adjacency sort): 51ecf07335b0989e9336b1c516482a44b4592fb2592d43f9a0e303e349c365c5
 };
 
 /**
@@ -135,10 +135,10 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
  * equals the origin/main baseline above, asserted beside these. Recorded on the STE-3695 branch.
  */
 const GUARDED_FINGERPRINTS: Record<string, [string, number]> = {
-  'adaptive, 8 storage buffers': ['54167d1c1e0e0ec43bfca0dd8ea54fc76d62dab8756b088a6c3d94eb206f3c3b', 3020],
-  'adaptive, 9 storage buffers (native hulls)': ['56af9cd221a8bedb150d00f004b54d0dcd6f7c905c4f3980e74b94c39dc9e17e', 3025],
-  'fixed storage, 9 storage buffers': ['6c0232238f29e268f7b3fc6add1c1070fa21872cbfdb8550a3446de85fd943b3', 2964],
-  'particles, 8 storage buffers': ['a3b2a27dd3172f522f6ba9711458d88e922c6ac7e08bfea78fa63ee8cbb32369', 4907],
+  'adaptive, 8 storage buffers': ['52d525124b984905bf9935b415b71cea0f4b65b908c90f1bef19c6dfecf91975', 3020], // until 2026-12-06 (STE-3768, adjacency sort): 54167d1c1e0e0ec43bfca0dd8ea54fc76d62dab8756b088a6c3d94eb206f3c3b
+  'adaptive, 9 storage buffers (native hulls)': ['2127e046b57ff3c559d156c8453c0a43237e4cd5adb5cf218403c6369a088931', 3025], // until 2026-12-06 (STE-3768, adjacency sort): 56af9cd221a8bedb150d00f004b54d0dcd6f7c905c4f3980e74b94c39dc9e17e
+  'fixed storage, 9 storage buffers': ['05e5b5495d14966e2cd1a43800cea5f4cbdb71ea3b9f0eb888482c534e6ef38c', 2964], // until 2026-12-06 (STE-3768, adjacency sort): 6c0232238f29e268f7b3fc6add1c1070fa21872cbfdb8550a3446de85fd943b3
+  'particles, 8 storage buffers': ['7566b2c574a97a04a74f5a137f70dee02be986d811c68d17a5b7ea556d1bb8eb', 4907], // until 2026-12-06 (STE-3768, adjacency sort): a3b2a27dd3172f522f6ba9711458d88e922c6ac7e08bfea78fa63ee8cbb32369
 };
 
 /**
@@ -149,10 +149,10 @@ const GUARDED_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
-  'adaptive, 8 storage buffers': ['e5d92cf4140a5e6f34990b01ed0ee9b515cde5e22869ee4593a97f43dc266921', 3020],
-  'adaptive, 9 storage buffers (native hulls)': ['e65b576b71ae08b96753cfe90a4de2acc9ce6948e524f9b74892a3e0e79c113b', 3025],
-  'fixed storage, 9 storage buffers': ['432d85d2faa894393f06a3003950716d807d5990132c4c3e7560ac1f96f0db99', 2964],
-  'particles, 8 storage buffers': ['28420fe43a60863d262fc12c81aa7562308e9b6162bf83e5a62306d536f5ac26', 4907],
+  'adaptive, 8 storage buffers': ['aed508148793419b371a19c51cf7a156c23e399ef8b918af22b66746997e6bd5', 3020], // until 2026-12-06 (STE-3768, adjacency sort): e5d92cf4140a5e6f34990b01ed0ee9b515cde5e22869ee4593a97f43dc266921
+  'adaptive, 9 storage buffers (native hulls)': ['a302adb91988a9d12dcd4ec5335b0a5dfee6de2ac8ee448b2670e01e711bb57b', 3025], // until 2026-12-06 (STE-3768, adjacency sort): e65b576b71ae08b96753cfe90a4de2acc9ce6948e524f9b74892a3e0e79c113b
+  'fixed storage, 9 storage buffers': ['2ade197401ab8239f3611866a09668a97b8bf9ebf8c6122c2594a9a0341abf77', 2964], // until 2026-12-06 (STE-3768, adjacency sort): 432d85d2faa894393f06a3003950716d807d5990132c4c3e7560ac1f96f0db99
+  'particles, 8 storage buffers': ['d3c19e3c4bd8448247cb24670dc63a3e22a13663517791718d020925a1e27568', 4907], // until 2026-12-06 (STE-3768, adjacency sort): 28420fe43a60863d262fc12c81aa7562308e9b6162bf83e5a62306d536f5ac26
 };
 
 /**
@@ -163,10 +163,10 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
-  'adaptive, 8 storage buffers': ['33d6902aab7a8dff1e998b1e944a33dde12f95dbb250d517ccc980e4978bc259', 3052],
-  'adaptive, 9 storage buffers (native hulls)': ['4b62c3b9a3e313e800aba923d014c2f688f5f5fadd24a945f6099db08d7cb04e', 3057],
-  'fixed storage, 9 storage buffers': ['432d85d2faa894393f06a3003950716d807d5990132c4c3e7560ac1f96f0db99', 2964],
-  'particles, 8 storage buffers': ['8b35dd2c0375d9d250040e51340912c2af54d7179be8c2d99a6d82b167fc4f97', 4939],
+  'adaptive, 8 storage buffers': ['8a4d4a7d361b78375d59febeb7398afe1993eefa27c77162ec8bc6696b029be1', 3052], // until 2026-12-06 (STE-3768, adjacency sort): 33d6902aab7a8dff1e998b1e944a33dde12f95dbb250d517ccc980e4978bc259
+  'adaptive, 9 storage buffers (native hulls)': ['8f5d622436982c394d1f4158cf43b5cba3ce2fe232defee4013d711a47e52e8b', 3057], // until 2026-12-06 (STE-3768, adjacency sort): 4b62c3b9a3e313e800aba923d014c2f688f5f5fadd24a945f6099db08d7cb04e
+  'fixed storage, 9 storage buffers': ['2ade197401ab8239f3611866a09668a97b8bf9ebf8c6122c2594a9a0341abf77', 2964], // until 2026-12-06 (STE-3768, adjacency sort): 432d85d2faa894393f06a3003950716d807d5990132c4c3e7560ac1f96f0db99
+  'particles, 8 storage buffers': ['351cc91cdd3099d890bbe8e53c397d5245c665faf18ffaed5de547f122d9eed0', 4939], // until 2026-12-06 (STE-3768, adjacency sort): 8b35dd2c0375d9d250040e51340912c2af54d7179be8c2d99a6d82b167fc4f97
 };
 
 test('a World that never adds a capsule makes, writes, compiles and dispatches what origin/main did', async () => {

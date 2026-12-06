@@ -129,7 +129,15 @@ The 6.3% did not come back: it was the scene's spread under `'parallel'` (a run'
 3.5–3.7 ms in any arm). Brick Ring 28k's serial arms spread 1.9–2.7%, so a cost under about 2% on that scene is not
 excluded by this part; the sweep reads 0.992–1.004 where its A/A counts.
 
-**Text pins awaiting the lead's ruling (23 CPU tests, none edited).** Each pins a sha256 over the modules a World or
+**Text pins: retaken on the lead's ruling (2026-12-06), after merging `main` at `9272d6b`.** 126 module-text hashes
+in 18 test files, each with its previous value in a dated comment beside it (`// until 2026-12-06 (STE-3768, adjacency
+sort): …`); no count, bound, digest or fixture changed. What shows the sort is the only difference: with `main`'s
+`src/core/wgsl-topology.ts` put back and nothing else changed, the CPU suite passes 1,506 of 1,506 on the old pins;
+and every text the tests hash that holds the sort (92 distinct texts, captured before and after) pairs one to one
+with a text that is byte for byte the same outside the sort block. The table below is the list as first reported,
+against the branch's first base (`8cf22af`), kept as the record of what was asked.
+
+**As first reported: text pins awaiting the lead's ruling (23 CPU tests, none edited).** Each pins a sha256 over the modules a World or
 solver compiles "as origin/main did"; the topology module is one of them. The counts beside the hashes (dispatches,
 words) are unchanged in every one. Only the first failing assertion of each test is listed: later pins in the same
 tests (other configurations) will fail the same way once the first is ruled on.

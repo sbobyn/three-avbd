@@ -171,11 +171,11 @@ function solverScenario(rigidEnd: boolean, options: object = {}): string[] {
 // origin/main at 4815b92 (the hinge limit creep fix, STE-3697, changed the hinge module's text on main);
 // the other four are unchanged there.
 const MAIN = {
-  worldAdaptive: '82cb2b2c7febaba333998bc0f793749c63e8996a43613e9fe848dd963469a5ea',
-  worldHinge: '1973e1cc9f55c8b0a693f46eb00aacc96512fc3ce33e41917260ee28094df2ca',
-  worldDirect: '61c1cab6ac1c9a7f38ada479250bc9235a7692c9032448f89147d13c889b0faa',
-  solverParticles: 'a87ace700cf07b8c9d2c081c63c6004de54365c72a33bdfefa47650546b9e8e4',
-  solverRigid: 'eb4b27fe649b764e9fffa00afd98e4f38878f5b361129c50f95ed2b6f59fae3a',
+  worldAdaptive: 'cc0731d545b7f20ad9a221eac755a70f95d8f45244369dccdacb40b6bf5fa5ae', // until 2026-12-06 (STE-3768, adjacency sort): 82cb2b2c7febaba333998bc0f793749c63e8996a43613e9fe848dd963469a5ea
+  worldHinge: 'd5248228435803e3f6e51f19d1db492627002100e0e5c22b571be46ee2affbe4', // until 2026-12-06 (STE-3768, adjacency sort): 1973e1cc9f55c8b0a693f46eb00aacc96512fc3ce33e41917260ee28094df2ca
+  worldDirect: 'b6faaf5581fb084ef36f9152b66379a2fd3474419e5f00eda0932716366d71e9', // until 2026-12-06 (STE-3768, adjacency sort): 61c1cab6ac1c9a7f38ada479250bc9235a7692c9032448f89147d13c889b0faa
+  solverParticles: '46198ff1790ca3e0aac2cfc0c6bcd82baff911c2cac3c08defb359aa6bb22780', // until 2026-12-06 (STE-3768, adjacency sort): a87ace700cf07b8c9d2c081c63c6004de54365c72a33bdfefa47650546b9e8e4
+  solverRigid: '3c65ef6f4c4353fa40091c53ed300d2075d9d196feabeb8b1e9427698e2a78c8', // until 2026-12-06 (STE-3768, adjacency sort): eb4b27fe649b764e9fffa00afd98e4f38878f5b361129c50f95ed2b6f59fae3a
 };
 
 // 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. MAIN is now the
@@ -184,11 +184,11 @@ const MAIN = {
 // default's as their guarded variants.
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT = {
-  worldAdaptive: '5aa708be2aa1716265b61b517ce256b597b0231a95c22abe4124321be19c8719',
-  worldHinge: '9ea9d5c92e25770b00047a1f739041704e12ff564552589d3381dad27fc0a4c8',
-  worldDirect: 'ef7796a496444cef593de50c74661a7f7769b001a175858121de62a738c95c8f',
-  solverParticles: '7022a42b8a1ff44b0954cde8c44d9cbc3068348796ba511cb5ed855bbbb16e7a',
-  solverRigid: 'c33625134375abbb568162753bd9e9647a162d0f7f1eefc70a3db9ed79257807',
+  worldAdaptive: 'bca61ad9cdf58f1f88582466ef81afc0ac24479e8e8d30227613c8266032b9b9', // until 2026-12-06 (STE-3768, adjacency sort): 5aa708be2aa1716265b61b517ce256b597b0231a95c22abe4124321be19c8719
+  worldHinge: 'e9755af493ede9ae4aa72a2ce05692df5f5df8ebc15b4e89c88fccec2be16994', // until 2026-12-06 (STE-3768, adjacency sort): 9ea9d5c92e25770b00047a1f739041704e12ff564552589d3381dad27fc0a4c8
+  worldDirect: 'b185c365820b374ebbd56ab5ba6e512650cda3d80a6ccbba256a158ee4d93a0b', // until 2026-12-06 (STE-3768, adjacency sort): ef7796a496444cef593de50c74661a7f7769b001a175858121de62a738c95c8f
+  solverParticles: '5a4f89927b790454e86e38c57ac1d8772229ae45a7c062a140d859462eed8383', // until 2026-12-06 (STE-3768, adjacency sort): 7022a42b8a1ff44b0954cde8c44d9cbc3068348796ba511cb5ed855bbbb16e7a
+  solverRigid: 'a869ffb4a748d88435cbbf416eb80042c08e5e18fe9ffdf4efeee14c1f77e643', // until 2026-12-06 (STE-3768, adjacency sort): c33625134375abbb568162753bd9e9647a162d0f7f1eefc70a3db9ed79257807
 };
 
 // 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The
@@ -197,9 +197,9 @@ const DEFAULT = {
 // its values are DEFAULT's.
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND = {
-  worldAdaptive: '981a23a102759263ed2524fd75878c0706b6fa1c2429f4ff45b728e3522ee6da',
-  worldHinge: '0f469a124b27513c1be375abbef3530ce446e71fc98b72d227da66ccc0208782',
-  worldDirect: 'f8f84b9e2f5d667a37d23cd81bf9bd7ef9405b1ad4aa234b62bc70cf1bb03bfe',
+  worldAdaptive: '134666e085edf7915add0275b2a7d44355bc694a9321167a920c2b85d9c15f92', // until 2026-12-06 (STE-3768, adjacency sort): 981a23a102759263ed2524fd75878c0706b6fa1c2429f4ff45b728e3522ee6da
+  worldHinge: '42a659103ca6055e4a78130927dc0fd7c637fc41ac1eb7c3bf684b23ca3608b4', // until 2026-12-06 (STE-3768, adjacency sort): 0f469a124b27513c1be375abbef3530ce446e71fc98b72d227da66ccc0208782
+  worldDirect: '1c91b63b26e5f4d40776ca6ec164c51e5a5b1becf79fcca9146c8eab017f06d8', // until 2026-12-06 (STE-3768, adjacency sort): f8f84b9e2f5d667a37d23cd81bf9bd7ef9405b1ad4aa234b62bc70cf1bb03bfe
   solverParticles: DEFAULT.solverParticles,
   solverRigid: DEFAULT.solverRigid,
 };
