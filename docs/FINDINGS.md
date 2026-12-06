@@ -2,6 +2,163 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — `ccd` on by default, the five bounds traced, (e) the elbow that opened 66° past its limit: not closed, no longer staged. A speculative contact catches the ragdoll's pelvis 3 steps earlier, the ragdoll slows as a whole and its forearm never lands on the stair; CCD does nothing to the limit row (STE-3760, measurement only, no solver change)
+
+The fifth bound: `tests-gpu/hinge-limit-floor.gpu.test.ts:55` asserts a known defect (run 2 of the ragdolls on
+stairs, ragdoll 131's left elbow at least 30° past its limit by default: 66.3°) with the note "When a default closes
+it, invert this". Under the new default the elbow is 0.1° past and the assertion fails.
+
+Measured with `scripts/ccd-default-trace.ts` (parts `elbow`, `elbow2`), headless Dawn on the M4 Max only. Joint
+angles, velocities and contacts; no timings. No M1 or GTX 1080 figures. Predictions were committed before each part
+first ran (`07c62f2`, `f1d482a`); misses are recorded below, not moved. Built, stepped and stored as the test does.
+
+**Verdict: not a fix. The default does not close the defect; in this run it keeps the pose that shows it from
+happening.** The test should not be inverted.
+
+| Step | `ccd: false`, ragdoll 131 | the default, ragdoll 131 |
+|---|---|---|
+| 32 | pelvis falling at 4.4 m/s, nothing touching | **pelvis has a stair contact** (it passes the sweep test: a padded pair) |
+| 35 | pelvis 4.5 m/s, first touches a stair | pelvis 1.6 m/s; forearm slowed 4.15 to 2.46 m/s through the joints, touching nothing |
+| 37 | both forearms land on a stair at 4.6 m/s, upper arms free; elbow 5.1° past | forearms 1.9 m/s in the air; elbow 0.1° past |
+| 39 | elbow 77.6° past (66.3° at step 40, the test's read) | elbow 0.1° past |
+| 46 | elbow 53.4° past | elbow inside its limits |
+
+- **Which path:** the pad (a speculative contact between the pelvis and a stair, from step 32, three steps before
+  the pelvis touches without CCD). The left forearm itself is on no CCD path in steps 28–46: it never passes the
+  sweep test, touches no stair and is not pushed. No turn-check push on any part of the ragdoll in steps 30–40.
+- **Toggling it:** `ccd: false` with CCD on for steps 28–46 only: elbow 0.1°. The default with CCD off for those
+  steps: 9.2° (the pelvis is already caught at 32).
+- **The limit row is untouched.** CCD changes contacts only (`src/avbd3d/gpu/wgsl-ccd.ts`); the row's starting
+  penalty against the contact rows' is as the 2026-12-04 entry measured it. Whether the default still opens a hinge
+  30° past a limit somewhere else: over the first 300 steps of runs k = 0..6 it does in none (worst 18.7–18.8°);
+  `ccd: false` does in 3 of 7 (k = 2, 4, 6: the same elbow, 77.6°; the others 24.2°). But these 7 runs are two
+  trajectories, even k and odd k, so this is two samples a setting, not seven: it does not show that the default
+  never stages the hang.
+
+**Predictions.** H1 (run 2 reproduces both figures): held, with two errors of mine in the script's header recorded
+there: the default's figure is 0.1°, not 6.5° (I read the test's message as radians), and the part's "at the
+test's reads" column printed the running worst (66.3° is the step-40 row). H2 (the default still has a hinge past
+30° in at least 2 of 7 runs): missed, none. H3 (the default's forearm is on a CCD path): missed. H4 (CCD off for
+steps 28–46 opens the elbow again; on for them keeps it shut): the first missed (9.2°), the second held (0.1°).
+H5 (another part is caught at least a step earlier): held, the pelvis, step 32 against 35. H6 (the default opens a
+hinge past 30° within 300 steps in at least 2 of 7 runs): missed, none; its stated alternative is the finding.
+
+**How the test could read, proposed, not made.** Under `ccd: false`: as it reads today, with `ccd: false` passed
+to both of its Worlds and "by default" in its title and comment replaced by "with `ccd` off" (the defect and
+`limitFloor`'s cure are then pinned exactly as measured on 2026-12-04: 66.3° and under 10°). Under the default:
+the run no longer stages the hang, so there is nothing for the first assertion to measure; the second
+(`limitFloor: 0.25` holds every hinge within 10°) still passes and could stay as a default-World check. The
+"invert this" note should stay un-acted: no default closed the defect.
+
+## 2026-12-06 — `ccd` on by default, the five bounds traced, (d) the compounds pile's one overflowing step: capacity, in the broadphase pair buffer, not the staging buffer the test sizes. The pile wants 4,407 pairs of 4,400 at step 80 under the default and 4,321 without it (STE-3760, measurement only, no solver change)
+
+The fourth bound: `tests-gpu/compounds.gpu.test.ts:226`, a pile of 1,000 compounds, three runs, no step may
+overflow storage. The test starts geometry staging at 4 manifolds a body slot so that none does. Under the new
+default run 2 has one overflowing (and held) step.
+
+Measured with `scripts/ccd-default-compounds.ts` (no part, then `pairs`), headless Dawn on the M4 Max only. Counts;
+no timings. No M1 or GTX 1080 figures. Predictions were committed before each part first ran (`d05d2f6`,
+`f1d482a`); misses are recorded below, not moved. The pile is the test's, copied.
+
+**Verdict: capacity, and an expected cost of CCD (about 2% more broadphase pairs while the pile lands). Not a
+defect.** The old default cleared the same buffer by 79 pairs.
+
+| Read (every 10 steps), run 2 | `ccd: false`: pairs wanted of capacity | the default |
+|---|---|---|
+| step 60 | 1,652 of 4,400 | 1,705 of 4,400 |
+| step 70 | 2,798 of 4,400 (64%: under the 80% that grows storage) | 2,823 of 4,400 |
+| step 80 | 4,321 of 4,400, then grown to 8,642 | **4,407 of 4,400: overflow bit 1 (pairs)**, held, grown to 8,814 |
+| step 150 | 6,097 | 6,146 |
+
+- The pair demand grows 1.5 times in ten steps as the pile lands, so a read at 64% is followed by one past 100%.
+  Adaptive storage grows at a read; between reads it can only hold.
+- **Not the staging buffer.** Staged manifolds peak at about 4,150 in both settings (4,098–4,151 against
+  4,115–4,188 over 5 runs each), under the 4,400 the test starts with, and at rest (steps 1,140–1,200), not in
+  the fall. Starting staging at 6 a slot overflows the same step.
+- **Starting the pair buffer at 17 a slot** (twice what the overflow grew to): no step overflows in runs k = 0..4.
+- Over runs k = 0..4 as the test runs them: `ccd: false` overflows in none, the default in run 2 only.
+
+**Predictions.** E1 (the default overflows in at least one run, `ccd: false` in none; bit 8 only): the first half
+held, the second missed, the bit is 1. E2 (the staged peak is past 4,400 where it overflowed, and lower without
+CCD): missed, about 4,150 in both. E3 (the peak comes in the fall): missed, at rest. E4 (6 a slot of staging cures
+it): missed. F1 (pair demand under 80% at the read before and over capacity at the overflow; `ccd: false` at least
+10% lower): the first two held, the third missed, 2% lower at that read and 0.8% at the largest. F2 (twice the pair
+capacity cures it): held.
+
+**For the owner, proposed, not made.** The test's storage note covers staging only; its pair buffer passes by 79
+pairs of 4,400 under the old default. `storage.perBody.pairs` beside `staged` would make the run hold-free under
+either setting. One printed figure in the first run is misleading and noted in the script: "staging 1024" is read
+before the first step fits the buffer.
+
+## 2026-12-06 — `ccd` on by default, the five bounds traced, (c) capsules on a heightfield: two things. The test's bound (heightfield within 2 mm of the mesh) is inside the spread under either setting; under it is a real cost of CCD on both surfaces: the 99th percentile depth is 2.0–2.2 cm against 1.3–1.6 cm, in 5 of 5 runs each, and it switches on between `minSpeed` 9.6 and 4.8 (STE-3760, measurement only, no solver change)
+
+The third bound: `tests-gpu/heightfield-capsule.gpu.test.ts:699`, 4,096 capsules on a 513² heightfield and on the
+same surface as a static mesh; the heightfield's 99th percentile depth (how far a capsule is inside its resting
+line at 10 s) must be under the mesh's + 2 mm. Old default 1.32 against 1.44 cm; new 2.21 against 1.99 cm.
+
+Measured with `scripts/ccd-default-capsules.ts` (no part, then `dose`), headless Dawn on the M4 Max only. Depths
+and speeds; no timings. No M1 or GTX 1080 figures. Predictions were committed before each part first ran
+(`600f3c0`, `39db916`); misses are recorded below, not moved. The scene and its depth measure are the test's, copied.
+
+**Verdict: the failing assertion is a chaotic difference; the depth under it is a cost of CCD as built, not
+chance, and its cause is not isolated.**
+
+**1. The bound.** Heightfield less mesh at the 99th percentile, runs k = 0..4 (gravity's y × (1 + k × 1e-6)):
+
+| | k = 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| `ccd: false` | −1.12 mm | 1.76 | 1.85 | 0.44 | 1.31 |
+| the default | **2.25** | 1.33 | −0.96 | 0.93 | 1.45 |
+
+The 2 mm bound is missed by the default in 1 of 5 and cleared by the old default by 0.15 mm in its worst. Neither
+surface is deeper than the other under either setting.
+
+**2. The depth.** 99th percentile, cm, heightfield then mesh:
+
+| | k = 0 | 1 | 2 | 3 | 4 | Past 2 cm, of 4,096 |
+|---|---|---|---|---|---|---|
+| `ccd: false` | 1.32, 1.44 | 1.56, 1.38 | 1.63, 1.45 | 1.48, 1.43 | 1.53, 1.40 | 12–24 |
+| the default | 2.21, 1.99 | 2.13, 2.00 | 2.00, 2.10 | 2.04, 1.95 | 2.07, 1.93 | 35–47 |
+
+No overlap. The 99.9th percentile is 2.7–3.4 against 3.3–4.5 cm; the deepest is alike (3.5–5.6 against 4.7–5.7
+cm). None lost under either setting.
+
+**3. Against `minSpeed`** (mean 99th percentile over k = 0..2, cm, heightfield and mesh):
+
+| `ccd: false` | 1.2 | 2.4 | 4.8 (the default) | 9.6 | 19.2 | 1000 |
+|---|---|---|---|---|---|---|
+| 1.50, 1.42 | 2.16, 2.16 | 2.20, 2.22 | 2.11, 2.03 | 1.50, 1.45 | 1.50, 1.42 | 1.50, 1.42 |
+
+- At 19.2 and 1000 every run is `ccd: false`'s to the digit: CCD's modules compiled in and never acting change
+  nothing.
+- It is a switch, not a dose: 9.6 is nearly off, 4.8 is fully on, and padding three times as many capsules (1.2)
+  adds nothing.
+- At 10 s, 16.5% of capsules pass the default's sweep test under either setting (median speed 0.33 m/s; a capsule's
+  test is |v| + |ω| × 0.5 m, so tumbling at under 1 m/s passes). With `minSpeed` 1.2 it is 49% and with 2.4, 34%.
+- Under the default, capsules passing the test are 3.37% past 2 cm against 1.32% for the same class under
+  `ccd: false`. The capsules not passing it are deeper too: 0.586% against 0.283%.
+
+**What a padded capsule gets** (read in `wgsl-ccd.ts`): no static-friction anchors, an open contact, and
+`CCD_IMPACT_BIT` on a closed contact, which starts that contact's next step with no warm start. The last is meant
+for an impact; a capsule tumbling down a slope carries it step after step, and a contact rebuilt from zero every
+step sits deeper. That is my candidate for a defect a fix could remove (the bit only on a contact's first step, or
+only above a closing speed along the normal). It is a reading of the source, not a measurement: separating it
+from the other two needs a solver experiment, which is not in this work.
+
+**Predictions.** C1 (the unperturbed runs reproduce the test's four figures): held. C2 (the default is deeper in
+at least 4 of 5 pairs on each surface): held, 5 of 5. C3 (heightfield less mesh changes sign or ranges over 2 mm):
+held for both settings. C4 (under the default, capsules passing the sweep test are at least 3 times as common past
+the 99th percentile): held at 3.1 times, and it separates nothing, since `ccd: false` shows 2.6 times. D1
+(`minSpeed` 1000 is `ccd: false` exactly): held. D2 (depth does not rise from one `minSpeed` to the next larger,
+and 19.2 is inside `ccd: false`'s range): the first missed (1.2 to 2.4 rises by 0.04 and 0.06 cm), the second
+held. D3 (capsules passing the test are at least twice as often past 2 cm, the rest within 1.5 times): the first
+held (2.6 times), the second missed (2.1 times). The `dose` lines label every arm's split "the 4.8 m/s test"; it is
+each arm's own threshold (noted in the script).
+
+**For the owner.** The test is not edited. Its 2 mm bound is one draw from a spread of about 3 mm under either
+setting. The cost to weigh for the default: 0.6 cm more depth at the 99th percentile for capsules on terrain, about
+25 more of 4,096 past 2 cm, none lost.
+
 ## 2026-12-06 — `ccd` on by default, the five bounds traced, (b) ragdolls on stairs: chance. With every ragdoll nudged the two settings interleave (old default 1.64–4.32% still moving, new 1.32–2.68%, 6 runs each), and the old default is over the 2% bound in 5 of its 6; CCD's paths act on ragdoll parts in the first 5 s only (STE-3760, measurement only, no solver change)
 
 The second of the five bounds: `tests-gpu/hinges-scene.gpu.test.ts:85`, 200 ragdolls (2,200 parts) dropped on

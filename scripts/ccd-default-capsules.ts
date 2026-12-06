@@ -38,6 +38,9 @@
 //      and at 19.2 it is inside `ccd: false`'s range of the first run (1.32-1.63 cm heightfield, 1.38-1.45 cm mesh).
 //   D3 the depth is the padded capsules': among capsules passing the 4.8 m/s test at 10 s, the share past 2 cm at
 //      minSpeed 4.8 is at least twice `ccd: false`'s; among the rest the two shares are within a factor of 1.5.
+// Note (2026-12-06, after the run): the `dose` lines print "passing the 4.8 m/s test", but the copy of terrainPour
+// classifies by the World's own minSpeed, so in each minSpeed arm the split is by that arm's threshold (4.8 only for
+// `ccd: false` and minSpeed 4.8, which is all D3 uses). The printed label is wrong for the other arms; not rerun.
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
