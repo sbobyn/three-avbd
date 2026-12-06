@@ -81,9 +81,9 @@ test('jelly pour controls: the views, and what waits for a pour', () => {
   assert.equal(search.toString(), 'cubes=64');
 
   assert.deepEqual(pendingParams(DEFAULTS, DEFAULTS), []);
-  assert.deepEqual(pendingParams(DEFAULTS, { ...DEFAULTS, iterations: 20, opacity: 1, strain: 5 }), [], 'live controls never wait');
-  assert.deepEqual(pendingParams(DEFAULTS, { ...DEFAULTS, youngs: 50, margin: 0.2 }).map((p) => p.key), ['youngs', 'margin']);
-  assert.deepEqual(PARAMS.filter((p) => p.apply === 'live').map((p) => p.key), ['iterations', 'opacity', 'strain']);
+  assert.deepEqual(pendingParams(DEFAULTS, { ...DEFAULTS, youngs: 50, poisson: 0.4, damping: 2, friction: 0, iterations: 20, opacity: 1, strain: 5 }), [], 'live controls never wait');
+  assert.deepEqual(pendingParams(DEFAULTS, { ...DEFAULTS, density: 500, radius: 0.45, margin: 0.2 }).map((p) => p.key), ['density', 'radius', 'margin']);
+  assert.deepEqual(PARAMS.filter((p) => p.apply === 'live').map((p) => p.key), ['youngs', 'poisson', 'damping', 'friction', 'iterations', 'opacity', 'strain']);
 });
 
 test('jelly pour controls: the face guard holds at the defaults and fails where docs/API.md says it does', () => {

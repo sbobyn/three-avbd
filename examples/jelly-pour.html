@@ -27,8 +27,9 @@
         <summary>Jelly parameters</summary>
         <div id="params"></div>
         <div class="row"><button type="button" id="reset" disabled>Defaults</button></div>
-        <p class="caption">A cube's material is fixed when it is made (the library has no setter for it), so those
-        sliders apply on Pour again, which rebuilds the World; the ones marked live change at once. Every setting off
+        <p class="caption">The sliders marked live change the cubes already poured at once (the first damping above 0
+        pauses for a shader compile); density, radius and margin are fixed when a cube or the World is made and
+        apply on Pour again, which rebuilds the World. Every setting off
         its default is in the page's address, so the address shares it. Only the defaults are tested: the ranges are
         what the sliders offer, and a stiff or light jelly may need more iterations.</p>
       </details>

@@ -31,16 +31,17 @@ export const CELL = JELLY.side / JELLY.cells;
 export const DEFAULT_FRICTION = 0.5;
 
 /**
- * The controls. The material ones are fixed when a cube is made (World.addTets and addParticles take them, and
- * nothing changes them after), so they apply at the next pour; the World's iteration count has a setter and is live.
- * Ranges are what the sliders offer, not what has been measured: only the defaults are tested.
+ * The controls. E, ν, β and the friction are live: the page sets them on every cube already poured
+ * (TetElements.setMaterial, ParticleSet.friction) and the next waves are made with them. Density, the particle radius
+ * and the World's contact margin are fixed at creation, so they apply at the next pour; the World's iteration count
+ * has a setter and is live. Ranges are what the sliders offer, not what has been measured: only the defaults are tested.
  */
 export const PARAMS = [
-  { key: 'youngs', label: "Young's modulus E", unit: 'kPa', min: 10, max: 1000, step: 10, default: JELLY.youngs / 1000, apply: 'pour', digits: 0, api: 'TetOptions.youngs' },
-  { key: 'poisson', label: "Poisson's ratio ν", unit: '', min: 0, max: 0.49, step: 0.01, default: JELLY.poisson, apply: 'pour', digits: 2, api: 'TetOptions.poisson' },
+  { key: 'youngs', label: "Young's modulus E", unit: 'kPa', min: 10, max: 1000, step: 10, default: JELLY.youngs / 1000, apply: 'live', digits: 0, api: 'TetElements.setMaterial youngs' },
+  { key: 'poisson', label: "Poisson's ratio ν", unit: '', min: 0, max: 0.49, step: 0.01, default: JELLY.poisson, apply: 'live', digits: 2, api: 'TetElements.setMaterial poisson' },
   { key: 'density', label: 'Density ρ', unit: 'kg/m³', min: 200, max: 3000, step: 50, default: JELLY.density, apply: 'pour', digits: 0, api: 'ParticleOptions.masses' },
-  { key: 'damping', label: 'Damping β', unit: 'ms', min: 0, max: 50, step: 0.5, default: 0, apply: 'pour', digits: 1, api: 'TetOptions.damping' },
-  { key: 'friction', label: 'Friction μ', unit: '', min: 0, max: 1.5, step: 0.05, default: DEFAULT_FRICTION, apply: 'pour', digits: 2, api: 'ParticleOptions.friction' },
+  { key: 'damping', label: 'Damping β', unit: 'ms', min: 0, max: 50, step: 0.5, default: 0, apply: 'live', digits: 1, api: 'TetElements.setMaterial damping' },
+  { key: 'friction', label: 'Friction μ', unit: '', min: 0, max: 1.5, step: 0.05, default: DEFAULT_FRICTION, apply: 'live', digits: 2, api: 'ParticleSet.friction' },
   { key: 'radius', label: 'Particle radius', unit: 'cell', min: 0.4, max: 0.6, step: 0.01, default: 0.5, apply: 'pour', digits: 2, api: 'ParticleOptions.radius' },
   { key: 'margin', label: 'Contact margin', unit: 'radius', min: 0.02, max: 0.5, step: 0.01, default: WORLD.particlePairMarginFraction, apply: 'pour', digits: 2, api: 'WorldOptions.particlePairMarginFraction' },
   { key: 'iterations', label: 'Solver iterations', unit: '', min: 1, max: 40, step: 1, default: WORLD.iterations, apply: 'live', digits: 0, api: 'World.iterations' },

@@ -15,9 +15,13 @@
 // (lines between the particles, read at their slots in the vertex shader); and the surface coloured by volume
 // change, J − 1 of one tet at each surface particle (its current volume over its rest volume, computed in the vertex
 // shader from the four particles' positions: no readback). Blue is compressed, red expanded.
-// Parameters: the sliders of jelly-pour-params.ts, each mirrored in the URL. The material ones are fixed when a cube
-// is made (the library has no setter for them), so they apply on Pour again, which rebuilds the World; solver
-// iterations, opacity and the colour range are live. At the defaults the scene is given no option at all.
+// Parameters: the sliders of jelly-pour-params.ts, each mirrored in the URL. E, ν, β and friction are live
+// (TetElements.setMaterial and ParticleSet.friction on every cube poured, once a frame at most; the first β above
+// 0 compiles the World's damping variant, a pause of a shader compile), as are solver iterations, opacity and the
+// colour range. Density, particle radius and contact margin are fixed at creation and apply on Pour again, which
+// rebuilds the World. At the defaults the scene is given no option at all.
+// A live material change writes three words a tet (135 a cube) and one a particle to the GPU queue: about 200,000
+// small writes for 512 cubes each frame a slider moves. Its cost is not measured.
 // A wave is placed after a readback of where the cubes are (the only readback: none is made to draw).
 //
 // NOT CHECKED IN A BROWSER. This page was written and changed with no browser, dev server, screenshot or renderer
@@ -29,10 +33,8 @@
 import { attribute, clamp, color, cross, dot, float, max, mix, normalize, normalView, positionLocal, positionViewDirection, positionWorld, pow, smoothstep, storage, uint, uniform, varying } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ParticleMesh, recommendedLimits, TetMesh, World } from '../src/lib/index.ts';
+import { BodyMesh, ParticleMesh, recommendedLimits, TET_ATTRIBUTES, TetMesh, World } from '../src/lib/index.ts';
 import { B_POS, BODY_FLOATS } from '../src/lib/advanced.ts';
-// The names of the attributes a TetMesh's geometry carries (not on the public entry)
-import { TET_ATTRIBUTES } from '../src/lib/mesh.ts';
 import { CELL, DEFAULTS, facesHold, FLAVOURS, formatParam, PARAMS, type ParamKey, type ParamSpec, type ParamValues, paramValue, parseParams, parseView, pendingParams, sceneOptions, tetEdges, vertexTets, type View, VIEW_LABELS, VIEWS, writeParams, writeView } from './jelly-pour-params.ts';
 import { COUNTS, JellyPour, LATTICE, PARTICLES_PER_CUBE, POUR, START, worldOptions } from './jelly-pour-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
@@ -380,9 +382,18 @@ try {
   };
   for (const v of viewButtons) v.button.setAttribute('aria-pressed', String(v.name === view));
 
+  /** Whether a material slider has moved since the cubes were last given the material (applied once a frame). */
+  let materialMoved = false;
+  /** The sliders' E, ν, β and friction onto every cube poured and those still to pour. */
+  const applyMaterial = (run: Run) => {
+    materialMoved = false;
+    run.pour.setMaterial({ youngs: values.youngs * 1000, poisson: values.poisson, damping: values.damping / 1000, friction: values.friction });
+    Object.assign(run.built, { youngs: values.youngs, poisson: values.poisson, damping: values.damping, friction: values.friction });
+  };
   /** A live control's value to what it drives (the others wait for the next pour). */
   const applyLive = (key: ParamKey) => {
-    if (key === 'iterations' && holder.run) holder.run.world.iterations = values.iterations;
+    if (key === 'youngs' || key === 'poisson' || key === 'damping' || key === 'friction') materialMoved = true;
+    else if (key === 'iterations' && holder.run) holder.run.world.iterations = values.iterations;
     else if (key === 'opacity') opacity.value = values.opacity;
     else if (key === 'strain') strainRange.value = values.strain / 100;
   };
@@ -474,6 +485,7 @@ try {
     const run = holder.run;
     if (run) {
       if (run.world.error) throw run.world.error;
+      if (materialMoved) applyMaterial(run);
       const before = run.world.stepCount;
       run.world.update(Math.min(real, MAX_STEPS * run.world.dt));
       run.window.steps += run.world.stepCount - before;

@@ -75,13 +75,14 @@ export class JellyPour {
   readonly walls: Body[];
   readonly cubes: { set: ParticleSet; tets: TetElements }[] = [];
   /** Every cube's tet damping β (s; TetOptions.damping), 0: none. */
-  readonly damping: number;
-  readonly youngs: number;
-  readonly poisson: number;
+  damping: number;
+  /** Young's modulus (Pa) and Poisson's ratio of the cubes poured from now on (as `damping` and `friction`: see setMaterial). */
+  youngs: number;
+  poisson: number;
   /** The particles' radius (m). */
   readonly radius: number;
   /** The particles' friction, or undefined: the library's default. */
-  readonly friction: number | undefined;
+  friction: number | undefined;
   private readonly masses: Float64Array;
   private seed = 3658;
 
@@ -104,6 +105,22 @@ export class JellyPour {
       .map(([x, z, sx, sz]) => world.addBox({ size: [sx, height, sz], position: [x, height / 2, z], fixed: true }));
     this.walls = [floor, ...sides].filter((b): b is Body => b !== null);
     if (this.walls.length !== 5) throw new Error('JellyPour: the World has no room for the box');
+  }
+
+  /**
+   * Change the material of every cube already poured (TetElements.setMaterial, ParticleSet.friction: from the next
+   * step) and of those poured from now on. Each value is optional; one left out stands.
+   */
+  setMaterial(material: { youngs?: number; poisson?: number; damping?: number; friction?: number }): void {
+    const { friction, ...tets } = material;
+    for (const cube of this.cubes) {
+      cube.tets.setMaterial(tets);
+      if (friction !== undefined) cube.set.friction = friction;
+    }
+    this.youngs = material.youngs ?? this.youngs;
+    this.poisson = material.poisson ?? this.poisson;
+    this.damping = material.damping ?? this.damping;
+    if (friction !== undefined) this.friction = friction;
   }
 
   get remaining(): number {
