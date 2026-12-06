@@ -2,6 +2,134 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Brick Ring's slow steps with nothing pending are the adjacency sort of the ball's constraint list: 0.4 ms on a normal step, 15-17 ms while the ball touches 400-736 bricks; the colouring rounds and the cap cost about 0.2 ms, and storage never grew (STE-3768, measurement only, no solver change)
+
+Source: branch `ste-3768-slow-quiet-steps` from `main` at `8a6fa99`: `scripts/slow-quiet-steps.ts` only (no `src/` or
+test change). Predictions were committed in the script header before each run (`67b604b` first run, `853f76d` second);
+misses are marked below. Headless Dawn, **M4 Max only**; nothing here says anything about an M1 or a GTX 1080, and
+nothing was run in a browser.
+
+**Load.** First run: 2.2-4.4 through Brick Ring 110k's base and profiled runs, no other GPU test process at the base
+runs' start. Another worker's GPU script started three minutes in and ran through everything after; the load averages
+then reached 9-10, and 28-84 with other workers' GPU test suites during the second run. **What counts:** the counters
+(constraints, pending bodies, cap and rounds paths, capacities) and Brick Ring 110k's base and profiled timings of the
+first run (A/A 0.7-0.8% a build). **What does not:** every step time of the second run, and the first run's overrides,
+dose and Brick Ring 28k. Brick Ring 110k's median was 11.2-11.4 ms here against 9.2-9.4 ms on 2026-12-05; not explained.
+
+**What was asked.** The entry below left three things open: (1) with `clashFallback: 'parallel'`, Brick Ring 110k's
+steps 14-20 still cost 19-41 ms; (2) in both builds steps 21-27 and about 391-405 run at 2-3 times the median with no
+pending bodies; (3) Brick Ring 28k's median is 5-9% higher with parallel in steps 301-600. The lead's guess, to be
+tested: after a readback reporting clashes `adaptColors` doubles the Jones-Plassmann rounds and grows the cap, and the
+following steps pay for the rounds and the empty colours; storage growth may account for others.
+
+**Method.** Each scene through `createGpuSim3D` at the playground's settings, 600 steps, the GPU awaited after every
+step. Per step: the cap, rounds and capacities it ran with, wall time, then the counters read raw. Profiled runs also
+take the solver's timestamp-query split of every step (`profileNextStep`: collision, adjacency, colouring, solve;
+"rest" is wall time less the profile's total). Timestamp queries work under headless Dawn: 600 of 600 profiles landed.
+The second run reads the adjacency's head after every step (each body's constraint-list length) and the ball's colour
+word, and runs the scene with its ball parked 1 km off the slab (script-only). "Median" is the run's own over steps
+11-600; "slow" is over 1.5 times it; "excess" is time over the median.
+
+**The split** (first run, Brick Ring 110k, profiled; excess summed over the window's slow steps; two runs a build, the
+first of each shown, the second agrees on the shares):
+
+| Build | Window | Slow steps | Excess | Collision | Adjacency | Colouring | Solve | Rest |
+|---|---|---|---|---|---|---|---|---|
+| serial | 21-30, quiet | 10 | 115 ms | 1% | **87%** | 6% | 4% | 3% |
+| serial | 385-410, quiet | 19 | 192 ms | 0% | **77%** | 5% | 4% | 14% |
+| serial | 14-20, pending | 7 | 1,346 ms | 0% | 6% | 3% | **90%** | 0% |
+| parallel | 21-30, quiet | 10 | 118 ms | 0% | **86%** | 6% | 3% | 4% |
+| parallel | 385-410, quiet | 19 | 281 ms | 1% | **82%** | 4% | 11% | 2% |
+| parallel | 14-20, pending | 7 | 139 ms | 1% | **65%** | 31% | 3% | 1% |
+
+A normal step: collision 3.28 ms, adjacency 0.39, colouring 0.46, solve 6.0-6.1, rest 1.1. On the slow steps the
+adjacency phase is 5-17 ms and the other phases are within 10% of normal, apart from colouring on steps 18-20.
+
+**The cause.** The adjacency phase ends with `sortAdjacency` (`src/core/wgsl-topology.ts`): one thread a body
+insertion-sorts that body's constraint list, so the cost is the square of the list's length. Its comment allows "a few
+dozen constraints at most". The scene's ball (8 m radius) is a dynamic body, and it touches hundreds of bricks at once
+as it goes through the near wall and then the far wall:
+
+| Step (serial) | 10 | 13 | 17 | 21 | 25 | 30 | 34 | 101-380 | 390 | 395 | 400 | 405 | 413 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| The ball's constraints | 144 | 479 | 717 | 736 | 596 | 387 | 217 | 1-10 | 305 | 577 | 622 | 564 | 421 |
+| Adjacency phase, ms (first run) | 1.3 | 6.7 | 13.3 | 15.1 | 10.0 | 6.9 | 2.8 | 0.33 | 3.4 | 9.4 | 9.8 | 7.2 | 5.1 |
+
+- The ball's list is the longest on every slow quiet step (18 of 18 serial, 25 of 25 parallel): 387-736 constraints.
+  No other body's list is ever over 18.
+- Serial repeats itself step for step, so the second run's counts were set against the first run's two serial
+  profiled runs (after the fact, not predicted): adjacency excess = k × constraints² fits with R² 0.934 and 0.946,
+  k 25.8 and 38.0 ns (the second run had two other GPU jobs). With that k the ball's list accounts for 247 of the 249 ms
+  and 368 of the 370 ms of adjacency excess on the slow quiet steps. At 730 constraints that is 14-20 ms in one thread.
+- Without the ball there is no pending step after step 10 in any run of either scene or build, and (Brick Ring 110k,
+  the first run of each build) no slow quiet step in either window, with steps 14-20, 21-27 and 391-405 within 10% of
+  the median. Those timings are under load and do not count; the pending counts do.
+- The slow run starts before any clash (steps 11-13 already cost 14-19 ms, at 256-479 constraints) and ends as the
+  ball leaves the wall, about step 34 and step 420. It is not tied to a readback.
+
+**The three items.**
+1. **Parallel's steps 14-20** (19-41 ms): the adjacency sort is 65% of their excess (9.6-17.6 ms a step). Colouring is
+   31%, all of it on steps 18-20 (13.6-14.0 ms against 1.2-1.3 ms on steps 14-17): those are the three steps on which
+   the rounds leave the ball itself pending, and a pending body walks its whole list twice a round, for 16 rounds.
+   Solve is 3%.
+2. **The quiet slow steps, both builds** (21-30 and about 392-412): the adjacency sort, 77-87% of their excess.
+3. **Brick Ring 28k's 5-9% with parallel: not established either way.** No A/A within 1% could be had: the scene ran
+   only under another GPU job (6 runs a build: medians over steps 301-600 of 3.33-3.58 ms serial and 3.29-3.98 ms
+   parallel, the ranges overlapping, the builds' own spreads 7% and 21%). The 2026-12-05 figures were already inside
+   one state's spread (three parallel runs ending in one identical state cost 3.13-3.50 ms). It needs a quiet GPU.
+
+**The lead's guess.**
+- **Rounds:** the path is as guessed (16 through step 20, 32 over steps 21-50, then 4 fewer every 30 steps, back at 4
+  from step 231). But the rounds are the same on steps 21-27 as on steps 28-50, which are not slow, and a round costs
+  7-12 µs: colouring's median is 0.33-0.39 ms at 4 rounds and 0.59-0.72 ms at 32. So 28 extra rounds cost 0.2-0.3 ms,
+  about 2% of a step.
+- **Cap:** it grows by 4-5 after a clashing readback (13 to 18 at step 21, 15-16 to 19-20 at step 391). The solve
+  phase shows no cost from it: 5.81 ms at cap 21 against 5.89 at cap 15 with the same 12 colours in use (one profiled
+  run; inside the noise).
+- **Storage growth:** none. Pairs 1,766,810, manifolds 345,301 and contacts 1,726,504 from step 1 to step 600 in every
+  run; no step overflowed.
+- **More pending bodies under parallel keeping the rounds high:** no. 280-310 steps ran with more than 4 rounds under
+  parallel, 310 under serial (most pending 65-165 against 41).
+
+**Also seen.** Every tenth step's "rest" is 2.7-4.1 ms against 1.1 ms: the sim's readback (the 17.6 MB body buffer).
+Brick Ring 28k's ball reaches 265-268 constraints at the near wall (step 16) and 150 at the far wall; it is pending at
+step 10, the step that cost 65 ms serial on 2026-12-05.
+
+**Predictions** (script header; R1-R11 before the first run, R12-R16 before the second):
+- R1: profiles landed on every step. **Missed** on "rest under 1 ms": 1.12-1.13 ms.
+- R2 (the rounds' path) held.
+- R3: colouring under 25% of the quiet slow steps' excess held (4-6%). **Missed** on the largest share: I said solve's
+  or collision's; it is adjacency's.
+- R6 **missed**: storage never grew, so the `presized` override allocates what is already there and tests nothing.
+- R7 **missed** (my own guess, that the steps carry more contacts or colours): contacts 1.00-1.01 times the following
+  steps', the same 14 colours.
+- R8 (parallel's 14-20 share their largest phase with 21-27), R10 (rounds no longer high under parallel) and R11's A/A
+  (0.7-0.8%) held.
+- R12 (the ball's list is the longest, 300-5,000 constraints, others under 64) held.
+- R13 (R² at least 0.9, one k for both scenes) **missed** as stated: R² 0.77 and 0.86 in Brick Ring 110k, 0.68-0.70 in
+  28k with a k 1.8 times 110k's, on second-run timings that do not count. The after-the-fact fit above is 0.93-0.95.
+- R14 (no ball): no pending step, held. The timing half held in the first run of each build in Brick Ring 110k and
+  **missed** in the second and in 28k (1-7 slow quiet steps), under load.
+- R15 (colouring over 3 ms where the ball is pending): the ball is pending on steps 18-20 and no other; held on the
+  first run's profiles, **missed** on the second run's (6-34 other steps over 3 ms under load).
+- R16 (a round under 20 µs) held on the first run (7-12 µs).
+- **Not measured:** R4 (the dose), R5 (holding the rounds at 4 or 32, the cap at its highest), R9 (Brick Ring 28k's
+  A/A) and R11's `noposes`. They ran only under another GPU job, where the controls' medians ranged 10.8-53 ms.
+
+**Limits.** One machine, one day, a loaded GPU for most of it. The k is from two runs and differs by 1.5 times between
+them. The colouring cost on steps 18-20 is tied to the ball being pending by coincidence of steps (3 of 3, both
+builds), not by an override. Nothing removes the sort itself: the solver's shaders cannot be replaced from a script for
+the topology module, so "no ball" is the nearest override, and it removes the smash with it. Brick Walls, Wall Smash
+and the cannonball were not measured; any dynamic body touching hundreds of others would pay the same sort.
+
+**Options, named only** (the owner's call; none tried): a sort that does not cost the square of the list (or a bound
+on the insertion sort with another path for long lists); leaving long lists unsorted, at the price of the repeatability
+the sort was added for; or keeping the cost and noting it as the scene's. The adaptation rule (rounds, cap) is not
+where this time goes.
+
+Reproduce: `node --experimental-transform-types --no-warnings scripts/slow-quiet-steps.ts` (parts
+`base,profile,overrides,dose,degree`; on a quiet GPU `base,overrides,dose` gives what is not measured above).
+
 ## 2026-12-05 — `stickByForce` on the GPU: the reference's rule ported as an opt-in; bounds 1–5 hold; bound 6 (tipped tables alone on the pour's terrain) is missed, 0 of 8, so the pour and the cost were not run (STE-3767)
 
 Source: `main` at `3807704` plus the `ste-3767-gpu-stick-by-force` branch. It adds `GpuSolverOptions.stickByForce`
