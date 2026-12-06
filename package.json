@@ -40,6 +40,10 @@
     "./pool": {
       "types": "./build/lib/pool.d.ts",
       "import": "./build/lib/pool.js"
+    },
+    "./cook": {
+      "types": "./build/lib/cook.d.ts",
+      "import": "./build/lib/cook.js"
     }
   },
   "files": [
