@@ -22,6 +22,9 @@
 // is logged for the 1 mm cells and no longer asserted there. Added before its run, so that the WGSL comparison is
 // exercised where it decides: the same cells of the 10-row pyramid with a 20 µm limit in both (below the 12-371 µm
 // slips of its landing, FINDINGS 2026-12-06), same envelope; expected: at least one such contact over those cells.
+// Third run (2026-12-06): held. The 20 µm cells have 54, 135 and 14 such contacts and are within the envelope
+// (λ ≤ 3.5e-4, poses ≤ 3.9e-7; a feature tie at step 120). Logged: stick bits differ on 2 and 1 matched contacts at
+// steps 60 and 120 (a contact at the limit in f32 against f64).
 
 import assert from 'node:assert/strict';
 import { BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
