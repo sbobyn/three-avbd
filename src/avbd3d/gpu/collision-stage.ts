@@ -18,6 +18,7 @@ import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
 import { compoundHullVertexContactsWGSL, hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
 import { releaseSlidingAnchorsEmitStagedWGSL, releaseSlidingAnchorsWGSL } from './wgsl-release-sliding-anchors.ts';
+import { stickByForceContactsWGSL, stickByForceEmitStagedWGSL } from './wgsl-stick-by-force.ts';
 import { solidHeightfieldsWGSL } from './wgsl-solid-heightfields.ts';
 import { heightfieldColumnsWGSL } from './wgsl-heightfield-columns.ts';
 import { particleMarginWGSL } from './wgsl-particle-margin.ts';
@@ -67,6 +68,8 @@ export interface CollisionStageOptions {
   hullVertexContacts?: boolean;
   /** Every built-in contacts module and emitStaged is its released-sliding-anchors variant (GpuSolverOptions.releaseSlidingAnchors, ./wgsl-release-sliding-anchors.ts). Not with `contacts`. */
   releaseSlidingAnchors?: boolean;
+  /** Every built-in contacts module's copyContacts and emitStaged's compound reuse branch honour the stick bit (GpuSolverOptions.stickByForce, ./wgsl-stick-by-force.ts). Not with `contacts`. */
+  stickByForce?: boolean;
   /** Every geometry module with heightfields is its solid heightfields variant (GpuSolverOptions.solidHeightfields, ./wgsl-solid-heightfields.ts); 'columns': and its heightfield columns variant (./wgsl-heightfield-columns.ts). */
   solidHeightfields?: boolean | 'columns';
   /** Every contacts module and emitStaged cap a particle pair's margin at this fraction of its radius (GpuSolverOptions.particleMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
@@ -137,6 +140,8 @@ export class CollisionStage3D {
   private readonly hullVertices: boolean;
   /** CollisionStageOptions.releaseSlidingAnchors. */
   private readonly releaseSliding: boolean;
+  /** CollisionStageOptions.stickByForce. */
+  private readonly stickByForce: boolean;
   /** CollisionStageOptions.solidHeightfields. */
   private readonly solidHeightfields: boolean | 'columns';
   /** CollisionStageOptions.particleMarginFraction. */
@@ -192,6 +197,8 @@ export class CollisionStage3D {
     this.hullVertices = options.hullVertexContacts ?? false;
     this.releaseSliding = options.releaseSlidingAnchors ?? false;
     if (this.releaseSliding && this.customContacts) throw new Error('CollisionStage3D: releaseSlidingAnchors needs the built-in contacts module');
+    this.stickByForce = options.stickByForce ?? false;
+    if (this.stickByForce && this.customContacts) throw new Error('CollisionStage3D: stickByForce needs the built-in contacts module');
     this.solidHeightfields = options.solidHeightfields ?? false;
     this.particleMargin = options.particleMarginFraction;
     if (this.particleMargin !== undefined && !this.particles) throw new Error('CollisionStage3D: particleMarginFraction needs a particle region');
@@ -227,7 +234,7 @@ export class CollisionStage3D {
     // The hull narrowphase costs box scenes a few % of collision time (register pressure): it is
     // compiled when the first hull arrives (useHullNarrowphase). The layout binds the hull buffer anyway.
     this.contactEntries = ['hashInsert', 'narrowphase', ...(!this.customContacts ? ['reuseManifolds'] : [])];
-    const builtIn = this.particleCcd ? this.contactsCode(false, options.sensorProof, false) : releaseSlidingAnchorsWGSL(this.particles ? particleMarginWGSL(makeParticleContactsWGSL(false, options.sensorProof, false), this.particleMargin, 2, this.particlePairMargin) : options.sensorProof ? sensorProofContactsWGSL : contactsWGSL, this.releaseSliding);
+    const builtIn = this.particleCcd ? this.contactsCode(false, options.sensorProof, false) : stickByForceContactsWGSL(releaseSlidingAnchorsWGSL(this.particles ? particleMarginWGSL(makeParticleContactsWGSL(false, options.sensorProof, false), this.particleMargin, 2, this.particlePairMargin) : options.sensorProof ? sensorProofContactsWGSL : contactsWGSL, this.releaseSliding), this.stickByForce);
     this.make(options.contacts ?? builtIn, [L.contacts], this.contactEntries);
     this.plainNarrowphase = this.pipes.narrowphase;
     this.make(options.argsCode, [L.args], ['argsPrev', 'argsPairs', 'argsContacts', 'argsColors']);
@@ -241,7 +248,7 @@ export class CollisionStage3D {
     const ccd = this.ccdShaders ? ccdContactsWGSL(base) : base;
     const code = particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd, this.particleCcdScope) : ccd, hulls && this.hullVertices), this.particleMargin, 2, this.particlePairMargin);
     // Last: its anchors are lines the other rewrites leave as they are
-    return releaseSlidingAnchorsWGSL(code, this.releaseSliding);
+    return stickByForceContactsWGSL(releaseSlidingAnchorsWGSL(code, this.releaseSliding), this.stickByForce);
   }
 
   /**
@@ -258,12 +265,12 @@ export class CollisionStage3D {
     return heightfieldColumnsWGSL(solid, (heightfields ?? false) && this.solidHeightfields === 'columns');
   }
 
-  /** emitStaged (its compound variant with `compounds`), CCD's anchors rule once the CCD variants are on (WC-13), then the particle margin, then releaseSlidingAnchors. */
+  /** emitStaged (its compound variant with `compounds`), CCD's anchors rule once the CCD variants are on (WC-13), then the particle margin, then releaseSlidingAnchors, then stickByForce. */
   private emitCode(compounds: boolean): string {
     const code = makeEmitStagedWGSL(compounds);
     const margin = particleMarginWGSL(this.ccdShaders ? ccdEmitStagedWGSL(code) : code, this.particleMargin, 1, this.particlePairMargin);
     // Last: its anchors are lines the other rewrites leave as they are
-    return releaseSlidingAnchorsEmitStagedWGSL(margin, this.releaseSliding);
+    return stickByForceEmitStagedWGSL(releaseSlidingAnchorsEmitStagedWGSL(margin, this.releaseSliding), this.stickByForce);
   }
 
   private contactsBase(hulls: boolean, sensors: boolean, witness: boolean): string {
