@@ -48,6 +48,9 @@ measures them again.
   no turn module with `ccd` off.
 - Proposed, not made: line 75 passes `{ ccd: true, ccdTurnCompounds: false }`, which keeps the pinned text; the new
   default's text is asserted in `tests/ccd-includes-compounds.test.ts`.
+- **The lead's ruling (2026-12-06): authorised.** Line 75 now passes `ccdTurnCompounds: false`, with a dated
+  comment naming the old behaviour; its pin is unchanged. A new assertion beside it holds what `{ ccd: true }` alone
+  now compiles, `makeCcdTurnWGSL(false, true)`. The gate after merging `main` at `bc7666e` is in the PR.
 
 **Scripts.**
 - Three scripts compare `ccd` with and without the path through `...(turn ? { ccdTurnCompounds: true } : {})`. Their
