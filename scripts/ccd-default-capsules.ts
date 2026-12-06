@@ -68,6 +68,32 @@
 //   V3 `warm` loses the landing protection: at least one shot moves back out faster than 0.1 m/s (the dense one, over
 //      1 m/s); `plain` has none.
 //   V4 `first` does both: 1.3-1.6 cm on both surfaces in all 3 runs, none lost, and no shot back out faster than 0.1 m/s.
+//
+// Part `variants2` (2026-12-06, after `variants`: V1, V2 and V4 missed, V3 held. Every variant's pours are `plain`'s to
+// the digit: a capsule's geometry contacts carry SDF_ROLLING_BIT, so they never take the impact bit and never pin
+// anchors. The candidate was wrong; the bit and the anchors do nothing to a capsule.) What CCD does do to a capsule
+// against triangles (wgsl-ccd.ts ccdGeometryWGSL): each triangle is tested with the radius grown by the pad, so
+// triangles the capsule does not touch give hits too. A pair keeps 4 slots (normals within 5 degrees share one) and
+// a slot keeps two points, the lowest and highest along the capsule's segment, whatever their depth. New guess: a
+// padded capsule touching mid-segment has that point displaced in its slot by open points nearer its ends, found
+// only through the pad on neighbouring triangles of nearly the same normal, and sinks until those close.
+//
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-capsules.ts variants2
+//
+//   off      no `ccd` (for the shots only).
+//   plain    `ccd: true`, no override.
+//   nofat    the capsule-triangle test with the capsule's own radius (the walk and the speculative header as CCD's):
+//            no speculative capsule contacts at all.
+//   deep     the candidate fix: in a slot, a touching point (depth >= 0 with the capsule's own radius) is not
+//            displaced by an open one; among points of one kind the lowest and highest along the segment as now.
+// Each: the pour on both surfaces, k = 0..2; and what the pad is for: 256 capsules fired straight down at 20, 40 and
+// 80 m/s from 3 m over a one-sided static mesh (the pour's surface function, 33 by 33 m, 0.5 m cells), 40 steps;
+// how many end more than 1 m under the mesh (passed through).
+// Predictions (stated before the first run of this part, 2026-12-06):
+//   W1 `nofat` brings the 99th percentile back inside 1.3-1.6 cm on both surfaces in all 3 runs.
+//   W2 `deep` does too, none lost.
+//   W3 the shots: `off` and `nofat` let capsules through at 40 and 80 m/s (at least 10 of 256 each); `plain` and
+//      `deep` let none through at any speed.
 
 import { heightfieldCorners, heightfieldSolid, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -310,6 +336,72 @@ if (process.argv[2] === 'variants') {
       shots.push(`${kind}/${density}/${speed} ${r.rebound.toFixed(3)}${r.hit === 0 ? ' (never stopped)' : ''}${r.passed ? ' (passed)' : ''}`);
     }
     console.log(`${v}: 99th percentile cm (past 2 cm), k = 0-2: heightfield ${field.join(', ')}; mesh ${mesh.join(', ')}; lost ${lost}; mesh-wall shots: fastest back out ${worst.toFixed(3)} m/s, ${failed} of 8 past the test's bound (${shots.join(', ')})`);
+  }
+  console.log(`modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
+  process.exit(0);
+}
+if (process.argv[2] === 'variants2') {
+  const { gridMesh } = await import('../tests/helpers/meshes.ts');
+  const FAT = 'capsuleTriangle(p0, d, r + ccdT,';
+  const LO = '      if (fresh || ti < lt[best] || (ti == lt[best] && key < lk[best])) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; }\n';
+  const HI = '      if (fresh || ti > ht[best] || (ti == ht[best] && key < hk[best])) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; }\n';
+  type Variant = 'off' | 'plain' | 'nofat' | 'deep';
+  let variant: Variant = 'plain';
+  const applied: Record<string, number> = {};
+  const real = gpu.createShaderModule.bind(gpu);
+  gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
+    let code = d.code;
+    if ((variant === 'nofat' || variant === 'deep') && code.includes(FAT)) {
+      const swap = (from: string, to: string) => {
+        if (code.split(from).length !== 2) throw new Error(`variants2: ${JSON.stringify(from)} is not there once in ${d.label}`);
+        code = code.replace(from, to);
+      };
+      if (variant === 'nofat') swap(FAT, 'capsuleTriangle(p0, d, r,');
+      else {
+        swap(LO, '      let ccdOpen = select(0u, 1u, depth < 0.0);\n' +
+          '      if (fresh || ccdOpen < ccdLo[best] || (ccdOpen == ccdLo[best] && (ti < lt[best] || (ti == lt[best] && key < lk[best])))) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; ccdLo[best] = ccdOpen; }\n');
+        swap(HI, '      if (fresh || ccdOpen < ccdHi[best] || (ccdOpen == ccdHi[best] && (ti > ht[best] || (ti == ht[best] && key < hk[best])))) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; ccdHi[best] = ccdOpen; }\n');
+        code += '\nvar<private> ccdLo: array<u32, 4>;\nvar<private> ccdHi: array<u32, 4>;\n';
+      }
+      applied[variant] = (applied[variant] ?? 0) + 1;
+    }
+    return real({ ...d, code });
+  };
+  const shots = async (speed: number, extra: Partial<WorldOptions>) => {
+    const world = await World.create({ device: gpu, maxBodies: 300, ...extra });
+    try {
+      const height = (x: number, z: number) => 2 * Math.sin(x / 9) * Math.cos(z / 13) + 0.3 * Math.sin(x / 1.7 + z / 2.3);
+      world.addStaticMesh(gridMesh(66, 66, 0.5, height), { friction: 0.5 });
+      const rand = random(41);
+      const capsules: Body[] = [];
+      for (let k = 0; k < 256; k++) {
+        const x = -14 + 28 * ((k % 16) + 0.5 * rand()) / 16, z = -14 + 28 * (Math.floor(k / 16) + 0.5 * rand()) / 16;
+        const rotation = axisAngle([rand() - 0.5, rand() - 0.5, rand() - 0.5], Math.PI * rand());
+        capsules.push(world.addCapsule({ radius: 0.2, halfLength: 0.3, position: [x, height(x, z) + 3, z], rotation, velocity: [0, -speed, 0], friction: 0.5 })!);
+      }
+      steps(world, 40);
+      await world.read();
+      return capsules.filter((b) => !(b.position[1] > height(b.position[0], b.position[2]) - 1)).length;
+    } finally {
+      world.destroy();
+    }
+  };
+  for (const v of ['off', 'plain', 'nofat', 'deep'] as Variant[]) {
+    variant = v;
+    const extra: Partial<WorldOptions> = v === 'off' ? {} : { ccd: true };
+    const through: string[] = [];
+    for (const speed of [20, 40, 80]) through.push(`${speed} m/s ${await shots(speed, extra)}`);
+    if (v === 'off') { console.log(`off: capsules through the mesh of 256: ${through.join(', ')}`); continue; }
+    const field: string[] = [], mesh: string[] = [];
+    let lost = 0;
+    for (let k = 0; k <= 2; k++) {
+      const g = k ? { gravity: [0, -9.81 * (1 + k * 1e-6), 0] as Vec3 } : {};
+      const f = await terrainPour(gpu, 'heightfield', { ...extra, ...g }), m = await terrainPour(gpu, 'mesh', { ...extra, ...g });
+      field.push(`${cm(f.percentiles[1])} (${f.past2cm})`);
+      mesh.push(`${cm(m.percentiles[1])} (${m.past2cm})`);
+      lost += f.lost + m.lost;
+    }
+    console.log(`${v}: 99th percentile cm (past 2 cm), k = 0-2: heightfield ${field.join(', ')}; mesh ${mesh.join(', ')}; lost ${lost}; capsules through the mesh of 256: ${through.join(', ')}`);
   }
   console.log(`modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
   process.exit(0);
