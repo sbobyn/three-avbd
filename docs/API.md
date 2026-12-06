@@ -4919,6 +4919,15 @@ flowchart LR
   steps, `ADAPT_EVERY`), never poses. Not render-verified: nobody has viewed it in a browser. Measurements, the
   4-part-pair truncation and the thin-part tunnelling the furniture is sized around: [FINDINGS](FINDINGS.md)
   "Compounds page".
+- **The page's options (STE-3765, 2026-12-06; `main` at `b63697c` plus the `ste-3765-compounds-page-options`
+  branch):** the page passes `stepStartArms: true` and `stickByForce: true` to `World.create` (`PAGE_OPTIONS` in
+  `examples/compounds-scene.ts`; both stay off by default in the library, and `worldOptions` holds neither).
+  `compounds.html?stepStartArms=0` or `?stickByForce=0` turns one off for comparison (`pageOptions`; `1`, `true`
+  and `on` are on, any other value off). Checked in
+  [`compounds-page-options.gpu.test.ts`](../tests-gpu/compounds-page-options.gpu.test.ts) against the same pour
+  without them (M4 Max, headless Dawn): none lost, largest spin 6.7 rad/s against 28.4, 566 compounds moving more
+  than 1 mm in the last 10 s of 40 against 1,872. Not at rest, and not seen in a browser.
+  [FINDINGS](FINDINGS.md) 2026-12-06 "The compounds page runs `stepStartArms` and `stickByForce`".
 
 ### Compound hull parts (WC-10, 2026-12-04, STE-3343)
 

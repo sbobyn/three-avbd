@@ -63,6 +63,45 @@ measures them again.
   They are not changed here.
 
 **Not done.** No cost or pour was measured under the new default beyond the tests above. Not seen in a browser.
+
+## 2026-12-06 — The compounds page runs `stepStartArms` and `stickByForce`: over 40 s the pour of 2,000 loses none, its largest spin is 6.7 rad/s against 28.4, and 566 compounds still move more than 1 mm in the last 10 s against 1,872; it is not at rest (STE-3765)
+
+Source: `main` at `b63697c` plus the `ste-3765-compounds-page-options` branch. The page (`examples/compounds.ts`)
+passes `PAGE_OPTIONS` (`examples/compounds-scene.ts`) to `World.create`; `?stepStartArms=0` or `?stickByForce=0` in
+the address turns one off. `worldOptions` is unchanged, so `tests-gpu/compounds-page.gpu.test.ts` runs what it ran. No
+library default, fixture, pin or existing bound was touched. Approved by the owner on 2026-12-06.
+
+Headless Dawn on the M4 Max (`apple · metal-3`), one run: poses and velocities, no timings. **No M1 or GTX 1080
+figures. The page was not seen in a browser.**
+
+**The test** (`tests-gpu/compounds-page-options.gpu.test.ts`): the page's start, 2,000 compounds, 2,400 steps at
+1/60, with the page's options and with neither. Bodies are read every 10 steps. The four bounds were committed
+(`4761a56`) before the first run.
+
+| | Without | With both |
+|---|---|---|
+| Lost (a part more than 0.2 m under the ground, off the terrain or non-finite) | 0 | 0 |
+| Largest angular speed at any read from step 600 | 28.41 rad/s (step 1,780, table 375) | 6.66 rad/s (step 760, jack 1841) |
+| Moved more than 1 mm over steps 1,800–2,400 | 1,872 | 566 |
+| More than 10 mm | 516 | 56 |
+| More than 100 mm (largest) | 9 (949.8 mm) | 3 (273.9 mm) |
+| Faster than 0.5 m/s at the end | 0 | 0 |
+| Overflowing steps (held) | 8 (8) | 7 (7) |
+
+- **Bound 1, none lost with the options: held** (0).
+- **Bound 2, largest angular speed at most 15 rad/s and below the run without: held** (6.66 against 28.41).
+- **Bound 3, at most half as many moving more than 1 mm in the last 600 steps: held** (566 of 1,872, 30%).
+- **Bound 4, every overflowing step held, both runs: held.**
+- The run without the options reproduces the earlier entries' window (1,872, 516, 9, 949.8 mm) and their spin event
+  (a table at step ~1,776–1,780).
+
+**What this does not show.**
+- The pour is not at rest with the options: 566 compounds still move more than 1 mm per 10 s and 3 more than 100 mm.
+- One run, one seed, read every 10 steps: a spin shorter than 10 steps between reads would not be seen.
+- No cost was measured here. `stickByForce` measured 0.986–1.014 of the default on this pour (entry below); the two
+  together were not timed.
+- The test adds about 105 s to the GPU suite on this machine (two Worlds of 2,400 steps, wall clock, shared GPU).
+
 ## 2026-12-06 — Brick Ring's slow steps with nothing pending are the adjacency sort of the ball's constraint list: 0.4 ms on a normal step, 15-17 ms while the ball touches 400-736 bricks; the colouring rounds and the cap cost about 0.2 ms, and storage never grew (STE-3768, measurement only, no solver change)
 
 Source: branch `ste-3768-slow-quiet-steps` from `main` at `8a6fa99`: `scripts/slow-quiet-steps.ts` only (no `src/` or
