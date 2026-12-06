@@ -3,7 +3,7 @@
 // GTX 1080. Follows docs/FINDINGS.md 2026-12-06 "`stickByForce` as a default" (#386), which found the option alone
 // throwing bodies as they land and measured an opt-in `stickSlipLimit`.
 //
-//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3]
+//   node --experimental-transform-types --no-warnings scripts/stick-throws.ts [compounds] [bridge] [bridge2] [brick] [brick2] [brick3] [brick4]
 //
 // Parts, criteria and predictions, each written before its run (the commit that adds it precedes the run).
 //
@@ -177,6 +177,31 @@
 //              takes the deepest points afresh), so the push-out is the normal row's, on a contact the option kept.
 //              If 109 does not rebound, the 178 mm is a contact made before the bodies touch, and this part says
 //              which.
+//
+// `brick3` outcome (2026-12-06, GPU). Slot 109 does not rebound: after landing at step 59 its vertical speed is
+// 0.45, 0.69, 0.64, 0.15 m/s with the option and 0.41, 0.66, 0.56, 0.13 by default ("over 2 m/s": MISSED; "default
+// under 1 m/s": held). It is 1-3 mm higher with the option (5.116 and 5.127 m at steps 60 and 61 against 5.115 and
+// 5.124). What the trace shows: every landed brick in this scene, under BOTH rules, sits about 140 mm inside the
+// brick below (rows rest 0.33-0.36 m apart, the bricks are 0.5 m tall; the anchors read 133-143 mm deep). A brick
+// arriving at 10 m/s moves 167 mm a step; a contact is made only once it overlaps, so it is caught a step late,
+// that deep, and pushed out slowly (the 0.4-0.7 m/s after landing). Slot 112 under the option is the exception: at
+// step 61 it has two contacts with slot 109 (λ_n 32× its weight each) and stops ON it (depth 0.01 mm). So the
+// "178 mm too high" is slot 112 landing where a brick should, and its neighbours (111, 132) landing 178 mm deep as
+// usual; slots 113 and 114 then land at 10 m/s on a brick standing 178 mm proud and tilting.
+//
+// Added 2026-12-06 after `brick3` ran, before `brick4` ran:
+//   brick4     is it the gap? Both rules, the poses at the end of step 60: for every brick of row 12 (built at
+//              10.70 m) and each brick of row 11 under it (built within 1 m along x), the gap between the faces
+//              (the centres' height difference minus the brick's height), and whether the upper brick is stopped
+//              at step 61 (vertical speed over −1 m/s at its end) and whether that pair has a contact record in
+//              step 61. The same for rows 13 on 12 at the end of step 62 and stopping at step 63.
+//              Predicted (about 70%): one gap threshold separates the pairs with a contact in the next step from
+//              those without, across both rules together (within 0.2 mm: a contact exists when the faces overlap
+//              or nearly, whatever the rule); by default every row-12 gap is on the far side of it by under 3 mm
+//              (the whole row misses together, by about 1 mm), and with the option slot 112 over 109 is on the near
+//              side by under 3 mm. If so the thrown brick is a brick caught at its first touch among bricks that
+//              tunnel, decided by a millimetre, and the option's part is only that its bricks stand 1-3 mm
+//              differently after their own landings.
 
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -198,7 +223,7 @@ const load = () => { try { return execSync('uptime').toString().trim().replace(/
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const e = (x: number) => x.toExponential(2);
 
-const gpuParts = ['compounds', 'brick', 'brick2', 'brick3'];
+const gpuParts = ['compounds', 'brick', 'brick2', 'brick3', 'brick4'];
 if ((parts.length === 0 || parts.some((p) => gpuParts.includes(p))) && (skip || !device)) { console.log(`skipped: ${skip}`); process.exit(0); }
 const gpu = device!;
 
@@ -555,6 +580,36 @@ if (want('brick3')) {
     for (const i of [...touch].sort((x, y) => x - y)) console.log(`  slot ${i} (built at ${f(built[i * BODY_FLOATS + 2], 2)} m): ${Array.from({ length: 9 }, (_, j) => 54 + j).map((k) => `${k}: ${f(tracks[k][i * BODY_FLOATS + 2], 3)} ${f(tracks[k][i * BODY_FLOATS + B_VEL + 2], 2)} ${f(tiltOf(tracks[k], i), 2)}°`).join('; ')}`);
   }
   for (const on of [true, false]) await traceBrick(on, 109, 57, 62);
+}
+
+// ---- the gap at the step before (stated in the header before its run) ------------------------------------------------------
+
+if (want('brick4')) {
+  for (const on of [false, true]) {
+    const r = makePyramid(on);
+    const built = await bodiesOf(r);
+    const n = Math.floor(built.length / BODY_FLOATS);
+    const row = (z: number) => Array.from({ length: n }, (_, i) => i).filter((i) => built[i * BODY_FLOATS + B_SIZE + 3] > 0 && Math.abs(built[i * BODY_FLOATS + 2] - z) < 0.01);
+    const tracks: Float32Array[] = [built];
+    const pairs = new Map<number, Set<string>>();
+    for (let k = 1; k <= 63; k++) {
+      r.step();
+      tracks.push(await bodiesOf(r));
+      if (k === 61 || k === 63) pairs.set(k, new Set((await r.sim.solver.readContactList()).flatMap((c) => [`${c.a}:${c.b}`, `${c.b}:${c.a}`])));
+    }
+    r.sim.destroy();
+    console.log(`\n### brick4, ${on ? 'stickByForce' : 'default'} (brick size record ${[0, 1, 2].map((j) => f(built[112 * BODY_FLOATS + B_SIZE + j], 3)).join(' × ')})`);
+    for (const [upper, lower, at] of [[10.7, 9.85, 60], [11.55, 10.7, 62]] as const) {
+      const lines: string[] = [];
+      for (const i of row(upper)) for (const j of row(lower)) {
+        if (!(Math.abs(built[i * BODY_FLOATS] - built[j * BODY_FLOATS]) < 1)) continue;
+        const b = tracks[at], height = built[i * BODY_FLOATS + B_SIZE + 2];
+        const gap = b[i * BODY_FLOATS + 2] - b[j * BODY_FLOATS + 2] - height;
+        lines.push(`${i} over ${j}: gap ${f(gap * 1000, 3)} mm, ${pairs.get(at + 1)!.has(`${i}:${j}`) ? 'CONTACT' : 'no contact'} in step ${at + 1}, ${tracks[at + 1][i * BODY_FLOATS + B_VEL + 2] > -1 ? 'STOPPED' : 'falls on'} (v_z ${f(tracks[at + 1][i * BODY_FLOATS + B_VEL + 2], 2)})`);
+      }
+      console.log(`  rows built at ${upper} over ${lower} m, gaps at the end of step ${at}:\n    ${lines.join('\n    ')}`);
+    }
+  }
 }
 
 process.exit(0);
