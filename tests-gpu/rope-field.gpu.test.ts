@@ -32,6 +32,12 @@
 //    swing a period. The bound stays stated here and is no longer asserted (the speeds are still printed);
 //    it is a gap in the public API for ropes and hair, reported in the PR and in the rods design's decisions.
 // 3. Held: 3.00% at most, none lost, no overflow, 3 colours.
+//
+// The scene changed, 2026-12-06 (STE-3657's follow-up; examples/rope-field-scene.ts): the bar turns and parks
+// 1.5 m outside the field instead of 0.6 m (so a crossing takes 4.88 s at 256 ropes, not 2.99 s), balls are
+// removed 4 s after their throw and the ground is wider. This file is unchanged but for this note: the bounds
+// stay as stated above, the results above are the old scene's, and the ropes here are still undamped (the
+// build's default). Re-measured on the changed scene:
 
 import assert from 'node:assert/strict';
 import { BALL, BAR, buildRopeField, COUNTS, crossingSeconds, FIELD, particleAt, pinAt, PRESETS, ROPE, ROPE_LENGTH, ROPE_PARTICLES, type RopeField, worldOptions } from '../examples/rope-field-scene.ts';
