@@ -2,6 +2,205 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — The adjacency sort no longer costs the square of a list's length: Brick Ring 110k's adjacency phase falls from 4.5–15.3 ms to 1.3–2.8 ms while the ball holds 387–732 constraints, its quiet slow steps from 30–31 to 1–2, its worst step from 39–42 ms to 27–28 ms; every list comes out in the order it did, and results are bit for bit main's; 23 pins of the compiled module text fail and are not edited (STE-3768, default shader change)
+
+**Default shader change, results unchanged. Roll back by reverting this commit.**
+
+Source: branch `ste-3768-adjacency-sort` from `main` at `8cf22af`. `sortAdjacency` in `src/core/wgsl-topology.ts`
+(shared by the 2D and 3D GPU solvers), `tests-gpu/adjacency-sort.gpu.test.ts`, `scripts/adjacency-sort.ts`.
+Predictions were committed in the script header before each timed run (`2ce4643`, then `066dc07` for the control);
+misses are marked below and there. Headless Dawn, **M4 Max only**; nothing here says anything about an M1 or a GTX
+1080, and nothing was run in a browser. The repo's rule is that default shaders stay byte-identical; the lead
+authorised this change on the condition that results stay bit-identical.
+
+**What it was.** One thread a body insertion-sorted that body's constraint list: the square of its length. Brick
+Ring's ball holds up to 736 constraints, and the phase cost 15–17 ms on those steps against 0.4 ms (the entry
+"Brick Ring's slow steps with nothing pending" below).
+
+**What it is now.**
+- A list of up to 32 constraints is insertion-sorted, by the same loop as before.
+- A longer list is cut into runs of 16, each insertion-sorted, and the runs are merged pairwise, widths doubling.
+  The merge is stable (of two equal keys the earlier stays first), so the result is the insertion sort's for every
+  list, ties included.
+- A merge copies its right run out first. The room for that is the adjacency buffer's fill counters: nothing reads
+  them once the lists are filled, and the host clears them before the next step's count. No buffer, binding or layout
+  changed (the 3D topology stage already binds 8 storage buffers, so a ninth was not possible). The first counter is
+  the cursor the long lists claim room with; every thread knows what the fill left in it (body 0's degree), so no
+  pass resets it.
+- When a list is done it writes its room's counters back to their counts (n / 2 stores). Which list gets which room
+  differs from run to run; this way the buffer ends the same every run. The cursor ends as body 0's degree plus what
+  the long lists asked for, where `main` leaves body 0's degree: the one word of the buffer that differs from `main`.
+- **Limit:** the room is one word a body slot. A list of n asks for n / 2. When the long lists together ask for more
+  than the body capacity, the ones that find none are insertion-sorted whole, as before: the same result, the old
+  cost. Brick Ring 110k's ball asks for 368 of 110,441.
+
+**Are the keys unique?** By design, mostly: joints sort by id; a 2D contact by the other body and its feature key; a
+3D manifold by the other body, and for SDF pairs by the contact key. Nothing guarantees it, and a bending element can
+list one particle twice. So the sort does not rely on it: ties keep the order the fill left them in, as before.
+
+**Identical order, and identical results.**
+- `tests-gpu/adjacency-sort.gpu.test.ts` writes lists straight into an adjacency buffer and sorts them three ways:
+  the shipped kernel, the kernel as `main` had it (kept in the test word for word), and the CPU's stable sort. All
+  three agree word for word on: every length from 0 to 1,100 with keys full of ties; eight adversarial orders
+  (ties, unique, ascending, descending, all equal, interleaved, sawtooth of the run length, keys differing only in
+  the second word's top bit) at lengths 0–3, 5,000 and within 2 of 16, 32, 48, 64, 128, 256, 512, 1,024 and 2,048;
+  joints among contacts with one joint listed twice; and long lists with no room, with room for only some, and with
+  body 0 (whose counter is the cursor) long, short and empty. The test fails with each of three broken kernels tried
+  (an unstable merge, room one word short, the room's bound off by one).
+- `scripts/adjacency-sort.ts identical`: the kernel before against after, `clashFallback: 'serial'`, 600 steps, body
+  buffers compared word for word every 100 steps: **0 words differ** in Brick Ring 110k (longest list 736), Brick
+  Ring 28k (268) and Ragdolls on Cloth 24k (29).
+- The sweep's three solvers a case end bit for bit alike in 14 of 15 benchmark cases. The fifteenth, Settled pile
+  32k, differs between two solvers both on `main`'s kernel as much as between the kernels (924,101 and 924,031
+  words): that case does not repeat on `main`, so it is no evidence either way.
+- The gate (`env -u COLLAPSE_BUILDING`, typecheck clean, both builds pass): GPU tests 954 of 954 pass, none skipped,
+  the existing determinism and digest tests among them unchanged; CPU tests 1,443 of 1,466 pass, and the 23 that
+  fail are the text pins listed below.
+
+**Before and after, Brick Ring 110k, `clashFallback: 'parallel'`** (6 runs a kernel, interleaved; another worker's CPU
+test run landed on one run of each, which do not count: 5 a kernel).
+
+| | Before (`main`'s kernel) | After |
+|---|---|---|
+| Median step, steps 11–600 | 9.40–9.60 ms | 9.39–9.88 ms |
+| Steps of 11–600 over 1.5× / 2× the median | 43–53 / 24–28 | 4–6 / 3 |
+| Of those, in steps 21–30 and 385–410 | 30–31 | 1–2 |
+| Worst step | 39.0–41.9 ms (step 20); one run 52.8 ms at step 584 | 26.9–28.0 ms (step 20) |
+| Mean of steps 14–20 | 29.2–30.1 ms | 18.3–19.0 ms |
+| Mean of steps 21–30 | 21.2–21.6 ms | 12.5–13.2 ms |
+| Mean of steps 385–410 | 16.9–17.2 ms | 11.8–12.4 ms |
+
+The adjacency phase from timestamp queries, one profiled run a kernel (600 of 600 profiles landed):
+
+| The ball's constraints | Steps | Before | After |
+|---|---|---|---|
+| under 33 | 499; 488 | 0.20–0.52 ms (mean 0.29) | 0.20–0.52 ms (mean 0.29) |
+| 33–99 | 25; 36 | 0.26–0.72 ms (mean 0.39) | 0.26–0.52 ms (mean 0.35) |
+| 100–386 | 24; 23 | 0.79–4.85 ms (mean 2.36) | 0.52–1.38 ms (mean 0.89) |
+| 387 and over (most 732) | 42; 43 | 4.52–15.27 ms (mean 9.87) | 1.31–2.82 ms (mean 1.98) |
+
+- At 732 constraints (step 21) the phase costs 14.6 ms before and 2.5 ms after.
+- The worst step is still step 20, at 27–28 ms: the colouring rounds leave the ball pending on steps 18–20, and a
+  pending body walks its whole list twice a round (13.6–14.0 ms of colouring, measured earlier). This change does not
+  touch that.
+- The medians of the two kernels read 1.001 (middle runs), but neither kernel's runs agree within 1% (2.1% and
+  5.2%), so that ratio does not count. The control below and the sweep are the evidence for "no slower".
+
+**Brick Ring 28k** (the ball holds up to 265–268 constraints). Adjacency at 258 constraints: 3.28 ms before, 0.79 ms
+after. Worst step of 11–30: 7.8–8.4 ms before; 5.5–5.7 ms after in five runs and 6.9 ms in one. Mean of steps 14–20:
+6.4–6.9 ms before, 4.7–4.8 ms after (5.6 in that one).
+
+**No scene slower.** A before, B after, A' before, `clashFallback: 'serial'` so the three stay in one state; 5 rounds
+of 3 batches of 20 steps a solver; B/A counts where A'/A is within 1%.
+
+| Case | A, ms a step | B/A | A'/A | Counts | Longest list |
+|---|---|---|---|---|---|
+| Wall smash 2k | 2.397 | 1.002 | 0.993 | yes | 12 |
+| Chain mail 1.6k | 0.961 | 0.995 | 0.997 | yes | 14 |
+| Brick ring 9k | 1.486 | 0.992 | 0.996 | yes | 14 |
+| Brick gables 6.7k | 0.783 | 0.999 | 0.999 | yes | 8 |
+| Jointed drop 6k | 2.771 | 1.002 | 1.003 | yes | 15 |
+| Brick ring 110k (steps 61–360: the ball not yet at the wall) | 8.493 | 1.001 | 1.002 | yes | 17 |
+| Jointed drop 34k (71k joints) | 6.030 | 0.997 | 0.996 | yes | 17 |
+| Settled pile 32k | 2.512 | 1.014 | 1.013 | no | 13 |
+| Box columns 100k | 3.025 | 1.001 | 0.991 | yes | 2 |
+| Hanging sheet 2.5k | 3.796 | 0.999 | 0.998 | yes | 12 |
+| Hanging sheet 10k | 3.941 | 0.992 | 1.005 | yes | 12 |
+| Hanging sheet 40k | 5.044 | 0.999 | 1.006 | yes | 12 |
+| Draped sheet 10k | 3.930 | 1.001 | 1.003 | yes | 13 |
+| Loaded sheet 10k + 2.6k boxes | 5.520 | 0.997 | 1.001 | yes | 28 |
+| Flag 1.5k on a jointed pole (the one case on the long-list path) | 3.759 | 1.004 | 1.004 | yes | 44 |
+
+`Brick gables 506k` was left out (three solvers of it at once). "Longest list" is read at the end of the timing.
+
+**Control for Brick Ring 28k's first reading.** In the first timed run its median read 6.3% higher after (3.44–3.68
+against 3.29–3.47 ms, `'parallel'`). Two things other than the kernel could do that: under `'parallel'` this scene's
+cost does not repeat (the entry "Quiet-GPU reruns" in #400: 3.15–3.70 ms from one state), and "before" has its
+topology pipelines compiled a second time. A third arm, "again" (the shipped kernel compiled a second time), 4 runs
+an arm:
+
+| Scene, fallback | Before | After | Again | After / before | Again / after |
+|---|---|---|---|---|---|
+| Brick Ring 28k, serial | 3.197–3.285 ms | 3.233–3.296 ms | 3.226–3.306 ms | 1.009 | 0.998 |
+| Brick Ring 110k, serial (3, 4 and 3 runs count) | 9.521–9.630 ms | 9.490–9.590 ms | 9.488–9.499 ms | 0.998–1.003 | 0.995 |
+| Brick Ring 28k, parallel | 3.247–3.516 ms | 3.259–3.318 ms | 3.279–3.417 ms | 1.003 | 1.032 |
+
+The 6.3% did not come back: it was the scene's spread under `'parallel'` (a run's steps 301–600 read 3.2–3.3 ms or
+3.5–3.7 ms in any arm). Brick Ring 28k's serial arms spread 1.9–2.7%, so a cost under about 2% on that scene is not
+excluded by this part; the sweep reads 0.992–1.004 where its A/A counts.
+
+**Text pins awaiting the lead's ruling (23 CPU tests, none edited).** Each pins a sha256 over the modules a World or
+solver compiles "as origin/main did"; the topology module is one of them. The counts beside the hashes (dispatches,
+words) are unchanged in every one. Only the first failing assertion of each test is listed: later pins in the same
+tests (other configurations) will fail the same way once the first is ruled on.
+
+| # | First failing assertion | Old (pinned), first 12 | New, first 12 |
+|---|---|---|---|
+| 1 | tests/aero.test.ts:140 | `8e183eb633e5` | `2c18c7aceb99` |
+| 2 | tests/bending.test.ts:155 | `8e183eb633e5` | `2c18c7aceb99` |
+| 3 | tests/body-frame-inertia-variant.test.ts:221 | `8abf1fb6cabe` | `ccc8f6c64a47` |
+| 4 | tests/capsule-variant.test.ts:177 | `adde7dbe3cd2` | `8eb0d794e5d8` |
+| 5 | tests/clash-parallel-variant.test.ts:84 | `1ed5adf0ee38` | `cfe450c8ae07` |
+| 6 | tests/cloth-strain-limit.test.ts:95 | `ce8fda391986` | `55821fa5757d` |
+| 7 | tests/cloth-tethers.test.ts:206 | `8e183eb633e5` | `2c18c7aceb99` |
+| 8 | tests/heightfield.test.ts:315 | `d14e4da700f1` | `5c40e8eb6297` |
+| 9 | tests/islands.test.ts:169 | `9a505c13a0ab` | `5f6fc26a7b78` |
+| 10 | tests/mesh-variant.test.ts:180 | `54167d1c1e0e …` | `52d525124b98 …` |
+| 11 | tests/particle-collision.test.ts:181 | `95b20a8a5432` | `5583dd876883` |
+| 12 | tests/rayleigh-damping.test.ts:153 | `8e183eb633e5` | `2c18c7aceb99` |
+| 13 | tests/self-collision.test.ts:127 | `8e183eb633e5` | `2c18c7aceb99` |
+| 14 | tests/sleeping-gpu-host.test.ts:58 | `9a505c13a0ab` | `5f6fc26a7b78` |
+| 15 | tests/sleeping-gpu-host.test.ts:67 | `ebcbc381c482` | `99f4cc915498` |
+| 16 | tests/sleeping-gpu-host.test.ts:77 | `ebcbc381c482` | `99f4cc915498` |
+| 17 | tests/speculative-variant.test.ts:205 | `41dadcaee915` | `b9b88ace562f` |
+| 18 | tests/speculative-variant.test.ts:211 | `41dadcaee915` | `b9b88ace562f` |
+| 19 | tests/strain-limit.test.ts:219 | `82cb2b2c7feb …` | `cc0731d545b7 …` |
+| 20 | tests/strain-limit.test.ts:225 | `82cb2b2c7feb` | `cc0731d545b7` |
+| 21 | tests/tet-damping-variant.test.ts:149 | `f526f99edeeb` | `52844fa7c761` |
+| 22 | tests/world-particles.test.ts:170 | `ff51f63f845b` | `f2bd663f2e22` |
+| 23 | tests/world-particles.test.ts:370 | `14ac37f6dfb1` | `01eeb592a8a9` |
+
+No pin of a result, digest or fixture moved. One did on the way, and the sort was fixed for it: see "What the GPU
+suite caught" below.
+
+**What the GPU suite caught, and the recheck.** The first full GPU run failed one test of 954: `clashing colour
+chunks repeat exactly: 64-color exhaustion` (`tests-gpu/pending-colors.gpu.test.ts`), which compares the whole
+adjacency buffer between two solvers. The lists were the same; the used room was not. The loop that gives the
+counters back fixed it (`9fc6677`), and the sort test now checks the counters too. **Every table above is of the
+kernel without that loop.** A recheck with it (`identical,ring 1`, 2 runs a kernel, 16:05, under the lock, load
+average falling from 12 to 5): 0 words differ in the three scenes; Brick Ring 110k after: adjacency with the ball at
+387 or more constraints 1.44–2.62 ms (mean 2.02; before 4.39–15.79, mean 9.41), 1 step over 1.5× in 21–30 and
+385–410 (before 29–31), worst step 26.5–27.2 ms (before 38.8–40.9), means of steps 21–30 12.5–12.6 ms and of 385–410
+11.9–12.0 ms; medians before 9.33–9.35, after 9.35–9.47 ms. Brick Ring 28k after: worst of 11–30 5.5 ms (before
+6.9–7.6), adjacency at 258 constraints 0.79 ms (before 4.46). The sweep and the control were not rerun with the loop:
+it runs only for lists over 32, which one sweep case has (Flag, longest list 44).
+
+**Predictions** (script header). Held: B1 (bit-identical, longest list over 700); B3 on the slow steps (30–31 to
+1–2) and the worst step (27–28 ms, predicted 20–30); B5 on the 14 cases that count; B6's ratios; B7. **Missed
+(2026-12-06):**
+- B2: the adjacency phase on the slow steps is 1.31–2.82 ms after, not under 1.5 ms; and its median read 0.262 ms
+  after against 0.328 before (one run each), outside "within 5%" on the low side.
+- B3 and B4 on the medians: neither scene's A/A is within 1% under `'parallel'`, and Brick Ring 28k read 1.063.
+- B4: one "after" run of six has a worst step of 6.9 ms in steps 11–30, not under 6.5.
+- B5: Settled pile 32k's solvers differ (on `main`'s kernel too).
+- B6: the serial arms do not agree within 1% in Brick Ring 28k (1.9–2.7%).
+- B9 (the recheck): one worst step read 26.49 ms, under the predicted 26.5–28.5. B8 and the rest of B9 held.
+
+**Limits.**
+- One machine, one afternoon, five other workers. The timed runs were under the workers' GPU lock, and a CPU test
+  run still landed on two runs of each timed part; those are named and left out.
+- The slow steps are 5 to 6 times cheaper, not gone: 1.3–2.8 ms of adjacency against 0.3 ms. One thread still sorts
+  the whole list.
+- The room is bounded (above). A scene where most bodies hold more than 32 constraints would send its long lists to
+  the old path once the room is used; none of the 15 benchmark cases or the three playground scenes comes near it.
+  A dedicated region in the adjacency buffer would remove the bound at the cost of a buffer layout change; not done.
+- The colouring cost on the steps the ball is pending (steps 18–20) is untouched and is now the largest part of
+  Brick Ring 110k's worst step.
+- Brick Walls, Wall Smash and the cannonball scenes were not measured.
+
+Reproduce: `node --experimental-transform-types --no-warnings scripts/adjacency-sort.ts identical,ring,sweep,control`;
+`node --experimental-transform-types --test tests-gpu/adjacency-sort.gpu.test.ts`.
+
 ## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 51 tests that pin the old default, the serial path or exact equality over pending bodies now ask for `'serial'`, pins unchanged; the gate is green 5 times in 5 (STE-3768, default change)
 
 **Default change.** Roll back by reverting this commit or by passing `clashFallback: 'serial'`.

@@ -94,6 +94,13 @@
 //      (mean 1.9-2.2); steps over 1.5x in 21-30 and 385-410: 1-2; worst step 26.5-28.5 ms; means of steps 21-30
 //      12.4-13.4 ms and of 385-410 11.7-12.6 ms. That is: the loop costs under 0.2 ms on the worst step.
 //
+// Recheck (2026-12-06, 16:05-16:07, under the lock; load average 12 falling to 5, 2 runs a kernel):
+//   B8 held: 0 words differ in the three scenes.
+//   B9 held but for one figure: adjacency at 387 or more constraints 1.44-2.62 ms (mean 2.02; before 4.39-15.79,
+//      mean 9.41); over 1.5x in 21-30 and 385-410: 1 and 1 (before 29-31); means 21-30 12.52-12.57, 385-410
+//      11.90-12.02 ms. MISSED (2026-12-06) on the worst step's lower bound: 26.49 and 27.20 ms, predicted 26.5-28.5
+//      (before 38.75-40.89). The sweep and the control were not rerun with the loop.
+//
 //   node --experimental-transform-types --no-warnings scripts/adjacency-sort.ts [parts] [runs]
 
 import { createHash } from 'node:crypto';
