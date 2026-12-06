@@ -714,6 +714,8 @@ if (parts.includes('brick')) {
 if (parts.includes('ensemble')) {
   type Rule = { name: string; opts: { stickByForce?: true; stickSlipLimit?: number } };
   const rules: Rule[] = [{ name: 'default', opts: {} }, { name: 'stickByForce', opts: { stickByForce: true } }, { name: 'limit 10 mm', opts: { stickByForce: true, stickSlipLimit: 0.01 } }, { name: 'limit 3 mm', opts: { stickByForce: true, stickSlipLimit: 0.003 } }];
+  // limits=<m>,<m> (2026-12-06, scripts/stick-throws.ts `limits`): the rules are then the default and stickByForce with each of those limits
+  if (named('limits')) rules.splice(1, rules.length, ...named('limits')!.split(',').map((x) => ({ name: `limit ${Number(x) * 1000} mm`, opts: { stickByForce: true as const, stickSlipLimit: Number(x) } })));
   type Built = { r: Runner; pyramid: boolean };
   const playground = (name: string) => async (rule: Rule, k: number): Promise<Built> => {
     const scene = allScenes3D.find((x) => x.name === name)!;
@@ -738,6 +740,8 @@ if (parts.includes('ensemble')) {
     ['playground: Pyramid', playground('Pyramid')],
     ['playground: Box Pile (4k)', playground('Box Pile (4k)')],
     ['playground: Jointed Drop (34k)', playground('Jointed Drop (34k)')],
+    ['playground: Bridge', playground('Bridge')],
+    ['playground: Mona Lisa Tower (50k)', playground('Mona Lisa Tower (50k)')],
     ['pages: ragdoll-cloth', async (rule, k) => { const world = await World.create({ device: gpu, ...ragdollClothOptions(RAGDOLL_CLOTH_START), ...rule.opts }); buildRagdollCloth(world, RAGDOLL_CLOTH_START); nudge(world, k); return { r: worldRunner(world), pyramid: false }; }],
     ['pages: compounds', async (rule, k) => { const n = COMPOUND_COUNTS.start, world = await World.create({ device: gpu, ...compoundOptions(compoundLayout(n)), ...rule.opts }); const pour = buildCompounds(world, n); while (pour.remaining > 0) pour.fill(1000); nudge(world, k); return { r: worldRunner(world), pyramid: false }; }],
     ['pages: basic', async (rule, k) => { const rand = random(1); const w = await World.create({ device: gpu, maxBodies: 4000, ...rule.opts }); w.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true }); for (let row = 0; row < 12; row++) for (let i = 0; i < 12 - row; i++) w.addBox({ size: [1, 1, 1], position: [i - (11 - row) / 2, 0.5 + row, 0] }); let link = w.addBox({ size: [1, 1, 1], position: [-8, 12, 0], fixed: true })!; for (let j = 1; j <= 8; j++) { const next = w.addBox({ size: [0.6, 0.9, 0.6], position: [-8, 12 - j, 0] })!; w.addJoint(link, next, { anchorA: [0, -0.5, 0], anchorB: [0, 0.45, 0], breakForce: 150, breakOnPull: true }); link = next; } const rocks = [0, 1, 2].map(() => convexHull(Array.from({ length: 36 }, () => (rand() - 0.5) * 1.6))!); for (let j = 0; j < 18; j++) w.addHull({ shape: rocks[j % 3], position: [6 + (j % 3) * 1.8, 1 + Math.floor(j / 3) * 1.6, (j % 2) - 0.5] }); w.readbackEvery = 30; nudge(w, k); return { r: worldRunner(w), pyramid: false }; }],

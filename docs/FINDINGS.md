@@ -2,6 +2,149 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Why `stickByForce` throws (STE-3767, part 2): over 20 runs no `stickSlipLimit` keeps the Pyramid's 0 of 20 (3 mm throws in 2, one brick 3.5 m: the 0 of 5 was the draw); a depth limit built from the cause reads 0–2 of 20 and is withdrawn; the fresh flat push's +78.5% is a contact that begins one free step late, not the floor
+
+`scripts/stick-throws.ts` (`brick5`, `brick6`, `brick7`, `push`, `push2`, `limits`), predictions
+committed before each run. M4 Max, headless Dawn, other workers on the GPU (load 19–55); nothing
+here is about an M1 or a GTX 1080. No `src/` change is left by this work.
+
+**This corrects the section of this date "`stickByForce` as a default".** Its candidate,
+`stickByForce` with `stickSlipLimit: 0.003`, rested on 0 of 5 Pyramid runs. Over 20 runs (run 0 as
+built, runs 1–19 with one brick built 10 µm along x; thrown: a brick over 40 mm from its built
+place, horizontally, at step 900):
+
+| rule | runs of 20 with a thrown brick | largest (mm) |
+| --- | --- | --- |
+| default | 0 | 28 |
+| `stickByForce` | 14 | 2,508 |
+| slip limit 10 mm | 14 | 2,492 |
+| slip limit 5 mm | 7 | 212 |
+| slip limit 3 mm | 2 | 3,483 |
+| slip limit 2 mm | 7 | 4,260 |
+| slip limit 1 mm | 9 | 205 |
+| slip limit 0.5 mm | 1 | 221 |
+
+No limit keeps the default's 0 of 20 and the count does not fall steadily with the limit. Predicted
+before the run and held: default 0, the option at least 12, 3 mm at least 2.
+
+**Thrown runs are the runs whose landings differ from the default's** (`brick5`, 5 runs a rule,
+each brick's depth in the row below at the step it lands: caught under 40 mm, tunnelled over
+100 mm, between). The default reads 52 / 20 / 63 (one run 53 / 20 / 62) and throws nothing; the
+option's four thrown runs read 51 / 21 / 63 (twice, slot 112 caught among tunnelling neighbours at a
+gap of 0.289 mm) and 50 / 20 / 65 (twice, the 228 mm throws); its one unthrown run and all five
+3 mm runs read 52 / 20 / 63. Missed: "an odd one out in at least 4 of the option's 5" (2 of 5 by
+that criterion; the other two differ by two bricks "between").
+
+**A rule from the cause, built and withdrawn.** Part 1 puts the option's difference in the steps
+where landed bricks sit 130–180 mm inside the ones below and are pushed out, a state the slip limit
+does not name. `stickDepthLimit` (opt-in with `stickByForce`: a contact that deep or deeper at the
+step's end is not stuck; GPU dual and the reference, a solver without it compiling what it did) on
+the same 20 runs: 50 mm 0, 20 mm 2, 10 mm 2, 5 mm 2, 2 mm 1, and 5 mm with the 3 mm slip limit 3.
+"At most 1 at 5 mm and at 10 mm": MISSED. The 0 at 50 mm, the loosest value, cannot be told from
+the 2 of 20 beside it. The option exists in one commit of this branch only; the next restores `src`
+to main's. Even stick by force confined to contacts under 2 mm deep throws once in 20, so on this
+scene any stick by force during the landing sequence re-draws which brick is caught at its first
+touch. No stick rule is proposed. What both rules share is the landing itself: bricks meeting at
+10 m/s tunnel 130–180 mm (`ccd` does not cover two dynamic bodies).
+
+**The 1 and 2 mm slip limits on the 3 mm list** (`limits`; the commands are in the script header).
+
+| readout | default | option | 3 mm | 2 mm | 1 mm |
+| --- | --- | --- | --- | --- | --- |
+| Pyramid, thrown runs of 20 | 0 | 14 | 2 | 7 | 9 |
+| reference Bridge, late departures of 20 | 0 | 14 | 3 | 2 | 1 |
+| GPU Bridge, runs of 5 with a body over 2.6 m/s | 0 | 4 | 1 | 1 | 2 |
+| `basic`, runs of 5 with a body over 0.5 m/s | 0 | 1 | 0 | 0 | 2 |
+| tables 260, 1754, 530, 1112 stopped by step 2,400 | 0 | 4 | 4 | 1 | 0 |
+| compounds, movers / largest sample (J), one run | 538 / 76 | 112 / 976 | 128 / 110 | 167 / 93 | 304 / 333 |
+| scenes WORSE / BETTER, single runs | | 3 / 5 | 4 / 2 | 4 / 1 | 3 / 3 |
+
+The GPU Bridge's deck swings at 2.45–2.57 m/s by default in every run, so its bound "none over
+1 m/s by default" MISSED and the row reads against 2.6 m/s. Mona Lisa Tower (5 runs a rule, energy
+median over steps 300–900): default 10.2–18.9 J, the option 14.8–30.2, 3 mm 13.3–22.7; the ranges
+overlap, so #386's single-run 7.62 / 12.7 / 25.5 J did not separate the rules; nothing lost under
+any. Friction is the option's to the digit at both limits. Also missed: "none thrown at 2 and
+1 mm" (Pyramid), "the four tables stop at 2 mm", "`basic` under 0.5 m/s at 1 mm". A smaller limit
+gives up the tables' hold (the option's gain) without buying back the Pyramid. `basic` has no
+reference build, so its ensemble is the GPU's only.
+
+**The fresh flat push** (`push`, `push2`; the default rule, the two rules agree to the digit). A
+0.3 m box, μ 0.5, 2 m/s, 10 iterations, 1/60 s; Coulomb 407.7 mm.
+
+| case | first contact | stops at step | distance | tangential penalty |
+| --- | --- | --- | --- | --- |
+| floor top at y = 0, any of four floor sizes | step 1 | 25 | 392.3–392.4 mm (−3.8%) | 1.0 while sliding |
+| floor top at y = 100.5, any of four floor sizes | step 2 | 45 | 727.8–727.9 mm (+78.5%) | 318 |
+| top at 0, box built 1 µm above | step 2 | 45 | +70.4% from first contact | 318 |
+| top at 100.5, box built 0.1 mm into the floor | step 1 | 25 | −3.5% | under 20 |
+| top at 100.5 as built, 20 / 50 iterations | step 2 | 31 / 26 | +14.8% / −9.5% | 318 |
+| top at 100.5 as built, `frictionPenaltyReset` | step 2 | 25 | −11.7% | 21 |
+| top at 0, dropped from 10 mm | step 4 | 45 | +55.2% from first contact | 318 |
+
+The floor's size is not the factor ("the 600 m length": MISSED). At y = 100.65 the box is not
+touching in f32, falls 2.7 mm in a free step, and its first contact then takes a tangential penalty
+of 3.3 × m/dt² in the landing step (Σλ_n 1.97 × the weight there). From then on the row's reported
+force is at the cone (1.000 × μΣλ_n, Σλ_n within 1% of the weight) and the box loses 0.0425 m/s a
+step, 0.52 of μg: the 10-iteration solve does not reach the force against that stiffness. This is
+the ramp of the 2026-12-05 section "Where the GPU's slow sliding friction lives", reached by any
+contact that begins a step late; that section's fresh slide overlapped from step 1. It is in the
+default. Missed: "friction under 0.9 of μΣλ_n for 20 steps" (the reported force is at the cone),
+"penalty at most 2" for the box built into the floor (19.6), "`frictionPenaltyReset` within 6%"
+(−11.7%).
+
+## 2026-12-06 — Why `stickByForce` throws (STE-3767, part 1): the compounds page as shipped throws nothing in 5 pours (the default throws in 2); the Bridge is a marginal tip, not a throw; the Pyramid's thrown brick starts with one brick caught at a 0.29 mm gap among bricks that tunnel 140–180 mm; the kept-anchor payback hypothesis misses in both
+
+`scripts/stick-throws.ts`, each part's criteria and predictions committed before its run and its
+outcome recorded in the header after. M4 Max, headless Dawn, other workers on the GPU (load
+14–65); nothing here is about an M1 or a GTX 1080. No `src/` change.
+
+**The compounds page.** `PAGE_OPTIONS` (`stepStartArms`, `stickByForce`, #379), pours of 1990,
+1995, 2000, 2005 and 2010 compounds, 2,400 steps, records every 5. Thrown: over 3 m/s at a sample
+from step 600. Lost: non-finite, over 1 km away or under y = −50.
+
+| setting | pours with a thrown compound | largest KE sample (J) | fastest (m/s) | largest spin (rad/s) | lost | moving > 1 mm, last 600 steps |
+| --- | --- | --- | --- | --- | --- | --- |
+| both off | 2 of 5 (0, 0, 2, 2, 0) | 74.8, 48.5, 1610, 1830, 26.9 | 2.54, 1.68, 4.29, 6.59, 1.22 | 5.6, 6.4, 28.4, 22.9, 6.2 | 0 | 1872–1896 |
+| `stickByForce` alone | 1 of 5 (0, 0, 2, 0, 0) | 41.3, 374, 976, 14.5, 33.9 | 1.74, 2.20, 5.08, 1.34, 1.65 | 6.3, 10.9, 15.7, 5.5, 5.8 | 0 | 545–575 |
+| the page (both on) | 0 of 5 | 66.1, 15.8, 4.28, 71.0, 11.5 | 2.09, 1.05, 1.17, 1.58, 1.28 | 5.0, 3.3, 6.7, 5.9, 5.3 | 0 | 558–580 |
+| the page + `stickSlipLimit: 0.003` | 0 of 5 | 38.4, 20.6, 97.1, 56.0, 23.8 | 1.79, 1.03, 2.56, 1.29, 1.30 | 4.2, 4.4, 7.3, 4.6, 4.9 | 0 | 556–593 |
+
+The page as shipped is not throwing bodies in these five pours. The 976 J against 76 J of the
+section below was `stickByForce` alone (pour 2000), without `stepStartArms`. The 3 mm limit changes
+nothing resolved on the page. Missed: "both off: none thrown, under 200 J" (the default itself
+throws, #360's spin-ups) and "`stickByForce` alone throws in at least 2 of 5" (1 of 5).
+
+**The Bridge (CPU reference).** The hypothesis (a contact that stuck by force during a landing keeps
+an anchor from when the bodies still moved, and the offset is paid back as a spring impulse) does
+not hold. Friction's positive work (W = −Σ λ_t ΔC_t > 0) over steps 0–1,200 is 10.7 J by default
+and 9.8 J with the option ("at least 5×": MISSED); 42% of the option's is on kept anchors over
+1 mm apart ("at least 80%": MISSED); the three boxes that fall (43, 44, 45, the top of the column
+41–45) take part in 0.001 J of it before they leave at step 352 ("at least 0.5 J": MISSED). What
+happens: at 10 iterations the deck bounces the column about 2.7 m under both rules; with the option
+boxes 42–45 tilt as a block to 16–18° at step 200, past the 14.04° at which four boxes on one tip,
+and fall; by default the block peaks at 11.6–12.8° and rocks back. At 50 iterations there is no
+bounce and no tilt over 1.9° under either rule. Not a throw: a marginal tip on a deck the
+unconverged solve bounces.
+
+**The GPU Pyramid's thrown brick.** Traced upstream in four steps, the hypothesis missing at each:
+slot 113 gains 0.744 m/s sideways at step 63 from friction on two new contacts (age 0, inside the
+cone, within μ × the normal impulse) with slot 112, which stands tilted; slot 112 stands 178 mm
+above its neighbours because at step 61 it was stopped on slot 109, where by default it falls on;
+slot 109 did not rebound (0.45, 0.69, 0.64, 0.15 m/s after landing against 0.41, 0.66, 0.56, 0.13;
+"over 2 m/s": MISSED). Every landed brick here, under both rules, sits 130–180 mm inside the brick
+below: a brick arriving at 10 m/s moves 167 mm a step, gets a contact only once it overlaps, and is
+pushed out slowly. At the end of step 60 the default's row-12 bricks are 1.6–5.6 mm above row 11
+and none has a contact in step 61; with the option slot 112 is 0.289 mm above slot 109, has a
+contact and stops on it, while its neighbours (0.9–6.4 mm) fall on. ("One gap threshold separates
+contact from none": MISSED as stated, slot 111 is also 0.289 mm over 109 by its centre and has
+none.) Rows 13 then arrive at 10 m/s on one brick standing 178 mm proud.
+
+So the brick is thrown by a landing that catches one brick at its first touch among bricks that
+tunnel, decided by under a millimetre; the option's part in this run is the 1–3 mm by which its
+bricks stand differently. Not explained yet: why this goes one way in 4 of 5 nudged runs with the
+option and 0 of 5 by default, and why a 3 mm `stickSlipLimit` removes it. `ccd` does not cover two
+dynamic bodies, so it is not a remedy as it stands.
+
 ## 2026-12-06 — `stickByForce` as a default: the Pyramid explained, what else changes, the cost; it throws bodies as they land, so not as it is; an opt-in `stickSlipLimit` removes most of that (STE-3767)
 
 Source: `main` at `b63697c` plus the `ste-3767-stick-by-force-default` branch. **No default is changed.** It adds
