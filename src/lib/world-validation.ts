@@ -14,6 +14,21 @@ function vector(value: unknown, n: number, what: string, check: (v: unknown) => 
   return out;
 }
 
+/**
+ * A tet body's material (World.addTets, TetElements.setMaterial): Young's modulus (Pa) finite and above 0, Poisson's
+ * ratio in [0, 0.5), and the energy's μ and λ they give (`parameters`: snhParameters) finite and above 0 as f32.
+ * Returns μ and λ.
+ */
+export function checkTetMaterial(youngs: unknown, poisson: unknown, parameters: (youngs: number, poisson: number) => { mu: number; lambda: number }, what: string): { mu: number; lambda: number } {
+  if (typeof youngs !== 'number' || !(youngs > 0) || !Number.isFinite(youngs)) throw new RangeError(`${what}: youngs is finite and above 0 (Pa), not ${String(youngs)}`);
+  if (typeof poisson !== 'number' || !(poisson >= 0 && poisson < 0.5)) throw new RangeError(`${what}: poisson is in [0, 0.5), not ${String(poisson)}`);
+  const material = parameters(youngs, poisson);
+  for (const [name, v] of [['μ', material.mu], ['λ', material.lambda]] as const) {
+    if (!(Number.isFinite(Math.fround(v)) && Math.fround(v) > 0)) throw new RangeError(`${what}: the energy's ${name} (${v} Pa) is not finite and above 0 as f32`);
+  }
+  return material;
+}
+
 /** A box's or hull's full widths: three positive f32-finite numbers, copied. */
 export function checkBodySize(size: unknown, what: string): [number, number, number] {
   return vector(size, 3, `${what}: size`, f32Positive, 'finite and positive') as [number, number, number];

@@ -17,6 +17,9 @@ import { World, type WorldOptions } from '../src/lib/world.ts';
 import { L_PARTS } from './helpers/compounds.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 
+// ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+const NO_CCD = { ccd: false } as const;
+
 /** SHA-256 of makeCcdTurnWGSL(false) and makeCcdTurnWGSL(true), joined by a newline, at main c74f42a (2026-12-05). */
 const TURN_TEXT = ['87038c4224c8e8bd11567782a1fddeb9b584399f12e2a689d4774a43dbe05011', 2];
 
@@ -72,13 +75,19 @@ test('ccdTurnCompounds compiles the compound turn module with ccd on, the defaul
   const warn = console.warn;
   console.warn = () => {};
   try {
-    const plain = await turnModules({ ccd: true });
+    // ccdTurnCompounds: false (lead's ruling, 2026-12-06): this pins the pre-2026-12-06 default, where `{ ccd: true }`
+    // alone compiled the turn module without compounds; the option now follows ccd (STE-3746)
+    const plain = await turnModules({ ccd: true, ccdTurnCompounds: false });
     assert.equal(plain.length, 1);
     assert.equal(plain[0], makeCcdTurnWGSL(false));
+    // Added 2026-12-06: `{ ccd: true }` alone now compiles the compound turn module
+    const byDefault = await turnModules({ ccd: true });
+    assert.equal(byDefault.length, 1);
+    assert.equal(byDefault[0], makeCcdTurnWGSL(false, true));
     const on = await turnModules({ ccd: true, ccdTurnCompounds: true });
     assert.equal(on.length, 1);
     assert.equal(on[0], makeCcdTurnWGSL(false, true));
-    assert.deepEqual(await turnModules({ ccdTurnCompounds: true }), [], 'ccd off: no turn module');
+    assert.deepEqual(await turnModules({ ccdTurnCompounds: true, ...NO_CCD }), [], 'ccd off: no turn module');
     await assert.rejects(World.create({ device: fakeDevice(8).device, maxBodies: 8, ccdTurnCompounds: 'yes' as unknown as boolean }), /ccdTurnCompounds must be true or false/);
   } finally {
     console.warn = warn;
