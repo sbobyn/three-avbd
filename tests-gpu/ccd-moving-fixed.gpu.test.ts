@@ -81,7 +81,8 @@ interface Push {
 
 /** STE-3734's scene: the wall 3 m back, its lower edge `lift` over the ground, moved at `speed` until it has gone 6 m. */
 async function pushWall(device: GPUDevice, wall: Wall, speed: number, ccd: boolean, lift = 0, head = 0): Promise<Push> {
-  const world = await World.create({ device, maxBodies: 8, ...(ccd ? { ccd: true } : {}) });
+  // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+  const world = await World.create({ device, maxBodies: 8, ...(ccd ? { ccd: true } : { ccd: false }) });
   try {
     world.addBox({ size: [40, 1, 10], position: [0, -0.5, 0], fixed: true, friction: 0.5 });
     const box = world.addBox({ size: [BOX, BOX, BOX], position: [0, BOX / 2, 0], friction: 0.5 })!;
@@ -184,7 +185,8 @@ gpuTest('ccd: a small fast fixed cube in the grid pushes a resting box from ever
 gpuTest('ccd: a spun fixed arm (10 rad/s) does not pass a resting box; without ccd it does', async (device) => {
   const omega = -10;
   const run = async (ccd: boolean) => {
-    const world = await World.create({ device, maxBodies: 8, gravity: [0, 0, 0], ...(ccd ? { ccd: true } : {}) });
+    // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+    const world = await World.create({ device, maxBodies: 8, gravity: [0, 0, 0], ...(ccd ? { ccd: true } : { ccd: false }) });
     try {
       const arm = world.addBox({ size: [4, 0.5, 0.05], position: [0, 0, 0], fixed: true })!;
       const box = world.addBox({ size: [0.3, 0.3, 0.3], position: [1.2, 0, 0.6] })!;

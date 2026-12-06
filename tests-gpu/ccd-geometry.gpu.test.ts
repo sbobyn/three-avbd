@@ -101,7 +101,8 @@ function flipped(m: { positions: Float64Array; indices: Uint32Array }) {
 type Wall = 'one-sided' | 'double-sided' | 'double-sided, from behind' | 'closed';
 /** The floor (top at y = 0) and a static mesh wall across x = 0, 4 m × 4 m, standing on it; its face's x. */
 async function meshWallWorld(device: GPUDevice, wall: Wall, ccd: boolean, gravity = true): Promise<{ world: World; face: number }> {
-  const world = await World.create({ device, maxBodies: 8, ...(gravity ? {} : { gravity: [0, 0, 0] as Vec3 }), ...(ccd ? { ccd: { minSpeed: 2 } } : {}) });
+  // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+  const world = await World.create({ device, maxBodies: 8, ...(gravity ? {} : { gravity: [0, 0, 0] as Vec3 }), ...(ccd ? { ccd: { minSpeed: 2 } } : { ccd: false }) });
   world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
   if (wall === 'closed') {
     // A box 2 cm thick of triangles facing out (the room mesh turned inside out)
@@ -196,7 +197,8 @@ gpuTest('ccd: bullets dropped at 50-200 m/s onto a hilly heightfield stay above 
     for (const speed of [50, 100, 200]) {
       for (const phase of [0.1, 0.5, 0.9]) {
         for (const ccd of [false, true]) {
-          const world = await World.create({ device, maxBodies: 8, ...(ccd ? { ccd: { minSpeed: 2 } } : {}) });
+          // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+          const world = await World.create({ device, maxBodies: 8, ...(ccd ? { ccd: { minSpeed: 2 } } : { ccd: false }) });
           try {
             const hf = world.addHeightfield({ heights, rows: n, columns: n, size: [8, 8] })!.heightfield!.heightfield;
             const b = addShot(world, kind, [0.13, 1 + phase * speed / 60, 0.37], [0, -speed, 0]);
@@ -287,7 +289,8 @@ gpuTest('ccd: compounds at 10-100 m/s stop at a fixed box wall and a static mesh
     for (const kind of Object.keys(COMPOUNDS)) {
       for (const speed of [10, 30, 100]) {
         for (const ccd of [false, true]) {
-          const world = await World.create({ device, maxBodies: 8, ...(ccd ? { ccd: { minSpeed: 2 } } : {}) });
+          // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+          const world = await World.create({ device, maxBodies: 8, ...(ccd ? { ccd: { minSpeed: 2 } } : { ccd: false }) });
           try {
             world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
             if (wall === 'box') world.addBox({ size: [0.02, 4, 4], position: [0, 2, 0], fixed: true });
@@ -322,7 +325,8 @@ gpuTest('ccd: the compounds page\'s chairs and tables dropped at 10-40 m/s keep 
   for (const speed of [10, 20, 40]) {
     let lostOff = 0;
     for (const ccd of [false, true]) {
-      const world = await World.create({ device, maxBodies: 40, ...(ccd ? { ccd: true as const } : {}) });
+      // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+      const world = await World.create({ device, maxBodies: 40, ...(ccd ? { ccd: true as const } : { ccd: false as const }) });
       try {
         const hf = world.addHeightfield({ heights, rows: n, columns: n, size: [TERRAIN.size, TERRAIN.size], friction: TERRAIN.friction })!.heightfield!.heightfield;
         const pile: Body[] = [];
@@ -378,7 +382,8 @@ gpuTest('ccd: the compounds page\'s table turning a leg into the floor at 2.9 m/
       for (const gap of [0.002, 0.02]) {
         const depths: Record<string, number[]> = {};
         for (const [name, ccd] of settings) {
-          const world = await World.create({ device, maxBodies: 4, ...(ccd ? { ccd } : {}) });
+          // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+          const world = await World.create({ device, maxBodies: 4, ...(ccd ? { ccd } : { ccd: false as const }) });
           try {
             if (floor === 'heightfield') world.addHeightfield({ heights: new Float32Array(17 * 17), rows: 17, columns: 17, size: [16, 16], friction: 0.6 });
             else if (floor === 'mesh') world.addStaticMesh(gridMesh(16, 16, 1));

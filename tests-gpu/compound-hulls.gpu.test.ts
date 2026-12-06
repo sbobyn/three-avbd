@@ -409,7 +409,8 @@ gpuTest('with ccd on and hull vertex contacts (the default), a thin compound wit
   let passedOff = 0;
   for (const speed of [30, 100]) {
     for (const ccd of [false, true]) {
-      const world = await World.create({ device, maxBodies: 8, ...(ccd ? { ccd: { minSpeed: 2 } } : {}) });
+      // ccd: false: this pins the pre-2026-12-06 default (the lead's ruling of 2026-12-06 on STE-3760; `ccd` is on by default since)
+      const world = await World.create({ device, maxBodies: 8, ...(ccd ? { ccd: { minSpeed: 2 } } : { ccd: false }) });
       try {
         world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
         world.addBox({ size: [0.02, 4, 4], position: [0, 2, 0], fixed: true });
