@@ -61,6 +61,25 @@
 //            jointed boxes landing: a guess, no earlier figure), with no rule ending with more than twice the
 //            other's movers.
 //
+// Added 2026-12-06 after `rest` and `scenes` first ran, before `wall2` and `chaos` ran:
+//   `rest`'s wall was built wrong for its purpose: its odd rows are shifted half a brick with no half bricks at the
+//   ends, so each odd row's end brick has its centre over its support's edge, and the ends fall off in both rules
+//   (1.8 m). Its figures stand as a crumbling wall's, not a wall at rest.
+//   wall2    the wall with half bricks (0.5 × 0.5 × 0.5) closing the odd rows' ends, nothing overhanging; as `rest`.
+//            Predicted: both rules under 0.5 mm horizontal at 1,200 and within 0.1 mm of each other.
+//   chaos    `scenes` showed Soft Body and Bridge ending metres apart between the rules (Bridge: the option's largest
+//            move over 300-600 is 5.95 m against 0.71 m). Both are piles falling and tumbling. To tell a worse rule
+//            from another path: five runs of each rule, run 0 as built and runs 1-4 with one dynamic body (the
+//            middle one by index, then the three after it) built 1 µm further along x. Per rule: each perturbed
+//            run's largest pose difference from run 0 at 300 and 600; and per run at 600 the kinetic energy, the
+//            bodies moving over 10 µm in the last step, the largest move over 300-600, and for Bridge the dropped
+//            boxes (1 m cubes) below z 8 (off the deck). The same for the Pyramid built at rest and the Pyramid.
+//            Predicted: Bridge and Soft Body: the default's own 1 µm runs end over 1 m from run 0 at 600 in at
+//            least 3 of 4 (chaotic), and the option's run-0 figures (kinetic energy, largest move, boxes off the
+//            deck) lie inside the range of the default's five runs or the ranges overlap: different-chaotic, not
+//            worse. Pyramid built at rest: 1 µm stays under 0.1 mm at 600 for both rules (not chaotic; `sensitivity`
+//            read 0.93 mm and 0.001 mm for the dropped Pyramid at 600).
+//
 // First run (2026-12-06, slopes, push, friction): outcomes in docs/FINDINGS.md 2026-12-06. A READOUT ERROR in
 // `friction`'s Static part: its "down the ramp" vector was (−cos 30°, 0, −sin 30°), not the scene's downhill
 // (cos 30°, 0, −sin 30°), so its Static accelerations and moves were a mix of −½ the downhill move and the normal's.
@@ -252,6 +271,71 @@ if (want('scenes')) {
     const apart = (a: V[], b: V[]) => (a.length === b.length ? Math.max(0, ...a.map((x, i) => len3(sub(x, b[i])))) : NaN);
     const bit = JSON.stringify(runs[0].p600) === JSON.stringify(runs[1].p600);
     console.log(`scenes, ${scene.name} (${runs[0].bodies} bodies): the rules apart at 300 / 600: ${bit ? 'equal bit for bit' : `${mm(apart(runs[0].p300, runs[1].p300), 4)} / ${mm(apart(runs[0].p600, runs[1].p600), 4)} mm`}; ` + runs.map((r, k) => `${label(k === 1)}: KE ${r.ke.toExponential(2)} J, over 10 µm in the last step ${r.movers}, largest move 300-600 ${mm(r.drift, 2)} mm`).join('; '));
+  }
+}
+
+if (want('wall2') || want('chaos')) {
+  const wall2 = (s: Solver) => {
+    ground(s);
+    for (let r = 0; r < 10; r++) {
+      if (r % 2 === 0) for (let x = 0; x < 12; x++) new Rigid(s, [1, 0.5, 0.5], 1, 0.5, [x - 5.5, 0, 0.25 + r * 0.5]);
+      else {
+        new Rigid(s, [0.5, 0.5, 0.5], 1, 0.5, [-5.75, 0, 0.25 + r * 0.5]);
+        for (let x = 0; x < 11; x++) new Rigid(s, [1, 0.5, 0.5], 1, 0.5, [x - 5, 0, 0.25 + r * 0.5]);
+        new Rigid(s, [0.5, 0.5, 0.5], 1, 0.5, [5.75, 0, 0.25 + r * 0.5]);
+      }
+    }
+  };
+  const run = (build: (s: Solver) => void, on: boolean, steps: number, nudge = -1) => {
+    const s = new Solver();
+    s.clear();
+    build(s);
+    s.stickByForce = on;
+    if (nudge >= 0) { s.bodies[nudge].positionLin[0] += 1e-6; s.bodies[nudge].initialLin[0] += 1e-6; }
+    const built = poses(s), at = new Map<number, V[]>();
+    let prev: V[] = built;
+    for (let k = 1; k <= steps; k++) {
+      if (k === steps) prev = poses(s);
+      s.step();
+      if (k === 300 || k === 600 || k === 1200) at.set(k, poses(s));
+    }
+    const end = poses(s);
+    return { s, built, at, end, ke: kinetic(s), movers: end.filter((x, i) => len3(sub(x, prev[i])) > 1e-5).length };
+  };
+  const apartMax = (a: V[], b: V[]) => Math.max(0, ...a.map((x, i) => len3(sub(x, b[i]))));
+  if (want('wall2')) {
+    const runs = [false, true].map((on) => run(wall2, on, 1200));
+    runs.forEach((r, k) => {
+      const line = [300, 600, 1200].map((t) => { const h = r.at.get(t)!.map((x, i) => Math.hypot(x[0] - r.built[i][0], x[1] - r.built[i][1])); return `${t}: ${mm(Math.max(...h))} / ${mm(rms(h.slice(1)))}`; });
+      console.log(`wall2 ${label(k === 1)}: horizontal from built, largest / RMS mm at ${line.join('; ')}; over 10 µm in the last step ${r.movers}; KE ${r.ke.toExponential(2)} J`);
+    });
+    console.log(`wall2: the rules apart at 300 / 600 / 1,200: ${[300, 600, 1200].map((t) => mm(apartMax(runs[0].at.get(t)!, runs[1].at.get(t)!), 4)).join(' / ')} mm`);
+  }
+  if (want('chaos')) {
+    const cases: [string, (s: Solver) => void][] = [
+      ['Bridge', (s) => scenes.find((x) => x.name === 'Bridge')!.build(s)],
+      ['Soft Body', (s) => scenes.find((x) => x.name === 'Soft Body')!.build(s)],
+      ['pyramid built at rest', restScenes[4][1]],
+      ['Pyramid', (s) => scenes.find((x) => x.name === 'Pyramid')!.build(s)],
+    ];
+    for (const [name, build] of cases) {
+      const probe = new Solver();
+      probe.clear();
+      build(probe);
+      const dynamic = probe.bodies.map((b, i) => (b.mass > 0 ? i : -1)).filter((i) => i >= 0);
+      const mid = dynamic.length >> 1, nudges = [-1, dynamic[mid], dynamic[mid + 1], dynamic[mid + 2], dynamic[mid + 3]];
+      const all = [false, true].map((on) => nudges.map((n) => run(build, on, 600, n)));
+      all.forEach((runs, k) => {
+        const from0 = runs.slice(1).map((r) => `${mm(apartMax(r.at.get(300)!, runs[0].at.get(300)!), 3)} / ${mm(apartMax(r.end, runs[0].end), 3)}`);
+        const per = runs.map((r) => {
+          const drift = apartMax(r.end, r.at.get(300)!);
+          const off = name === 'Bridge' ? `, off the deck ${r.s.bodies.filter((b, i) => b.mass > 0 && b.size[0] === 1 && b.size[1] === 1 && b.size[2] === 1 && r.end[i][2] < 8).length}` : '';
+          return `KE ${r.ke.toExponential(2)} J, movers ${r.movers}, largest move 300-600 ${mm(drift, 1)} mm${off}`;
+        });
+        console.log(`chaos, ${name}, ${label(k === 1)}: 1 µm runs from run 0 at 300 / 600 mm: ${from0.join('; ')}\n  ${per.map((x, i) => `run ${i}: ${x}`).join('\n  ')}`);
+      });
+      console.log(`chaos, ${name}: the rules' run 0 apart at 300 / 600: ${mm(apartMax(all[0][0].at.get(300)!, all[1][0].at.get(300)!), 3)} / ${mm(apartMax(all[0][0].end, all[1][0].end), 3)} mm`);
+    }
   }
 }
 
