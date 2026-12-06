@@ -2,7 +2,7 @@
 // default can merge. Measurement only: no solver change. Headless Dawn on the M4 Max only; poses, velocities, contacts
 // and counters, no timings. No M1 or GTX 1080 figures.
 //
-//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press]
+//   node --experimental-transform-types --no-warnings scripts/ccd-default-trace.ts [scale] [kick] [more] [energy] [press] [strike]
 //
 // Each part's predictions are written in this header before the part first runs (the commit that adds a part precedes
 // its run); results and misses are in docs/FINDINGS.md 2026-12-06 "`ccd` on by default: the five bounds traced".
@@ -108,6 +108,26 @@
 //        each step, so the sphere sinks further and is pushed back harder. Then in the default at least 80% of the
 //        steps where the sphere gains over 0.1 J have a box touching the sphere with pad, and the sphere's lowest
 //        point is lower than under `ccd: false`.
+//
+// strike: follows `press`, which answered less than asked: no box passed 1.13 m/s, no CCD path was ever active, and all
+//   five arms were bit for bit the same. It did show the rises are the solver's own: 176 J of them with CCD doing
+//   nothing, 147 J to the sphere in three steps as the boxes under it push it back out. So a case where the boxes do
+//   get fast against fixed bodies: the same floor, a fixed wall (inner face x = 3 m), 30 boxes (3 deep, 5 wide, 2
+//   high) against it, left 60 steps; then the sphere on the floor moving at the boxes at 4.5 m/s (under 4.8). 180
+//   steps more. Arms: `ccd: false`, the default (4.8 m/s), minSpeed 2.4 and 1.2.
+//   (1) The sum of the rises per arm, the unmoved run and the sphere moved 1..6 µm along z.
+//   (2) CCD's own part, one step at a time: for each arm with CCD and each step k of its unmoved run where a box has a
+//       CCD path (pad or an open turn gate), the same run with CCD off for step k only (checked: the same bodies bit
+//       for bit after step k − 1). The energy change over step k with CCD, less without: its sum over those steps, how
+//       many are higher and lower, and the sum split by path (steps with a push; other steps with pad; gate only).
+//   Predictions (stated before the first run, 2026-12-06):
+//     T1 the case exercises CCD: a box passes 4.8 m/s and the default has box-steps with pad. (If not, the 2.4 and
+//        1.2 arms carry the answer.)
+//     T2 (my guess changed by `press`) the rises are the solver's, not CCD's: the medians of the sums do not rise
+//        step by step as the threshold falls (off, 4.8, 2.4, 1.2), and the default's median is within 30% of
+//        `ccd: false`'s.
+//     T3 one step at a time, CCD's part is small and of no fixed sign: in each arm its sum is under 10% of that run's
+//        sum of rises in size, and neither "higher" nor "lower" has over 80% of the steps that differ.
 
 import { buildScale, COUNTS, scaleLayout, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
 import { B_ANGVEL, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -387,12 +407,22 @@ const PRESS = { settle: 60, after: 180 };
 
 interface PressStep { e: number; ball: number; ballY: number; pad: number[]; gate: number[]; pushed: number[]; touching: number[]; fastest: number; bodies: Float32Array }
 
-async function pressRun(extra: Partial<WorldOptions>, nudge: number): Promise<PressStep[]> {
-  const world = await World.create({ device: gpu, maxBodies: 32, dt: 1 / 60, iterations: 4, ...extra });
+/**
+ * `strike` (the second scene) adds a fixed wall and fires the sphere along the floor at the boxes in front of it.
+ * `offAt`: CCD is turned off for that one step and back on after it. `readFrom`: steps before it are not read (their
+ * records are empty), to keep a rerun short.
+ */
+async function pressRun(extra: Partial<WorldOptions>, nudge: number, strike = false, offAt = 0, readFrom = 1): Promise<PressStep[]> {
+  const world = await World.create({ device: gpu, maxBodies: 48, dt: 1 / 60, iterations: 4, ...extra });
   try {
     const floor = world.addBox({ size: [40, 2, 40], position: [0, -1, 0], fixed: true, friction: 0.5 })!;
+    const fixed = new Set([floor.index]);
     const boxes: Body[] = [];
-    for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) boxes.push(world.addBox({ size: [0.5, 0.5, 0.5], position: [(i - 2) * 0.55, 0.25, (j - 2) * 0.55], density: 1, friction: 0.5 })!);
+    if (strike) {
+      fixed.add(world.addBox({ size: [1, 4, 8], position: [3.5, 2, 0], fixed: true, friction: 0.5 })!.index);
+      for (let i = 0; i < 3; i++) for (let j = 0; j < 5; j++) for (let l = 0; l < 2; l++) boxes.push(world.addBox({ size: [0.5, 0.5, 0.5], position: [2.7 - i * 0.55, 0.25 + l * 0.51, (j - 2) * 0.55], density: 1, friction: 0.5 })!);
+    } else for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) boxes.push(world.addBox({ size: [0.5, 0.5, 0.5], position: [(i - 2) * 0.55, 0.25, (j - 2) * 0.55], density: 1, friction: 0.5 })!);
+    const saved = world.ccd;
     const dt = world.dt, g = Math.hypot(...world.gravity), minSpeed = world.ccd?.minSpeed ?? Infinity;
     const energyOf = (b: Float32Array, slot: number) => {
       const o = slot * BODY_FLOATS, m = b[o + B_SIZE + 3];
@@ -405,15 +435,18 @@ async function pressRun(extra: Partial<WorldOptions>, nudge: number): Promise<Pr
     const out: PressStep[] = [];
     let ball: Body | null = null, previous: Float32Array | null = null;
     for (let step = 1; step <= PRESS.settle + PRESS.after; step++) {
-      if (step === PRESS.settle + 1) ball = world.addSphere({ radius: 1, density: 20, position: [0.13 + nudge, 1.7, 0.07], velocity: [0, -3, 0], friction: 0.5 })!;
+      if (step === PRESS.settle + 1) ball = strike ? world.addSphere({ radius: 1, density: 20, position: [0, 1, 0.07 + nudge], velocity: [4.5, 0, 0], friction: 0.5 })! : world.addSphere({ radius: 1, density: 20, position: [0.13 + nudge, 1.7, 0.07], velocity: [0, -3, 0], friction: 0.5 })!;
+      if (offAt && step === offAt) world.ccd = null;
+      if (offAt && step === offAt + 1) world.ccd = saved;
       world.step();
+      if (step < readFrom) { out.push({ e: 0, ball: 0, ballY: NaN, pad: [], gate: [], pushed: [], touching: [], fastest: 0, bodies: new Float32Array(0) }); continue; }
       const b = await world.solver.readBodies();
       const contacts = await world.solver.readContactList();
       const onFloor = new Set<number>(), touching = new Set<number>();
       for (const c of contacts) {
         const [x, y] = [c.a, c.b];
-        if (x === floor.index) onFloor.add(y);
-        if (y === floor.index) onFloor.add(x);
+        if (fixed.has(x)) onFloor.add(y);
+        if (fixed.has(y)) onFloor.add(x);
         if (ball && x === ball.index) touching.add(y);
         if (ball && y === ball.index) touching.add(x);
       }
@@ -430,7 +463,7 @@ async function pressRun(extra: Partial<WorldOptions>, nudge: number): Promise<Pr
         if (len(pos.map((v, a) => v - start[a] - vel[a] * dt)) > 1e-5) pushed.push(box.index);
       }
       const slots = [...boxes.map((x) => x.index), ...(ball ? [ball.index] : [])];
-      out.push({ e: slots.reduce((e, slot) => e + energyOf(b, slot), 0), ball: ball ? energyOf(b, ball.index) : 0, ballY: ball ? b[ball.index * BODY_FLOATS + B_POS + 1] : NaN, pad, gate, pushed, touching: [...touching].filter((x) => x !== floor.index), fastest, bodies: b });
+      out.push({ e: slots.reduce((e, slot) => e + energyOf(b, slot), 0), ball: ball ? energyOf(b, ball.index) : 0, ballY: ball ? b[ball.index * BODY_FLOATS + B_POS + 1] : NaN, pad, gate, pushed, touching: [...touching].filter((x) => !fixed.has(x)), fastest, bodies: b });
       previous = b;
     }
     if (world.error) throw world.error;
@@ -490,8 +523,51 @@ async function press() {
   }
 }
 
+// ---- strike -----------------------------------------------------------------------------------------------------------
+
+async function strike() {
+  console.log(`\n== strike: the 84 kg sphere along the floor at 4.5 m/s into 30 boxes of 0.125 kg against a fixed wall; ${PRESS.settle} steps, then ${PRESS.after}`);
+  const arms: [string, Partial<WorldOptions>][] = [['ccd: false', { ccd: false }], ['the default (4.8)', {}], ['minSpeed 2.4', { ccd: { minSpeed: 2.4 } }], ['minSpeed 1.2', { ccd: { minSpeed: 1.2 } }]];
+  const count = (run: PressStep[], pick: (x: PressStep) => number[]) => run.reduce((n, x) => n + pick(x).length, 0);
+  const reference: Record<string, PressStep[]> = {};
+  for (const [name, extra] of arms) {
+    const sums: number[] = [];
+    let text = '';
+    for (let k = 0; k <= 6; k++) {
+      const run = await pressRun(extra, k * 1e-6, true);
+      const r = pressRises(run);
+      sums.push(r.sum);
+      if (k === 0) {
+        reference[name] = run;
+        text = `unmoved: first contact at step ${r.from}, the largest rise ${f(r.top, 2)} J at step ${r.at}, fastest box ${f(Math.max(...run.map((x) => x.fastest)), 2)} m/s, box-steps with pad ${count(run, (x) => x.pad)}, gate ${count(run, (x) => x.gate)}, pushed ${count(run, (x) => x.pushed)}`;
+      }
+    }
+    const sorted = [...sums].sort((a, b) => a - b);
+    console.log(`${name}: sums of the rises ${sums.map((v) => f(v, 1)).join(', ')} J (unmoved, then 1..6 µm along z); median ${f(sorted[3], 1)} J; ${text}`);
+  }
+  // One step at a time: the same run with CCD off for step k only, for each step k where a box has a CCD path
+  for (const [name, extra] of arms.slice(1)) {
+    const run = reference[name];
+    const active = run.map((x, k) => (x.pad.length + x.gate.length > 0 ? k + 1 : 0)).filter((k) => k > 1);
+    let sum = 0, up = 0, down = 0, same = 0, top = { d: 0, step: 0, text: '' };
+    const byPath = { pad: 0, gate: 0, pushed: 0 };
+    for (const k of active) {
+      const without = await pressRun(extra, 0, true, k, k - 1);
+      const before = run[k - 2].bodies, wb = without[k - 2].bodies;
+      if (!(before.length === wb.length && before.every((v, i) => Object.is(v, wb[i])))) throw new Error(`step ${k}: the rerun is not the run up to step ${k - 1}`);
+      const d = (run[k - 1].e - run[k - 2].e) - (without[k - 1].e - without[k - 2].e);
+      sum += d;
+      if (d > 1e-6) up++; else if (d < -1e-6) down++; else same++;
+      if (run[k - 1].pushed.length) byPath.pushed += d; else if (run[k - 1].pad.length) byPath.pad += d; else byPath.gate += d;
+      if (Math.abs(d) > Math.abs(top.d)) top = { d, step: k, text: `pad ${run[k - 1].pad.length}, gate ${run[k - 1].gate.length}, pushed ${run[k - 1].pushed.length}` };
+    }
+    console.log(`${name}, CCD off for one step, each of the ${active.length} steps where a box has a CCD path: that step's energy change with CCD less without sums to ${f(sum, 2)} J (the run's rises sum to ${f(pressRises(run).sum, 1)} J); with CCD higher in ${up} steps, lower in ${down}, equal in ${same}; by path: steps with a push ${f(byPath.pushed, 2)} J, other steps with pad ${f(byPath.pad, 2)} J, gate only ${f(byPath.gate, 2)} J; the largest ${f(top.d, 2)} J at step ${top.step} (${top.text})`);
+  }
+}
+
 if (want('scale')) await scale();
 if (want('press')) await press();
+if (want('strike')) await strike();
 if (want('more')) await more();
 if (want('energy')) await energy();
 if (want('kick')) await kick();
