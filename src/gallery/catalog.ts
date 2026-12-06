@@ -340,11 +340,25 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 2,000 boxes. Continuous collision treats a moving mesh as still, so a pan moving faster than about a box a step would pass through boxes; these move under 0.08 m a step. On a flat turntable 54 of 10,000 slid off the edge; the dish\'s rim keeps them. Not yet checked in a browser.',
   },
   {
+    id: 'cooked-props', title: 'Cooked props', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Rocks, brackets, rings, cups and five more meshes made in code, each given a box, sphere, capsule or hull collider by three-avbd/cook, and 250 to 10,000 of them poured into a yard.',
+    href: './cooked-props.html', source: 'examples/cooked-props.ts', thumb: 'cooked-props.svg', thumbKind: 'illustration',
+    thumbAlt: 'Grey rocks, orange brackets, blue rings and green cups heaped in a walled yard, some drawn with their wireframe hull colliders',
+    limits: 'Starts at 2,000 props. One convex collider each: a ring\'s hole and a cup\'s hollow are filled (a hull holds 1.2 and 3.6 times the mesh\'s volume), so nothing threads or nests. Capsules and hulls cannot share a World, so a capsule level applies to every model. Mass comes from the mesh but the body sits at the collider\'s centre. Not yet checked in a browser.',
+  },
+  {
     id: 'flag-field', title: 'Flag field', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Flags on poles in gusty wind, 1 to 1,024 of them: one cloth with aerodynamic triangles pushed by World.wind, a 2% strain limit, drawn straight from the solver.',
     href: './flag-field.html', source: 'examples/flag-field.ts', thumb: 'flag-field.svg', thumbKind: 'illustration',
     thumbAlt: 'Rows of coloured flags on thin poles streaming sideways in the wind over green ground',
     limits: 'Starts at 16 flags. Flags do not collide with each other or their poles, and there is no lift. The largest counts are slow. Not yet checked in a browser.',
+  },
+  {
+    id: 'rope-field', title: 'Rope field', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Hanging ropes, 16 to 4,096 of them (131,072 segments), swept by a moving bar and hit by thrown balls: particles and strain-limited distance constraints, drawn as ribbons straight from the solver.',
+    href: './rope-field.html', source: 'examples/rope-field.ts', thumb: 'rope-field.svg', thumbKind: 'illustration',
+    thumbAlt: 'Rows of pale ropes hanging from a dark ceiling, pushed aside by a grey bar crossing them, with a red ball flying through',
+    limits: 'Starts at 256 ropes. Ropes do not collide with each other, have no bending stiffness or twist, and nothing damps their swing. The largest counts are slow. Not yet checked in a browser.',
   },
   {
     id: 'tablecloth', title: 'Tablecloth pull', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', unlisted: true, dimension: '3D',
@@ -366,6 +380,20 @@ export const ENTRIES: Entry[] = [
     href: './jelly-pour.html', source: 'examples/jelly-pour.ts', thumb: 'jelly-pour.svg', thumbKind: 'illustration',
     thumbAlt: 'Green soft cubes heaped and squashed in an open box, more falling in from above',
     limits: 'Starts at 256 cubes. Drawn as particle spheres (no tet surface renderer yet). Contact is particle against particle, found once a step, so waves are placed just above the pile; cubes spawned inside each other may stay interleaved. Its cost at 256 cubes is not measured yet. Not yet checked in a browser.',
+  },
+  {
+    id: 'nedo-sheets', title: 'Sheets on a spinning sphere', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Five 51 × 51 cloth sheets fall onto a sphere, which then turns once and winds them up by friction alone; 1 to 9 spheres. A scene after NeDO\'s example (github.com/zhojyu/nedo), rebuilt from its published parameters.',
+    href: './nedo-sheets.html', source: 'examples/nedo-sheets.ts', thumb: 'nedo-sheets.svg', thumbKind: 'illustration',
+    thumbAlt: 'Five coloured sheets of cloth draped over a blue sphere on the ground, wound into a spiral around it',
+    limits: 'Starts at one sphere, 300 Hz with 12 iterations. Not NeDO\'s cloth model or contact: particles of 11 mm radius, so layers rest about 21 mm apart where theirs start 8 mm apart, and edges stretch up to 30% where the sheets wind up. The winding needs the soft cloth, 300 Hz and at least 10 iterations; below that the sphere slips under the sheets. Headless on an M4 Max with other work on the GPU a frame took 26 ms at one sphere and 163 ms at nine, so it may run slower than real time. Not yet checked in a browser.',
+  },
+  {
+    id: 'nedo-beams', title: 'Banded beams', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Two soft tet beams in bands of two materials: one hangs (light and heavy bands), one is a cantilever (soft and stiff); a slider sets the ratio, 1:1 to 1,000:1. Scenes after NeDO\'s examples (github.com/zhojyu/nedo).',
+    href: './nedo-beams.html', source: 'examples/nedo-beams.ts', thumb: 'nedo-beams.svg', thumbKind: 'illustration',
+    thumbAlt: 'Two striped soft beams: one hanging from a ceiling block, one a cantilever folded down at the wall',
+    limits: 'Starts at 16 pairs and 100:1, 120 Hz with 30 iterations (NeDO: 15). No velocity damping for particles exists, so the cantilever swings for seconds where NeDO\'s is at rest in 2 s. The page turns the solver\'s start-at-rest rule off; with it on the cantilever creeps instead of falling. At 1,000:1 the cantilever\'s tip swings to 1.8 m on a 0.4 m beam. Headless on an M4 Max under load a frame took 40 ms at one pair. Not yet checked in a browser.',
   },
   {
     id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',

@@ -12,7 +12,7 @@
 import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import type { PrefixScan } from '../../core/scan.ts';
 import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
-import { ccdBroadphaseWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from './wgsl-ccd.ts';
+import { ccdBroadphaseWGSL, ccdCapsuleTouchingFirstWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from './wgsl-ccd.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
@@ -66,6 +66,8 @@ export interface CollisionStageOptions {
   particles?: boolean;
   /** Every hull contacts module is its hull vertex contacts variant, and so is the geometry module with hull parts (GpuSolverOptions.hullVertexContacts, ./wgsl-hull-vertices.ts). */
   hullVertexContacts?: boolean;
+  /** Every CCD geometry module with a capsule routine is its touching-first variant (GpuSolverOptions.ccdCapsuleTouchingFirst, ./wgsl-ccd.ts ccdCapsuleTouchingFirstWGSL). Nothing while CCD's variants are off. */
+  ccdCapsuleTouchingFirst?: boolean;
   /** Every built-in contacts module and emitStaged is its released-sliding-anchors variant (GpuSolverOptions.releaseSlidingAnchors, ./wgsl-release-sliding-anchors.ts). Not with `contacts`. */
   releaseSlidingAnchors?: boolean;
   /** Every built-in contacts module's copyContacts and emitStaged's compound reuse branch honour the stick bit (GpuSolverOptions.stickByForce, ./wgsl-stick-by-force.ts). Not with `contacts`. */
@@ -138,6 +140,8 @@ export class CollisionStage3D {
   private readonly particles: boolean;
   /** CollisionStageOptions.hullVertexContacts. */
   private readonly hullVertices: boolean;
+  /** CollisionStageOptions.ccdCapsuleTouchingFirst. */
+  private readonly capsuleTouchingFirst: boolean;
   /** CollisionStageOptions.releaseSlidingAnchors. */
   private readonly releaseSliding: boolean;
   /** CollisionStageOptions.stickByForce. */
@@ -195,6 +199,7 @@ export class CollisionStage3D {
     this.customContacts = options.contacts !== undefined;
     this.particles = options.particles ?? false;
     this.hullVertices = options.hullVertexContacts ?? false;
+    this.capsuleTouchingFirst = options.ccdCapsuleTouchingFirst ?? false;
     this.releaseSliding = options.releaseSlidingAnchors ?? false;
     if (this.releaseSliding && this.customContacts) throw new Error('CollisionStage3D: releaseSlidingAnchors needs the built-in contacts module');
     this.stickByForce = options.stickByForce ?? false;
@@ -253,14 +258,14 @@ export class CollisionStage3D {
 
   /**
    * geometryContacts (makeGeometryContactsWGSL's choices): CCD's per-triangle pads once the CCD variants are on (STE-3343
-   * WC-13), then hull vertex contacts for hull parts as asked (compoundHullVertexContactsWGSL), the order of the contacts
+   * WC-13) and over them the capsule slot rule as asked (ccdCapsuleTouchingFirstWGSL), then hull vertex contacts for hull parts as asked (compoundHullVertexContactsWGSL), the order of the contacts
    * modules' rewrites (contactsCode); then, with heightfields, solid heightfields as asked (solidHeightfieldsWGSL), and
    * their columns with 'columns' (heightfieldColumnsWGSL, after CCD's rewrites, which it composes with).
    */
   private geometryCode(...choices: Parameters<typeof makeGeometryContactsWGSL>): string {
     const [, heightfields, , , compounds, , compoundHulls] = choices;
     const code = makeGeometryContactsWGSL(...choices);
-    const vertices = compoundHullVertexContactsWGSL(this.ccdShaders ? ccdGeometryWGSL(code) : code, (compounds ?? false) && (compoundHulls ?? false) && this.hullVertices);
+    const vertices = compoundHullVertexContactsWGSL(this.ccdShaders ? ccdCapsuleTouchingFirstWGSL(ccdGeometryWGSL(code), this.capsuleTouchingFirst) : code, (compounds ?? false) && (compoundHulls ?? false) && this.hullVertices);
     const solid = solidHeightfieldsWGSL(vertices, (heightfields ?? false) && this.solidHeightfields !== false);
     return heightfieldColumnsWGSL(solid, (heightfields ?? false) && this.solidHeightfields === 'columns');
   }

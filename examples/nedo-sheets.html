@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sheets on a spinning sphere · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Sheets on a spinning sphere</h1>
+      <p>Five square sheets of cloth, each turned 18° from the one below, fall onto a sphere on the ground and settle
+      for 2 s. The sphere then turns once about its axis over 2 s and holds for 2 s. Nothing is attached: friction
+      between the sphere and the lowest sheet, and between each sheet and the next, winds the sheets up. Scene after
+      NeDO's example (<a href="https://github.com/zhojyu/nedo">github.com/zhojyu/nedo</a>, Apache-2.0), rebuilt from
+      its published parameters and run by this library's solver; no code or assets of theirs are used.</p>
+      <div class="row" id="presets" role="group" aria-label="Sphere count"></div>
+      <div class="row"><button type="button" id="again" disabled>Run again</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption">Each sheet is a 1.1 m, 51 × 51 particle <code>World.addCloth</code> with
+      <code>selfCollision</code>; the sphere is a fixed body turned by <code>Body.moveTo</code>. Against NeDO's
+      values: the same sheets, sphere, density (0.4 kg/m²), friction (0.6), timeline and step (1/300 s); 12
+      iterations against 15; particles of 11 mm radius against a 2 mm contact radius, so the layers start 22 mm
+      apart against 8 mm (cloth contact here is between particle spheres); a spring on each edge (40 N/m) in place
+      of their membrane. Measured headless on an M4 Max (docs/FINDINGS.md, "NeDO sheets on a sphere"): the lowest
+      sheet turns about 220° of the sphere's 360° and the top one about 165°, with the layers in order. A frame of
+      five steps took 26 ms there for one sphere with other work on the GPU, so the page may run slower than real
+      time: the status line shows the speed.</p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/nedo-sheets.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./nedo-sheets.ts"></script>
+  </body>
+</html>

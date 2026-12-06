@@ -201,6 +201,782 @@ it runs only for lists over 32, which one sweep case has (Flag, longest list 44)
 Reproduce: `node --experimental-transform-types --no-warnings scripts/adjacency-sort.ts identical,ring,sweep,control`;
 `node --experimental-transform-types --test tests-gpu/adjacency-sort.gpu.test.ts`.
 
+## 2026-12-06 — `frictionPenaltyReset` against the default: it fixes sliding distance and riders, and it throws bodies in brick walls and rings (lost in 5 of 5 nudged runs on two scenes, none by default) and leaves piles moving longer; not a default as it is (STE-3763, measurement only, nothing flipped)
+
+Default against `frictionPenaltyReset: true`, `scripts/friction-reset-default.ts`, on `main` at `7a7c801`. Headless
+Dawn on the M4 Max only; nothing here is an M1 or GTX 1080 figure. Every World is built as shipped, so
+`clashFallback` is `'parallel'` (the picture scenes `'serial'`): a run with clashing bodies does not repeat, which is
+why each scene's default is run twice and every single-run WORSE or BETTER was run again as an ensemble of starts
+nudged by 1 µm. The option is GPU-only, so there is no CPU reference column (what one needs is at the end).
+Predictions were committed before any run (`b3c8747`); misses are listed, not moved.
+
+**The table.** Single run to step 600 (default, default again, the option), then 5 nudged runs a rule to step 900
+(Pyramid 20) for every scene the single run read WORSE or BETTER, and Bridge. The ensemble verdict stands where one
+was run.
+
+| Scene | Verdict | What it rests on |
+|---|---|---|
+| Coulomb stop, pushed from rest, flat, 1 and 2 m/s | **better** | +21.6% and +25.6% long by default; −7.9% and −3.9% with the option |
+| Coulomb stop, fresh contact a step late, 2 and 4 m/s | **better** | +78.5% and +78.4% by default; −3.5% and −1.8% |
+| Sliding back after a stop on a slope (up 20°, down 20°, up 26°) | **better** | 112, 1,495, 71 mm by default; 78, 285, 1.1 mm |
+| Rider on a moving platform, 10 iterations, every `startAtRest` setting | **better** | gap from the Coulomb block 0.0003 m; default 0.086 m, and 1.56 m (left behind) with `startAtRest` as shipped |
+| Slope just inside the friction angle (26.45°, angle 26.565°) | **worse** | creeps 21 mm over steps 300–600; default 0.03 mm |
+| Slope just outside it (27°) | **worse** | acceleration +7.2% over Coulomb; default +0.8% |
+| Slow pushes (0.05, 0.2 m/s), fresh push at 0.5 m/s | same to slightly worse | −97%, −37%, −10% to −15% against the default's −97%, −36%, −4% to −7% (stops in 2–7 steps) |
+| Slopes to 26°, 28–45° | same | within 0.02 mm; accelerations within 1.4% of each other |
+| Empty, Ground, Rope, Heavy Rope, Spring, Spring Ratio, Stack, Stack Ratio, Box Columns (100k), Plastic Beam, kinematic-meshes, cloth-pile, jelly-pour, flag-field, particle-sheet | same | under 0.1 mm |
+| Pyramid (20 runs) | different-chaotic | a brick over 40 mm in 0 of 20 under both; RMS 8.42 against 8.70 mm; largest 33.6 against 26.8 mm; bricks over 10 mm 23 against 33 |
+| Bridge | different | none lost; 4.6 m from the default at 900, the default's own spread 1.3 m; fastest body 2.4–8.0 against 2.4–2.6 m/s |
+| Breakable Wall (600), Jointed Drop (34k), pages: basic, flag-pole | different-chaotic | single-run verdicts (better, worse, worse, better) not confirmed |
+| Brick Ring (28k) | better on movers, with a caution | 3,872 against 5,790 movers; but a body lost in 1 of 5 runs and one at 211 m/s |
+| **Brick Ring (110k)** | **worse** | a body lost in 5 of 5 runs (up to 9), none by default; fastest 174–2,059 against 62–77 m/s |
+| **Brick Walls (27k)** | **worse** | lost in 5 of 5 (up to 6), none by default; fastest 233 against 78 m/s; movers 791 against 463 |
+| **Wall Smash (2k)** | **worse** | lost in 2 of 5 (up to 3), none by default |
+| Box Pile (4k) | **worse** | 600 against 98 movers at 840–900; largest energy sample 187 against 82 J |
+| Box Pile (32k) | **worse** | 19,355 against 13,174 movers |
+| pages: compounds as shipped | **worse** | 146 against 110 movers; median energy 1.31 against 0.36 J |
+| pages: compounds (library defaults) | mixed | 744 against 538 movers; largest energy sample 15.6 against 76.0 J |
+| pages: showcase-scale | **worse** | 10,722 against 8,818 movers |
+| pages: ragdoll-pile | **worse** | median energy 0.30 against 0.047 J; fastest body 6.8 against 0.88 m/s |
+| Dynamic Friction, Static Friction, Soft Body, Breakable, Chain Mail, Heavy Pendulum, Ragdolls on Cloth, Flag in the Wind, Starry Night, Mona Lisa Tower, terrain, showcase-mass-ratio, ragdoll-cloth, cape-crowd, garment-crowd, tablecloth | different | single run only: no count past the rule's thresholds, nothing lost; not run as ensembles |
+
+Cloth on bodies (ragdoll-cloth, cloth-pile, cape-crowd, garment-crowd, tablecloth) shows nothing worse in one run.
+`scripts/moving-support.ts` holds brick rings and no rider, so it has no arm here; the riders are
+`scripts/rider-reversal.ts`' scene.
+
+**Cost** (per step, three solvers in lockstep, a ratio counted only where that window's A/A is within 1%). Two full
+runs and part of a third: the script ran out of JavaScript heap in run 3 and was not rerun. 98 of 126 windows
+counted. With / default: median 1.0005, from 0.853 to 1.156; 27 of the 98 are outside 0.98–1.02. The spread goes
+with the scenes that step differently, not with a cost of the rule itself: Box Columns 100k, which the option leaves
+the same, is 0.997–1.004 in its four counting windows of runs 1 and 2, and Settled pile 32k is +5–6% with 4% more contacts. The other 28 windows do not count (shared GPU) and are not used.
+
+**Predictions** (2026-12-06). Held: F1 to 26°, F3 at 1 and 2 m/s, F5 for the option, S2, E1, R1, R4, P1, and F4's
+"no farther back". **Missed:** F1 at 26.45° (the option creeps 21 mm). F2 at 27° (+7.2%) and 30° (the two rules 1.3%
+apart). F3 at 0.05 and 0.2 m/s (the option is no nearer Coulomb). F4's "nearer than the default" in 2 of 3. F5 for
+the default at 0.5 and 1 m/s (−3.6% and +22%, not over +50%). F6 at 0.5 m/s (the option −15%). **S1** (at most 4
+WORSE, none by ensemble): 10 by single run, 8 by ensemble. **S3** (no body lost that the default keeps): lost in
+three scenes. **S4** (better movers in two of six pours): none; four are worse. E2: Bridge reads DIFFERENT, not
+chaotic. E3: missed with S1. R2: missed in the option's favour, it carries the rider with `startAtRest` as shipped.
+R3: the default with `startAtRest` as shipped leaves the gentle rider behind too (1.65 m), which I had not expected.
+C1: 27 counting windows outside 0.98–1.02. C2: 98 of 126 counted, not under half.
+
+**Recommendation: do not make it the default.** What it buys is real and narrow (a slide stops at Coulomb's
+distance, a rider stays on its platform at 10 iterations). What it costs is broad: it throws bricks out of walls
+and rings hit by a ball, in every nudged run on two scenes where the default loses none, and piles and pours keep
+more bodies moving at 15 s. Keep it opt-in for scenes with riders or long slides.
+
+**Unknown.** Why it throws: no trace was taken of a thrown brick, and no variant was tried (for instance resetting
+to something above the floor, or not on a contact's first clamped step). Whether the piles settle later or not at
+all: the runs stop at step 900. The 16 scenes read DIFFERENT were not run as ensembles. Any timing on another
+machine. Agreement with a reference: there is none.
+
+**What a CPU reference counterpart needs.** The same else-branch in the reference's contact dual (a row the cone
+clamped has its two tangential penalties set to the floor), behind an opt-in `Solver` flag so the oracle fixtures
+pass untouched with it off, then a single-step diff of the GPU against it and the slide and rider scenes run on
+both. That would say whether the thrown bricks are the rule or the GPU's ordering.
+
+## 2026-12-06 — `ccdCapsuleTouchingFirst` (opt-in): the capsule slot rule built as a World option gives the script's figures to the digit (99th percentile 1.62–1.77 cm against 1.99–2.21 cm, shots 0, 0, 1); compounds' capsule children gain nothing because `ccd` costs them nothing; the ragdoll scenes are unchanged bit for bit; why the rule works is still not isolated after ten more variants (STE-3760)
+
+The lead's ruling on #390: build `deepturn` as an opt-in. It is `WorldOptions.ccdCapsuleTouchingFirst`
+(`GpuSolverOptions` the same; `ccdCapsuleTouchingFirstWGSL` in `src/avbd3d/gpu/wgsl-ccd.ts`), default off, branch
+`ste-3760-capsule-touching-first` from `main` at `7a7c801`. With `ccd`, a capsule's point that touches a mesh or
+heightfield triangle is not displaced from its manifold slot by a point still open, while the capsule's sweep is no
+longer than `ccd.minSpeed · dt`. Off, `ccd` on and `ccd` off compile the text they compile today
+(`tests/ccd-capsule-touching-first-variant.test.ts`), and it does nothing without `ccd`.
+
+Measured with `tests-gpu/ccd-capsule-touching-first.gpu.test.ts` and `scripts/ccd-default-capsules.ts` (parts
+`option`, `scenes`, `why`), headless Dawn on the M4 Max only. Depths and counts; no timings. No M1 or GTX 1080
+figures. Bounds and predictions were committed before each first run (`0b668c8` and the three script commits after).
+
+**The pours and the shots** (99th percentile depth, cm, k = 0..2; 256 capsules fired down at a one-sided mesh):
+
+| | Heightfield | Mesh | Through at 20, 40, 80 m/s |
+|---|---|---|---|
+| 4,096 capsules, no `ccd` (#390) | 1.32, 1.56, 1.63 | 1.44, 1.38, 1.45 | 28, 75, 99 |
+| 4,096 capsules, `ccd` (#390) | 2.21, 2.13, 2.00 | 1.99, 2.00, 2.10 | 0, 0, 1 |
+| 4,096 capsules, the option | 1.74, 1.65, 1.66 | 1.77, 1.62, 1.68 | 0, 0, 1 |
+| 1,024 rafts, no `ccd` | 0.63, 0.64, 0.65 | 0.63, 0.63, 0.64 | 9 at 40 m/s |
+| 1,024 rafts, `ccd` | 0.58, 0.59, 0.61 | 0.62, 0.62, 0.62 | 0 at 40 m/s |
+| 1,024 rafts, the option | 0.62, 0.63, 0.63 | 0.63, 0.63, 0.63 | 0 at 40 m/s |
+
+None lost in any pour. A raft is a compound of two parallel capsules of the pour's size, 0.5 m apart; its depths
+are over its capsules.
+
+- **The option is the script's `deepturn` to the digit shown**, on both surfaces, in all three runs, and in the
+  shots.
+- **Compounds' capsule children: nothing to recover.** A raft lies flat on two capsules and does not tumble; `ccd`
+  leaves it no deeper than no `ccd` (0.4–0.5 mm shallower on the heightfield), and the option puts it within 0.5 mm
+  of either. The rule covers children (one routine) and does them no harm; it is not evidence that it helps a
+  compound that tumbles, which was not built.
+- **The ragdoll scenes do not change.** 200 capsule ragdolls on the staircase and the hinges page's box ragdolls,
+  30 s each, `clashFallback: 'serial'`: the body records with `ccd` and with `ccd` and the option are equal bit for
+  bit. Moving (over 0.1 m/s or rad/s) in the last second, the worst of 6 reads: 1.1% of 2,200 and 3.8% of 2,200,
+  the same under both. The stairs are boxes; the rule is in the mesh and heightfield module only.
+- **The terrain page** (4,000 bodies, 2,018 capsules, 600 steps, `'serial'`): 3,405 bodies moved over 1 mm in the
+  last second with `ccd`, 3,437 with the option; none lost under either. The two runs differ (positions by up to
+  39.6 m: the pour is still running at step 600 and bodies roll down different hills), so this says nothing is
+  lost and nothing settles sooner or later by more than 1%, not that the scene rests.
+
+**Why it works: not isolated.** #390 left it open after `third`, `inert`, `nolam` and `follow`, each tried alone.
+Tried here, on the pours:
+
+| Variant (script-only overrides, composed) | Heightfield | Mesh |
+|---|---|---|
+| `third+follow` | 2.00, 1.98, 1.82 | 2.02, 1.88, 2.06 |
+| `third+inert` | 1.88, 1.91, 1.79 | 2.03, 2.14, 2.09 |
+| `third+nolam` | 1.92, 1.86, 1.82 | 2.10, 2.06, 1.99 |
+| `third+far` (open points staged 1 m off: in the manifold, never pushing) | 1.97, 2.10, 1.90 | 2.01, 2.14, 2.23 |
+| `far` | 2.07, 2.04, 1.90 | 1.91, 2.12, 1.92 |
+| `third+follow+far` | 1.90, 1.98, 2.00 | 2.34, 2.23, 2.14 |
+| `third+follow+inert+nolam` | 1.93, 1.94, 1.97 | 2.14, 2.14, 1.95 |
+| `deep+deepest` (a slot with two touching points gives its deepest alone) | 16.62, 16.71, 16.74 | 16.69, 17.01, 16.93 |
+| `nofat+deepest` (no pad; every slot gives its deepest alone) | 16.76, 16.64, 16.62 | 16.80, 16.61, 16.75 |
+
+- **It is not the open points pushing.** Staged 1 m off, where they can never push, beside a kept touching point
+  (`third+far`), the pour is as deep as `ccd` alone. Nor is it their stiffness, their inherited force or the
+  touching point's lost penalty, alone or together.
+- **A slot's two points are what hold a lying capsule**: with one point a slot the capsules lie 17 cm in (none
+  lost). That is a different thing from the 4 mm: `third` keeps a touching point beside two open ones and is as deep
+  as `ccd` alone.
+- What remains, untested: the rule keeps the lowest and the highest *touching* points along the segment, and
+  `third` keeps the lowest and highest of *all* hits plus the deepest. Which two points span the slot may be what
+  matters (their keys, and so which force each inherits; the slot's normal is the deepest hit's either way). No
+  variant here separates that from the rule itself.
+
+**Bounds and predictions.** T1 (the option at most 1.85 cm, 2 mm under `ccd`, none lost): held, 1.74 and 1.77
+against 2.21 and 1.99. T2 (shots as `ccd`): held. T3 (rafts within 1 mm, none lost, no more than one more through):
+held. T4 (`ccd` scenes without capsules on meshes, and the option without `ccd`, bit for bit): held. O1 (the
+option's pours are `deepturn`'s to the digit): held. O2 (rafts lose nothing to `ccd`, the option within 1 mm):
+held. N1 (ragdoll scenes bit for bit): held. N2 (terrain page movers within 20%, none lost): held. H1 (one of
+`third+follow`, `third+far` reaches `deep`): **missed**. H2 (`far` stays at `plain`): held. H3 (`third+inert`,
+`third+nolam` at least 1.8 cm): `third+nolam` held; `third+inert` missed by one run at 1.79. I1, I2: **void**, the
+variant kept a slot's first point, not its deepest, and every capsule turned through the surface (recorded in the
+script, not a result). J1, J2 (the corrected variant at least 1.9 and 1.8 cm): held by the letter at 16.6–17.0 cm,
+which is not the cost they were written to find.
+
+**Unknown.** Why the rule works. A compound of capsules that tumbles. Any timing: none was taken. Any machine but
+this one.
+
+## 2026-12-06 — Contact events of one step reach listeners in a fixed order (64 boxes landing together: 19 of 19 later runs delivered another order before, 0 of 19 after); two pairs sharing a hash slot change saved bytes only, never events or bodies, and `World.save` now writes the pair sets in one form too (STE-3772, behaviour change)
+
+**Behaviour change.** Roll back by reverting the commit "Contact events within a step are delivered in a fixed order".
+
+The two items left "Not fixed, for the owner" in the entry "`ccd` with sleep: a snapshot's contact events section"
+below. Headless Dawn on the M4 Max only. Counts of runs, events and bytes; no timings. No M1 or GTX 1080 figures.
+`clashFallback: 'serial'` in every scene here, so that the simulation itself repeats to the bit (no scene has bodies
+that clash; asked for anyway).
+
+**1. The order within a step.** `ContactWatch.read` now puts the records in order before anything sees them: step,
+type, bodies (`a`, then `b`), then the rest of the record, the order `World.save` writes. `World` then puts ends
+before begins within a step, as it always did and as `docs/API.md` stated, so listeners get: steps in order, ends
+before begins, and within either kind the bodies' ids (`a.id`, then `b.id`). Only the order within either kind is
+new; it was the buffer's, which is thread timing's. CPU side only: no shader, buffer, pass or readback changed. A
+mesh pair with several manifolds reports one begin a step as before; which manifold's record it is, is now the first
+in this order rather than the first stored.
+
+`tests-gpu/contact-event-order.gpu.test.ts`: 64 reporting boxes over a floor, apart from each other, land in one step
+(64 begins), are thrown up together (64 ends in one step) and land again. Stated before the change (`91413bc`):
+without it the delivered sequence differs from the first run's in at least 10 of the 19 later runs and the order
+assertion fails in every run; with it 20 of 20 runs deliver one sequence.
+
+| | Later runs of 19 delivering another sequence than the first | Order assertion |
+|---|---|---|
+| Before (3 runs of the test) | 19, 19, 19 | failed 3 of 3 |
+| After (3 runs of the test) | 0, 0, 0 | passed 3 of 3 |
+
+Both statements held.
+
+**2. Two pairs hashing to one slot.** The touching sets, a sleeping World's held slots and `ccd`'s pending sets are
+hash tables filled by compare-and-exchange (`insert`, `pendingSlot`), every step anew. Two pairs with one home slot
+land in either order by thread timing. A scene made to collide (`tests-gpu/contact-set-collisions.gpu.test.ts`): 196
+boxes over a floor, sets of 128 slots, and only the 95 boxes report whose pair with the floor shares its home slot
+with at least two others' (29 chains), so every pair in a set is in a chain. Four variants, 9 later runs against a
+first, saved every 1 to 20 steps, before any fix:
+
+| Variant | Events delivered differ | Bodies differ | `contactSets` | `contactHeld` | `contactPending` |
+|---|---|---|---|---|---|
+| plain | 0 of 9 | 0 of 9 | 9 of 9 | none | none |
+| sleep | 0 of 9 | 0 of 9 | 9 of 9 | 9 of 9 | none |
+| `ccd`, boxes fired down at 30 m/s | 0 of 9 | 0 of 9 | 9 of 9 | none | 9 of 9 |
+| `ccd` and sleep (saved every 20 steps) | 0 of 9 | 0 of 9 | 9 of 9 | 9 of 9 | 0 of 9 |
+
+- **Events and results: no.** A lookup probes from the home slot to the first empty one, so it finds a pair wherever
+  in its chain it landed; `ended` and the carries visit every slot. The events are the same set, and since item 1
+  they are delivered in the same order. Nothing in the solve reads the sets.
+- **Saved bytes: yes**, in every run, and these three sections are not among those the snapshot tests already treat
+  as append-ordered (`grid`, `pairs`, `adjacency`, the contact and manifold buffers, `manifoldHash`, `parked`, which
+  differed in 9 of 9 too, as known). With the default 8,192 pairs (sets of 16,384 slots) two of 100 reporting pairs
+  share a home slot in about 1 World in 4 (100² / (2 × 16,384)), and they race every step.
+- **The fix**, as for the events: `World.save` writes the three sections in one form (`ContactWatch.canonicalSets`).
+  Each set is built again from its entries in order (the pair's key, then the words beside it) by the passes' own
+  probing; words beside an empty slot, which nothing reads, are zeroed. CPU side only, no format or version change; a
+  restored World finds every pair as the saver does.
+
+Stated before the first run with the fix: 0 of 4 later runs differ in any section outside the append-ordered ones, in
+every variant, and a World restored from a mid-run save ends with the saver's snapshot and events. Held: 4 of 4
+variants pass with the fix (2 runs of the file, one of them the gate's), and fail 4 of 4 without it (2 runs of the file with the fix switched
+off). `tests/contact-sets-canonical.test.ts` (3 tests): the 6 insertion orders of three colliding pairs give one form,
+every pair still found with its own held slots and push.
+
+**Existing tests.** None pins the order of events within a step: the gate (`pnpm check`) is green with no existing
+test edited, 1,463 CPU tests and 954 GPU tests passed, 0 failed, 0 skipped (`0ae23de` and `15090e3` together).
+
+**The order chosen.** `World.save`'s section has begins before ends; delivery keeps ends before begins, which
+`docs/API.md` already promised and `tests/identity.test.ts` pins. Begins first would need that pin edited: the lead's
+ruling.
+
+**Still open.**
+- A pair stored twice in a set (a mesh pair's second manifold; `insert` does not look for the pair) keeps, in a
+  sleeping World, whatever stale slots lay beside its second entry: `holdNote` writes beside the first only. Those
+  stale words depend on what sat there in earlier steps, so they can differ by timing where chains shuffle, and
+  `holdCarry` reads them. A reading of the source; not seen, not measured.
+- Under `ccd` a begin's impulse adds the pair's speculative pushes in the order threads added them; with three or
+  more manifolds of one pair all open, the f32 sum can differ in its last bit. A reading of the source; the
+  collision scene's impulses were equal in every run (one manifold a pair).
+- The nine append-ordered sections still differ run to run, as before; a snapshot is not byte-identical between two
+  runs and this entry does not make it so.
+
+## 2026-12-06 — Particle damping (opt-in `addParticles({ damping })`): the body damping record already applies to particles; a swept rope field comes to rest at 1/s once the bar is out of reach; two stated bounds missed (STE-3657)
+
+**What it is.** docs/RODS_DESIGN.md §6 decision 8 asked whether the per-slot record rigid bodies use for damping
+applies to particles. It does: the built-in warm start reads it for every slot, particles included, so the option
+writes a body's linear rate (1/s) to the set's slots and nothing else changes. No shader is new or changed. Matched
+to `BodyOptions.damping.linear` (semantics, bounds, storage); not to the elements' Rayleigh `damping` (seconds).
+
+**How measured.** `tests-gpu/particle-damping.gpu.test.ts`, bounds in its header before each first run (commits
+`df98d2b`, then `829ac2e` for 2b and 5b). Headless Dawn on the M4 Max only. No timing.
+
+| | Stated | Measured | |
+| --- | --- | --- | --- |
+| 1. Free particle, 1/s, 2 s, dt 1/60 and 1/240 | within 1% of 2·exp(−t) | within 0.004% | held |
+| 2. Pendulum rope (16 segments), 0.5/s: energy over the undamped rope's, zero at straight rest length | within 20% of exp(−0.5 t) at 2, 4, 6 s | 0.348, 0.117, **−0.005** against 0.368, 0.135, 0.050 | 2 and 4 s held; **6 s missed** |
+| 2b. The same, zero at a rope hanging at rest (stated after 2's run) | the same | 0.371, 0.154, 0.053 | held |
+| 3. Rate 0: `damping: 0`, no option, and set then unset, 240 steps | bit for bit | identical | held |
+| 4. Setter, then a new set in the removed set's slot | 1% of decay; 1e-4 undamped | within | held |
+| 5. Rope field (256 ropes, bar, 3 balls) at 1/s: fastest particle 8 s after the bar parks | ≤ 0.5 m/s | 1.252, 0.419, **1.985** m/s at 2, 4, 8 s | **missed** |
+| 5b. The same with the bar moved 1.2 m on, out of reach (stated after 5's run) | ≤ 0.5 m/s | 0.770, 0.254, 0.045 m/s (undamped: 3.371, 3.494, 3.074) | held |
+
+**The two misses.**
+
+- *2 at 6 s* is the measure, not the decay: hard links sag slightly under the rope's weight, so a rope at rest reads
+  about 0.4 mJ below "straight at rest length", which is all the damped rope has left at 6 s. 2b takes the zero from
+  a rope at rest.
+- *5* is the scene, not the damping. With damping the swing is gone (no particle over 0.5 m/s from 4 to 6 s; fastest
+  0.13 m/s at 6 s). Then ropes of the last two columns, carried off by the bar and left draped over it where it
+  parks (0.68 m from the last column, inside a rope's reach), slide off between 7 and 9 s and fall at about 2 m/s.
+  At 3/s the same happens (1.42 m/s at 8 s). The rope-field page (PR #398) parks its bar there too.
+
+**Also seen** in the undamped rope: its swing energy fell from 22.2 to 8.9 mJ in 6 s with no damping asked for (the
+step's own losses at dt 1/120, 10 iterations), about 0.15/s. The undamped rope field's fastest particle falls far
+more slowly than that (3.37 to 3.07 m/s from 2 to 8 s); why was not looked into.
+
+**Not done.** No scene spec field (`World.describe` reports a damped set as a gap). No CPU reference (it has no
+velocity damping for bodies either). One rate a set. Not wired into a page.
+
+## 2026-12-06 — Rope field on the public API: 131,072 rope segments hold their length and none are lost; the ropes do not come to rest (stated bound missed); step costs taken under load (STE-3657)
+
+**What was measured.** `examples/rope-field` (PR #398): ropes of 32 segments (5 cm, 0.05 kg/m, radius 12 mm), pinned at
+the top, particles joined by strain-limited distance constraints (2e4 N/m, limit 2%), dt 1/120, 10 iterations. A
+capsule bar sweeps through them and balls are thrown. `tests-gpu/rope-field.gpu.test.ts`, bounds written in its header
+before the first run. Headless Dawn on the M4 Max only; the page was not opened in a browser. Why particles and not
+capsule chains: docs/RODS_DESIGN.md §1 (same stretch and cost; a bar through 400 capsule ropes made 3,070 contact
+pairs and 8 colours against 634 and 3).
+
+**Bounds.**
+
+| Case | Stated | Measured | |
+| --- | --- | --- | --- |
+| Own weight, 256 ropes, 4 s: stretch on any step | ≤ 3% | 2.87% | held |
+| stretch at 4 s | ≤ 0.5% | 0.15% | held |
+| fastest particle at 4 s | ≤ 0.01 m/s | 2.07e-4 m/s | held |
+| pins | ≤ 1e-6 m | 1.0e-7 m | held |
+| Bar and three balls through 256 ropes: stretch while swept | ≤ 6% | 4.59% | held |
+| deepest inside the bar | ≤ 2 cm | none (5.3 mm outside at nearest) | held |
+| deepest inside a ball | ≤ 3 cm | 19.2 mm | held |
+| stretch 8 s after the bar parks | ≤ 1% | 0.59% | held |
+| **fastest particle 8 s after the bar parks** | ≤ 0.5 m/s | **3.07 m/s** (3.37 at 2 s, 3.47 at 4 s) | **missed** |
+| 4,096 ropes (131,072 segments), 3 s: stretch | ≤ 6% | 3.00% | held |
+| none lost, nothing non-finite, no overflow | every case | 0 lost, finite, 0 overflow | held |
+
+Colours: 3 at rest, 4 while swept. The same values on four runs (the scenes repeat).
+
+**The miss.** The ropes keep swinging. The bound stays stated in the test header and is no longer asserted (the lead
+accepted this, 2026-12-06); the speeds are still printed.
+
+**Step cost, taken under load.** Wall clock over 60 steps with a wait for the GPU every 10, four runs, with the
+machine's 1-minute load average between 65 and 209 from other work. Indicative only: the spread is the machine.
+
+| Ropes | Segments | ms a step (four runs) |
+| --- | --- | --- |
+| 16 | 512 | 5.8, 8.7, 7.6, 7.7 |
+| 64 | 2,048 | 8.2, 7.4, 6.9, 8.4 |
+| 256 | 8,192 | 10.4, 10.9, 9.3, 9.6 |
+| 1,024 | 32,768 | 8.9, 11.7, 8.2, 17.4 |
+| 4,096 | 131,072 | 32.9, 29.4, 54.7, 53.5 |
+
+**Step cost on a quiet machine** (2026-12-06, 15:05, the same test and commit `a944598`; no lock file, 1-minute load
+average 7.7 before the first run and 7.0 after the last, each run kept: under 10 before and after). Wall clock,
+one device, three runs:
+
+| Ropes | Segments | ms a step (three runs) | ns a segment (lowest) |
+| --- | --- | --- | --- |
+| 16 | 512 | 1.70, 1.87, 2.25 | 3,300 |
+| 64 | 2,048 | 2.62, 2.10, 2.37 | 1,030 |
+| 256 | 8,192 | 2.48, 2.09, 2.56 | 255 |
+| 1,024 | 32,768 | 4.02, 2.46, 3.06 | 75 |
+| 4,096 | 131,072 | 6.70, 8.72, 4.32 | 33 |
+
+Under load the same counts read 3 to 8 times this. At 120 steps a second (8.3 ms a step) two of three runs at
+131,072 segments fit and one did not; every smaller count fits with room. Still wall clock with a wait for the GPU
+every 10 steps, with the bar sweeping and two balls, on the M4 Max: not a GPU pass time and not the M1 or GTX 1080.
+
+**What the page does without** (feeds docs/RODS_DESIGN.md §6). The first and third the public API cannot express; the
+second it can, and the page does not use it:
+
+1. *Damping of a particle's swing.* `addParticles` has no damping, and a distance constraint's `damping` acts along
+   the pair only. This is the missed bound (decision 8).
+2. *Rope against rope.* The page's ropes pass through one another. `world.setSelfCollision(set, true)` exists
+   (particle spheres against each other) and was not turned on or measured here: 12 mm spheres 5 cm apart along a
+   rope leave gaps another rope fits through, and its cost at 135,168 particles is unknown. An earlier draft of the
+   PR said the public API could not express this; that was wrong.
+3. *Bending or twist stiffness along a rope.* The ropes are threads; a skip-one distance row is the only stand-in.
+
+## 2026-12-06 — Quiet-GPU reruns of the cost figures: `'parallel'` cuts Brick Ring 110k's worst step from 410–412 ms to 39–41 ms at the same median; Brick Ring 28k is slower with `'parallel'` in steps 301–600 in every run, by 0.3–18%, not a fixed 5–9%; `ccd` costs 25.5% on the terrain pour while it falls and 7–8% settled, 11% and 5% on the ragdoll pile, 6–8% and 5% on the box pile, 0–5% elsewhere (STE-3768 / STE-3760, measurement only, scripts and docs)
+
+Source: branch `quiet-gpu-reruns-20261206` from `main` at `4c51811`: three scripts and this entry, nothing under `src/`
+or the tests. Predictions were committed in the script headers at `921ad1f`, before any rerun; misses are marked
+below and in the headers. Headless Dawn, **M4 Max only**; nothing here says anything about an M1 or a GTX 1080, and
+nothing was run in a browser.
+
+**Why.** The figures these replace were taken with 3–5 other workers on the GPU, and most were marked "does not
+count". A ratio counts here only where the same setting's runs (the A/A) agree within 1%.
+
+**Two script faults found first, fixed at `921ad1f`.**
+- `scripts/slow-quiet-steps.ts` and `scripts/clash-parallel.ts` passed no `clashFallback` for their "serial" arm.
+  Since #387 made `'parallel'` the default, that arm ran `'parallel'`. Both arms now pass the option. Their earlier
+  runs predate #387 and are as labelled.
+- `scripts/ccd-default-cost.ts` is not on `main`: it comes from #384's branch (`ste-3760-ccd-default` at `8a88646`,
+  not merged), where its B arm was "the default". On `main` `ccd` is still off by default, so that arm would have
+  measured off against off. The arms are now `ccd: null` against `ccd: true`, which mean the same on either branch.
+  It adds the file here; #384 will meet it as an add/add conflict.
+
+**Load.** Printed with every run and row. `clash-parallel.ts`: 12:58–13:02, load averages 4.7–7.9, no other GPU test
+process at any run's start. `ccd-default-cost.ts`: 13:13–13:18, load 2.1–4.1, under the workers' GPU lock from
+13:14:52. `slow-quiet-steps.ts`: 14:44–14:56, load 2.0–3.9, under the lock throughout. A first attempt at it
+(13:02–13:13, no lock yet) had a CPU test run land on its overrides and is not used. The load average never fell
+under 2: a desktop session with browsers was open throughout.
+
+### 1. What the `'parallel'` default bought (`scripts/clash-parallel.ts`, 5 runs a build, interleaved, 600 steps)
+
+"Median" is a run's own over steps 11–600. Ranges are over the 5 runs.
+
+| Scene | Build | Median step | A/A spread | Steps over 2× / 5× / 10× | Worst step | Pending steps after step 10: count, cost each, summed |
+|---|---|---|---|---|---|---|
+| Brick Ring (110k) | serial | 9.48–9.53 ms | 0.5% | 54–58 / 37–38 / 32 | 410.1–411.9 ms (43.2–43.5×), step 390 | 38; 23–412 ms; 7.40–7.44 s |
+| Brick Ring (110k) | parallel | 9.37–9.43 ms | 0.6% | 23–29 / 0 / 0 | 38.7–41.3 ms (4.1–4.4×), step 20 | 27–36; 8.7–41 ms; 0.40–0.48 s |
+| Brick Ring (28k) | serial | 3.25–3.27 ms | 0.6% | 4–5 / 1 / 0 | 22.7–23.2 ms (7.0–7.1×), step 231 | 1; 23 ms |
+| Brick Ring (28k) | parallel | 3.33–3.40 ms | 2.1% | 1–3 / 0 / 0 | 7.3–8.1 ms (2.2–2.4×), steps 14–15 | 2; 4.6–5.3 ms |
+| Ragdolls on Cloth (24k) | serial | 6.10–6.44 ms | 5.6% | 7–10 / 7–8 / 4–5 | 73–79 ms (12.0–12.8×) in four runs; 508 ms in the fifth | 7; 37–88 ms; 0.42–0.48 s |
+| Ragdolls on Cloth (24k) | parallel | 6.13–6.73 ms | 9.8% | 0 / 0 / 0 | 8.5–11.1 ms (1.4–1.7×) | 7; 5.3–9.9 ms; 0.04–0.05 s |
+
+- **Brick Ring 110k:** parallel / serial of the middle runs is 0.991, and it counts (both A/As within 1%). The worst
+  step falls by a factor of 10; the time spent in pending steps falls from 7.4 s to 0.4–0.5 s of a 600-step run.
+- **Brick Ring 28k:** the ratio reads 1.038 and does not count (parallel's runs spread 2.1%). Step 10, outside the
+  compared steps, costs 68–70 ms serial and 4.5–5.1 ms parallel.
+- **Ragdolls on Cloth:** the ratio reads 1.011 and does not count: both builds' fourth and fifth runs were slower
+  (serial 6.20 and 6.44 ms against 6.10–6.11). Serial's fifth run has one step with nothing pending at 508 ms (step
+  421). Not explained; it is in no other run.
+- Serial repeats itself in all three scenes (the same pending lists, no body over 1 cm from the first run's).
+  Parallel's 5 runs end in one state in Brick Ring 28k and the cloth scene and in 5 states in Brick Ring 110k, as on
+  2026-12-05.
+
+Replaces: the timing columns of the 2026-12-05 entry "`clashFallback: 'parallel'` (opt-in)" (3 runs, load 1.7–3.7,
+no other GPU job: they were sound, and these agree with them within 3%: serial 9.24–9.39 ms then, 9.48–9.53 now).
+
+### 2. Brick Ring's slow steps and the 28k question (`scripts/slow-quiet-steps.ts`, parts `base,overrides,dose`)
+
+**Base, 3 runs a build (6 in Brick Ring 28k), order alternating.**
+
+| Scene | Build | Median, steps 11–600 | A/A spread | Median, steps 301–600 | Its spread | Quiet steps over 1.5× in 21–30 and 385–410 |
+|---|---|---|---|---|---|---|
+| Brick Ring (110k) | serial | 10.00–10.08 ms | 0.8% | 10.01–10.10 ms | 0.9% | 10 and 20 |
+| Brick Ring (110k) | parallel | 9.86–9.95 ms | 0.9% | 9.82–9.92 ms | 1.0% | 10 and 12–19 |
+| Brick Ring (28k) | serial | 3.21–3.25 ms | 1.0% | 3.11–3.14 ms | 0.9% | 1–2 and 0 |
+| Brick Ring (28k) | parallel | 3.24–3.54 ms | 9.5% | 3.15–3.70 ms | 17.5% | 1–2 and 0 |
+
+- **Brick Ring 110k:** parallel / serial 0.982 (0.979 over steps 301–600), and it counts. `'parallel'` is 1–2% faster
+  at the median here, as in section 1.
+- **Is Brick Ring 28k 5–9% slower with `'parallel'` in steps 301–600? It is slower in every run, by an amount that
+  changes from run to run.** Parallel's six runs read 3.15, 3.23, 3.70, 3.35, 3.38 and 3.44 ms against serial's
+  3.11–3.14: 0.3% to 18% slower, the middle runs 7.9%. Section 1's five runs read 3.26–3.46 ms against 3.14–3.17
+  (3–10%). The two ranges do not overlap in either script. By the 1% rule no single ratio counts: serial's cost
+  repeats within 0.9% and parallel's does not repeat within 17%, though in section 1 its five runs have the same
+  pending steps and end in one state. Steps 11–100 and 101–300 agree between the builds within 1%. Where the extra
+  time goes in steps 301–600, and why it varies, is not measured here.
+- This script's Brick Ring 110k medians are 10.0 ms where `clash-parallel.ts` read 9.4–9.5 ms two hours earlier with
+  the same scene and steps. Not explained. Ratios are taken within one script's run only.
+
+**Overrides and dose** (the lead's guess of 2026-12-06: the adapted colouring rounds and the grown colour cap).
+
+| Brick Ring 110k, 3 runs each | Median against the controls' middle (serial; parallel) | Quiet steps over 1.5× in the two windows |
+|---|---|---|
+| control (the base setting again) | 0.995–1.017; 0.999–1.002 | 30; 29 |
+| rounds held at 4 | 0.995–1.003; 0.998–1.009 | 17; 18–20 (69–76 steps pending against 26–43) |
+| rounds held at 32 | 1.004–1.007; 1.011–1.016 | 31; 29–31 |
+| cap held at its highest (21) | 1.007–1.010; 1.010–1.030 | 30; 30 |
+| storage presized | 0.997–1.002; 1.000–1.012 | 30; 29–31 |
+| readback without poses | 0.987–0.990; 0.991–1.013 | 30; 29–30 |
+
+- Holding the rounds at 32 or the cap at its highest on every step costs 0.4–3.0% of the median and removes no slow
+  quiet step. Holding the rounds at 4 turns 9–13 of them into pending steps, which are still slow. Serial's controls
+  spread 2.2%, so its rows are good to about 2%; parallel's spread 0.3%.
+- Dose, Brick Ring 28k (control drift 1.5%): a round costs 1.3–4.5 µs, an empty colour 36–43 µs; 28 extra rounds and 8
+  extra colours together cost 0.44 ms on 3.06 ms. Brick Ring 110k's dose does not count (its control drifted 14%); it
+  read +0.43 ms on 9.36 ms.
+- So the first measurement's conclusion stands on timings that count: the rounds and the cap are not where the slow
+  quiet steps' 9–24 ms goes. The adjacency sort is (the entry "Brick Ring's slow steps with nothing pending" below).
+
+Replaces: in the entry "Brick Ring's slow steps with nothing pending" below, the items marked "not measured" (R4, R5,
+R9, R11's `noposes`) and item 3 ("not established either way"); and the Limits line on Brick Ring 28k of the
+2026-12-05 entry "`clashFallback: 'parallel'` (opt-in)" (5–9%).
+
+### 3. `ccd` off against on (`scripts/ccd-default-cost.ts cost`)
+
+Three Worlds a scene through the public API with the scene's own options: A `ccd: null`, B `ccd: true`, A' `ccd: null`.
+Five rounds of 3 batches of 30 steps each, interleaved, in two windows (falling: steps 31–480; settled: steps
+901–1,350), three runs with fresh Worlds. `clashFallback` is the default (`'parallel'`) in every arm. The Worlds with
+and without CCD take different trajectories, so B/A is the cost of the setting on that scene, not of CCD's code at
+equal state. Ranges are over the runs that count.
+
+| Scene | A, ms a step (falling; settled) | B/A falling | Runs that count | B/A settled | Runs that count |
+|---|---|---|---|---|---|
+| terrain 4,000 (4 iterations) | 1.62; 1.71 | **1.255–1.256** | 3 | **1.072–1.082** | 3 |
+| ragdoll pile 200 | 1.35; 1.46 | **1.114–1.117** | 3 | 1.045–1.047 | 3 |
+| box pile 10,000 | 1.86; 1.87 | 1.060–1.081 | 3 | 1.046–1.055 | 3 |
+| showcase-scale 20,000 (4 iterations) | 1.72; 1.68 | 1.037–1.050 | 2 | 1.025–1.027 | 3 |
+| kinematic meshes 2,000 | 1.21; 1.22 | 1.011–1.018 | 3 | 1.012–1.014 | 3 |
+| compounds 2,000 | 4.28; 4.34 | 0.998–1.003 | 3 | 1.005–1.008 | 2 |
+| cloth pile 8 sheets | 2.52; 2.50 | 0.992 | 1 | 1.002–1.013 | 2 |
+| mass ratio 1,000:1 (20 iterations) | 7.83; 7.91 | not measured | 0 | not measured | 0 |
+
+- **The terrain pour's cost is real:** 25.5% while it falls and 7–8% settled, with the A/A at 0.999–1.006 in all six
+  rows. Under load it read 1.16–1.22 and 1.10.
+- **The ragdoll pile (11% falling, 5% settled) and the box pile (6–8% and 5%) also cost more than the 1.00–1.04 first
+  given for other scenes.** Neither had a row that counted before.
+- Mass ratio is not measured: the third World is 2.5–6.8% faster than the first in all six rows, so its A/A never
+  counts. The order the Worlds are made or stepped in matters for that scene; not looked into.
+- The step times are lower than in #384's table for the same scenes: terrain 1.62 ms against 2.14–2.25,
+  showcase-scale 1.7 ms against 10–14, the ragdoll pile 1.35 ms against 3.2–8.5. That table's load was 4–74.
+- Not broken down by phase. Not measured: `lost` (bodies through the ground), which is a count and stands as #384
+  recorded it.
+
+Replaces: the step-cost table and its three bullet points in #384's entry "`ccd` on by default in `World`"
+(2026-12-06, on that branch, not on `main`), and the "2–5% while a pour falls" and "1.00–1.04 at equal state" figures
+of 2026-12-05 "Deep arrivals, follow-up" as the cost of the default on these scenes (those were at equal state, which
+this is not).
+
+### Predictions
+
+Recorded in each script's header with the date. Held: both Brick Ring 110k A/As within 1% in every script; 38 pending
+steps serial; no step over 5× with parallel; R5; R11's `noposes`; the terrain's settled window; compounds,
+showcase-scale, kinematic meshes and the cloth pile. **Missed (2026-12-06):**
+- `clash-parallel.ts`: serial's median (9.48–9.53, not 9.2–9.5 ms) and worst step (410–412, not 400–410 ms);
+  parallel's runs within 1% of serial's middle (0.986–0.993); steps over 2× (up to 29, not 28); Brick Ring 28k
+  serial's median (up to 3.27, not 3.26 ms) and step 231 (up to 23.2 ms); the cloth scene's pending-step cost, worst
+  parallel step (11.09 ms) and both spreads (5.6% and 9.8%, not under 3%).
+- `slow-quiet-steps.ts`: the level of the 110k median (9.86–10.08, not 9.2–9.8 ms); parallel / serial (0.982, not
+  0.99–1.01); **S3 and R9, that the 28k difference is not real**; R4 and S4 on the cost of a round and an empty
+  colour (both below the ranges) and on the dose's drift; parts of S5 (serial's controls 2.2%; `rounds4` leaves 17–20
+  of 29–30 quiet slow steps).
+- `ccd-default-cost.ts`: P6 (mass ratio never counts); P7's falling window (1.255, above 1.10–1.22); P8 for the
+  ragdoll pile; P9 for the box pile.
+
+**Limits.** One machine, one afternoon, a desktop session open (load never under 2). The three scripts ran at
+different times, and one scene's median differs by 5% between two of them. Section 1 ran before the lock existed, on
+`ps` alone. `slow-quiet-steps.ts` prints "other GPU jobs 1" on every run of its locked rerun: its count is a `pgrep`
+over command lines and matched another worker's wrapper shell waiting on the lock; `ps` showed no other `node` GPU
+process when the lock was taken and when it was released. The `profile` and `degree` parts were not rerun (their
+counts stand; their timings of the first run counted already).
+
+Reproduce: `node --experimental-transform-types --no-warnings scripts/clash-parallel.ts 'Brick Ring (110k),Brick Ring (28k),Ragdolls on Cloth (24k)' 5`;
+`… scripts/slow-quiet-steps.ts 'Brick Ring (110k),Brick Ring (28k)' 3 base,overrides,dose`;
+`… scripts/ccd-default-cost.ts cost`.
+
+## 2026-12-06 — NeDO beams: one tet body takes two materials today (two `addTets` calls on one set, density in the masses); the hanging beam stretches within 1.2% of a bar's theory at 1:1 to 1,000:1; the cantilever rests within 3.2% of the CPU reference at 100:1 but only with the solver's start-at-rest rule off (on, it creeps: 26 mm where it should hang 444 mm) and 30 iterations (at NeDO's 15 its swing gains energy), and it swings for seconds because particles have no velocity damping (STE-3658, a page, no library change)
+
+Source: branch `ste-3658-nedo-beams` from `main` at `7a7c801`. Scene `examples/nedo-beams-scene.ts` (page
+`examples/nedo-beams.html`), scenes after NeDO's examples (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
+its published parameters (`examples/configs/beam-mass-ratio.yaml`, `beam-stiffness-ratio.yaml`); no code or assets of
+theirs. Measured headless on Dawn on the M4 Max only, with other workers' GPU tests running throughout (load average 30
+to 100); frame times are indicative. Nothing was viewed: no browser may run on this machine. Scripts
+`scripts/nedo-beams.ts` (World) and `scripts/nedo-beams-reference.ts` (CPU reference, f64); scale rows in
+`docs/measurements/nedo-beams-2026-12-06.json`.
+
+**Can the public API give bands their own density and stiffness? Yes, with what is there.** No per-tet material
+exists. A beam is one `ParticleSet`; each material's bands are one `addTets` call on that set (two `TetElements`
+sharing the set's particles, each with its own `youngs`), and a band's density is in the particle masses (a quarter
+of each tet's mass on each corner, `addParticles({ masses })`). The pinned face is `ParticleSet.pin`. A `TetMesh`
+over one material's handles draws that material's bands.
+
+## 2026-12-06 — NeDO sheets on a sphere: five 51 × 51 sheets on a turning sphere wind up by friction alone (lowest 221°, top 166° of the sphere's 360°) with the layers in order, but only with a cloth as soft as NeDO's, 300 Hz and at least 10 iterations; a frame of five steps took 26 ms at one sphere under load, so real time is not shown (STE-3691, a page, no library change)
+
+Source: branch `ste-3691-nedo-sheets` from `main` at `5160081`. Scene `examples/nedo-sheets-scene.ts` (page
+`examples/nedo-sheets.html`), a scene after NeDO's example (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
+its published parameters (`examples/configs/sphere.yaml`, `config.yaml`); no code or assets of theirs. Public API only.
+Measured headless on Dawn on the M4 Max only, with other workers' GPU tests and scripts running throughout (9 to 30
+node processes listed beside each run); frame times are indicative. Nothing was viewed: no browser may run on this
+machine. Script `scripts/nedo-sheets.ts`; scale rows in `docs/measurements/nedo-sheets-2026-12-06.json`.
+
+**The scene and what was chosen against NeDO's values.**
+
+| | NeDO | Here | Why |
+|---|---|---|---|
+| Beam | 16 × 2 × 2 cells of 0.025 m, 6 tets a cell, 8 bands of two materials, one end face pinned | the same (153 particles, 384 tets) | |
+| (a) Mass ratio, hanging | densities 10 and 1,000 kg/m³, E 100 kPa, ν 0.3 | the same at 100:1; the slider sets the light bands' density, 1:1 to 1,000:1 | |
+| (b) Stiffness ratio, cantilever | E 10 kPa and 1 MPa, 1,000 kg/m³, ν 0.3 | the same at 100:1; the slider sets the stiff bands' E | |
+| Step | 1/120 s | 1/120 s | |
+| Iterations | 15 | 30 | at 15 the cantilever's swing gains energy (below) |
+| Damping | every velocity at 8 /s | tet strain-rate damping β 5 ms | no velocity damping for particles exists; more β made the swing worse (below) |
+| Duration | 2 s, at rest by then | runs on; read at 2 s and averaged over 5 to 6 s | the cantilever is still swinging at 2 s |
+| Start-at-rest rule | (none) | off, by `world.solver.params.startAtRest` | on, the cantilever creeps (below) |
+
+**References.** The hanging beam: a bar's theory, the free end moving (g / E) ∫ ρ(s) s ds. Both beams: where the same
+beam rests in the CPU reference solver (f64), 100 iterations at 1/120 s, with every velocity damped at 8 /s after
+each step (in the script, on the reference's particles) so that it comes to rest; the fastest particle was under
+4e-4 m/s at the end, and 300 iterations gave 444.365 mm for the cantilever at 100:1 against 444.360.
+
+| Ratio | Hanging stretch, mm: World over 5–6 s / bar theory / reference | Cantilever tip below the wall, mm: World over 5–6 s / reference at rest | World's deepest read, mm | World at 2 s, mm |
+|---|---|---|---|---|
+| 1:1 | 7.819 / 7.848 / 7.833 | 490.3 / 491.7 | 601.6 | 486.3 |
+| 10:1 | 4.713 / 4.758 / 4.722 | 437.1 / 449.5 | 475.3 | not read |
+| 100:1 (NeDO's) | 4.398 / 4.449 / 4.414 | 430.1 / 444.4 | 785.1 | 785.1 |
+| 1,000:1 | 4.367 / 4.418 / 4.383 | 513.6 / none (the reference was still moving at 5 s: 314.9 mm, 0.05 m/s) | 1,799.9 | 1,517.9 |
+
+The World is at the page's settings (120 Hz, 30 iterations, β 5 ms, start-at-rest off), one pair, 6 s, read every
+0.25 s. The beam is 0.4 m long: the cantilever folds at the soft band by the wall and hangs nearly straight down,
+its soft bands stretched.
+
+**Bounds** (`tests-gpu/nedo-beams.gpu.test.ts`; stated and committed at `15d072e` before the test first ran, after
+the script's sweeps had chosen the settings, so the script's readings at 100:1 were known): all held on the first
+run. Nothing non-finite at 1:1, 100:1 and 1,000:1; the hanging stretch within 3% of the bar theory (read: −0.4% at
+1:1, −1.1% at 100:1) and within 2% of the reference at 100:1 (−0.4%); the cantilever's tip over 5 to 6 s within 15%
+of the reference (−0.3% at 1:1, −3.2% at 100:1) and never over twice it at 100:1 (1.77 times).
+
+**What does not work.**
+
+1. **With the World's default start-at-rest rule the cantilever creeps instead of falling.** The rule starts each
+   step's solve of a body slower than 0.1 m/s from where it was. At 100:1 after 6 s the tip was 26 mm down at 15
+   iterations, 62 at 30, 151 at 60 and 317 at 120; 44 mm at 240 Hz × 15 and 69 at 480 Hz × 15; with β 0, 47 mm and
+   with β 20 ms, 11 mm (all against 444 mm). The beam never passes 0.1 m/s, so it never leaves the rule. The hanging
+   beam is unaffected (4.41 mm). With the rule off the World falls as the CPU reference does (which has no such
+   rule). It is not a World option: the scene sets `world.solver.params.startAtRest = false`, the route
+   `docs/API.md` gives, and the page has a switch to show the difference.
+2. **At NeDO's 15 iterations the swing gains energy at 100:1** (rule off): the tip reached 1,002 mm (β 5 ms) and
+   1,105 mm (β 0) within 4 s, on a beam that hangs 444 mm. The CPU reference does the same at 15 iterations (947 mm
+   at 2.25 s). At 30 iterations the deepest read is 785 mm and it settles toward the reference; at 60, 645 mm; 240 Hz
+   × 15, 761 mm.
+3. **No velocity damping for particles**, so the cantilever is still swinging at 2 s where NeDO's is at rest (at 6 s
+   its fastest particle moves 0.8 m/s at 100:1). The tets' β damps deformation only, and more of it made things
+   worse here: at 30 iterations β 20 ms still had the tip up at 90 mm in the last second (deepest read 830 mm), and
+   β 50 ms had it 95 mm above the wall (deepest 822 mm); in the CPU reference β 0.2 s at 60 iterations swung to 1.0
+   to 1.5 m.
+4. **1,000:1 runs and stays finite, and is wrong in the cantilever**: its tip swings to 1.8 m (4 times where it
+   should hang) at 30 iterations and to 1.1 m at 100. The hanging beam at 1,000:1 is within 1.2% of the theory.
+5. **Not real time here under load.** A frame of two steps took 40 ms at 1 pair, 103 at 16, 134 at 64, 84 at 256
+   and 1,363 at 1,024 pairs (313,344 particles, 786,432 tets), with 25 other node processes on the GPU and a load
+   average of 42 to 70; the order of those figures shows the noise. The page offers 1 to 256 pairs. No quiet-GPU
+   figure was taken.
+
+**Small public additions that would close the gaps** (proposals; nothing added here):
+- a velocity damping rate for a particle set (as `BodyOptions.damping.linear` for bodies): NeDO's `damping_rate`,
+  and the swing would die in 2 s;
+- `startAtRest` as a World option, or the rule left off for particles that tets (or cloth) hold, so a soft body
+  under a small load falls without reaching into `world.solver.params`.
+
+| Sheets, sphere, density, friction, timeline | 5 × 1.1 m, 51 × 51, 18° apart; R 0.2 m on the ground; 0.4 kg/m²; 0.6; settle 2 s, one turn in 2 s (smootherstep), hold 2 s | the same | |
+| Step | 1/300 s | 1/300 s | 240 Hz lets the sphere slip, 120 Hz also puts particles under the ground (below) |
+| Iterations | 15 | 12 | 10, 12, 15 and 40 wind the sheets alike; 5 and 8 slip |
+| Contact radius | 2 mm | particles of 11 mm (half the 22 mm spacing) | cloth contact here is sphere against sphere at the vertices; under 0.36 × spacing a vertex passes between another layer's |
+| Layer gap at the start | 8 mm | 22 mm (two radii) | so the layers start touching, not overlapped |
+| Margins | | `particleMarginFraction` and `particlePairMarginFraction` 0.1 | with the default 1 cm margin, 11 mm particles would rest 12 mm apart |
+| Cloth | membrane `tri_ke` 20, `tri_ka` 40, bending `edge_ke` 0.003 (their units) | a spring on each triangle edge, 40 N/m; quadratic bending 1e-4 N·m; no strain limit | below |
+
+**How the turn reaches the cloth.** The sphere is a fixed body moved by `Body.moveTo` each frame (the frame's steps
+slide it to the new angle), so its surface moves within each step and the contacts' friction rows drag the particles
+on it; each sheet drags the next through the particle pairs' friction. Checked apart from the scene: loose particles
+on a box or sphere turned 1 rad by `moveTo` (or by `set({ angularVelocity })`) go round 55.9 to 59.4° of its 57.3°.
+
+**The winding is a threshold** (one sphere, 6 s, read every 0.1 s; turn of each sheet's patch on the sphere's cap at
+4 s, lowest sheet first; the sheets keep that turn through the hold):
+
+| Edge spring, N/m | Hz × iterations | Turn at 4 s, ° | Notes |
+|---|---|---|---|
+| 2e4 (the library's usual), 2% strain limit | 300 × 5 | 2, 1, 0, 0, 0 | the sheet is too stiff in shear to wind; the sphere slips under it |
+| 2,000 | 300 × 5; 300 × 15 | 1, 0, 0, 0, 0; 0, 0, 0, 0, 0 | |
+| 200 | 300 × 5 | 6, 4, 3, 2, 2 | |
+| 100 | 300 × 15 | 25, 21, 18, 16, 14 | |
+| 40 | 300 × 5 | 19, 16, 13, 11, 10 | friction not converged |
+| 40 | 300 × 8 | 26, 22, 19, 16, 14 | |
+| 40 | 300 × 10 | 217, 195, 182, 171, 163 | |
+| 40 | **300 × 12 (the page)** | **221, 198, 185, 174, 166** | |
+| 40 | 300 × 15; 300 × 40 | 218, 195, 182, 171, 164; 217, 193, 180, 168, 161 | the same answer with more iterations |
+| 40 | 240 × 10; 240 × 8 | 24, 20, 17, 14, 13; 20, 16, 14, 12, 10 | slips; a particle 0.6 and 1.5 mm under the ground |
+| 40 | 180 × 12 | 18, 15, 14, 12, 11 | a particle 9.5 mm under the ground; an edge stretched 85% |
+| 40 | 180 × 15, `particleCcd: true` | 166, 150, 138, 129, 123 | winds; 88 padded pairs dropped |
+| 40 | 120 × 15; with `particleCcd: 'particles'` | 16, 13, 11, 10, 9; 16, 14, 12, 11, 10 | a particle 14 mm under the ground; an edge stretched 90% |
+| 40 | 60 × 30, `particleCcd: true` | 12, 10, 8, 6, 6 | a particle 9 mm under the ground; an edge doubled |
+| 20 | 300 × 15 | 171, 151, 138, 126, 117 | edges up to 48% |
+| 40, bending 0.003 N·m | 300 × 10, 12, 15 | 1; 2; 25 (lowest) | far too stiff in this library's bending: at 10 and 12 the sheets had not reached the ground at 6 s |
+
+So the outcome is one of two: the sheets wind about 220° (lowest) or the sphere slips and they turn 10 to 26°. It
+takes the soft cloth, 300 Hz and 10 or more iterations (or 180 Hz with 15 and `particleCcd`). The page's 12 is two
+above the fewest that held. A stiffer cloth not winding is at least partly physical (the sheet lying on the ground
+has far more grip, at a longer arm, than the patch on the sphere); how far NeDO's own run turns its sheets was not
+measured (their solver was not run).
+
+**Bounds** (`tests-gpu/nedo-sheets.gpu.test.ts`, stated and committed at `edbec35` before the test or the script
+first ran; first run of the test at the page's settings): all six held.
+
+| Bound | Read |
+|---|---|
+| 1. Nothing non-finite | held |
+| 2. No centre inside the sphere or under the ground, ever; from 1 s none nearer either than r/2 (5.5 mm) | nearest the sphere 8.4 mm ever, 8.7 mm from 1 s; nearest the ground 1.7 mm ever, 8.5 mm from 1 s |
+| 3. Layer order at 6 s: at least half the vertices measured, 95% of those in order | 5,923 of 10,404 measured, 5,884 in order (99.3%) |
+| 4. Turn at 4 s: lowest at least π, top at least 1 rad | 221° and 166° |
+| 5. Closest pair from 5 s at least r (11 mm) | 20.8 mm (11.7 mm over the whole run, during the landing) |
+| 6. No contact overflow | held; 0 of 1,800 steps held |
+
+**What does not work, or is not shown.**
+- Layer order is measured only where the vertical line through a vertex crosses the layer below once: 57% of the
+  vertices. The wound folds near the sphere are not measured by it; the 39 vertices out of order are 0.7% of those
+  measured. No vertex–triangle contact exists, so a vertex can pass between another layer's particles where the
+  cloth stretches (edges reach 30% at the peak, 25% at 6 s; mean 0.5%).
+- The layers rest about 21 mm apart, not NeDO's few millimetres: the stack is visibly thicker than theirs.
+- Real time. Stepped as the page steps (one `moveTo` and one `update` of five steps a frame, `--page`; the same turns,
+  224 to 228° at 2 to 9 spheres), the wall time of a frame, GPU work awaited, with 9 to 11 other node processes on
+  the GPU: 26 ms at 1 sphere (13,005 particles), 37 at 2, 66 at 4, 163 at 9 (117,045 particles). So one sphere ran at
+  about 0.65 of real time there, and the page offers 1 to 9 spheres, not hundreds. A quiet-GPU figure was not
+  taken. The cost follows iterations a second (300 × 12 = 3,600); the cheaper settings above do not wind the sheets.
+- With `particleCcd` a run is not repeatable run to run (dropped padded pairs); the page leaves it off.
+
+## 2026-12-06 — `three-avbd/cook`, first slice: a box, sphere, capsule or hull from a mesh, with its error measured. A 32-vertex hull holds 0.90 to 1.05 times the volume of the convex-ish meshes (rock, barrel, bottle) and 1.2 to 3.6 times a ring's, a cup's or an L's; cooks take under 0.1 s; 10,000 props step in 1.1 to 3.5 ms run alone (9 to 24 ms inside the loaded gate) and none is lost (STE-3770)
+
+**What was built.** The entry `three-avbd/cook` ([API](API.md#colliders-from-a-mesh-three-avbdcook-mi-1-2026-12-06-ste-3770)),
+the first slice of [the mesh ingest design](MESH_INGEST_DESIGN.md): `cookCollider`, mass from the mesh, an error
+report with every cook, a preview, a sidecar, `scripts/cook-collider.ts` and the page `examples/cooked-props.html`.
+No solver or shader change, no new dependency, no new name in the main entry, no default changed.
+
+**How it was measured.** `scripts/cook-collider.ts --json docs/measurements/cook-collider-2026-12-06.json`, nine
+meshes made in code, default options (1024 surface samples a side, seed 1), one run on an Apple M4 Max with load
+averages of 6 to 17 from other work. Distances are a share of the mesh's bounding diagonal. Moment error is the
+worst principal moment of the collider against the mesh's at equal mass. Times are indicative only and say nothing
+about an M1 or a GTX 1080.
+
+| model | triangles | level (hull vertices) | volume × | moment error | centre of mass shift | mesh → collider max / mean | collider → mesh max / mean | mesh outside collider | cook ms | report ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| rock | 3380 | box | 2.306 | 93.0% | 1.6% | 14.6% / 5.8% | 23.6% / 9.2% | 0.0% | 11.6 | 23.8 |
+| rock | 3380 | sphere | 1.976 | 75.8% | 0.3% | 14.9% / 6.3% | 14.5% / 6.5% | 0.0% | 10.7 | 16.7 |
+| rock | 3380 | capsule | 1.971 | 60.5% | 2.2% | 13.0% / 6.3% | 12.7% / 6.4% | 0.0% | 8.4 | 11.1 |
+| rock | 3380 | hull (32 of 416) | 0.968 | 4.8% | 0.2% | 4.2% / 1.0% | 4.3% / 0.9% | 3.2% | 87.5 | 17.0 |
+| bracket | 20 | box | 2.857 | 51.7% | 2.6% | 13.5% / 3.5% | 34.0% / 10.4% | 0.0% | 0.2 | 1.0 |
+| bracket | 20 | sphere | 9.498 | 317.8% | 15.5% | 32.8% / 16.1% | 52.0% / 22.5% | 0.0% | 0.2 | 0.9 |
+| bracket | 20 | capsule | 7.213 | 116.0% | 2.6% | 31.5% / 15.7% | 37.2% / 18.2% | 0.0% | 0.2 | 0.8 |
+| bracket | 20 | hull (10) | 1.643 | 22.7% | 6.1% | 13.5% / 1.5% | 25.5% / 3.6% | 0.0% | 0.3 | 1.5 |
+| ring | 1536 | box | 2.143 | 14.3% | 0.0% | 9.2% / 2.5% | 17.9% / 4.7% | 0.0% | 3.7 | 7.3 |
+| ring | 1536 | sphere | 4.239 | 32.2% | 0.0% | 18.4% / 6.7% | 33.8% / 10.5% | 0.0% | 3.9 | 6.1 |
+| ring | 1536 | capsule | 4.239 | 32.2% | 0.0% | 18.4% / 6.7% | 33.9% / 10.6% | 0.0% | 3.9 | 6.4 |
+| ring | 1536 | hull (32 of 432) | 1.222 | 36.2% | 0.0% | 9.2% / 2.4% | 17.9% / 3.1% | 3.3% | 63.5 | 8.5 |
+| cup | 384 | box | 5.261 | 12.4% | 5.2% | 12.1% / 4.6% | 25.6% / 5.5% | 0.0% | 0.8 | 2.3 |
+| cup | 384 | sphere | 7.202 | 10.2% | 6.7% | 15.5% / 9.0% | 26.2% / 8.2% | 0.0% | 1.1 | 2.5 |
+| cup | 384 | capsule | 7.202 | 10.2% | 6.7% | 15.5% / 9.0% | 26.8% / 8.1% | 0.0% | 0.8 | 2.1 |
+| cup | 384 | hull (32 of 96) | 3.596 | 36.5% | 6.3% | 5.1% / 1.5% | 25.6% / 1.4% | 0.5% | 6.7 | 2.5 |
+| crate | 12 | box | 1.000 | 0.0% | 0.0% | 0.0% / 0.0% | 0.0% / 0.0% | 0.0% | 0.1 | 0.6 |
+| crate | 12 | sphere | 2.834 | 110.4% | 0.0% | 25.4% / 13.5% | 25.4% / 13.3% | 0.0% | 0.1 | 0.5 |
+| crate | 12 | capsule | 2.811 | 172.1% | 0.0% | 35.7% / 10.2% | 37.7% / 14.3% | 0.0% | 0.0 | 0.6 |
+| crate | 12 | hull (8) | 1.000 | 0.0% | 0.0% | 0.0% / 0.0% | 0.0% / 0.0% | 0.0% | 0.1 | 0.9 |
+| barrel | 240 | box | 1.530 | 57.4% | 0.0% | 10.0% / 3.1% | 16.5% / 5.5% | 0.0% | 0.6 | 1.9 |
+| barrel | 240 | sphere | 1.951 | 91.3% | 0.0% | 11.8% / 6.7% | 11.8% / 7.7% | 0.0% | 0.6 | 1.7 |
+| barrel | 240 | capsule | 1.256 | 26.3% | 0.0% | 10.5% / 2.3% | 10.5% / 2.3% | 0.0% | 0.5 | 1.6 |
+| barrel | 240 | hull (32 of 120) | 0.897 | 9.3% | 0.0% | 3.8% / 1.0% | 3.3% / 1.0% | 3.8% | 6.4 | 12.6 |
+| bottle | 192 | box | 1.836 | 60.8% | 11.9% | 12.8% / 3.1% | 18.1% / 5.7% | 0.0% | 0.4 | 1.7 |
+| bottle | 192 | sphere | 6.860 | 510.9% | 10.4% | 28.2% / 16.5% | 28.2% / 21.4% | 0.0% | 0.4 | 1.5 |
+| bottle | 192 | capsule | 1.559 | 81.5% | 3.8% | 17.4% / 2.5% | 17.2% / 3.8% | 0.0% | 0.5 | 1.4 |
+| bottle | 192 | hull (32 of 72) | 1.053 | 15.8% | 3.0% | 5.0% / 0.8% | 5.0% / 0.9% | 1.2% | 3.2 | 1.9 |
+| wedge | 8 | box | 2.128 | 77.3% | 9.7% | 18.0% / 4.4% | 23.7% / 6.7% | 0.0% | 0.1 | 0.8 |
+| wedge | 8 | sphere | 6.563 | 259.6% | 14.4% | 49.8% / 17.5% | 50.0% / 21.8% | 0.0% | 0.1 | 0.6 |
+| wedge | 8 | capsule | 4.393 | 208.2% | 1.8% | 30.3% / 11.7% | 38.6% / 15.2% | 0.0% | 0.1 | 0.6 |
+| wedge | 8 | hull (6) | 1.000 | 0.0% | 0.0% | 0.0% / 0.0% | 0.0% / 0.0% | 0.0% | 0.1 | 0.6 |
+| star | 36 | box | 2.661 | 122.3% | 3.6% | 9.3% / 2.3% | 25.8% / 7.2% | 0.0% | 0.1 | 0.8 |
+| star | 36 | sphere | 7.095 | 183.4% | 0.0% | 29.1% / 15.0% | 29.2% / 15.4% | 0.0% | 0.1 | 0.8 |
+| star | 36 | capsule | 10.384 | 390.4% | 3.6% | 31.5% / 17.9% | 31.2% / 19.5% | 0.0% | 0.1 | 0.8 |
+| star | 36 | hull (10) | 1.839 | 49.0% | 0.0% | 9.3% / 2.1% | 11.7% / 3.3% | 0.0% | 0.2 | 0.9 |
+
+**What the table says.**
+
+- **Hull is the only level that is close**, and only for meshes that are nearly convex: rock 0.968, barrel 0.897,
+  bottle 1.053 times the volume, with moments within 5 to 16%. Crate and wedge are exact (they are convex and under
+  32 vertices). A ring (1.222), an L bracket (1.643), a star (1.839) and a cup (3.596) are filled in: their error
+  is the shape of a convex collider, not of the cook, and is what the later `'parts'` and decomposition slices are for.
+- **What simplifying to 32 vertices costs.** The hull keeps a spread subset of the full hull's vertices, which lies
+  inside the full hull: rock keeps 0.881 of the full hull's volume (32 of 416 vertices), ring 0.824 (of 432),
+  barrel 0.897 (of 120), bottle 0.943 (of 72), cup 0.977 (of 96). So the mesh pokes out of its own collider: by
+  3.2% of the diagonal for the rock, 3.3% the ring, 3.8% the barrel, 1.2% the bottle, 0.5% the cup. A hull that
+  encloses the mesh at 32 vertices would need a different simplification (planes pushed outward); not built.
+- **Box, sphere and capsule enclose the mesh** (0 outside) and hold 1.3 to 10 times its volume. With the mesh's
+  mass a body weighs what the mesh does whatever the level; with the collider's it would weigh that many times more.
+- **Centre of mass.** The body sits at the collider's centre (design decision 7): up to 6% of the diagonal from the
+  mesh's centre of mass as a hull (bracket, cup), up to 15% as a sphere (bracket, wedge). The report carries the
+  shift for every cook; it is not corrected in this slice.
+- **Cook time** is under 1 ms for the small meshes and 60 to 110 ms for a hull of the 1,536 and 3,380 triangle
+  meshes (the full hull is built first); the report adds 1 to 25 ms. A page that cooks nine models at start pays
+  about 0.2 s once. Run to run these moved by tens of percent under the load above.
+- The box figures for the rock and the bracket (2.306, 2.857) and the hull figures equal the design document's
+  measurements of the same meshes (`docs/measurements/mesh-ingest-2026-12-06.json`), which used separate code.
+
+**10,000 props** (`tests-gpu/cooked-props.gpu.test.ts`, headless Dawn on the M4 Max, the GPU shared with other
+work; nine models in rotation, one level for all, 10 iterations, 1/60 s). Bounds were written in the test's header
+before its first run and all held on that run.
+
+| level | 2,000 props, 10 s: lost | moving over 0.5 m/s (bound) | ms a step | 10,000 props, 3 s: lost | moving over 0.5 m/s (no bound) | ms a step |
+|---|---|---|---|---|---|---|
+| box | 0 | 0% (2%) | 0.93 | 0 | 0.84% | 1.30 |
+| sphere | 0 | 3.05% (10%) | 0.97 | 0 | 40.84% | 1.10 |
+| capsule | 0 | 0.15% (10%) | 1.01 | 0 | 19.18% | 1.10 |
+| hull | 0 | 0.05% (2%) | 2.31 | 0 | 2.80% | 3.48 |
+
+- Step times are the mean of the last 120 steps, wall clock, one run each, the test file run by itself: indicative,
+  and not an M1 or GTX 1080 figure. Inside the full gate, with the other GPU test files running beside it, the same
+  test printed 6.7 to 10.8 ms at 2,000 and 9.1 (sphere), 9.2 (capsule), 10.1 (box) and 24.1 ms (hull) at 10,000:
+  the load decides the number, the order of the levels held. Hulls cost about two to three times a box at 10,000. No frame time was measured: the page was not run in a
+  browser (no browser automation on this machine), so drawing cost is unknown.
+- Spheres and capsules are still rolling at 3 s at 10,000 (41% and 19% over 0.5 m/s): nothing resists rolling.
+  There was no rest bound at 10,000, only "none lost"; this is recorded, not tuned.
+- With every model a hull, the bodies of a pour hold 9 distinct hull objects at any count (one GPU record per
+  model). Steps that overflowed contact storage (9 to 11 at 10,000) were all held. A `BodyPool` of 64 cooked hull
+  rocks settles with none lost (`poolTemplate`).
+
+**What the design did not foresee** (reported, not worked around in the library):
+
+1. `BodyOptions.massProperties` takes principal moments only, so a body whose axes are not the mesh's principal axes
+   loses the products of inertia (`report.mass.productsDropped`); a sphere therefore takes the mesh's principal
+   frame as its rotation.
+2. A mesh whose tensor is already diagonal along its own axes (most made in code, and any with equal moments) has no
+   unique principal frame; the fit then uses the mesh's own axes, which also keeps it repeatable.
+3. A simplified hull does not enclose the mesh (above).
+4. Capsules and hulls cannot be live in one World, so the page's per-model level control refuses a mix of the two
+   and a capsule level applies to every model. Pools take no capsule and need fixed storage, so the page pours with
+   `add*` calls sharing one hull record per model; the pool path is covered by `poolTemplate` and a GPU test.
+5. The gallery's pins of the package's entry list and of the page count each had to gain the new entry
+   (`tests/gallery.test.ts`, dated comments keep the old values). No other existing test changed.
+6. Self-intersecting meshes pass the closed test and their overlaps count twice; not detected.
+
+**Not built in this slice:** `'auto'`, `'parts'` and decomposition, a `World.addCollider` method (it is a function
+of the cook entry, so the main entry gains nothing), a worker, glTF file reading (the script cooks code-made meshes;
+a later slice needs a reader of the glTF JSON chunk and its accessors).
+
+**Not verified:** the page in a browser. To look at first: `examples/cooked-props.html` at its start count with the
+collider preview on, hull against box for the ring and the cup; then 10,000 at each level.
+
 ## 2026-12-06 — `clashFallback: 'parallel'` is the default; the repeatable-run paths stay on `'serial'`; 51 tests that pin the old default, the serial path or exact equality over pending bodies now ask for `'serial'`, pins unchanged; the gate is green 5 times in 5 (STE-3768, default change)
 
 **Default change.** Roll back by reverting this commit or by passing `clashFallback: 'serial'`.
