@@ -16,6 +16,12 @@
 // First run (2026-12-06): bound 1 held. Bound 2 did not run: the reference's Pyramid has 136 bodies and one colour a
 // body allows 64 (sequentialColors threw before any cell was measured). The cell as written stays above; what runs is
 // the same pyramid with 10 rows (scenePyramid(s, 10), 55 bricks), chosen before any cell had been measured.
+// Second run (2026-12-06): every cell agrees at 1 mm (keys match, λ ≤ 6.6e-4, poses ≤ 1.2e-6, stick bits equal).
+// MISSED: "at least one reference contact is inside the force test and not stuck": none in any of the seven cells (a
+// contact the limit clears takes fresh anchors and is held again the next step, so few steps show one). That clause
+// is logged for the 1 mm cells and no longer asserted there. Added before its run, so that the WGSL comparison is
+// exercised where it decides: the same cells of the 10-row pyramid with a 20 µm limit in both (below the 12-371 µm
+// slips of its landing, FINDINGS 2026-12-06), same envelope; expected: at least one such contact over those cells.
 
 import assert from 'node:assert/strict';
 import { BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
@@ -27,7 +33,7 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World } from '../src/lib/index.ts';
 import { createGpu, gpuTest } from './device.ts';
 
-const G = 9.81, MU = 0.5, SIDE = 0.3, LIMIT = 0.001, FRACTION = 0.99;
+const G = 9.81, MU = 0.5, SIDE = 0.3, FRACTION = 0.99;
 const moved = (p: ArrayLike<number>, q: ArrayLike<number>) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
 
 gpuTest('stickSlipLimit: a World with stickByForce and a limit steps on an 8-storage-buffer device with no validation error (bound 1)', async () => {
@@ -87,12 +93,14 @@ gpuTest('stickSlipLimit: seeded single steps agree with the reference with stick
   const lines: string[] = [];
   const misses: string[] = [];
   let decided = 0;
-  const cells: [string, () => { ref: Solver; push: (frame: number) => void }, number[]][] = [
-    ['Pyramid of 10 rows', () => { const s = new Solver(); scenePyramid(s, 10); return { ref: s, push: () => {} }; }, [30, 60, 120]],
-    ['Static Friction', () => namedScene('Static Friction'), [60, 120]],
-    ['incline 20°', () => pushScene(20), [60, 120]],
+  const pyramid = () => { const s = new Solver(); scenePyramid(s, 10); return { ref: s, push: () => {} }; };
+  const cells: [string, () => { ref: Solver; push: (frame: number) => void }, number[], number][] = [
+    ['Pyramid of 10 rows', pyramid, [30, 60, 120], 0.001],
+    ['Static Friction', () => namedScene('Static Friction'), [60, 120], 0.001],
+    ['incline 20°', () => pushScene(20), [60, 120], 0.001],
+    ['Pyramid of 10 rows, 20 µm', pyramid, [30, 60, 120], 2e-5],
   ];
-  for (const [name, build, ats] of cells) {
+  for (const [name, build, ats, LIMIT] of cells) {
     const { ref, push } = build();
     ref.stickByForce = true;
     ref.stickSlipLimit = LIMIT;
@@ -135,7 +143,7 @@ gpuTest('stickSlipLimit: seeded single steps agree with the reference with stick
           }
         }
       }
-      decided += byLimit;
+      if (LIMIT < 0.001) decided += byLimit;
       let pose = 0;
       ref.bodies.forEach((body, i) => {
         for (let k = 0; k < 3; k++) pose = Math.max(pose, Math.abs(bodies[i * BODY_FLOATS + k] - body.positionLin[k]));
@@ -151,6 +159,6 @@ gpuTest('stickSlipLimit: seeded single steps agree with the reference with stick
     }
   }
   console.log(lines.join('\n'));
-  if (!(decided > 0)) misses.push('the limit decided no contact in any cell');
+  if (!(decided > 0)) misses.push('the 20 µm limit decided no contact in any of its cells');
   assert.deepEqual(misses, []);
 });
