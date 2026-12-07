@@ -21,10 +21,10 @@ const sha = (log: string[]): string => createHash('sha256').update(log.join('\n'
 // `joints` re-recorded on origin/main 4815b92 (these helpers copied onto a clean checkout of it): its
 // hinge-limit fix (STE-3697) changed the hinge module; on 6613509 it was 3d9b90e6…ad86, 1246 lines.
 const PINNED: Record<string, [string, number]> = {
-  rigid: ['9a505c13a0ab64eb161bcb33b56672ec1f662796772b23dc70211a12253d693c', 1406],
-  particles: ['31a234b8b6b00e05a4bfeefc3f32dce8fc6b46cd8f6a185f8f979e189b65b020', 1307],
-  joints: ['a95dbdf61107567c78805d06526fcdbce11e88fdd8617f0ea562a199e7cf2339', 1246],
-  world: ['ebcbc381c4824a4555e143e0601511dd96db3422af4d7fa99744252eafb43304', 2766],
+  rigid: ['5f6fc26a7b786151cae6dce9b14c69a3eba1c504a9d7a291f8c2c5e24819fa40', 1406], // until 2026-12-06 (STE-3768, adjacency sort): 9a505c13a0ab64eb161bcb33b56672ec1f662796772b23dc70211a12253d693c
+  particles: ['014caf02c797d3ca95caa3f414a469a64023127ab930c8bc5ce9833b5724f6d5', 1307], // until 2026-12-06 (STE-3768, adjacency sort): 31a234b8b6b00e05a4bfeefc3f32dce8fc6b46cd8f6a185f8f979e189b65b020
+  joints: ['64876d72d42cc65fad85fa436e7b8dee94caf38630fc6612a4cd2945080dc34f', 1246], // until 2026-12-06 (STE-3768, adjacency sort): a95dbdf61107567c78805d06526fcdbce11e88fdd8617f0ea562a199e7cf2339
+  world: ['99f4cc915498191c4da417e7f58ac189dacb74cff81eda48b60685239a4aad60', 2766], // until 2026-12-06 (STE-3768, adjacency sort): ebcbc381c4824a4555e143e0601511dd96db3422af4d7fa99744252eafb43304
 };
 
 // 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. PINNED is now
@@ -32,10 +32,10 @@ const PINNED: Record<string, [string, number]> = {
 // solve and particle modules hold the guard's lines.
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT: Record<string, [string, number]> = {
-  rigid: ['6291f680a626dbad9555f4cf9d052f33b150fc1ea5a489b87cd9dfb99151e565', 1406],
-  particles: ['53d97e0a82decc33e3a0c36e7a9146f613f0997702f00452ccbde761957473cc', 1307],
-  joints: ['429db2f93923e1a02fd070abf69159a925bc0c10da269d216853541f34b3994f', 1246],
-  world: ['2ec458277b5e3d65052dd9d157c3bc0fbffa580fc57c5ca2df79da44a8ca3efa', 2766],
+  rigid: ['d940aba935d658a1d9ace1ac2de23737db424183a83f30fa7ab979e5de328040', 1406], // until 2026-12-06 (STE-3768, adjacency sort): 6291f680a626dbad9555f4cf9d052f33b150fc1ea5a489b87cd9dfb99151e565
+  particles: ['c1e19502f4517a7d9730ceb2f6fc14df4a8ce17d2b9b23762da4afa2f06f33af', 1307], // until 2026-12-06 (STE-3768, adjacency sort): 53d97e0a82decc33e3a0c36e7a9146f613f0997702f00452ccbde761957473cc
+  joints: ['b5c7c0a9136e1a0a26f3d71765deff267af628a7feb4bba4a91bc7078b216756', 1246], // until 2026-12-06 (STE-3768, adjacency sort): 429db2f93923e1a02fd070abf69159a925bc0c10da269d216853541f34b3994f
+  world: ['33f9a722b3d37c5b0de60e74c2e69c0aeb3b8c5cf2beeaef9e31ca04c06e3b54', 2766], // until 2026-12-06 (STE-3768, adjacency sort): 2ec458277b5e3d65052dd9d157c3bc0fbffa580fc57c5ca2df79da44a8ca3efa
 };
 
 // 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729.
@@ -44,7 +44,7 @@ const DEFAULT: Record<string, [string, number]> = {
 // are unchanged), and a World with sleep keeps 'hold': the two composition cases below compare it with the World
 // without sleep under HOLD (they compared it with the default World before).
 const HOLD = { contactOverflowGuard: 'hold' } as const;
-const REWIND_WORLD: [string, number] = ['cb96e8789cde7ff22df1966544a84c9a043e7635633805f25157b784f7e5b1df', 2795];
+const REWIND_WORLD: [string, number] = ['33ef9c2f56019fc8376309788606c778067f2e91cf51406fbfb3b022d9958a39', 2795]; // until 2026-12-06 (STE-3768, adjacency sort): cb96e8789cde7ff22df1966544a84c9a043e7635633805f25157b784f7e5b1df
 
 // 2026-12-04, lead-authorised: 'rewind' the sleep World's default too, STE-3729. The two composition cases below run
 // as before under HOLD (each compares the sleep World with the World without sleep, both holding), and again with each

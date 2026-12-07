@@ -314,6 +314,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   const base = new Map<ParticleSet, number>();
   const particles: ParticleSpec[] = [];
   for (const set of sets) {
+    if (set.damping > 0) gap(`particles[${particles.length}..${particles.length + set.count - 1}]`, 'have a damping rate (ParticleOptions.damping: no scene spec field yet)');
     base.set(set, particles.length);
     const p = set.positions, v = set.velocities;
     for (let k = 0; k < set.count; k++) {
