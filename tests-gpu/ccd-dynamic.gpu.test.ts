@@ -43,9 +43,14 @@
 //     40 iterations both read 10.000 with and without the option. Regression pins, set after measurement on
 //     2026-12-06: within 4% at 10 iterations (beside the default's own 3.8% at 10 iterations), and at 40 iterations
 //     the pair's momentum within 0.01 m/s of 10 with each brick within 0.01 m/s of 5 (head-on: of 0).
+//
+// Added 2026-12-06 at the merge with `ccdCapsuleTouchingFirst` (#397), not a prediction: `ccd`, `ccdCapsuleTouchingFirst`
+// and `ccdDynamic` together compile on the device and step (a mesh, a capsule thrown at it, a brick dropped on a
+// brick): no validation error, no held step, no overflow, every body finite, the brick's overlap within 15 mm.
 
 import assert from 'node:assert/strict';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
+import { gridMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
 
 const T = 0.5, SIZE: Vec3 = [1, T, 1], MARGIN = 0.01, DT = 1 / 60, PHASES = 8;
@@ -237,4 +242,26 @@ gpuTest('ccdDynamic: a sphere, a capsule and a turned box at 10 m/s on a resting
     console.log(`  ${name} at 10 m/s: worst depth ${mm(worst)}`);
     assert.ok(worst <= 0.015, `${name}: ${mm(worst)}`);
   }
+});
+
+gpuTest('ccd, ccdCapsuleTouchingFirst and ccdDynamic together compile and step', async (device) => {
+  device.pushErrorScope('validation');
+  const world = await make(device, { ccd: true, ccdCapsuleTouchingFirst: true, ccdDynamic: true });
+  world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true, friction: 0.5 });
+  world.addStaticMesh(gridMesh(2, 2, 1), { position: [6, 0.5, 0] });
+  const capsule = world.addCapsule({ radius: 0.15, halfLength: 0.3, position: [6, 2, 0], velocity: [0, -10, 0], friction: 0.5 })!;
+  const B = world.addBox({ size: SIZE, position: [0, T / 2 - MARGIN, 0], friction: 0.5 })!;
+  const A = world.addBox({ size: SIZE, position: [0, T + T / 2 + 0.08, 0], velocity: [0, -10, 0], friction: 0.5 })!;
+  let overlap = -Infinity;
+  for (let k = 0; k < 60; k++) {
+    world.step();
+    await world.read();
+    overlap = Math.max(overlap, T - (A.position[1] - B.position[1]));
+  }
+  await clean(world, 'the three together');
+  for (const b of [capsule, A, B]) assert.ok(b.position.every(Number.isFinite) && b.velocity.every(Number.isFinite), 'a body is not finite');
+  assert.ok(capsule.position[1] > 0, `the capsule is at ${capsule.position[1]}`);
+  assert.ok(overlap <= 0.015, `overlap ${mm(overlap)}`);
+  world.destroy();
+  assert.equal(await device.popErrorScope(), null, 'a validation error');
 });
