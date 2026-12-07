@@ -400,6 +400,16 @@ export interface WorldOptions {
    */
   ccdTurnCompounds?: boolean;
   /**
+   * Opt-in, default false (STE-3760, 2026-12-06; GpuSolverOptions.ccdCapsuleTouchingFirst): with `ccd` on, capsules
+   * rest less deep on meshes and heightfields. `ccd` tests each triangle with the capsule's radius grown by its pad, and
+   * the open points that finds near the capsule's ends displaced a touching point between them; with this, for a
+   * capsule padded by its turn rather than its speed, a touching point keeps its place. Capsule bodies and compounds'
+   * capsule children. A capsule over the `ccd` speed is unchanged, so what `ccd` stops still stops. No effect while
+   * `ccd` is off: the World then compiles and computes exactly what it did. Not part of what a snapshot checks.
+   * Measured on an M4 Max only; docs/API.md "CCD capsule slot rule".
+   */
+  ccdCapsuleTouchingFirst?: boolean;
+  /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
    * contact margin (0.01 m, half a 1 cm cloth particle): a rigid body on cloth then sits on the particles instead
@@ -1839,7 +1849,7 @@ export class World {
   private readonly liveSets = new Set<ParticleSet>();
   /** Sets whose records go to the GPU next flush, and runs emptied (written first). */
   private readonly particleWrites = new Set<ParticleSet>();
-  private particleReleases: { first: number; count: number; radius: number }[] = [];
+  private particleReleases: { first: number; count: number; radius: number; damped: boolean }[] = [];
   /** Region slot → mass, for pins and unpins of sets already on the GPU. */
   private readonly particleMasses = new Map<number, number>();
   /** The last readback of the particle region, and the write count it was issued at (-1: never). */
@@ -1937,6 +1947,7 @@ export class World {
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
       ...(options.clashFallback !== undefined ? { clashFallback: options.clashFallback } : {}),
       ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
+      ...(options.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -2090,6 +2101,7 @@ export class World {
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new TypeError(`World.create: stepStartArms must be true or false, not ${String(options.stepStartArms)}`);
     if (options.clashFallback !== undefined && options.clashFallback !== 'serial' && options.clashFallback !== 'parallel') throw new TypeError(`World.create: clashFallback must be 'serial' or 'parallel', not ${String(options.clashFallback)}`);
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new TypeError(`World.create: ccdTurnCompounds must be true or false, not ${String(options.ccdTurnCompounds)}`);
+    if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new TypeError(`World.create: ccdCapsuleTouchingFirst must be true or false, not ${String(options.ccdCapsuleTouchingFirst)}`);
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);
@@ -2693,6 +2705,7 @@ export class World {
     let most = 0;
     for (const body of this.slots) if (body?.alive) most = Math.max(most, body.damping.linear, body.damping.angular);
     for (const reservation of this.reservations) if (reservation.state === 'active') most = Math.max(most, reservation.dampingRate);
+    for (const set of this.liveSets) most = Math.max(most, set.damping);
     return most;
   }
 
@@ -3439,7 +3452,8 @@ export class World {
    * Add a set of particles (`positions` xyz each; `masses`, or `mass` each, default 1 kg, 0
    * pinning one; a `radius`; `friction`; `velocities`): spheres that collide with rigid bodies,
    * never with each other, solved in the particle region (maxParticles). Null when the region
-   * has no run of that many free slots. Inputs are checked before a slot is taken.
+   * has no run of that many free slots. Inputs are checked before a slot is taken. Opt-in `damping`
+   * (2026-12-06, STE-3657): see ParticleOptions.damping.
    */
   addParticles(options: ParticleOptions): ParticleSet | null {
     this.assertLive('addParticles');
@@ -3459,9 +3473,10 @@ export class World {
     checkRadius(options.radius, 'addParticles');
     checkBodyMaterial({ friction: options.friction }, 'addParticles');
     const velocities = options.velocities === undefined ? new Float32Array(3 * n) : particleVectors(options.velocities, n, 'addParticles: velocities');
+    const damping = this.checkParticleDamping(options.damping, 'addParticles');
     const offset = this.takeParticleRun(n);
     if (offset < 0) return null;
-    const set = new ParticleSet(this, offset, masses, positions, velocities, options.radius, options.friction ?? DEFAULTS.friction);
+    const set = new ParticleSet(this, offset, masses, positions, velocities, options.radius, options.friction ?? DEFAULTS.friction, damping);
     set.written = ++this.writes;
     this.liveSets.add(set);
     this.particleWrites.add(set);
@@ -3568,7 +3583,7 @@ export class World {
     this.liveSets.delete(set);
     this.particleWrites.delete(set);
     for (let k = 0; k < set.count; k++) this.particleMasses.delete(set.offset + k);
-    this.particleReleases.push({ first: set.offset, count: set.count, radius: set.radius });
+    this.particleReleases.push({ first: set.offset, count: set.count, radius: set.radius, damped: set.dampingWritten > 0 });
     this.freeParticleRun(set.offset, set.count);
     this.liveVersion++;
   }
@@ -3869,6 +3884,34 @@ export class World {
     // A set not uploaded yet is written with the handle's value at the next flush
     if (!this.particleWrites.has(set)) this.solver.setParticleFriction(set.offset, set.count, friction);
     set.setFrictionValue(friction);
+  }
+
+  /** A particle set's damping rate (ParticleOptions.damping) this World may take now: a body's linear rate's checks. */
+  private checkParticleDamping(value: unknown, what: string): number {
+    if (value === undefined) return 0;
+    if (typeof value !== 'number') throw new TypeError(`${what}: damping must be a number (a rate, 1/s), not ${String(value)}`);
+    const rate = this.checkDamping({ linear: value }, what).linear;
+    if (rate > 0 && !this.solver.supportsBodyAux) throw new Error(`${what}: damping needs the built-in solve shaders (not custom shaders)`);
+    return rate;
+  }
+
+  /** @internal ParticleSet.damping. */
+  setParticleDamping(set: ParticleSet, damping: number): void {
+    const what = 'ParticleSet.damping';
+    this.assertLive(what);
+    if (!(set instanceof ParticleSet) || !this.liveSets.has(set)) throw new Error(`${what}: the set was removed`);
+    if (damping === undefined) throw new TypeError(`${what}: damping must be a number (a rate, 1/s), not undefined`);
+    const rate = this.checkParticleDamping(damping, what);
+    // A set not uploaded yet is written with the handle's value at the next flush
+    if (!this.particleWrites.has(set) && rate !== set.dampingWritten) this.writeParticleDamping(set.offset, set.count, rate);
+    if (!this.particleWrites.has(set)) set.dampingWritten = rate;
+    set.setDampingValue(rate);
+  }
+
+  /** A run of particle slots' aux records: gravity scale 1 and the rate (a body's linear damping word). */
+  private writeParticleDamping(first: number, count: number, rate: number): void {
+    const base = this.solver.particleBase + first;
+    this.solver.setBodyAux(Uint32Array.from({ length: count }, (_, k) => base + k), new Float32Array(count).fill(1), new Float32Array(count).fill(rate), new Float32Array(count));
   }
 
   /** @internal TetElements.remove. */
@@ -4406,12 +4449,19 @@ export class World {
 
   /** Particle records, region count, masses, distance constraints and attachments, into the solver. */
   private flushParticles(): void {
-    for (const { first, count, radius } of this.particleReleases) this.solver.releaseParticleSlots(first, count, radius);
+    for (const { first, count, radius, damped } of this.particleReleases) {
+      this.solver.releaseParticleSlots(first, count, radius);
+      // A damped set's slots go back to the default record, so a later set there starts undamped
+      if (damped) this.writeParticleDamping(first, count, 0);
+    }
     this.particleReleases = [];
     for (const set of this.particleWrites) {
       const particles = Array.from({ length: set.count }, (_, k) => new Particle(this.scratch, this.particleMass(set, k), set.radius, set.initial.positions.subarray(3 * k, 3 * k + 3), this.particleMass(set, k) === 0 ? [0, 0, 0] : set.initial.velocities.subarray(3 * k, 3 * k + 3), set.friction));
       this.scratch.bodies.length = 0;
       this.solver.writeParticleSlots(set.offset, particles);
+      // Opt-in damping (STE-3657): nothing is written for a set without it
+      if (set.damping > 0) this.writeParticleDamping(set.offset, set.count, set.damping);
+      set.dampingWritten = set.damping;
     }
     this.particleWrites.clear();
     this.solver.setParticleCount(this.particleTop);
@@ -4604,6 +4654,14 @@ export class World {
       // The events in one form (STE-3772): their order within a step and the records already read are thread timing's
       const sets = watched.findIndex(({ name }) => name === 'contactSets'), events = watched.findIndex(({ name }) => name === 'contactEvents');
       if (sets >= 0 && events >= 0) read[events] = ContactWatch.canonicalEvents(read[sets], read[events]);
+      // And the pair sets, with the held slots and CCD's pending sets beside them: two pairs with one home slot land in either order
+      if (sets >= 0) {
+        const held = watched.findIndex(({ name }) => name === 'contactHeld'), pending = watched.findIndex(({ name }) => name === 'contactPending');
+        const one = ContactWatch.canonicalSets(read[sets], held >= 0 ? read[held] : null, pending >= 0 ? read[pending] : null);
+        read[sets] = one.sets;
+        if (held >= 0) read[held] = one.held!;
+        if (pending >= 0) read[pending] = one.pending!;
+      }
       gpu.push(...watched.map(({ name }, i) => ({ name, bytes: read[i] })));
       const sections: Record<string, Uint8Array> = {};
       const list: SnapshotSection[] = [];
@@ -4872,7 +4930,8 @@ export class World {
     const bits = (a: ArrayLike<number>) => new Uint32Array(Float64Array.from(a).buffer);
     f.add(`particles ${this.solver.particleCount} ${this.particleTop} ${JSON.stringify(this.particleFree)}`);
     for (const set of [...this.liveSets].sort((x, y) => x.offset - y.offset)) {
-      f.add(`set ${set.offset} ${set.count} ${set.radius} ${set.friction} ${this.selfColliding.has(set)}`).addWords(bits(set.masses)).addWords(bits(set.pinned)).addWords(bits(set.pinHeld));
+      // A damped set's rate is part of what a snapshot assumes; an undamped set's line is as before the option (STE-3657)
+      f.add(`set ${set.offset} ${set.count} ${set.radius} ${set.friction} ${this.selfColliding.has(set)}${set.damping > 0 ? ` damping ${set.damping}` : ''}`).addWords(bits(set.masses)).addWords(bits(set.pinned)).addWords(bits(set.pinHeld));
     }
     for (const d of [...this.distances].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
       f.add(`distance ${String(d.stiffness)} ${d.strainLimit} ${d.damping} ${d.enabled}`).addWords(bits(d.slots)).addWords(bits(d.rest));

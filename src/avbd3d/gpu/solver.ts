@@ -815,6 +815,15 @@ export interface GpuSolverOptions {
    */
   ccdTurnCompounds?: boolean;
   /**
+   * Opt-in, default false (STE-3760, 2026-12-06, ./wgsl-ccd.ts ccdCapsuleTouchingFirstWGSL, docs/API.md "CCD capsule slot
+   * rule"): with CCD on, in a capsule's contacts with a mesh or heightfield (capsule bodies and compounds' capsule
+   * children), a touching point is not displaced from its slot by an open, speculative one, for a capsule padded by its
+   * turn rather than its speed. Capsules then rest less deep on terrain under CCD (the 99th percentile of a pour
+   * 1.6-1.8 cm against 2.0-2.2 cm; 1.3-1.6 cm without CCD), and a capsule over the CCD speed keeps every speculative
+   * point. Off, or while CCD is off, the solver compiles and computes exactly what it did. Measured on an M4 Max only.
+   */
+  ccdCapsuleTouchingFirst?: boolean;
+  /**
    * Opt-in, default false (STE-3696, ./wgsl-body-inertia.ts, docs/API.md "Body-frame inertia"): the
    * primal's inertial block uses each body's principal moments about its own axes, R diag(I) Rᵀ at
    * the step-start rotation, and the predicted rotation takes the implicit gyroscopic term, as the
@@ -1341,6 +1350,8 @@ export class GpuSolver3D {
   readonly clashFallback: ClashFallback;
   /** GpuSolverOptions.ccdTurnCompounds (true unless set false: it follows CCD). */
   readonly ccdTurnCompounds: boolean;
+  /** GpuSolverOptions.ccdCapsuleTouchingFirst. */
+  readonly ccdCapsuleTouchingFirst: boolean;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.exactSpin. */
@@ -1690,6 +1701,8 @@ export class GpuSolver3D {
     this.clashFallback = options.clashFallback ?? (options.shaders?.solve !== undefined ? 'serial' : 'parallel');
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new Error('GpuSolver3D: ccdTurnCompounds must be boolean');
     this.ccdTurnCompounds = options.ccdTurnCompounds ?? true;
+    if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new Error('GpuSolver3D: ccdCapsuleTouchingFirst must be boolean');
+    this.ccdCapsuleTouchingFirst = options.ccdCapsuleTouchingFirst ?? false;
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
     if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
@@ -1994,6 +2007,7 @@ export class GpuSolver3D {
       contacts: shaders.contacts,
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
+      ...(this.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
       ...(this.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(this.stickByForce ? { stickByForce: true } : {}),
       ...(this.solidHeightfields ? { solidHeightfields: this.solidHeightfields } : {}),

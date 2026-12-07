@@ -354,6 +354,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 16 flags. Flags do not collide with each other or their poles, and there is no lift. The largest counts are slow. Not yet checked in a browser.',
   },
   {
+    id: 'rope-field', title: 'Rope field', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Hanging ropes, 16 to 4,096 of them (131,072 segments), swept by a moving bar and hit by thrown balls: particles and strain-limited distance constraints, drawn as ribbons straight from the solver.',
+    href: './rope-field.html', source: 'examples/rope-field.ts', thumb: 'rope-field.svg', thumbKind: 'illustration',
+    thumbAlt: 'Rows of pale ropes hanging from a dark ceiling, pushed aside by a grey bar crossing them, with a red ball flying through',
+    limits: 'Starts at 256 ropes. Ropes do not collide with each other, have no bending stiffness or twist, and nothing damps their swing. The largest counts are slow. Not yet checked in a browser.',
+  },
+  {
     id: 'tablecloth', title: 'Tablecloth pull', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', unlisted: true, dimension: '3D',
     description: 'Tables laid with plates, cups, bowls and boxes, the cloth pulled off by a target, 1 to 64 tables: one 64 × 64 cloth a table with a 2% strain limit, hull and box props.',
     href: './tablecloth.html', source: 'examples/tablecloth.ts', thumb: 'tablecloth.svg', thumbKind: 'illustration',

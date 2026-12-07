@@ -64,6 +64,7 @@ flowchart TD
   Solve -. "ccd on, 2026-12-04 STE-3732 (branch ste-3732-ccd-impulse): the CCD touching pass adds speculative pushes to pending sets (eighth storage binding), carried until the begin takes them" .-> Events
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
   Solve -. "ccd on (unless WorldOptions.ccdTurnCompounds is false; opt-in 2026-12-05 STE-3746, part of ccd since 2026-12-06, branch ste-3746-ccd-includes-compounds): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
+  Commands -. "opt-in WorldOptions.ccdCapsuleTouchingFirst with ccd, 2026-12-06 STE-3760 (branch ste-3760-capsule-touching-first): the ccd mesh and heightfield geometry module keeps a touching capsule point in its slot before an open one (text rewrite, no buffer or pass added)" .-> Collision
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
@@ -1236,7 +1237,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
-| `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02; colour compaction's opt-in re-hashed priority, `rotatingCompaction`, 3D only, STE-3748, 2026-12-04); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
+| `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02; colour compaction's opt-in re-hashed priority, `rotatingCompaction`, 3D only, STE-3748, 2026-12-04; the adjacency sort, `sortAdjacency`, gives every body's constraint list the stable order by `adjKey`: lists of up to 32 by insertion sort, longer ones by insertion-sorted runs of 16 merged pairwise through the adjacency buffer's fill counters, which nothing reads after the fill, so no buffer or binding was added; the order is the insertion sort's for every list, STE-3768, 2026-12-06, source `src/core/wgsl-topology.ts`); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point of its own (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)); since STE-3346 (2026-12-04) the root entry exports `spec.ts`'s API and types and `World.load` (`world3d.ts` `loadWorld`), and `world.describe()` writes a World back as a spec (`src/lib/describe.ts`, slice 2). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654); version 3 (D2-7, 2026-12-03, STE-3655) adds capsule bodies, hinges, `particleSets`, target `track`s, `targetGroups`, `drives`, `'pin'` and skinned attachments and `particleContactDistance`; `world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a spec into a `World` through the public API, and `reference3d.ts` builds capsules and hinges and refuses the rest, naming the entry |
 | `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `avbd-world-3d` (D2-7, 2026-12-03, STE-3655): the backend that loads a scene spec into a `World` (`src/scene/world3d.ts`) and steps it on the spec's track clock, for the version 3 features `avbd-gpu-3d` refuses. `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
 | `src/interaction/` | Dev-only pick, drag and shoot for a running 3D scene, written once (2026-12-03, STE-3648). `interaction3d.ts`: `Interaction3D` over any `Interactive3D` (poses, body sizes and masses, `Commands3D`), `pickBodies`, `ball`, `box`; no solver imports. `commands3d.ts`: `Commands3D` on the CPU reference and the GPU solver, shared by the harness's backends and the playground's sims. Moved out of `src/harness/` so the playground's sims (in `src/avbd3d/`) do not import the harness |
@@ -3460,7 +3461,14 @@ flowchart LR
   the contact watch word is reserved for reporting. `body.index` remains the reusable GPU slot.
   Pair sets and event payloads use lifetime IDs, including non-reporting partners. Replacing
   a body against the same partner produces end then begin in that step. Event ordering is by
-  step, with ends before begins; order within either kind is GPU-dependent. Delivery captures
+  step, with ends before begins, and within either kind by the bodies' ids, `a.id` then `b.id`
+  (**behaviour change, 2026-12-06, STE-3772**: until then the order within either kind was the
+  order the GPU stored them in, which is thread timing's, so two identical runs could deliver one
+  step's events differently: 19 of 19 later runs of 64 boxes landing together differed from the
+  first. The read sorts them, CPU side only; no shader, buffer or pass changed. Code that relied
+  on the stored order within a step sees another order; roll back by reverting that commit.
+  Source: `ContactWatch.read` in `src/lib/contacts.ts`, `tests-gpu/contact-event-order.gpu.test.ts`,
+  headless Dawn on an M4 Max). Delivery captures
   the event handles and listeners before callbacks run, so listener/body mutations affect
   subsequent batches.
 - Removed identities are retained for up to eight generations per slot. A read drains only
@@ -3855,6 +3863,30 @@ world.update(frameSeconds);
   friction 1 move 1.4 mm in 1 s at f = 1 and 2.47 m at f = 0 (free slide 2.45 m); set before or after the set is
   placed, the state after 120 steps is bit for bit that of a set made with the value; set on a held set, the
   particles slide from the next step.
+- `world.addParticles({ ..., damping? })` and `set.damping` (2026-12-06, STE-3657, [RODS_DESIGN](RODS_DESIGN.md) §6
+  decision 8; source: branch `ste-3657-particle-damping` from `main` at `8cf22af`): an opt-in velocity damping rate
+  for the whole set, 1/s, default 0. It is [per-body velocity damping](#per-body-velocity-damping--2026-11-10-ste-3328)'s
+  linear rate for particles, matched in semantics, bounds and storage: each particle's incoming velocity decays by
+  `exp(-damping × dt)` once a step, in the built-in warm start before the inertial target; the rate is a number
+  whose f32 is finite and within [0, 1000], with a finite product with `dt` (`world.dt = ` checks damped sets too);
+  it is written to the particle slots' aux record (`A_LINEAR_DAMPING`, gravity scale 1, angular rate 0) with
+  `GpuSolver3D.setBodyAux`. No shader, layout, stride or binding is new or changed, so a World without the option
+  compiles and writes what it did; rate 0 takes no branch and steps bit for bit as no option. The name is a body's
+  (`damping`), a number where a body's is `{ linear, angular }`: a particle has no rotation. It is **not** the
+  `damping` of a distance, bending or tet element (β in seconds, on that element's own strain rate, which never
+  damps a swing): this one damps every motion, free fall and rigid swings included. A pinned particle (mass 0) is
+  not damped. The setter follows `set.friction`: checked as `addParticles` checks it, a throw changes nothing, it
+  throws on a removed set, and it applies from the next step. A removed set's slots go back to the default
+  record. Throws with a custom solve module (as body damping refuses). The snapshot fingerprint holds a rate above
+  0 (an undamped set's line is unchanged, so older snapshots restore as before). Limits: `World.describe` reports
+  a damped set as a gap (no scene spec field yet); the CPU reference has no velocity damping for bodies or
+  particles, so there is no reference comparison; one rate a set, not per particle.
+  `tests-gpu/particle-damping.gpu.test.ts`, M4 Max only: a free particle's speed within 0.004% of `2·exp(-t)` at
+  dt 1/60 and 1/240; a 16-segment pendulum rope's swing energy at rate 0.5/s over the same rope undamped is 0.371,
+  0.154 and 0.053 at 2, 4 and 6 s against `exp(-0.5 t)` = 0.368, 0.135, 0.050; the rope-field scene's swept and
+  ball-struck ropes at rate 1/s are at 0.045 m/s 8 s after the bar stops (undamped 3.07 m/s) once the bar is moved
+  out of their reach. Two stated bounds were missed and are recorded in the test's header and
+  [FINDINGS](FINDINGS.md) (2026-12-06).
 - `world.addDistanceConstraints(set, pairs, { stiffness, rest? })`, pairs `[i, j]` each or
   flat, or `world.addDistanceConstraints([[endA, endB], ...], options)` with ends `{ set, index }`,
   `{ body, anchor? }` (body-local) or `{ point }` (world), at least one end of each a particle.
@@ -5379,6 +5411,23 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - Its own layout and bind groups (six storage buffers); with `ccd` off nothing is made or dispatched.
   - Measured on the M4 Max (FINDINGS 2026-12-04 "CCD turn check"): with `exactSpin`, the 24 tilted bullets no longer
     cross the wall and the pour loses 1 0 0 (20.33 a run on average without the check).
+- **CCD capsule slot rule** (STE-3760, 2026-12-06; branch `ste-3760-capsule-touching-first` from `main` at
+  `7a7c801`; `ccdCapsuleTouchingFirstWGSL(code, on)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts),
+  `GpuSolverOptions` and `WorldOptions` `ccdCapsuleTouchingFirst`; tests in
+  [`tests-gpu/ccd-capsule-touching-first.gpu.test.ts`](../tests-gpu/ccd-capsule-touching-first.gpu.test.ts) and
+  [`tests/ccd-capsule-touching-first-variant.test.ts`](../tests/ccd-capsule-touching-first-variant.test.ts)).
+  Boolean, fixed at construction, **opt-in, default off**. It has no effect while `ccd` is off.
+  - What it changes: in the `ccd` mesh and heightfield geometry module, a capsule's manifold slot keeps two points,
+    the lowest and the highest triangle. With the option each candidate is ranked first by whether it is open
+    (gap over 0 at the capsule's own radius) while the capsule's sweep is no longer than `ccd.minSpeed · dt`, that
+    is, while the capsule is padded only by its turn: a touching point takes the place before an open one. A capsule
+    that sweeps further than that (one that could tunnel) is ranked as `ccd` alone ranks it.
+  - Data flow: `WorldOptions` → `GpuSolverOptions` → `CollisionStage3D` → a text rewrite of the `ccd` geometry
+    module (two `var<private>` arrays of 4; no buffer, binding, pipeline or pass added). Off, the module is the
+    text `ccd` compiles today, and without `ccd` the default's.
+  - Covers a lone capsule and a compound's capsule children (one routine). Not part of what a snapshot checks.
+  - Measured on the M4 Max under headless Dawn ([FINDINGS](FINDINGS.md) 2026-12-06 "`ccdCapsuleTouchingFirst`").
+    Why the rule works is not isolated.
 - **Turn check for compounds** (STE-3746, 2026-12-05; branch `ste-3746-compound-turn` from `main` at `c74f42a`;
   `makeCcdTurnWGSL(hulls, compounds)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts), `GpuSolverOptions` and
   `WorldOptions` `ccdTurnCompounds`; tests in
@@ -6336,8 +6385,18 @@ contact watch's buffers already had `COPY_SRC`). The format stays version 2 (hea
     `src/lib/contacts.ts`). The steps append events with an atomic counter, so two events of one step are stored in
     either order by thread timing, and records already read stay in the buffer. `World.save` puts the unread
     records in order (step, type, bodies) and zeroes the records past them, which nothing reads. No format or
-    version change; older snapshots restore as before. The order events of one step are given to listeners in is
-    still the buffer's (compare them as sorted lists).
+    version change; older snapshots restore as before. Events of one step are given to listeners in a fixed order
+    too since the same day (see [Contact events](#contact-events-02)).
+  - **The pair sets are written in one form too** (2026-12-06, STE-3772; `ContactWatch.canonicalSets`): the
+    `contactSets` section, and `contactHeld` (a sleeping World's slots beside each pair) and `contactPending`
+    (`ccd`'s speculative pushes) with it. They are hash tables filled by compare-and-exchange every step, so two
+    pairs with one home slot land in either order by thread timing: in a scene made to collide the three sections
+    differed in 9 of 9 runs, with the same events and bodies. `World.save` builds each set again from its entries in
+    order, by the passes' own probing, and zeroes the words beside empty slots, which nothing reads. A restored
+    World finds every pair as the saver does. No format or version change. Source: `src/lib/contacts.ts`,
+    `tests-gpu/contact-set-collisions.gpu.test.ts`, `tests/contact-sets-canonical.test.ts`; headless Dawn on an M4
+    Max. Not covered: a pair stored twice in a sleeping World (a mesh pair's second manifold) keeps whatever stale
+    slots lay beside its second entry, which can differ by timing (a reading of the source, not seen).
 - **Resume test** (`tests-gpu/world-snapshot.gpu.test.ts`, twice: fixed storage with a body pool, and
   adaptive storage with sleep): a ground, a fixed sensor gate reporting contacts, a platform moved by
   `moveTo`, 8 boxes (half reporting) with a standing force on one, and, with the pool, 4 leases with
