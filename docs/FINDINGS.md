@@ -77,6 +77,532 @@ out at g/rate = 9.8 m/s, above anything the ropes reach here (5.4 m/s); at 3/s t
 would visibly fall slowly. How it looks is for the browser check.
 
 **Scene spec.** `particleSets[i].damping` (version 4): docs/SCENE_SPEC.md. Undamped documents are unchanged.
+## 2026-12-06 — Brick Ring 110k's worst step after the sort: 13.5 of its 24 ms are 16 colouring rounds in which the ball finds, each time, that no colour under the cap is free; a body that has found that should not search again (design note, no change) (STE-3768)
+
+Source: branch `ste-3768-brick-ring-step-20`, on the adjacency sort's branch (#405). `scripts/brick-ring-step-20.ts`
+only: nothing in `src/` changed. Predictions were committed in its header before the run (`9219c6d`); two missed and
+are marked there and below. Brick Ring (110k), `clashFallback: 'parallel'`, headless Dawn, **M4 Max only**. Run under
+the workers' GPU lock with a load average of 17–23 from other workers' CPU jobs: the phases are GPU timestamp queries
+and agree between runs to 3%, the wall times less well.
+
+**Where the time goes** (3 runs; GPU ms from timestamp queries).
+
+| Step | Wall | GPU total | Collision | Adjacency | Colouring | Solve | Cap | Rounds | Colours | Pending after | Ball's list | Ball's colour after |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 17 | 12.5–12.7 | 11.7–11.8 | 2.9 | 2.4–2.5 | 1.1–1.2 | 5.2 | 13 | 16 | 13 | 1 | 717 | 8 |
+| 18 | 24.9–25.1 | 24.1–24.3 | 2.9 | 2.4–2.5 | 13.4–13.6 | 5.2–5.3 | 13 | 16 | 13 | 29 | 731 | 12, pending |
+| 19 | 25.1–25.2 | 24.1–24.3 | 2.9 | 2.4–2.6 | 13.6–13.8 | 5.1–5.2 | 13 | 16 | 13 | 38 | 728 | 12, pending |
+| 20 | 26.5–28.6 | 24.1–24.3 | 2.9 | 2.4–2.5 | 13.5–13.6 | 5.2 | 13 | 16 | 13 | 43 | 730 | 12, pending |
+| 21 | 14.2–14.8 | 13.0–13.3 | 2.9 | 2.5–2.6 | 2.3–2.6 | 5.2–5.3 | 18 | 32 | 14 | 0 | 732 | 13 |
+| 22 | 12.6–15.6 | 11.5–11.9 | 2.9–3.1 | 2.4 | 1.0 | 5.2–5.4 | 18 | 32 | 14 | 0 | 724 | 13 |
+| 25 | 11.9–12.0 | 10.9 | 2.8–2.9 | 2.0–2.1 | 0.9 | 5.1 | 18 | 32 | 14 | 0 | 597 | 13 |
+
+- Steps 18, 19 and 20 are one case three times: 12.3 ms more colouring than step 17 and nothing else changed. The
+  solve does not move (5.2 ms): `'parallel'` already took the pending colour's cost out of it.
+- Step 20 is the worst of the three only on the wall clock: 2.3–4.4 ms over its GPU total, where steps 18 and 19
+  read 0.8–1.0 ms over. Step 30 reads 2.4–3.0 ms over in every run and step 22 3.7 ms in one. What the host does
+  on those steps was not taken apart here.
+- What happens: the ball's 730 neighbours hold all 13 colours under a cap of 13. In a round the ball beats every
+  pending neighbour, looks for a free colour, finds none, takes the last colour and stays pending (so the clash is
+  counted and the host grows the cap). The next round does the same. The cap grows at step 21 (to 18), the ball takes
+  colour 13, and the cost is gone.
+- The cap was already full from step 13 (13 colours of 13) and was not grown until the clash was read back. Why the
+  host's rule "grow when fewer than 2 are spare" did not act on steps 13–17 was not looked into.
+
+**What a round costs** (one step with its rounds set to 0, 4, 8, 16 or 32, from a fresh run each; 2 runs a setting).
+
+| Rounds | Colouring at step 20 | Pending after | Colouring at step 100 | Pending after |
+|---|---|---|---|---|
+| 0 | 0.46–0.52 ms | 889 | 0.20–0.26 ms | 172–178 |
+| 4 | 3.21–3.34 ms | 45 | 0.26–0.33 ms | 0 |
+| 8 | 6.75–6.82 ms | 43 | 0.26–0.33 ms | 0 |
+| 16 (step 20's own) | 13.70–13.76 ms | 43 | 0.39 ms | 0 |
+| 32 | 27.39–27.66 ms | 43 | 0.52 ms | 0 |
+
+- At step 20 a round costs 0.84 ms; at step 100, 0.010 ms. The 0.83 ms between them is one thread walking the
+  ball's 730 constraints twice (once to see that it beats its pending neighbours, once for the free colour), about
+  0.6 µs a constraint: each needs the constraint's endpoints, the neighbour's body record and its colour.
+- From 8 rounds on the result is the same (43 pending): every round after the ball first finds no colour is the
+  same search with the same answer.
+- Had the clash doubled the rounds before the cap grew, the step would have cost 27 ms of colouring: the host doubles
+  the rounds on a clash (16 to 32, as step 21 shows), and here the cap happened to grow in the same read.
+
+**What would cut it** (not built; the figures are what the tables above imply, not measurements of a change).
+
+1. **A body that has found no free colour does not search again in that step.** Recommended. Once the ball has
+   beaten all its pending neighbours and found no colour, nothing it reads can change in later rounds: those
+   neighbours stay pending because the ball, still pending, beats them, so the set of settled neighbours and their
+   colours is fixed. A bit in its state ("searched, none free"; masked where the colour is stored, as the pending bit
+   is) lets later rounds copy the state through. Expected: 16 searches become 1, colouring on steps 18–20 falls from
+   13.5 ms to about 1.3–2 ms (0.5 ms with no rounds, 0.84 ms a round, the first rounds read cheaper), and the GPU
+   step from 24 ms to about 12–13 ms, level with step 17. The colouring's result is the same by the argument above,
+   so results should stay word for word; that is an argument, not yet a test. It is a default shader text change,
+   so it needs the same authorisation and pin retake as the sort.
+2. **Grow the cap before the ball needs it.** The cap was full for five steps before the clash. Growing it then
+   (or keeping one more spare) would let the ball take colour 13 at step 18 and there would be no pending step at
+   all. It changes which colours bodies get, so results change; each colour under the cap also costs a dispatch an
+   iteration in every scene. Not recommended first.
+3. **Fewer rounds.** 4 rounds leave the same bodies pending for 3.2 ms. But the rounds are set by the host for the
+   whole scene and other scenes need them (STE-3748); with cut 1 the rounds stop mattering here.
+4. **More than one thread for a long list.** Would also cut the adjacency sort's remaining 2.4 ms and the 0.84 ms
+   that cut 1 leaves once a step; a larger design, not sketched here.
+
+After cut 1 the step would spend, of about 12 ms: solve 5.2, collision 2.9, adjacency 2.4, colouring 1.3–2.
+
+**Predictions.** Held: W2 (the ball pending after steps 18–20 on the last colour under the cap; the cap 13 through
+step 20 and 18 from step 21), step 20's total, colouring and adjacency, and the 0.010 ms round at step 100. **Missed
+(2026-12-06):** W1 on the solve (5.2 ms, predicted 7–11) and the collision (2.9 ms, predicted under 2); W3 on the
+round's cost (0.84 ms, predicted 0.35–0.50: the step runs 16 rounds, not 32) and on the straight line (4 rounds read
+14–16% under it).
+
+**Limits.** One scene, one machine, 3 runs of the first part and 2 a setting of the second, under load from other workers. Cut 1's figures are
+arithmetic on the tables. Brick Ring 28k and other scenes with a body of many contacts were not profiled this way.
+The wall clock's extra on steps 20 and 30 and the cap rule's delay are named, not explained.
+
+Reproduce: `node --experimental-transform-types --no-warnings scripts/brick-ring-step-20.ts`.
+
+
+## 2026-12-06 — The adjacency sort no longer costs the square of a list's length: Brick Ring 110k's adjacency phase falls from 4.5–15.3 ms to 1.3–2.8 ms while the ball holds 387–732 constraints, its quiet slow steps from 30–31 to 1–2, its worst step from 39–42 ms to 27–28 ms; every list comes out in the order it did, and results are bit for bit main's; 23 pins of the compiled module text fail and are not edited (STE-3768, default shader change)
+
+**Default shader change, results unchanged. Roll back by reverting this commit.**
+
+Source: branch `ste-3768-adjacency-sort` from `main` at `8cf22af`. `sortAdjacency` in `src/core/wgsl-topology.ts`
+(shared by the 2D and 3D GPU solvers), `tests-gpu/adjacency-sort.gpu.test.ts`, `scripts/adjacency-sort.ts`.
+Predictions were committed in the script header before each timed run (`2ce4643`, then `066dc07` for the control);
+misses are marked below and there. Headless Dawn, **M4 Max only**; nothing here says anything about an M1 or a GTX
+1080, and nothing was run in a browser. The repo's rule is that default shaders stay byte-identical; the lead
+authorised this change on the condition that results stay bit-identical.
+
+**What it was.** One thread a body insertion-sorted that body's constraint list: the square of its length. Brick
+Ring's ball holds up to 736 constraints, and the phase cost 15–17 ms on those steps against 0.4 ms (the entry
+"Brick Ring's slow steps with nothing pending" below).
+
+**What it is now.**
+- A list of up to 32 constraints is insertion-sorted, by the same loop as before.
+- A longer list is cut into runs of 16, each insertion-sorted, and the runs are merged pairwise, widths doubling.
+  The merge is stable (of two equal keys the earlier stays first), so the result is the insertion sort's for every
+  list, ties included.
+- A merge copies its right run out first. The room for that is the adjacency buffer's fill counters: nothing reads
+  them once the lists are filled, and the host clears them before the next step's count. No buffer, binding or layout
+  changed (the 3D topology stage already binds 8 storage buffers, so a ninth was not possible). The first counter is
+  the cursor the long lists claim room with; every thread knows what the fill left in it (body 0's degree), so no
+  pass resets it.
+- When a list is done it writes its room's counters back to their counts (n / 2 stores). Which list gets which room
+  differs from run to run; this way the buffer ends the same every run. The cursor ends as body 0's degree plus what
+  the long lists asked for, where `main` leaves body 0's degree: the one word of the buffer that differs from `main`.
+- **Limit:** the room is one word a body slot. A list of n asks for n / 2. When the long lists together ask for more
+  than the body capacity, the ones that find none are insertion-sorted whole, as before: the same result, the old
+  cost. Brick Ring 110k's ball asks for 368 of 110,441.
+
+**Are the keys unique?** By design, mostly: joints sort by id; a 2D contact by the other body and its feature key; a
+3D manifold by the other body, and for SDF pairs by the contact key. Nothing guarantees it, and a bending element can
+list one particle twice. So the sort does not rely on it: ties keep the order the fill left them in, as before.
+
+**Identical order, and identical results.**
+- `tests-gpu/adjacency-sort.gpu.test.ts` writes lists straight into an adjacency buffer and sorts them three ways:
+  the shipped kernel, the kernel as `main` had it (kept in the test word for word), and the CPU's stable sort. All
+  three agree word for word on: every length from 0 to 1,100 with keys full of ties; eight adversarial orders
+  (ties, unique, ascending, descending, all equal, interleaved, sawtooth of the run length, keys differing only in
+  the second word's top bit) at lengths 0–3, 5,000 and within 2 of 16, 32, 48, 64, 128, 256, 512, 1,024 and 2,048;
+  joints among contacts with one joint listed twice; and long lists with no room, with room for only some, and with
+  body 0 (whose counter is the cursor) long, short and empty. The test fails with each of three broken kernels tried
+  (an unstable merge, room one word short, the room's bound off by one).
+- `scripts/adjacency-sort.ts identical`: the kernel before against after, `clashFallback: 'serial'`, 600 steps, body
+  buffers compared word for word every 100 steps: **0 words differ** in Brick Ring 110k (longest list 736), Brick
+  Ring 28k (268) and Ragdolls on Cloth 24k (29).
+- The sweep's three solvers a case end bit for bit alike in 14 of 15 benchmark cases. The fifteenth, Settled pile
+  32k, differs between two solvers both on `main`'s kernel as much as between the kernels (924,101 and 924,031
+  words): that case does not repeat on `main`, so it is no evidence either way.
+- The gate (`env -u COLLAPSE_BUILDING`, typecheck clean, both builds pass): GPU tests 954 of 954 pass, none skipped,
+  the existing determinism and digest tests among them unchanged; CPU tests 1,443 of 1,466 pass, and the 23 that
+  fail are the text pins listed below.
+
+**Before and after, Brick Ring 110k, `clashFallback: 'parallel'`** (6 runs a kernel, interleaved; another worker's CPU
+test run landed on one run of each, which do not count: 5 a kernel).
+
+| | Before (`main`'s kernel) | After |
+|---|---|---|
+| Median step, steps 11–600 | 9.40–9.60 ms | 9.39–9.88 ms |
+| Steps of 11–600 over 1.5× / 2× the median | 43–53 / 24–28 | 4–6 / 3 |
+| Of those, in steps 21–30 and 385–410 | 30–31 | 1–2 |
+| Worst step | 39.0–41.9 ms (step 20); one run 52.8 ms at step 584 | 26.9–28.0 ms (step 20) |
+| Mean of steps 14–20 | 29.2–30.1 ms | 18.3–19.0 ms |
+| Mean of steps 21–30 | 21.2–21.6 ms | 12.5–13.2 ms |
+| Mean of steps 385–410 | 16.9–17.2 ms | 11.8–12.4 ms |
+
+The adjacency phase from timestamp queries, one profiled run a kernel (600 of 600 profiles landed):
+
+| The ball's constraints | Steps | Before | After |
+|---|---|---|---|
+| under 33 | 499; 488 | 0.20–0.52 ms (mean 0.29) | 0.20–0.52 ms (mean 0.29) |
+| 33–99 | 25; 36 | 0.26–0.72 ms (mean 0.39) | 0.26–0.52 ms (mean 0.35) |
+| 100–386 | 24; 23 | 0.79–4.85 ms (mean 2.36) | 0.52–1.38 ms (mean 0.89) |
+| 387 and over (most 732) | 42; 43 | 4.52–15.27 ms (mean 9.87) | 1.31–2.82 ms (mean 1.98) |
+
+- At 732 constraints (step 21) the phase costs 14.6 ms before and 2.5 ms after.
+- The worst step is still step 20, at 27–28 ms: the colouring rounds leave the ball pending on steps 18–20, and a
+  pending body walks its whole list twice a round (13.6–14.0 ms of colouring, measured earlier). This change does not
+  touch that.
+- The medians of the two kernels read 1.001 (middle runs), but neither kernel's runs agree within 1% (2.1% and
+  5.2%), so that ratio does not count. The control below and the sweep are the evidence for "no slower".
+
+**Brick Ring 28k** (the ball holds up to 265–268 constraints). Adjacency at 258 constraints: 3.28 ms before, 0.79 ms
+after. Worst step of 11–30: 7.8–8.4 ms before; 5.5–5.7 ms after in five runs and 6.9 ms in one. Mean of steps 14–20:
+6.4–6.9 ms before, 4.7–4.8 ms after (5.6 in that one).
+
+**No scene slower.** A before, B after, A' before, `clashFallback: 'serial'` so the three stay in one state; 5 rounds
+of 3 batches of 20 steps a solver; B/A counts where A'/A is within 1%.
+
+| Case | A, ms a step | B/A | A'/A | Counts | Longest list |
+|---|---|---|---|---|---|
+| Wall smash 2k | 2.397 | 1.002 | 0.993 | yes | 12 |
+| Chain mail 1.6k | 0.961 | 0.995 | 0.997 | yes | 14 |
+| Brick ring 9k | 1.486 | 0.992 | 0.996 | yes | 14 |
+| Brick gables 6.7k | 0.783 | 0.999 | 0.999 | yes | 8 |
+| Jointed drop 6k | 2.771 | 1.002 | 1.003 | yes | 15 |
+| Brick ring 110k (steps 61–360: the ball not yet at the wall) | 8.493 | 1.001 | 1.002 | yes | 17 |
+| Jointed drop 34k (71k joints) | 6.030 | 0.997 | 0.996 | yes | 17 |
+| Settled pile 32k | 2.512 | 1.014 | 1.013 | no | 13 |
+| Box columns 100k | 3.025 | 1.001 | 0.991 | yes | 2 |
+| Hanging sheet 2.5k | 3.796 | 0.999 | 0.998 | yes | 12 |
+| Hanging sheet 10k | 3.941 | 0.992 | 1.005 | yes | 12 |
+| Hanging sheet 40k | 5.044 | 0.999 | 1.006 | yes | 12 |
+| Draped sheet 10k | 3.930 | 1.001 | 1.003 | yes | 13 |
+| Loaded sheet 10k + 2.6k boxes | 5.520 | 0.997 | 1.001 | yes | 28 |
+| Flag 1.5k on a jointed pole (the one case on the long-list path) | 3.759 | 1.004 | 1.004 | yes | 44 |
+
+`Brick gables 506k` was left out (three solvers of it at once). "Longest list" is read at the end of the timing.
+
+**Control for Brick Ring 28k's first reading.** In the first timed run its median read 6.3% higher after (3.44–3.68
+against 3.29–3.47 ms, `'parallel'`). Two things other than the kernel could do that: under `'parallel'` this scene's
+cost does not repeat (the entry "Quiet-GPU reruns" in #400: 3.15–3.70 ms from one state), and "before" has its
+topology pipelines compiled a second time. A third arm, "again" (the shipped kernel compiled a second time), 4 runs
+an arm:
+
+| Scene, fallback | Before | After | Again | After / before | Again / after |
+|---|---|---|---|---|---|
+| Brick Ring 28k, serial | 3.197–3.285 ms | 3.233–3.296 ms | 3.226–3.306 ms | 1.009 | 0.998 |
+| Brick Ring 110k, serial (3, 4 and 3 runs count) | 9.521–9.630 ms | 9.490–9.590 ms | 9.488–9.499 ms | 0.998–1.003 | 0.995 |
+| Brick Ring 28k, parallel | 3.247–3.516 ms | 3.259–3.318 ms | 3.279–3.417 ms | 1.003 | 1.032 |
+
+The 6.3% did not come back: it was the scene's spread under `'parallel'` (a run's steps 301–600 read 3.2–3.3 ms or
+3.5–3.7 ms in any arm). Brick Ring 28k's serial arms spread 1.9–2.7%, so a cost under about 2% on that scene is not
+excluded by this part; the sweep reads 0.992–1.004 where its A/A counts.
+
+**Text pins: retaken on the lead's ruling (2026-12-06), after merging `main` at `9272d6b`.** 126 module-text hashes
+in 18 test files, each with its previous value in a dated comment beside it (`// until 2026-12-06 (STE-3768, adjacency
+sort): …`); no count, bound, digest or fixture changed. What shows the sort is the only difference: with `main`'s
+`src/core/wgsl-topology.ts` put back and nothing else changed, the CPU suite passes 1,506 of 1,506 on the old pins;
+and every text the tests hash that holds the sort (92 distinct texts, captured before and after) pairs one to one
+with a text that is byte for byte the same outside the sort block. The table below is the list as first reported,
+against the branch's first base (`8cf22af`), kept as the record of what was asked.
+
+**As first reported: text pins awaiting the lead's ruling (23 CPU tests, none edited).** Each pins a sha256 over the modules a World or
+solver compiles "as origin/main did"; the topology module is one of them. The counts beside the hashes (dispatches,
+words) are unchanged in every one. Only the first failing assertion of each test is listed: later pins in the same
+tests (other configurations) will fail the same way once the first is ruled on.
+
+| # | First failing assertion | Old (pinned), first 12 | New, first 12 |
+|---|---|---|---|
+| 1 | tests/aero.test.ts:140 | `8e183eb633e5` | `2c18c7aceb99` |
+| 2 | tests/bending.test.ts:155 | `8e183eb633e5` | `2c18c7aceb99` |
+| 3 | tests/body-frame-inertia-variant.test.ts:221 | `8abf1fb6cabe` | `ccc8f6c64a47` |
+| 4 | tests/capsule-variant.test.ts:177 | `adde7dbe3cd2` | `8eb0d794e5d8` |
+| 5 | tests/clash-parallel-variant.test.ts:84 | `1ed5adf0ee38` | `cfe450c8ae07` |
+| 6 | tests/cloth-strain-limit.test.ts:95 | `ce8fda391986` | `55821fa5757d` |
+| 7 | tests/cloth-tethers.test.ts:206 | `8e183eb633e5` | `2c18c7aceb99` |
+| 8 | tests/heightfield.test.ts:315 | `d14e4da700f1` | `5c40e8eb6297` |
+| 9 | tests/islands.test.ts:169 | `9a505c13a0ab` | `5f6fc26a7b78` |
+| 10 | tests/mesh-variant.test.ts:180 | `54167d1c1e0e …` | `52d525124b98 …` |
+| 11 | tests/particle-collision.test.ts:181 | `95b20a8a5432` | `5583dd876883` |
+| 12 | tests/rayleigh-damping.test.ts:153 | `8e183eb633e5` | `2c18c7aceb99` |
+| 13 | tests/self-collision.test.ts:127 | `8e183eb633e5` | `2c18c7aceb99` |
+| 14 | tests/sleeping-gpu-host.test.ts:58 | `9a505c13a0ab` | `5f6fc26a7b78` |
+| 15 | tests/sleeping-gpu-host.test.ts:67 | `ebcbc381c482` | `99f4cc915498` |
+| 16 | tests/sleeping-gpu-host.test.ts:77 | `ebcbc381c482` | `99f4cc915498` |
+| 17 | tests/speculative-variant.test.ts:205 | `41dadcaee915` | `b9b88ace562f` |
+| 18 | tests/speculative-variant.test.ts:211 | `41dadcaee915` | `b9b88ace562f` |
+| 19 | tests/strain-limit.test.ts:219 | `82cb2b2c7feb …` | `cc0731d545b7 …` |
+| 20 | tests/strain-limit.test.ts:225 | `82cb2b2c7feb` | `cc0731d545b7` |
+| 21 | tests/tet-damping-variant.test.ts:149 | `f526f99edeeb` | `52844fa7c761` |
+| 22 | tests/world-particles.test.ts:170 | `ff51f63f845b` | `f2bd663f2e22` |
+| 23 | tests/world-particles.test.ts:370 | `14ac37f6dfb1` | `01eeb592a8a9` |
+
+No pin of a result, digest or fixture moved. One did on the way, and the sort was fixed for it: see "What the GPU
+suite caught" below.
+
+**What the GPU suite caught, and the recheck.** The first full GPU run failed one test of 954: `clashing colour
+chunks repeat exactly: 64-color exhaustion` (`tests-gpu/pending-colors.gpu.test.ts`), which compares the whole
+adjacency buffer between two solvers. The lists were the same; the used room was not. The loop that gives the
+counters back fixed it (`9fc6677`), and the sort test now checks the counters too. **Every table above is of the
+kernel without that loop.** A recheck with it (`identical,ring 1`, 2 runs a kernel, 16:05, under the lock, load
+average falling from 12 to 5): 0 words differ in the three scenes; Brick Ring 110k after: adjacency with the ball at
+387 or more constraints 1.44–2.62 ms (mean 2.02; before 4.39–15.79, mean 9.41), 1 step over 1.5× in 21–30 and
+385–410 (before 29–31), worst step 26.5–27.2 ms (before 38.8–40.9), means of steps 21–30 12.5–12.6 ms and of 385–410
+11.9–12.0 ms; medians before 9.33–9.35, after 9.35–9.47 ms. Brick Ring 28k after: worst of 11–30 5.5 ms (before
+6.9–7.6), adjacency at 258 constraints 0.79 ms (before 4.46). The sweep and the control were not rerun with the loop:
+it runs only for lists over 32, which one sweep case has (Flag, longest list 44).
+
+**Predictions** (script header). Held: B1 (bit-identical, longest list over 700); B3 on the slow steps (30–31 to
+1–2) and the worst step (27–28 ms, predicted 20–30); B5 on the 14 cases that count; B6's ratios; B7. **Missed
+(2026-12-06):**
+- B2: the adjacency phase on the slow steps is 1.31–2.82 ms after, not under 1.5 ms; and its median read 0.262 ms
+  after against 0.328 before (one run each), outside "within 5%" on the low side.
+- B3 and B4 on the medians: neither scene's A/A is within 1% under `'parallel'`, and Brick Ring 28k read 1.063.
+- B4: one "after" run of six has a worst step of 6.9 ms in steps 11–30, not under 6.5.
+- B5: Settled pile 32k's solvers differ (on `main`'s kernel too).
+- B6: the serial arms do not agree within 1% in Brick Ring 28k (1.9–2.7%).
+- B9 (the recheck): one worst step read 26.49 ms, under the predicted 26.5–28.5. B8 and the rest of B9 held.
+
+**Limits.**
+- One machine, one afternoon, five other workers. The timed runs were under the workers' GPU lock, and a CPU test
+  run still landed on two runs of each timed part; those are named and left out.
+- The slow steps are 5 to 6 times cheaper, not gone: 1.3–2.8 ms of adjacency against 0.3 ms. One thread still sorts
+  the whole list.
+- The room is bounded (above). A scene where most bodies hold more than 32 constraints would send its long lists to
+  the old path once the room is used; none of the 15 benchmark cases or the three playground scenes comes near it.
+  A dedicated region in the adjacency buffer would remove the bound at the cost of a buffer layout change; not done.
+- The colouring cost on the steps the ball is pending (steps 18–20) is untouched and is now the largest part of
+  Brick Ring 110k's worst step.
+- Brick Walls, Wall Smash and the cannonball scenes were not measured.
+
+Reproduce: `node --experimental-transform-types --no-warnings scripts/adjacency-sort.ts identical,ring,sweep,control`;
+`node --experimental-transform-types --test tests-gpu/adjacency-sort.gpu.test.ts`.
+
+## 2026-12-06 — `frictionPenaltyReset` against the default: it fixes sliding distance and riders, and it throws bodies in brick walls and rings (lost in 5 of 5 nudged runs on two scenes, none by default) and leaves piles moving longer; not a default as it is (STE-3763, measurement only, nothing flipped)
+
+Default against `frictionPenaltyReset: true`, `scripts/friction-reset-default.ts`, on `main` at `7a7c801`. Headless
+Dawn on the M4 Max only; nothing here is an M1 or GTX 1080 figure. Every World is built as shipped, so
+`clashFallback` is `'parallel'` (the picture scenes `'serial'`): a run with clashing bodies does not repeat, which is
+why each scene's default is run twice and every single-run WORSE or BETTER was run again as an ensemble of starts
+nudged by 1 µm. The option is GPU-only, so there is no CPU reference column (what one needs is at the end).
+Predictions were committed before any run (`b3c8747`); misses are listed, not moved.
+
+**The table.** Single run to step 600 (default, default again, the option), then 5 nudged runs a rule to step 900
+(Pyramid 20) for every scene the single run read WORSE or BETTER, and Bridge. The ensemble verdict stands where one
+was run.
+
+| Scene | Verdict | What it rests on |
+|---|---|---|
+| Coulomb stop, pushed from rest, flat, 1 and 2 m/s | **better** | +21.6% and +25.6% long by default; −7.9% and −3.9% with the option |
+| Coulomb stop, fresh contact a step late, 2 and 4 m/s | **better** | +78.5% and +78.4% by default; −3.5% and −1.8% |
+| Sliding back after a stop on a slope (up 20°, down 20°, up 26°) | **better** | 112, 1,495, 71 mm by default; 78, 285, 1.1 mm |
+| Rider on a moving platform, 10 iterations, every `startAtRest` setting | **better** | gap from the Coulomb block 0.0003 m; default 0.086 m, and 1.56 m (left behind) with `startAtRest` as shipped |
+| Slope just inside the friction angle (26.45°, angle 26.565°) | **worse** | creeps 21 mm over steps 300–600; default 0.03 mm |
+| Slope just outside it (27°) | **worse** | acceleration +7.2% over Coulomb; default +0.8% |
+| Slow pushes (0.05, 0.2 m/s), fresh push at 0.5 m/s | same to slightly worse | −97%, −37%, −10% to −15% against the default's −97%, −36%, −4% to −7% (stops in 2–7 steps) |
+| Slopes to 26°, 28–45° | same | within 0.02 mm; accelerations within 1.4% of each other |
+| Empty, Ground, Rope, Heavy Rope, Spring, Spring Ratio, Stack, Stack Ratio, Box Columns (100k), Plastic Beam, kinematic-meshes, cloth-pile, jelly-pour, flag-field, particle-sheet | same | under 0.1 mm |
+| Pyramid (20 runs) | different-chaotic | a brick over 40 mm in 0 of 20 under both; RMS 8.42 against 8.70 mm; largest 33.6 against 26.8 mm; bricks over 10 mm 23 against 33 |
+| Bridge | different | none lost; 4.6 m from the default at 900, the default's own spread 1.3 m; fastest body 2.4–8.0 against 2.4–2.6 m/s |
+| Breakable Wall (600), Jointed Drop (34k), pages: basic, flag-pole | different-chaotic | single-run verdicts (better, worse, worse, better) not confirmed |
+| Brick Ring (28k) | better on movers, with a caution | 3,872 against 5,790 movers; but a body lost in 1 of 5 runs and one at 211 m/s |
+| **Brick Ring (110k)** | **worse** | a body lost in 5 of 5 runs (up to 9), none by default; fastest 174–2,059 against 62–77 m/s |
+| **Brick Walls (27k)** | **worse** | lost in 5 of 5 (up to 6), none by default; fastest 233 against 78 m/s; movers 791 against 463 |
+| **Wall Smash (2k)** | **worse** | lost in 2 of 5 (up to 3), none by default |
+| Box Pile (4k) | **worse** | 600 against 98 movers at 840–900; largest energy sample 187 against 82 J |
+| Box Pile (32k) | **worse** | 19,355 against 13,174 movers |
+| pages: compounds as shipped | **worse** | 146 against 110 movers; median energy 1.31 against 0.36 J |
+| pages: compounds (library defaults) | mixed | 744 against 538 movers; largest energy sample 15.6 against 76.0 J |
+| pages: showcase-scale | **worse** | 10,722 against 8,818 movers |
+| pages: ragdoll-pile | **worse** | median energy 0.30 against 0.047 J; fastest body 6.8 against 0.88 m/s |
+| Dynamic Friction, Static Friction, Soft Body, Breakable, Chain Mail, Heavy Pendulum, Ragdolls on Cloth, Flag in the Wind, Starry Night, Mona Lisa Tower, terrain, showcase-mass-ratio, ragdoll-cloth, cape-crowd, garment-crowd, tablecloth | different | single run only: no count past the rule's thresholds, nothing lost; not run as ensembles |
+
+Cloth on bodies (ragdoll-cloth, cloth-pile, cape-crowd, garment-crowd, tablecloth) shows nothing worse in one run.
+`scripts/moving-support.ts` holds brick rings and no rider, so it has no arm here; the riders are
+`scripts/rider-reversal.ts`' scene.
+
+**Cost** (per step, three solvers in lockstep, a ratio counted only where that window's A/A is within 1%). Two full
+runs and part of a third: the script ran out of JavaScript heap in run 3 and was not rerun. 98 of 126 windows
+counted. With / default: median 1.0005, from 0.853 to 1.156; 27 of the 98 are outside 0.98–1.02. The spread goes
+with the scenes that step differently, not with a cost of the rule itself: Box Columns 100k, which the option leaves
+the same, is 0.997–1.004 in its four counting windows of runs 1 and 2, and Settled pile 32k is +5–6% with 4% more contacts. The other 28 windows do not count (shared GPU) and are not used.
+
+**Predictions** (2026-12-06). Held: F1 to 26°, F3 at 1 and 2 m/s, F5 for the option, S2, E1, R1, R4, P1, and F4's
+"no farther back". **Missed:** F1 at 26.45° (the option creeps 21 mm). F2 at 27° (+7.2%) and 30° (the two rules 1.3%
+apart). F3 at 0.05 and 0.2 m/s (the option is no nearer Coulomb). F4's "nearer than the default" in 2 of 3. F5 for
+the default at 0.5 and 1 m/s (−3.6% and +22%, not over +50%). F6 at 0.5 m/s (the option −15%). **S1** (at most 4
+WORSE, none by ensemble): 10 by single run, 8 by ensemble. **S3** (no body lost that the default keeps): lost in
+three scenes. **S4** (better movers in two of six pours): none; four are worse. E2: Bridge reads DIFFERENT, not
+chaotic. E3: missed with S1. R2: missed in the option's favour, it carries the rider with `startAtRest` as shipped.
+R3: the default with `startAtRest` as shipped leaves the gentle rider behind too (1.65 m), which I had not expected.
+C1: 27 counting windows outside 0.98–1.02. C2: 98 of 126 counted, not under half.
+
+**Recommendation: do not make it the default.** What it buys is real and narrow (a slide stops at Coulomb's
+distance, a rider stays on its platform at 10 iterations). What it costs is broad: it throws bricks out of walls
+and rings hit by a ball, in every nudged run on two scenes where the default loses none, and piles and pours keep
+more bodies moving at 15 s. Keep it opt-in for scenes with riders or long slides.
+
+**Unknown.** Why it throws: no trace was taken of a thrown brick, and no variant was tried (for instance resetting
+to something above the floor, or not on a contact's first clamped step). Whether the piles settle later or not at
+all: the runs stop at step 900. The 16 scenes read DIFFERENT were not run as ensembles. Any timing on another
+machine. Agreement with a reference: there is none.
+
+**What a CPU reference counterpart needs.** The same else-branch in the reference's contact dual (a row the cone
+clamped has its two tangential penalties set to the floor), behind an opt-in `Solver` flag so the oracle fixtures
+pass untouched with it off, then a single-step diff of the GPU against it and the slide and rider scenes run on
+both. That would say whether the thrown bricks are the rule or the GPU's ordering.
+
+## 2026-12-06 — `ccdCapsuleTouchingFirst` (opt-in): the capsule slot rule built as a World option gives the script's figures to the digit (99th percentile 1.62–1.77 cm against 1.99–2.21 cm, shots 0, 0, 1); compounds' capsule children gain nothing because `ccd` costs them nothing; the ragdoll scenes are unchanged bit for bit; why the rule works is still not isolated after ten more variants (STE-3760)
+
+The lead's ruling on #390: build `deepturn` as an opt-in. It is `WorldOptions.ccdCapsuleTouchingFirst`
+(`GpuSolverOptions` the same; `ccdCapsuleTouchingFirstWGSL` in `src/avbd3d/gpu/wgsl-ccd.ts`), default off, branch
+`ste-3760-capsule-touching-first` from `main` at `7a7c801`. With `ccd`, a capsule's point that touches a mesh or
+heightfield triangle is not displaced from its manifold slot by a point still open, while the capsule's sweep is no
+longer than `ccd.minSpeed · dt`. Off, `ccd` on and `ccd` off compile the text they compile today
+(`tests/ccd-capsule-touching-first-variant.test.ts`), and it does nothing without `ccd`.
+
+Measured with `tests-gpu/ccd-capsule-touching-first.gpu.test.ts` and `scripts/ccd-default-capsules.ts` (parts
+`option`, `scenes`, `why`), headless Dawn on the M4 Max only. Depths and counts; no timings. No M1 or GTX 1080
+figures. Bounds and predictions were committed before each first run (`0b668c8` and the three script commits after).
+
+**The pours and the shots** (99th percentile depth, cm, k = 0..2; 256 capsules fired down at a one-sided mesh):
+
+| | Heightfield | Mesh | Through at 20, 40, 80 m/s |
+|---|---|---|---|
+| 4,096 capsules, no `ccd` (#390) | 1.32, 1.56, 1.63 | 1.44, 1.38, 1.45 | 28, 75, 99 |
+| 4,096 capsules, `ccd` (#390) | 2.21, 2.13, 2.00 | 1.99, 2.00, 2.10 | 0, 0, 1 |
+| 4,096 capsules, the option | 1.74, 1.65, 1.66 | 1.77, 1.62, 1.68 | 0, 0, 1 |
+| 1,024 rafts, no `ccd` | 0.63, 0.64, 0.65 | 0.63, 0.63, 0.64 | 9 at 40 m/s |
+| 1,024 rafts, `ccd` | 0.58, 0.59, 0.61 | 0.62, 0.62, 0.62 | 0 at 40 m/s |
+| 1,024 rafts, the option | 0.62, 0.63, 0.63 | 0.63, 0.63, 0.63 | 0 at 40 m/s |
+
+None lost in any pour. A raft is a compound of two parallel capsules of the pour's size, 0.5 m apart; its depths
+are over its capsules.
+
+- **The option is the script's `deepturn` to the digit shown**, on both surfaces, in all three runs, and in the
+  shots.
+- **Compounds' capsule children: nothing to recover.** A raft lies flat on two capsules and does not tumble; `ccd`
+  leaves it no deeper than no `ccd` (0.4–0.5 mm shallower on the heightfield), and the option puts it within 0.5 mm
+  of either. The rule covers children (one routine) and does them no harm; it is not evidence that it helps a
+  compound that tumbles, which was not built.
+- **The ragdoll scenes do not change.** 200 capsule ragdolls on the staircase and the hinges page's box ragdolls,
+  30 s each, `clashFallback: 'serial'`: the body records with `ccd` and with `ccd` and the option are equal bit for
+  bit. Moving (over 0.1 m/s or rad/s) in the last second, the worst of 6 reads: 1.1% of 2,200 and 3.8% of 2,200,
+  the same under both. The stairs are boxes; the rule is in the mesh and heightfield module only.
+- **The terrain page** (4,000 bodies, 2,018 capsules, 600 steps, `'serial'`): 3,405 bodies moved over 1 mm in the
+  last second with `ccd`, 3,437 with the option; none lost under either. The two runs differ (positions by up to
+  39.6 m: the pour is still running at step 600 and bodies roll down different hills), so this says nothing is
+  lost and nothing settles sooner or later by more than 1%, not that the scene rests.
+
+**Why it works: not isolated.** #390 left it open after `third`, `inert`, `nolam` and `follow`, each tried alone.
+Tried here, on the pours:
+
+| Variant (script-only overrides, composed) | Heightfield | Mesh |
+|---|---|---|
+| `third+follow` | 2.00, 1.98, 1.82 | 2.02, 1.88, 2.06 |
+| `third+inert` | 1.88, 1.91, 1.79 | 2.03, 2.14, 2.09 |
+| `third+nolam` | 1.92, 1.86, 1.82 | 2.10, 2.06, 1.99 |
+| `third+far` (open points staged 1 m off: in the manifold, never pushing) | 1.97, 2.10, 1.90 | 2.01, 2.14, 2.23 |
+| `far` | 2.07, 2.04, 1.90 | 1.91, 2.12, 1.92 |
+| `third+follow+far` | 1.90, 1.98, 2.00 | 2.34, 2.23, 2.14 |
+| `third+follow+inert+nolam` | 1.93, 1.94, 1.97 | 2.14, 2.14, 1.95 |
+| `deep+deepest` (a slot with two touching points gives its deepest alone) | 16.62, 16.71, 16.74 | 16.69, 17.01, 16.93 |
+| `nofat+deepest` (no pad; every slot gives its deepest alone) | 16.76, 16.64, 16.62 | 16.80, 16.61, 16.75 |
+
+- **It is not the open points pushing.** Staged 1 m off, where they can never push, beside a kept touching point
+  (`third+far`), the pour is as deep as `ccd` alone. Nor is it their stiffness, their inherited force or the
+  touching point's lost penalty, alone or together.
+- **A slot's two points are what hold a lying capsule**: with one point a slot the capsules lie 17 cm in (none
+  lost). That is a different thing from the 4 mm: `third` keeps a touching point beside two open ones and is as deep
+  as `ccd` alone.
+- What remains, untested: the rule keeps the lowest and the highest *touching* points along the segment, and
+  `third` keeps the lowest and highest of *all* hits plus the deepest. Which two points span the slot may be what
+  matters (their keys, and so which force each inherits; the slot's normal is the deepest hit's either way). No
+  variant here separates that from the rule itself.
+
+**Bounds and predictions.** T1 (the option at most 1.85 cm, 2 mm under `ccd`, none lost): held, 1.74 and 1.77
+against 2.21 and 1.99. T2 (shots as `ccd`): held. T3 (rafts within 1 mm, none lost, no more than one more through):
+held. T4 (`ccd` scenes without capsules on meshes, and the option without `ccd`, bit for bit): held. O1 (the
+option's pours are `deepturn`'s to the digit): held. O2 (rafts lose nothing to `ccd`, the option within 1 mm):
+held. N1 (ragdoll scenes bit for bit): held. N2 (terrain page movers within 20%, none lost): held. H1 (one of
+`third+follow`, `third+far` reaches `deep`): **missed**. H2 (`far` stays at `plain`): held. H3 (`third+inert`,
+`third+nolam` at least 1.8 cm): `third+nolam` held; `third+inert` missed by one run at 1.79. I1, I2: **void**, the
+variant kept a slot's first point, not its deepest, and every capsule turned through the surface (recorded in the
+script, not a result). J1, J2 (the corrected variant at least 1.9 and 1.8 cm): held by the letter at 16.6–17.0 cm,
+which is not the cost they were written to find.
+
+**Unknown.** Why the rule works. A compound of capsules that tumbles. Any timing: none was taken. Any machine but
+this one.
+
+## 2026-12-06 — Contact events of one step reach listeners in a fixed order (64 boxes landing together: 19 of 19 later runs delivered another order before, 0 of 19 after); two pairs sharing a hash slot change saved bytes only, never events or bodies, and `World.save` now writes the pair sets in one form too (STE-3772, behaviour change)
+
+**Behaviour change.** Roll back by reverting the commit "Contact events within a step are delivered in a fixed order".
+
+The two items left "Not fixed, for the owner" in the entry "`ccd` with sleep: a snapshot's contact events section"
+below. Headless Dawn on the M4 Max only. Counts of runs, events and bytes; no timings. No M1 or GTX 1080 figures.
+`clashFallback: 'serial'` in every scene here, so that the simulation itself repeats to the bit (no scene has bodies
+that clash; asked for anyway).
+
+**1. The order within a step.** `ContactWatch.read` now puts the records in order before anything sees them: step,
+type, bodies (`a`, then `b`), then the rest of the record, the order `World.save` writes. `World` then puts ends
+before begins within a step, as it always did and as `docs/API.md` stated, so listeners get: steps in order, ends
+before begins, and within either kind the bodies' ids (`a.id`, then `b.id`). Only the order within either kind is
+new; it was the buffer's, which is thread timing's. CPU side only: no shader, buffer, pass or readback changed. A
+mesh pair with several manifolds reports one begin a step as before; which manifold's record it is, is now the first
+in this order rather than the first stored.
+
+`tests-gpu/contact-event-order.gpu.test.ts`: 64 reporting boxes over a floor, apart from each other, land in one step
+(64 begins), are thrown up together (64 ends in one step) and land again. Stated before the change (`91413bc`):
+without it the delivered sequence differs from the first run's in at least 10 of the 19 later runs and the order
+assertion fails in every run; with it 20 of 20 runs deliver one sequence.
+
+| | Later runs of 19 delivering another sequence than the first | Order assertion |
+|---|---|---|
+| Before (3 runs of the test) | 19, 19, 19 | failed 3 of 3 |
+| After (3 runs of the test) | 0, 0, 0 | passed 3 of 3 |
+
+Both statements held.
+
+**2. Two pairs hashing to one slot.** The touching sets, a sleeping World's held slots and `ccd`'s pending sets are
+hash tables filled by compare-and-exchange (`insert`, `pendingSlot`), every step anew. Two pairs with one home slot
+land in either order by thread timing. A scene made to collide (`tests-gpu/contact-set-collisions.gpu.test.ts`): 196
+boxes over a floor, sets of 128 slots, and only the 95 boxes report whose pair with the floor shares its home slot
+with at least two others' (29 chains), so every pair in a set is in a chain. Four variants, 9 later runs against a
+first, saved every 1 to 20 steps, before any fix:
+
+| Variant | Events delivered differ | Bodies differ | `contactSets` | `contactHeld` | `contactPending` |
+|---|---|---|---|---|---|
+| plain | 0 of 9 | 0 of 9 | 9 of 9 | none | none |
+| sleep | 0 of 9 | 0 of 9 | 9 of 9 | 9 of 9 | none |
+| `ccd`, boxes fired down at 30 m/s | 0 of 9 | 0 of 9 | 9 of 9 | none | 9 of 9 |
+| `ccd` and sleep (saved every 20 steps) | 0 of 9 | 0 of 9 | 9 of 9 | 9 of 9 | 0 of 9 |
+
+- **Events and results: no.** A lookup probes from the home slot to the first empty one, so it finds a pair wherever
+  in its chain it landed; `ended` and the carries visit every slot. The events are the same set, and since item 1
+  they are delivered in the same order. Nothing in the solve reads the sets.
+- **Saved bytes: yes**, in every run, and these three sections are not among those the snapshot tests already treat
+  as append-ordered (`grid`, `pairs`, `adjacency`, the contact and manifold buffers, `manifoldHash`, `parked`, which
+  differed in 9 of 9 too, as known). With the default 8,192 pairs (sets of 16,384 slots) two of 100 reporting pairs
+  share a home slot in about 1 World in 4 (100² / (2 × 16,384)), and they race every step.
+- **The fix**, as for the events: `World.save` writes the three sections in one form (`ContactWatch.canonicalSets`).
+  Each set is built again from its entries in order (the pair's key, then the words beside it) by the passes' own
+  probing; words beside an empty slot, which nothing reads, are zeroed. CPU side only, no format or version change; a
+  restored World finds every pair as the saver does.
+
+Stated before the first run with the fix: 0 of 4 later runs differ in any section outside the append-ordered ones, in
+every variant, and a World restored from a mid-run save ends with the saver's snapshot and events. Held: 4 of 4
+variants pass with the fix (2 runs of the file, one of them the gate's), and fail 4 of 4 without it (2 runs of the file with the fix switched
+off). `tests/contact-sets-canonical.test.ts` (3 tests): the 6 insertion orders of three colliding pairs give one form,
+every pair still found with its own held slots and push.
+
+**Existing tests.** None pins the order of events within a step: the gate (`pnpm check`) is green with no existing
+test edited, 1,463 CPU tests and 954 GPU tests passed, 0 failed, 0 skipped (`0ae23de` and `15090e3` together).
+
+**The order chosen.** `World.save`'s section has begins before ends; delivery keeps ends before begins, which
+`docs/API.md` already promised and `tests/identity.test.ts` pins. Begins first would need that pin edited: the lead's
+ruling.
+
+**Still open.**
+- A pair stored twice in a set (a mesh pair's second manifold; `insert` does not look for the pair) keeps, in a
+  sleeping World, whatever stale slots lay beside its second entry: `holdNote` writes beside the first only. Those
+  stale words depend on what sat there in earlier steps, so they can differ by timing where chains shuffle, and
+  `holdCarry` reads them. A reading of the source; not seen, not measured.
+- Under `ccd` a begin's impulse adds the pair's speculative pushes in the order threads added them; with three or
+  more manifolds of one pair all open, the f32 sum can differ in its last bit. A reading of the source; the
+  collision scene's impulses were equal in every run (one manifold a pair).
+- The nine append-ordered sections still differ run to run, as before; a snapshot is not byte-identical between two
+  runs and this entry does not make it so.
 
 ## 2026-12-06 — Particle damping (opt-in `addParticles({ damping })`): the body damping record already applies to particles; a swept rope field comes to rest at 1/s once the bar is out of reach; two stated bounds missed (STE-3657)
 

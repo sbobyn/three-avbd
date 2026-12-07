@@ -139,7 +139,7 @@ function inserted(inner: string, outer: string): string[] | null {
 }
 
 // Recorded on main at 9b440a5 (2026-12-05), before the change: each scene's module sequence, sha256 of the texts.
-const MAIN = { tets: 'f526f99edeeb965c', rayleigh: 'ed60fa5fced4bc0c', reference: 'a8f7459a3932ae15' };
+const MAIN = { tets: '52844fa7c7619e49', rayleigh: '8ba7c149ab4b6424', reference: 'b7740e55956072b0' }; // until 2026-12-06 (STE-3768, adjacency sort): f526f99edeeb965c (of f526f99edeeb965ccc9fd7235de1d3e7ffa3e45cc79885bd430179f8bea89602), ed60fa5fced4bc0c (of ed60fa5fced4bc0cba8963bc26056f13c265c7b9896c3dee47498426207128d3), a8f7459a3932ae15 (of a8f7459a3932ae15b78b8df5df20588f454803320b94450ca831dbaee833f64b)
 
 test('(S) without damped tets every module is the text it was on main (pinned)', async () => {
   const tets = await worldModules('tets');

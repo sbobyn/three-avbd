@@ -389,6 +389,16 @@ export interface WorldOptions {
    */
   ccdTurnCompounds?: boolean;
   /**
+   * Opt-in, default false (STE-3760, 2026-12-06; GpuSolverOptions.ccdCapsuleTouchingFirst): with `ccd` on, capsules
+   * rest less deep on meshes and heightfields. `ccd` tests each triangle with the capsule's radius grown by its pad, and
+   * the open points that finds near the capsule's ends displaced a touching point between them; with this, for a
+   * capsule padded by its turn rather than its speed, a touching point keeps its place. Capsule bodies and compounds'
+   * capsule children. A capsule over the `ccd` speed is unchanged, so what `ccd` stops still stops. No effect while
+   * `ccd` is off: the World then compiles and computes exactly what it did. Not part of what a snapshot checks.
+   * Measured on an M4 Max only; docs/API.md "CCD capsule slot rule".
+   */
+  ccdCapsuleTouchingFirst?: boolean;
+  /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
    * contact margin (0.01 m, half a 1 cm cloth particle): a rigid body on cloth then sits on the particles instead
@@ -1925,6 +1935,7 @@ export class World {
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
       ...(options.clashFallback !== undefined ? { clashFallback: options.clashFallback } : {}),
       ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
+      ...(options.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -2076,6 +2087,7 @@ export class World {
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new TypeError(`World.create: stepStartArms must be true or false, not ${String(options.stepStartArms)}`);
     if (options.clashFallback !== undefined && options.clashFallback !== 'serial' && options.clashFallback !== 'parallel') throw new TypeError(`World.create: clashFallback must be 'serial' or 'parallel', not ${String(options.clashFallback)}`);
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new TypeError(`World.create: ccdTurnCompounds must be true or false, not ${String(options.ccdTurnCompounds)}`);
+    if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new TypeError(`World.create: ccdCapsuleTouchingFirst must be true or false, not ${String(options.ccdCapsuleTouchingFirst)}`);
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);
@@ -4628,6 +4640,14 @@ export class World {
       // The events in one form (STE-3772): their order within a step and the records already read are thread timing's
       const sets = watched.findIndex(({ name }) => name === 'contactSets'), events = watched.findIndex(({ name }) => name === 'contactEvents');
       if (sets >= 0 && events >= 0) read[events] = ContactWatch.canonicalEvents(read[sets], read[events]);
+      // And the pair sets, with the held slots and CCD's pending sets beside them: two pairs with one home slot land in either order
+      if (sets >= 0) {
+        const held = watched.findIndex(({ name }) => name === 'contactHeld'), pending = watched.findIndex(({ name }) => name === 'contactPending');
+        const one = ContactWatch.canonicalSets(read[sets], held >= 0 ? read[held] : null, pending >= 0 ? read[pending] : null);
+        read[sets] = one.sets;
+        if (held >= 0) read[held] = one.held!;
+        if (pending >= 0) read[pending] = one.pending!;
+      }
       gpu.push(...watched.map(({ name }, i) => ({ name, bytes: read[i] })));
       const sections: Record<string, Uint8Array> = {};
       const list: SnapshotSection[] = [];
