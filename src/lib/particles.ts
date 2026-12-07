@@ -20,6 +20,17 @@ export interface ParticleOptions {
   friction?: number;
   /** x, y, z per particle (m/s). Default at rest. */
   velocities?: ArrayLike<number>;
+  /**
+   * Opt-in velocity damping rate (2026-12-06, STE-3657, docs/RODS_DESIGN.md §6 decision 8), 1/s, within [0, 1000]:
+   * every step each particle's incoming velocity decays by exp(-damping × dt) before the step uses it, so a hanging
+   * rope's swing dies away. It is a body's `damping.linear` (BodyOptions.damping) for particles: the same record,
+   * the same shader lines, the same bounds. It damps every motion, a free fall and a rigid swing included (a
+   * distance, bending or tet element's `damping`, in seconds, damps its own strain rate only and never a swing). A
+   * pinned particle has no velocity to damp. Needs the built-in solve shaders (throws with a custom solve module).
+   * Default 0: none, the World exactly as without the option (nothing is written and no shader changes).
+   * Measured on the M4 Max only.
+   */
+  damping?: number;
 }
 
 /** One end of a distance constraint: a particle of a set, a point on a rigid body (body-local), or a point in the world. */
@@ -180,6 +191,9 @@ export class ParticleSet {
   readonly count: number;
   readonly radius: number;
   private frictionValue: number;
+  private dampingValue: number;
+  /** @internal The rate its slots' records hold on the GPU (0 until written; the World's bookkeeping). */
+  dampingWritten = 0;
   /** @internal First slot in the particle region (the GPU slot is world.solver.particleBase + offset). */
   readonly offset: number;
   /** @internal Masses as added (a pin keeps it, for unpin). */
@@ -197,7 +211,7 @@ export class ParticleSet {
   private live = true;
 
   /** @internal Made by World.addParticles. */
-  constructor(world: World, offset: number, masses: Float32Array, positions: Float32Array, velocities: Float32Array, radius: number, friction: number) {
+  constructor(world: World, offset: number, masses: Float32Array, positions: Float32Array, velocities: Float32Array, radius: number, friction: number, damping = 0) {
     this.world = world;
     this.offset = offset;
     this.count = masses.length;
@@ -207,6 +221,7 @@ export class ParticleSet {
     this.initial = { positions, velocities };
     this.radius = radius;
     this.frictionValue = friction;
+    this.dampingValue = damping;
   }
 
   get alive(): boolean {
@@ -228,6 +243,22 @@ export class ParticleSet {
   /** @internal */
   setFrictionValue(friction: number): void {
     this.frictionValue = friction;
+  }
+
+  /**
+   * Every particle's velocity damping rate (ParticleOptions.damping), 1/s. Settable while the set lives: within
+   * [0, 1000], as addParticles checks it, from the next step (as Body.setDamping). A snapshot restores into a World
+   * whose set has the same rate.
+   */
+  get damping(): number {
+    return this.dampingValue;
+  }
+  set damping(damping: number) {
+    this.world.setParticleDamping(this, damping);
+  }
+  /** @internal */
+  setDampingValue(damping: number): void {
+    this.dampingValue = damping;
   }
 
   /** Particle `i`'s slot in the GPU body buffer (for custom shaders and ParticleMesh): stable for the set's life. */

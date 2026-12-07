@@ -9,6 +9,11 @@
 //   - a World with `ccd` and the option compiles every CCD broadphase and contacts module with the dynamic pads;
 //   - a non-boolean is refused, and a solver with a caller's contacts module refuses the option.
 // The CCD modules themselves are held by tests/ccd-variant.test.ts' pin, which this change leaves as it was.
+//   - added 2026-12-06 at the merge with `ccdCapsuleTouchingFirst` (#397; the two options rewrite different modules:
+//     this one the broadphase and contacts, that one the geometry modules with capsules): a World with `ccd` and both
+//     compiles, module for module, either the one `ccd` with this option compiles or the one `ccd` with that option
+//     does; and each option alone compiles the same whether the other is absent or false.
+// No module-text hash is pinned in this file: every check is of text against text made in the same run.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -19,6 +24,7 @@ import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
+import { gridMesh } from './helpers/meshes.ts';
 
 const BROADPHASES: [string, string][] = [
   ['plain', makeBroadphaseWGSL(false)], ['particles', makeBroadphaseWGSL(true)], ['speculative particles', makeBroadphaseWGSL(true, true)],
@@ -106,6 +112,48 @@ test('a World compiles what it did without the option, and the dynamic pads with
     for (const m of padded) assert.ok(m.includes('fn ccdDynamicPair('), 'every padded module pads dynamic pairs');
     // Every other module is the one ccd alone compiles
     assert.deepEqual(on.filter((m) => !m.includes('fn ccdPad(')), ccd.filter((m) => !m.includes('fn ccdPad(')));
+  } finally {
+    console.warn = warn;
+  }
+});
+
+/** As `modules`, with a static mesh and a capsule thrown at it, so the geometry modules with capsules compile too. */
+async function modulesWithMesh(extra: Partial<WorldOptions>): Promise<string[]> {
+  const f = fakeDevice(8);
+  const world = await World.create({ device: f.device, maxBodies: 8, ...extra });
+  world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
+  world.addStaticMesh(gridMesh(2, 2, 1), { position: [4, 0, 0] });
+  world.addCapsule({ radius: 0.2, halfLength: 0.3, position: [4, 1, 0], velocity: [0, -30, 0] });
+  world.addBox({ size: [1, 0.5, 1], position: [0, 0.24, 0] });
+  world.addBox({ size: [1, 0.5, 1], position: [0, 1.5, 0], velocity: [0, -10, 0] });
+  for (let k = 0; k < 3; k++) world.step();
+  world.destroy();
+  return f.log.filter((l) => l.startsWith('module '));
+}
+
+test('ccd, ccdCapsuleTouchingFirst and ccdDynamic together: each module is one of the two options\' own; each alone is unchanged by the other', async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const ccd = await modulesWithMesh({ ccd: true });
+    const dynamic = await modulesWithMesh({ ccd: true, ccdDynamic: true }), capsule = await modulesWithMesh({ ccd: true, ccdCapsuleTouchingFirst: true });
+    const all = await modulesWithMesh({ ccd: true, ccdDynamic: true, ccdCapsuleTouchingFirst: true });
+    assert.equal(all.length, ccd.length);
+    assert.equal(dynamic.length, ccd.length);
+    assert.equal(capsule.length, ccd.length);
+    let fromDynamic = 0, fromCapsule = 0;
+    all.forEach((m, k) => {
+      // No module is rewritten by both: where one option changes ccd's module the other leaves it
+      assert.ok(dynamic[k] === ccd[k] || capsule[k] === ccd[k], `module ${k} is rewritten by both`);
+      assert.equal(m, dynamic[k] !== ccd[k] ? dynamic[k] : capsule[k], `module ${k}`);
+      if (dynamic[k] !== ccd[k]) fromDynamic++;
+      if (capsule[k] !== ccd[k]) fromCapsule++;
+    });
+    assert.ok(fromDynamic >= 2 && fromCapsule >= 1, `${fromDynamic} and ${fromCapsule} modules`);
+    assert.deepEqual(await modulesWithMesh({ ccd: true, ccdDynamic: true, ccdCapsuleTouchingFirst: false }), dynamic);
+    assert.deepEqual(await modulesWithMesh({ ccd: true, ccdDynamic: false, ccdCapsuleTouchingFirst: true }), capsule);
+    assert.deepEqual(await modulesWithMesh({ ccd: true, ccdDynamic: false, ccdCapsuleTouchingFirst: false }), ccd);
+    assert.deepEqual(await modulesWithMesh({ ccdDynamic: true, ccdCapsuleTouchingFirst: true }), await modulesWithMesh({}), 'neither acts while ccd is off');
   } finally {
     console.warn = warn;
   }

@@ -51,6 +51,7 @@
 
 import { BODY_LIFECYCLE_WGSL, C_STAGED, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { GEOMETRY_KIND } from './geometry-buffer.ts';
+import { GEOMETRY_SLOTS } from './wgsl-geometry.ts';
 
 /** More grid cells than the 27 a swept body probes along each axis it moves on, at the most. */
 export const CCD_MAX_REACH = 2;
@@ -716,6 +717,50 @@ export function ccdGeometryWGSL(code: string): string {
     s = rewrite(s, 'STAGED_COMPOUND | select(0u, 1u, pad > 0.0));', 'STAGED_COMPOUND | select(0u, 1u, pad > 0.0 || ccd > 0.0));', 'the compound header', m);
   }
   return s;
+}
+
+/** The capsule slot fill's two lines (./wgsl-geometry.ts capsuleContactsText): a slot's points nearest each end of the segment. */
+const SLOT_LO = '      if (fresh || ti < lt[best] || (ti == lt[best] && key < lk[best])) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; }\n';
+const SLOT_HI = '      if (fresh || ti > ht[best] || (ti == ht[best] && key < hk[best])) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; }\n';
+
+/**
+ * Opt-in (GpuSolverOptions.ccdCapsuleTouchingFirst, STE-3760, 2026-12-06; docs/FINDINGS.md 2026-12-06 "Why `ccd` leaves
+ * capsules deeper on terrain" and "`ccdCapsuleTouchingFirst`"): a CCD geometryContacts module `code` (ccdGeometryWGSL's)
+ * with another rule in the capsule-triangle slot fill, for capsule bodies and compounds' capsule children alike; `code`
+ * itself when off, or when it holds no capsule routine.
+ *
+ * A slot keeps two points, the lowest and highest along the capsule's segment, whatever their depth. CCD tests each
+ * triangle with the radius grown by the pad, so open points (depth < 0 at the capsule's own radius) near the ends
+ * displace a touching point between them, and capsules rest deeper (the 99th percentile of a pour 2.0-2.2 cm against
+ * 1.3-1.6 cm). The rule: for a capsule whose own sweep is at most the CCD speed's (it is padded by its turn, not its
+ * speed), a touching point is not displaced by an open one; among points of one kind, lowest and highest as before. A
+ * capsule over the speed keeps every speculative point, so the tunnelling protection is CCD's own.
+ */
+export function ccdCapsuleTouchingFirstWGSL(code: string, on: boolean): string {
+  if (!on) return code;
+  const routines = code.split(SLOT_LO).length - 1;
+  if (routines === 0) return code;
+  const m = 'geometryContacts (ccdCapsuleTouchingFirst)';
+  if (!code.includes('let ccdW = ')) throw new Error(`CCD: ${m} needs a CCD geometry module (ccdGeometryWGSL first); update ./wgsl-ccd.ts`);
+  let s = rewrite(
+    code,
+    SLOT_LO,
+    '      // CCD (STE-3760, ccdCapsuleTouchingFirst): padded by its turn only, a touching point is not displaced by an open one\n' +
+      '      let ccdOpen = select(0u, 1u, depth < 0.0 && length(ccdW) <= params.fineGrid.w * params.dt);\n' +
+      '      if (fresh || ccdOpen < ccdLo[best] || (ccdOpen == ccdLo[best] && (ti < lt[best] || (ti == lt[best] && key < lk[best])))) { lq[best] = hit.q[i]; lw[best] = hit.w[i]; lt[best] = ti; lk[best] = key; ccdLo[best] = ccdOpen; }\n',
+    'the slot\'s low point',
+    m,
+    routines,
+  );
+  s = rewrite(
+    s,
+    SLOT_HI,
+    '      if (fresh || ccdOpen < ccdHi[best] || (ccdOpen == ccdHi[best] && (ti > ht[best] || (ti == ht[best] && key < hk[best])))) { hq[best] = hit.q[i]; hw[best] = hit.w[i]; ht[best] = ti; hk[best] = key; ccdHi[best] = ccdOpen; }\n',
+    'the slot\'s high point',
+    m,
+    routines,
+  );
+  return s + `\n// CCD (ccdCapsuleTouchingFirst): whether a slot's low and high points are open ones\nvar<private> ccdLo: array<u32, ${GEOMETRY_SLOTS}>;\nvar<private> ccdHi: array<u32, ${GEOMETRY_SLOTS}>;\n`;
 }
 
 /** An emitStaged module `code` (makeEmitStagedWGSL, any variant): a speculative manifold's contacts pin no static-friction anchors (WC-13). */
