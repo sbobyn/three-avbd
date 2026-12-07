@@ -9,7 +9,7 @@
 // is checked by typecheck, the build and headless Dawn only (its scene in tests-gpu/nedo-beams.gpu.test.ts and
 // scripts/nedo-beams.ts). Look first at: whether the bands show as two colours and the beams are closed surfaces;
 // whether the cantilever folds at the wall, falls and swings without tearing or exploding; the status line's
-// comparison; the slider at 1:1 and 1,000:1; and Start at rest: on, where the cantilever should creep instead.
+// comparison; the slider at 1:1 and 1,000:1; and Start at rest: particles too, where the cantilever should creep instead.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -99,10 +99,10 @@ try {
   async function build(count: number, ratio: number, startAtRest: boolean) {
     if (holder.run) teardown(holder.run);
     holder.run = null;
-    const world = await World.create({ renderer, ...worldOptions(count) });
+    const world = await World.create({ renderer, ...worldOptions(count, { startAtRest: startAtRest ? true : START_AT_REST }) });
     if (startup.stopped) { world.destroy(); return; }
     world.maxSubsteps = MAX_STEPS;
-    const beams = buildNedoBeams(world, count, ratio, { startAtRest });
+    const beams = buildNedoBeams(world, count, ratio);
     const materials: THREE.Material[] = [];
     const material = (options: THREE.MeshStandardNodeMaterialParameters) => {
       const m = new THREE.MeshStandardNodeMaterial(options);
@@ -129,7 +129,8 @@ try {
   let wanted: { count: number; ratio: number; startAtRest: boolean } | null = null;
   let current: number = START;
   let ratio: number = RATIO.start;
-  let startAtRest: boolean = START_AT_REST;
+  /** Whether particles are started at rest too (the World's default), instead of the scene's START_AT_REST. */
+  let startAtRest = false;
   let rebuilding = false;
   async function drain() {
     rebuilding = true;
@@ -156,7 +157,7 @@ try {
     wanted = { count: current, ratio, startAtRest };
     for (const p of presetButtons) p.button.setAttribute('aria-pressed', String(p.count === current));
     restButton.setAttribute('aria-pressed', String(startAtRest));
-    restButton.textContent = startAtRest ? 'Start at rest: on (the World\'s default)' : 'Start at rest: off';
+    restButton.textContent = startAtRest ? 'Start at rest: particles too (the World\'s default)' : 'Start at rest: rigid bodies only';
     ratioValue.textContent = `${fmt(ratio)}:1`;
     if (!rebuilding) startup.guard(drain());
   };
@@ -177,7 +178,7 @@ try {
     const rest = (REFERENCE.stiffness as Record<number, number>)[beams.ratio];
     return [
       `Pairs:        ${fmt(beams.counts.pairs)} (${fmt(beams.counts.particles)} particles, ${fmt(beams.counts.tets)} tets), ratio ${fmt(beams.ratio)}:1`,
-      `World:        ${(1 / world.dt).toFixed(0)} Hz, ${world.iterations} iterations (NeDO: ${(1 / THEIRS.dt).toFixed(0)} Hz, ${THEIRS.iterations}); start at rest ${run.startAtRest ? 'on' : 'off'}`,
+      `World:        ${(1 / world.dt).toFixed(0)} Hz, ${world.iterations} iterations (NeDO: ${(1 / THEIRS.dt).toFixed(0)} Hz, ${THEIRS.iterations}); start at rest ${run.startAtRest ? 'for particles too' : 'for rigid bodies only'}`,
       `Time:         ${(world.stepCount * world.dt).toFixed(1)} s`,
       `Hanging beam: stretched ${read ? mm(read.stretch) : '…'} mm; a bar's theory says ${mm(theory)} mm`,
       `Cantilever:   tip ${read ? mm(read.deflection) : '…'} mm below the wall${rest === undefined ? '' : `; the reference rests at ${mm(rest)} mm`}`,

@@ -22,11 +22,12 @@
 //   the cantilever, which falls and swings from its soft band by the wall, keeps swinging for seconds.
 // - Iterations: 30 against their 15 (WORLD). At 15 the cantilever's swing gains energy at 100:1 (its tip reaches
 //   1.0 to 1.1 m below the wall, on a 0.4 m beam that hangs 0.42 m when still); at 30 it stays bounded.
-// - The solver's start-at-rest rule is turned off (START_AT_REST), by `world.solver.params.startAtRest`: the route
-//   docs/API.md gives, since it is not a World option, and the one thing here that is not the plain World API. With
-//   the rule on (the World's default) a body slower than 0.1 m/s starts each step's solve from where it was, and the
-//   banded cantilever then creeps instead of falling: 26 mm of deflection after 6 s at 15 iterations, 62 at 30, 317
-//   at 120, where it should hang 420 mm down. The page has a switch to show it.
+// - The World's start-at-rest rule is kept for rigid bodies only (START_AT_REST: the World option `startAtRest:
+//   'rigid'`, STE-3773, 2026-12-06; until then the scene turned the rule off through `world.solver.params`, which
+//   steps these beams the same way, there being no rigid body here). With the rule on for particles (the World's
+//   default) a particle slower than 0.1 m/s starts each step's solve from where it was, and the banded cantilever
+//   then creeps instead of falling: 26 mm of deflection after 6 s at 15 iterations, 62 at 30, 317 at 120, where it
+//   should hang 420 mm down. The page has a switch to show it.
 
 import type { ParticleSet, TetElements, Vec3, World } from '../src/lib/index.ts';
 
@@ -45,8 +46,8 @@ export const GRAVITY = 9.81;
 export const WORLD = { dt: 1 / 120, iterations: 30 } as const;
 /** NeDO's published values (for the page and the record). */
 export const THEIRS = { dt: 1 / 120, iterations: 15, dampingRate: 8, seconds: 2 } as const;
-/** Whether the solver's start-at-rest rule stays on (the World's default is on; the beams need it off: see the header). */
-export const START_AT_REST = false;
+/** The World's `startAtRest` (its default is true: particles too; the beams need particles left out: see the header). */
+export const START_AT_REST: boolean | 'rigid' = 'rigid';
 /** Strain-rate damping β (s) of every tet. */
 export const DAMPING = 0.005;
 /** Particle radius (m): the beams touch nothing but the ground far below. */
@@ -187,8 +188,8 @@ export function rootsOf(count: number, k: number): { mass: Vec3; stiffness: Vec3
 }
 
 /** World options for `count` pairs. */
-export function worldOptions(count: number, vary: { dt?: number; iterations?: number } = {}) {
-  return { maxBodies: 1, maxParticles: 2 * count * PARTICLES_PER_BEAM, gravity: [0, -GRAVITY, 0] as Vec3, ...WORLD, ...vary };
+export function worldOptions(count: number, vary: { dt?: number; iterations?: number; startAtRest?: boolean | 'rigid' } = {}) {
+  return { maxBodies: 1, maxParticles: 2 * count * PARTICLES_PER_BEAM, gravity: [0, -GRAVITY, 0] as Vec3, ...WORLD, startAtRest: START_AT_REST, ...vary };
 }
 
 function addBeam(world: World, kind: BeamKind, root: Vec3, ratio: number, damping: number): Beam {
@@ -213,14 +214,12 @@ function orient(tets: Uint32Array, positions: Float64Array): Uint32Array {
   return out;
 }
 
-/** What the page's switch and the measurement script vary. */
-export interface BeamOptions { damping?: number; startAtRest?: boolean }
+/** What the measurement script varies. */
+export interface BeamOptions { damping?: number }
 
 /** Build `count` pairs of beams at `ratio` in `world` (made with worldOptions(count)); `damping` β in s. */
 export function buildNedoBeams(world: World, count: number, ratio: number = RATIO.start, options: BeamOptions = {}): NedoBeams {
   const damping = options.damping ?? DAMPING;
-  // Not a World option: docs/API.md gives this route (GpuSolver3D's parameter, read each step)
-  world.solver.params.startAtRest = options.startAtRest ?? START_AT_REST;
   const pairs = [];
   for (let k = 0; k < count; k++) {
     const roots = rootsOf(count, k);
