@@ -41,6 +41,7 @@ import { dampParticlesWGSL } from './wgsl-damping.ts';
 import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
 import { SPLIT_DUAL_WGSL } from './wgsl-split-iterations.ts';
 import { movingSupportWGSL } from './wgsl-moving-support.ts';
+import { restStartRigidWGSL } from './wgsl-rest-start.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -227,6 +228,12 @@ export interface SolveStageOptions {
    * false: the stage compiles and binds exactly what it did. Not with a custom solve module.
    */
   movingSupport?: boolean;
+  /**
+   * warmStartBodies from its rigid-only rest-start variant (./wgsl-rest-start.ts; GpuSolverOptions.startAtRestRigidOnly),
+   * in a module of its own, on the group it had (with movingSupport: that variant's module and groups, with both
+   * rewrites). Default false: the stage compiles and binds exactly what it did. Not with a custom solve module.
+   */
+  restStartRigid?: boolean;
 }
 
 export class SolveStage3D {
@@ -240,6 +247,8 @@ export class SolveStage3D {
   readonly integrated: boolean;
   /** SolveStageOptions.movingSupport: warmStartBodies is the moving-support variant (its groups are made by `bind`). */
   readonly movingSupport: boolean;
+  /** SolveStageOptions.restStartRigid: warmStartBodies never starts a particle at rest. */
+  readonly restStartRigid: boolean;
   /** Before the iterations, in order. A pass added at the front needs no change to the encoding. */
   readonly prePasses: PrePass[];
   /** Per colour in each iteration, in order. */
@@ -325,6 +334,8 @@ export class SolveStage3D {
     this.stability = options.stability ?? null;
     this.movingSupport = options.movingSupport ?? false;
     if (this.movingSupport && options.custom) throw new Error('SolveStage3D: a custom solve module has no moving-support warmStartBodies');
+    this.restStartRigid = options.restStartRigid ?? false;
+    if (this.restStartRigid && options.custom) throw new Error('SolveStage3D: a custom solve module has no rigid-only rest start');
     if (this.directPrimal && options.custom) throw new Error('SolveStage3D: a custom solve module has no direct primal');
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
@@ -364,9 +375,10 @@ export class SolveStage3D {
     make([this.solveLayout, this.passLayout], ['warmStartJoints', ...(integrate ? [] : ['warmStartBodies']), 'primal', 'dual', 'updateVelocities', ...(!options.custom ? ['primalSparse'] : [])], module);
     if (integrate && this.movingSupport) {
       // Its own module; its groups (adj and manifolds are reallocated) are made by bind
-      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], device.createShaderModule({ code: movingSupportWGSL(options.code) }));
+      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], device.createShaderModule({ code: movingSupportWGSL(this.restStartRigid ? restStartRigidWGSL(options.code) : options.code) }));
     } else if (integrate) {
-      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], module);
+      // With restStartRigid: its own module, on the group the built-in warmStartBodies has
+      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], this.restStartRigid ? device.createShaderModule({ code: restStartRigidWGSL(options.code) }) : module);
       // params, bodies and aux are never reallocated: one group, valid for fixed storage too
       this.integrateGroup = device.createBindGroup({
         label: 'integrate 3d',
@@ -483,8 +495,9 @@ export class SolveStage3D {
     const dual = make(solveLayout, 'dual');
     const updateVelocities = make(solveLayout, 'updateVelocities');
     const primalSparse = make(solveLayout, 'primalSparse');
-    const warmStartBodies = this.movingSupport
-      ? d.createComputePipeline({ label: 'warmStartBodies', layout: integrateLayout, compute: { module: d.createShaderModule({ code: movingSupportWGSL(code) }), entryPoint: 'warmStartBodies' } })
+    const warmStartCode = this.restStartRigid ? restStartRigidWGSL(code) : code;
+    const warmStartBodies = this.movingSupport || this.restStartRigid
+      ? d.createComputePipeline({ label: 'warmStartBodies', layout: integrateLayout, compute: { module: d.createShaderModule({ code: this.movingSupport ? movingSupportWGSL(warmStartCode) : warmStartCode }), entryPoint: 'warmStartBodies' } })
       : make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
     const dualDirect = this.directDual ? d.createComputePipeline({ label: 'dualDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_DUAL_WGSL }), entryPoint: 'dualDirect' } }) : null;
