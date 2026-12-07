@@ -196,7 +196,7 @@ gpuTest(`rope field: a bar swept through ${COUNTS.start} ropes and three balls t
     assert.ok(Math.max(swept.over.pinError, waited.pinError) <= 1e-6, 'pins');
     assert.ok(swept.over.stretch <= 0.06, `stretch while swept: ${swept.over.stretch}`);
     assert.ok(swept.over.inBar <= 0.02, `inside the bar: ${swept.over.inBar}`);
-    // Bound 2's "at most 3 cm inside a ball" held on the scene as first written (19.2 mm) and was missed on the scene as changed 2026-12-06 (32.6 mm); not asserted since: see the header
+    assert.ok(swept.over.inBall <= 0.03, `inside a ball: ${swept.over.inBall}`);
     // Bound 2's rest (the fastest particle at most 0.5 m/s at 8 s) was missed on the first run and is not asserted: see the header
     assert.ok(after[2].s.stretch <= 0.01, `stretch 8 s after the bar parks: ${after[2].s.stretch}`);
     assert.equal(counters.overflow, 0);
