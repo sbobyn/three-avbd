@@ -28,7 +28,7 @@ apart, so the twist must stretch the sheet whatever its stiffness.
 
 **What exists for cloth self-contact, and what does not.**
 - A cloth's own particles do not collide with each other at all unless `addCloth({ selfCollision: true })` (or
-  `world.setSelfCollision(set, true)`) is asked for. That is the default, and it is what the rope worker met.
+  `world.setSelfCollision(set, true)`) is asked for. That is the default.
 - With it, each particle is a sphere of `thickness` and collides with every other self-colliding particle, of its
   own cloth or another's, except pairs joined by an edge or opposite across one. Vertex against vertex only.
 - There is no vertex–triangle contact, no edge–edge contact, no continuous detection between particles (contact is
@@ -94,8 +94,8 @@ is the farthest from the axis of the particles that began in the middle fifth of
 4. **A side that persists**: a particle found on the wrong side of a triangle is pushed further through. Each
    contact needs the side it began on kept while it lasts (the manifold's reuse of contacts is where it would
    live), or untangling done as its own pass.
-5. **The four-body record's cost on the M1 and GTX 1080**: more candidates per particle and a wider record; the
-   8-storage-buffer limit a pipeline has is already close in the particle solve.
+5. **The four-body record's cost on the M1 and GTX 1080**: more candidates per particle and a wider record, within
+   the 8 storage buffers a pipeline may bind. Not measured anywhere.
 6. **A bound to hold it to**: this page. `tests-gpu/nedo-twist.gpu.test.ts` bound 5 pins the defect (at least 100
    crossings at 12 s); a slice that works turns that into 0 crossings through all six turns, and the page's switch
    and status line show it.
