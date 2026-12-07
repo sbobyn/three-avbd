@@ -2,7 +2,7 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
-## 2026-12-06 — `ccdDynamic` (opt-in beside `ccd`): two dynamic bodies closing fast get `ccd`'s speculative contact; a brick at 2–30 m/s stops at 10–14 mm where it was first seen up to 472 mm deep; the Pyramid with `stickByForce` throws a brick in 0 of 20 runs (14 without, 13 with `ccd` alone); the Bridge is not helped (5 of 5); its cost is not measured (the A/A control was 6–12% apart under shared load; indicative +17–29% a step on the Box Pile, +30–47% on the ragdoll pile, over `ccd` at the same speed) (STE-3760)
+## 2026-12-06 — `ccdDynamic` (opt-in beside `ccd`): two dynamic bodies closing fast get `ccd`'s speculative contact; a brick at 2–30 m/s stops at 10–14 mm where it was first seen up to 472 mm deep; the Pyramid with `stickByForce` throws a brick in 0 of 20 runs (14 without, 13 with `ccd` alone); the Bridge is not helped (5 of 5); its cost is not measured (the A/A control was 4–12% apart under shared load in three attempts; indicative +0–29% a step on the Box Pile, +30–47% on the ragdoll pile, over `ccd` at the same speed) (STE-3760)
 
 Source: `main` at `5160081` plus the `ste-3760-ccd-dynamic` branch:
 [`wgsl-ccd-dynamic.ts`](../src/avbd3d/gpu/wgsl-ccd-dynamic.ts), `GpuSolverOptions` and `WorldOptions` `ccdDynamic`.
@@ -135,11 +135,13 @@ having one 100-step move of 0.119 mm. The prediction said "5 of 5, as without `c
 misquoted the earlier record, which is 4 of 5. The tables are held as before.
 
 **Cost: not measured.** `cost` times the Box Pile (4k, steps 1–300) and the page's ragdoll pile (steps 1–600), 8
-repetitions an arm, medians of 7, with `ccd` at 1 m/s twice as the control. Two runs, at load 49 and 18 with other
-workers' jobs on the machine: the control differed by 12.4% and 10.0% on the Box Pile and 7.1% and 6.4% on the
-ragdolls, so by the rule no ratio counts and the predictions (Box Pile at most 1.10, ragdolls at most 1.25) are
-neither held nor missed. Indicative only: the option over `ccd` at the same speed 1.29 and 1.17 on the Box Pile, 1.47
-and 1.30 on the ragdolls. The counts above are exact and are the better guide: the ragdoll pile carries 49% more
+repetitions an arm, medians of 7, with `ccd` at 1 m/s twice as the control. Three attempts (corrected 2026-12-06:
+this said "two runs" before the third). Two at load 49 and 18 with other workers' jobs on the machine: the control
+differed by 12.4% and 10.0% on the Box Pile and 7.1% and 6.4% on the ragdolls. A third under the lead's rule (no run
+above load 10) started at load 8.0 and ended at 59.6 and 30.7, the control 3.9% and 5.4% apart: discarded. No quiet
+window came in the hour after (load 13–130). By the rule no ratio counts and the predictions (Box Pile at most 1.10,
+ragdolls at most 1.25) are neither held nor missed. Indicative only: the option over `ccd` at the same speed 1.29,
+1.17 and (the discarded attempt) 1.00 on the Box Pile, 1.47, 1.30 and 1.38 on the ragdolls. The counts above are exact and are the better guide: the ragdoll pile carries 49% more
 manifolds and 9 colours for 5; the Box Pile 10.7% more points and 8 colours for 7.
 
 **Follow-up, same day (the lead's questions; `scripts/dynamic-landings.ts energy` and `bridge-cause`, predictions
