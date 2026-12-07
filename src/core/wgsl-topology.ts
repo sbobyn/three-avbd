@@ -353,9 +353,20 @@ fn colorMark(@builtin(global_invocation_id) gid: vec3u) {
 
 // 3. Jones-Plassmann round: a pending body beating all pending neighbours takes the smallest
 // colour its settled neighbours leave free. Winners are never adjacent.
+//
+// A body that beat them and found no colour under the cap is SEARCHED: later rounds of the step
+// copy it through. Searching again gave the same answer every round (a body touching hundreds
+// of others walked its list twice a round for it: Brick Ring's ball, 12 ms a step,
+// docs/FINDINGS.md 2026-12-06): the neighbours it beats stay pending while it does, and a
+// settled body keeps its colour through the rounds, so nothing it reads changes. The bit lives
+// in the body's colouring state word, beside PENDING; colorCompact and colorMark write the word
+// afresh each step and colorCount stores the colour and PENDING alone, so it never leaves the
+// rounds.
+const SEARCHED = 512u;
+
 fn round(b: u32, src: u32, dst: u32) {
   let s = state(src, b);
-  if ((s & PENDING) == 0u) { atomicStore(&color[dst + b], s); return; }
+  if ((s & (PENDING | SEARCHED)) != PENDING) { atomicStore(&color[dst + b], s); return; }
   var isMax = true;
   for (var e = atomicLoad(&adj[b]); e < atomicLoad(&adj[b + 1u]) && isMax; e++) {
     let j = neighbour(b, e);
@@ -365,7 +376,7 @@ fn round(b: u32, src: u32, dst: u32) {
     // No colour left below the cap: take the last one but stay pending, so the clash is
     // counted and the host grows the cap (committing it hid clashes between neighbours)
     let free = smallestFree(b, src, true);
-    atomicStore(&color[dst + b], select(free, (params.colorCap - 1u) | PENDING, free >= params.colorCap));
+    atomicStore(&color[dst + b], select(free, (params.colorCap - 1u) | PENDING | SEARCHED, free >= params.colorCap));
   } else { atomicStore(&color[dst + b], s); }
 }
 
