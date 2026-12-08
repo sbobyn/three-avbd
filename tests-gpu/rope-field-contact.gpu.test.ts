@@ -34,6 +34,9 @@
 // C4. The ropes C3 held for (radius 25 mm, contact on: the page's "thick ropes" switch) at every preset, 2.5 s with
 //     the bar sweeping and two balls: every particle finite and no overflow.
 //
+// Re-run on the scene as it is now (balls at 6 m/s, 2026-12-08): C1 held (4.32 to 4.52%); C2 missed again, 3,801
+// crossings on against 3,707 off (103%); C3 held, 0 against 3,335; C4 and C5 held.
+//
 // C4's first run, 2026-12-06: held at every preset (overflow 0, finite). It is weak for the largest counts: after
 // 2.5 s the bar has only reached the edge of 4,096 ropes (434 pairs there against 4,577 at 256 ropes).
 //

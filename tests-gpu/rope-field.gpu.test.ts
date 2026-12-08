@@ -33,20 +33,20 @@
 //    it is a gap in the public API for ropes and hair, reported in the PR and in the rods design's decisions.
 // 3. Held: 3.00% at most, none lost, no overflow, 3 colours.
 //
-// The scene changed, 2026-12-06 (STE-3657's follow-up; examples/rope-field-scene.ts): the bar turns and parks
-// 1.5 m outside the field instead of 0.6 m (so a crossing takes 4.88 s at 256 ropes, not 2.99 s), balls are
-// removed 4 s after their throw and the ground is wider. This file is unchanged but for this note: the bounds
-// stay as stated above, the results above are the old scene's, and the ropes here are still undamped (the
-// build's default). Re-measured on the changed scene (2026-12-06, the file as committed at 1ac5553):
+// The scene changed, 2026-12-06 to 2026-12-08 (STE-3657's follow-up; examples/rope-field-scene.ts, whose header
+// gives the reasons): the bar turns and parks 1.5 m outside the field instead of 0.6 m (so a crossing takes
+// 4.88 s at 256 ropes, not 2.99 s), balls are removed 4 s after their throw, the ground is wider, and balls are
+// thrown at 6 m/s instead of 7. This file is unchanged but for this note: every bound and assertion stays as
+// stated above, the results above are the old scene's, and the ropes here are still undamped (the build's
+// default). With the bar's longer path alone and balls still at 7 m/s, the ball bound was missed (32.6 mm: the
+// third ball met untouched rope at full speed); the ball speed is the scene's fix for that. Re-measured on the
+// scene as it is now (2026-12-08):
 // 1. Held, the same values (the bar and balls play no part).
-// 2. Stretch at most 4.59% while swept: held. No particle inside the bar (7.4 mm outside at nearest): held. None
-//    lost: held. Stretch 0.62% at 8 s: held. **Inside a ball: missed, 32.6 mm against 3 cm** (19.2 mm on the old
-//    scene). The solver is the same; the crossing is longer, so the balls meet ropes the bar has already
-//    gathered. The bound stays stated and is no longer asserted on this scene (the depth is still printed).
-//    "Comes to rest" (not asserted since its first miss): 3.72, 3.37 and 3.08 m/s at 2, 4 and 8 s, missed as
-//    before; undamped ropes do not come to rest wherever the bar parks. With `damping: 1` they do: 0.028 m/s at
-//    8 s (tests-gpu/particle-damping.gpu.test.ts 5c).
-// 3. Held: 3.45% at most (3.00% on the old scene), none lost, no overflow, 3 colours.
+// 2. Held: stretch at most 4.32% while swept; no particle inside the bar (7.1 mm outside at nearest); 23.9 mm
+//    inside a ball at most; none lost; stretch 0.67% at 8 s. "Comes to rest" (not asserted since its first
+//    miss): 4.09, 3.37 and 3.05 m/s at 2, 4 and 8 s, missed as before; undamped ropes do not come to rest
+//    wherever the bar parks. With `damping: 1` they do: 0.028 m/s at 8 s (tests-gpu/particle-damping.gpu.test.ts 5c).
+// 3. Held: none lost, no overflow, 3 colours.
 
 import assert from 'node:assert/strict';
 import { BALL, BAR, buildRopeField, COUNTS, crossingSeconds, FIELD, particleAt, pinAt, PRESETS, ROPE, ROPE_LENGTH, ROPE_PARTICLES, type RopeField, worldOptions } from '../examples/rope-field-scene.ts';
