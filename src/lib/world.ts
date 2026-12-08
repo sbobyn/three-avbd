@@ -419,6 +419,15 @@ export interface WorldOptions {
    */
   ccdCapsuleTouchingFirst?: boolean;
   /**
+   * Opt-in, default false (STE-3760, 2026-12-08; GpuSolverOptions.ccdInertOpenRows): with `ccd` on, a contact that `ccd`
+   * makes before two bodies touch (a speculative contact, open at the step's start) adds no stiffness while it has no
+   * force. Without it a heavy body falling fast onto a light one resting on the ground can leave bouncing (5.38 m/s
+   * where it leaves at 1.70 without `ccd`). What `ccd` stops still stops. No effect while `ccd` is off (the solve
+   * module is the variant's text, and computes what it did). Not part of what a snapshot checks. Measured on an M4 Max only;
+   * docs/API.md "CCD: open rows without stiffness".
+   */
+  ccdInertOpenRows?: boolean;
+  /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
    * contact margin (0.01 m, half a 1 cm cloth particle): a rigid body on cloth then sits on the particles instead
@@ -1958,6 +1967,7 @@ export class World {
       ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
       ...(options.ccdDynamic ? { ccdDynamic: true } : {}),
       ...(options.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
+      ...(options.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -2113,6 +2123,7 @@ export class World {
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new TypeError(`World.create: ccdTurnCompounds must be true or false, not ${String(options.ccdTurnCompounds)}`);
     if (options.ccdDynamic !== undefined && typeof options.ccdDynamic !== 'boolean') throw new TypeError(`World.create: ccdDynamic must be true or false, not ${String(options.ccdDynamic)}`);
     if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new TypeError(`World.create: ccdCapsuleTouchingFirst must be true or false, not ${String(options.ccdCapsuleTouchingFirst)}`);
+    if (options.ccdInertOpenRows !== undefined && typeof options.ccdInertOpenRows !== 'boolean') throw new TypeError(`World.create: ccdInertOpenRows must be true or false, not ${String(options.ccdInertOpenRows)}`);
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);
