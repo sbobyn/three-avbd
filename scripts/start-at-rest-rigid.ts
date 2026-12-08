@@ -85,8 +85,13 @@
 //   R2 `rigid` with `support` is `support` bit for bit, and `support` is `off` bit for bit at 10 iterations (known:
 //      0.0856 m and 0.0003 m).
 //   So `startAtRest: 'rigid'` does not fix the rider; `startAtRestMovingSupport` and `startAtRest: false` do.
+// Outcomes of `riders` (first run, 2026-12-08):
+//   R1 held: `rigid` equals `on` bit for bit in all four cells. Sine, 10 iterations: 1.5618 m (worst at step 141);
+//      gentle, 10: 1.6464 m (step 188). At 40 iterations every arm is 0.0087 m (sine) and 0.0000 m (gentle).
+//   R2 held: `rigid` with `support` equals `support`, and `support` equals `off`, bit for bit in all four cells. Sine,
+//      10: 0.0856 m (step 222); gentle, 10: 0.0003 m.
 //
-// Outcomes: docs/FINDINGS.md 2026-12-06 "`startAtRest` on rigid bodies". Predictions stay as written.
+// Outcomes: docs/FINDINGS.md 2026-12-08 "`startAtRest` on rigid bodies". Predictions stay as written.
 
 import { brickRing } from '../src/avbd3d/bench-scenes.ts';
 import { B_SIZE, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';

@@ -2,6 +2,90 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — `startAtRest` on rigid bodies: the only rigid case found that it gets wrong is the rider on a `moveTo` platform (1.56 m and 1.65 m behind at 10 iterations); `startAtRest: 'rigid'` does not change that, bit for bit; conveyors, turntables, pushers, carts, glides, slow pushes and a pendulum come out the same with it on or off (within 0.5 mm and 2%); what it was bought for still holds (the 40-course ring: 0 of 9,840 bricks down with it, 8,711 without). Recommendation: keep it, narrowed by `startAtRestMovingSupport`, as its own default change (STE-3773, measurement only, nothing flipped)
+
+Source: branch `ste-3773-start-at-rest-rigid` from `main` at `615bfc6` (merged up to `a420556`, no conflicts).
+`scripts/start-at-rest-rigid.ts`, parts `wrong`, `bought` (2026-12-06) and `riders` (2026-12-08). Predictions are in
+its header, committed before each part's first run; outcomes are recorded under them, misses as missed. Headless Dawn
+on the **M4 Max only**, one run a row, other workers' GPU runs kept out by the shared lock. No timing was taken;
+nothing was viewed in a browser. Nothing says anything about the M1 or the GTX 1080.
+
+Arms: `on` (the default), `support` (`startAtRestMovingSupport: true`), `off` (`startAtRest: false`), and for the
+riders also `rigid` (World `startAtRest: 'rigid'`, #404) and `rigid` with `support`.
+
+**Where it might be wrong, and what it does there** (`wrong`: World, dt 1/60, 10 iterations, a 0.3 m box, μ 0.5,
+600 steps):
+
+| Case | `on` | `support` | `off` |
+|---|---|---|---|
+| Conveyor (a fixed slab given a velocity), 0.05 m/s: box speed over belt's | 100.0% | 100.0% | 100.0% |
+| Conveyor 0.5 m/s: behind belt × t | 24.272 mm | 23.753 mm | 23.753 mm |
+| Turntable 0.05 rad/s, box at 1 m: angle over ω t; radius at 600 | 101.9%; 1.005 m | 100.0%; 1.000 m | 100.0%; 1.000 m |
+| Turntable 0.5 rad/s | 99.5–99.6% | 99.5–99.6% | 99.5–99.6% |
+| Pusher (`moveTo`) at 0.05 / 0.5 m/s: travel; deepest inside | 98.0 / 99.8%; 9.98–9.99 mm | the same | the same |
+| Cart (dynamic slab and box, both moving) 0.05 / 0.5 m/s: slip; slab speed kept | 0.000 mm; 100.0% | the same | the same |
+| Glide on a frictionless floor, 0.02–0.2 m/s: speed kept | 100.0% | 100.0% | 100.0% |
+| Slow push on μ 0.5 at 0.02 / 0.05 / 0.09 / 0.11 / 0.2 m/s: stop distance | 0.005 / 0.002 / 0.057 / 0.157 / 2.223 mm | within 0.001 mm | within 0.001 mm |
+| Pendulum (ball joint, 1 m) from 0.02 / 0.3 rad: amplitude kept over 10 s | 48.2 / 47.1% | — | 48.2 / 47.1% |
+
+- The conveyor and turntable are carried with the rule on, against my predictions (W1, W2 missed): a fixed body
+  given a velocity once keeps it in its record, so the box's contact sees a moving partner from the first iteration
+  and the rest start costs at most half a millimetre at 0.5 m/s and 0.5% of the angle at 0.05 rad/s.
+- The pendulum loses half its swing in 10 s in both arms, the same figures (W7 missed): that damping is the joint's,
+  not the rule's.
+- Everything else was predicted (W3–W6).
+
+**The rider** (`riders`: the platform of `scripts/friction-reset-default.ts`, moved by `moveTo` before each step, dt
+1/30, μ 0.5, 300 steps; largest gap from the Coulomb block):
+
+| Drive, iterations | `on` | `rigid` | `support` | `rigid` + `support` | `off` |
+|---|---|---|---|---|---|
+| Sine (reverses), 10 | 1.5618 m (step 141) | 1.5618 m | 0.0856 m (step 222) | 0.0856 m | 0.0856 m |
+| Gentle (never over μg), 10 | 1.6464 m (step 188) | 1.6464 m | 0.0003 m | 0.0003 m | 0.0003 m |
+| Sine, 40 | 0.0087 m | 0.0087 m | 0.0087 m | 0.0087 m | 0.0087 m |
+| Gentle, 40 | 0.0000 m | 0.0000 m | 0.0000 m | 0.0000 m | 0.0000 m |
+
+The body records at step 300 are bit-equal within each group in all four rows: `rigid` = `on`, and `rigid` +
+`support` = `support` = `off` (R1, R2 held). `'rigid'` only changes the slow test for particles, and a rider is a
+rigid body, so it cannot help here; `startAtRestMovingSupport` is what fixes it.
+
+**What it was bought for** (`bought`; Stage 8m, 2026-09-24: tall 4-iteration brick walls buckled because a resting
+stack never corrects the extrapolated guess):
+
+| Scene | `on` | `off` |
+|---|---|---|
+| 40-course ring at radius 40 (9,840 bricks), 4 iterations: bricks down at 600 / 1,200 / 1,800 | 0 / 0 / 0 | 6,142 / 8,711 / 8,711 |
+| Stack, Stack Ratio, Pyramid (playground settings): largest move over 300–900 | 21.5 / 0.68 / 37.7 mm | 28.1 / 0.73 / 61.0 mm |
+| Pile of 64 boxes with `sleep: true`: every box asleep by | step 90 | step 90 |
+
+The ring is still the reason for the rule; the stacks move a little less with it; sleep does not need it (Y3
+missed: I predicted later or never without it).
+
+**Recommendation: keep, narrow, do not drop.**
+- Dropping it (`startAtRest: false` for everything) loses the 40-course ring outright, which is what Stage 8m bought.
+- The rigid case it gets wrong is a body on a fixed body moved by `moveTo`, and `startAtRestMovingSupport` already
+  fixes exactly that: its records equal `off`'s, and the ring is byte-identical with it on (FINDINGS 2026-12-05,
+  1.004× a step on the 110k ring). So the narrowing is that option as the default, in its own revertable commit (the
+  way back: `startAtRestMovingSupport: false`). It composes with `'rigid'`, which is the particle half of STE-3773.
+- Not narrowed further: no other rigid case here shows the rule costing more than half a millimetre or 2%.
+
+**What a World default of `startAtRestMovingSupport: true` would touch.** Not made here. Found by running both
+suites once with the World's default switched in the working tree (`src/lib/world.ts`, the
+`options.startAtRestMovingSupport` line; reverted, never committed; 2026-12-08, headless Dawn, M4 Max):
+- **CPU suite: 34 of 1,516 tests fail, all of one kind**: every World compiles the `warmStartBodies` variant, so
+  every test that pins a default World's module texts, fingerprints or module counts moves. By file: `aero`,
+  `bending`, `body-frame-inertia-variant`, `capsule-variant`, `clash-parallel-variant`, `cloth-strain-limit`,
+  `cloth-tethers`, `heightfield`, `hinge-servo`, `joint-pull`, `mesh-variant`, `moving-support-variant`,
+  `position-precision-variant`, `rayleigh-damping`, `rest-start-variant`, `self-collision`, `tet-damping-variant`
+  (1 each); `sleeping-gpu-host`, `speculative-variant`, `world-hinge`, `world-particles` (2 each);
+  `stability-variant`, `strain-limit`, `world-swing-twist` (3 each).
+- **GPU suite: 1 of 989 fails** (988 pass, 0 skipped): `moving-support.gpu.test.ts` "the probe sees a moving fixed
+  partner on every step it moves", whose option-off arm is a World without the option and expects a rest start. No
+  behaviour bound anywhere else moved.
+- Unchanged by a World default: `GpuSolver3D` and `gpuParams3D` (the bench scenes and the ring use them directly),
+  and `tests-gpu/start-at-rest.gpu.test.ts` and `tests/comparison-start-at-rest.test.ts`, which pin the rule itself
+  on; those two would move only if the rule were dropped.
+
 ## 2026-12-06 — NeDO twisting cloth: the cloth passes through itself. With `selfCollision` (vertex against vertex, the only cloth self-contact there is) a sheet wrung between two turning rows winds into a rope and no edge pierces it for the first 2 of 6 turns; then its edges are stretched past twice their length, the particle spheres stop covering it, and 4,571 edges end up through its triangles. Without `selfCollision` it goes through itself within half a turn. 600 Hz, 20 iterations and a stiffer cloth do not help (STE-3691, a page, no library change; what a self-contact slice needs is at the end)
 
 Source: branch `ste-3691-nedo-twist` from `main` at `9272d6b`. Scene `examples/nedo-twist-scene.ts` (page
