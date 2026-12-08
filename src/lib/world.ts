@@ -219,6 +219,13 @@ export interface WorldOptions {
    */
   frictionPenaltyReset?: boolean;
   /**
+   * Opt-in, default false (STE-3763, 2026-12-06; absent or false: the World compiles exactly what it did). A friction
+   * row whose force the cone clamps is made no stiffer than μ × its normal row (GpuSolverOptions.frictionPenaltyCap):
+   * the slide and rider gains of `frictionPenaltyReset` without the bricks it throws out of walls hit by a ball. Not
+   * together with `frictionPenaltyReset`. Measured on an M4 Max only; docs/API.md "Friction penalty cap".
+   */
+  frictionPenaltyCap?: boolean;
+  /**
    * Opt-in, default false (STE-3764, 2026-12-05; absent or false: the World compiles exactly what it did). A contact
    * whose friction was at its limit in the last step was sliding, so it gives up the anchors of where it rested
    * (GpuSolverOptions.releaseSlidingAnchors). Without it, a box pushed from rest that slides at the limit from its first
@@ -1949,6 +1956,7 @@ export class World {
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.exactSpin ? { exactSpin: true } : {}),
       ...(options.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}),
+      ...(options.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}),
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(options.stickByForce ? { stickByForce: true } : {}),
       ...(options.stickSlipLimit !== undefined ? { stickSlipLimit: options.stickSlipLimit } : {}),
@@ -2102,6 +2110,8 @@ export class World {
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
     if (options.frictionPenaltyReset !== undefined && typeof options.frictionPenaltyReset !== 'boolean') throw new TypeError(`World.create: frictionPenaltyReset must be true or false, not ${String(options.frictionPenaltyReset)}`);
+    if (options.frictionPenaltyCap !== undefined && typeof options.frictionPenaltyCap !== 'boolean') throw new TypeError(`World.create: frictionPenaltyCap must be true or false, not ${String(options.frictionPenaltyCap)}`);
+    if (options.frictionPenaltyCap && options.frictionPenaltyReset) throw new TypeError('World.create: frictionPenaltyCap and frictionPenaltyReset are one rule each for the same rows; choose one');
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new TypeError(`World.create: releaseSlidingAnchors must be true or false, not ${String(options.releaseSlidingAnchors)}`);
     if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new TypeError(`World.create: stickByForce must be true or false, not ${String(options.stickByForce)}`);
     if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
