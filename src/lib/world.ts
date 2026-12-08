@@ -256,12 +256,13 @@ export interface WorldOptions {
    */
   stickSlipLimit?: number;
   /**
-   * Opt-in, default false (STE-3761, 2026-12-05; absent or false: the World compiles exactly what it did). A body
-   * touching a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a
-   * turntable) is then never started at rest (GpuSolverOptions.startAtRestMovingSupport). Without it a body riding a
-   * platform that turns back can be left behind: slower than 0.1 m/s where the platform turns, it keeps its speed while
-   * the platform turns away (docs/FINDINGS.md "A rider left behind on a reversing platform"). It changes nothing when
-   * `world.solver.params.startAtRest` is off. Measured on an M4 Max only; docs/API.md under `moveTo`.
+   * Default true since 2026-12-08 (STE-3773, default change; it was opt-in from 2026-12-05, STE-3761). A body touching
+   * a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a turntable)
+   * is never started at rest (GpuSolverOptions.startAtRestMovingSupport, whose own default stays false). Without it a
+   * body riding a platform that turns back can be left behind: slower than 0.1 m/s where the platform turns, it keeps
+   * its speed while the platform turns away (docs/FINDINGS.md "A rider left behind on a reversing platform": 1.56 m
+   * behind at 10 iterations, 0.086 m with it). `false` compiles exactly what the World did before 2026-12-08. It changes
+   * nothing when `world.solver.params.startAtRest` is off. Measured on an M4 Max only; docs/API.md under `moveTo`.
    */
   startAtRestMovingSupport?: boolean;
   /**
@@ -1960,7 +1961,8 @@ export class World {
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(options.stickByForce ? { stickByForce: true } : {}),
       ...(options.stickSlipLimit !== undefined ? { stickSlipLimit: options.stickSlipLimit } : {}),
-      ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
+      // On unless asked off (default since 2026-12-08, STE-3773; `false` restores what the World compiled before)
+      ...(options.startAtRestMovingSupport !== false ? { startAtRestMovingSupport: true } : {}),
       ...(options.startAtRest === 'rigid' ? { startAtRestRigidOnly: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
