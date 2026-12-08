@@ -263,6 +263,9 @@ range does not certify later versions.
 
 ## Capability summary
 
+The last three rows were updated on 2026-12-08: the features they listed as unavailable shipped in
+`0.4.0-rc.1` (2026-12-04; [CHANGELOG.md](../CHANGELOG.md)). The other rows are as written.
+
 | Capability | 0.4.0 |
 |---|---|
 | GPU boxes/spheres, fixed/ball joints, springs, forces/impulses | Supported; discrete collision |
@@ -276,13 +279,13 @@ range does not certify later versions.
 | Static triangle CPU rays and sphere/capsule queries | Copied immutable geometry, independent of the GPU World |
 | SDF non-convex collisions | Experimental; adaptive-storage Worlds only |
 | Native standard sensors | Current source; discrete box/sphere/native-hull overlaps, async events; lifetime standard-backend lock |
-| Capsule bodies, compounds, solver mesh/heightfield | Unavailable |
-| Sleeping, CCD, hinge/prismatic joints, motors, restitution | Unavailable |
-| Save/restore, cross-device deterministic replay, CPU fallback | Unavailable |
+| Capsule bodies, compounds, solver mesh/heightfield | Supported since `0.4.0-rc.1` (`addCapsule`, `addCompound`, `addStaticMesh`, `addHeightfield`) |
+| Sleeping, CCD, hinge joints with limits and motors | Supported since `0.4.0-rc.1`; sleeping (`sleep`) and CCD (`ccd`) are opt-in. Prismatic joints and restitution are unavailable |
+| Save/restore, scene loading | Supported since `0.4.0-rc.1` (`world.save`/`restore`; `World.load`/`describe`); SDF collisions are not saved. Cross-device deterministic replay and a CPU fallback are unavailable |
 
 ## Known limitations
 
-- **No sleeping.** Every enabled body is solved every step. On the valid settled piles,
+- **No sleeping by default.** Without the opt-in `sleep` (since `0.4.0-rc.1`), every enabled body is solved every step. On the valid settled piles,
   three-avbd settles more slowly than Rapier. Its 10k-body pile was still moving at the end of the
   600-step window. In the browser side by side, the 1k pile was still moving at 10 s while
   Rapier's was at rest ([COMPARISON.md](COMPARISON.md#3-performance)).
@@ -292,8 +295,8 @@ range does not certify later versions.
   a few pairs stay up to about 0.1 m deep; Rapier's 10k pile is fully at rest. Worst transient
   depths during the drop are larger than Rapier's ([COMPARISON.md](COMPARISON.md#3-performance)).
 - **Resting depth at the default margin** is about 1 cm. See the margin above.
-- **Discrete collision only.** Fast bodies can tunnel. Use smaller `dt`, and CPU sweeps against
-  static geometry.
+- **Discrete collision by default.** Fast bodies can tunnel. Turn on the opt-in `ccd` (since
+  `0.4.0-rc.1`), use a smaller `dt`, or use CPU sweeps against static geometry.
 - **Observations are asynchronous.** Poses, events and rays arrive a frame or two later. There is
   no synchronous query against GPU bodies.
 - **Event history is bounded and lossy** under overflow (counters above).

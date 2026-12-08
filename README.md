@@ -4,8 +4,9 @@
 
 GPU rigid-body physics for Three.js, implemented in TypeScript and WebGPU using
 [Augmented Vertex Block Descent](https://graphics.cs.utah.edu/research/projects/avbd/).
-For developers building scenes with boxes, spheres, convex hulls, friction, joints and
-breakable structures; experimental non-convex SDF collisions are also available.
+For developers building scenes with boxes, spheres, capsules, convex hulls, compounds, static
+triangle meshes and heightfields, friction, joints and breakable structures, plus particles, cloth
+and soft bodies; experimental non-convex SDF collisions are also available.
 
 ![Basic example: box pyramid, falling spheres, convex rocks and a suspended chain, captured locally November 7](docs/media/basic-20261107.png)
 
@@ -30,8 +31,9 @@ compute solver. Hull collisions need additional device limits; optional subgroup
 have fallbacks. [Device limits and configuration](docs/USER_GUIDE.md#physics-concepts-and-configuration).
 
 The library is available for bounded developer review. Large-scene quality/performance,
-M1/GTX 1080 targets and release qualification remain open. No CCD, native sleeping or
-cross-device bitwise determinism is promised. SDF APIs are experimental.
+M1/GTX 1080 targets and release qualification remain open. Continuous collision (`ccd`) and
+island sleeping (`sleep`) are opt-in and measured on an M4 Max only; restitution is not supported,
+and cross-device bitwise determinism is not promised. SDF APIs are experimental.
 
 ## Get and run the demos
 

@@ -16,7 +16,8 @@ from 0.3.
 ## three-avbd or Rapier?
 
 **[three-avbd vs Rapier](COMPARISON.md)**: features side by side, the measurements so far,
-the cons and how to shrink each one today. In short, why three-avbd (M4 Max, sources in that page):
+the cons and how to shrink each one today. In short, why three-avbd (M4 Max, sources in that page;
+the Rapier timings are the 2026-11-01 baseline, measured before 0.4.0-rc.1):
 
 - **Scale.** A 110,000-brick ring steps in 9.3 ms headless (10.4 ms in Chrome), 4 iterations. On a 9,132-body ring,
  Rapier 0.21 took 67 ms a step and three-avbd 2.1 ms (serialized, 4 iterations each; neither met
@@ -27,9 +28,10 @@ the cons and how to shrink each one today. In short, why three-avbd (M4 Max, sou
 - **Churn without allocation.** Fixed-storage body pools acquire, release and step with no new GPU
  buffers or pipelines.
 
-Where Rapier is better: small scenes (at 1,000 resting boxes it was slightly faster per step and rested tighter), sleeping,
-CCD, more joint types and shapes, character and vehicle controllers, synchronous queries,
-cross-machine determinism, and it runs without WebGPU.
+Where Rapier is better: small scenes (at 1,000 resting boxes it was slightly faster per step and rested tighter),
+restitution, more joint types (prismatic, generic) and shapes (cylinder, cone, rounded), character and
+vehicle controllers, synchronous queries, cross-machine determinism, mature sleeping and CCD (three-avbd
+has both since 0.4.0-rc.1, opt-in and checked on an M4 Max only: `sleep`, `ccd`), and it runs without WebGPU.
 
 ## Experimental SDF collisions (new in 0.4)
 
@@ -149,6 +151,11 @@ await world.read();
  layout of its body, joint and contact buffers and counters, for your own compute passes and
  readbacks. `appendJoints` takes each joint's own break threshold, rest rotation, yield and bend
  limit. (0.3 grew the joint record to 40 floats: stride by `JOINT_FLOATS`.)
+- **New in 0.4.0-rc.1** (details in the [CHANGELOG](../CHANGELOG.md)): `addCapsule`, `addCompound({ parts })`,
+ `addStaticMesh(geometry)` and `addHeightfield(...)`; hinge joints with limits and motors, swing-twist
+ limits and `addWorldJoint`; sensors (`sensor: true`); particles, cloth and soft bodies (`addParticles`,
+ `addCloth`, `addTets`); opt-in island sleeping (`sleep`) and continuous collision (`ccd`);
+ `world.save()` / `restore()` snapshots; and scene files (`World.load(spec)`, `world.describe()`).
 
 The design and what's planned: [docs/API.md](API.md). Runnable examples are indexed at
 `/examples/index.html` (`pnpm dev`, then
@@ -183,8 +190,8 @@ unsupported for per-body scaling. Standard and experimental SDF paths have bound
 checks; no M1/GTX1080 or performance claim follows.
 
 This is current source, not registry0.3.0. Rebuild/repack deliberately using the setup recipe
-before trying it in your own consumer. Restitution, sleeping and CCD remain separate
-unsupported features. [API and data flow](API.md#per-body-gravity-scale).
+before trying it in your own consumer. Restitution is not supported; sleeping (`sleep`) and continuous
+collision (`ccd`) are separate opt-in World options. [API and data flow](API.md#per-body-gravity-scale).
 
 ## Per-body velocity damping
 
@@ -360,9 +367,12 @@ CPU static queries are a separate service, not live solver-body collision querie
 Destroy a world when your app retires it (`world.destroy()`); dispose your renderer/materials
 according to Three.js ownership. GPU device loss requires recreating app-owned GPU resources.
 
-There is no CCD or sleeping comparable to mature CPU engines; small fast bodies can tunnel.
-Cross-device bitwise determinism is not promised. The SDF interface is experimental, fixed
-storage pools use standard collisions, and a convex hull is not an arbitrary concave mesh.
+Continuous collision (`ccd: true`) and island sleeping (`sleep: true`) are opt-in, off by default and
+newer than a mature CPU engine's (measured on an M4 Max only); without `ccd`, small fast bodies can tunnel.
+Restitution is not supported. Cross-device bitwise determinism is not promised. The SDF interface is
+experimental, fixed storage pools use standard collisions, and a dynamic convex hull is not an arbitrary
+concave mesh (concave static geometry: `addStaticMesh`, `addHeightfield`; a dynamic concave body:
+`addCompound` or SDF).
 See [API and architecture](API.md), [queries](QUERIES.md),
 [SDF contracts](SDF_WORLD.md) and [migration](RELEASE_0.4.md).
 
@@ -506,7 +516,8 @@ Support and limits:
 - Moving fixed, dynamic and sensor-sensor contacts use existing standard geometry.
   Fixed-fixed pairs and collision exclusions from connected joints/groups remain
   excluded. Sensors are discrete: detection precedes integration, so a fast body
-  or teleport can cross a zone without an event. There is no CCD.
+  or teleport can cross a zone without an event. No sensor-crossing guarantee is
+  documented for the opt-in `ccd`.
 - First use lazily creates owned native pipelines. That World keeps fresh detection
   and refuses all non-null collision backends for its lifetime, even after every
   sensor is off/removed. Use a separate/recreated World for SDF. SDF/custom/preparing
@@ -517,8 +528,8 @@ Support and limits:
   M4 Max fixtures are evidence, not other-device or broad physical qualification.
 
 On teardown, call `unsubscribe()` and destroy your owned World; continue disposing
-your own renderer/meshes as in the consumer. State is transient and does not become
-a snapshot/save file. [API and source-qualified evidence](API.md#public-native-sensors).
+your own renderer/meshes as in the consumer. Nothing is saved unless you call
+`world.save()`, which snapshots a World with sensors as well (SDF collisions are refused). [API and source-qualified evidence](API.md#public-native-sensors).
 
 ## World-point pendulum study — about 20 minutes
 
@@ -558,5 +569,5 @@ The policy is explicit: omitted/`'legacy'` retains the old solver's startup comp
 error decay. Only the explicit opt-in was qualified against the dated one-body 1 mm fixture;
 changing loads, timestep, iterations, collisions or adding constraints is a new experiment.
 The app loop's capped delta/catch-up can drop time (`world.droppedTime`); use direct `step()` for a
-fixed count offline. There is no world snapshot or resumable/reproducible bake implied here.
+fixed count offline. This study does not use `world.save()`; no resumable or reproducible bake is implied here.
 See [API limits and metadata migration](API.md#world-point-ball-joints-current-source-2026-11-11-utc).

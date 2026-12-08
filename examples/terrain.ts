@@ -222,7 +222,7 @@ try {
       if (run.scene.remaining > 0) {
         for (const body of run.scene.fill(CHUNK)) (body.shape === 'sphere' ? run.spheres : run.capsules).setColor(body, PALETTE[(body.index * 2654435761 >>> 0) % PALETTE.length]);
         if (run.scene.remaining === 0) {
-          caption.textContent = 'The first step builds its shaders and buffers and can take a second. Frame time includes drawing the 524,288-triangle ground. The public World API has no GPU step timer, so the step cost is shown as steps per second and simulation speed (steps × dt ÷ time); update() CPU is encoding and submitting only. Boxes and hulls do not collide with heightfields yet, so the pour is spheres and capsules.';
+          caption.textContent = 'The first step builds its shaders and buffers and can take a second. Frame time includes drawing the 524,288-triangle ground. The public World API has no GPU step timer, so the step cost is shown as steps per second and simulation speed (steps × dt ÷ time); update() CPU is encoding and submitting only. The pour is spheres and capsules; boxes and hulls collide with heightfields too, but this page does not pour them.';
           run.window = { start: now, frames: 0, steps: 0, cpu: 0 };
         }
       } else {
