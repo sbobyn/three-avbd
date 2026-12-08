@@ -111,6 +111,18 @@
 //            1-15, inert and plain.
 //            Predicted: P1 (50%) it is `trace2`'s phase-3 path, smaller: in the step A meets B, B is lifted past the
 //            floor's contact range (the B-floor manifold absent the step after), and the depth is made in that step.
+//
+// Added 2026-12-08 after `ensemble`'s ragdoll pile (DIFFERENT, inert's median fastest 0.70 m/s against plain's
+// 0.18-0.49) and before its run. `inert` tests c0x > margin, which is any row whose anchors are apart at the step's
+// start, not only the rows `ccd` padded: a padded open row stores (gap + margin) / (1 − α) (α 0.99: over 1 m), an
+// ordinary one gap + margin (wgsl-collision.ts makeContacts and the reuse path).
+//   openrows the ragdoll pile page (ccd: true) and Jointed Drop (34k) (ccd at 4.8 m/s), plain, one run, 600 steps, read
+//            every 10th step in 1-100 and 501-600: rows (points) open at the step's start, split into padded
+//            (c0x·(1 − α) > margin) and ordinary (margin < c0x, c0x·(1 − α) ≤ margin), and of each how many end
+//            the step with λn = 0, and how many of the ordinary ones are between two dynamic bodies.
+//            Predicted: Q1 (60%) in the ragdoll pile over 501-600 ordinary open rows outnumber padded ones by over
+//            10×, and over half of the ordinary ones end with λn = 0 (late in the pile `inert` acts mostly on rows
+//            `ccd` did not pad). Q2 (55%) the same holds in Jointed Drop over 501-600.
 
 import { execSync } from 'node:child_process';
 import { World, type Body, type WorldOptions } from '../src/lib/index.ts';
@@ -466,6 +478,45 @@ if (parts.includes('trace2')) {
       console.log(`    ${k} | ${f(A.velocity[1], 2)} | ${f(B.velocity[1], 2)} | ${f((rest - B.position[1]) * 1000)} | ${pr(A, B)} | ${pr(B, F)} | ${pr(A, F)}`);
     }
     w.destroy();
+  }
+}
+
+if (parts.includes('openrows')) {
+  console.log(`\n### openrows: rows open at the step's start, padded and ordinary, plain (${load()})`);
+  const alpha = gpuParams3D().alpha, m32 = Math.fround(MARGIN);
+  type Run = { solver: { readBodies(): Promise<ArrayBuffer> }; step: () => void; destroy: () => void };
+  const jointed = (): Run => {
+    const scene = allScenes3D.find((x) => x.name === 'Jointed Drop (34k)')!;
+    const opts = scene.options ?? {};
+    const own = typeof scene.params === 'function' ? scene.params(opts) : scene.params;
+    const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}), ccdMinSpeed: 0.08 / DT };
+    const sim = createGpuSim3D(gpu, scene.name, params);
+    return { solver: sim.solver as never, step: () => { Object.assign(sim.params, params); sim.step(); }, destroy: () => sim.destroy() };
+  };
+  const ragdolls = async (): Promise<Run> => {
+    const count = RAGDOLL_COUNTS.start, world = await World.create({ device: gpu, ...ragdollOptions(ragdollLayout(count)), ccd: true } as WorldOptions);
+    buildRagdollPile(world, count);
+    return { solver: world.solver as never, step: () => world.step(), destroy: () => world.destroy() };
+  };
+  for (const [name, make] of [['ragdoll pile (the page)', ragdolls], ['Jointed Drop (34k)', jointed]] as [string, () => Promise<Run> | Run][]) {
+    variant = 'plain';
+    const r = await make();
+    const win = { early: { rows: 0, padded: 0, padded0: 0, ordinary: 0, ordinary0: 0, dynDyn: 0 }, late: { rows: 0, padded: 0, padded0: 0, ordinary: 0, ordinary0: 0, dynDyn: 0 } };
+    for (let n = 1; n <= 600; n++) {
+      r.step();
+      if (n % 10 !== 0 || (n > 100 && n <= 500)) continue;
+      const b = new Float32Array(await r.solver.readBodies());
+      const dyn = (i: number) => b[i * BODY_FLOATS + B_SIZE + 3] > 0;
+      const w = n <= 100 ? win.early : win.late;
+      for (const c of await rawContacts(r)) {
+        w.rows++;
+        if (!(c.c0x > m32)) continue;
+        if (c.c0x * (1 - alpha) > m32) { w.padded++; if (c.lam === 0) w.padded0++; }
+        else { w.ordinary++; if (c.lam === 0) w.ordinary0++; if (dyn(c.a) && dyn(c.b)) w.dynDyn++; }
+      }
+    }
+    r.destroy();
+    for (const [k, w] of Object.entries(win)) console.log(`  ${name}, steps ${k === 'early' ? '1-100' : '501-600'} (every 10th): rows ${w.rows}; open at the start: padded ${w.padded} (λn 0: ${w.padded0}), ordinary ${w.ordinary} (λn 0: ${w.ordinary0}; between two dynamic bodies ${w.dynDyn})`);
   }
 }
 
