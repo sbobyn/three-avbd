@@ -2,6 +2,54 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — NeDO-Web-Sim's squishy ball on our side: their mesh (1,331 vertices, 6,000 tets), rubber, 300 Hz and 5 iterations take 1.52 ms a step (p95 1.75) on the M4 Max, headless Dawn; at 5 iterations the ball lands 2 steps late and 11 mm into the plane, at 10 on time and 7 mm (STE-3774, a scene and a script, no library change)
+
+Source: branch `ste-3774-nedo-ball` (stacked on `ste-3774-nedo-meshes`, from `main` at `a420556`). Scene
+`examples/nedo-web-sim-ball-scene.ts` (page `examples/nedo-web-sim.html`, not checked in a browser), their mesh from the
+port `examples/nedo-web-sim-meshes.ts` (NeDO-Web-Sim v0.3.0, `444eb53`, Apache-2.0). Script
+`scripts/nedo-web-sim-ball.ts`; rows in `docs/measurements/nedo-web-sim-ball-2026-12-08.json`. Headless Dawn
+(node 25.2.1, `webgpu` 0.6.1) on the **M4 Max only**: nothing here is a claim for the M1 or the GTX 1080. The GPU quiet
+lock was held and no other node GPU process was running at the start or the end. Wall time
+(`performance.now()`). **Their code was not run**: this is our half of a same-scene benchmark, and no number here is
+compared with theirs. Their README's numbers (Apple M5, Chrome) predate six behaviour-changing commits before v0.3.0.
+
+What is theirs and what differs is in the scene module's header. In short: their mesh (bit for bit), masses (ρV/4 per
+corner, Float32: 15.38 kg), E 1e5 Pa, ν 0.4, ρ 1,100 kg/m³, friction 0.6, velocity damping 0.3 /s, 1/300 s, gravity.
+Differences: a box stands in for their plane; contact is a 2 mm particle sphere at each vertex (particle margin 0.1)
+against their 2 mm barrier; no self-contact; `startAtRest: 'rigid'`.
+
+**Timing.** Timeline: the whole 2 s (600 steps) after a 10-step warm-up (untimed), in frames of 5 steps with the GPU
+waited after each frame, 5 runs, 590 frames in all, ms/step. Window: their method (10 steps and a wait, then 60 steps
+back to back and one wait), 5 runs, median.
+
+| Iterations | Timeline median ms/step | p95 | Runs' medians | Their window, median ms/step |
+|---|---|---|---|---|
+| 5 (theirs) | 1.515 | 1.750 | 1.510–1.533 | 1.777 |
+| 10 | 2.986 | 3.509 | 2.905–3.163 | 3.813 |
+| 20 | 5.779 | 6.466 | 5.755–5.829 | 7.068 |
+
+Their window (pipelined, no wait between frames) came out slower than our frame-paced timeline at every iteration
+count. Not investigated: the window is steps 10–70, nearly all free fall, while the timeline covers landing and
+settling too.
+
+**Quality** (the report's tet metrics; one run each, read every step):
+
+| | 5 it | 10 it | 20 it |
+|---|---|---|---|
+| Finite; tets inverted (most at once) | yes; 0 | yes; 0 | yes; 0 |
+| Volume least / most of rest | 0.955 / 1.002 | 0.966 / 1.001 | 0.971 / 1.000 |
+| Centre's fall at 0.15 s over damped free fall | 0.962 | 1.000 | 1.016 |
+| Touchdown (analytic 0.2030 s) | 0.2100 s (2.1 steps late) | 0.2033 s | 0.2033 s |
+| Deepest vertex surface under the plane | 11.4 mm | 7.4 mm | 4.4 mm |
+| Most squashed height over rest | 0.729 | 0.754 | 0.775 |
+| First rebound: centre peak (0.35 at the start) | 0.260 m | 0.250 m | 0.237 m |
+| At 2 s: centre height; kinetic energy; volume | 0.148 m; 0.65 J; 0.999 | 0.139 m; 0.76 J; 0.997 | 0.136 m; 0.34 J; 0.996 |
+| Held steps; contact overflow | 0; 0 | 0; 0 | 0; 0 |
+
+At 5 iterations the ball falls 4% short of free fall, because the solve does not converge in the step. It lands 2.1
+steps late, so the report's proposed bound of 2 steps is missed (the GPU test bounds 4). At impact (about 2 m/s,
+6.7 mm a step) its lowest vertices go 11 mm into the plane, against their 2 mm barrier. It is still moving at 2 s.
+
 ## 2026-12-06 — NeDO twisting cloth: the cloth passes through itself. With `selfCollision` (vertex against vertex, the only cloth self-contact there is) a sheet wrung between two turning rows winds into a rope and no edge pierces it for the first 2 of 6 turns; then its edges are stretched past twice their length, the particle spheres stop covering it, and 4,571 edges end up through its triangles. Without `selfCollision` it goes through itself within half a turn. 600 Hz, 20 iterations and a stiffer cloth do not help (STE-3691, a page, no library change; what a self-contact slice needs is at the end)
 
 Source: branch `ste-3691-nedo-twist` from `main` at `9272d6b`. Scene `examples/nedo-twist-scene.ts` (page
