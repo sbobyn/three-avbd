@@ -58,6 +58,34 @@
 //   Y2 stacks: `off` moves more than `on` over 300-900 in at least two of the three, none falls under either.
 //   Y3 pile sleep: `on` is all asleep by 1,200; `off` is later or never.
 //
+// Outcomes of `wrong` and `bought` (first run, 2026-12-06):
+//   W1 MISSED: the conveyor carries the box under `on` too (100.0% of the belt's speed at 0.05 m/s; 24.3 mm behind
+//      against 23.8 mm at 0.5 m/s). A belt given a velocity once is not the moveTo rider's case.
+//   W2 MISSED: the turntable at 0.05 rad/s carries the box under `on` (101.9% of ω t, the box 5 mm further out;
+//      `support` and `off` 100.0%, radius 1.000 m). At 0.5 rad/s all three 99.5-99.6%.
+//   W3 held: travel 98.0% and 99.8% in every arm; the pusher at most 9.98-9.99 mm inside in every arm (the margin).
+//   W4 held: slip 0.000 mm, the cart keeps 100.0%. W5 held: 100.0% kept at every speed in every arm.
+//   W6 held: the three arms within 0.001 mm at every speed (0.004-0.157 mm under 0.11 m/s).
+//   W7 MISSED: the pendulum's amplitude falls to 48.2% (0.02 rad) and 47.1% (0.3 rad) over 10 s under both `on` and
+//      `off`, the same figures: the rule does nothing to it; the damping is the joint's, not the rule's.
+//   Y1 held: the ring, `off`: 6,142 / 8,711 / 8,711 of 9,840 bricks down at 600 / 1,200 / 1,800; `on`: 0 / 0 / 0.
+//   Y2 held: `off` moves more in all three (Stack 28.1 against 21.5 mm, Stack Ratio 0.73 against 0.68, Pyramid 61.0
+//      against 37.7 mm); nothing moving in the last step under either.
+//   Y3 MISSED: the pile sleeps by step 90 under both, every box, with no move over 600-1,200.
+//
+// Part `riders` (added 2026-12-08, after #404 put `startAtRest: 'rigid'` on main): the rider of scripts/
+// friction-reset-default.ts `riders` (a 0.3 m box on a 2 × 0.2 × 2 m platform moved by moveTo before each step, dt
+// 1/30, μ 0.5, 300 steps), the sine drive x(k) = -4 + sin(k/30) (it reverses) and the gentle one x(k) = -3 - cos(k/30)
+// (from rest, never over μg), 10 and 40 iterations. Arms: `on`; `rigid` (World startAtRest: 'rigid'); `support`;
+// `rigid` with `support`; `off` (World startAtRest: false). The largest gap from the Coulomb block, and whether the
+// body records at 300 equal `on`'s bit for bit.
+// Predictions (2026-12-08, before its first run):
+//   R1 `rigid` is `on` bit for bit in every cell: the variant changes the slow test for particles only, and there are
+//      none (known at 10 iterations: sine 1.5618 m, gentle 1.6464 m).
+//   R2 `rigid` with `support` is `support` bit for bit, and `support` is `off` bit for bit at 10 iterations (known:
+//      0.0856 m and 0.0003 m).
+//   So `startAtRest: 'rigid'` does not fix the rider; `startAtRestMovingSupport` and `startAtRest: false` do.
+//
 // Outcomes: docs/FINDINGS.md 2026-12-06 "`startAtRest` on rigid bodies". Predictions stay as written.
 
 import { brickRing } from '../src/avbd3d/bench-scenes.ts';
@@ -197,6 +225,45 @@ if (part === 'wrong') {
         return `amplitude over 540-600 ${pct(last / first)} of the first 60 steps' (${first.toFixed(4)} rad)`;
       } finally { w.destroy(); }
     }, ['on', 'off']);
+  }
+}
+
+if (part === 'riders') {
+  const RDT = 1 / 30;
+  const drives: [string, (k: number) => number][] = [['sine (reverses at step 47)', (k) => -4 + Math.sin(k / 30)], ['gentle (from rest)', (k) => -3 - Math.cos(k / 30)]];
+  const RARMS: [string, Partial<WorldOptions>][] = [['on', {}], ['rigid', { startAtRest: 'rigid' }], ['support', { startAtRestMovingSupport: true }], ['rigid + support', { startAtRest: 'rigid', startAtRestMovingSupport: true }], ['off', { startAtRest: false }]];
+  for (const [dname, traj] of drives) for (const iterations of [10, 40]) {
+    const cells: string[] = [];
+    let first: Uint8Array | null = null;
+    const records: Record<string, Uint8Array> = {};
+    for (const [name, extra] of RARMS) {
+      const w = await World.create({ device: gpu, maxBodies: 8, sleep: false, dt: RDT, iterations, gravity: [0, -G, 0], ...extra });
+      w.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true, friction: MU });
+      const platform = w.addBox({ size: [2, 0.2, 2], position: [traj(0), 1, -4], fixed: true, friction: MU })!;
+      const b = w.addBox({ size: [SIDE, SIDE, SIDE], position: [traj(0), 1.25, -4], friction: MU })!;
+      const ps = [traj(0)], rs = [traj(0)];
+      for (let k = 1; k <= 300; k++) {
+        platform.moveTo([traj(k), 1, -4]);
+        w.step();
+        await w.read();
+        ps.push(platform.position[0]);
+        rs.push(b.position[0]);
+      }
+      records[name] = new Uint8Array(await w.solver.readBodies());
+      w.destroy();
+      if (!first) first = records[name];
+      let u = 0, xb = ps[0], gap = 0, at = 0;
+      for (let k = 1; k <= 300; k++) {
+        const v = (ps[k] - ps[k - 1]) / RDT, d = v - u;
+        u = Math.abs(d) <= MU * G * RDT ? v : u + Math.sign(d) * MU * G * RDT;
+        xb += u * RDT;
+        const g = Math.abs(rs[k] - xb);
+        if (g > gap) { gap = g; at = k; }
+      }
+      cells.push(`${name}: gap ${gap.toFixed(4)} m (step ${at})`);
+    }
+    const same = (a: string, b: string) => records[a].length === records[b].length && records[a].every((x, i) => x === records[b][i]);
+    console.log(`riders, ${dname}, ${iterations} it: ${cells.join(' | ')}; records equal: rigid = on ${same('rigid', 'on')}, rigid + support = support ${same('rigid + support', 'support')}, support = off ${same('support', 'off')}`);
   }
 }
 
