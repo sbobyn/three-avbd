@@ -410,6 +410,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Cloth self-contact is vertex against vertex only (no vertex–triangle or edge–edge). With it on, no edge pierces the sheet for the first 2 of 6 turns; then layers pass through (4,571 crossings at the end). With it off the sheet passes through itself within half a turn. 240 Hz, 10 iterations (NeDO: 600 Hz); headless on an M4 Max under load one sheet took 7 to 21 ms a step, slower than real time. Not yet checked in a browser.',
   },
   {
+    id: 'nedo-web-sim', title: 'NeDO-Web-Sim scenes', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'The benchmark scenes of NeDO-Web-Sim (github.com/scottstts/NeDO-Web-Sim) built from their mesh generators and parameters and run by this solver: the squishy ball (1,331 vertices, 6,000 tets).',
+    href: './nedo-web-sim.html', source: 'examples/nedo-web-sim.ts', thumb: 'nedo-web-sim.svg', thumbKind: 'illustration',
+    thumbAlt: 'A faceted tet ball just touching a flat floor, a grid of its surface triangles drawn on it',
+    limits: 'Our half of a same-scene benchmark only: their solver is not on the page. The plane is a box, contact is a 2 mm sphere at each vertex (theirs a 2 mm barrier), 300 Hz and 5 iterations as theirs. Headless on an M4 Max only. Not yet checked in a browser.',
+  },
+  {
     id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Ragdolls dropped in layers onto a cloth pinned at its edges like a trampoline, 10 to 450 of them (110 to 4,950 bodies) on one 100 × 100 particle cloth.',
     href: './ragdoll-cloth.html', source: 'examples/ragdoll-cloth.ts', thumb: 'ragdoll-cloth.svg', thumbKind: 'illustration',
