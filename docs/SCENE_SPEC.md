@@ -395,6 +395,24 @@ version 4 but the legacy world joint, which version 1 already held.
   element kind, in gusty wind, described and loaded from JSON: 240 steps bit for bit against the World built by hand;
   mid-run, the weights are written and describe → load → describe repeats).
 
+### A particle set's damping (2026-12-06, STE-3657)
+
+`particleSets[i].damping` holds a set's velocity damping rate (`addParticles({ damping })`, `set.damping`), 1/s. It
+is a version 4 field (no version bump; older documents read and write as they did).
+
+- **Describe** writes it for a set whose rate is above 0, and then writes `particleSets` (as for the self-collision
+  fields below). A set at rate 0 writes nothing: an undamped World's document is byte for byte what it was.
+- **The loader** passes it to `addParticles`. A World that cannot take it (a custom solve module; a `dt` whose
+  product with the rate is not finite) refuses it, named (`particleSets[0].damping is refused by this World: …`).
+- **Validation:** a number above 0 and at most 1000 (as f32), or absent.
+- **The CPU reference** has no velocity damping: `referenceUnsupported` lists `particleSets[i].damping`.
+- **Tests.** `tests/particle-damping.test.ts` (describe, load, describe again the same document; validation; the
+  reference's refusal).
+
+Source: `ParticleSetSpec`, `worldFeatures` and `checkSelfCollision` in [`spec.ts`](../src/scene/spec.ts), the loader
+in [`world3d.ts`](../src/scene/world3d.ts) and [`describe.ts`](../src/lib/describe.ts); branch
+`ste-3657-rope-field-damping` from `main` at `fc6daf3`.
+
 ### Self-collision per particle set (2026-12-04, STE-3737)
 
 The World's self-collision calls are public (`setSelfCollision`, `excludeWhileHeld`, `isSelfColliding`; docs/API.md

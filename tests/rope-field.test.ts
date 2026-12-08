@@ -3,7 +3,7 @@
 // tests-gpu/rope-field.gpu.test.ts.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BALL, BAR, barReach, barX, COUNTS, countAt, crossingSeconds, FIELD, fieldLayout, particleAt, pinAt, positionOf, PRESETS, ROPE, ROPE_LENGTH, ROPE_PARTICLES, SLIDER_STEPS, throwAt, WORLD, worldOptions } from '../examples/rope-field-scene.ts';
+import { BALL, BAR, barReach, barX, COUNTS, countAt, crossingSeconds, DAMPING, FIELD, fieldLayout, GROUND_BEYOND, LINK, particleAt, pinAt, positionOf, PRESETS, ROPE, ROPE_LENGTH, ROPE_PARTICLES, SLIDER_STEPS, throwAt, WORLD, worldOptions } from '../examples/rope-field-scene.ts';
 
 test('rope field: the count slider runs from the fewest ropes to the most, and each preset is within a notch of its position', () => {
   assert.equal(countAt(0), COUNTS.min);
@@ -72,4 +72,15 @@ test('rope field: throws start outside the field at the ropes\' height, alternat
     assert.equal(Math.sign(from[0]), k % 2 === 0 ? -1 : 1);
     assert.equal(Math.abs(velocity[0]), BALL.speed);
   }
+});
+
+test('rope field: the parked bar is out of every rope\'s reach, a ball is removed while still on the ground, and the damping control starts inside its range', () => {
+  for (const count of [COUNTS.min, COUNTS.start, COUNTS.max]) {
+    const l = fieldLayout(count);
+    // From the nearest pin to the parked bar's surface, against a rope at its strain limit plus a particle's radius
+    const nearest = Math.hypot(barReach(l) - l.half[0], FIELD.top - BAR.height) - BAR.radius;
+    assert.ok(nearest > ROPE_LENGTH * (1 + LINK.strainLimit) + ROPE.radius + 0.1, `${count}: ${nearest}`);
+  }
+  assert.ok(BALL.speed * BALL.life < GROUND_BEYOND, 'a ball cannot reach the ground\'s edge in its life');
+  assert.ok(DAMPING.min === 0 && DAMPING.start > DAMPING.min && DAMPING.start < DAMPING.max);
 });
