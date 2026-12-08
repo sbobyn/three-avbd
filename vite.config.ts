@@ -65,6 +65,7 @@ export default defineConfig({
         exampleNedoBeams: 'examples/nedo-beams.html',
         exampleNedoSquishy: 'examples/nedo-squishy.html',
         exampleNedoTwist: 'examples/nedo-twist.html',
+        exampleNedoWebSim: 'examples/nedo-web-sim.html',
       },
     },
   },
