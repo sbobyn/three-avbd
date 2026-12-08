@@ -16,6 +16,14 @@
 //             Predicted (2026-12-08, before its run): Q1 (60%) every bound holds in all 3 parallel runs. Q2 (55%) the
 //             still scene's flag ends with under 1e-3 J and at most 6 moving in all 3 parallel runs (flag-pole-energy's
 //             "settled"), as serial's does.
+//             Outcome (2026-12-08, load 37-65). Parallel, 3 runs: every invariant held (attachment 8.3e-3 m, pole
+//             -0.0040 m at worst, stretch 0.086-0.104), 4 steps a frame, the ball at the flag (0.44 m clear of the pole,
+//             top moved 0.11-0.12 m), the ball at the pole and the sway (0.35-0.36 m) held; "the same before the throw"
+//             MISSED in all 3, and with it "the wide ball changes nothing": two 'parallel' Worlds built alike are not
+//             in the same state at frame 120, which the test needs. Serial (one run): every bound held. Q1 MISSED
+//             (2026-12-08). The still flag at the end (frame 300, 5 s): parallel 7.4e-3, 9.2e-3, 1.3e-3 J with 165,
+//             116, 64 moving; serial 0.31 J with 466 moving. Q2 MISSED (2026-12-08) for both: at 5 s neither has
+//             settled (flag-pole-energy's 1/240 runs settle by 15 s; some rise tenfold first).
 //   cost      ms a frame (world.update(1/60), the queue drained, median of 5 rounds × 3 batches of 30 frames, each World
 //             in turn), after 120 frames to settle and again after a ball is thrown at the flag's free half (the scene
 //             test's aim) and 30 frames more; Worlds A dt 1/120 'serial' (the page before), B dt 1/240 'serial' (the
@@ -23,6 +31,8 @@
 //             1-minute load is at most 10 before and after it (the lead's rule).
 //             Predicted (2026-12-08, before its run): C1 (60%) B/A within 1.7-2.1 (twice the steps, the frame's fixed
 //             work shared) in every counted row; C2 (55%) C/B within 0.9-1.0.
+//             First run (2026-12-08): load 34-274 throughout (other workers' jobs), so no row counts; NOT MEASURED.
+//             Indicative only: B/A 1.93-2.24, C/B 0.90-1.07, A'/A 0.93-1.12.
 
 import os from 'node:os';
 import { at, BALL, buildFlagPole, FLAG, POLE, SEGMENTS, WORLD } from '../examples/flag-pole-scene.ts';
