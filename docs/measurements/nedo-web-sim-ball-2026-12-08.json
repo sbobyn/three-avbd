@@ -1,0 +1,206 @@
+{
+  "date": "2026-12-08",
+  "adapter": "apple · metal-3 · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "runtime": "node v25.2.1, webgpu (Dawn) headless",
+  "quietLock": "/private/tmp/claude-501/-Users-stevenbobyn--t3-worktrees-three-avbd-night-ste-3282-quality-20261108/050cef09-a2a2-426a-b726-b65454c61460/scratchpad/gpu-quiet.lock",
+  "besideAtStart": [],
+  "besideAtEnd": [],
+  "note": "M4 Max only; wall time, performance.now()",
+  "rows": [
+    {
+      "scene": "squishy ball",
+      "vertices": 1331,
+      "tets": 6000,
+      "massKg": 15.3837,
+      "hz": 300,
+      "iterations": 5,
+      "seconds": 2,
+      "steps": 600,
+      "timeline": {
+        "runs": 5,
+        "samples": 590,
+        "median": 1.515,
+        "p95": 1.75,
+        "runMedians": [
+          1.511,
+          1.51,
+          1.519,
+          1.533,
+          1.51
+        ],
+        "runMedianRange": [
+          1.51,
+          1.533
+        ],
+        "warmupSteps": 10,
+        "stepsPerFrame": 5
+      },
+      "theirWindow": {
+        "runs": 5,
+        "msPerStep": [
+          1.792,
+          1.763,
+          1.777,
+          1.745,
+          1.78
+        ],
+        "median": 1.777
+      },
+      "quality": {
+        "finite": true,
+        "inverted tets (most at once)": 0,
+        "volume least / most": [
+          0.9547,
+          1.0015
+        ],
+        "centre fall at 0.15 s over damped free fall": 0.9616,
+        "touchdown s": 0.21,
+        "touchdown analytic s": 0.203,
+        "touchdown − analytic, steps": 2.1,
+        "deepest vertex surface under the plane mm": 11.42,
+        "most squashed height / rest": 0.729,
+        "first rebound: centre peak m / lowest point then m": [
+          0.2603,
+          0.1107
+        ],
+        "at 2 s: centre y m": 0.1476,
+        "at 2 s: lowest vertex surface m": -0.00135,
+        "at 2 s: kinetic J": 0.654187,
+        "at 2 s: fastest m/s": 0.363,
+        "at 2 s: volume": 0.9992,
+        "heldSteps": 0,
+        "overflow": 0
+      }
+    },
+    {
+      "scene": "squishy ball",
+      "vertices": 1331,
+      "tets": 6000,
+      "massKg": 15.3837,
+      "hz": 300,
+      "iterations": 10,
+      "seconds": 2,
+      "steps": 600,
+      "timeline": {
+        "runs": 5,
+        "samples": 590,
+        "median": 2.986,
+        "p95": 3.509,
+        "runMedians": [
+          2.934,
+          2.905,
+          2.907,
+          3.163,
+          3.065
+        ],
+        "runMedianRange": [
+          2.905,
+          3.163
+        ],
+        "warmupSteps": 10,
+        "stepsPerFrame": 5
+      },
+      "theirWindow": {
+        "runs": 5,
+        "msPerStep": [
+          3.813,
+          3.843,
+          3.83,
+          3.699,
+          3.672
+        ],
+        "median": 3.813
+      },
+      "quality": {
+        "finite": true,
+        "inverted tets (most at once)": 0,
+        "volume least / most": [
+          0.9657,
+          1.0007
+        ],
+        "centre fall at 0.15 s over damped free fall": 0.9995,
+        "touchdown s": 0.2033,
+        "touchdown analytic s": 0.203,
+        "touchdown − analytic, steps": 0.1,
+        "deepest vertex surface under the plane mm": 7.35,
+        "most squashed height / rest": 0.754,
+        "first rebound: centre peak m / lowest point then m": [
+          0.2496,
+          0.0993
+        ],
+        "at 2 s: centre y m": 0.1394,
+        "at 2 s: lowest vertex surface m": -0.0025,
+        "at 2 s: kinetic J": 0.760872,
+        "at 2 s: fastest m/s": 0.4572,
+        "at 2 s: volume": 0.9973,
+        "heldSteps": 0,
+        "overflow": 0
+      }
+    },
+    {
+      "scene": "squishy ball",
+      "vertices": 1331,
+      "tets": 6000,
+      "massKg": 15.3837,
+      "hz": 300,
+      "iterations": 20,
+      "seconds": 2,
+      "steps": 600,
+      "timeline": {
+        "runs": 5,
+        "samples": 590,
+        "median": 5.779,
+        "p95": 6.466,
+        "runMedians": [
+          5.772,
+          5.829,
+          5.792,
+          5.788,
+          5.755
+        ],
+        "runMedianRange": [
+          5.755,
+          5.829
+        ],
+        "warmupSteps": 10,
+        "stepsPerFrame": 5
+      },
+      "theirWindow": {
+        "runs": 5,
+        "msPerStep": [
+          6.89,
+          7.107,
+          7.068,
+          6.998,
+          7.263
+        ],
+        "median": 7.068
+      },
+      "quality": {
+        "finite": true,
+        "inverted tets (most at once)": 0,
+        "volume least / most": [
+          0.9714,
+          1.0003
+        ],
+        "centre fall at 0.15 s over damped free fall": 1.0158,
+        "touchdown s": 0.2033,
+        "touchdown analytic s": 0.203,
+        "touchdown − analytic, steps": 0.1,
+        "deepest vertex surface under the plane mm": 4.36,
+        "most squashed height / rest": 0.775,
+        "first rebound: centre peak m / lowest point then m": [
+          0.2367,
+          0.087
+        ],
+        "at 2 s: centre y m": 0.1358,
+        "at 2 s: lowest vertex surface m": -0.00112,
+        "at 2 s: kinetic J": 0.33899,
+        "at 2 s: fastest m/s": 0.3422,
+        "at 2 s: volume": 0.996,
+        "heldSteps": 0,
+        "overflow": 0
+      }
+    }
+  ]
+}
