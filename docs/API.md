@@ -1771,8 +1771,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   dense contact needs no headroom in `maxBodies` (before STE-3695 a field of towers with
   `maxBodies` equal to its body count collapsed;
   [FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
-- **`dt` and `maxSubsteps`**: there is no CCD, so a fast body moves `v·dt` a step unchecked; a
-  smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`) is the remedy for thin walls and fast shots.
+- **`dt` and `maxSubsteps`**: without the opt-in `ccd` (since 0.4.0-rc.1), a fast body moves `v·dt` a step
+  unchecked; turn on `ccd`, or use a smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`), for thin walls and fast shots.
 - **Fixed storage** (`storage: { growth: 'fixed', ... }`): every capacity explicit, checked
   against the device before allocation and never grown. Needed for `three-avbd/pool`; no growth
   readbacks; overflow is dropped and counted (`world.contactStorage.overflowSteps`) rather than

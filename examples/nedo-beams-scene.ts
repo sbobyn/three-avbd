@@ -17,8 +17,8 @@
 //
 // What differs from NeDO's, and why (measurements in docs/FINDINGS.md, "NeDO beams", headless Dawn on an M4 Max
 // only):
-// - Damping. Their rate (8 /s) damps every velocity, so their beams are at rest in 2 s. This library has no velocity
-//   damping for particles; the tets' strain-rate damping β (TetOptions.damping, DAMPING) damps deformation only, so
+// - Damping. Their rate (8 /s) damps every velocity, so their beams are at rest in 2 s. This page uses no velocity
+//   damping for particles (addParticles' `damping`, added after it); the tets' strain-rate damping β (TetOptions.damping, DAMPING) damps deformation only, so
 //   the cantilever, which falls and swings from its soft band by the wall, keeps swinging for seconds.
 // - Iterations: 30 against their 15 (WORLD). At 15 the cantilever's swing gains energy at 100:1 (its tip reaches
 //   1.0 to 1.1 m below the wall, on a 0.4 m beam that hangs 0.42 m when still); at 30 it stays bounded.
