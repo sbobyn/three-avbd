@@ -251,3 +251,244 @@ never committed or hosted) belongs to R5 and R6.
 - A step cost: every time here is under load heavy enough to hide the differences (§1), and only on the
   M4 Max. Particles against capsules without contact is undecided by time.
 - The paper's figures, and its equations beyond what the text extraction preserved.
+
+## 8. Hair: guide strands against a hair mesh, evaluation plan (2026-12-08, STE-3657)
+
+Status: **plan, fixed before any measurement.** Owner's direction, 2026-12-08: for the hair decisions, try
+several approaches and pick the one the evidence favours. This section defines the two arms, one shared scene,
+the metrics and the decision rule. It does not change §6. Decisions 2, 5 and 6 stand as written until the owner
+rules on the results. The open question this section adds to them:
+
+> **Open question (2026-12-08).** Should hair be simulated as guide strands with interpolated children (§6
+> decisions 2, 5 and 6), or as a hair mesh: Stable Cosserat Rods along the mesh's extruded bundles, with
+> lateral connections and volume forces between them and strands generated inside the bundles? Or a hybrid of
+> the two?
+
+### 8.1 Sources read for this section
+
+§0 said the hair paper had not been read. It has been read now, and §0 is left as it was.
+
+- **Game-Ready Hair in Minutes! Hair Mesh Modeling with Physics** (Yuksel and Youksell, SIGGRAPH 2026
+  Real-Time Live!; [public PDF](https://www.cemyuksel.com/research/papers/Game_Ready_Hair_in_Minutes-Hair_Mesh_Modeling_with_Physics-SIGGRAPH_2026_RTL.pdf)).
+  Read in full as text extracted from the public PDF. Licence: CC BY-NC-ND 4.0. It is cited here, not adapted.
+  What it says about simulation (its §4, §5):
+  - A hair mesh is a volume made by extruding a scalp mesh's polygons in layers. Each extruded polygon is a
+    *bundle*, and strands are generated inside the bundles. With hair meshes, strands are generated at render
+    time and never stored (citing Bhokare et al. 2024).
+  - "Instead of guide hairs, the Hair Mesh extrusions are simulated with hair dynamics." The simulation is
+    "based on Stable Cosserat Rods [Hsu et al. 2025] with additional lateral connections and volumetric forces
+    [Wu and Yuksel 2016]. Hard constraints (such as collisions) are handled with Augmented Vertex Block
+    Descent."
+  - Four claims against guides: no per-strand storage (guides store weights and indices for every strand
+    vertex); styling details survive large deformation because they are defined inside the volume; hair-hair
+    interaction comes from the mesh's connections, not strand collisions; and the original style is recovered
+    after extreme deformation, where guides "quickly deviate from the initial shape … never to return".
+  - **No sag:** the mesh is modelled while the simulation runs under gravity, so "the modeled state of the Hair
+    Mesh already contains the internal forces that preserve the modeled shape". This comes from the modelling
+    workflow: the starting state is an equilibrium. It does not come from the solver. Otherwise the paper
+    points to sag-free initialisation (Hsu et al. 2022).
+  - Curly hair is made bouncier by lowering the longitudinal stretch stiffness. So in that system stretch along a
+    bundle is a finite stiffness, not a hard row. (Compare §6 decision 4.)
+  - No equations, stiffness values, counts or timings are given.
+- **Real-Time Hair Mesh Simulation** (Wu and Yuksel, I3D 2016; [public PDF](https://www.cemyuksel.com/research/hairmeshsim/HairMeshSim.pdf)).
+  Read in full as extracted text. It is the source of the lateral and volume forces:
+  - Baraff and Witkin cloth forces on the hair mesh's edges ("forces along the horizontal edges"), implicit
+    Euler, modified conjugate gradients.
+  - A volume force on tetrahedra, `C = ⅙ e₁·(e₂ × e₃) − V₀` with `fᵢ = −k ∂C/∂xᵢ C`. It recovers from flattened
+    and inverted tets. Each prism gets *partially overlapping* tets at all of its corners (eight for a
+    rectangular prism), so the force is symmetric.
+  - Collisions are tested on the mesh's outer vertices. A position correction is followed by a deformation
+    minimisation over the mesh's edges.
+  - 215 to 2,305 hair-mesh vertices at 4.8 to 36 ms a frame on one CPU thread (2016). Stated limit: the mesh
+    topology is fixed, so bundles cannot split.
+- **Stable Cosserat Rods** (§0): now read in full from the public PDF's text, equations included. The rod
+  element below follows its Eqs. 1–5, 15–18, 22, 28, 29 and Algorithm 2, with the approximate λ.
+- **Licences and patents:**
+  - The YarnBall repository (the paper's GPU code) is **GPL-3.0**. It was not read, and nothing from it is used.
+  - The hair-mesh simulation project page
+    ([cemyuksel.com/research/hairmeshsim](https://www.cemyuksel.com/research/hairmeshsim/)) states that "the
+    hair meshes method has been protected with US and International patents". It asks research users to
+    contact the author. No author was contacted.
+  - **This is a gate on arm (B) for the owner (§8.7):** nothing from arm (B) goes into `src/lib` or a release
+    before the owner decides.
+
+### 8.2 The two arms
+
+Both arms use the same rod element: particles plus a Cosserat rod element that holds each segment's orientation,
+updated in closed form between position iterations (the shared foundation, R3 and R4 of §5 merged into one opt-in
+element). Both use AVBD's hard rows for stretch and for contacts with the body. Both use the same particles,
+contact radius, time step and iterations. They differ in three things: what the simulated curves are, what
+connects them, and how drawn strands are made from them.
+
+| | (A) Guide strands (§6 decisions 2, 5, 6) | (B) Hair mesh (the 2026 paper's system, as read) |
+|---|---|---|
+| Simulated curves | G guides, each a strand from a scalp root | The hair mesh's vertex columns: one rod per scalp-mesh vertex, along its extrusion |
+| Along a curve | Hard distance rows (stretch), rod elements (shear, bend, twist) | The same |
+| Between curves | Nothing (§6 decision 6) | Lateral connections: soft distance rows on every edge and both diagonals of each layer's quads. Volume: eight overlapping corner tets a prism (Wu and Yuksel 2016), as `addTets` elements with a small μ so they resist volume change mostly |
+| Roots | Root particle attached to the head; root segment's frame parented to the head | The same for every root-layer vertex |
+| Drawn strands | V children: each root sampled on the scalp, positions blended from its three nearest guides with fixed weights, plus its root offset turned with the head | V strands, each at fixed (u, v) in a scalp face, interpolated bilinearly over the face's four columns at each layer. Nothing stored per strand |
+| Per-strand data | 3 indices + 3 weights + 1 offset a child (36 B) | None (a count a face) |
+
+The **hybrid (H)** is measured only if the decision rule (§8.6) calls for it. H is arm A's guides plus arm B's
+lateral connections: soft distance rows at every layer between each guide and its three nearest guides by root,
+with no tets. It is a connected-guides model (Chang, Jin and Yu 2002 linked neighbouring guides). It is not a
+hair mesh.
+
+Arm B builds only what the two papers describe and what this repository already has. Rods are the new element;
+lateral rows are `addDistanceConstraints`; volume elements are `addTets`. Two things it does not reproduce: Wu
+and Yuksel's collision deformation minimisation, and the modelling tool. Where arm B uses `addTets` (Stable
+Neo-Hookean) in place of their volume force, that is a substitution, and the report says so.
+
+### 8.3 The shared scene: a head shake
+
+Fixed 2026-12-08. SI units, y up, gravity 9.81 m/s², dt 1/120 s, 10 iterations (rigid and particle). Run on the
+public `World` API, headless Dawn, M4 Max.
+
+**Body proxies.** Kinematic bodies moved by `moveTo` every step:
+- a head sphere, radius 0.10 m, centre (0, 1.60, 0);
+- a neck capsule, radius 0.05 m, from (0, 1.30, 0) to (0, 1.52, 0);
+- a shoulder capsule, radius 0.07 m, from (−0.18, 1.25, 0) to (0.18, 1.25, 0), which stays still.
+
+Head and neck turn together about the pivot (0, 1.45, 0).
+
+**The groom.** It is the same in both arms; only its sampling differs.
+- Hair length L = 0.30 m, 24 segments of 1.25 cm.
+- Scalp patch: polar angle θ from +y in [0.20, 1.25] rad, azimuth ψ from −z (the back) in [−150°, 150°]. The
+  face, towards +z, is bare.
+- A strand from root (θ₀, ψ₀) does three things:
+  1. It leaves along the normal, out to radius R + h(θ₀), with R = 0.10 m and
+     h = 4 mm + 36 mm·(1.25 − θ₀)/1.05. So hair from higher roots lies further out, which gives the hair
+     mesh's layers their thickness.
+  2. It follows the meridian on that sphere down to the equator.
+  3. It hangs straight down for the rest of L.
+- Vertices are spaced 1.25 cm along this path.
+- Every strand starts outside every proxy: a vertex at least 4 mm outside the head sphere, and at least 1 cm
+  above the shoulders.
+
+**Amount of hair.** V = 20,000 drawn strands. Total hair mass 0.030 kg in both arms: arm A splits it equally
+among guides; arm B splits it among columns by scalp area.
+
+**Starting material.**
+- Bending: k̃_bt = n·EI, with EI = 3.5e-9 N·m² for one hair (E 3 GPa, radius 35 µm) and n the number of drawn
+  strands a curve stands for.
+- Shear: k̃_ss = n·GA, with GA = 3.8 N.
+- Particle contact radius: 3 mm.
+- B's lateral stiffness and tet λ have no physical source. They start at values chosen so their per-vertex
+  Hessian equals the bending element's, and are then tuned (§8.5).
+
+**Timeline (10 s).**
+- 0–3 s: the head is still. This is the settling the sag metric reads.
+- 3–5 s: yaw ±45° about the vertical at 1.5 Hz.
+- 5–6 s: pitch ±20° about the pivot's x axis at 1 Hz.
+- 6–10 s: still again.
+
+Each motion has a sin² envelope of 0.25 s at each end, so the pose returns to the identity exactly at 5 s and at
+6 s.
+
+**Sizes run.**
+- A at G = 2,000 guides (10 children each) and G = 5,000 (4 each).
+- B at 8 × 24 = 192 columns and at 16 × 48 = 768 columns. Columns are spaced evenly in θ₀ and ψ₀. Strands go to
+  faces by area.
+- The smaller of each pair is the size that answers the metrics. The larger is for cost against size.
+
+### 8.4 Metrics
+
+The metrics are fixed here, before any run. Each is computed by the arm's script from readbacks, never from a page.
+
+**M1. ms a step**
+- Wall clock during the shake (steps 360–719), with `onSubmittedWorkDone` after every 10 steps. One sample is
+  the time of 10 steps over 10.
+- At least 5 runs, each from a new World. Samples from all runs are pooled: median and p95, plus each run's
+  median.
+- Timing only while holding the GPU quiet lock (wait while the lock file exists, create it, remove it after the
+  run), and only with no other `node` process using the GPU.
+- Load average is recorded before and after.
+- Reported at V = 20,000 for both arms, at both sizes. The child or strand generation for drawing is not timed
+  here (it is a vertex shader's work, and no page is opened).
+
+**M2. GPU memory.** Bytes of every GPU buffer the World holds after the first step, counted by wrapping the
+device's `createBuffer` and `destroy` in the script. Plus the per-strand drawing data the arm needs: A 36 B a
+child, B 4 B a face. Both are reported.
+
+**M3. f32 stability over a long run.** 5 minutes simulated (36,000 steps): the 10 s timeline 30 times over. Read
+every 1 s. It passes if all of these hold:
+- every position is finite, and no vertex is ever more than 1 m from the head's centre;
+- no segment is ever more than 2% longer than its rest length;
+- every rod quaternion's |q| − 1 stays within 1e-4;
+- after the last 4 s hold, the fastest vertex is below 0.05 m/s.
+
+**M4. Sag at start.**
+- From the authored groom as rest (naive start), at 3 s: the mean and largest vertex displacement, and the tips'
+  mean drop in y.
+- Also the "settled start" that arm B's paper describes: settle 3 s, take that state as the start, and measure
+  the creep over the next 3 s. This is reported for both arms, because it is a workflow both can use.
+
+**M5. Style preservation.** Displacement at 10 s from the shape at 3 s (the settled shape just before the shake),
+as RMS and largest, in mm and in % of L. Two sets of points:
+- the simulated vertices;
+- drawn-strand sample points: 1,000 drawn strands chosen evenly, every 4th vertex of each.
+
+**M6. Penetration into body proxies.** Over the 10 s run, read every 5 steps, the largest and 99th percentile
+depth:
+- of simulated vertices: centre inside proxy radius + 3 mm;
+- of drawn-strand sample points (as M5): inside the proxy radius.
+
+**M7. Strand or bundle interpenetration.**
+- Layer-order inversions: for every pair of neighbouring curves, and at each vertex k of the pair, the
+  separation's dot product with its value at 3 s is below 0. The pair has crossed.
+  - Neighbouring in A: each guide's 6 nearest guides by root.
+  - Neighbouring in B: columns that share a mesh edge.
+- Reported as the fraction of (pair, k) inverted at 5 s (peak motion) and at 10 s.
+- For B also: tets whose signed volume is below 0, at 5 s and 10 s.
+
+**M8. Parameter-tuning effort.** For each arm:
+- the number of parameters it needs that §8.3 does not fix;
+- the number of tries until it passes the gates of §8.6, with each try logged (what changed, and why);
+- a cap of 10 tries an arm. An arm that does not pass in 10 is reported as not passing.
+
+### 8.5 What is held equal, and the tuning rule
+
+- Held equal between arms: the time step, iterations, gravity, proxies, timeline, groom path, hair length,
+  segment length, total mass, contact radius, and the per-hair material that k̃_bt and k̃_ss scale from.
+- Tuning may change only an arm's own parameters:
+  - A: the bending and shear scale;
+  - B: the same, plus the lateral stiffness and the tet λ and μ;
+  - H: the lateral stiffness.
+- All tuning is done on the small size and is frozen before M1 to M7 are taken. Every metric for an arm is read
+  from one frozen parameter set. Timing runs happen after tuning.
+
+### 8.6 Gates and the decision rule
+
+**Gates.** All three must hold for an arm to be recommended for the first hair demo:
+- G1: M3 passes.
+- G2: at V = 20,000 on the small size, the M1 median is at most 4.0 ms and the p95 at most 8.3 ms, on the M4
+  Max. This is half and all of a 120 Hz step, leaving the M1 and GTX 1080 their margin. Those runs are still
+  owed.
+- G3: the M6 99th percentile for simulated vertices is at most 3 mm (one contact radius).
+
+**Rule.** Applied when both arms pass:
+1. Four quality metrics are compared: M4 (naive mean sag), M5 (drawn-strand RMS drift), M6 (drawn-strand 99th
+   percentile depth) and M7 (inversions at 5 s).
+   - An arm *wins* a metric when it is better by at least 25% relative and at least 1 mm. For M7 the absolute
+     margin is 1 percentage point.
+   - Cost (M1 median) and memory (M2 total) are won at 20%.
+2. If one arm wins more of the four quality metrics than the other, it is recommended. The exception is if it
+   loses cost or memory by more than 2×. Then the hybrid H is measured and recommended if it wins at least 3 of
+   the 4 quality metrics against the loser and costs no more than 1.5× the cheaper arm. Otherwise the trade is
+   reported with no recommendation.
+3. If the quality metrics split evenly, H is measured. It is recommended if it wins at least 3 of 4 against both
+   arms. Otherwise the cheaper arm (M1) is recommended.
+4. If only one arm passes the gates, it is recommended. If neither passes, nothing is recommended, and what
+   failed is reported.
+5. M8 does not score. It breaks a tie that rules 1 to 3 leave: fewer tries wins.
+6. A recommendation that includes arm B, or anything taken from it beyond the shared rod element, is conditional
+   on the owner's decision on the patent notice in §8.1. H is a connected-guides model and is described as such;
+   whether that notice reaches it is not assessed here.
+
+### 8.7 What this section does not decide
+
+- §6 is unchanged. The lead and the owner decide what changes after the report.
+- The results go in §8.8, added by the PR that measures them.
+- The patent notice (§8.1) is for the owner. Until then arm B is a measurement script only.
+- Drawing (children or bundle strands in a vertex shader) is not built or timed. Only the data each needs is
+  counted.
