@@ -59,6 +59,14 @@
 //      meshes (1.011-1.018, 1.012-1.014). MISSED (2026-12-06) for the ragdoll pile: 1.114-1.117 and 1.045-1.047.
 //   P9 held for the cloth pile (0.992; 1.002-1.013). MISSED (2026-12-06) for the box pile: 1.060-1.081 and
 //      1.046-1.055. Mass ratio: not measured (no row counts).
+//
+// `inert` (2026-12-08, STE-3760, branch ste-3760-ccd-inert-open-rows; added before its run): what `ccdInertOpenRows`
+// does to `ccd`'s cost. Four Worlds a run: A `ccd: null`, B `ccd: true`, C `ccd: true, ccdInertOpenRows: true`, A'
+// `ccd: null`; timed as `cost` (same rounds, batches, windows, 3 runs). Rows print the 1-minute load; a row taken at a
+// load over 10 is discarded (the lead's rule), and a ratio counts only where A'/A is within 1%. The option adds one
+// select per rigid contact row in the solve and nothing else, but B and C take different trajectories.
+//   Predicted: R1 (60%) C/B within 0.98-1.02 in every counted row of terrain 4,000, ragdoll pile 200 and box pile
+//      10,000, both windows. R2 (50%) every scene and window has at least 2 counted rows of 3 (shared GPU).
 
 import os from 'node:os';
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
@@ -85,7 +93,7 @@ const want = (p: string) => parts.length === 0 || parts.includes(p);
 const load = () => os.loadavg().map((v) => v.toFixed(1)).join(' ');
 
 /** `ccd: null` (off: main's default, and the default as it was on #384's branch) or `ccd: true` (#384's default). */
-type Ccd = { ccd: null | true };
+type Ccd = { ccd: null | true; ccdInertOpenRows?: true };
 interface Scene { world: World; before?: (step: number) => void }
 const compoundHeights = groundHeights();
 const terrainGrid = terrainHeights();
@@ -199,6 +207,33 @@ async function cost() {
   }
 }
 
+async function inert() {
+  console.log(`\n== inert: A ccd off, B ccd: true, C ccd: true + ccdInertOpenRows, A' ccd off; ${ROUNDS} rounds of ${BATCHES} batches of ${PER} steps per World and window; 3 runs`);
+  console.log('| scene | run | window | A ms/step | B ms/step | C ms/step | B/A | C/A | C/B | A\'/A | counts | held A/B/C/A\' | load (1, 5, 15 min) |');
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+  for (const [name, make] of Object.entries(SCENES)) {
+    if (only && !only.some((o) => name.startsWith(o))) continue;
+    for (let run = 1; run <= 3; run++) {
+      const scenes = [await make({ ccd: null }), await make({ ccd: true }), await make({ ccd: true, ccdInertOpenRows: true }), await make({ ccd: null })];
+      try {
+        for (const [window, start] of [['early', 30], ['late', 900]] as const) {
+          await lockstep(scenes, start);
+          const before = os.loadavg()[0];
+          const [a, b, c, a2] = await timed(scenes);
+          const after = os.loadavg()[0];
+          const held = await Promise.all(scenes.map(async (s) => (await s.world.readContactStorage()).heldSteps ?? 0));
+          const aa = a2 / a;
+          for (const s of scenes) if (s.world.error) throw s.world.error;
+          const quiet = before <= 10 && after <= 10;
+          console.log(`| ${name} | ${run} | ${window} (from step ${start + 1}) | ${a.toFixed(3)} | ${b.toFixed(3)} | ${c.toFixed(3)} | ${(b / a).toFixed(3)} | ${(c / a).toFixed(3)} | ${(c / b).toFixed(3)} | ${aa.toFixed(3)} | ${!quiet ? 'no (load)' : Math.abs(aa - 1) <= 0.01 ? 'yes' : 'no'} | ${held.join('/')} | ${before.toFixed(1)} → ${after.toFixed(1)}; ${load()} |`);
+        }
+      } finally {
+        for (const s of scenes) s.world.destroy();
+      }
+    }
+  }
+}
+
 /** World y of the ground under (x, z) (the heightfield at the origin, unturned), or null off the grid. */
 function groundY(hf: Heightfield, x: number, z: number): number | null {
   const u = (x - hf.xs[0]) / hf.cell[0], v = (z - hf.zs[0]) / hf.cell[1];
@@ -283,5 +318,6 @@ async function lost() {
 console.log(`M4 Max, headless Dawn; load average at start ${load()}`);
 if (want('lost')) await lost();
 if (want('cost')) await cost();
+if (parts.includes('inert')) await inert();
 console.log(`load average at end ${load()}`);
 process.exit(0);
