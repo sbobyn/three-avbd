@@ -60,9 +60,18 @@
 //      to the pole); soft grows in neither run.
 //   So: the scene's settings (a flag this stiff for its mass, at dt 1/120 and 10 iterations, solved short of
 //   convergence) and not a solver fault; the start-at-rest rule only hides it below 0.1 m/s.
+//
+// Corrections to the measures after the first `find` run (2026-12-08; the predictions above are not changed):
+//   - onset: the first run's largest kinetic energy is the flag's first swing (3.3 J at step 121: it starts flat out
+//     from the pole and swings down in its plane), so "the smallest over 120 to the largest after it" was step 121
+//     itself. Now the smallest over 120 to the largest from step 600 on.
+//   - elastic: the pole's springs are T_SPRING rows (layout.ts: stiffness and rest in the distance row's words), which
+//     the first run left out (read 0 J). Now counted.
+//   - contact: the closest point over the whole run includes the first swing. Now also from step 600 on, with the
+//     number of steps under 0.
 
 import { at, buildFlagPole, CLOTH, FLAG, POLE, SEGMENTS, TOP_SEGMENT, WORLD } from '../examples/flag-pole-scene.ts';
-import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, J_DIST_REST, J_DIST_STIFFNESS, J_RA, J_RB, JOINT_FLOATS, T_DISTANCE, T_HINGE, T_JOINT, T_SWING_TWIST } from '../src/avbd3d/gpu/layout.ts';
+import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, J_DIST_REST, J_DIST_STIFFNESS, J_RA, J_RB, JOINT_FLOATS, T_DISTANCE, T_HINGE, T_JOINT, T_SPRING, T_SWING_TWIST } from '../src/avbd3d/gpu/layout.ts';
 import { type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
@@ -172,7 +181,7 @@ async function run(name: string, arm: Arm, push: boolean, verbose: boolean) {
   const g = Math.abs(s.params.gravity);
   const series: string[] = [], gainsBy: { n: number; sum: number }[] = [];
   const ke: number[] = [], parts: Parts[] = [];
-  let lastMech = NaN, closest = Infinity, hardGap = 0, moving = 0;
+  let lastMech = NaN, closest = Infinity, closestLate = Infinity, touching = 0, hardGap = 0, moving = 0;
   for (let n = 1; n <= steps; n++) {
     if (push && n === Math.round((PUSH_AT + 1) * scale)) {
       // After step PUSH_AT (scaled): every flag particle +PUSH m/s along z
@@ -187,7 +196,7 @@ async function run(name: string, arm: Arm, push: boolean, verbose: boolean) {
     const [bw, jw] = await Promise.all([s.read(s.bodyBuffer, (s.particleBase + s.particleCount) * BODY_FLOATS * 4), s.read(s.storage.jointBuffer, s.jointCount * JOINT_FLOATS * 4)]);
     const b = new Float32Array(bw), j = new Float32Array(jw);
     const p: Parts = { flag: [0, 0, 0, 0], flagZ: 0, lin: [], twist: [], bend: [], cloth: 0, bendEl: 0, springs: 0, kinetic: 0, mech: 0 };
-    let potential = 0;
+    let potential = 0, near = Infinity;
     moving = 0;
     const kin = (o: number) => {
       const m = b[o + B_SIZE + 3];
@@ -216,9 +225,11 @@ async function run(name: string, arm: Arm, push: boolean, verbose: boolean) {
         const d: Vec3 = [b[o] - b[so], b[o + 1] - b[so + 1], b[o + 2] - b[so + 2]];
         const local = rot([-b[so + B_ROT], -b[so + B_ROT + 1], -b[so + B_ROT + 2], b[so + B_ROT + 3]], 0, d, 0);
         const gap = Math.max(Math.abs(local[0]) - POLE.width / 2, Math.abs(local[1]) - h / 2, Math.abs(local[2]) - POLE.width / 2) - (FLAG.radius - 0.01);
-        closest = Math.min(closest, gap);
+        near = Math.min(near, gap);
       }
     }
+    closest = Math.min(closest, near);
+    if (n > Math.round(600 * scale)) { closestLate = Math.min(closestLate, near); if (near < 0) touching++; }
     // Rows
     const info = s.jointInfo();
     const worldAt = (i: number, r: number): [number, number, number] => {
@@ -229,7 +240,7 @@ async function run(name: string, arm: Arm, push: boolean, verbose: boolean) {
       const type = info[q * 4], o = q * JOINT_FLOATS, a = info[q * 4 + 1];
       const pa = a >= 0 ? worldAt(a, o + J_RA) : [j[o + J_RA], j[o + J_RA + 1], j[o + J_RA + 2]], pb = worldAt(info[q * 4 + 2], o + J_RB);
       const d = Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
-      if (type === T_DISTANCE) {
+      if (type === T_DISTANCE || type === T_SPRING) {
         const k = j[o + J_DIST_STIFFNESS];
         if (k >= HARD) { hardGap = Math.max(hardGap, Math.abs(d - j[o + J_DIST_REST])); continue; }
         if (!(k > 0)) continue;
@@ -247,16 +258,16 @@ async function run(name: string, arm: Arm, push: boolean, verbose: boolean) {
     lastMech = p.mech;
     if (n % Math.round(30 * scale) === 0 && verbose) series.push(`${n}:${fmt(p.kinetic)}`);
   }
-  // Onset: the smallest kinetic energy over [120, the largest after it]
+  // Onset: the smallest kinetic energy over [120, the largest from 600 on]
   const from = Math.round(120 * scale);
-  let peak = from;
-  for (let n = from; n < steps; n++) if (ke[n] > ke[peak]) peak = n;
+  let peak = Math.round(600 * scale);
+  for (let n = peak; n < steps; n++) if (ke[n] > ke[peak]) peak = n;
   let low = from;
   for (let n = from; n <= peak; n++) if (ke[n] < ke[low]) low = n;
   let ten = -1;
   for (let n = low; n < steps; n++) if (ke[n] > 10 * ke[low]) { ten = n; break; }
   const end = ke[steps - 1], grows = end > 0.1 && end > 10 * ke[low];
-  console.log(`${name}${push ? ' push' : ''}: kinetic at the end ${fmt(end)} J (${grows ? 'GROWS' : 'does not grow'}); largest ${fmt(ke[peak])} at ${peak + 1}; onset minimum ${fmt(ke[low])} at ${low + 1}; 10× at ${ten < 0 ? 'never' : ten + 1}; moving at the end ${moving}; closest to the lower segments ${(closest * 1000).toFixed(1)} mm; hard rows' largest gap ${(hardGap * 1000).toFixed(2)} mm`);
+  console.log(`${name}${push ? ' push' : ''}: kinetic at the end ${fmt(end)} J (${grows ? 'GROWS' : 'does not grow'}); largest from 600 ${fmt(ke[peak])} at ${peak + 1}; onset minimum ${fmt(ke[low])} at ${low + 1}; 10× at ${ten < 0 ? 'never' : ten + 1}; moving at the end ${moving}; closest to the lower segments ${(closest * 1000).toFixed(1)} mm (from step 600: ${(closestLate * 1000).toFixed(1)} mm, ${touching} steps under 0); hard rows' largest gap ${(hardGap * 1000).toFixed(2)} mm`);
   console.log(`  mechanical-energy gains per 150 steps (count, J): ${gainsBy.map((x) => `${x.n}/${fmt(x.sum)}`).join(' ')}`);
   if (verbose) {
     console.log(`  at the onset: ${share(parts[low])}`);
