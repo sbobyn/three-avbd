@@ -61,6 +61,8 @@
 //   C6 every case whose A'/A is within 1% reads B/A 0.99-1.01, Brick gables 6.7k and Hanging sheet 2.5k among them:
 //      the change adds one AND to a round a body and has nothing else to do where nothing is pending.
 //
+// C6 not run yet (2026-12-08): the GPU was not free from 12:13 to 14:09 (others' timed scripts held it).
+//
 //   SWEEP_ONLY='name,name' node --experimental-transform-types --no-warnings scripts/pending-colour-search.ts [parts] [runs]
 
 import { createHash } from 'node:crypto';
