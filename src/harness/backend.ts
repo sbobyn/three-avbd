@@ -10,10 +10,12 @@ import { B_ANGVEL, B_POS, B_ROT, B_VEL, BODY_FLOATS } from '../avbd3d/gpu/layout
 import { Raycaster, type Ray } from '../avbd3d/gpu/raycast.ts';
 import { GpuSolver3D } from '../avbd3d/gpu/solver.ts';
 import { DistanceConstraint, Joint, Spring } from '../avbd3d/ref/forces.ts';
+import { defaultSleep } from '../avbd3d/ref/sleep.ts';
 import { Solver as Solver3D } from '../avbd3d/ref/solver.ts';
 import { gpuCommands3D, referenceCommands3D } from '../interaction/commands3d.ts';
 import type { Commands3D } from '../interaction/interaction3d.ts';
 import { ContactWatch } from '../lib/contacts.ts';
+import { CCD_SWEEP } from '../lib/world-validation.ts';
 import { toReference2D } from '../scene/reference2d.ts';
 import { referenceUnsupported, spawnInto3D, toReference3D, toSdfReference3D } from '../scene/reference3d.ts';
 import { gravityAlongZ, hasDeformables, hasSkeletonFeatures, initialBodyCount, skeletonFeatures, worldFeaturesAlongZ, type SceneSpec, type SceneSpec3D, type TwoEndedElementSpec } from '../scene/spec.ts';
@@ -54,6 +56,11 @@ export interface Backend {
     bodySlots?: number[];
     /** 3D AVBD backends: add bodies and pulls while running (the interaction helper, ../interaction/interaction3d.ts). */
     commands?: Commands3D;
+    /**
+     * A counters readback, as a World makes after its steps: what `directPrimal` sizes its direct dispatches from
+     * (avbd-gpu-3d with `directPrimal` or `sleep` only; it changes no result).
+     */
+    prime?(): Promise<void>;
   };
   /** Release everything it created. */
   dispose(): void;
@@ -154,6 +161,10 @@ export const avbdReference2D: BackendFactory = {
  * Version 3 (D2-7): capsule bodies and hinges run (the solver is built from the reference, which has
  * both); what the reference has no code for (target tracks, pins, skins, drives, a speculative contact
  * distance) is refused, naming it: `avbd-world-3d` runs those.
+ * Opt-in settings, each off when absent (STE-3288, for the Rapier comparison; the solver options of the same names):
+ * `directPrimal` (GpuSolverOptions.directPrimal; `capabilities.prime` gives it the counts it encodes from), `sleep`
+ * (GpuSolverOptions.sleep with defaultSleep(), encoded every step: the solver has no World to skip a quiescent one)
+ * and `ccd` (WorldOptions.ccd: true's speed, CCD_SWEEP / dt, with GpuSolverOptions.ccdDynamic for two dynamic bodies).
  */
 export const avbdGpu3D: BackendFactory = {
   id: 'avbd-gpu-3d', dimension: '3d', needsDevice: true,
@@ -178,7 +189,9 @@ export const avbdGpu3D: BackendFactory = {
     const bodyCapacity = particles ? Math.ceil((n + headroom) / COLOR_WG) * COLOR_WG + particles : n + headroom;
     const targets = spec.targets ?? [];
     // Backends are a fixed, repeatable-run contract (docs/BACKEND_CONTRACT.md): clashing colours stay serial (STE-3768)
-    const solver = new GpuSolver3D(device, ref, { clashFallback: 'serial', bodyCapacity, capacity, bodyBuffer: host?.bodyBuffer, ...(targets.length ? { maxTargets: targets.length } : {}) });
+    const directPrimal = settings.directPrimal === true, sleep = settings.sleep === true, ccd = settings.ccd === true;
+    const solver = new GpuSolver3D(device, ref, { clashFallback: 'serial', bodyCapacity, capacity, bodyBuffer: host?.bodyBuffer, ...(targets.length ? { maxTargets: targets.length } : {}),
+      ...(directPrimal ? { directPrimal: true } : {}), ...(sleep ? { sleep: defaultSleep() } : {}), ...(ccd ? { ccdDynamic: true } : {}) });
     if (targets.length) {
       try {
         // Static targets: the spec's poses, written once. The elements are the reference's last
@@ -197,6 +210,7 @@ export const avbdGpu3D: BackendFactory = {
     }
     if (typeof settings.margin === 'number') solver.params.contactMargin = settings.margin;
     if (typeof settings.startAtRest === 'boolean') solver.params.startAtRest = settings.startAtRest;
+    if (ccd) solver.params.ccdMinSpeed = CCD_SWEEP / settings.dt;
     // Where each body sits in the body buffer: the solver sorts the starting bodies spatially
     // and appends the rest (spawned or added) in the order they come
     const slot = new Int32Array(initial);
@@ -208,7 +222,7 @@ export const avbdGpu3D: BackendFactory = {
     let watch: ContactWatch | undefined;
     const starting = Array.from(slot);
     return {
-      settings: { params: { ...solver.params }, capacity, adapt: false, ...(headroom ? { headroom } : {}) },
+      settings: { params: { ...solver.params }, capacity, adapt: false, ...(headroom ? { headroom } : {}), ...(directPrimal ? { directPrimal } : {}), ...(sleep ? { sleep: defaultSleep() } : {}), ...(ccd ? { ccd, ccdDynamic: true } : {}) },
       stateSize: 13,
       get bodyCount() { return solver.bodyCount + solver.particleCount; },
       step() {
@@ -258,6 +272,7 @@ export const avbdGpu3D: BackendFactory = {
           return (await raycaster.cast(solver.bodyBuffer, solver.hullStorage, solver.filterStorage, solver.bodyCount, rays)).map((hit) => hit?.distance ?? null);
         },
         bodySlots: starting,
+        ...(directPrimal || sleep ? { prime: async () => { await solver.readCounters(); } } : {}),
         // Bodies added after the particles would come after them in the reference's order, not here
         ...(particles ? {} : { commands: gpuCommands3D(spec, solver, slotOf) }),
       },
