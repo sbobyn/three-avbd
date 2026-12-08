@@ -111,6 +111,18 @@
 //            1-15, inert and plain.
 //            Predicted: P1 (50%) it is `trace2`'s phase-3 path, smaller: in the step A meets B, B is lifted past the
 //            floor's contact range (the B-floor manifold absent the step after), and the depth is made in that step.
+// `trace42` outcome (2026-12-08, load 67-78). B's deepest in the floor under inert by phase 16.0, 42.0, 0, 1.9, 5.0,
+// 8.8, 0, 0 mm. P1 MISSED (2026-12-08): it is not trace2's phase-3 path. In phase 1, A is first seen 399 mm into B in
+// step 1 (two dynamic bodies: `ccd` alone does not pad them; `ccdDynamic` does), and B is pressed 40.2 mm into the
+// floor in step 2 under inert and under plain alike (the two are the same through step 2; after it plain's B rises,
+// 37.6 mm at step 3, and inert's stays at 42.0 and returns at 0.4 mm a step). The 42 mm is the dynamic-dynamic first
+// contact's depth, not inert's doing.
+// `ensemble` outcome (2026-12-08, load 50-78, other workers' jobs). Ragdoll pile: plain movers 446-482, KE 0.024-0.549
+// J, fastest 0.18-0.49 m/s; inert movers 438-464, KE 0.020-0.239 J, fastest 0.21-1.29 m/s (0.88, 1.29, 0.21, 0.70,
+// 0.37); none lost; verdict DIFFERENT (inert's median fastest 0.70 m/s above plain's range; movers and KE within or
+// under it). N1: "not WORSE" held; "inert's median fastest within plain's range or under it" MISSED (2026-12-08).
+// Jointed Drop (34k): plain movers 33,564-33,785, KE 89.5-259 J, fastest 6.62-9.05 m/s; inert 33,698-33,805, 61.3-175
+// J, 5.81-8.10 m/s; none lost; verdict SAME. N2 held.
 //
 // Added 2026-12-08 after `ensemble`'s ragdoll pile (DIFFERENT, inert's median fastest 0.70 m/s against plain's
 // 0.18-0.49) and before its run. `inert` tests c0x > margin, which is any row whose anchors are apart at the step's
@@ -123,6 +135,22 @@
 //            Predicted: Q1 (60%) in the ragdoll pile over 501-600 ordinary open rows outnumber padded ones by over
 //            10×, and over half of the ordinary ones end with λn = 0 (late in the pile `inert` acts mostly on rows
 //            `ccd` did not pad). Q2 (55%) the same holds in Jointed Drop over 501-600.
+// `openrows` outcome (2026-12-08, load 67-72). Rows read every 10th step. Ragdoll pile: steps 1-100, 12,943 rows,
+// open at the start padded 6 (λn 0: 5), ordinary 1 (1); steps 501-600, 31,794 rows, padded 0, ordinary 6 (λn 0: 6; 3
+// between two dynamic bodies). Jointed Drop (34k): steps 1-100, 894,413 rows, padded 199 (175), ordinary 180,003
+// (179,036; 179,995 between two dynamic bodies); 501-600, 969,534 rows, padded 0, ordinary 3,617 (3,037; 3,610). Q1
+// held as written (6 against 0, all 6 with λn 0), but on 6 rows: late in the pile `inert` has almost nothing to act
+// on, so its fastest-body reading in `ensemble` is not traced to rows it changed there. Q2 held (3,617 against 0).
+// So `inert` as tested acts on many rows `ccd` did not pad (Jointed Drop: about 180,000 in the samples of its first
+// 100 steps). The option built from it (src/avbd3d/gpu/wgsl-ccd-inert.ts, `ccdInertOpenRows`) is narrowed to the
+// rows `ccd` padded: C0·(1 − α) over the margin.
+//
+// Added 2026-12-08 with the option, before its run.
+//   ensemble2 `ensemble` again (same scenes, runs, readouts and verdict rule), arms plain and `option`: the built
+//            option's own text (ccdInertOpenRowsWGSL applied to the solve modules through the wrapper, so the
+//            playground's GpuSim path takes it too).
+//            Predicted: N3 (60%) the ragdoll pile is SAME or DIFFERENT, not WORSE, and the option's median fastest
+//            over 501-600 is within plain's 5-run range or under it. N4 (65%) Jointed Drop is SAME.
 
 import { execSync } from 'node:child_process';
 import { World, type Body, type WorldOptions } from '../src/lib/index.ts';
@@ -135,6 +163,7 @@ import { allScenes3D } from '../src/avbd3d/sim.ts';
 import { backendParams3D } from '../src/ui/viewer-ui.ts';
 import { CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import { CCD_IMPACT_BIT } from '../src/avbd3d/gpu/wgsl-ccd.ts';
+import { ccdInertOpenRowsWGSL } from '../src/avbd3d/gpu/wgsl-ccd-inert.ts';
 
 const parts = process.argv.slice(2);
 const load = () => { try { return execSync('uptime').toString().trim().replace(/.*load averages?:?\s*/, 'load '); } catch { return 'load unavailable'; } };
@@ -214,7 +243,7 @@ async function rawContacts(world: { solver: unknown }): Promise<{ a: number; b: 
 
 // ---- variants and common (stated in the header before their run) --------------------------------------------------------
 
-type Variant = 'plain' | 'inert' | 'warm';
+type Variant = 'plain' | 'inert' | 'warm' | 'option';
 let variant: Variant = 'plain';
 const applied: Record<string, number> = {};
 const ROWS = '    addRow(&acc, l0, cross(r, l0), k.pen.x, ev.F.x);\n    addRow(&acc, l1, cross(r, l1), k.pen.y, ev.F.y);\n    addRow(&acc, l2, cross(r, l2), k.pen.z, ev.F.z);\n';
@@ -227,6 +256,10 @@ gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
     if (code.split(ROWS).length !== 2) throw new Error(`inert: the rows are not there once in ${d.label}`);
     code = code.replace(ROWS, '    let ccdPen = select(k.pen, vec3f(0.0), ev.F.x == 0.0 && k.c0x > params.contactMargin);\n' + ROWS.replaceAll('k.pen.', 'ccdPen.'));
     applied[`inert: ${d.label}`] = (applied[`inert: ${d.label}`] ?? 0) + 1;
+  }
+  if (variant === 'option' && code.includes(ROWS)) {
+    code = ccdInertOpenRowsWGSL(code, true);
+    applied[`option: ${d.label}`] = (applied[`option: ${d.label}`] ?? 0) + 1;
   }
   if (variant === 'warm' && (code.includes(IMPACT_LAM) || code.includes(IMPACT_COPY))) {
     code = code.replaceAll(IMPACT_LAM, '      lam = prev.lam;\n').replaceAll(IMPACT_COPY, 'k.lam * params.alpha * params.gamma');
@@ -356,8 +389,8 @@ if (parts.includes('common')) {
   }
 }
 
-if (parts.includes('ensemble')) {
-  console.log(`\n### ensemble: plain against inert, 5 runs an arm (${load()})`);
+for (const [part, other] of [['ensemble', 'inert'], ['ensemble2', 'option']] as [string, Variant][]) if (parts.includes(part)) {
+  console.log(`\n### ${part}: plain against ${other}, 5 runs an arm (${load()})`);
   type Run = { solver: { readBodies(): Promise<ArrayBuffer> }; step: () => void; destroy: () => void };
   const jointed = (k: number): Run => {
     const scene = allScenes3D.find((x) => x.name === 'Jointed Drop (34k)')!;
@@ -378,7 +411,7 @@ if (parts.includes('ensemble')) {
   const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
   for (const [name, make] of [['ragdoll pile (the page)', ragdolls], ['Jointed Drop (34k)', jointed]] as [string, (k: number) => Promise<Run> | Run][]) {
     const res: Record<string, { movers: number; ke: number; lost: number; fastest: number }[]> = {};
-    for (let k = 0; k < 5; k++) for (const v of ['plain', 'inert'] as Variant[]) {
+    for (let k = 0; k < 5; k++) for (const v of ['plain', other] as Variant[]) {
       variant = v;
       const r = await make(k);
       let s540: Float32Array | null = null, s600 = new Float32Array(0), fastest = 0;
@@ -408,13 +441,13 @@ if (parts.includes('ensemble')) {
       (res[v] ??= []).push({ movers, ke, lost, fastest });
     }
     variant = 'plain';
-    const P = res.plain, I = res.inert;
-    for (const [v, rs] of [['plain', P], ['inert', I]] as const) console.log(`  ${name}, ${v}: movers over 1 mm 540-600 ${rs.map((r) => r.movers).join(', ')}; KE at 600 ${rs.map((r) => r.ke.toExponential(2)).join(', ')} J; fastest 501-600 ${rs.map((r) => f(r.fastest, 2)).join(', ')} m/s; lost ${rs.map((r) => r.lost).join(', ')}`);
+    const P = res.plain, I = res[other];
+    for (const [v, rs] of [['plain', P], [other, I]] as const) console.log(`  ${name}, ${v}: movers over 1 mm 540-600 ${rs.map((r) => r.movers).join(', ')}; KE at 600 ${rs.map((r) => r.ke.toExponential(2)).join(', ')} J; fastest 501-600 ${rs.map((r) => f(r.fastest, 2)).join(', ')} m/s; lost ${rs.map((r) => r.lost).join(', ')}`);
     const mx = (k: 'movers' | 'ke' | 'fastest') => Math.max(...P.map((r) => r[k])), mn = (k: 'movers' | 'ke' | 'fastest') => Math.min(...P.map((r) => r[k])), md = (k: 'movers' | 'ke' | 'fastest') => median(I.map((r) => r[k]));
     const worse = (I.some((r) => r.lost > 0) && P.every((r) => r.lost === 0)) || (md('movers') > 1.2 * mx('movers') && md('movers') > mx('movers') + 5) || (md('ke') > 2 * mx('ke') && md('ke') > mx('ke') + 1e-3);
     const better = (P.some((r) => r.lost > 0) && I.every((r) => r.lost === 0)) || (md('movers') < mn('movers') / 1.2 && md('movers') < mn('movers') - 5) || (md('ke') < mn('ke') / 2 && md('ke') < mn('ke') - 1e-3);
     const within = (['movers', 'ke', 'fastest'] as const).every((k) => md(k) >= mn(k) && md(k) <= mx(k));
-    console.log(`  ${name}: verdict ${worse && better ? 'MIXED' : worse ? 'WORSE' : better ? 'BETTER' : within ? 'SAME' : 'DIFFERENT'}; inert's medians: movers ${md('movers')}, KE ${md('ke').toExponential(2)} J, fastest ${f(md('fastest'), 2)} m/s`);
+    console.log(`  ${name}: verdict ${worse && better ? 'MIXED' : worse ? 'WORSE' : better ? 'BETTER' : within ? 'SAME' : 'DIFFERENT'}; ${other}'s medians: movers ${md('movers')}, KE ${md('ke').toExponential(2)} J, fastest ${f(md('fastest'), 2)} m/s`);
   }
 }
 
