@@ -104,6 +104,13 @@
 //   X2 pit30 and pit40 fail (pit40 left 399 moving in one `vary` run).
 //   X3 bend1000 and bend500 fail: soft (bend at 5e2 with the cloth rows at 5e3) grew from the push.
 //   So the fix is dt240 (the page steps 4 times a 60 Hz frame at dt 1/240).
+// Outcomes of `fix` (2026-12-08, first run): X1 held: dt240 settles in 8 of 8 (at most 4.1e-5 J, none moving). X2 held:
+//   pit30 2 of 8 (three runs without a push grow to 2.13 J, 727 moving: more than pit20 did), pit40 4 of 8 (the 399
+//   moving of `vary` in all 4 runs without a push). X3 held: bend1000 5 of 8, bend500 2 of 8. By the rule, dt240.
+// Added after `fix` (2026-12-08, before its run): tests/clash-fallback-default.test.ts pins that the scene asks for
+// clashFallback 'serial' (and the page's caption says so), so the page keeps 'serial' with dt 1/240. dt240serial is
+// that arm, run as `fix dt240serial` (8 runs; serial repeats, so 3 distinct).
+//   X4 dt240serial settles in 8 of 8.
 
 import { at, buildFlagPole, CLOTH, FLAG, POLE, SEGMENTS, TOP_SEGMENT, WORLD } from '../examples/flag-pole-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, J_DIST_REST, J_DIST_STIFFNESS, J_RA, J_RB, JOINT_FLOATS, T_DISTANCE, T_HINGE, T_JOINT, T_SPRING, T_SWING_TWIST } from '../src/avbd3d/gpu/layout.ts';
@@ -133,6 +140,7 @@ const ARMS: Record<string, Arm> = {
   pit20: { world: { particleIterations: 20 } },
   pit40: { world: { particleIterations: 40 } },
   dt240: { world: { dt: 1 / 240 }, steps: 2 * STEPS },
+  dt240serial: { world: { dt: 1 / 240, clashFallback: 'serial' }, steps: 2 * STEPS },
   rigid: { world: { startAtRest: 'rigid' } },
   off: { world: { startAtRest: false } },
   polefixed: { build: 'polefixed' },
