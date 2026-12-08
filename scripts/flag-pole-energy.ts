@@ -111,6 +111,8 @@
 // clashFallback 'serial' (and the page's caption says so), so the page keeps 'serial' with dt 1/240. dt240serial is
 // that arm, run as `fix dt240serial` (8 runs; serial repeats, so 3 distinct).
 //   X4 dt240serial settles in 8 of 8.
+//   X4 held (2026-12-08): 8 of 8 settled (at most 1.4e-5 J, none moving).
+// Outcomes: docs/FINDINGS.md 2026-12-08 "The flag pole's growing swing". Predictions stay as written.
 
 import { at, buildFlagPole, CLOTH, FLAG, POLE, SEGMENTS, TOP_SEGMENT, WORLD } from '../examples/flag-pole-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, J_DIST_REST, J_DIST_STIFFNESS, J_RA, J_RB, JOINT_FLOATS, T_DISTANCE, T_HINGE, T_JOINT, T_SPRING, T_SWING_TWIST } from '../src/avbd3d/gpu/layout.ts';
