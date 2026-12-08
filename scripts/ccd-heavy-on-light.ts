@@ -77,6 +77,20 @@
 //            fastest dynamic body over the last 100 steps under `plain` and `inert`.
 //            Predicted: M1 (55%) loaded open rows in every one of the five, under 50 per 1,000 body-steps in each;
 //            most in Wall Smash and the Pyramid's first 60 steps (bodies falling onto bodies near the ground).
+//
+// `variants` outcome (2026-12-08, load 86-150, other workers' jobs; counts and speeds, no timings). `plain` reproduces
+// `energy` to the digit. L1 MISSED in one clause: `inert` brings A's largest upward speed at ratio 10 to 0.78 and 1.55
+// m/s at 20 and 30 m/s (no ccd 0.81 and 1.70; plain 3.56 and 5.38): held; but B's deepest in the floor is 42.0 mm at
+// ratio 10, 30 m/s (no ccd 8.6, plain 209.2): "under 20 mm in every cell" missed. Ratio 1 improves too (30 m/s: 1.60
+// against plain's 1.83, B 3.6 mm against 16.3); ratio 0.1 within 0.1 m/s of plain. L2 held: `warm` is plain to the
+// digit on the grid. L3 held: `inert`'s shots and floor brick equal plain's to the digit (0 of 8 past the bound; 3.2
+// mm, 0.002 m/s). And `warm` loses ccd's job: 4 of 8 shots back out at 0.055-1.824 m/s and the floor brick leaves at
+// 1.161 m/s, which is what the impact bit is for. L4 held: no arm's energy passes its start in any cell.
+// `common` outcome (2026-12-08, load 99-132; one run a scene). M1 MISSED twice: the Pyramid has none (0); "most in Wall
+// Smash and the Pyramid's first 60 steps" missed (per 1,000 body-steps Box Pile (4k) 0.38, Wall Smash (2k) 0.33,
+// Jointed Drop (34k) 0.16, ragdoll pile 0.15; most in total Jointed Drop, 1,655 on 1,153 bodies). "Under 50 per 1,000"
+// held: 0.15-0.38. Fastest body over the last 100 steps, plain against inert (one run each, chaotic scenes): Pyramid
+// 0.11 / 0.12, Box Pile 11.06 / 11.27, Wall Smash 27.39 / 27.36, Jointed Drop 15.56 / 12.90, ragdoll pile 0.37 / 1.04.
 
 import { execSync } from 'node:child_process';
 import { World, type Body, type WorldOptions } from '../src/lib/index.ts';
