@@ -364,13 +364,20 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
     return out;
   })();
   const setOf = new Int32Array(particles.length), indexIn = new Int32Array(particles.length);
-  const particleSets = runs.map((run, s): ParticleSet => {
+  const particleSets = runs.map((run: { first: number; count: number; damping?: number }, s): ParticleSet => {
     const own = particles.slice(run.first, run.first + run.count);
     own.forEach((_, k) => { setOf[run.first + k] = s; indexIn[run.first + k] = k; });
-    const set = world.addParticles({
-      positions: own.flatMap((p) => p.position), masses: own.map((p) => p.mass), velocities: own.flatMap((p) => p.velocity),
-      radius: own[0].radius, friction: own[0].friction,
-    });
+    let set: ParticleSet | null;
+    try {
+      set = world.addParticles({
+        positions: own.flatMap((p) => p.position), masses: own.map((p) => p.mass), velocities: own.flatMap((p) => p.velocity),
+        radius: own[0].radius, friction: own[0].friction, ...(run.damping !== undefined ? { damping: run.damping } : {}),
+      });
+    } catch (error) {
+      // A damping rate this World cannot take (a custom solve module, or a dt its product with the rate overflows)
+      if (run.damping === undefined) throw error;
+      return refuse(`particleSets[${s}].damping`, `is refused by this World: ${(error as Error).message}`);
+    }
     return set ?? refuse(`particles[${run.first}]`, 'do not fit: the World has no free run of particle slots (maxParticles)');
   });
   const particle = (i: number) => ({ set: particleSets[setOf[i]], index: indexIn[i] });

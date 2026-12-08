@@ -122,6 +122,281 @@ No other candidate passed, so by the rule fixed before the run there is no fix. 
   was viewed.
 - Anything on the M1 or the GTX 1080.
 
+## 2026-12-08 — `startAtRest` on rigid bodies: the only rigid case found that it gets wrong is the rider on a `moveTo` platform (1.56 m and 1.65 m behind at 10 iterations); `startAtRest: 'rigid'` does not change that, bit for bit; conveyors, turntables, pushers, carts, glides, slow pushes and a pendulum come out the same with it on or off (within 0.5 mm and 2%); what it was bought for still holds (the 40-course ring: 0 of 9,840 bricks down with it, 8,711 without). Recommendation: keep it, narrowed by `startAtRestMovingSupport`, as its own default change (STE-3773, measurement only, nothing flipped)
+
+Source: branch `ste-3773-start-at-rest-rigid` from `main` at `615bfc6` (merged up to `a420556`, no conflicts).
+`scripts/start-at-rest-rigid.ts`, parts `wrong`, `bought` (2026-12-06) and `riders` (2026-12-08). Predictions are in
+its header, committed before each part's first run; outcomes are recorded under them, misses as missed. Headless Dawn
+on the **M4 Max only**, one run a row, other workers' GPU runs kept out by the shared lock. No timing was taken;
+nothing was viewed in a browser. Nothing says anything about the M1 or the GTX 1080.
+
+Arms: `on` (the default), `support` (`startAtRestMovingSupport: true`), `off` (`startAtRest: false`), and for the
+riders also `rigid` (World `startAtRest: 'rigid'`, #404) and `rigid` with `support`.
+
+**Where it might be wrong, and what it does there** (`wrong`: World, dt 1/60, 10 iterations, a 0.3 m box, μ 0.5,
+600 steps):
+
+| Case | `on` | `support` | `off` |
+|---|---|---|---|
+| Conveyor (a fixed slab given a velocity), 0.05 m/s: box speed over belt's | 100.0% | 100.0% | 100.0% |
+| Conveyor 0.5 m/s: behind belt × t | 24.272 mm | 23.753 mm | 23.753 mm |
+| Turntable 0.05 rad/s, box at 1 m: angle over ω t; radius at 600 | 101.9%; 1.005 m | 100.0%; 1.000 m | 100.0%; 1.000 m |
+| Turntable 0.5 rad/s | 99.5–99.6% | 99.5–99.6% | 99.5–99.6% |
+| Pusher (`moveTo`) at 0.05 / 0.5 m/s: travel; deepest inside | 98.0 / 99.8%; 9.98–9.99 mm | the same | the same |
+| Cart (dynamic slab and box, both moving) 0.05 / 0.5 m/s: slip; slab speed kept | 0.000 mm; 100.0% | the same | the same |
+| Glide on a frictionless floor, 0.02–0.2 m/s: speed kept | 100.0% | 100.0% | 100.0% |
+| Slow push on μ 0.5 at 0.02 / 0.05 / 0.09 / 0.11 / 0.2 m/s: stop distance | 0.005 / 0.002 / 0.057 / 0.157 / 2.223 mm | within 0.001 mm | within 0.001 mm |
+| Pendulum (ball joint, 1 m) from 0.02 / 0.3 rad: amplitude kept over 10 s | 48.2 / 47.1% | — | 48.2 / 47.1% |
+
+- The conveyor and turntable are carried with the rule on, against my predictions (W1, W2 missed): a fixed body
+  given a velocity once keeps it in its record, so the box's contact sees a moving partner from the first iteration
+  and the rest start costs at most half a millimetre at 0.5 m/s and 0.5% of the angle at 0.05 rad/s.
+- The pendulum loses half its swing in 10 s in both arms, the same figures (W7 missed): that damping is the joint's,
+  not the rule's.
+- Everything else was predicted (W3–W6).
+
+**The rider** (`riders`: the platform of `scripts/friction-reset-default.ts`, moved by `moveTo` before each step, dt
+1/30, μ 0.5, 300 steps; largest gap from the Coulomb block):
+
+| Drive, iterations | `on` | `rigid` | `support` | `rigid` + `support` | `off` |
+|---|---|---|---|---|---|
+| Sine (reverses), 10 | 1.5618 m (step 141) | 1.5618 m | 0.0856 m (step 222) | 0.0856 m | 0.0856 m |
+| Gentle (never over μg), 10 | 1.6464 m (step 188) | 1.6464 m | 0.0003 m | 0.0003 m | 0.0003 m |
+| Sine, 40 | 0.0087 m | 0.0087 m | 0.0087 m | 0.0087 m | 0.0087 m |
+| Gentle, 40 | 0.0000 m | 0.0000 m | 0.0000 m | 0.0000 m | 0.0000 m |
+
+The body records at step 300 are bit-equal within each group in all four rows: `rigid` = `on`, and `rigid` +
+`support` = `support` = `off` (R1, R2 held). `'rigid'` only changes the slow test for particles, and a rider is a
+rigid body, so it cannot help here; `startAtRestMovingSupport` is what fixes it.
+
+**What it was bought for** (`bought`; Stage 8m, 2026-09-24: tall 4-iteration brick walls buckled because a resting
+stack never corrects the extrapolated guess):
+
+| Scene | `on` | `off` |
+|---|---|---|
+| 40-course ring at radius 40 (9,840 bricks), 4 iterations: bricks down at 600 / 1,200 / 1,800 | 0 / 0 / 0 | 6,142 / 8,711 / 8,711 |
+| Stack, Stack Ratio, Pyramid (playground settings): largest move over 300–900 | 21.5 / 0.68 / 37.7 mm | 28.1 / 0.73 / 61.0 mm |
+| Pile of 64 boxes with `sleep: true`: every box asleep by | step 90 | step 90 |
+
+The ring is still the reason for the rule; the stacks move a little less with it; sleep does not need it (Y3
+missed: I predicted later or never without it).
+
+**Recommendation: keep, narrow, do not drop.**
+- Dropping it (`startAtRest: false` for everything) loses the 40-course ring outright, which is what Stage 8m bought.
+- The rigid case it gets wrong is a body on a fixed body moved by `moveTo`, and `startAtRestMovingSupport` already
+  fixes exactly that: its records equal `off`'s, and the ring is byte-identical with it on (FINDINGS 2026-12-05,
+  1.004× a step on the 110k ring). So the narrowing is that option as the default, in its own revertable commit (the
+  way back: `startAtRestMovingSupport: false`). It composes with `'rigid'`, which is the particle half of STE-3773.
+- Not narrowed further: no other rigid case here shows the rule costing more than half a millimetre or 2%.
+
+**What a World default of `startAtRestMovingSupport: true` would touch.** Not made here. Found by running both
+suites once with the World's default switched in the working tree (`src/lib/world.ts`, the
+`options.startAtRestMovingSupport` line; reverted, never committed; 2026-12-08, headless Dawn, M4 Max):
+- **CPU suite: 34 of 1,516 tests fail, all of one kind**: every World compiles the `warmStartBodies` variant, so
+  every test that pins a default World's module texts, fingerprints or module counts moves. By file: `aero`,
+  `bending`, `body-frame-inertia-variant`, `capsule-variant`, `clash-parallel-variant`, `cloth-strain-limit`,
+  `cloth-tethers`, `heightfield`, `hinge-servo`, `joint-pull`, `mesh-variant`, `moving-support-variant`,
+  `position-precision-variant`, `rayleigh-damping`, `rest-start-variant`, `self-collision`, `tet-damping-variant`
+  (1 each); `sleeping-gpu-host`, `speculative-variant`, `world-hinge`, `world-particles` (2 each);
+  `stability-variant`, `strain-limit`, `world-swing-twist` (3 each).
+- **GPU suite: 1 of 989 fails** (988 pass, 0 skipped): `moving-support.gpu.test.ts` "the probe sees a moving fixed
+  partner on every step it moves", whose option-off arm is a World without the option and expects a rest start. No
+  behaviour bound anywhere else moved.
+- Unchanged by a World default: `GpuSolver3D` and `gpuParams3D` (the bench scenes and the ring use them directly),
+  and `tests-gpu/start-at-rest.gpu.test.ts` and `tests/comparison-start-at-rest.test.ts`, which pin the rule itself
+  on; those two would move only if the rule were dropped.
+
+## 2026-12-08 — `ccdInertOpenRows` (opt-in beside `ccd`): a row `ccd` padded, open at the step's start and without force, adds no stiffness. The heavy brick on a light one leaves at 0.78 and 1.55 m/s at 20 and 30 m/s (`ccd` alone 3.56 and 5.38, no `ccd` 0.81 and 1.70); `ccd`'s bullet and floor checks hold; Jointed Drop is SAME, the ragdoll pile DIFFERENT (its fastest body late is higher in 4 of 5 runs, not traced); with it `ccd` costs 1–6% a step more on terrain and the 10,000-box pile, nothing on the ragdoll pile (STE-3760, opt-in, default unchanged; nothing flipped)
+
+Source: branch `ste-3760-ccd-inert-open-rows` from `main` at `d2aa4a3`; `scripts/ccd-heavy-on-light.ts` (`trace42`,
+`ensemble`, `openrows`, `ensemble2`), `scripts/ccd-default-cost.ts inert`, and
+`tests-gpu/ccd-inert-open-rows.gpu.test.ts`; predictions and bounds committed before each run. Headless Dawn on the
+M4 Max only; nothing about an M1 or a GTX 1080. Counts, depths and speeds at load 45–78 with other workers' jobs;
+timings as stated below.
+
+**The 42 mm press** (`trace42`). Under `inert` the light brick is pressed into the floor 16.0, 42.0, 0, 1.9, 5.0, 8.8,
+0, 0 mm by phase at ratio 10, 30 m/s. In the worst phase the heavy brick is first seen 399 mm into the light one (two
+dynamic bodies: `ccd` alone does not pad them), and the next step presses B 40.2 mm into the floor under `inert` and
+under `ccd` alone alike; the two are the same through that step. It is the first contact between two dynamic bodies
+(what `ccdDynamic` pads), not `inert`'s doing. P1 (predicted: the phase-3 lift path) MISSED.
+
+**Which rows `inert` touched** (`openrows`, `ccd` alone, read every 10th step). The script's `inert` took any row with
+C0 over the margin. That is not only `ccd`'s speculative rows: an ordinary contact whose anchors are apart at the
+step's start stores gap + margin, over the margin too (the 2026-12-08 entry below says "only speculative rows are
+open at the step's start"; that is wrong). A padded open row stores (gap + margin) / (1 − α), over 1 m at α 0.99.
+
+| scene, steps | rows read | open, padded (λn 0) | open, ordinary (λn 0; between two dynamic bodies) |
+| --- | --- | --- | --- |
+| ragdoll pile, 1–100 | 12,943 | 6 (5) | 1 (1; 0) |
+| ragdoll pile, 501–600 | 31,794 | 0 | 6 (6; 3) |
+| Jointed Drop (34k), 1–100 | 894,413 | 199 (175) | 180,003 (179,036; 179,995) |
+| Jointed Drop (34k), 501–600 | 969,534 | 0 | 3,617 (3,037; 3,610) |
+
+So the option is narrowed to padded rows (C0·(1 − α) over the margin). The rows behind the rebound are padded ones
+(the heavy brick's sweep reaches the floor through the light brick), and ordinary rows keep the reference's
+behaviour. Q1 and Q2 held as written.
+
+**The option** (`ccdInertOpenRows`, docs/API.md "CCD: open rows without stiffness"). A rewrite of the built-in solve
+module's three rigid contact rows; default off, and off every module is the text it was. With the option and `ccd` off
+the module is the variant's text and computes as before (`Params.fineGrid.w` 0). GPU test, first run (bounds before):
+U1 the heavy brick at ratio 10 leaves at 0.78 m/s at 20 m/s and 1.55 at 30 (bound: no `ccd` + 0.3 m/s), energy never
+over its start; `ccd` alone 5.38 (control). U2 `ccd-rebound`'s 32 shots back out at most 0.031 m/s (its bound 0.1),
+a brick at 30 m/s on the floor 3.2 mm past rest. U3 bit for bit unchanged without `ccd`, and with `ccd` on a resting
+stack. U4 with `ccd`, `ccdDynamic` and `ccdCapsuleTouchingFirst` it compiles and steps. All held.
+
+**Shipped scenes** (5 runs an arm, run k with gravity × (1 + k·1e-6); `scripts/stick-default-gpu.ts scenes`' verdict
+rule; movers over 1 mm over steps 540–600, kinetic energy at 600, fastest body over 501–600 sampled every 10th):
+
+| scene | arm | movers | KE at 600 (J) | fastest, 501–600 (m/s) | lost | verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| ragdoll pile | `ccd` | 446–482 | 0.024–0.549 | 0.20, 0.49, 0.38, 0.30, 0.18 | 0 | |
+| ragdoll pile | `inert` (script) | 438–464 | 0.020–0.239 | 0.88, 1.29, 0.21, 0.70, 0.37 | 0 | DIFFERENT |
+| ragdoll pile | option | 444–465 | 0.018–0.242 | 1.07, 1.29, 0.21, 0.63, 0.37 | 0 | DIFFERENT |
+| Jointed Drop (34k) | `ccd` | 33,564–33,785 | 89.5–259 | 6.62–9.05 | 0 | |
+| Jointed Drop (34k) | `inert` (script) | 33,698–33,805 | 61.3–175 | 5.81–8.10 | 0 | SAME |
+| Jointed Drop (34k) | option | 33,514–33,783 | 59.4–203 | 7.36–9.84 | 0 | SAME |
+
+The `ccd` arm repeats to the digit between the two ensembles: each run is deterministic here. On the ragdoll pile
+neither arm is WORSE (movers and energy within or under `ccd`'s), but the fastest body over the last 100 steps is
+higher with the option in 4 of 5 runs (median 0.63 m/s against `ccd`'s largest 0.49). The pile has about 6 padded open
+rows in the sampled first 100 steps and none late, so this is a trajectory that went another way early, not something
+the option does late; what moves at about 1 m/s there is not identified. N1 and N3 MISSED in their fastest-body clause
+("within `ccd`'s range or under"), their "not WORSE" clause held; N2 and N4 held.
+
+**Cost** (`scripts/ccd-default-cost.ts inert`; four Worlds a run: A `ccd` off, B `ccd: true`, C `ccd: true` with the
+option, A' off; 3 runs, an early window from step 31 and a late one from step 901). Taken after the workers' GPU
+lock cleared, at load 2.6–4.1; the box pile's third run (load 37–63) is discarded, and a row counts only where A'/A
+is within 1%. Counted rows:
+
+| scene | window | B/A (`ccd`) | C/A (`ccd` + option) | C/B |
+| --- | --- | --- | --- | --- |
+| terrain 4,000 | early | 1.249, 1.266 | 1.259, 1.293 | 1.008, 1.021 |
+| terrain 4,000 | late | 1.007, 1.036 | 1.045, 1.063 | 1.026, 1.038 |
+| ragdoll pile 200 | early | 1.114–1.118 | 1.112–1.117 | 0.995–1.002 |
+| ragdoll pile 200 | late | 1.046–1.050 | 1.036–1.039 | 0.987–0.992 |
+| box pile 10,000 | early | 1.071, 1.073 | 1.135, 1.136 | 1.058, 1.060 |
+| box pile 10,000 | late | 1.060 (one row) | 1.102 | 1.040 |
+
+`ccd`'s own ratios agree with the quiet 2026-12-06 table (terrain 1.255 early, ragdoll pile 1.114 / 1.045, box pile
+1.06–1.08 / 1.05). The option adds nothing on the ragdoll pile, 1–4% on terrain and 4–6% on the box pile. B and C
+take different trajectories, so whether that is the select in the solve or the motion it changes is not isolated.
+R1 (C/B within 0.98–1.02 everywhere) MISSED for terrain and the box pile; R2 (2 counted rows of 3 in every scene and
+window) MISSED for the box pile's late window.
+
+**For `ccd` on by default (#384), a measurement only; nothing is flipped.** The heavy-on-light rebound was the one
+landing `ccd` made worse than no `ccd`; with the option it is no worse (0.78 and 1.55 m/s against 0.81 and 1.70),
+and `ccd`'s own checks are unchanged. The option does not remove the light brick's press into the floor (42 mm at 30
+m/s; 8.6 without `ccd`), which is the dynamic-dynamic first contact. With the option `ccd` costs 1.26–1.29 a step on terrain early (1.05–1.06 late), 1.11 / 1.04 on the ragdoll pile and 1.14 / 1.10 on the 10,000-box pile, against 1.25–1.27 / 1.01–1.04, 1.11 / 1.05 and 1.07 / 1.06 without it. So the option improves the case on rebounds and makes it worse on cost by up to 6% where boxes pile. The ragdoll pile's late fastest body is
+the open question against making the option part of `ccd`.
+
+## 2026-12-08 — Rope field follow-up: damping 1/s brings the swept field to rest on the fixed scene; rope-on-rope contact only works with spheres that touch along the rope; balls thrown at 6 m/s keep the merged ball-depth bound (STE-3657)
+
+**What changed in the scene** (`examples/rope-field-scene.ts`, its header gives each reason). The bar turns and parks
+1.5 m outside the field (0.6 before: ropes stayed draped over the parked bar and slid off seconds later); a ball is
+removed 4 s after its throw and the ground is wider (balls rolled off its edge and fell for ever); balls are thrown
+at 6 m/s, not 7 (below). `buildRopeField` takes `damping`, `selfCollision` and `radius`; without them the ropes are
+as before. All of it headless Dawn on the M4 Max; the page has not been opened in a browser.
+
+**Why the balls are slower.** With only the bar's longer path, the merged test's "no particle more than 3 cm inside a
+ball" was missed: 32.6 mm (19.2 mm on the scene it was stated for). Traced step by step: at 1.65 s the third ball,
+thrown at 1.5 s, met a rope particle at rest at 6.6 m/s, its first contact, with the bar still 0.5 m away outside
+the field (not a pinch). On the old scene the bar crossed in 2.99 s and had already set those ropes moving; now it
+takes 4.88 s. Deepest first contact against the scene, the merged test's disturbed case:
+
+| Change | Deepest in a ball | Stretch 8 s after the bar parks (bound ≤ 1%) | Stretch while swept (≤ 6%) |
+| --- | --- | --- | --- |
+| none (ball 7 m/s, bar 1.5 m/s) | 32.6 mm (missed) | 0.62% | 4.59% |
+| `particleContactDistance` 0.1 | 32.6 mm (no change) | | |
+| bar 2.45 m/s (old crossing time) | 19.2 mm | **1.11% (missed)** | 4.80% |
+| bar 2 m/s, ball 6 m/s | 18.6 mm | 0.92% | 5.92% |
+| ball 5 m/s | 20.9 mm | 0.82% | 4.34% |
+| **ball 6 m/s (chosen)** | **23.9 mm** | **0.67%** | **4.32%** |
+
+A faster bar holds the ball bound and misses another merged bound; 6 m/s holds both with the larger margins
+together. The test and its bounds are unchanged.
+
+**Bounds, each stated before its first run** (commits `1ac5553`, `7c0dcd0`, `c056a83`); measured on the scene as it is
+now (2026-12-08) unless marked.
+
+| | Stated | Measured | |
+| --- | --- | --- | --- |
+| 5c. Bound 5 of the damping test as first stated: 256 ropes, damping 1/s, bar across once, 3 balls; fastest particle 8 s after the bar parks | ≤ 0.5 m/s | 0.787, 0.262, 0.028 m/s at 2, 4, 8 s (undamped 4.09, 3.37, 3.05) | held |
+| Rope field bound 2 (undamped): stretch while swept | ≤ 6% | 4.32% | held |
+| deepest inside the bar | ≤ 2 cm | none (7.1 mm outside) | held |
+| deepest inside a ball | ≤ 3 cm | 23.9 mm | held |
+| stretch 8 s after the bar parks | ≤ 1% | 0.67% | held |
+| "comes to rest", undamped (not asserted since its first miss) | ≤ 0.5 m/s at 8 s | 3.05 m/s | missed as before |
+| Rope field bound 3, 4,096 ropes | finite, none lost, stretch ≤ 6% | held | held |
+| C1. Contact runs: finite, none lost, no overflow, stretch ≤ 6% | all four runs | 4.31 to 4.52% | held |
+| **C2. Page ropes (radius 12 mm): crossings with contact on** | ≤ 10% of off | **3,801 against 3,707 (103%)**; 126% on the 7 m/s scene | **missed** |
+| C3. Spheres that touch (radius 25 mm): crossings with contact on | ≤ 10% of off | 0 against 3,335 | held |
+| C4. Thick ropes with contact, every preset, 2.5 s | finite, no overflow | finite, 0 | held (weak at 4,096: the bar has only reached the edge) |
+| C5. 4,096 thick ropes with contact, one whole crossing, 3 balls | finite, none lost, no overflow, stretch ≤ 6% | held (7 m/s scene: 3.52%, 45,751 pairs, 9 colours) | held |
+
+- *A crossing* is two segments of different ropes whose triple product (d1 × d2)·(q0 − p0) changes sign between
+  one step and the next while their lines' nearest points are inside both segments and they are over 17° from
+  parallel; counted every step over the bar's crossing and 2 s after (`tests-gpu/rope-field-contact.gpu.test.ts`).
+- *Why C2 fails.* `setSelfCollision` is sphere against sphere. Along a rope the centres are 50 mm apart and a
+  sphere is 24 mm across, so another rope's sphere passes between two of them. Contact at the page's radius costs
+  pairs and colours and stops nothing. With radius 25 mm (spheres touching along the rope) nothing crossed.
+
+**Rope-on-rope contact, so:** usable only as "thick ropes" (radius half a segment). The page has that as a switch,
+at every count. For thin ropes (and hair) it needs segment-against-segment contact or far shorter segments; this is
+docs/RODS_DESIGN.md decision 6's ground.
+
+**Step cost, quiet machine** (2026-12-06 16:40, on the scene with balls at 7 m/s: the balls are thrown at 0.5 and 1 s and
+the 60 timed steps start at 2 s; no lock file; two runs kept, 1-minute load average 7.1 → 6.5 and
+6.5 → 6.4; a third at 16:19 began at 8.0 and ended at 34 and is discarded). Wall ms a step over 60 steps after 2 s
+of sweeping, the two runs: thin ropes without contact / with / thick with.
+
+| Ropes | Segments | off | on | thick, on | pairs off / on / thick | colours |
+| --- | --- | --- | --- | --- | --- | --- |
+| 16 | 512 | 4.42, 1.53 | 3.25, 3.31 | 2.85, 2.69 | 37 / 62 / 199 | 3 / 6 / 7 |
+| 64 | 2,048 | 4.08, 1.68 | 5.06, 1.87 | 6.51, 2.41 | 310 / 628 / 1,087 | 3 / 6 / 8 |
+| 256 | 8,192 | 6.12, 1.69 | 2.53, 1.95 | 3.04, 2.46 | 1,184 / 2,352 / 4,577 | 3 / 6 / 8 |
+| 1,024 | 32,768 | 2.57, 1.92 | 3.06, 3.01 | 3.32, 3.28 | 1,388 / 2,346 / 4,139 | 4 / 6 / 7 |
+| 4,096 | 131,072 | 10.50, 5.51 | 6.51, 6.70 | 11.05, 4.90 | 124 / 207 / 434 | 3 / 5 / 6 |
+
+The two runs differ by more than contact does, so the times say only that contact is not a large cost at these
+pair counts: in the steadier second run it adds 0.2 to 1.1 ms thin and 0.7 to 1.4 ms thick up to 1,024 ropes. At
+4,096 ropes the bar has not yet entered the field when the timing is taken, so that row is not a cost of contact.
+The one figure with the bar deep in 4,096 thick ropes is C5's 14.5 ms a step, with a read every 12 steps, on a
+loaded machine (load 52 to 71): not a cost figure.
+
+**Whole crossing, quiet machine** (2026-12-08 12:39 to 12:40, the scene as it is now, no lock file, 1-minute load
+average 2.9 → 2.7, 2.7 → 2.9 and 2.9 → 3.9, all three runs kept). Wall ms a step over one whole crossing of the bar
+with three balls thrown, no reads in the timed span, a wait for the GPU every 10 steps; the worst 10-step block in
+brackets; pairs and colours at the end of the crossing:
+
+| Ropes (steps) | thin, no contact | thin, contact | thick, contact | pairs thin / on / thick | colours |
+| --- | --- | --- | --- | --- | --- |
+| 1,024 (787) | 1.68, 1.87, 1.87 (2.4–2.9) | 2.05, 2.28, 2.24 (3.1–3.3) | 2.23, 2.50, 2.41 (3.9–4.2) | 2 / 2,488 / 3,196 | 4 / 8 / 8 |
+| 4,096 (1,189) | 3.64, 4.23, 4.78 (6.2–7.0) | 4.39, 5.59, 5.60 (7.1–8.3) | 5.23, 6.15, 6.17 (9.1–11.9) | 0 / 7,779 / 9,414 | 3 / 7 / 9 |
+
+Thick ropes with contact cost about 1.4 to 1.9 ms a step more than thin ropes without at 4,096, and 0.5 to 0.6 ms at
+1,024. On this machine both fit the 8.3 ms a step of real time at 120 Hz on average; at 4,096 thick, the worst
+stretches (9 to 12 ms) do not. So the switch is usable at every count here; on older GPUs it is not measured.
+
+**The damping slider's start, 1/s.** The disturbed case at 256 ropes on the scene as it is now, per rate (one run
+each, any load: these are states, not times):
+
+| Rate (1/s) | Fastest particle 2 / 4 / 8 s after the bar parks (m/s) | Under 0.5 m/s from | Farthest the bar carries a rope's tip (m) |
+| --- | --- | --- | --- |
+| 0 | 4.09 / 3.37 / 3.05 | never in 10 s | 1.56 |
+| 0.25 | 2.37 / 2.05 / 1.11 | not in 10 s (0.76 at 10 s) | 1.54 |
+| 0.5 | 1.60 / 0.99 / 0.32 | 7 s | 1.50 |
+| 1 | 0.79 / 0.26 / 0.03 | 3 s | 1.40 |
+| 2 | 0.19 / 0.02 / 0.00 | 2 s | 1.29 |
+| 3 | 0.03 / 0.00 / 0.00 | 1 s | 1.29 |
+| 5 | 0.00 / 0.00 / 0.00 | 1 s | 1.25 |
+
+1/s is the lowest rate tried that settles the field within a few seconds (3 s), and it costs the least of the
+bar's effect among the rates that do (the tip is carried 1.40 m against 1.56 m). A rope falling freely at 1/s tops
+out at g/rate = 9.8 m/s, above anything the ropes reach here (5.3 m/s); at 3/s that is 3.3 m/s and a released rope
+would visibly fall slowly. How it looks is for the browser check.
+
+**Scene spec.** `particleSets[i].damping` (version 4): docs/SCENE_SPEC.md. Undamped documents are unchanged.
+
 ## 2026-12-08 — `ccd`'s heavy-on-light rebound is an open speculative row that stiffens the falling body with no force: the heavy brick's sweep reaches the floor through the light one, and the solve adds that row's penalty to it anyway. A script-only rewrite that drops the stiffness of open rows without force takes 5.38 m/s back to 1.55 (1.70 without `ccd`) and keeps every `ccd` landing check (STE-3760, measurement and a script-only variant; nothing in `src` changed)
 
 Source: branch `ste-3760-ccd-heavy-on-light` from `main` at `a420556`; `scripts/ccd-heavy-on-light.ts` (`trace`,

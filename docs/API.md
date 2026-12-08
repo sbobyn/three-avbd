@@ -65,6 +65,7 @@ flowchart TD
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
   Solve -. "ccd on (unless WorldOptions.ccdTurnCompounds is false; opt-in 2026-12-05 STE-3746, part of ccd since 2026-12-06, branch ste-3746-ccd-includes-compounds): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
   Commands -. "opt-in WorldOptions.ccdCapsuleTouchingFirst with ccd, 2026-12-06 STE-3760 (branch ste-3760-capsule-touching-first): the ccd mesh and heightfield geometry module keeps a touching capsule point in its slot before an open one (text rewrite, no buffer or pass added)" .-> Collision
+  Commands -. "opt-in WorldOptions.ccdInertOpenRows, 2026-12-08 STE-3760 (branch ste-3760-ccd-inert-open-rows): the solve module leaves a row ccd padded, open at the step's start and without force, out of the body's system while ccd is on (text rewrite, no buffer or pass added)" .-> Solve
   SDF --> Solve
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
@@ -735,6 +736,8 @@ flowchart TD
     Sv3 -->|"after updateVelocities"| Ct
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
+    M3 -->|"ccdInertOpenRows (2026-12-08, STE-3760)"| Ci[solve module: padded open rows<br/>without force add no stiffness<br/>while Params.fineGrid.w > 0,<br/>wgsl-ccd-inert.ts]
+    Ci --> Sv3
     G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets, moveTargetAnchors]
     Tg -->|"front of prePasses; after warmStartJoints"| Sv3
     S3 -->|"targets, target links"| Tg
@@ -3882,8 +3885,10 @@ world.update(frameSeconds);
   not damped. The setter follows `set.friction`: checked as `addParticles` checks it, a throw changes nothing, it
   throws on a removed set, and it applies from the next step. A removed set's slots go back to the default
   record. Throws with a custom solve module (as body damping refuses). The snapshot fingerprint holds a rate above
-  0 (an undamped set's line is unchanged, so older snapshots restore as before). Limits: `World.describe` reports
-  a damped set as a gap (no scene spec field yet); the CPU reference has no velocity damping for bodies or
+  0 (an undamped set's line is unchanged, so older snapshots restore as before). Since 2026-12-06 (branch
+  `ste-3657-rope-field-damping` from `main` at `fc6daf3`) the scene spec holds it: `World.describe` writes
+  `particleSets[i].damping` (version 4) and `World.load` restores it ([SCENE_SPEC](SCENE_SPEC.md), "A particle
+  set's damping"); before that describe reported a damped set as a gap. Limits: the CPU reference has no velocity damping for bodies or
   particles, so there is no reference comparison; one rate a set, not per particle.
   `tests-gpu/particle-damping.gpu.test.ts`, M4 Max only: a free particle's speed within 0.004% of `2·exp(-t)` at
   dt 1/60 and 1/240; a 16-segment pendulum rope's swing energy at rate 0.5/s over the same rope undamped is 0.371,
@@ -5449,6 +5454,41 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - Its own layout and bind groups (six storage buffers); with `ccd` off nothing is made or dispatched.
   - Measured on the M4 Max (FINDINGS 2026-12-04 "CCD turn check"): with `exactSpin`, the 24 tilted bullets no longer
     cross the wall and the pour loses 1 0 0 (20.33 a run on average without the check).
+- **CCD: open rows without stiffness: `ccdInertOpenRows`** (STE-3760, 2026-12-08; branch
+  `ste-3760-ccd-inert-open-rows` from `main` at `d2aa4a3`; `ccdInertOpenRowsWGSL(code, on)` in
+  [`wgsl-ccd-inert.ts`](../src/avbd3d/gpu/wgsl-ccd-inert.ts), `GpuSolverOptions` and `WorldOptions`
+  `ccdInertOpenRows`; tests in [`tests-gpu/ccd-inert-open-rows.gpu.test.ts`](../tests-gpu/ccd-inert-open-rows.gpu.test.ts)
+  and [`tests/ccd-inert-open-rows-variant.test.ts`](../tests/ccd-inert-open-rows-variant.test.ts)). Boolean, fixed at
+  construction, **opt-in, default off**. Not part of what a snapshot checks. Measured on the M4 Max under headless
+  Dawn only ([FINDINGS](FINDINGS.md) 2026-12-08 "`ccdInertOpenRows`").
+
+  ```ts
+  const world = await World.create({ renderer, maxBodies: 4096, ccd: true, ccdInertOpenRows: true });
+  ```
+
+  - **What it fixes.** The primal adds every contact row's penalty to the body's system whatever its force, as the
+    reference and upstream do. A row `ccd` padded can stay open for the whole step, and it then stiffens the body
+    along its normal with no force. A heavy brick falling fast onto a light one resting on the ground gets such a row
+    against the ground (its sweep reaches through the light brick), and both leave bouncing: 5.38 m/s at 30 m/s and a
+    density ratio of 10, against 1.70 without `ccd`.
+  - **What it changes.** In the rigid primal, a row that `ccd` padded and that was open at the step's start, whose
+    normal force is 0 in this iteration, adds none of its three penalties to the body's 6×6 system. Once it closes it
+    pushes and stiffens as before. "Padded and open" is C0·(1 − α) over the contact margin: `ccd` stores a padded open
+    row's C0 as (gap + margin) / (1 − α); an ordinary row apart at the step's start stores gap + margin and is left
+    as it was. Only while `ccd` is on this step (`Params.fineGrid.w` over 0). Particles' primal is untouched.
+  - **Data flow.** `WorldOptions` → `GpuSolverOptions` → a text rewrite of the built-in solve module (all three:
+    plain, body aux, sensor proof), applied after every other solve variant. No buffer, binding, pipeline or pass is
+    added. Off or absent, every module is the text it was. On with `ccd` off, the solve module is the variant's text
+    and computes what the plain one does. A caller's own solve module refuses the option.
+  - **Composition.** With `ccdDynamic` and `ccdCapsuleTouchingFirst` each module is exactly one option's own (those
+    rewrite the broadphase, contacts and geometry modules; this one the solve).
+  - **Not covered.** The reference (`src/avbd3d/ref/`) is unchanged and has no speculative rows. The light brick's press
+    into the floor at 30 m/s (up to 42 mm) is the first contact between two dynamic bodies, which `ccdDynamic` pads.
+  - **Measured** (M4 Max, headless Dawn): a density-10 brick dropped on a resting density-1 brick leaves at 0.78 and
+    1.55 m/s at 20 and 30 m/s (`ccd` alone 3.56 and 5.38; no `ccd` 0.81 and 1.70); `ccd`'s bullet shots back out at
+    most 0.031 m/s. Jointed Drop is the same as with `ccd` alone over 5 runs; on the ragdoll pile the fastest body over
+    the last 100 of 600 steps is higher in 4 of 5 runs (not traced). Cost over `ccd` alone: none on the ragdoll pile,
+    1–4% on terrain, 4–6% on a 10,000-box pile (trajectories differ; not isolated).
 - **CCD capsule slot rule** (STE-3760, 2026-12-06; branch `ste-3760-capsule-touching-first` from `main` at
   `7a7c801`; `ccdCapsuleTouchingFirstWGSL(code, on)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts),
   `GpuSolverOptions` and `WorldOptions` `ccdCapsuleTouchingFirst`; tests in
