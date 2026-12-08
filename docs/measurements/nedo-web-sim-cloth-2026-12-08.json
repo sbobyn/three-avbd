@@ -1,0 +1,251 @@
+{
+  "date": "2026-12-08",
+  "adapter": "apple · metal-3 · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "runtime": "node v25.2.1, webgpu (Dawn) headless",
+  "quietLock": "/private/tmp/claude-501/-Users-stevenbobyn--t3-worktrees-three-avbd-night-ste-3282-quality-20261108/050cef09-a2a2-426a-b726-b65454c61460/scratchpad/gpu-quiet.lock",
+  "besideAtStart": [],
+  "besideAtEnd": [],
+  "note": "M4 Max only; wall time, performance.now()",
+  "rows": [
+    {
+      "scene": "10K hanging cloth",
+      "arm": "off",
+      "selfCollision": false,
+      "thickness": 0.002,
+      "vertices": 10201,
+      "triangles": 20000,
+      "stretch": 19.4,
+      "bending": 0.00000108,
+      "hz": 300,
+      "iterations": 5,
+      "seconds": 2,
+      "steps": 600,
+      "timeline": {
+        "runs": 5,
+        "samples": 590,
+        "median": 1.871,
+        "p95": 1.956,
+        "runMedians": [
+          1.862,
+          1.868,
+          1.879,
+          1.864,
+          1.879
+        ],
+        "runMedianRange": [
+          1.862,
+          1.879
+        ],
+        "warmupSteps": 10,
+        "stepsPerFrame": 5
+      },
+      "theirWindow": {
+        "runs": 5,
+        "msPerStep": [
+          1.652,
+          1.659,
+          1.658,
+          1.659,
+          1.658
+        ],
+        "median": 1.658
+      },
+      "quality": {
+        "finite": true,
+        "largest edge strain ever": 4.3861,
+        "pinned corners drift mm (most)": 0,
+        "lowest particle surface m (under 0: into the plane)": -0.01096,
+        "edges piercing triangles": {
+          "1 s": 0,
+          "2 s": 103
+        },
+        "at 2 s: mean edge strain": 0.01535,
+        "at 2 s: largest edge strain": 1.9072,
+        "at 2 s: centre of mass y m": 0.1219,
+        "at 2 s: fastest m/s": 0.82,
+        "heldSteps": 0,
+        "overflow": 0
+      }
+    },
+    {
+      "scene": "10K hanging cloth",
+      "arm": "off",
+      "selfCollision": false,
+      "thickness": 0.002,
+      "vertices": 10201,
+      "triangles": 20000,
+      "stretch": 19.4,
+      "bending": 0.00000108,
+      "hz": 300,
+      "iterations": 10,
+      "seconds": 2,
+      "steps": 600,
+      "timeline": {
+        "runs": 5,
+        "samples": 590,
+        "median": 3.342,
+        "p95": 3.65,
+        "runMedians": [
+          3.289,
+          3.386,
+          3.332,
+          3.353,
+          3.348
+        ],
+        "runMedianRange": [
+          3.289,
+          3.386
+        ],
+        "warmupSteps": 10,
+        "stepsPerFrame": 5
+      },
+      "theirWindow": {
+        "runs": 5,
+        "msPerStep": [
+          3.417,
+          4.041,
+          3.191,
+          3.516,
+          3.32
+        ],
+        "median": 3.417
+      },
+      "quality": {
+        "finite": true,
+        "largest edge strain ever": 3.7895,
+        "pinned corners drift mm (most)": 0,
+        "lowest particle surface m (under 0: into the plane)": -0.01096,
+        "edges piercing triangles": {
+          "1 s": 0,
+          "2 s": 0
+        },
+        "at 2 s: mean edge strain": 0.01444,
+        "at 2 s: largest edge strain": 1.4204,
+        "at 2 s: centre of mass y m": 0.1385,
+        "at 2 s: fastest m/s": 1.528,
+        "heldSteps": 0,
+        "overflow": 0
+      }
+    },
+    {
+      "scene": "10K hanging cloth",
+      "arm": "on",
+      "selfCollision": true,
+      "thickness": 0.005,
+      "vertices": 10201,
+      "triangles": 20000,
+      "stretch": 19.4,
+      "bending": 0.00000108,
+      "hz": 300,
+      "iterations": 5,
+      "seconds": 2,
+      "steps": 600,
+      "timeline": {
+        "runs": 5,
+        "samples": 590,
+        "median": 1.97,
+        "p95": 2.093,
+        "runMedians": [
+          1.969,
+          1.955,
+          2.015,
+          1.957,
+          1.971
+        ],
+        "runMedianRange": [
+          1.955,
+          2.015
+        ],
+        "warmupSteps": 10,
+        "stepsPerFrame": 5
+      },
+      "theirWindow": {
+        "runs": 5,
+        "msPerStep": [
+          1.644,
+          1.657,
+          1.741,
+          1.658,
+          1.681
+        ],
+        "median": 1.658
+      },
+      "quality": {
+        "finite": true,
+        "largest edge strain ever": 4.3675,
+        "pinned corners drift mm (most)": 0,
+        "lowest particle surface m (under 0: into the plane)": -0.00816,
+        "edges piercing triangles": {
+          "1 s": 0,
+          "2 s": 0
+        },
+        "at 2 s: mean edge strain": 0.01665,
+        "at 2 s: largest edge strain": 2.0051,
+        "at 2 s: centre of mass y m": 0.1212,
+        "at 2 s: fastest m/s": 1.168,
+        "heldSteps": 0,
+        "overflow": 0
+      }
+    },
+    {
+      "scene": "10K hanging cloth",
+      "arm": "on",
+      "selfCollision": true,
+      "thickness": 0.005,
+      "vertices": 10201,
+      "triangles": 20000,
+      "stretch": 19.4,
+      "bending": 0.00000108,
+      "hz": 300,
+      "iterations": 10,
+      "seconds": 2,
+      "steps": 600,
+      "timeline": {
+        "runs": 5,
+        "samples": 590,
+        "median": 3.384,
+        "p95": 3.681,
+        "runMedians": [
+          3.362,
+          3.377,
+          3.436,
+          3.387,
+          3.362
+        ],
+        "runMedianRange": [
+          3.362,
+          3.436
+        ],
+        "warmupSteps": 10,
+        "stepsPerFrame": 5
+      },
+      "theirWindow": {
+        "runs": 5,
+        "msPerStep": [
+          3.659,
+          3.062,
+          3.192,
+          3.482,
+          3.112
+        ],
+        "median": 3.192
+      },
+      "quality": {
+        "finite": true,
+        "largest edge strain ever": 3.785,
+        "pinned corners drift mm (most)": 0,
+        "lowest particle surface m (under 0: into the plane)": -0.00809,
+        "edges piercing triangles": {
+          "1 s": 4,
+          "2 s": 0
+        },
+        "at 2 s: mean edge strain": 0.01485,
+        "at 2 s: largest edge strain": 1.4343,
+        "at 2 s: centre of mass y m": 0.1407,
+        "at 2 s: fastest m/s": 1.591,
+        "heldSteps": 0,
+        "overflow": 0
+      }
+    }
+  ]
+}
