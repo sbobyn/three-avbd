@@ -2,7 +2,7 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
-## 2026-12-08 — The flag pole's growing swing: the flag gains energy in its own plane, through its bend rows, because the step leaves its solve short of convergence (10 iterations at dt 1/120 for 2.5 g particles on 2e4 and 2e3 N/m rows); it needs no moving pole and no ball. dt 1/240 settles it in every run, parallel or serial; more particle iterations and softer bend rows do not. The scene's settings, not a defect found in the solver (STE-3771, measurement; the page change is its own PR)
+## 2026-12-08 — The flag pole's growing swing: the flag gains energy in its own plane, through its bend rows, because the step leaves its solve short of convergence (10 iterations at dt 1/120 for 2.5 g particles on 2e4 and 2e3 N/m rows); it needs no moving pole and no ball. dt 1/240 settles it in every run, parallel or serial; more particle iterations and softer bend rows do not. The scene's settings, not a defect found in the solver. No page change: dt 1/240 fails the scene's test (two steps a frame are pinned, and the ball thrown at the flag then reaches the pole) (STE-3771, measurement only)
 
 Source: branch `ste-3771-flag-pole-energy` from `main` at `d2aa4a3`. `scripts/flag-pole-energy.ts` only, with parts
 `find`, `vary` and `fix`. Predictions are in its header, committed before each part's first run, and the outcomes
@@ -88,8 +88,20 @@ a simulated second wins: steps a second times the larger of iterations and parti
 dt 1/240 passes, and some of its runs still rise tenfold for a while (to 0.12–0.26 J) before they settle. The page
 cannot drop `'serial'` without changing a test: `tests/clash-fallback-default.test.ts` "the flag-pole page asks for
 `'serial'` and says so" pins it, and is not edited. So the serial arm was added, with its prediction, and settles 8
-of 8. The page change, dt 1/240 with `'serial'` kept, is its own PR (`examples/` only). Whether the page then drops
-`'serial'` is the lead's call, with that pin.
+of 8.
+
+**No page change.** The rule's last step is that the winner passes `tests-gpu/flag-pole.gpu.test.ts` unchanged, and
+dt 1/240 fails it twice:
+- The test pins two steps a frame (`world.stepCount === 2 × frames`: 1,200 against 600).
+- A scratch copy, outside the repo, with only that line at four steps a frame then fails "the ball thrown at the
+  flag never touches the pole". The ball ends 0.0187 m inside the pole's margin, against at least 0.01 m clear.
+- Every other bound in it held: still, at the pole, wide, swaying, attachment error 7.5–8.3 mm, stretch under 10%.
+
+No other candidate passed, so by the rule fixed before the run there is no fix. The page stays at dt 1/120 with
+`'serial'`. A page at dt 1/240 needs these decisions, the lead's and the owner's:
+- whether the two-steps pin and the flag-hit bound are retaken, and why the ball reaches the pole at 1/240 (not
+  looked into);
+- whether `'serial'` is then dropped, which `tests/clash-fallback-default.test.ts` also pins.
 
 **Predictions** (script header):
 - F1 held.
@@ -106,7 +118,8 @@ of 8. The page change, dt 1/240 with `'serial'` kept, is its own PR (`examples/`
   rigid count solves the flag against a still pole. Not investigated.
 - Whether a converged solve of this flag ever gains energy. it40 left 61 moving (0.0015 J) and dt 1/240 settles,
   which points to no.
-- The page's look and frame time at dt 1/240 in a browser; nothing was viewed.
+- Why the ball thrown at the flag reaches the pole at dt 1/240, and the page's look and frame time there; nothing
+  was viewed.
 - Anything on the M1 or the GTX 1080.
 
 ## 2026-12-08 — `ccd`'s heavy-on-light rebound is an open speculative row that stiffens the falling body with no force: the heavy brick's sweep reaches the floor through the light one, and the solve adds that row's penalty to it anyway. A script-only rewrite that drops the stiffness of open rows without force takes 5.38 m/s back to 1.55 (1.70 without `ccd`) and keeps every `ccd` landing check (STE-3760, measurement and a script-only variant; nothing in `src` changed)

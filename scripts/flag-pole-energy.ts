@@ -112,6 +112,11 @@
 // that arm, run as `fix dt240serial` (8 runs; serial repeats, so 3 distinct).
 //   X4 dt240serial settles in 8 of 8.
 //   X4 held (2026-12-08): 8 of 8 settled (at most 1.4e-5 J, none moving).
+// The rule's last step (2026-12-08): dt240 (and dt240serial) do not pass tests-gpu/flag-pole.gpu.test.ts unchanged. It
+//   pins two steps a frame (world.stepCount === 2 × frames: 1,200 against 600). A scratch copy outside the repo with only
+//   that line at 4 steps a frame then fails "the ball thrown at the flag never touches the pole" (closest to the pole
+//   0.0187 m inside, against over 0.01 m clear; every other bound held, and the swaying test passed). No other
+//   candidate passed the bake-off, so by the rule there is no fix: the page is not changed.
 // Outcomes: docs/FINDINGS.md 2026-12-08 "The flag pole's growing swing". Predictions stay as written.
 
 import { at, buildFlagPole, CLOTH, FLAG, POLE, SEGMENTS, TOP_SEGMENT, WORLD } from '../examples/flag-pole-scene.ts';
