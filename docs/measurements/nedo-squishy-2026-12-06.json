@@ -1,0 +1,64 @@
+{
+  "date": "2026-12-06",
+  "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "note": "headless Dawn, M4 Max; other GPU work on the machine not controlled",
+  "rows": [
+    {
+      "part": "pour",
+      "balls": 16,
+      "particles": 2000,
+      "hz": 120,
+      "iterations": 10,
+      "damping": 0,
+      "lost": 0,
+      "closest centres m (0.3 across)": 0.256,
+      "volume least / most": [
+        0.967,
+        0.995
+      ],
+      "heap top m": 0.673,
+      "fastest m/s at the end": 0.009,
+      "ms a step, settled 3 s": 4.98,
+      "steps a 60 Hz frame needs": 2,
+      "counters": "{\"tailBodies\":0,\"pairs\":680,\"contacts\":679,\"manifolds\":679,\"overflow\":0,\"clashes\":0,\"colors\":11,\"overflowSteps\":0,\"heldSteps\":0,\"stepHeld\":0}"
+    },
+    {
+      "part": "pour",
+      "balls": 64,
+      "particles": 8000,
+      "hz": 120,
+      "iterations": 10,
+      "damping": 0,
+      "lost": 0,
+      "closest centres m (0.3 across)": 0.242,
+      "volume least / most": [
+        0.939,
+        0.995
+      ],
+      "heap top m": 1.077,
+      "fastest m/s at the end": 0.003,
+      "ms a step, settled 3 s": 5.89,
+      "steps a 60 Hz frame needs": 2,
+      "counters": "{\"tailBodies\":0,\"pairs\":3473,\"contacts\":3470,\"manifolds\":3470,\"overflow\":0,\"clashes\":0,\"colors\":12,\"overflowSteps\":0,\"heldSteps\":0,\"stepHeld\":0}"
+    },
+    {
+      "part": "pour",
+      "balls": 256,
+      "particles": 32000,
+      "hz": 120,
+      "iterations": 10,
+      "damping": 0,
+      "lost": 0,
+      "closest centres m (0.3 across)": 0.238,
+      "volume least / most": [
+        0.924,
+        0.995
+      ],
+      "heap top m": 1.116,
+      "fastest m/s at the end": 0.008,
+      "ms a step, settled 3 s": 8.86,
+      "steps a 60 Hz frame needs": 2,
+      "counters": "{\"tailBodies\":0,\"pairs\":13844,\"contacts\":13840,\"manifolds\":13840,\"overflow\":0,\"clashes\":0,\"colors\":12,\"overflowSteps\":0,\"heldSteps\":0,\"stepHeld\":0}"
+    }
+  ]
+}

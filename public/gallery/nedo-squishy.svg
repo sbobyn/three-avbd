@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="A soft ball squashed flat against the ground where it lands, a second ball still falling above it">
+<title>A soft ball squashed flat against the ground where it lands, a second ball still falling above it</title>
+<rect width="320" height="180" fill="#e9e4da"/>
+<rect x="0" y="150" width="320" height="30" fill="#d8d0c2" stroke="#1f3d52" stroke-width="0.8"/>
+<g stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round">
+<ellipse cx="118" cy="128" rx="46" ry="22" fill="#e07a5f"/>
+<path d="M76,124 C96,134 140,134 160,124" fill="none"/><path d="M118,106 C112,120 112,138 118,150" fill="none"/>
+<circle cx="226" cy="58" r="34" fill="#3d6fc8"/>
+<path d="M193,52 C210,62 242,62 259,52" fill="none"/><path d="M226,24 C218,44 218,72 226,92" fill="none"/>
+</g>
+<g fill="none" stroke="#1f3d52" stroke-width="0.6" stroke-linecap="round" stroke-dasharray="3 3"><path d="M226,96 L226,146"/></g>
+</svg>
