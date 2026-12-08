@@ -2,6 +2,298 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — What remains between today and `stickByForce` as a default: with `ccd` and `ccdDynamic` the Pyramid's throw is gone (0 of 20) and the tables hold, but the Bridge is worse, two walls and the small box pile read worse in a 46-scene sweep, the option disturbs a jointed deck by itself, and the cost is not measured (STE-3760, measurement only, nothing flipped)
+
+Source: branch `ste-3760-stick-default-remaining`, stacked on `ste-3760-ccd-dynamic` (#402).
+`scripts/stick-default-gpu.ts scenes ccd=1` and `ccd=4.8` (new: the option arm is `stickByForce` + `ccd` at that
+speed + `ccdDynamic`; the part's verdict rule is the one fixed on 2026-12-06 for `stickByForce` alone), predictions
+committed before each run; the other rows are from the two sections below. Headless Dawn on the M4 Max only; one run
+a scene to step 600, taken at load 50–130 with other workers' jobs (counts and energies, no timings). No default is
+changed and no library code.
+
+"The triple" is `stickByForce: true`, `ccd` on, `ccdDynamic: true`.
+
+| scene class | default | the triple | verdict | from |
+| --- | --- | --- | --- | --- |
+| Bricks landing on bricks (GPU Pyramid, 20 nudged runs with a thrown brick) | 0 | 0 at 4.8, 2 and 1 m/s (`stickByForce` alone 14) | **same**: the blocker is removed | `stick-throws.ts brick8` |
+| Tipped tables alone on terrain (the five that hold) | none stops; 5–195 mm a window | 4 of 5 stopped by 2,400, the fifth at 4,600, as `stickByForce` alone | **better** | `gpu-stick-by-force.ts tables2 ccd=dynamic` |
+| Compounds page (already ships `stickByForce`) | 616 moving, 5.96 J | 137–173 moving, 0.34–0.43 J; none thrown, none lost | **better**, from `stickByForce`; the option does not act on compounds | sweep; `dynamic-landings.ts compounds` |
+| A jointed deck with boxes dropped on it (Bridge, 5 runs with a body over 2.6 m/s) | 0 | 5 at 4.8 m/s and at 1 m/s (`stickByForce` alone 4; the option alone 5) | **worse** | `dynamic-landings.ts bridge`, `bridge-cause` |
+| Jointed Drop (34k) | 59.4 J at step 600 | 18.8 J at 1 m/s; 557 J at 4.8 m/s | better at 1 m/s, **worse** at 4.8 | sweep |
+| Walls hit by a projectile | Brick Walls (27k) 2,548 moving; Breakable Wall (600) 9; Wall Smash (2k) 934 | at 4.8 m/s 1,966; 220; 1,202. At 1 m/s 3,687; 434; 960 | **worse** on two of three at each speed (`stickByForce` alone was better on all three) | sweep |
+| Box piles | Box Pile (4k) 1,138 moving, 0.064 J; (32k) 7.20 J | (4k) 2,003–2,095 moving, 1.19–4.69 J; (32k) 1.60–4.46 J | (4k) **worse** at both speeds, as `stickByForce` alone; (32k) better at 4.8, different at 1 | sweep |
+| Ragdolls | ragdoll-pile 0.052 J; ragdoll-cloth 0.137 J | at 4.8 m/s 0.025 and 0.059 J; at 1 m/s 1.42 and 0.215 J | better at 4.8 m/s, ragdoll-pile **worse** at 1 m/s | sweep |
+| Soft Body; Mona Lisa Tower (50k) | 1.16 J; 7.62 J | at 4.8 m/s 0.56 J; different. At 1 m/s 4.95 J; 41.5 J | better or different at 4.8, **worse** at 1 m/s | sweep |
+| Ropes, springs, cloth and particle pages, columns, kinematic meshes (15 scenes) | | within 0.1 mm | **same** | sweep |
+| The rest (17–19 scenes: Pyramid and Stack at step 600, basic, terrain, friction scenes, crowds, Brick Rings) | | neither by the rule | different, not judged | sweep |
+
+The sweep by the rule, 46 scenes: at 4.8 m/s SAME 15, BETTER 8, WORSE 4, DIFFERENT 18, DIFFERENT-CHAOTIC 1; at 1 m/s
+SAME 15, BETTER 4, WORSE 6, DIFFERENT 19, DIFFERENT-CHAOTIC 2 (`stickByForce` alone on 2026-12-06: SAME 16, BETTER 5,
+WORSE 3, DIFFERENT 22). Every scene built and none lost a body in either.
+
+**The blockers, in the order they matter.**
+1. **Jointed bodies under landings (Bridge, Jointed Drop at 4.8 m/s).** `stickByForce` throws boxes there with no
+   help (4 of 5), and `ccdDynamic` without `stickByForce` sets the deck moving faster than the default's in 5 of 5.
+   Removing the landing depth does not remove it. Not understood: whether the stopped landing's rows disagree with
+   the joint rows in a 10-iteration solve or only deliver the momentum in one step.
+2. **Walls and the small box pile.** Breakable Wall (600) and Box Pile (4k) read worse at both speeds, Wall Smash at
+   4.8 and Brick Walls at 1 m/s; the walls were better with `stickByForce` alone, so this part is `ccd`'s or
+   `ccdDynamic`'s. Which of the two was not separated (no `stickByForce` + `ccd`-alone sweep was run), and each cell
+   is one run: an ensemble is needed before any of these is called a fault.
+3. **The speed.** 1 m/s clears the Pyramid's deep landings entirely (read) but is the worse setting in the sweep (6
+   WORSE against 4, ragdoll-pile and Soft Body among them); 4.8 m/s keeps 0 of 20 on the Pyramid and is better
+   elsewhere. If anything is proposed it is 4.8 m/s, `ccd: true`'s own.
+4. **`ccd` is not a default**, and `ccdDynamic` needs it. `ccd`'s own cost was measured quiet in #400 (0–8% settled
+   on most scenes, 25.5% on the terrain pour while it falls).
+5. **Cost of `ccdDynamic`: not measured.** Three attempts, the A/A control 4–12% apart each time under other
+   workers' load; the one that started under load 10 ended at 60 and is discarded. Indicative only, over `ccd` at
+   1 m/s: 1.00–1.29 on the Box Pile, 1.30–1.47 on the ragdoll pile, where it also takes 9 colours for 5 and 49% more
+   manifolds.
+6. **Compounds are not covered** (design paragraph in the section below). Not a blocker for the page, which throws
+   nothing; it is one for any claim that landings are covered.
+7. **A heavy body on a light one on the ground** leaves at 3.6–5.4 m/s at 20–30 m/s with `ccd` (with or without
+   `ccdDynamic`; no energy is added). Not traced.
+
+**Answer.** `ccdDynamic` removes the one thing that made `stickByForce` fail on the Pyramid, and keeps what
+`stickByForce` gained on the tables and the compounds page. It does not make the triple a default candidate: the
+Bridge is worse than with `stickByForce` alone, and the sweep finds 4–6 scenes worse than today where
+`stickByForce` alone had 3. The smallest next steps are item 1's separation and an ensemble on item 2 with a
+`stickByForce` + `ccd`-alone arm.
+
+Predictions. At 1 m/s: "at most 5 WORSE, Jointed Drop among them" **missed** (6; Jointed Drop BETTER); "BETTER on at
+least 4 of `stickByForce`'s 5" **missed** (1: compounds); "at least 12 of the 16 SAME stay" held (15; Stack is
+DIFFERENT); "none lost, all built" held. At 4.8 m/s: "at most 4 WORSE, neither wall among them" **missed** (4, but
+Breakable Wall is one); compounds BETTER held.
+
+**Limits.** One run a scene and one machine; the verdict rule reads step 600 only and calls the Bridge DIFFERENT
+though its ensemble throws; the Pyramid's and Box Pile's landing-depth counts are "read, control out of bound"
+(below); no browser run; nothing about an M1 or a GTX 1080.
+
+## 2026-12-06 — `ccdDynamic` (opt-in beside `ccd`): two dynamic bodies closing fast get `ccd`'s speculative contact; a brick at 2–30 m/s stops at 10–14 mm where it was first seen up to 472 mm deep; the Pyramid with `stickByForce` throws a brick in 0 of 20 runs (14 without, 13 with `ccd` alone); the Bridge is not helped (5 of 5); its cost is not measured (the A/A control was 4–12% apart under shared load in three attempts; indicative +0–29% a step on the Box Pile, +30–47% on the ragdoll pile, over `ccd` at the same speed) (STE-3760)
+
+Source: `main` at `5160081` plus the `ste-3760-ccd-dynamic` branch:
+[`wgsl-ccd-dynamic.ts`](../src/avbd3d/gpu/wgsl-ccd-dynamic.ts), `GpuSolverOptions` and `WorldOptions` `ccdDynamic`.
+**No default is changed**: off or absent, every module a solver or World compiles is the text it was, with `ccd` on
+and with it off (`tests/ccd-dynamic-variant.test.ts`; `tests/ccd-variant.test.ts`' pin unchanged). No binding,
+buffer or pass is added. The CPU reference has no `ccd`, so there is no reference counterpart. Bounds in
+`tests-gpu/ccd-dynamic.gpu.test.ts`, committed before the first run; measurements in `scripts/dynamic-landings.ts`
+(`option-drop`, `option-scenes`, `cost`, `bridge`, `compounds`), `scripts/stick-throws.ts brick8` and
+`scripts/gpu-stick-by-force.ts tables2 ccd=dynamic`, predictions committed before each run. Headless Dawn on the M4
+Max (`apple · metal-3`), the machine shared (loads beside each figure). **Nothing here is about an M1 or a GTX 1080.**
+It follows the section below ("Deep landings between moving bodies"), whose design note it builds.
+
+**What it is.** `ccd`'s pad, grown shape and open-gap row, applied to a pair of dynamic bodies of a built-in shape
+(box, sail, sphere, capsule, hull; not hull against hull, compounds, meshes or particles) at their relative motion.
+`ccd`'s functions already read the other body's velocity and spin (written for a moving fixed body, STE-3734), so
+the rewrite changes three things: `ccdPad` no longer returns 0 for a dynamic partner (in the narrowphase, from the
+pair's higher index only, so one shape grows); the pad adds 2·|g|·dt²; and in `findPairs` a lower index takes a
+same-level dynamic pair that its swept cell walk found beyond the reach of the higher index's own walk. "The option
+at v" below is `ccdDynamic: true` with `ccd: { minSpeed: v }`; `ccd: true` is 4.8 m/s at 1/60.
+
+**The controlled case** (the section below's drop; the option at 1 m/s; worst of 8 phases):
+
+| v (m/s) | without: max (mm) / recover (steps) | ratio 0.1: max / rebound (m/s) | ratio 1 | ratio 10 |
+| --- | --- | --- | --- | --- |
+| 2 | 34.0 / 156 | 10.0 / 0.00 | 10.0 / 0.00 | 12.1 / 0.02 |
+| 5 | 80.8 / 263 | 10.0 / 0.00 | 10.1 / 0.00 | 13.2 / 0.01 |
+| 10 | 159.0 / 338 | 10.0 / 0.00 | 10.2 / 0.00 | 13.8 / 0.01 |
+| 20 | 315.2 / 405 | 10.2 / 0.00 | 10.4 / 0.14 | 13.7 / 0.03 |
+| 30 | 471.5 / 432 | 10.1 / 0.86 | 10.5 / 0.29 | 13.1 / **4.92** |
+
+- Recovery is at once (median 0 steps in every row). "Recovered in 0 steps" MISSED as written at 2 m/s, where the
+  worst phase takes 9–10 steps.
+- **At 30 m/s** the pad is the brick's own thickness (0.5 m). The depth holds, but a brick 10 times heavier leaves
+  at 4.92 m/s with 2.8% of its energy (1.37 m/s without the option), and the light one at 0.86 m/s.
+- On the stack of 5, ratio 1: 10.4, 10.8 and 11.5 mm at 5, 10 and 20 m/s. Ratio 10: 16.0, 20.4 and 27.6 mm against
+  85.5, 167.1 and 329.6 without ("at most 20 mm": MISSED at 10 and 20 m/s), the stack's neighbours 18.7, 24.8 and
+  35.2 mm against 18.8, 26.2 and 51.9 ("at most 30 mm": MISSED at 20 m/s), rebound 1.1–2.9 m/s as without.
+- Margins of 2.5 and 50 mm at 10 m/s: 2.7 and 50.1 mm.
+
+**The tests' bounds** (`tests-gpu/ccd-dynamic.gpu.test.ts`, first run at `bbc0893`): a brick at 5, 10 and 20 m/s on
+a resting dynamic brick, the mover of either index, 10.1–11.3 mm (`ccd` alone 159.0); from the `ccd` speed down (2
+m/s: 10.0 mm at `minSpeed` 1, 34.0 under `ccd: true`); a brick passing 50 mm beside another is not deflected; a
+brick landing across two stops level; a resting stack is within 0.1 mm of `ccd` alone's; a sphere, a capsule and a
+turned box stop at 10.1–10.3 mm; no held step, no overflow. Two clauses MISSED as written and are restated in the
+file beside the originals:
+- the rebound at 20 m/s with the mover of the lower index, 0.707 m/s against 0.5 (0.63 without the option);
+- the free pair's momentum, within 2.3–3.2% at 10 iterations against 1%. That is the 10-iteration solve, not the
+  option: without `ccd` the same meeting reads 3.8%, and at 40 iterations both are exact (5.000 and 5.000 m/s).
+
+**The scenes** (`option-scenes`; the section below's landing readout; with a speculative contact a pair is listed a
+step before it touches, so MAX is the measure). Dynamic-dynamic landings, MAX past rest over 20 / 50 / 100 mm per
+1,000, and the largest:
+
+| scene | default | `ccd` 4.8 m/s alone | the option at 4.8 m/s | the option at 1 m/s |
+| --- | --- | --- | --- | --- |
+| GPU Pyramid | 875 / 525 / 125, 167 mm | 875 / 525 / 125, 167 mm | 242 / 46 / 0, 51 mm | **0 / 0 / 0, 2 mm** |
+| Box Pile (4k) | 552 / 310 / 130, 403 mm | 547 / 306 / 129, 451 mm | 168 / 53 / 11, 270 mm | 151 / 50 / 12, 284 mm |
+| compounds pour (the page) | 528 / 203 / 13, 141 mm | 544 / 208 / 16, 227 mm | 543 / 209 / 16, 227 mm | 560 / 222 / 13, 124 mm |
+| ragdoll pile (the page) | 70 / 0 / 0, 39 mm | 77 / 2 / 0, 52 mm | 11 / 0 / 0, 34 mm | 2 / 0 / 0, 26 mm |
+
+**Ruling (lead, 2026-12-06) on this table's Pyramid and Box Pile rows.** The readout's control (the section below,
+S1) was outside its bound on those two scenes in the default's run, so their rows are **not measured**: every figure
+in them, here and in the two bullets on them, is "read, control out of bound". The control was not read in the
+option's runs. The compounds' and ragdolls' rows are measured. What is measured on bricks without this readout: the
+controlled drop above (the overlap of two level bricks) and the Pyramid's 20 runs below (brick displacement).
+
+Storage and colours (peak pairs wanted / manifolds / points; most colours of any step):
+
+| scene | default | the option at 4.8 m/s | the option at 1 m/s |
+| --- | --- | --- | --- |
+| GPU Pyramid | 268 / 266 / 1,177; 5 | 260 / 260 / 1,114; 5 | 259 / 258 / 1,182; 5 |
+| Box Pile (4k) | 9,288 / 8,344 / 17,713; 7 | 9,349 / 8,158 / 17,079; 8 | 11,781 / 8,250 / 19,602; 8 |
+| ragdoll pile | 3,378 / 2,429 / 3,158; 5 | 5,635 / 2,726 / 3,243; 9 | 7,029 / 3,630 / 4,172; 9 |
+
+- **Pyramid**: at 1 m/s no brick lands more than 2 mm past rest. At `ccd: true`'s 4.8 m/s the first rows (2.6–4.5
+  m/s) are under the speed and 46 in 1,000 still end over 50 mm.
+- **Box Pile**: over 50 mm falls from 310 to 50 per 1,000 and over 100 mm from 130 to 12. What is left is not the
+  first contact (FIRST over 20 mm in 1 per 1,000) but depth made afterwards, in a tumbling pile (turns are padded only
+  by the spin at the step start; not examined further).
+- **Compounds**: unchanged, as designed (compound pairs are not covered). "Equal to `ccd` alone exactly": MISSED
+  (949 landings against 948); the pour does not repeat under this readout (two default runs read 938 and 947
+  landings, and its counters carry overflow bit 8 in the default too). Over 2,400 steps read every 5 the page with
+  `ccd` and with `ccd` and the option end **bit for bit equal**.
+- **Ragdolls**: over 20 mm from 70 to 2 per 1,000, at the price of the most pairs: wanted × 2.1, manifolds +49%,
+  points +32%, colours 5 → 9. "Points within 25% and colours within 2 in every scene": MISSED here (held on the
+  other three: Box Pile +10.7% and 7 → 8).
+- No overflow bit beyond the default's and no held step in any run.
+
+**The Pyramid with `stickByForce`** (`stick-throws.ts brick8`: 20 runs a rule, run 0 as built and 19 with one brick
+built 10 µm aside; thrown: a brick over 40 mm from built at step 900; load 32–59):
+
+| rule | runs of 20 with a thrown brick | largest (mm) | bricks over 10 mm, all runs |
+| --- | --- | --- | --- |
+| default | 0 | 28 | 653 |
+| `stickByForce` | 14 | 2,508 | 588 |
+| `stickByForce`, `ccd` 4.8 m/s | 13 | 3,146 | 575 |
+| `stickByForce`, the option at 4.8 m/s | **0** | 33 | 569 |
+| `stickByForce`, the option at 2 m/s | **0** | 22 | 726 |
+| `stickByForce`, the option at 1 m/s | **0** | 24 | 406 |
+| the option at 4.8 m/s (no `stickByForce`) | 0 | 26 | 526 |
+| the option at 1 m/s (no `stickByForce`) | 0 | 27 | 397 |
+
+Every prediction held (the default 0 and `stickByForce` 14 again; `ccd` alone at least 8; the option at most 4, at
+most 1, and 0). **With the landing covered, `stickByForce` matches the default's 0 of 20 on the Pyramid**, at all
+three speeds, and at 1 m/s its largest move is under the default's.
+
+**The Bridge** (`bridge`: the playground's GPU Bridge, 5 runs a rule, runs with a body over 2.6 m/s over steps
+300–900; fastest body per run):
+
+| rule | runs of 5 | fastest per run (m/s) |
+| --- | --- | --- |
+| default | 0 | 2.52, 2.55, 2.45, 2.47, 2.57 |
+| `stickByForce` | 4 | 8.35, 11.70, 5.70, 2.42, 6.53 |
+| `stickByForce`, the option at 4.8 m/s | 5 | 2.85, 13.41, 2.79, 2.78, 3.23 |
+| `stickByForce`, the option at 1 m/s | 5 | 14.56, 4.54, 12.85, 7.33, 10.98 |
+
+**The option does not help the Bridge**, as predicted: its departure is a column tipped by a deck the 10-iteration
+solve bounces (2026-12-06, "Why `stickByForce` throws", part 1), not a landing depth. At 4.8 m/s three of the five
+are within 0.3 m/s of the default's swing; at 1 m/s every run has a body over 4.5 m/s.
+
+**The compounds page** (`compounds`: `PAGE_OPTIONS`, 2,000, 2,400 steps): the page, the page with `ccd: true`, and
+with `ccd: true` and the option each throw none (over 3 m/s from step 600) and lose none; largest spin 6.7, 9.0 and
+9.0 rad/s; 566, 585 and 585 compounds moving over 1 mm in the last 600 steps; the two `ccd` runs bit for bit equal.
+
+**The tipped tables** (`gpu-stick-by-force.ts tables2 ccd=dynamic`: `stickByForce` with `ccd: true` and the option;
+each picked table alone on the pour's terrain to step 4,800). The five that hold with `stickByForce` (260, 1754, 530,
+1112, 998) read as they do without `ccd`, to the digits printed: stopped at steps 1,800, 1,200, 1,300, 900 and 4,600,
+at most 0.09 mm in any 600-step window after 2,400 (default 5.14–195 mm). The script's bound reads 4 of 5 in both, 998
+having one 100-step move of 0.119 mm. The prediction said "5 of 5, as without `ccd`" and is **missed as written**: it
+misquoted the earlier record, which is 4 of 5. The tables are held as before.
+
+**Cost: not measured.** `cost` times the Box Pile (4k, steps 1–300) and the page's ragdoll pile (steps 1–600), 8
+repetitions an arm, medians of 7, with `ccd` at 1 m/s twice as the control. Three attempts (corrected 2026-12-06:
+this said "two runs" before the third). Two at load 49 and 18 with other workers' jobs on the machine: the control
+differed by 12.4% and 10.0% on the Box Pile and 7.1% and 6.4% on the ragdolls. A third under the lead's rule (no run
+above load 10) started at load 8.0 and ended at 59.6 and 30.7, the control 3.9% and 5.4% apart: discarded. No quiet
+window came in the hour after (load 13–130). By the rule no ratio counts and the predictions (Box Pile at most 1.10,
+ragdolls at most 1.25) are neither held nor missed. Indicative only: the option over `ccd` at the same speed 1.29,
+1.17 and (the discarded attempt) 1.00 on the Box Pile, 1.47, 1.30 and 1.38 on the ragdolls. The counts above are exact and are the better guide: the ragdoll pile carries 49% more
+manifolds and 9 colours for 5; the Box Pile 10.7% more points and 8 colours for 7.
+
+**Follow-up, same day (the lead's questions; `scripts/dynamic-landings.ts energy` and `bridge-cause`, predictions
+committed before the runs; taken at load 44 and 73 with other workers' jobs, which does not change counts or depths).**
+
+*Does the option add energy?* **No.** The two bricks' kinetic plus potential energy, every step for 120 steps, over
+mass ratios 0.1, 1, 10 × 5, 10, 20, 30 m/s × 8 phases, never passes its starting value in any arm: the largest
+E(k) − E(0) comes at step 1 and is negative, 0.00 to −0.11% of the incoming kinetic energy by default and with `ccd`
+alone, −0.11 to −9.36% with the option (which stops the brick in that step, where the others sink for hundreds). With
+no gravity and no floor the kinetic energy never passes the incoming (peak 1.0000 in every cell), the bricks part
+at no more than 0.006 of the closing speed with the option (0.016–0.052 without), and the kinetic energy left is
+within 0.046 of the perfectly inelastic share (ratio 1: 0.454–0.479 against 0.500; the default 0.450–0.466). Both
+predictions held. No speculative row was found pushing while its gap was open.
+
+The heavy brick's upward speed is **`ccd`'s, not this option's**. On the floor, ratio 10:
+
+| closing speed | default: A up / B into the floor | `ccd` alone at 1 m/s | the option at 1 m/s | the option, B fixed |
+| --- | --- | --- | --- | --- |
+| 20 m/s | 0.81 m/s / 0.0 mm | 3.56 m/s / 153.5 mm | 0.19 m/s / 3.0 mm | 0.00 m/s |
+| 30 m/s | 1.70 m/s / 8.6 mm | 5.38 m/s / 209.2 mm | 5.24 m/s / 4.1 mm | 0.00 m/s |
+
+The "1.37 m/s without the option" above was the default without `ccd`; against `ccd` alone the option is lower at
+20 m/s and equal at 30. It needs a heavy brick, a light dynamic one under it and the floor under that: none with the
+lower brick fixed, none in free space, 0.40 m/s at ratio 1 and 0.94 at 0.1. The prediction that it is the floor
+pressing a deeply sunk B back **missed**: with the option B is 4.1 mm past rest, not over 30. Which row returns the
+5 m/s (69 J of 2,250) was **not traced**. Also not predicted: in free space at ratio 0.1 the pair's momentum with
+the option reads 0.917–0.998 of the incoming by phase at 30 m/s (default 0.963–0.964); at ratio 10 it is 1.000.
+
+*What throws bodies on the Bridge?* Two separate things, and **the option is one of them**. 5 runs a rule, bodies
+over 2.6 m/s over steps 300–900:
+
+| rule | runs of 5 (over 4 m/s) | fastest per run (m/s) | first body over 2.6 m/s |
+| --- | --- | --- | --- |
+| default | 0 (0) | 2.52, 2.55, 2.45, 2.47, 2.57 | none |
+| `stickByForce` | 4 (4) | 8.35, 11.70, 5.70, 2.42, 6.53 | a box |
+| `stickByForce`, `ccd` alone at 1 m/s | 3 (2) | 13.46, 2.56, 2.62, 8.12, 2.49 | a box |
+| the option at 1 m/s, **no** `stickByForce` | **5 (2)** | 3.42, 3.33, 3.67, 7.17, 4.86 | **a plank**, step 300, every run |
+| `stickByForce`, the option at 1 m/s | 5 (5) | 14.56, 4.54, 12.85, 7.33, 10.98 | a plank, step 300, every run |
+
+- `stickByForce` throws boxes with no speculative row between dynamic bodies at all (4 of 5, and 3 of 5 with `ccd`
+  alone: that prediction held). The landing depth is not what it needs: read on the Bridge, landings over 50 mm
+  past rest fall from 266 to 18 per 1,000 with the option and it still throws in 5 of 5. That readout's control is out
+  of bound on the Bridge (6.36, 5.03, 5.07 mm), so by the rule the landing counts are **not measured**: read, control
+  out of bound.
+- The option without `stickByForce` sets the **deck** moving faster than the default's in 5 of 5 runs (a plank over
+  2.6 m/s at the first sample, 3.3–7.2 m/s). The prediction that the rows alone throw nothing **missed**.
+- It is not rows left open late: over steps 300–900 open points between dynamic bodies are 0.5–0.7% of the
+  dynamic-dynamic points with the option (0.03–0.05% without), which held. It is not planks against planks: no two
+  planks ever share a point (jointed bodies do not collide). What the measurement does not separate is whether the
+  box-on-plank rows disagree with the joint rows inside the 10-iteration solve, or only hand the deck the boxes'
+  momentum in one step where the default spreads it over the 260–340 steps of a sunk landing. Either way the fault
+  is the stopped landing on a jointed deck, and it is the option's own.
+
+*What covering compounds would take (design only, not built).* A compound pair is not made by the contacts module
+this option rewrites: its child pairs are found in the geometry stage (`compoundContacts`), staged one manifold a
+touching child pair, and emitted by `emitStaged`. `ccd` already pads there against a fixed body (a round child of
+the mover grows, else the fixed piece it meets; the manifold is staged speculative and takes no stick anchors). For
+two dynamic compounds the same three changes as here are needed in that stage: the pad taken from the relative
+sweep when the other body is dynamic, one owner a pair (the lower index, as here, since the pad is not symmetric),
+and the broadphase slack, which this option's broadphase rewrite already gives every dynamic pair. Storage: the pad
+admits child pairs whose bounding spheres are within the relative sweep, so staged manifolds grow by child pairs,
+not body pairs; with c children a body the bound is c² a body pair before the child sphere test, against 1 here.
+The page's pour already sets overflow bit 8 by default and the staging buffer starts at 1.5 manifolds a body, so its
+capacity has to be measured first, as `ccd`'s pair capacity was. Colours: a compound is one body to the colouring,
+so the cost is the extra body pairs, as on the ragdoll pile (5 → 9) and the Box Pile (7 → 8), not the child pairs.
+Two hull children get no pad today and would stay uncovered. Given the Bridge result above, it should not be built
+before the stopped landing's effect on jointed and stacked bodies is understood.
+
+**Whether this unblocks `stickByForce` as a default.** For the Pyramid, yes: the throw was the landing, and with the
+landing covered the option's 14 of 20 becomes 0 of 20. It is not a full unblock:
+- it needs `ccd` on and a speed under the landings' (the Pyramid's count is 0 at 4.8 m/s too, but 46 landings in
+  1,000 are still deep there), and `ccd` is off by default;
+- the Bridge still loses its column with `stickByForce`, with or without the option;
+- compounds are not covered, so the pour's landings are as they were;
+- ragdolls pay 49% more manifolds and 4 more colours at 1 m/s;
+- (follow-up, same day) on the Bridge the option is a fault of its own: without `stickByForce` it sets the deck
+  moving faster than the default's in 5 of 5 runs.
+No default is flipped here.
+
+**Limits and open.** One machine (M4 Max, headless Dawn), no browser run. Not covered: compounds and meshes, hull
+against hull, a coarse-grid mover onto a fine-grid body, two fast bodies neither of whose own swept walks reaches the
+other's cell (not constructed or measured), the turn check. The heavy brick's 4.92 m/s at 30 m/s and the Box Pile's
+remaining depth after first contact are not explained. A pair sliding or spinning against each other above the
+`ccd` speed takes fresh anchors and no carried warm start every step (not measured on a scene that does this).
+
 ## 2026-12-06 — Deep landings between moving bodies: the depth is made in one contact-free step (up to closing speed × dt, 159 mm at 10 m/s) and then held for 260–340 steps; no solver setting but dt changes it; 546 of 1,000 Pyramid brick landings start over 50 mm deep; a design note recommends `ccd`'s speculative contacts for dynamic pairs (STE-3760, measurement and design, no solver change)
 
 `scripts/dynamic-landings.ts` (parts `drop`, `stack`, `margin`, `first`, `scenes`), definitions and predictions
