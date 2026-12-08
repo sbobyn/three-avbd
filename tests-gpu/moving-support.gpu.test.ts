@@ -2,6 +2,8 @@
 // "startAtRestMovingSupport", docs/API.md under `moveTo`): a dynamic body touching a fixed body that moves by its
 // velocity this step is not started at rest. Headless Dawn, M4 Max only. The full 40-course ring (bound 2) and the
 // cost (bound 6) are scripts/moving-support.ts; this file holds a small ring for bound 2.
+// 2026-12-08 (STE-3773, moving support default): the World turns the option on by default, so every World arm
+// "off" below passes `startAtRestMovingSupport: false` (it was the option's absence); GpuSolver3D's default is still off.
 //
 // Bounds, stated before the first run (the design note the lead approved 2026-12-05, with the lead's added rows):
 //   1. The rider of scripts/rider-reversal.ts (World, dt 1/30, 10 iterations, sleep off, the 0.3 m box on the 2 m
@@ -131,7 +133,7 @@ const same = (a: Uint32Array[], b: Uint32Array[]) => a.length === b.length && a.
 gpuTest('moving support: the probe sees a moving fixed partner on every step it moves (0 iterations, no gravity)', async (device) => {
   type Mode = 'every' | 'slides' | 'conveyor' | 'turntable' | 'still';
   const probe = async (mode: Mode, option: boolean) => {
-    const { world, platform, rider } = await platformWorld(device, { gravity: [0, 0, 0], ...(option ? { startAtRestMovingSupport: true } : {}) }, -4);
+    const { world, platform, rider } = await platformWorld(device, { gravity: [0, 0, 0], startAtRestMovingSupport: option }, -4); // until 2026-12-08 (STE-3773, moving support default): ...(option ? { startAtRestMovingSupport: true } : {})
     try {
       world.solver.params.iterations = 0;
       world.maxSubsteps = 8;
@@ -177,7 +179,7 @@ gpuTest('moving support: the probe sees a moving fixed partner on every step it 
 gpuTest('moving support: bound 1, the rider on drives (c) and (b); bound 5 logged', async (device) => {
   for (const drive of ['c', 'b'] as const) {
     const on = await rideSine(device, drive, { startAtRestMovingSupport: true });
-    const noRest = await rideSine(device, drive, {}, false);
+    const noRest = await rideSine(device, drive, { startAtRestMovingSupport: false }, false); // until 2026-12-08 (STE-3773, moving support default): {}
     console.log(`  drive ${drive}, option on: largest gap ${on.worst.toFixed(4)} m at step ${on.at}, contact lost ${on.lost || 'never'}; slip beyond the block 45→105 ${on.beyond(45, 105).toFixed(4)}, 200→300 ${on.beyond(200, 300).toFixed(4)} m; the same records as startAtRest off: ${same(on.records, noRest.records)} (its gap ${noRest.worst.toFixed(4)})`);
     assert.ok(on.worst <= 0.12, `drive ${drive}: ${on.worst} m from the block`);
     assert.equal(on.lost, 0, `drive ${drive}: contact lost`);
@@ -186,13 +188,13 @@ gpuTest('moving support: bound 1, the rider on drives (c) and (b); bound 5 logge
 
 gpuTest('moving support: with startAtRest off it does nothing (drive (c), 300 steps, byte for byte)', async (device) => {
   const on = await rideSine(device, 'c', { startAtRestMovingSupport: true }, false);
-  const off = await rideSine(device, 'c', {}, false);
+  const off = await rideSine(device, 'c', { startAtRestMovingSupport: false }, false); // until 2026-12-08 (STE-3773, moving support default): {}
   assert.ok(same(on.records, off.records));
 });
 
 gpuTest('moving support: bound 3, a box at rest and a resting stack on a still floor, byte for byte', async (device) => {
   const run = async (option: boolean) => {
-    const world = await World.create({ device, maxBodies: 40, ...(option ? { startAtRestMovingSupport: true } : {}) });
+    const world = await World.create({ device, maxBodies: 40, startAtRestMovingSupport: option }); // until 2026-12-08 (STE-3773, moving support default): ...(option ? { startAtRestMovingSupport: true } : {})
     try {
       world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true });
       world.addBox({ size: [0.5, 0.5, 0.5], position: [5, 0.25, 5] });
@@ -237,7 +239,7 @@ gpuTest('moving support: bound 2 (small), a brick ring at 4 iterations with its 
 gpuTest('moving support: a platform that stops, and a rider that sleeps on a platform (rows)', async (device) => {
   // A platform that stops: the gentle drive's last moveTo before step 94, then still
   const stop = async (option: boolean) => {
-    const { world, platform, rider } = await platformWorld(device, option ? { startAtRestMovingSupport: true } : {}, GENTLE(0));
+    const { world, platform, rider } = await platformWorld(device, { startAtRestMovingSupport: option }, GENTLE(0)); // until 2026-12-08 (STE-3773, moving support default): option ? { startAtRestMovingSupport: true } : {}
     try {
       let worst = 0, fast = 0;
       const vy: number[] = [];
@@ -271,7 +273,7 @@ gpuTest('moving support: a platform that stops, and a rider that sleeps on a pla
 
   // A rider that sleeps on a platform, then the gentle drive
   const sleeps = async (option: boolean) => {
-    const { world, platform, rider } = await platformWorld(device, { sleep: true, ...(option ? { startAtRestMovingSupport: true } : {}) }, GENTLE(0));
+    const { world, platform, rider } = await platformWorld(device, { sleep: true, startAtRestMovingSupport: option }, GENTLE(0)); // until 2026-12-08 (STE-3773, moving support default): ...(option ? { startAtRestMovingSupport: true } : {})
     try {
       let asleepAt = 0;
       for (let k = 1; k <= 300 && !asleepAt; k++) {

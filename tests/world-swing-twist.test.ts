@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { World } from '../src/lib/world.ts';
+import { movingSupportWGSL } from '../src/avbd3d/gpu/wgsl-moving-support.ts';
 import { solveBodyAuxWGSL, solveWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
@@ -143,10 +144,10 @@ test('a World compiles the swing-twist module only once its first limited ball j
     const [, controlFirst, controlSecond] = await scenario(plainBall, limitedBall, storage);
     assert.ok(modules(before).includes(guard(solveBodyAuxWGSL)) && modules(before).every((m) => !m.includes('T_SWING_TWIST')));
     // The first limited ball joint compiles the variant, once, and rebuilds the solve pipelines on it
-    assert.deepEqual(modules(first).filter((m) => m.includes('T_SWING_TWIST')), [variant]);
+    assert.deepEqual(modules(first).filter((m) => m.includes('T_SWING_TWIST')), [variant, movingSupportWGSL(variant)]); // until 2026-12-08 (STE-3773, moving support default): [variant]
     assert.deepEqual(modules(second).filter((m) => m.includes('T_SWING_TWIST')), []);
     assert.deepEqual(modules(controlFirst).filter((m) => m.includes('T_SWING_TWIST')), [], 'control: a plain ball joint compiles nothing new');
-    assert.deepEqual(modules(controlSecond).filter((m) => m.includes('T_SWING_TWIST')), [variant], 'control: at its first limited ball joint');
+    assert.deepEqual(modules(controlSecond).filter((m) => m.includes('T_SWING_TWIST')), [variant, movingSupportWGSL(variant)], 'control: at its first limited ball joint'); // until 2026-12-08 (STE-3773, moving support default): [variant]
     const pipelines = first.filter((l) => l.startsWith('pipeline ')).map((l) => l.split(' ').at(-1));
     for (const entry of ['warmStartJoints', 'warmStartBodies', 'primal', 'dual', 'updateVelocities', 'primalSparse']) assert.ok(pipelines.includes(entry), `${entry} rebuilt`);
     // Every other module is what the same World with a plain ball joint there compiles
@@ -164,11 +165,11 @@ test('hinges and swing-twist limits together: the module holds both, whichever c
     const extra = optOut ? OPT_OUT : {};
     const both = guard(solveWGSLFor('none', true, false, true));
     const [, hingeFirst, thenLimited] = await scenario(hinge, limitedBall, extra);
-    assert.deepEqual(modules(hingeFirst).filter((m) => m.includes('T_HINGE') || m.includes('T_SWING_TWIST')), [guard(solveWGSLFor('none', true))]);
-    assert.deepEqual(modules(thenLimited).filter((m) => m.includes('T_SWING_TWIST')), [both]);
+    assert.deepEqual(modules(hingeFirst).filter((m) => m.includes('T_HINGE') || m.includes('T_SWING_TWIST')), [guard(solveWGSLFor('none', true)), movingSupportWGSL(guard(solveWGSLFor('none', true)))]); // until 2026-12-08 (STE-3773, moving support default): [guard(solveWGSLFor('none', true))]
+    assert.deepEqual(modules(thenLimited).filter((m) => m.includes('T_SWING_TWIST')), [both, movingSupportWGSL(both)]); // until 2026-12-08 (STE-3773, moving support default): [both]
     const [, limitedFirst, thenHinge] = await scenario(limitedBall, hinge, extra);
-    assert.deepEqual(modules(limitedFirst).filter((m) => m.includes('T_HINGE') || m.includes('T_SWING_TWIST')), [guard(solveWGSLFor('none', false, false, true))]);
-    assert.deepEqual(modules(thenHinge).filter((m) => m.includes('T_HINGE')), [both]);
+    assert.deepEqual(modules(limitedFirst).filter((m) => m.includes('T_HINGE') || m.includes('T_SWING_TWIST')), [guard(solveWGSLFor('none', false, false, true)), movingSupportWGSL(guard(solveWGSLFor('none', false, false, true)))]); // until 2026-12-08 (STE-3773, moving support default): [guard(solveWGSLFor('none', false, false, true))]
+    assert.deepEqual(modules(thenHinge).filter((m) => m.includes('T_HINGE')), [both, movingSupportWGSL(both)]); // until 2026-12-08 (STE-3773, moving support default): [both]
   }
 });
 
@@ -188,9 +189,9 @@ test('joint tuning (WorldOptions.joints) tunes the swing-twist variant as it doe
   const tuned = tuneJointsWGSL(solveWGSLFor('none', false, false, true), checkJointTuning(joints, 'test'));
   const [before, first] = await scenario(limitedBall, hinge, { joints, ...OPT_OUT });
   assert.ok(modules(before).every((m) => !m.includes('T_SWING_TWIST')));
-  assert.deepEqual(modules(first).filter((m) => m.includes('T_SWING_TWIST')), [tuned]);
+  assert.deepEqual(modules(first).filter((m) => m.includes('T_SWING_TWIST')), [tuned, movingSupportWGSL(tuned)]); // until 2026-12-08 (STE-3773, moving support default): [tuned]
   const [, plain] = await scenario(limitedBall, hinge, { joints });
-  assert.deepEqual(modules(plain).filter((m) => m.includes('T_SWING_TWIST')), [guarded(tuned)], 'default: the guarded variant');
+  assert.deepEqual(modules(plain).filter((m) => m.includes('T_SWING_TWIST')), [guarded(tuned), movingSupportWGSL(guarded(tuned))], 'default: the guarded variant'); // until 2026-12-08 (STE-3773, moving support default): [guarded(tuned)]
   const part = (from: string, to: string) => tuned.slice(tuned.indexOf(from), tuned.indexOf(to));
   assert.ok(part('fn warmStartSwingTwist', 'fn addSwingTwistRows').includes('let decay = JOINT_ALPHA * params.gamma;'));
   assert.ok(part('fn warmStartSwingTwist', 'fn addSwingTwistRows').includes('jointLoadFloor(k.lamLin.xyz * decay)'));
