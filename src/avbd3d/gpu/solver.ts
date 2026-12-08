@@ -902,6 +902,16 @@ export interface GpuSolverOptions {
    */
   startAtRestMovingSupport?: boolean;
   /**
+   * Opt-in, default false (STE-3773, 2026-12-06; ./wgsl-rest-start.ts, docs/FINDINGS.md 2026-12-06 "Start at rest holds
+   * a soft body up"): startAtRest applies to rigid bodies only; a particle (cloth, a tet body, loose particles) always
+   * starts its solve from the extrapolated guess. With startAtRest on (the default), a slow particle held by stiff
+   * elements gains only a fraction of g·dt² per step from its step-start position, so a soft body released from rest
+   * creeps instead of falling or sagging. With startAtRest off it does nothing. Absent or false, the solver compiles and
+   * binds exactly what it did; when true only warmStartBodies is compiled anew. GPU only: the reference has no
+   * startAtRest. Not with a custom solve module.
+   */
+  startAtRestRigidOnly?: boolean;
+  /**
    * Opt-in, default false (STE-3748, docs/API.md "Colour compaction"): colour compaction's test of whether a body
    * beats all its neighbours uses a priority re-hashed with the step number (makeTopologyWGSL rotatingCompaction), so
    * every body passes it now and then and drops to its lowest free colour. With the fixed priority a resting scene
@@ -1367,6 +1377,8 @@ export class GpuSolver3D {
   readonly stickSlipLimit: number | undefined;
   /** GpuSolverOptions.startAtRestMovingSupport. */
   readonly startAtRestMovingSupport: boolean;
+  /** GpuSolverOptions.startAtRestRigidOnly. */
+  readonly startAtRestRigidOnly: boolean;
   /** GpuSolverOptions.rotatingCompaction. */
   readonly rotatingCompaction: boolean;
   /** GpuSolverOptions.gyroscopicMidpoint. */
@@ -1717,6 +1729,9 @@ export class GpuSolver3D {
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new Error('GpuSolver3D: startAtRestMovingSupport must be boolean');
     if (options.startAtRestMovingSupport && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: startAtRestMovingSupport needs the built-in solve shaders');
     this.startAtRestMovingSupport = options.startAtRestMovingSupport ?? false;
+    if (options.startAtRestRigidOnly !== undefined && typeof options.startAtRestRigidOnly !== 'boolean') throw new Error('GpuSolver3D: startAtRestRigidOnly must be boolean');
+    if (options.startAtRestRigidOnly && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: startAtRestRigidOnly needs the built-in solve shaders');
+    this.startAtRestRigidOnly = options.startAtRestRigidOnly ?? false;
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new Error('GpuSolver3D: rotatingCompaction must be boolean');
     this.rotatingCompaction = options.rotatingCompaction ?? false;
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new Error('GpuSolver3D: gyroscopicMidpoint must be boolean');
@@ -2036,7 +2051,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
