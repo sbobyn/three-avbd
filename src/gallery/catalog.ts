@@ -396,6 +396,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 16 pairs and 100:1, 120 Hz with 30 iterations (NeDO: 15). No velocity damping for particles exists, so the cantilever swings for seconds where NeDO\'s is at rest in 2 s. The page keeps the solver\'s start-at-rest rule for rigid bodies only (startAtRest: \'rigid\'); applied to particles too, the cantilever creeps instead of falling. At 1,000:1 the cantilever\'s tip swings to 1.8 m on a 0.4 m beam. Headless on an M4 Max under load a frame took 40 ms at one pair. Not yet checked in a browser.',
   },
   {
+    id: 'nedo-squishy', title: 'Squishy ball', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A soft tet ball, 0.3 m across, dropped 0.5 m: it lands, squashes and bounces. Buttons pour up to 256 into a box. A scene after NeDO\'s example (github.com/zhojyu/nedo).',
+    href: './nedo-squishy.html', source: 'examples/nedo-squishy.ts', thumb: 'nedo-squishy.svg', thumbKind: 'illustration',
+    thumbAlt: 'A soft ball squashed flat against the ground where it lands, a second ball still falling above it',
+    limits: 'Starts at one ball, 120 Hz with 10 iterations (NeDO: 300 Hz, 15). The ball comes back up 7 cm from a 0.5 m drop: the solver\'s step damps the bounce. Contact is a sphere at each of its 125 particles, not its surface. At landing its lowest point goes 2 cm into the ground. Not yet checked in a browser.',
+  },
+  {
     id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Ragdolls dropped in layers onto a cloth pinned at its edges like a trampoline, 10 to 450 of them (110 to 4,950 bodies) on one 100 × 100 particle cloth.',
     href: './ragdoll-cloth.html', source: 'examples/ragdoll-cloth.ts', thumb: 'ragdoll-cloth.svg', thumbKind: 'illustration',

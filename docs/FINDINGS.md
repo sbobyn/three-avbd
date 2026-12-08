@@ -2,6 +2,77 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — NeDO squishy ball: a 0.3 m tet ball made in code (a lattice cube pushed out to a sphere, 125 particles, 320 tets) falls NeDO's 0.5 m on time, squashes to 72% of its height and keeps its volume within 7%, but comes back up only 7 cm (9.5 cm at NeDO's 300 Hz and 15 iterations): the step damps the bounce; 256 poured into a box lose none at 8.9 ms a step under load (STE-3658, a page, no library change)
+
+Source: branch `ste-3658-nedo-squishy` from `main` at `9272d6b`. Scene `examples/nedo-squishy-scene.ts` (page
+`examples/nedo-squishy.html`), a scene after NeDO's example (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
+its published parameters (`examples/configs/squishy-ball.yaml`, the set-up in `examples/scenes.py`); no code or
+assets of theirs (their ball is a mesh they ship; this one is made in code). Headless Dawn on the **M4 Max only**,
+other workers' GPU runs kept out by the shared lock but the machine busy (load average 35); step times are
+indicative. Nothing was viewed: no browser may run on this machine. Script `scripts/nedo-squishy.ts`; the pour rows
+in `docs/measurements/nedo-squishy-2026-12-06.json`. The GPU test's bounds were committed at `3c3948f` before its
+first run; all held.
+
+**Their parameters against ours.**
+
+| | NeDO | Here |
+|---|---|---|
+| Ball | 0.3 m, 1,000 kg/m³, E 1e5 Pa, ν 0.4, friction 0.6 | the same (14.14 kg) |
+| Start | tilted 20° about x and 35° about z, at rest, lowest point 0.5 m up | the same |
+| Ground | 3 × 0.5 × 3 m slab | the same |
+| Mesh | their own tet mesh | a 4³-cell lattice cube mapped to a sphere: 125 particles, 320 tets; smallest tet 0.10 of the largest by volume |
+| Contact | their surface, radius 2 mm | a sphere of 28 mm at each particle (the nodes sit 28 mm inside the ball's surface) |
+| Step | 1/300 s, 15 iterations, 4 s | 1/120 s, 10 iterations |
+
+The particle radius is fixed by the mesh from both sides (`tests/nedo-squishy.test.ts`): two particles of colliding
+bodies rest 53.2 mm apart, which must be under the 55.2 mm between a ball's own closest particles that share no tet
+(or the ball presses on itself at rest) and over the 37.8 mm from a surface triangle's middle to its corners (or
+another ball's particle goes through a face).
+
+**One ball, 4 s** (the page's settings unless a column says otherwise; one run each):
+
+| | 120 Hz, 10 it (page) | 120 Hz, 15 it | 120 Hz, 20 it | 240 Hz, 10 it | 300 Hz, 15 it (NeDO's) |
+|---|---|---|---|---|---|
+| First touch (free fall 0.319 s) | 0.317 s | 0.317 s | 0.317 s | 0.317 s | 0.320 s |
+| Top at its flattest (0.3 m at rest) | 0.215 m | 0.228 m | 0.231 m | 0.226 m | 0.232 m |
+| Lowest point under the ground's surface | 20 mm | 21 mm | 21 mm | 14 mm | 11 mm |
+| Comes back up (lowest point) | 69 mm | 60 mm | 44 mm | 99 mm | 95 mm |
+| Volume, least | 0.928 | 0.945 | 0.949 | 0.945 | 0.945 |
+| At 4 s: centre height; fastest particle | 0.126 m; 0.002 m/s | 0.126; 0.014 | 0.126; 0.008 | 0.126; 0.018 | 0.126; 0.021 |
+
+Rows two to five were taken on the STE-3773 branch with the start-at-rest rule kept off particles; the page's column
+is `main`'s. The rule costs this ball little: its centre has dropped 1.005 of ½gt² at 0.25 s with the rule and 1.023
+without (the integrator's own figure is 1.033), and it touches down at 0.317 s either way, so the page does not
+depend on STE-3773. Tet damping β of 2 and 5 ms changed the rebound to 48 and 51 mm and nothing else of note; the
+page uses none.
+
+- **The bounce is small.** An elastic ball dropped 0.5 m comes back 7 cm here. Nothing in the scene damps it (β
+  0): implicit Euler at 120 Hz and 10 iterations does. More iterations at 120 Hz make it smaller (44 mm at 20), a
+  shorter step larger (99 mm at 240 Hz). How high NeDO's comes back is not in their configuration, so this is not a
+  comparison with theirs.
+- **It sinks into the ground on landing**: its lowest point reaches 20 mm under the surface (11 mm at 300 Hz), which
+  is the World's 1 cm contact margin and 1 cm more. It rests with its centre 0.126 m up (0.15 undeformed), squashed
+  by its own 14 kg at 1e5 Pa, volume 0.995.
+- It drifts 8.5 cm sideways over 4 s: it lands tilted and rolls.
+
+**Poured** (waves into an open box, each wave released 0.5 m above the heap after a readback; to 3 s after the last
+wave; step time with the GPU waited every 10 steps, load average 35):
+
+| Balls | Particles | Lost | Closest centres (0.3 m across) | Least volume | Fastest at the end | ms a step |
+|---|---|---|---|---|---|---|
+| 16 | 2,000 | 0 | 0.256 m | 0.967 | 0.009 m/s | 4.98 |
+| 64 | 8,000 | 0 | 0.242 m | 0.939 | 0.003 m/s | 5.89 |
+| 256 | 32,000 | 0 | 0.238 m | 0.924 | 0.008 m/s | 8.86 |
+
+No contact overflow and no held step at any count. A 60 Hz frame is two steps: 64 balls fit one (11.8 ms) on this
+machine under this load; 256 take 17.7 ms, just over. Neither figure was taken on a quiet machine, in a browser, or
+with anything drawn. The page offers 1, 16, 64 and 256.
+
+**What does not work or is not shown.** Contact is the particles', not the surface's: between its 98 surface
+particles a ball has no contact, so something smaller than about 4 cm could enter it, and two balls meet node
+against node (centres as close as 0.238 m in the heap). The mesh's corner tets are flat (a tenth of the largest's
+volume). The ball's look in a browser, and frame time with drawing, are unchecked.
+
 ## 2026-12-06 — Start at rest holds a soft body up: the rule freezes slow particles held by stiff elements (the NeDO cantilever hangs 62 mm with it, 430 mm without, reference 444 mm); World `startAtRest: 'rigid'` keeps the rule for rigid bodies only; cloth falls the same either way but flags and the cloth pile move more freely without it; a stiff tet body still falls slowly in every mode, which is the warm start, not the rule (STE-3773, opt-in, default unchanged)
 
 Source: branch `ste-3773-start-at-rest` from `main` at `6b2fbc1`. `src/avbd3d/gpu/wgsl-rest-start.ts` (the variant),
