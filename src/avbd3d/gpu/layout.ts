@@ -407,6 +407,32 @@ export const J_TET_E2 = J_LAM_ANG;
 export const J_TET_E3 = J_C0_LIN;
 
 /**
+ * A Cosserat rod segment (STE-3657, docs/RODS_DESIGN.md §3 c, §8; ../ref/rod.ts CosseratRod; ./wgsl-rod.ts):
+ * Stable Cosserat Rods' element between particles x_i (a) and x_{i+1} (b), holding the segment's orientation.
+ * Its record is the Joint record:
+ * - info (T_ROD, a, b, 0)
+ * - J_ROD_Q (rA): the orientation q (xyzw, unit), written by the orientation pass every iteration
+ * - J_ROD_REST_NEXT (rB): q⁰ of the joint with the next segment; J_ROD_REST_PREV (rest): of the joint with the
+ *   previous segment or the parent body (identity where there is none)
+ * - J_ROD_LINKS (restStart): the previous and next segments' joint slots, the parent body's slot (each a float,
+ *   -1: none; exact below 2^24) and the parity (0 or 1: which orientation sweep updates it)
+ * - J_ROD_LENGTH (penLin.x): rest length l; J_ROD_KSS (penLin.y): k_ss (J); J_ROD_KBT_PREV (penLin.z),
+ *   J_ROD_KBT_NEXT (penAng.x): the two joints' k_bt (J); J_ROD_ON (penLin.w): 1 acting, 0 off (as a stiffness)
+ * Every other word is 0. An energy element in the particle primal (stretch-shear, the orientation fixed) and the
+ * orientation pass (bend-twist): no λ, no penalty, no warm start or dual. Two endpoints: the default topology.
+ */
+export const T_ROD = 9;
+export const J_ROD_Q = J_RA;
+export const J_ROD_REST_NEXT = J_RB;
+export const J_ROD_REST_PREV = J_REST;
+export const J_ROD_LINKS = J_REST_START;
+export const J_ROD_LENGTH = J_PEN_LIN;
+export const J_ROD_KSS = J_PEN_LIN + 1;
+export const J_ROD_KBT_PREV = J_PEN_LIN + 2;
+export const J_ROD_ON = J_PEN_LIN + 3;
+export const J_ROD_KBT_NEXT = J_PEN_ANG;
+
+/**
  * Kinematic targets (docs/DEFORMABLES_DESIGN.md §4, D1-6): one 16-float record per target, written
  * from outside the solver (GpuSolver3D.writeTargets, or a pass of the application's own on
  * buffers().targets) and read on the GPU only by applyTargets (./wgsl-targets.ts), before the

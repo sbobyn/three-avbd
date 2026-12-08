@@ -22,7 +22,7 @@ export type { CookReport } from '../queries/mesh-cook.ts';
 export { BodyMesh, ParticleMesh, ClothMesh, TetMesh, TET_ATTRIBUTES, hullGeometry } from './mesh.ts';
 export { Cloth } from './cloth.ts';
 export { ParticleSet, DistanceConstraints, Attachment, Target, TargetGroup } from './particles.ts';
-export type { TetElements, TetOptions, AeroElements, AeroOptions, BendingElements, ParticleOptions, DistanceEnd, DistanceOptions, BendingOptions, AttachOptions, TargetPose, Skin, AttachmentSkin, AttachmentInfluence } from './particles.ts';
+export type { RodElements, RodOptions, TetElements, TetOptions, AeroElements, AeroOptions, BendingElements, ParticleOptions, DistanceEnd, DistanceOptions, BendingOptions, AttachOptions, TargetPose, Skin, AttachmentSkin, AttachmentInfluence } from './particles.ts';
 export { SkeletonBinding } from './skeleton-binding.ts';
 export type { SkeletonBindingOptions, SkeletonSkin, SkeletonAttachOptions, ProxySpec, CapsuleProxy, SphereProxy, BoxProxy, BoneRef } from './skeleton-binding.ts';
 export type { Ray } from '../avbd3d/gpu/raycast.ts';

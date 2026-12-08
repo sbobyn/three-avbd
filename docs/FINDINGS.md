@@ -2,6 +2,37 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — Cosserat rod element (STE-3657): the GPU matches the reference to 3.7e-7 m a step and keeps |q| to 1e-7 in f32 over 60 s; at 10 iterations a stiff-shear cantilever is 21% short of converged
+
+Source: branch `ste-3657-rod-element` from `main` at `a420556`. CPU reference `src/avbd3d/ref/rod.ts`
+(`tests/rod-ref.test.ts`), GPU `src/avbd3d/gpu/wgsl-rod.ts` (`tests-gpu/rod.gpu.test.ts`). Stable Cosserat Rods
+(Hsu, Wang, Wu and Yuksel 2025, CC BY 4.0) read from the public PDF only; its code was not read. Headless Dawn on the
+**M4 Max only**, the machine busy with another worker's GPU suite (no timing is claimed here). Bounds were written in
+the test headers before the first run.
+
+| Check | Bound | Measured |
+|---|---|---|
+| Orientation update never raises a segment's local energy (50 random strained rods) | ≤ 1e-12 relative | 0 (never rose) |
+| Helix made at rest, 600 steps (CPU, f64) | drift ≤ 1e-9 m, ‖q‖ error ≤ 1e-12 | 1.7e-16 m, 1.1e-16 |
+| Cantilever, 16 segments, L 0.3 m, 50 iterations | within 2% of the discrete chain + wL²/(2GA) | 4.5223 mm against 4.5153 mm (+0.16%) |
+| L-shaped rod, root turned 90° about the first leg, read at 20 s | tip within 2% of L of the turned tip | 0.058 mm (0.014% of L) |
+| GPU against the reference, one seeded step (12-segment curved rod, soft and stiff, frames 0, 5, 40) | pose < 1e-5 m, q < 1e-4 a component | 3.7e-7 m, 6.7e-6 |
+| GPU f32, 8 hair-like strands × 24 segments on a head, 7,200 steps (60 s) | finite, ‖q‖ error ≤ 1e-4, stretch ≤ 2%, < 0.05 m/s at the end | 8.6e-8, 0.002%, 2.0e-5 m/s |
+
+**Two bounds missed on the first run and were restated (recorded in `tests/rod-ref.test.ts`'s header).**
+- The cantilever was first held to Euler-Bernoulli's wL⁴/(8EI) within 5% at 10 iterations: it drooped 3.56 mm
+  against 4.00 (−10.9%). Two causes: 16 lumped segments are not the continuum (the discrete chain's own small-angle
+  droop is 4.51 mm, +12.9%), and 10 iterations had not converged (the tip still crept at 1.2e-4 m/s after 10 s). At
+  50 iterations it droops 4.522 mm. So with stiff shear (here k_ss l² far above k_bt) the alternating
+  position/orientation scheme needs many iterations; the 10-iteration result is 21% short of converged. The hair
+  evaluation (RODS_DESIGN §8) runs at 10 iterations and measures sag (M4) as it comes; it does not assume convergence.
+- The L-rod was first read at 3 s, mid-swing (undamped): 61.6° of 90°. Read at 20 s it is within 0.014% of L.
+
+**What it adds.** An energy record (`T_ROD`): no λ, no penalty, no warm start. One particle-primal rewrite and one
+orientation module, two dispatches an iteration (even segments, then odd). No new buffer or binding; the orientation
+pass binds the solve stage's 8 storage buffers. Without a rod nothing compiles differently and every existing test
+passes unedited.
+
 ## 2026-12-06 — NeDO twisting cloth: the cloth passes through itself. With `selfCollision` (vertex against vertex, the only cloth self-contact there is) a sheet wrung between two turning rows winds into a rope and no edge pierces it for the first 2 of 6 turns; then its edges are stretched past twice their length, the particle spheres stop covering it, and 4,571 edges end up through its triangles. Without `selfCollision` it goes through itself within half a turn. 600 Hz, 20 iterations and a stiffer cloth do not help (STE-3691, a page, no library change; what a self-contact slice needs is at the end)
 
 Source: branch `ste-3691-nedo-twist` from `main` at `9272d6b`. Scene `examples/nedo-twist-scene.ts` (page

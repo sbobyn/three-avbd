@@ -514,6 +514,20 @@ flowchart TD
   variant rewrites its `tetStep` to add lo's change. No new buffer, binding or dispatch. Without a damped tet every
   module is byte-identical (pinned on `9b440a5` in `tests/tet-damping-variant.test.ts`); with one, β 0 tets step bit for
   bit as in an undamped build (`tests-gpu/tet-damping.gpu.test.ts`).
+  Since 2026-12-08 (STE-3657, source: branch `ste-3657-rod-element` from `main` at `a420556`) a record may be a
+  **Cosserat rod segment** (`T_ROD`, [`layout.ts`](../src/avbd3d/gpu/layout.ts); Stable Cosserat Rods, the CPU
+  reference [`ref/rod.ts`](../src/avbd3d/ref/rod.ts) `CosseratRod`): two particles (info's two), its orientation q in
+  `rA`, the bend-twist rests to the previous and next segment in `rest` and `rB`, the links (previous and next
+  segment's slots, the parent body's slot, parity; floats, −1 for none) in `restStart`, and length, k_ss, the previous
+  joint's k_bt and an on flag in `penLin`, the next joint's k_bt in `penAng.x`. It is an energy: no λ, no penalty;
+  warm start and dual skip it. A solver whose reference holds a `CosseratRod`, or at its first `appendRods`
+  (`enableRods`), compiles one rewrite of the particle primal from [`wgsl-rod.ts`](../src/avbd3d/gpu/wgsl-rod.ts) (the
+  stretch-shear rows, after the tet rows and before position precision) and one more module on the solve stage's
+  layouts: the orientation pass (`rodOrientEven`, `rodOrientOdd`, one thread a record), dispatched after each
+  iteration's dual. No new buffer or binding; the pass binds the solve stage's 8 storage buffers. Refused with islands,
+  sleep and custom solve shaders. Without a rod every module, buffer and the encoding are as before (the rod code is
+  added only by text rewrite and a separate module; the existing pins are unedited and pass). World side:
+  `World.addRods` ([Cosserat rods](#cosserat-rods-2026-12-08-ste-3657)).
   The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
@@ -1225,6 +1239,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package. Since 2026-12-05 (branch `ste-3658-tet-damping`) opt-in `TetElement.damping` β: strain-rate (Kelvin–Voigt) damping, the reference for the GPU's since 2026-12-05 (branch `ste-3658-tet-damping-gpu`), validated by `tests/tet-damping-ref.test.ts` (SOFT_BODY_DESIGN §8 item 2); β finite and at least 0, a RangeError otherwise (2026-12-05, branch `ste-3658-tet-damping-check`); the stamp's geometric term, the magnitude of γ until then, is clamped since 2026-12-05 (branch `ste-3658-tet-damping-clamp`): max(wγ, −λ_min(P)), λ_min by Jacobi (FINDINGS 2026-12-05, the A-against-D comparison) |
 | `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts`. Since 2026-12-05 (STE-3658 roadmap item 2, branch `ste-3658-tet-damping-gpu`) the opt-in damping rows (`TetOptions.damping`, `appendTets`' `damping`, `enableTetDamping`; β in `J_TET_DAMPING`), validated by `tests/tet-damping-variant.test.ts` (texts) and `tests-gpu/tet-damping.gpu.test.ts`; the jelly pour's `?damping=` (ms) |
 | `World.addTets({ collide })`, `tetExclusions` (`src/lib/world.ts`), `particlePairMarginFraction` (`wgsl-particle-margin.ts`) | Tet contact (D5 slice 3, STE-3658, 2026-12-05): colliding tet bodies through the self-collision broadphase, the pairs sharing a tet kept apart through `excludeParticlePairs` (tied to the tet's slot), and the opt-in pair margin; validated by `tests/tet-contact.test.ts`, `tests-gpu/tet-contact.gpu.test.ts` and `tests/particle-margin-variant.test.ts`; the exclusions' cost in `scripts/tet-measure.ts exclusions`; page `examples/jelly-pour.html` (`jelly-pour-scene.ts`) |
+| `src/avbd3d/ref/rod.ts`, `src/avbd3d/gpu/wgsl-rod.ts`, `src/lib/particles.ts` `RodElements`, `World.addRods` | Cosserat rods (STE-3657, 2026-12-08): the CPU reference element and orientation pass (`CosseratRod`, `Solver.rodOrientation`), the `T_ROD` record and its GPU variants (`GpuSolver3D.enableRods`, `appendRods`, `setRodsEnabled`), and the World's handle; validated by `tests/rod-ref.test.ts` (energy descent, a helix at rest, a cantilever against the discrete chain, a twist carried into position) and `tests-gpu/rod.gpu.test.ts` (single steps against the reference, a 60 s f32 run) |
 | `src/lib/tet-surface.ts`, `src/lib/mesh.ts` `TetMesh`, `tetGeometry` | Tet bodies drawn (STE-3658, 2026-12-05, soft-body roadmap item 1 step one): `tetSurface` (boundary faces of any tet list, wound outward) and `TetMesh` (one mesh for any number of `TetElements`, each surface particle placed at its slot in the vertex shader, one-ring normals as `ClothMesh`'s, optional `offset` along the normal); validated by `tests/tet-mesh.test.ts`; used by `examples/jelly-pour.html` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
@@ -4180,6 +4195,33 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   edges X_l − X_0, l = 1..3, 9 numbers; required since slice 3; `damping` β in s, since 2026-12-05), `setTetsEnabled`,
   `enableTets(damped?)`, `tetCode`, `enableTetDamping`, `tetDampingCode`; a reference holding `TetElement`s compiles
   them at construction (and the damping rows if any has β above 0).
+
+#### Cosserat rods (2026-12-08, STE-3657)
+
+```ts
+const strands = world.addParticles({ positions, masses, radius: 0.003 })!; // the first particle of each chain pinned (mass 0)
+world.addDistanceConstraints(strands, segments, { stiffness: 'hard' });   // stretch: a hard row a segment
+const rods = world.addRods(strands, chains, { stretchShear: 38, bendTwist: 3.5e-8, parent: head });
+```
+
+Opt-in, absent everywhere by default. Design: [RODS_DESIGN](RODS_DESIGN.md) §3 c and §8 (the hair evaluation);
+measurements: [FINDINGS](FINDINGS.md) (M4 Max only). No hair builder, renderer or page yet.
+
+- `world.addRods(set, chains, { stretchShear, bendTwist, parent? }) → RodElements`: one Stable Cosserat Rods element
+  per segment of each chain (two or more particle indices of `set`, in order, none repeated). `stretchShear` k̃_ss (N)
+  and `bendTwist` k̃_bt (N·m²) are finite and at least 0; per segment k_ss = k̃_ss l and per joint k_bt = 4 k̃_bt / l.
+  The rest shape (frames transported along each chain without twist, and the rest Darboux quaternions) is where the
+  particles are now. With `parent` (a live body of this World) each chain's first frame is joined to the body at a
+  bend-twist joint, so a root follows the body's turns; keep the body while the rods hold. Stretch is not held by
+  the rods: add a hard distance constraint a segment. The first call compiles the rod variants (one particle-primal
+  compile and the orientation module); refused with islands and sleep. Placed at the next step.
+- `RodElements`: `count` (segments), `chains`, `stretchShear`, `bendTwist`, `parent`, `holding`, `enabled`;
+  `setEnabled(on)` (from the next step; a disabled segment adds no rows and its frame stays where it is), `remove()`.
+  Removing the set removes them. `World.describe` reports them as a gap; `save` refuses particles already.
+- The orientations run quasi-static (no rotational inertia), updated in closed form after each iteration's dual, even
+  segments then odd. At 10 iterations a rod whose k_ss is far above its bending stiffness converges slowly (a
+  16-segment cantilever droops 3.56 mm against a converged 4.52 mm, [FINDINGS](FINDINGS.md) 2026-12-08). Hair-like
+  strands (`tests-gpu/rod.gpu.test.ts`, the §8.3 groom's segment, stiffness and mass) settle to 2e-5 m/s in 60 s.
 
 #### Tet contact (D5 slice 3, 2026-12-05, STE-3658)
 

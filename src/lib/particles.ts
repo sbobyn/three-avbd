@@ -4,6 +4,7 @@
 // add, change and remove into the solver before its next step; these classes hold the handle
 // state and forward to the World's @internal methods.
 
+import type { RodSegmentRest } from '../avbd3d/ref/rod.ts';
 import type { Body, Quat, Vec3, World } from './world.ts';
 
 /** A set of particles: `positions` xyz per particle (m), each a sphere of `radius` that collides with rigid bodies. */
@@ -64,6 +65,26 @@ export interface DistanceOptions {
    * on the M4 Max only.
    */
   damping?: number;
+}
+
+/**
+ * World.addRods (2026-12-08, STE-3657, docs/RODS_DESIGN.md §8): Cosserat rods (Stable Cosserat Rods) on chains of a
+ * particle set's particles.
+ */
+export interface RodOptions {
+  /**
+   * k̃_ss (N): stretch-shear stiffness, per segment k_ss = k̃_ss × its rest length. Holds each segment's frame to its
+   * edge (and, with the hard distance rows a rod is meant to sit beside, acts as shear). Finite and at least 0.
+   */
+  stretchShear: number;
+  /** k̃_bt (N·m²): bend-twist stiffness, per joint k_bt = 4 k̃_bt / l. Finite and at least 0. */
+  bendTwist: number;
+  /**
+   * A body each chain's first frame is joined to at a bend-twist joint (a head the strands grow from): its rest is
+   * the body's rotation to the first frame as made, and the frame follows the body's turns. Default none. Keep the
+   * body while the rods hold.
+   */
+  parent?: Body;
 }
 
 export interface BendingOptions {
@@ -424,6 +445,67 @@ export class BendingElements {
   remove(): void {
     if (this.state !== 'held') return;
     this.world.removeBending(this);
+  }
+  /** @internal */
+  markRemoved(): void {
+    this.state = 'removed';
+  }
+}
+
+/**
+ * Cosserat rods on a particle set (World.addRods, 2026-12-08, STE-3657): one element per segment of each chain, each
+ * with its frame (an orientation the solver updates in closed form after every iteration).
+ */
+export class RodElements {
+  readonly world: World;
+  readonly set: ParticleSet;
+  /** Each chain's particles in the set, in order. */
+  readonly chains: readonly Uint32Array[];
+  /** Segments (elements) over all chains. */
+  readonly count: number;
+  readonly stretchShear: number;
+  readonly bendTwist: number;
+  readonly parent: Body | null;
+  /** @internal Each segment's record as made (chainRest), chain after chain. */
+  readonly rest: readonly RodSegmentRest[];
+  /** @internal Solver slots once placed (empty until the next step), one per segment in `rest`'s order. */
+  slots: number[] = [];
+  private state: 'held' | 'removed' = 'held';
+  private on = true;
+
+  /** @internal Made by World.addRods. */
+  constructor(world: World, set: ParticleSet, chains: Uint32Array[], rest: RodSegmentRest[], material: { stretchShear: number; bendTwist: number }, parent: Body | null) {
+    this.world = world;
+    this.set = set;
+    this.chains = chains;
+    this.rest = rest;
+    this.count = rest.length;
+    this.stretchShear = material.stretchShear;
+    this.bendTwist = material.bendTwist;
+    this.parent = parent;
+  }
+
+  /** Still in the world (not removed, nor its particles). */
+  get holding(): boolean {
+    return this.state === 'held' && !this.world.isDestroyed;
+  }
+  /** Acting (holding and not disabled). */
+  get enabled(): boolean {
+    return this.holding && this.on;
+  }
+  /** Stop them acting (their frames stay where they are) or start them again, from the next step. */
+  setEnabled(enabled: boolean): void {
+    if (typeof enabled !== 'boolean') throw new TypeError('RodElements.setEnabled: enabled must be boolean');
+    this.world.enableRods(this, enabled);
+  }
+  /** @internal */
+  setOn(on: boolean): void {
+    this.on = on;
+  }
+  /** Take them out of the world. */
+  remove(): void {
+    if (this.state !== 'held') return;
+    this.world.removeRods(this);
   }
   /** @internal */
   markRemoved(): void {

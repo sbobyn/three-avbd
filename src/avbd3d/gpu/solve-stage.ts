@@ -37,6 +37,7 @@ import { DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-part
 import { limitParticlesWGSL, limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { aeroParticlesWGSL } from './wgsl-aero.ts';
 import { tetParticlesWGSL } from './wgsl-tet.ts';
+import { ROD_ORIENT_WGSL, rodParticlesWGSL } from './wgsl-rod.ts';
 import { dampParticlesWGSL } from './wgsl-damping.ts';
 import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
 import { SPLIT_DUAL_WGSL } from './wgsl-split-iterations.ts';
@@ -201,6 +202,12 @@ export interface SolveStageOptions {
    */
   tetDamping?: boolean;
   /**
+   * Whether the solver has Cosserat rod segments (./wgsl-rod.ts, STE-3657): primalParticles (and its native-sensor
+   * variant) holds their stretch-shear rows, and the orientation pass (a module of its own) runs after each
+   * iteration's dual. Default false: every module and the encoding are as before.
+   */
+  rod?: boolean;
+  /**
    * Whether primalParticles (and its native-sensor variant) holds the damping rows of distance and
    * bending elements (./wgsl-damping.ts, STE-3653 D3-6), after the strain-limit and bending rows.
    * Default false.
@@ -293,6 +300,9 @@ export class SolveStage3D {
   private aero: boolean;
   private tet: boolean;
   private tetDamping: boolean;
+  private rod: boolean;
+  /** The rod orientation sweeps (even, odd), made from the solve module's text; null without rods. */
+  private rodPasses: [GPUComputePipeline, GPUComputePipeline] | null = null;
   private damping: boolean;
   private readonly bodyFrameInertia: boolean;
   private readonly exactSpin: boolean;
@@ -323,6 +333,8 @@ export class SolveStage3D {
     this.aero = options.aero ?? false;
     this.tet = options.tet ?? false;
     this.tetDamping = options.tetDamping ?? false;
+    this.rod = options.rod ?? false;
+    if (this.rod && options.custom) throw new Error('SolveStage3D: a custom solve module has no rod orientation pass');
     this.damping = options.damping ?? false;
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
     this.exactSpin = options.exactSpin ?? false;
@@ -405,6 +417,7 @@ export class SolveStage3D {
       if (this.directPrimal) make([this.solveLayout, this.passLayout], ['primalParticlesDirect'], device.createShaderModule({ code: this.particleCode(this.sensorProof) + DIRECT_PRIMAL_PARTICLES_WGSL }));
       this.primalPasses.push({ pipeline: pipes.primalParticles, argsSlot: IA_PCOLOR, direct: pipes.primalParticlesDirect ?? null });
     }
+    if (this.rod) this.rodPasses = this.makeRodPasses(options.code);
     this.prePasses = [
       { label: 'warmStartJoints', pipeline: pipes.warmStartJoints, layout: this.solveLayout, group: null, rebind: false, workgroups: (s) => (s.jointCount > 0 ? groups(s.jointCount) : null) },
       // Made when the first world anchor arrives (prepareWorldAnchors)
@@ -420,7 +433,17 @@ export class SolveStage3D {
     const bent = this.bending ? bendParticlesWGSL(limited) : limited;
     const damped = this.damping ? dampParticlesWGSL(bent, this.bending) : bent;
     const aired = this.aero ? aeroParticlesWGSL(damped) : damped;
-    return clashParallelWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashParallel);
+    const tetted = this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired;
+    return clashParallelWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.rod ? rodParticlesWGSL(tetted) : tetted, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashParallel);
+  }
+
+  /** The rod orientation sweeps from the built-in solve module's text `code` (./wgsl-rod.ts ROD_ORIENT_WGSL appended). */
+  private makeRodPasses(code: string): [GPUComputePipeline, GPUComputePipeline] {
+    const d = this.device;
+    const module = d.createShaderModule({ code: code + ROD_ORIENT_WGSL });
+    const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
+    const make = (entryPoint: string) => d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+    return [make('rodOrientEven'), make('rodOrientOdd')];
   }
 
   /** The world-anchor preparation's pipeline (null until prepareWorldAnchors). */
@@ -483,7 +506,7 @@ export class SolveStage3D {
    * pipeline is made before any is adopted, so a failure leaves the stage as it was. Not for a
    * custom solve module.
    */
-  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision, tet = this.tet, tetDamping = this.tetDamping): void {
+  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision, tet = this.tet, tetDamping = this.tetDamping, rod = this.rod): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
     const module = d.createShaderModule({ code });
@@ -501,8 +524,9 @@ export class SolveStage3D {
       : make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
     const dualDirect = this.directDual ? d.createComputePipeline({ label: 'dualDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_DUAL_WGSL }), entryPoint: 'dualDirect' } }) : null;
-    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision, tet: this.tet, tetDamping: this.tetDamping };
-    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping || positionPrecision !== this.positionPrecision || tet !== this.tet || tetDamping !== this.tetDamping);
+    const rodPasses = rod ? this.makeRodPasses(code) : null;
+    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision, tet: this.tet, tetDamping: this.tetDamping, rod: this.rod };
+    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping || positionPrecision !== this.positionPrecision || tet !== this.tet || tetDamping !== this.tetDamping || rod !== this.rod);
     this.hinge = hinge;
     this.swingTwist = swingTwist;
     this.strainLimit = strainLimit;
@@ -512,6 +536,7 @@ export class SolveStage3D {
     this.positionPrecision = positionPrecision;
     this.tet = tet;
     this.tetDamping = tetDamping;
+    this.rod = rod;
     let pipes: NativeSensorSolve | null = null;
     let particles: PrimalPass | null = null;
     try {
@@ -535,6 +560,7 @@ export class SolveStage3D {
         this.positionPrecision = was.positionPrecision;
         this.tet = was.tet;
         this.tetDamping = was.tetDamping;
+        this.rod = was.rod;
       }
     }
     this.prePasses.find((p) => p.label === 'warmStartJoints')!.pipeline = warmStartJoints;
@@ -546,6 +572,7 @@ export class SolveStage3D {
     this.dualDirect = dualDirect;
     this.updateVelocities = updateVelocities;
     this.primalSparse = primalSparse;
+    this.rodPasses = rodPasses;
     if (pipes) this.useNativeSensorPipelines(pipes);
   }
 
@@ -726,6 +753,13 @@ export class SolveStage3D {
       } else {
         pass.setPipeline(this.dual);
         pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, IA_CONSTRAINTS * 4);
+      }
+      // Rods (./wgsl-rod.ts): the orientations, after an iteration that moved the particles
+      if (this.rodPasses && particles && s.jointCount > 0) {
+        for (const p of this.rodPasses) {
+          pass.setPipeline(p);
+          pass.dispatchWorkgroups(groups(s.jointCount));
+        }
       }
     }
     pass.setPipeline(this.updateVelocities);
