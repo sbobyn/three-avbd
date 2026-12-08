@@ -20,6 +20,7 @@
 
 ### Added
 
+- `examples/scene-file.html`: load a scene file (a scene spec as JSON) with `World.load`, edit or paste it, open your own and save the running World with `world.describe()`; two samples in `examples/scenes/`, and a "Make your own scene file" section in docs/USER_GUIDE.md. Not checked in a browser; the samples load and step on headless Dawn (STE-3288).
 - Repository only, no package change: the gallery's library examples import `three-avbd` and its subpaths by name, so a copied example runs in a project with the package installed. Here the names resolve to `src/lib` (Vite alias, `tsconfig.json` `paths`, and `--import ./scripts/use-source.ts` for Node, which `pnpm test` and `pnpm test:gpu` now pass). A Node script that imports a library example's scene file needs that flag too; without it, Node resolves the package's own name to `build/lib` (STE-3288).
 - Scene spec: `particleSets[i].damping` (version 4, no version bump) holds a particle set's velocity damping rate, so `World.describe` writes a damped set and `World.load` restores it; before, describe refused a damped set as a gap. A set at rate 0 writes nothing, so existing documents are unchanged byte for byte (STE-3657).
 - `examples/rope-field.html`: a damping slider (live, starting at 1/s) and a "thick ropes that collide with each other" switch (`World.setSelfCollision` on ropes whose spheres touch). Scene fixes: the bar turns and parks out of the ropes' reach, and thrown balls are removed after 4 s instead of rolling off the ground. Not checked in a browser (STE-3657).

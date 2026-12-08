@@ -2,14 +2,15 @@
 // (STE-3288, 2026-12-08): every module they reach imports only the package's public entries, Three.js and
 // files beside it in examples/, never a repository path such as '../src/lib/index.ts'. Here those entries
 // resolve to src/lib (scripts/source-entries.ts: vite.config.ts, scripts/use-source.ts and tsconfig.json's
-// `paths`, held equal below).
+// `paths`, held equal below). Also: the scene file page's samples are valid scene specs.
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ENTRIES } from '../src/gallery/catalog.ts';
+import { sceneSpecFromJSON, sceneSpecToJSON, validateSceneSpec } from '../src/lib/index.ts';
 import { sourceEntries } from '../scripts/source-entries.ts';
 
 const root = new URL('../', import.meta.url);
@@ -109,3 +110,13 @@ test('tsconfig.json paths, the Vite alias and the Node hook map the same entries
   for (const script of ['test', 'test:gpu']) assert.match((PACKAGE as unknown as { scripts: Record<string, string> }).scripts[script], /--import \.\/scripts\/use-source\.ts /, script);
 });
 
+test('the scene file page\'s samples are valid scene specs that round-trip through JSON', () => {
+  const samples = readdirSync(new URL('examples/scenes/', root)).filter(f => f.endsWith('.scene.json')).sort();
+  assert.deepEqual(samples, ['joints.scene.json', 'pyramid.scene.json']);
+  const page = read('examples/scene-file.ts');
+  for (const file of samples) {
+    assert.ok(page.includes(`'./scenes/${file}'`), `scene-file.ts offers ${file}`);
+    const spec = sceneSpecFromJSON(read(`examples/scenes/${file}`));
+    assert.deepEqual(validateSceneSpec(JSON.parse(sceneSpecToJSON(spec))), spec);
+  }
+});

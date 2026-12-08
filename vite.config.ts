@@ -45,6 +45,7 @@ export default defineConfig({
         exampleBodyLifecycle: 'examples/body-lifecycle.html',
         exampleBodyPool: 'examples/body-pool.html',
         examplePosePlayback: 'examples/pose-playback.html',
+        exampleSceneFile: 'examples/scene-file.html',
         exampleSdfGear: 'examples/sdf-gear.html',
         exampleSdfHollow: 'examples/sdf-hollow.html',
         exampleSdfFromMesh: 'examples/sdf-from-mesh.html',

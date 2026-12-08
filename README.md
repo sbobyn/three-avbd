@@ -56,7 +56,8 @@ Serve through localhost/HTTPS, not `file://`.
 
 No account, API key, environment file or paid service is needed. Installing dependencies
 uses the registry; the demos fetch their assets. Some demo preferences/reports use browser
-storage. Physics state is transient: the demos do not save editable worlds.
+storage. Physics state is transient, except that the scene file page (`/examples/scene-file.html`)
+loads and saves scene files ([make your own](docs/USER_GUIDE.md#make-your-own-scene-file)).
 
 ## First useful session — about 20 minutes
 
@@ -99,6 +100,7 @@ Those studies are proposals; the gallery lists implemented demos only.
 
 - [Sensors and trigger zones](docs/USER_GUIDE.md#sensors-and-trigger-zones): nonblocking box/sphere/native-hull overlaps, async enter/exit, reset and pool behavior, and backend/device limits.
 - [Per-body gravity scale](docs/USER_GUIDE.md#per-body-gravity-scale): current candidate option and setter for floatier/reversed-gravity mechanics; ordinary stepping/rendering stays the same.
+- [Make your own scene file](docs/USER_GUIDE.md#make-your-own-scene-file): load, edit and save a scene as JSON (`World.load`, `world.describe()`), and copy a library example into your project.
 - [Core concepts, APIs, demos and configuration](docs/USER_GUIDE.md): units, fixed stepping,
  bodies, materials, forces, joints, async readback, expected behavior and limitations.
 - [Fresh project, packaging, persistence and deliberate updates](docs/SETUP.md).
