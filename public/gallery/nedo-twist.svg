@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="A sheet of cloth held by its top and bottom rows and wrung into a twisted rope between them">
+<title>A sheet of cloth held by its top and bottom rows and wrung into a twisted rope between them</title>
+<rect width="320" height="180" fill="#e9e4da"/>
+<g stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round">
+<path d="M96,18 L224,18 C200,40 172,56 168,74 C164,86 172,96 168,108 C172,124 200,140 224,162 L96,162 C120,140 148,124 152,108 C148,96 156,86 152,74 C148,56 120,40 96,18 Z" fill="#c8553d"/>
+<path d="M152,74 C158,80 164,80 168,74" fill="none"/><path d="M156,86 C160,92 166,92 170,88" fill="none"/><path d="M150,98 C156,104 164,104 168,98" fill="none"/><path d="M152,108 C158,114 164,114 168,108" fill="none"/>
+<path d="M124,18 C140,44 156,58 158,74" fill="none"/><path d="M196,18 C180,44 164,58 162,74" fill="none"/>
+<path d="M124,162 C140,136 156,122 158,108" fill="none"/><path d="M196,162 C180,136 164,122 162,108" fill="none"/>
+<rect x="88" y="12" width="144" height="6" fill="#8a8f98"/><rect x="88" y="162" width="144" height="6" fill="#8a8f98"/>
+</g>
+<g fill="none" stroke="#1f3d52" stroke-width="1" stroke-linecap="round"><path d="M244,10 C256,14 256,22 244,26"/><path d="M244,26 l6,-1 M244,26 l2,-6"/><path d="M76,154 C64,158 64,166 76,170"/><path d="M76,170 l-6,-1 M76,170 l-2,-6"/></g>
+</svg>

@@ -1,0 +1,2094 @@
+{
+ "date": "2026-12-06",
+ "note": "headless Dawn, M4 Max; other GPU work on the machine not controlled (step times vary 2x run to run); scripts/nedo-twist.ts, one sheet, 20 s, read every 0.5 s",
+ "runs": [
+  {
+   "summary": {
+    "sheets": 1,
+    "particles": 1681,
+    "selfCollision": true,
+    "hz": 240,
+    "iterations": 10,
+    "stretch": 50,
+    "radius": 0.0125,
+    "strainLimit": null,
+    "seconds": 20,
+    "finite": true,
+    "first crossing at s (turns between the ends)": [
+     6.5,
+     2.17
+    ],
+    "most crossings at a read": 4573,
+    "crossings at the end": 4571,
+    "largest edge strain": 4.16,
+    "waist at the end m": 0.071,
+    "fastest at the end m/s": 0.043,
+    "ms a step": 21.15,
+    "overflowSteps": 0,
+    "heldSteps": 0
+   },
+   "series": [
+    {
+     "t": 0.5,
+     "turns": 0.17,
+     "crossings": 0,
+     "strain": 0.228,
+     "reach": 0.489,
+     "speed": 0.524
+    },
+    {
+     "t": 1,
+     "turns": 0.33,
+     "crossings": 0,
+     "strain": 0.693,
+     "reach": 0.316,
+     "speed": 0.551
+    },
+    {
+     "t": 1.5,
+     "turns": 0.5,
+     "crossings": 0,
+     "strain": 0.911,
+     "reach": 0.144,
+     "speed": 0.524
+    },
+    {
+     "t": 2,
+     "turns": 0.67,
+     "crossings": 0,
+     "strain": 1.051,
+     "reach": 0.133,
+     "speed": 0.524
+    },
+    {
+     "t": 2.5,
+     "turns": 0.83,
+     "crossings": 0,
+     "strain": 1.221,
+     "reach": 0.123,
+     "speed": 0.524
+    },
+    {
+     "t": 3,
+     "turns": 1,
+     "crossings": 0,
+     "strain": 1.381,
+     "reach": 0.1,
+     "speed": 0.524
+    },
+    {
+     "t": 3.5,
+     "turns": 1.17,
+     "crossings": 0,
+     "strain": 1.491,
+     "reach": 0.09,
+     "speed": 0.524
+    },
+    {
+     "t": 4,
+     "turns": 1.33,
+     "crossings": 0,
+     "strain": 1.595,
+     "reach": 0.091,
+     "speed": 0.524
+    },
+    {
+     "t": 4.5,
+     "turns": 1.5,
+     "crossings": 0,
+     "strain": 1.728,
+     "reach": 0.092,
+     "speed": 0.524
+    },
+    {
+     "t": 5,
+     "turns": 1.67,
+     "crossings": 0,
+     "strain": 1.879,
+     "reach": 0.09,
+     "speed": 0.524
+    },
+    {
+     "t": 5.5,
+     "turns": 1.83,
+     "crossings": 0,
+     "strain": 2.036,
+     "reach": 0.087,
+     "speed": 0.524
+    },
+    {
+     "t": 6,
+     "turns": 2,
+     "crossings": 0,
+     "strain": 2.186,
+     "reach": 0.081,
+     "speed": 0.524
+    },
+    {
+     "t": 6.5,
+     "turns": 2.17,
+     "crossings": 2,
+     "strain": 2.316,
+     "reach": 0.074,
+     "speed": 0.524
+    },
+    {
+     "t": 7,
+     "turns": 2.33,
+     "crossings": 2,
+     "strain": 2.424,
+     "reach": 0.074,
+     "speed": 0.524
+    },
+    {
+     "t": 7.5,
+     "turns": 2.5,
+     "crossings": 28,
+     "strain": 2.507,
+     "reach": 0.074,
+     "speed": 0.524
+    },
+    {
+     "t": 8,
+     "turns": 2.67,
+     "crossings": 43,
+     "strain": 2.593,
+     "reach": 0.072,
+     "speed": 0.524
+    },
+    {
+     "t": 8.5,
+     "turns": 2.83,
+     "crossings": 43,
+     "strain": 2.686,
+     "reach": 0.071,
+     "speed": 0.524
+    },
+    {
+     "t": 9,
+     "turns": 3,
+     "crossings": 46,
+     "strain": 2.769,
+     "reach": 0.072,
+     "speed": 0.524
+    },
+    {
+     "t": 9.5,
+     "turns": 3.17,
+     "crossings": 82,
+     "strain": 2.85,
+     "reach": 0.069,
+     "speed": 0.524
+    },
+    {
+     "t": 10,
+     "turns": 3.33,
+     "crossings": 100,
+     "strain": 2.941,
+     "reach": 0.071,
+     "speed": 0.524
+    },
+    {
+     "t": 10.5,
+     "turns": 3.5,
+     "crossings": 131,
+     "strain": 3.034,
+     "reach": 0.075,
+     "speed": 0.524
+    },
+    {
+     "t": 11,
+     "turns": 3.67,
+     "crossings": 168,
+     "strain": 3.085,
+     "reach": 0.08,
+     "speed": 0.524
+    },
+    {
+     "t": 11.5,
+     "turns": 3.83,
+     "crossings": 261,
+     "strain": 3.116,
+     "reach": 0.083,
+     "speed": 0.524
+    },
+    {
+     "t": 12,
+     "turns": 4,
+     "crossings": 375,
+     "strain": 3.161,
+     "reach": 0.079,
+     "speed": 0.524
+    },
+    {
+     "t": 12.5,
+     "turns": 4.17,
+     "crossings": 475,
+     "strain": 3.178,
+     "reach": 0.072,
+     "speed": 0.524
+    },
+    {
+     "t": 13,
+     "turns": 4.33,
+     "crossings": 610,
+     "strain": 3.036,
+     "reach": 0.074,
+     "speed": 1.687
+    },
+    {
+     "t": 13.5,
+     "turns": 4.5,
+     "crossings": 733,
+     "strain": 3.014,
+     "reach": 0.083,
+     "speed": 0.524
+    },
+    {
+     "t": 14,
+     "turns": 4.67,
+     "crossings": 878,
+     "strain": 3.128,
+     "reach": 0.089,
+     "speed": 0.524
+    },
+    {
+     "t": 14.5,
+     "turns": 4.83,
+     "crossings": 1042,
+     "strain": 3.318,
+     "reach": 0.088,
+     "speed": 0.524
+    },
+    {
+     "t": 15,
+     "turns": 5,
+     "crossings": 1342,
+     "strain": 3.427,
+     "reach": 0.081,
+     "speed": 0.524
+    },
+    {
+     "t": 15.5,
+     "turns": 5.17,
+     "crossings": 1860,
+     "strain": 3.457,
+     "reach": 0.07,
+     "speed": 0.524
+    },
+    {
+     "t": 16,
+     "turns": 5.33,
+     "crossings": 2254,
+     "strain": 3.446,
+     "reach": 0.071,
+     "speed": 0.524
+    },
+    {
+     "t": 16.5,
+     "turns": 5.5,
+     "crossings": 2694,
+     "strain": 3.464,
+     "reach": 0.079,
+     "speed": 0.524
+    },
+    {
+     "t": 17,
+     "turns": 5.67,
+     "crossings": 3297,
+     "strain": 3.456,
+     "reach": 0.082,
+     "speed": 0.524
+    },
+    {
+     "t": 17.5,
+     "turns": 5.83,
+     "crossings": 3831,
+     "strain": 3.693,
+     "reach": 0.079,
+     "speed": 0.524
+    },
+    {
+     "t": 18,
+     "turns": 6,
+     "crossings": 4437,
+     "strain": 3.958,
+     "reach": 0.074,
+     "speed": 0.524
+    },
+    {
+     "t": 18.5,
+     "turns": 6,
+     "crossings": 4573,
+     "strain": 4.069,
+     "reach": 0.071,
+     "speed": 0.059
+    },
+    {
+     "t": 19,
+     "turns": 6,
+     "crossings": 4568,
+     "strain": 4.139,
+     "reach": 0.071,
+     "speed": 0.061
+    },
+    {
+     "t": 19.5,
+     "turns": 6,
+     "crossings": 4540,
+     "strain": 4.16,
+     "reach": 0.071,
+     "speed": 0.018
+    },
+    {
+     "t": 20,
+     "turns": 6,
+     "crossings": 4571,
+     "strain": 4.152,
+     "reach": 0.071,
+     "speed": 0.043
+    }
+   ]
+  },
+  {
+   "summary": {
+    "sheets": 1,
+    "particles": 1681,
+    "selfCollision": true,
+    "hz": 600,
+    "iterations": 10,
+    "stretch": 50,
+    "radius": 0.0125,
+    "strainLimit": null,
+    "seconds": 20,
+    "finite": true,
+    "first crossing at s (turns between the ends)": [
+     6.5,
+     2.17
+    ],
+    "most crossings at a read": 3582,
+    "crossings at the end": 3582,
+    "largest edge strain": 3.98,
+    "waist at the end m": 0.068,
+    "fastest at the end m/s": 0.038,
+    "ms a step": 14.58,
+    "overflowSteps": 0,
+    "heldSteps": 0
+   },
+   "series": [
+    {
+     "t": 0.5,
+     "turns": 0.17,
+     "crossings": 0,
+     "strain": 0.233,
+     "reach": 0.487,
+     "speed": 0.533
+    },
+    {
+     "t": 1,
+     "turns": 0.33,
+     "crossings": 0,
+     "strain": 0.684,
+     "reach": 0.311,
+     "speed": 0.705
+    },
+    {
+     "t": 1.5,
+     "turns": 0.5,
+     "crossings": 0,
+     "strain": 0.908,
+     "reach": 0.144,
+     "speed": 0.612
+    },
+    {
+     "t": 2,
+     "turns": 0.67,
+     "crossings": 0,
+     "strain": 1.057,
+     "reach": 0.131,
+     "speed": 0.524
+    },
+    {
+     "t": 2.5,
+     "turns": 0.83,
+     "crossings": 0,
+     "strain": 1.228,
+     "reach": 0.119,
+     "speed": 0.524
+    },
+    {
+     "t": 3,
+     "turns": 1,
+     "crossings": 0,
+     "strain": 1.373,
+     "reach": 0.093,
+     "speed": 0.536
+    },
+    {
+     "t": 3.5,
+     "turns": 1.17,
+     "crossings": 0,
+     "strain": 1.463,
+     "reach": 0.098,
+     "speed": 0.524
+    },
+    {
+     "t": 4,
+     "turns": 1.33,
+     "crossings": 0,
+     "strain": 1.568,
+     "reach": 0.097,
+     "speed": 0.524
+    },
+    {
+     "t": 4.5,
+     "turns": 1.5,
+     "crossings": 0,
+     "strain": 1.707,
+     "reach": 0.096,
+     "speed": 0.524
+    },
+    {
+     "t": 5,
+     "turns": 1.67,
+     "crossings": 0,
+     "strain": 1.857,
+     "reach": 0.091,
+     "speed": 0.524
+    },
+    {
+     "t": 5.5,
+     "turns": 1.83,
+     "crossings": 0,
+     "strain": 2.015,
+     "reach": 0.081,
+     "speed": 0.524
+    },
+    {
+     "t": 6,
+     "turns": 2,
+     "crossings": 0,
+     "strain": 2.165,
+     "reach": 0.07,
+     "speed": 0.524
+    },
+    {
+     "t": 6.5,
+     "turns": 2.17,
+     "crossings": 8,
+     "strain": 2.268,
+     "reach": 0.077,
+     "speed": 0.524
+    },
+    {
+     "t": 7,
+     "turns": 2.33,
+     "crossings": 15,
+     "strain": 2.38,
+     "reach": 0.079,
+     "speed": 0.524
+    },
+    {
+     "t": 7.5,
+     "turns": 2.5,
+     "crossings": 16,
+     "strain": 2.487,
+     "reach": 0.077,
+     "speed": 0.524
+    },
+    {
+     "t": 8,
+     "turns": 2.67,
+     "crossings": 43,
+     "strain": 2.546,
+     "reach": 0.071,
+     "speed": 0.524
+    },
+    {
+     "t": 8.5,
+     "turns": 2.83,
+     "crossings": 83,
+     "strain": 2.602,
+     "reach": 0.069,
+     "speed": 0.524
+    },
+    {
+     "t": 9,
+     "turns": 3,
+     "crossings": 102,
+     "strain": 2.704,
+     "reach": 0.069,
+     "speed": 0.524
+    },
+    {
+     "t": 9.5,
+     "turns": 3.17,
+     "crossings": 114,
+     "strain": 2.752,
+     "reach": 0.07,
+     "speed": 0.524
+    },
+    {
+     "t": 10,
+     "turns": 3.33,
+     "crossings": 125,
+     "strain": 2.817,
+     "reach": 0.077,
+     "speed": 0.524
+    },
+    {
+     "t": 10.5,
+     "turns": 3.5,
+     "crossings": 157,
+     "strain": 2.874,
+     "reach": 0.086,
+     "speed": 0.524
+    },
+    {
+     "t": 11,
+     "turns": 3.67,
+     "crossings": 238,
+     "strain": 2.855,
+     "reach": 0.09,
+     "speed": 0.524
+    },
+    {
+     "t": 11.5,
+     "turns": 3.83,
+     "crossings": 360,
+     "strain": 2.833,
+     "reach": 0.089,
+     "speed": 0.524
+    },
+    {
+     "t": 12,
+     "turns": 4,
+     "crossings": 506,
+     "strain": 2.766,
+     "reach": 0.075,
+     "speed": 0.524
+    },
+    {
+     "t": 12.5,
+     "turns": 4.17,
+     "crossings": 464,
+     "strain": 2.736,
+     "reach": 0.076,
+     "speed": 0.524
+    },
+    {
+     "t": 13,
+     "turns": 4.33,
+     "crossings": 571,
+     "strain": 2.779,
+     "reach": 0.094,
+     "speed": 0.524
+    },
+    {
+     "t": 13.5,
+     "turns": 4.5,
+     "crossings": 735,
+     "strain": 2.827,
+     "reach": 0.103,
+     "speed": 0.524
+    },
+    {
+     "t": 14,
+     "turns": 4.67,
+     "crossings": 881,
+     "strain": 2.86,
+     "reach": 0.103,
+     "speed": 0.524
+    },
+    {
+     "t": 14.5,
+     "turns": 4.83,
+     "crossings": 1018,
+     "strain": 2.914,
+     "reach": 0.094,
+     "speed": 0.637
+    },
+    {
+     "t": 15,
+     "turns": 5,
+     "crossings": 1158,
+     "strain": 3.057,
+     "reach": 0.078,
+     "speed": 0.524
+    },
+    {
+     "t": 15.5,
+     "turns": 5.17,
+     "crossings": 1470,
+     "strain": 3.228,
+     "reach": 0.066,
+     "speed": 0.524
+    },
+    {
+     "t": 16,
+     "turns": 5.33,
+     "crossings": 1743,
+     "strain": 3.354,
+     "reach": 0.082,
+     "speed": 0.524
+    },
+    {
+     "t": 16.5,
+     "turns": 5.5,
+     "crossings": 2084,
+     "strain": 3.398,
+     "reach": 0.092,
+     "speed": 0.524
+    },
+    {
+     "t": 17,
+     "turns": 5.67,
+     "crossings": 2446,
+     "strain": 3.448,
+     "reach": 0.09,
+     "speed": 0.524
+    },
+    {
+     "t": 17.5,
+     "turns": 5.83,
+     "crossings": 2984,
+     "strain": 3.831,
+     "reach": 0.083,
+     "speed": 0.524
+    },
+    {
+     "t": 18,
+     "turns": 6,
+     "crossings": 3547,
+     "strain": 3.98,
+     "reach": 0.068,
+     "speed": 0.524
+    },
+    {
+     "t": 18.5,
+     "turns": 6,
+     "crossings": 3528,
+     "strain": 3.949,
+     "reach": 0.068,
+     "speed": 0.028
+    },
+    {
+     "t": 19,
+     "turns": 6,
+     "crossings": 3564,
+     "strain": 3.949,
+     "reach": 0.068,
+     "speed": 0.045
+    },
+    {
+     "t": 19.5,
+     "turns": 6,
+     "crossings": 3574,
+     "strain": 3.952,
+     "reach": 0.068,
+     "speed": 0.061
+    },
+    {
+     "t": 20,
+     "turns": 6,
+     "crossings": 3582,
+     "strain": 3.951,
+     "reach": 0.068,
+     "speed": 0.038
+    }
+   ]
+  },
+  {
+   "summary": {
+    "sheets": 1,
+    "particles": 1681,
+    "selfCollision": true,
+    "hz": 240,
+    "iterations": 20,
+    "stretch": 50,
+    "radius": 0.0125,
+    "strainLimit": null,
+    "seconds": 20,
+    "finite": true,
+    "first crossing at s (turns between the ends)": [
+     7,
+     2.33
+    ],
+    "most crossings at a read": 4349,
+    "crossings at the end": 4349,
+    "largest edge strain": 4.058,
+    "waist at the end m": 0.073,
+    "fastest at the end m/s": 0.011,
+    "ms a step": 11.57,
+    "overflowSteps": 0,
+    "heldSteps": 0
+   },
+   "series": [
+    {
+     "t": 0.5,
+     "turns": 0.17,
+     "crossings": 0,
+     "strain": 0.229,
+     "reach": 0.488,
+     "speed": 0.524
+    },
+    {
+     "t": 1,
+     "turns": 0.33,
+     "crossings": 0,
+     "strain": 0.695,
+     "reach": 0.319,
+     "speed": 0.606
+    },
+    {
+     "t": 1.5,
+     "turns": 0.5,
+     "crossings": 0,
+     "strain": 0.907,
+     "reach": 0.143,
+     "speed": 0.524
+    },
+    {
+     "t": 2,
+     "turns": 0.67,
+     "crossings": 0,
+     "strain": 1.053,
+     "reach": 0.133,
+     "speed": 0.524
+    },
+    {
+     "t": 2.5,
+     "turns": 0.83,
+     "crossings": 0,
+     "strain": 1.221,
+     "reach": 0.121,
+     "speed": 0.524
+    },
+    {
+     "t": 3,
+     "turns": 1,
+     "crossings": 0,
+     "strain": 1.376,
+     "reach": 0.094,
+     "speed": 0.524
+    },
+    {
+     "t": 3.5,
+     "turns": 1.17,
+     "crossings": 0,
+     "strain": 1.475,
+     "reach": 0.094,
+     "speed": 0.524
+    },
+    {
+     "t": 4,
+     "turns": 1.33,
+     "crossings": 0,
+     "strain": 1.584,
+     "reach": 0.094,
+     "speed": 0.524
+    },
+    {
+     "t": 4.5,
+     "turns": 1.5,
+     "crossings": 0,
+     "strain": 1.721,
+     "reach": 0.093,
+     "speed": 0.524
+    },
+    {
+     "t": 5,
+     "turns": 1.67,
+     "crossings": 0,
+     "strain": 1.868,
+     "reach": 0.09,
+     "speed": 0.524
+    },
+    {
+     "t": 5.5,
+     "turns": 1.83,
+     "crossings": 0,
+     "strain": 2.025,
+     "reach": 0.083,
+     "speed": 0.524
+    },
+    {
+     "t": 6,
+     "turns": 2,
+     "crossings": 0,
+     "strain": 2.165,
+     "reach": 0.074,
+     "speed": 0.524
+    },
+    {
+     "t": 6.5,
+     "turns": 2.17,
+     "crossings": 0,
+     "strain": 2.275,
+     "reach": 0.074,
+     "speed": 0.524
+    },
+    {
+     "t": 7,
+     "turns": 2.33,
+     "crossings": 2,
+     "strain": 2.388,
+     "reach": 0.077,
+     "speed": 0.524
+    },
+    {
+     "t": 7.5,
+     "turns": 2.5,
+     "crossings": 2,
+     "strain": 2.502,
+     "reach": 0.076,
+     "speed": 0.524
+    },
+    {
+     "t": 8,
+     "turns": 2.67,
+     "crossings": 4,
+     "strain": 2.585,
+     "reach": 0.072,
+     "speed": 0.524
+    },
+    {
+     "t": 8.5,
+     "turns": 2.83,
+     "crossings": 31,
+     "strain": 2.642,
+     "reach": 0.069,
+     "speed": 0.524
+    },
+    {
+     "t": 9,
+     "turns": 3,
+     "crossings": 85,
+     "strain": 2.713,
+     "reach": 0.069,
+     "speed": 0.524
+    },
+    {
+     "t": 9.5,
+     "turns": 3.17,
+     "crossings": 108,
+     "strain": 2.781,
+     "reach": 0.07,
+     "speed": 0.524
+    },
+    {
+     "t": 10,
+     "turns": 3.33,
+     "crossings": 111,
+     "strain": 2.838,
+     "reach": 0.075,
+     "speed": 0.524
+    },
+    {
+     "t": 10.5,
+     "turns": 3.5,
+     "crossings": 169,
+     "strain": 2.924,
+     "reach": 0.08,
+     "speed": 0.524
+    },
+    {
+     "t": 11,
+     "turns": 3.67,
+     "crossings": 227,
+     "strain": 2.942,
+     "reach": 0.085,
+     "speed": 0.524
+    },
+    {
+     "t": 11.5,
+     "turns": 3.83,
+     "crossings": 276,
+     "strain": 2.894,
+     "reach": 0.086,
+     "speed": 0.524
+    },
+    {
+     "t": 12,
+     "turns": 4,
+     "crossings": 307,
+     "strain": 2.85,
+     "reach": 0.077,
+     "speed": 0.524
+    },
+    {
+     "t": 12.5,
+     "turns": 4.17,
+     "crossings": 376,
+     "strain": 2.81,
+     "reach": 0.075,
+     "speed": 0.524
+    },
+    {
+     "t": 13,
+     "turns": 4.33,
+     "crossings": 432,
+     "strain": 2.814,
+     "reach": 0.087,
+     "speed": 0.524
+    },
+    {
+     "t": 13.5,
+     "turns": 4.5,
+     "crossings": 465,
+     "strain": 2.845,
+     "reach": 0.098,
+     "speed": 0.524
+    },
+    {
+     "t": 14,
+     "turns": 4.67,
+     "crossings": 681,
+     "strain": 2.911,
+     "reach": 0.101,
+     "speed": 0.524
+    },
+    {
+     "t": 14.5,
+     "turns": 4.83,
+     "crossings": 867,
+     "strain": 3.108,
+     "reach": 0.094,
+     "speed": 0.524
+    },
+    {
+     "t": 15,
+     "turns": 5,
+     "crossings": 1207,
+     "strain": 3.235,
+     "reach": 0.081,
+     "speed": 1.06
+    },
+    {
+     "t": 15.5,
+     "turns": 5.17,
+     "crossings": 1564,
+     "strain": 3.105,
+     "reach": 0.066,
+     "speed": 0.524
+    },
+    {
+     "t": 16,
+     "turns": 5.33,
+     "crossings": 1978,
+     "strain": 3.273,
+     "reach": 0.078,
+     "speed": 0.524
+    },
+    {
+     "t": 16.5,
+     "turns": 5.5,
+     "crossings": 2483,
+     "strain": 3.374,
+     "reach": 0.089,
+     "speed": 0.524
+    },
+    {
+     "t": 17,
+     "turns": 5.67,
+     "crossings": 3006,
+     "strain": 4.058,
+     "reach": 0.09,
+     "speed": 0.524
+    },
+    {
+     "t": 17.5,
+     "turns": 5.83,
+     "crossings": 3408,
+     "strain": 3.638,
+     "reach": 0.083,
+     "speed": 0.524
+    },
+    {
+     "t": 18,
+     "turns": 6,
+     "crossings": 4173,
+     "strain": 3.663,
+     "reach": 0.07,
+     "speed": 0.524
+    },
+    {
+     "t": 18.5,
+     "turns": 6,
+     "crossings": 4294,
+     "strain": 3.636,
+     "reach": 0.073,
+     "speed": 0.053
+    },
+    {
+     "t": 19,
+     "turns": 6,
+     "crossings": 4348,
+     "strain": 3.621,
+     "reach": 0.073,
+     "speed": 0.032
+    },
+    {
+     "t": 19.5,
+     "turns": 6,
+     "crossings": 4334,
+     "strain": 3.616,
+     "reach": 0.073,
+     "speed": 0.011
+    },
+    {
+     "t": 20,
+     "turns": 6,
+     "crossings": 4349,
+     "strain": 3.614,
+     "reach": 0.073,
+     "speed": 0.011
+    }
+   ]
+  },
+  {
+   "summary": {
+    "sheets": 1,
+    "particles": 1681,
+    "selfCollision": false,
+    "hz": 240,
+    "iterations": 10,
+    "stretch": 50,
+    "radius": 0.0125,
+    "strainLimit": null,
+    "seconds": 20,
+    "finite": true,
+    "first crossing at s (turns between the ends)": [
+     1.5,
+     0.5
+    ],
+    "most crossings at a read": 822,
+    "crossings at the end": 34,
+    "largest edge strain": 0.964,
+    "waist at the end m": 0.436,
+    "fastest at the end m/s": 0.09,
+    "ms a step": 13.68,
+    "overflowSteps": 0,
+    "heldSteps": 0
+   },
+   "series": [
+    {
+     "t": 0.5,
+     "turns": 0.17,
+     "crossings": 0,
+     "strain": 0.228,
+     "reach": 0.489,
+     "speed": 0.524
+    },
+    {
+     "t": 1,
+     "turns": 0.33,
+     "crossings": 0,
+     "strain": 0.693,
+     "reach": 0.316,
+     "speed": 0.551
+    },
+    {
+     "t": 1.5,
+     "turns": 0.5,
+     "crossings": 692,
+     "strain": 0.894,
+     "reach": 0.132,
+     "speed": 0.68
+    },
+    {
+     "t": 2,
+     "turns": 0.67,
+     "crossings": 211,
+     "strain": 0.711,
+     "reach": 0.319,
+     "speed": 1.312
+    },
+    {
+     "t": 2.5,
+     "turns": 0.83,
+     "crossings": 52,
+     "strain": 0.244,
+     "reach": 0.457,
+     "speed": 2.005
+    },
+    {
+     "t": 3,
+     "turns": 1,
+     "crossings": 0,
+     "strain": 0.024,
+     "reach": 0.493,
+     "speed": 0.524
+    },
+    {
+     "t": 3.5,
+     "turns": 1.17,
+     "crossings": 0,
+     "strain": 0.203,
+     "reach": 0.492,
+     "speed": 0.632
+    },
+    {
+     "t": 4,
+     "turns": 1.33,
+     "crossings": 0,
+     "strain": 0.715,
+     "reach": 0.343,
+     "speed": 0.531
+    },
+    {
+     "t": 4.5,
+     "turns": 1.5,
+     "crossings": 802,
+     "strain": 0.946,
+     "reach": 0.137,
+     "speed": 1.567
+    },
+    {
+     "t": 5,
+     "turns": 1.67,
+     "crossings": 220,
+     "strain": 0.725,
+     "reach": 0.312,
+     "speed": 2.333
+    },
+    {
+     "t": 5.5,
+     "turns": 1.83,
+     "crossings": 19,
+     "strain": 0.221,
+     "reach": 0.48,
+     "speed": 0.884
+    },
+    {
+     "t": 6,
+     "turns": 2,
+     "crossings": 12,
+     "strain": 0.078,
+     "reach": 0.496,
+     "speed": 0.531
+    },
+    {
+     "t": 6.5,
+     "turns": 2.17,
+     "crossings": 8,
+     "strain": 0.227,
+     "reach": 0.494,
+     "speed": 0.524
+    },
+    {
+     "t": 7,
+     "turns": 2.33,
+     "crossings": 10,
+     "strain": 0.682,
+     "reach": 0.317,
+     "speed": 0.578
+    },
+    {
+     "t": 7.5,
+     "turns": 2.5,
+     "crossings": 822,
+     "strain": 0.943,
+     "reach": 0.146,
+     "speed": 1.48
+    },
+    {
+     "t": 8,
+     "turns": 2.67,
+     "crossings": 241,
+     "strain": 0.69,
+     "reach": 0.319,
+     "speed": 0.878
+    },
+    {
+     "t": 8.5,
+     "turns": 2.83,
+     "crossings": 67,
+     "strain": 0.238,
+     "reach": 0.468,
+     "speed": 1.382
+    },
+    {
+     "t": 9,
+     "turns": 3,
+     "crossings": 26,
+     "strain": 0.101,
+     "reach": 0.495,
+     "speed": 1.917
+    },
+    {
+     "t": 9.5,
+     "turns": 3.17,
+     "crossings": 0,
+     "strain": 0.207,
+     "reach": 0.498,
+     "speed": 0.643
+    },
+    {
+     "t": 10,
+     "turns": 3.33,
+     "crossings": 0,
+     "strain": 0.69,
+     "reach": 0.336,
+     "speed": 0.566
+    },
+    {
+     "t": 10.5,
+     "turns": 3.5,
+     "crossings": 727,
+     "strain": 0.906,
+     "reach": 0.132,
+     "speed": 0.989
+    },
+    {
+     "t": 11,
+     "turns": 3.67,
+     "crossings": 204,
+     "strain": 0.716,
+     "reach": 0.316,
+     "speed": 1.517
+    },
+    {
+     "t": 11.5,
+     "turns": 3.83,
+     "crossings": 73,
+     "strain": 0.228,
+     "reach": 0.456,
+     "speed": 2.195
+    },
+    {
+     "t": 12,
+     "turns": 4,
+     "crossings": 0,
+     "strain": 0.028,
+     "reach": 0.493,
+     "speed": 0.524
+    },
+    {
+     "t": 12.5,
+     "turns": 4.17,
+     "crossings": 0,
+     "strain": 0.214,
+     "reach": 0.494,
+     "speed": 0.704
+    },
+    {
+     "t": 13,
+     "turns": 4.33,
+     "crossings": 0,
+     "strain": 0.716,
+     "reach": 0.333,
+     "speed": 0.588
+    },
+    {
+     "t": 13.5,
+     "turns": 4.5,
+     "crossings": 757,
+     "strain": 0.964,
+     "reach": 0.149,
+     "speed": 1.008
+    },
+    {
+     "t": 14,
+     "turns": 4.67,
+     "crossings": 182,
+     "strain": 0.718,
+     "reach": 0.32,
+     "speed": 1.442
+    },
+    {
+     "t": 14.5,
+     "turns": 4.83,
+     "crossings": 85,
+     "strain": 0.235,
+     "reach": 0.458,
+     "speed": 0.565
+    },
+    {
+     "t": 15,
+     "turns": 5,
+     "crossings": 23,
+     "strain": 0.069,
+     "reach": 0.492,
+     "speed": 0.634
+    },
+    {
+     "t": 15.5,
+     "turns": 5.17,
+     "crossings": 25,
+     "strain": 0.211,
+     "reach": 0.489,
+     "speed": 0.524
+    },
+    {
+     "t": 16,
+     "turns": 5.33,
+     "crossings": 27,
+     "strain": 0.722,
+     "reach": 0.336,
+     "speed": 0.597
+    },
+    {
+     "t": 16.5,
+     "turns": 5.5,
+     "crossings": 677,
+     "strain": 0.964,
+     "reach": 0.144,
+     "speed": 0.74
+    },
+    {
+     "t": 17,
+     "turns": 5.67,
+     "crossings": 199,
+     "strain": 0.725,
+     "reach": 0.3,
+     "speed": 0.832
+    },
+    {
+     "t": 17.5,
+     "turns": 5.83,
+     "crossings": 55,
+     "strain": 0.237,
+     "reach": 0.423,
+     "speed": 0.621
+    },
+    {
+     "t": 18,
+     "turns": 6,
+     "crossings": 38,
+     "strain": 0.074,
+     "reach": 0.453,
+     "speed": 0.524
+    },
+    {
+     "t": 18.5,
+     "turns": 6,
+     "crossings": 39,
+     "strain": 0.073,
+     "reach": 0.453,
+     "speed": 0.282
+    },
+    {
+     "t": 19,
+     "turns": 6,
+     "crossings": 34,
+     "strain": 0.072,
+     "reach": 0.434,
+     "speed": 0.23
+    },
+    {
+     "t": 19.5,
+     "turns": 6,
+     "crossings": 34,
+     "strain": 0.071,
+     "reach": 0.437,
+     "speed": 0.119
+    },
+    {
+     "t": 20,
+     "turns": 6,
+     "crossings": 34,
+     "strain": 0.072,
+     "reach": 0.436,
+     "speed": 0.09
+    }
+   ]
+  },
+  {
+   "summary": {
+    "sheets": 1,
+    "particles": 1681,
+    "selfCollision": true,
+    "hz": 240,
+    "iterations": 10,
+    "stretch": 200,
+    "radius": 0.0125,
+    "strainLimit": null,
+    "seconds": 20,
+    "finite": true,
+    "first crossing at s (turns between the ends)": [
+     3,
+     1
+    ],
+    "most crossings at a read": 4683,
+    "crossings at the end": 4683,
+    "largest edge strain": 4.671,
+    "waist at the end m": 0.067,
+    "fastest at the end m/s": 0.074,
+    "ms a step": 10.73,
+    "overflowSteps": 0,
+    "heldSteps": 0
+   },
+   "series": [
+    {
+     "t": 0.5,
+     "turns": 0.17,
+     "crossings": 0,
+     "strain": 0.217,
+     "reach": 0.49,
+     "speed": 0.533
+    },
+    {
+     "t": 1,
+     "turns": 0.33,
+     "crossings": 0,
+     "strain": 0.699,
+     "reach": 0.312,
+     "speed": 0.607
+    },
+    {
+     "t": 1.5,
+     "turns": 0.5,
+     "crossings": 0,
+     "strain": 0.986,
+     "reach": 0.148,
+     "speed": 0.626
+    },
+    {
+     "t": 2,
+     "turns": 0.67,
+     "crossings": 0,
+     "strain": 1.124,
+     "reach": 0.145,
+     "speed": 0.524
+    },
+    {
+     "t": 2.5,
+     "turns": 0.83,
+     "crossings": 0,
+     "strain": 1.279,
+     "reach": 0.134,
+     "speed": 0.524
+    },
+    {
+     "t": 3,
+     "turns": 1,
+     "crossings": 19,
+     "strain": 1.422,
+     "reach": 0.111,
+     "speed": 0.524
+    },
+    {
+     "t": 3.5,
+     "turns": 1.17,
+     "crossings": 87,
+     "strain": 1.508,
+     "reach": 0.09,
+     "speed": 0.524
+    },
+    {
+     "t": 4,
+     "turns": 1.33,
+     "crossings": 127,
+     "strain": 1.603,
+     "reach": 0.09,
+     "speed": 0.524
+    },
+    {
+     "t": 4.5,
+     "turns": 1.5,
+     "crossings": 142,
+     "strain": 1.709,
+     "reach": 0.091,
+     "speed": 0.524
+    },
+    {
+     "t": 5,
+     "turns": 1.67,
+     "crossings": 110,
+     "strain": 1.847,
+     "reach": 0.089,
+     "speed": 0.524
+    },
+    {
+     "t": 5.5,
+     "turns": 1.83,
+     "crossings": 130,
+     "strain": 2.017,
+     "reach": 0.086,
+     "speed": 0.524
+    },
+    {
+     "t": 6,
+     "turns": 2,
+     "crossings": 155,
+     "strain": 2.141,
+     "reach": 0.079,
+     "speed": 0.524
+    },
+    {
+     "t": 6.5,
+     "turns": 2.17,
+     "crossings": 189,
+     "strain": 2.25,
+     "reach": 0.075,
+     "speed": 0.524
+    },
+    {
+     "t": 7,
+     "turns": 2.33,
+     "crossings": 173,
+     "strain": 2.316,
+     "reach": 0.077,
+     "speed": 0.524
+    },
+    {
+     "t": 7.5,
+     "turns": 2.5,
+     "crossings": 209,
+     "strain": 2.413,
+     "reach": 0.077,
+     "speed": 0.524
+    },
+    {
+     "t": 8,
+     "turns": 2.67,
+     "crossings": 219,
+     "strain": 2.534,
+     "reach": 0.076,
+     "speed": 0.524
+    },
+    {
+     "t": 8.5,
+     "turns": 2.83,
+     "crossings": 249,
+     "strain": 2.616,
+     "reach": 0.075,
+     "speed": 0.886
+    },
+    {
+     "t": 9,
+     "turns": 3,
+     "crossings": 249,
+     "strain": 2.634,
+     "reach": 0.073,
+     "speed": 0.524
+    },
+    {
+     "t": 9.5,
+     "turns": 3.17,
+     "crossings": 278,
+     "strain": 2.618,
+     "reach": 0.073,
+     "speed": 0.524
+    },
+    {
+     "t": 10,
+     "turns": 3.33,
+     "crossings": 263,
+     "strain": 2.612,
+     "reach": 0.074,
+     "speed": 0.524
+    },
+    {
+     "t": 10.5,
+     "turns": 3.5,
+     "crossings": 320,
+     "strain": 2.666,
+     "reach": 0.076,
+     "speed": 0.524
+    },
+    {
+     "t": 11,
+     "turns": 3.67,
+     "crossings": 334,
+     "strain": 2.628,
+     "reach": 0.079,
+     "speed": 0.524
+    },
+    {
+     "t": 11.5,
+     "turns": 3.83,
+     "crossings": 483,
+     "strain": 2.643,
+     "reach": 0.08,
+     "speed": 0.524
+    },
+    {
+     "t": 12,
+     "turns": 4,
+     "crossings": 536,
+     "strain": 2.694,
+     "reach": 0.074,
+     "speed": 0.524
+    },
+    {
+     "t": 12.5,
+     "turns": 4.17,
+     "crossings": 618,
+     "strain": 2.762,
+     "reach": 0.071,
+     "speed": 0.524
+    },
+    {
+     "t": 13,
+     "turns": 4.33,
+     "crossings": 738,
+     "strain": 2.836,
+     "reach": 0.08,
+     "speed": 0.524
+    },
+    {
+     "t": 13.5,
+     "turns": 4.5,
+     "crossings": 864,
+     "strain": 2.884,
+     "reach": 0.086,
+     "speed": 0.524
+    },
+    {
+     "t": 14,
+     "turns": 4.67,
+     "crossings": 1074,
+     "strain": 2.887,
+     "reach": 0.087,
+     "speed": 0.524
+    },
+    {
+     "t": 14.5,
+     "turns": 4.83,
+     "crossings": 1427,
+     "strain": 2.893,
+     "reach": 0.085,
+     "speed": 0.524
+    },
+    {
+     "t": 15,
+     "turns": 5,
+     "crossings": 1697,
+     "strain": 2.919,
+     "reach": 0.082,
+     "speed": 0.524
+    },
+    {
+     "t": 15.5,
+     "turns": 5.17,
+     "crossings": 1958,
+     "strain": 2.965,
+     "reach": 0.077,
+     "speed": 0.524
+    },
+    {
+     "t": 16,
+     "turns": 5.33,
+     "crossings": 2524,
+     "strain": 3.28,
+     "reach": 0.069,
+     "speed": 0.524
+    },
+    {
+     "t": 16.5,
+     "turns": 5.5,
+     "crossings": 2890,
+     "strain": 3.487,
+     "reach": 0.074,
+     "speed": 0.524
+    },
+    {
+     "t": 17,
+     "turns": 5.67,
+     "crossings": 3338,
+     "strain": 3.821,
+     "reach": 0.076,
+     "speed": 0.524
+    },
+    {
+     "t": 17.5,
+     "turns": 5.83,
+     "crossings": 4087,
+     "strain": 4.539,
+     "reach": 0.072,
+     "speed": 0.524
+    },
+    {
+     "t": 18,
+     "turns": 6,
+     "crossings": 4565,
+     "strain": 4.648,
+     "reach": 0.066,
+     "speed": 0.524
+    },
+    {
+     "t": 18.5,
+     "turns": 6,
+     "crossings": 4676,
+     "strain": 4.654,
+     "reach": 0.067,
+     "speed": 0.173
+    },
+    {
+     "t": 19,
+     "turns": 6,
+     "crossings": 4614,
+     "strain": 4.643,
+     "reach": 0.068,
+     "speed": 0.101
+    },
+    {
+     "t": 19.5,
+     "turns": 6,
+     "crossings": 4660,
+     "strain": 4.671,
+     "reach": 0.067,
+     "speed": 0.057
+    },
+    {
+     "t": 20,
+     "turns": 6,
+     "crossings": 4683,
+     "strain": 4.67,
+     "reach": 0.067,
+     "speed": 0.074
+    }
+   ]
+  },
+  {
+   "summary": {
+    "sheets": 1,
+    "particles": 1681,
+    "selfCollision": true,
+    "hz": 600,
+    "iterations": 10,
+    "stretch": 500,
+    "radius": 0.0125,
+    "strainLimit": null,
+    "seconds": 20,
+    "finite": true,
+    "first crossing at s (turns between the ends)": [
+     3,
+     1
+    ],
+    "most crossings at a read": 3755,
+    "crossings at the end": 3741,
+    "largest edge strain": 3.345,
+    "waist at the end m": 0.067,
+    "fastest at the end m/s": 0.16,
+    "ms a step": 17.29,
+    "overflowSteps": 0,
+    "heldSteps": 0
+   },
+   "series": [
+    {
+     "t": 0.5,
+     "turns": 0.17,
+     "crossings": 0,
+     "strain": 0.23,
+     "reach": 0.473,
+     "speed": 0.637
+    },
+    {
+     "t": 1,
+     "turns": 0.33,
+     "crossings": 0,
+     "strain": 0.73,
+     "reach": 0.289,
+     "speed": 0.565
+    },
+    {
+     "t": 1.5,
+     "turns": 0.5,
+     "crossings": 0,
+     "strain": 0.988,
+     "reach": 0.147,
+     "speed": 0.524
+    },
+    {
+     "t": 2,
+     "turns": 0.67,
+     "crossings": 0,
+     "strain": 1.115,
+     "reach": 0.134,
+     "speed": 0.524
+    },
+    {
+     "t": 2.5,
+     "turns": 0.83,
+     "crossings": 0,
+     "strain": 1.269,
+     "reach": 0.117,
+     "speed": 0.524
+    },
+    {
+     "t": 3,
+     "turns": 1,
+     "crossings": 8,
+     "strain": 1.397,
+     "reach": 0.094,
+     "speed": 0.528
+    },
+    {
+     "t": 3.5,
+     "turns": 1.17,
+     "crossings": 59,
+     "strain": 1.5,
+     "reach": 0.089,
+     "speed": 0.524
+    },
+    {
+     "t": 4,
+     "turns": 1.33,
+     "crossings": 44,
+     "strain": 1.615,
+     "reach": 0.087,
+     "speed": 0.524
+    },
+    {
+     "t": 4.5,
+     "turns": 1.5,
+     "crossings": 53,
+     "strain": 1.712,
+     "reach": 0.086,
+     "speed": 0.524
+    },
+    {
+     "t": 5,
+     "turns": 1.67,
+     "crossings": 56,
+     "strain": 1.821,
+     "reach": 0.085,
+     "speed": 0.524
+    },
+    {
+     "t": 5.5,
+     "turns": 1.83,
+     "crossings": 79,
+     "strain": 1.938,
+     "reach": 0.08,
+     "speed": 0.524
+    },
+    {
+     "t": 6,
+     "turns": 2,
+     "crossings": 84,
+     "strain": 2.022,
+     "reach": 0.075,
+     "speed": 1.265
+    },
+    {
+     "t": 6.5,
+     "turns": 2.17,
+     "crossings": 106,
+     "strain": 2.096,
+     "reach": 0.07,
+     "speed": 0.524
+    },
+    {
+     "t": 7,
+     "turns": 2.33,
+     "crossings": 128,
+     "strain": 2.172,
+     "reach": 0.069,
+     "speed": 0.549
+    },
+    {
+     "t": 7.5,
+     "turns": 2.5,
+     "crossings": 140,
+     "strain": 2.258,
+     "reach": 0.07,
+     "speed": 0.965
+    },
+    {
+     "t": 8,
+     "turns": 2.67,
+     "crossings": 154,
+     "strain": 2.327,
+     "reach": 0.071,
+     "speed": 0.524
+    },
+    {
+     "t": 8.5,
+     "turns": 2.83,
+     "crossings": 207,
+     "strain": 2.37,
+     "reach": 0.073,
+     "speed": 0.524
+    },
+    {
+     "t": 9,
+     "turns": 3,
+     "crossings": 205,
+     "strain": 2.392,
+     "reach": 0.076,
+     "speed": 0.524
+    },
+    {
+     "t": 9.5,
+     "turns": 3.17,
+     "crossings": 227,
+     "strain": 2.441,
+     "reach": 0.076,
+     "speed": 0.524
+    },
+    {
+     "t": 10,
+     "turns": 3.33,
+     "crossings": 297,
+     "strain": 2.508,
+     "reach": 0.072,
+     "speed": 0.524
+    },
+    {
+     "t": 10.5,
+     "turns": 3.5,
+     "crossings": 356,
+     "strain": 2.579,
+     "reach": 0.077,
+     "speed": 0.524
+    },
+    {
+     "t": 11,
+     "turns": 3.67,
+     "crossings": 427,
+     "strain": 2.588,
+     "reach": 0.08,
+     "speed": 1.068
+    },
+    {
+     "t": 11.5,
+     "turns": 3.83,
+     "crossings": 510,
+     "strain": 2.588,
+     "reach": 0.077,
+     "speed": 0.524
+    },
+    {
+     "t": 12,
+     "turns": 4,
+     "crossings": 593,
+     "strain": 2.6,
+     "reach": 0.067,
+     "speed": 0.643
+    },
+    {
+     "t": 12.5,
+     "turns": 4.17,
+     "crossings": 779,
+     "strain": 2.601,
+     "reach": 0.071,
+     "speed": 0.524
+    },
+    {
+     "t": 13,
+     "turns": 4.33,
+     "crossings": 823,
+     "strain": 2.603,
+     "reach": 0.085,
+     "speed": 0.524
+    },
+    {
+     "t": 13.5,
+     "turns": 4.5,
+     "crossings": 862,
+     "strain": 2.608,
+     "reach": 0.096,
+     "speed": 0.524
+    },
+    {
+     "t": 14,
+     "turns": 4.67,
+     "crossings": 965,
+     "strain": 2.699,
+     "reach": 0.099,
+     "speed": 0.88
+    },
+    {
+     "t": 14.5,
+     "turns": 4.83,
+     "crossings": 1156,
+     "strain": 2.776,
+     "reach": 0.092,
+     "speed": 0.524
+    },
+    {
+     "t": 15,
+     "turns": 5,
+     "crossings": 1428,
+     "strain": 2.771,
+     "reach": 0.076,
+     "speed": 0.524
+    },
+    {
+     "t": 15.5,
+     "turns": 5.17,
+     "crossings": 1789,
+     "strain": 2.778,
+     "reach": 0.066,
+     "speed": 0.524
+    },
+    {
+     "t": 16,
+     "turns": 5.33,
+     "crossings": 1921,
+     "strain": 2.804,
+     "reach": 0.079,
+     "speed": 0.524
+    },
+    {
+     "t": 16.5,
+     "turns": 5.5,
+     "crossings": 2282,
+     "strain": 2.989,
+     "reach": 0.086,
+     "speed": 0.524
+    },
+    {
+     "t": 17,
+     "turns": 5.67,
+     "crossings": 2776,
+     "strain": 3.059,
+     "reach": 0.085,
+     "speed": 0.524
+    },
+    {
+     "t": 17.5,
+     "turns": 5.83,
+     "crossings": 3414,
+     "strain": 3.345,
+     "reach": 0.078,
+     "speed": 2.989
+    },
+    {
+     "t": 18,
+     "turns": 6,
+     "crossings": 3709,
+     "strain": 3.34,
+     "reach": 0.069,
+     "speed": 0.524
+    },
+    {
+     "t": 18.5,
+     "turns": 6,
+     "crossings": 3687,
+     "strain": 3.313,
+     "reach": 0.069,
+     "speed": 0.645
+    },
+    {
+     "t": 19,
+     "turns": 6,
+     "crossings": 3731,
+     "strain": 3.297,
+     "reach": 0.068,
+     "speed": 0.139
+    },
+    {
+     "t": 19.5,
+     "turns": 6,
+     "crossings": 3755,
+     "strain": 3.287,
+     "reach": 0.067,
+     "speed": 0.07
+    },
+    {
+     "t": 20,
+     "turns": 6,
+     "crossings": 3741,
+     "strain": 3.321,
+     "reach": 0.067,
+     "speed": 0.16
+    }
+   ]
+  }
+ ]
+}
