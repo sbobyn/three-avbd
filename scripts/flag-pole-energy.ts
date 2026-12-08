@@ -69,6 +69,41 @@
 //     the first run left out (read 0 J). Now counted.
 //   - contact: the closest point over the whole run includes the first swing. Now also from step 600 on, with the
 //     number of steps under 0.
+//
+// Outcomes of `find` and `vary` (2026-12-08, the corrected measures; one run each part):
+//   F1 held: the three parallel runs end in one state and grow (onset 0.0078 J at step 455, 10 times at 543, largest
+//      2.94 J at 1,536, 0.38 J and 934 moving at the end); serial ends at 5.2e-5 J.
+//   F2 held on the onset (455) and the flag's share (93.5% at the end, 99.8% at the 10-times step, the outer 20
+//      columns 99% of it then). MISSED on the plane: 16.7% of the flag's kinetic energy is out of plane at the end,
+//      32.8% at 10 times; the growth is in the flag's plane. MISSED on the pole: twist 0.0%, bend 0.8%, linear 5.7%.
+//   F3 MISSED: the flag touches the lower segments in every run (from step 600: 5.1 mm in, 325 steps, in the growing
+//      state; 3.4 mm, 138 steps, in serial). dt240 touches on 373 and 1,837 steps and does not grow: not sufficient.
+//   V1 MISSED: page's push decays in both runs (2.6e-5 J at the end). rigid and off do not meet "grows" (their onset
+//      minima are 0.10-0.20 J) but never settle: 0.04-0.43 J and 486-1,001 moving at the end in all 8 runs.
+//   V2 held by the measure: it40, pit40 and dt240 grow in no run. But it40 without the push ends with 61 moving (0.0015
+//      J), and pit40's second run without the push with 399 (0.029 J, from an onset at step 1,126).
+//   V3 held for polefixed (still without a push: 4e-9 J; pushed, it grows to 5.84 J). MISSED for worldheld (the push
+//      decays; without it 3.19 J at step 1,180, 446 moving at the end, not "grows" by its onset) and for soft (the push
+//      grows, 1.06 J at 1,650).
+//   Not predicted: nobend settles in all 4 runs (2.6e-5 and 3.9e-5 J at the end, at most 1 moving). it20 pushed grows
+//   (1.31 J); pit20 settles pushed, and ends with 55 moving (0.008 J) without the push. page's two runs without the
+//   push differ: one settles (3.2e-5 J), one is the growing state above.
+//
+// Part `fix` (added 2026-12-08 after `vary`, before its first run): a bake-off of scene changes that keep its elements
+// (structural, shear and bend rows, after the paper's Fig. 5; nobend explains the growth but is not a candidate).
+// Each candidate with clashFallback 'parallel' (so the page can drop 'serial'): 4 runs without a push, 2 with the z
+// push, 2 with a y push (every flag particle +0.3 m/s along y, in the flag's plane, after step 240).
+//   candidates  dt240; pit30; pit40; bend1000 (bend rows at 1e3 N/m); bend500 (5e2).
+//   settled     at the last step, kinetic energy under 1e-3 J and at most 6 moving (the safety script's B9 count).
+// Rule, fixed before the run: a candidate passes if every one of its 8 runs is settled. Of those that pass, the one
+// with the least solver work per simulated second (steps a second × the larger of iterations and particle iterations:
+// page 1,200, pit30 3,600, pit40 4,800, dt240 2,400, bend 1,200) is the fix; it must then pass
+// tests-gpu/flag-pole.gpu.test.ts unchanged, or the next passing one is taken. None passes: no fix in this PR.
+// Predictions (2026-12-08, before its first run):
+//   X1 dt240 passes (it settled in all 4 `vary` runs).
+//   X2 pit30 and pit40 fail (pit40 left 399 moving in one `vary` run).
+//   X3 bend1000 and bend500 fail: soft (bend at 5e2 with the cloth rows at 5e3) grew from the push.
+//   So the fix is dt240 (the page steps 4 times a 60 Hz frame at dt 1/240).
 
 import { at, buildFlagPole, CLOTH, FLAG, POLE, SEGMENTS, TOP_SEGMENT, WORLD } from '../examples/flag-pole-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, J_DIST_REST, J_DIST_STIFFNESS, J_RA, J_RB, JOINT_FLOATS, T_DISTANCE, T_HINGE, T_JOINT, T_SPRING, T_SWING_TWIST } from '../src/avbd3d/gpu/layout.ts';
@@ -89,7 +124,7 @@ type Inner = {
   storage: { jointBuffer: GPUBuffer };
 };
 
-interface Arm { world?: Partial<WorldOptions>; build?: 'polefixed' | 'worldheld' | 'soft' | 'nobend'; steps?: number }
+interface Arm { world?: Partial<WorldOptions>; build?: 'polefixed' | 'worldheld' | 'soft' | 'nobend' | 'bend1000' | 'bend500'; steps?: number }
 const ARMS: Record<string, Arm> = {
   page: {},
   serial: { world: { clashFallback: 'serial' } },
@@ -104,6 +139,9 @@ const ARMS: Record<string, Arm> = {
   worldheld: { build: 'worldheld' },
   soft: { build: 'soft' },
   nobend: { build: 'nobend' },
+  pit30: { world: { particleIterations: 30 } },
+  bend1000: { build: 'bend1000' },
+  bend500: { build: 'bend500' },
 };
 
 /** examples/flag-pole-scene.ts buildFlagPole, line for line, with one change (the arm's), and no target or balls. */
@@ -145,7 +183,8 @@ function buildChanged(world: World, change: NonNullable<Arm['build']>): void {
     }
     return out;
   };
-  const cloth = change === 'soft' ? CLOTH.stiffness / 4 : CLOTH.stiffness, bend = change === 'soft' ? CLOTH.bend / 4 : CLOTH.bend;
+  const cloth = change === 'soft' ? CLOTH.stiffness / 4 : CLOTH.stiffness;
+  const bend = change === 'soft' ? CLOTH.bend / 4 : change === 'bend1000' ? 1000 : change === 'bend500' ? 500 : CLOTH.bend;
   world.addDistanceConstraints(flag, [...pairs(1, 0), ...pairs(0, 1), ...pairs(1, 1), ...pairs(-1, 1)], { stiffness: cloth });
   if (change !== 'nobend') world.addDistanceConstraints(flag, [...pairs(2, 0), ...pairs(0, 2)], { stiffness: bend });
   for (const index of [at(0, 0), at(0, ny - 1)]) {
@@ -171,7 +210,7 @@ const share = (p: Parts) => {
   return `flag ${(100 * flag / t).toFixed(1)}% (bands ${p.flag.map((v) => (100 * v / t).toFixed(1)).join('/')}; out of plane ${(100 * p.flagZ / (flag || 1)).toFixed(1)}% of it), pole ${(100 * pole / t).toFixed(1)}% (linear ${(100 * p.lin.reduce((s, v) => s + v, 0) / t).toFixed(1)}, twist ${(100 * p.twist.reduce((s, v) => s + v, 0) / t).toFixed(1)}, bend ${(100 * p.bend.reduce((s, v) => s + v, 0) / t).toFixed(1)}); elastic cloth ${fmt(p.cloth)} J, bend ${fmt(p.bendEl)} J, springs ${fmt(p.springs)} J`;
 };
 
-async function run(name: string, arm: Arm, push: boolean, verbose: boolean) {
+async function run(name: string, arm: Arm, push: false | 'z' | 'y', verbose: boolean) {
   const options = { device: gpu, ...WORLD, clashFallback: 'parallel', ...arm.world } as WorldOptions;
   const world = await World.create(options);
   if (arm.build) buildChanged(world, arm.build);
@@ -187,7 +226,7 @@ async function run(name: string, arm: Arm, push: boolean, verbose: boolean) {
       // After step PUSH_AT (scaled): every flag particle +PUSH m/s along z
       const b = new Float32Array(await s.read(s.bodyBuffer, (s.particleBase + s.particleCount) * BODY_FLOATS * 4));
       for (let k = 0; k < s.particleCount; k++) {
-        const o = (s.particleBase + k) * BODY_FLOATS + B_VEL + 2;
+        const o = (s.particleBase + k) * BODY_FLOATS + B_VEL + (push === 'y' ? 1 : 2);
         gpu.queue.writeBuffer(s.bodyBuffer, o * 4, new Float32Array([b[o] + PUSH]));
       }
     }
@@ -267,7 +306,8 @@ async function run(name: string, arm: Arm, push: boolean, verbose: boolean) {
   let ten = -1;
   for (let n = low; n < steps; n++) if (ke[n] > 10 * ke[low]) { ten = n; break; }
   const end = ke[steps - 1], grows = end > 0.1 && end > 10 * ke[low];
-  console.log(`${name}${push ? ' push' : ''}: kinetic at the end ${fmt(end)} J (${grows ? 'GROWS' : 'does not grow'}); largest from 600 ${fmt(ke[peak])} at ${peak + 1}; onset minimum ${fmt(ke[low])} at ${low + 1}; 10× at ${ten < 0 ? 'never' : ten + 1}; moving at the end ${moving}; closest to the lower segments ${(closest * 1000).toFixed(1)} mm (from step 600: ${(closestLate * 1000).toFixed(1)} mm, ${touching} steps under 0); hard rows' largest gap ${(hardGap * 1000).toFixed(2)} mm`);
+  const settled = end < 1e-3 && moving <= 6;
+  console.log(`${name}${push ? ` push ${push}` : ''}: kinetic at the end ${fmt(end)} J (${grows ? 'GROWS' : 'does not grow'}; ${settled ? 'settled' : 'NOT SETTLED'}); largest from 600 ${fmt(ke[peak])} at ${peak + 1}; onset minimum ${fmt(ke[low])} at ${low + 1}; 10× at ${ten < 0 ? 'never' : ten + 1}; moving at the end ${moving}; closest to the lower segments ${(closest * 1000).toFixed(1)} mm (from step 600: ${(closestLate * 1000).toFixed(1)} mm, ${touching} steps under 0); hard rows' largest gap ${(hardGap * 1000).toFixed(2)} mm`);
   console.log(`  mechanical-energy gains per 150 steps (count, J): ${gainsBy.map((x) => `${x.n}/${fmt(x.sum)}`).join(' ')}`);
   if (verbose) {
     console.log(`  at the onset: ${share(parts[low])}`);
@@ -276,7 +316,7 @@ async function run(name: string, arm: Arm, push: boolean, verbose: boolean) {
     console.log(`  kinetic every 30 steps: ${series.join(' ')}`);
   }
   world.destroy();
-  return grows;
+  return settled;
 }
 
 const part = process.argv[2];
@@ -287,9 +327,16 @@ if (part === 'find') {
   const names = process.argv[3] ? process.argv[3].split(',') : Object.keys(ARMS);
   for (const name of names) {
     if (!ARMS[name]) throw new Error(`no arm ${name}`);
-    for (const push of [false, true]) for (let r = 1; r <= 2; r++) await run(`${name} run ${r}`, ARMS[name], push, false);
+    for (const push of [false, 'z'] as const) for (let r = 1; r <= 2; r++) await run(`${name} run ${r}`, ARMS[name], push, false);
+  }
+} else if (part === 'fix') {
+  const names = process.argv[3] ? process.argv[3].split(',') : ['dt240', 'pit30', 'pit40', 'bend1000', 'bend500'];
+  for (const name of names) {
+    let ok = 0, all = 0;
+    for (const [push, runs] of [[false, 4], ['z', 2], ['y', 2]] as const) for (let r = 1; r <= runs; r++) { all++; if (await run(`${name} run ${r}`, ARMS[name], push, false)) ok++; }
+    console.log(`${name}: settled in ${ok} of ${all} runs: ${ok === all ? 'PASSES' : 'fails'}`);
   }
 } else {
-  console.log('part: find | vary [arm,...]');
+  console.log('part: find | vary [arm,...] | fix [arm,...]');
 }
 process.exit(0);
