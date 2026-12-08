@@ -177,10 +177,10 @@ function solveModules(): [string, string][] {
  * primal 3cd9b790…f78ca5; modules db279830…7dad91.
  */
 const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
-  'joints and capsule, 8 storage buffers': ['8abf1fb6cabe71d601e37fb76932e475658bff728b3e7e47faaea40ab71fb144', 2643],
-  'joint tuning and native hull, fixed storage, 9 storage buffers': ['c38fc62a6e8cd8d2c8433e5e57a933528db92f5b1e4cd5f31afacc34d8b55930', 2579],
-  'particles and direct primal, 8 storage buffers': ['6c792e0364971c7c8173c2115e1530f9817631c7aaa492a6e90b15c70512a0c4', 4302],
-  solver: ['63cfc79cb34196f9349e3508d85762fda9f7ae64529ae4f10de36e5f172d7b7e', 1285],
+  'joints and capsule, 8 storage buffers': ['ccc8f6c64a4711156ecdd4ce2d07d1d9272c17537e31121b070827a20bb84b5e', 2643], // until 2026-12-06 (STE-3768, adjacency sort): 8abf1fb6cabe71d601e37fb76932e475658bff728b3e7e47faaea40ab71fb144
+  'joint tuning and native hull, fixed storage, 9 storage buffers': ['42af68dae17d3165f2fb5bb730a9fba72f4bdaee2e3fe16ea262ebac3dd6b89b', 2579], // until 2026-12-06 (STE-3768, adjacency sort): c38fc62a6e8cd8d2c8433e5e57a933528db92f5b1e4cd5f31afacc34d8b55930
+  'particles and direct primal, 8 storage buffers': ['25ef593ce79e2a69115fbfd7cd5548a2ef806fdbc9191c19f14934d72e1da9f7', 4302], // until 2026-12-06 (STE-3768, adjacency sort): 6c792e0364971c7c8173c2115e1530f9817631c7aaa492a6e90b15c70512a0c4
+  solver: ['8e9c69e59776bb36d33b09f4619280fe39406f73f0b4a8bde62390f48bddfbc0', 1285], // until 2026-12-06 (STE-3768, adjacency sort): 63cfc79cb34196f9349e3508d85762fda9f7ae64529ae4f10de36e5f172d7b7e
   modules: ['3a271a18be31ac2e2b6e273e3cb9c7d3dfc735ee089cf3415d1babc403354879', 53],
 };
 
@@ -192,10 +192,10 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
-  'joints and capsule, 8 storage buffers': ['a24eac2b27491a13ff9acf69d72ce8fd5051f46c211b40227acc10592a6fa153', 2643],
-  'joint tuning and native hull, fixed storage, 9 storage buffers': ['1cec627c58b344d1cea6f039b69c5c5ad1b562097b60aeebaaac5326f6d8c971', 2579],
-  'particles and direct primal, 8 storage buffers': ['93df634190ffc9938e098634156f80ddb7db0dc5ae5a38bbd4b5ff84598ae55c', 4302],
-  solver: ['7f5c3650ef72340db428e082d7621694a8a72a1df7f9618ea749afbde2f704f7', 1285],
+  'joints and capsule, 8 storage buffers': ['e64e361f1500b6498c96da0ff4315761f1c5249fbbb4c12590d06eeddce058c9', 2643], // until 2026-12-06 (STE-3768, adjacency sort): a24eac2b27491a13ff9acf69d72ce8fd5051f46c211b40227acc10592a6fa153
+  'joint tuning and native hull, fixed storage, 9 storage buffers': ['cef5b9921a6353120da116f7d0b38d36a965984175ba57c7f6f81c8b51fe31db', 2579], // until 2026-12-06 (STE-3768, adjacency sort): 1cec627c58b344d1cea6f039b69c5c5ad1b562097b60aeebaaac5326f6d8c971
+  'particles and direct primal, 8 storage buffers': ['7cabf391e251ac91d7ed20cafbea81f005c2828f34c9aeb682094c5e6f80b651', 4302], // until 2026-12-06 (STE-3768, adjacency sort): 93df634190ffc9938e098634156f80ddb7db0dc5ae5a38bbd4b5ff84598ae55c
+  solver: ['5f0f421f809eb3c2ddef462c383aeb275dc76f7f5152fd26b85f67fcf60c7287', 1285], // until 2026-12-06 (STE-3768, adjacency sort): 7f5c3650ef72340db428e082d7621694a8a72a1df7f9618ea749afbde2f704f7
 };
 
 /**
@@ -206,9 +206,9 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
-  'joints and capsule, 8 storage buffers': ['ab68357274e01c442d61760ed1439083d8055f1e81189fd6b8c53b408237d5fc', 2672],
-  'joint tuning and native hull, fixed storage, 9 storage buffers': ['1cec627c58b344d1cea6f039b69c5c5ad1b562097b60aeebaaac5326f6d8c971', 2579],
-  'particles and direct primal, 8 storage buffers': ['3671710cbe0fac691c73c8ea8d7318492b23eb4a277ae602a5263da4a0b60dd4', 4331],
+  'joints and capsule, 8 storage buffers': ['7fbcc25a8a16a3fcdcb127e2d5774fefe6e147a817cf65f0960e88958d2a3d20', 2672], // until 2026-12-06 (STE-3768, adjacency sort): ab68357274e01c442d61760ed1439083d8055f1e81189fd6b8c53b408237d5fc
+  'joint tuning and native hull, fixed storage, 9 storage buffers': ['cef5b9921a6353120da116f7d0b38d36a965984175ba57c7f6f81c8b51fe31db', 2579], // until 2026-12-06 (STE-3768, adjacency sort): 1cec627c58b344d1cea6f039b69c5c5ad1b562097b60aeebaaac5326f6d8c971
+  'particles and direct primal, 8 storage buffers': ['d2da17ee955407eb78a33782fa8239e9556bc4c3219da590387c5f4ac863ac34', 4331], // until 2026-12-06 (STE-3768, adjacency sort): 3671710cbe0fac691c73c8ea8d7318492b23eb4a277ae602a5263da4a0b60dd4
 };
 
 const fingerprint = (log: string[]): [string, number] => [sha(log.join('\n')), log.length];

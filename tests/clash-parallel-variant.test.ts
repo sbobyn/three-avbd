@@ -70,10 +70,10 @@ const SCENES: Record<string, Partial<WorldOptions>> = {
 // sha256 over the modules each scene compiles, in order (JSON of the array), taken on main at 3ba2acc (2026-12-05,
 // before this option existed) by this file's scene() and hash(). A default World must keep compiling exactly these.
 const MAIN_MODULES: Record<string, string> = {
-  rigid: '1ed5adf0ee38263a6f6f1fdcff959e9c286c7f80b3d06d7be59802234a3aaec9',
-  'rigid, direct primal': '08e5d53c59a6457c3350f294762f7fed23883c4defee197882a7aba3296fba25',
-  particles: 'a2d503b7b1f35f84e1346b25c799f8c198d57f14093978ce555d5a8e5bfd1438',
-  'particles, direct primal': '90cd97b3917c42c608bd349fc3e93a2981f3f5c318ee763a2606afaa2408d3ea',
+  rigid: 'cfe450c8ae07163109f87503dbf11c1ef1896515de674783a7caf289c977a606', // until 2026-12-06 (STE-3768, adjacency sort): 1ed5adf0ee38263a6f6f1fdcff959e9c286c7f80b3d06d7be59802234a3aaec9
+  'rigid, direct primal': '2d8f39722c76e384df0ea0d9da38c7d05b75a9a6d0dfbfb19c90d22963e6b923', // until 2026-12-06 (STE-3768, adjacency sort): 08e5d53c59a6457c3350f294762f7fed23883c4defee197882a7aba3296fba25
+  particles: 'f3c9a2d7102fb67c114f7a0c19781ef3fc0916e692441437ac11ba872018827f', // until 2026-12-06 (STE-3768, adjacency sort): a2d503b7b1f35f84e1346b25c799f8c198d57f14093978ce555d5a8e5bfd1438
+  'particles, direct primal': 'bf416d81de16af8691fa4b01091a8d81ad581dbbe25754b6e13d0a6ba0a7406e', // until 2026-12-06 (STE-3768, adjacency sort): 90cd97b3917c42c608bd349fc3e93a2981f3f5c318ee763a2606afaa2408d3ea
 };
 const hash = (modules: string[]) => createHash('sha256').update(JSON.stringify(modules)).digest('hex');
 

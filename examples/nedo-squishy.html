@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Squishy ball · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Squishy ball</h1>
+      <p>A soft ball of tetrahedra, 0.3 m across, released from rest 0.5 m above the ground: it lands, squashes and
+      bounces. One ball is the scene after NeDO's example
+      (<a href="https://github.com/zhojyu/nedo">github.com/zhojyu/nedo</a>, Apache-2.0), rebuilt from its published
+      parameters and run by this library's solver; no code or assets of theirs are used. The buttons pour more, in
+      waves into an open box, which their scene does not have.</p>
+      <div class="row" id="presets" role="group" aria-label="Balls"></div>
+      <div class="row"><button type="button" id="again" disabled>Drop again</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/nedo-squishy.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./nedo-squishy.ts"></script>
+  </body>
+</html>
