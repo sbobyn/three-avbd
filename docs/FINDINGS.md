@@ -2,6 +2,109 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — NeDO-Web-Sim beside us, each in its own Node + Dawn process on the M4 Max: on the 10K hanging cloth ours takes 1.65 ms a step (GPU 1.64) against their 5.16 (GPU 5.47) at fp32 and 3.01 (GPU 3.32) at f16; on the squishy ball ours takes 1.86 (GPU 1.23) against their 1.62 (GPU 1.49), and 0.96 without their self-contact. Their ball lands on time and 7 mm into the plane, ours 2 steps late and 11 mm; their cloth's corner edges stretch to 15 times their length, ours to 5 (STE-3774, a benchmark script, no library change)
+
+Source: branch `ste-3774-nedo-bench` (stacked on `ste-3774-nedo-cloth`). Harness `scripts/nedo-bench.ts`; quality
+metrics `scripts/nedo-bench-quality.ts`, one CPU implementation for both libraries' read-back positions and velocities.
+Raw: `docs/measurements/nedo-bench-2026-12-08.json`. Library code at `4da2baf`; the harness files are those committed
+on this branch, unchanged since the run.
+
+How it was measured:
+- **Their side** is NeDO-Web-Sim v0.3.0 (`444eb53`, Apache-2.0), unmodified. It is imported from a local shallow clone
+  outside this repository, which the harness checks first: the commit, the tag, no tracked file changed, and both
+  weight files' SHA-256 and size against their manifest. Nothing of theirs is vendored, installed or built. The only
+  shim is a module hook that serves their `*.wgsl?raw` imports as text.
+- **Their generators give our meshes to the bit.** `createTetSphere` and `createClothGrid` return byte-identical
+  positions and indices to our port (`examples/nedo-web-sim-meshes.ts`), for the ball and the 10K cloth.
+- **One library per process, the same device**: `tests-gpu/device.ts`'s request plus `shader-f16`. Apple · metal-3,
+  macOS 26.6.2, Node v25.2.1, `webgpu` 0.6.1. Their world reported the precision asked for in every process.
+- **Scenes**: their benchmark's own (`tests/browser/benchmark.spec.ts`). Their world is `contact { dat, selfContact,
+  queryRadius 0.015 }`; the "no-self" arms turn self-contact off per body. Ours are the scenes of the two entries below
+  (ball: no self-contact, the plane is a box; cloth: calibrated springs and Bergou bending, 'on' with vertex
+  self-collision at 5 mm, 'off' at 2 mm). dt 1/300 s and 5 iterations on both sides; an iteration is not the same unit.
+- **Order and isolation**: 9 arms, 2 passes, the order reversed on the second; the GPU quiet lock held throughout. No
+  other node GPU process ran before or after any of the 18 processes. 0 uncaptured GPU errors, which the harness
+  treats as a failure.
+- **Per process**, after one untimed run: 5 fresh worlds for each method.
+  - *Pipelined* is their method: 10 steps and a wait (ours: a read), then 12 frames of 5 steps back to back and one
+    wait; total / 60.
+  - *Frame-paced*: the same warm-up, then the rest of the 2 s (118 frames of 5), waiting after each frame. Encode is
+    the CPU time of each frame's step calls.
+  - *GPU*: the same timeline with a timestamp pair on every compute pass either library begins; Σ in-pass time / 5.
+    Theirs is 1 pass a frame, ours 5. Copies and gaps between passes are not in it.
+- **Quality**: one run per arm, 2 s, read every step (ball) or every 5 steps (cloth).
+
+| ms/step, M4 Max | pipelined median (range) | frame-paced p50 / p95 | GPU p50 / p95 | encode ms per frame p50 |
+|---|---|---|---|---|
+| ball, theirs fp32 | 1.622 (1.613–1.813) | 2.936 / 4.356 | 1.494 / 1.625 | 5.86 |
+| ball, theirs f16 | 1.661 (1.657–1.790) | 2.981 / 3.247 | 1.560 / 1.665 | 5.81 |
+| ball, theirs fp32 no-self | 0.958 (0.953–1.003) | 1.118 / 1.182 | 0.944 / 0.983 | 0.68 |
+| ball, ours | 1.858 (1.853–1.948) | 1.574 / 1.807 | 1.232 / 1.311 | 6.45 |
+| cloth, theirs fp32 | 5.164 (5.151–5.194) | 7.090 / 8.038 | 5.466 / 6.318 | 6.49 |
+| cloth, theirs f16 | 3.012 (3.008–3.021) | 4.926 / 5.800 | 3.316 / 4.168 | 6.37 |
+| cloth, theirs fp32 no-self | 3.745 (3.740–3.754) | 3.892 / 4.012 | 3.736 / 3.788 | 0.62 |
+| cloth, ours on | 1.649 (1.615–1.714) | 1.949 / 2.029 | 1.638 / 1.704 | 6.63 |
+| cloth, ours off | 1.646 (1.630–1.706) | 1.873 / 1.949 | 1.573 / 1.586 | 6.61 |
+
+The two passes agree within 4% on every pipelined median and 2% on every GPU p50, except their f16 ball's pipelined
+median (1.661 against 1.782, +7%).
+
+| Ball, 2 s | theirs fp32 | theirs f16 | theirs no-self | ours |
+|---|---|---|---|---|
+| inverted tets, volume least–most | 0, 0.978–1.000 | 0, 0.978–1.001 | 0, 0.978–1.001 | 0, 0.955–1.002 |
+| centre's fall at 0.15 s / damped free fall | 1.010 | 1.008 | 1.009 | 0.962 |
+| touchdown − analytic (steps) | 0.1 | 0.1 | 0.1 | 2.1 |
+| deepest surface under the plane (mm) | 7.4 | 7.4 | 7.2 | 11.4 |
+| most squashed height / rest | 0.794 | 0.794 | 0.794 | 0.729 |
+| first rebound, centre (m) | 0.229 | 0.230 | 0.229 | 0.260 |
+| at 2 s: centre (m), kinetic (J) | 0.138, 0.029 | 0.138, 0.029 | 0.137, 0.032 | 0.148, 0.654 |
+| their contact pairs at 2 s (VT / EE) | 416 / 1,601 | 416 / 1,601 | 0 / 0 | — |
+
+| 10K cloth, 2 s | theirs fp32 | theirs f16 | theirs no-self | ours on | ours off |
+|---|---|---|---|---|---|
+| pinned corners' drift | 0 | 0 | 0 | 0 | 0 |
+| largest edge strain ever | 14.28 | 14.23 | 12.47 | 4.37 | 4.39 |
+| at 2 s: largest / mean edge strain | 7.68 / 1.2% | 7.60 / 1.2% | 8.04 / 1.2% | 2.01 / 1.7% | 1.91 / 1.5% |
+| at 2 s: centre of mass y (m) | 0.091 | 0.091 | 0.080 | 0.121 | 0.122 |
+| lowest surface (mm, under 0 into the plane) | −0.7 | −0.9 | −0.5 | −8.2 | −11.0 |
+| edges piercing triangles at 1 s / 2 s | 0 / 0 | 0 / 0 | 0 / 190 | 0 / 0 | 0 / 103 |
+| their contact pairs at 2 s (VT / EE) | 140,811 / 322,213 | 138,711 / 316,294 | 0 / 0 | — | — |
+
+What it means:
+- **On the 10K cloth we are about 3× faster than their fp32 (GPU 3.3×) and 1.8× faster than their f16 (GPU 2.0×)**,
+  with self-contact on both sides. Without self-contact, theirs still takes 3.75 ms. Our self-collision
+  adds 0.07 ms of GPU time a step.
+- **On the ball they are 13% faster pipelined (1.62 against 1.86) and we are 18% faster on the GPU (1.23 against
+  1.49)**. Our pipelined time is above our own frame-paced time (1.57) and our GPU time; the slice-2 entry saw the same
+  gap and it is still not explained. Their no-self ball (0.96) is the closer match to ours, which has no self-contact.
+- **f16**: on the cloth it is 42% faster than their fp32 (3.01 against 5.16). On the ball it is 2–4% slower, as the
+  runtime trial found.
+- **Frame-paced and encode are not browser numbers.** Node costs about 1.7 µs per WebGPU call. Their self-contact
+  arms encode about 6 ms a frame against 0.6 ms without it, and ours encodes 6.5 ms. Their frame-paced time is
+  therefore much worse than their pipelined time, because they submit once a frame. Ours submits once a step, so our
+  GPU work overlaps our own encoding.
+- **Quality, ball**:
+  - Theirs follows damped free fall to 1% and lands on time.
+  - Ours falls 4% short at 0.15 s and lands 2 steps late (the slice-2 entry: 5 iterations; at 10 it lands on time).
+  - Theirs squashes less (0.79 against 0.73), rebounds lower and is nearly still at 2 s (0.03 J against 0.65 J).
+- **Quality, cloth**:
+  - Theirs hangs lower (centre 0.09 m against 0.12 m), as the softer membrane and the calibration's load dependence
+    predict.
+  - Their pinned corners' edges stretch further than ours: strain 14 (15 times their length) against 4.4.
+  - Both keep the pins exactly.
+  - Their barrier keeps the cloth within 1 mm of the plane; our particles sink 8–11 mm.
+  - With self-contact on, neither has an edge through a triangle. Without it, both do by 2 s: 190 theirs, 103 ours.
+- **Their contact counts disagree with their README** (8 VT / 18 EE published for the 10K cloth; 0 / 0 for the ball).
+  At v0.3.0 under Dawn they find 140K / 320K and 416 / 1,601. Their `contactOverflowCount` reads 258,396 on both cloth
+  self-contact arms, with no VT or EE overflow at 2 s; I did not find what it counts. The trial saw the same ball pairs.
+
+Not determined:
+- Why our ball's pipelined time is above its frame-paced time.
+- Why their cloth's corners stretch to 15 times their length.
+- What their overflow counter counts.
+- Chrome numbers for either library: no approved runner exists (STE-3373).
+- Anything for the M1 or the GTX 1080.
+
 ## 2026-12-08 — NeDO-Web-Sim's 10K hanging cloth on our side: their grid (10,201 vertices, 20,000 triangles), pins and cotton, with springs of 19.4 N/m and Bergou bending of 1.08e-6 N·m fitted to their membrane and dihedral bending, take 1.87 ms a step (p95 1.96) at 300 Hz and 5 iterations on the M4 Max, headless Dawn; our in-plane Poisson ratio is 1/3 against their 0.5, and the pinned corners' edges stretch to 5.4 times their length (STE-3774, a scene and two scripts, no library change)
 
 Source: branch `ste-3774-nedo-cloth` (stacked on `ste-3774-nedo-ball`). Scene `examples/nedo-web-sim-cloth-scene.ts`
