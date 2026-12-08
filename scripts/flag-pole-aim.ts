@@ -33,6 +33,20 @@
 //          at the flag reaches it, ends over 0.05 m clear of the pole, and moves the pole's top over 1e-2 m. A2 (90%)
 //          `old` repeats scripts/flag-pole-ball.ts: the least pole gap 0.0214 m at 1/120 (holds) and -0.0254 m at
 //          1/240 (misses), every other bound holding at both.
+//          Outcome (2026-12-08, load 12-18, one run each).
+//            dt 1/120: still, the ball at the pole and the wide ball hold every bound (600 steps); `old` aimed at
+//            (-0.014, 2.515, 0.005): reaches the flag, pole 0.0206 m clear, pole top moved 0.214 m, held; `free`
+//            aimed at (-0.403, 2.207, 0.135): reaches the flag (-0.0292), pole 0.1898 m clear, top moved 0.153 m,
+//            held; the ball goes on past the flag (9.12 m/s at the throw, 10.20 m/s at the end, off the ground).
+//            dt 1/240 (1,200 steps = 4 × 300): still, the ball at the pole and the wide ball hold every bound; `old`
+//            aimed at (-0.156, 2.574, 0.109): pole -0.0187 m, MISSES "never touches the pole" (every other bound
+//            held); `free` aimed at (-0.675, 2.070, 0.215): reaches the flag (-0.0198), pole 0.4637 m clear, top
+//            moved 0.159 m, held.
+//          A1 held. A2 MISSED (2026-12-08) in its figures: `old` reads 0.0206 and -0.0187 m, not
+//          scripts/flag-pole-ball.ts' 0.0214 and -0.0254 (its outcome, holds at 1/120 and misses at 1/240, held;
+//          -0.0187 is the figure of the scratch copy in FINDINGS' "growing swing" entry). The two loops differ: the
+//          test's reads back every 10th frame while settling and the ball script's does not, and the aims read
+//          differ by up to 17 mm (z at 1/240). Why a readback changes the run is not looked into.
 
 import { at, BALL, buildFlagPole, FLAG, POLE, SEGMENTS, WORLD } from '../examples/flag-pole-scene.ts';
 import { type Vec3, World, type WorldOptions } from '../src/lib/index.ts';

@@ -58,11 +58,18 @@ function check(scene: FlagPole, frame: number, worst: Worst): void {
   }
 }
 
-/** Mean of the flag's particles. */
-function centroid(p: ArrayLike<number>): Vec3 {
-  const c: Vec3 = [0, 0, 0];
-  for (let k = 0; k < p.length; k++) c[k % 3] += p[k] / (p.length / 3);
-  return c;
+/**
+ * Where the ball thrown at the flag is aimed: of the flag's free half (columns nx/2 to nx − 1, away from the hoist),
+ * the particle farthest from the pole's axis across the throw (largest |x|), read just before the throw. Off the pole,
+ * so the ball meets the flag and the flag moves the pole without the flag having to stop the ball first.
+ * Until 2026-12-08 (STE-3771) the ball was aimed at the whole flag's centroid (the mean of its particles), which lies on
+ * the pole at both dt 1/120 and 1/240, so only the flag kept the ball off the pole: at 1/240 it reached it
+ * (docs/FINDINGS.md 2026-12-08 "Why the ball thrown at the flag reaches the pole at dt 1/240"; scripts/flag-pole-aim.ts).
+ */
+function freeHalf(p: ArrayLike<number>): Vec3 {
+  let best = at(FLAG.nx / 2, 0);
+  for (let j = 0; j < FLAG.ny; j++) for (let i = FLAG.nx / 2; i < FLAG.nx; i++) if (Math.abs(p[3 * at(i, j)]) > Math.abs(p[3 * best])) best = at(i, j);
+  return point(p, best);
 }
 
 const SETTLE = 120; // frames (2 s) before the throw
@@ -86,10 +93,11 @@ async function run(device: GPUDevice, aim: Aim, sway = false): Promise<Run> {
   for (let frame = 1; frame <= SETTLE + AFTER; frame++) {
     if (frame === SETTLE + 1 && aim !== 'none') {
       await world.read();
-      // At the pole below the flag: with no wind the flag hangs from its two points beside the
-      // pole, its free corner down by the second segment, so the ball is aimed at the first. A
-      // miss lands 4 m off to the side: the control for adding a body at all
-      const to = aim === 'flag' ? centroid(scene.flag.positions) : aim === 'pole' ? scene.pole[1].position : [-4, 0.5, 0] as Vec3;
+      // At the flag's free half, off the pole (freeHalf). At the pole below the flag: with no wind
+      // the flag hangs from its two points beside the pole, its free corner down by the second
+      // segment, so the ball is aimed at the first. A miss lands 4 m off to the side: the control
+      // for adding a body at all
+      const to = aim === 'flag' ? freeHalf(scene.flag.positions) : aim === 'pole' ? scene.pole[1].position : [-4, 0.5, 0] as Vec3;
       ball = scene.throwBall([to[0], to[1], to[2] + 3], to);
       assert.ok(ball, 'a ball is thrown');
     }
