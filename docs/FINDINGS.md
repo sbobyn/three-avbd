@@ -2,6 +2,90 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — Why the ball thrown at the flag reaches the pole at dt 1/240: the scene test aims at the flag's centroid, which lies on the pole at both step sizes, so only the flag keeps the ball off. At 1/240 the flag, still swinging at the throw, hangs 0.14 m further round the pole and 0.09 m nearer the thrower; its cloth slows the ball later, and the ball grazes the top segment's side. Not CCD (off, and on changes nothing), not the pole's contact margin; the catch's step size sets the depth, not whether it touches (STE-3771, measurement only; the page, its test and its bounds unchanged)
+
+Source: branch `ste-3771-ball-reaches-pole` from `main` at `082979c`. `scripts/flag-pole-ball.ts` only, with its
+first run and the parts `trace` and `swap`. Predictions are in its header, committed before each run, and the
+outcomes are recorded under them.
+
+Headless Dawn on the **M4 Max only**, one run an arm (`'serial'` repeats), other workers' GPU runs kept out by the
+shared lock. No timing was taken. Nothing was rendered, and nothing here says anything about the M1 or the GTX 1080.
+The question comes from the flag pole entry below ("No page change"): in a scratch copy of
+`tests-gpu/flag-pole.gpu.test.ts` with only its step count changed, the ball thrown at the flag ended 0.0187 m inside
+the pole's reach at dt 1/240.
+
+**Method.** Every arm runs the test's own loop at the arm's dt:
+- 120 frames of `world.update(1/60)`;
+- then a ball (0.15 m, 9 m/s) thrown from 3 m in front of the flag's centroid at that moment;
+- then 180 frames more.
+
+What is measured, after the throw:
+- **pole:** the ball's least gap to a pole segment (the test's `nearPole`: box gap at its centre less its radius;
+  the test needs over 0.01 m; under 0 touches);
+- **path:** the same against the ballistic arc to the aim point with nothing moved;
+- **flag:** the first frame the ball reaches a particle.
+
+| Arm | Centroid at the throw (x out from the pole, y, z towards the thrower) | Arc to the aim | Reaches the flag | Pole: least gap (frame, segment, ball speed) |
+|---|---|---|---|---|
+| dt 1/120 (the page) | (−0.010, 2.515, −0.001) | −0.184 m | frame 137 | **0.0214 m** (141, 3, 1.56 m/s): clear |
+| dt 1/240 | (−0.147, 2.574, 0.092) | −0.068 m | frame 138 | **−0.0254 m** (141, 4, 1.76 m/s): touches |
+| 1/240, aimed at the 1/120 centroid | | −0.178 m | frame 138 | 0.0061 m: within 1 cm |
+| 1/120, aimed at the 1/240 centroid | | −0.064 m | frame 138 | 0.0141 m: clear |
+| no flag, 1/240 / 1/120, aimed at the 1/240 centroid | | −0.044 m | — | −0.0283 / −0.0437 m: touch |
+| pole fixed, 1/240 | the flag stands out (x 1.065) and is never met | −0.043 m | never | −0.0265 m: touches |
+| 1/240 with `ccd: true` | as 1/240 in every figure | | | |
+| settled at 1/120, thrown and caught at 1/240 (`swap`) | as 1/120 | | frame 137 | 0.0178 m: clear |
+| settled at 1/240, thrown and caught at 1/120 (`swap`) | as 1/240 | | frame 138 | −0.0008 m: touches |
+
+**The ball always flies at the pole.** The aim point lies inside the pole's reach at both step sizes: |x| is under
+the pole's half width plus the ball's radius, 0.19 m. The free arc passes 0.18 m (1/120) and 0.07 m (1/240) into it,
+and without a flag the ball touches the pole at both. The test's comment expects the flag to hang beside the pole
+with its free corner down by the second segment, and so it does: the centroid is at the pole. What holds the ball
+off at 1/120 is the flag catching it.
+
+**The flag's shape at the throw decides it** (`swap`).
+- Settled at 1/120 and caught at 1/240, the ball stays clear (0.0178 m).
+- Settled at 1/240 and caught at 1/120, it still touches (−0.0008 m).
+- The catch's step size moves the closest point by 3.6 mm on the 1/120 shape and by 24.6 mm on the 1/240 shape, but
+  does not decide whether the ball touches.
+- At 2 s the flag is still swinging (the growing-swing entry below: 0.37 J at step 240 in the serial page run), so
+  its centroid is a snapshot. At 1/240 the snapshot is 0.137 m further round the pole (x −0.147) and 0.092 m nearer
+  the thrower.
+
+**How the catch differs** (`trace`, every frame from the throw):
+- At 1/120 the ball's first frame in the cloth takes it from 9.07 to 6.61 m/s (39 particles in reach), then 3.75,
+  2.48 and 1.56 m/s. It stops 21 mm in front of segment 3 and comes back out.
+- At 1/240 the first frame takes it only to 8.93 m/s (18 in reach), then 7.02, 4.50 and 1.76 m/s. It is within 5 cm
+  of the pole at 4.50 m/s, against 2.48 m/s at 1/120.
+- Because its aim point is off to the side, the 1/240 ball passes beside the pole, not in front of it. It grazes the
+  top segment's side (−0.0254 m at frame 141) and is clear again by frame 145, still in the cloth (9–34 particles in
+  reach).
+
+**The lead's questions, answered from the table:**
+- **The ball's CCD:** no. `WORLD` has none, and with `ccd: true` every figure is the same. CCD covers a dynamic body
+  against fixed ones, and the segments it meets are dynamic.
+- **The ball's step size:** not whether it touches. With no flag it touches at both dts. With the flag, swapping the
+  catch's dt moves the depth (above) but not the outcome.
+- **The flag pushing the ball:** no. The flag is what slows the ball before the pole: from 9.07 m/s to 1.56–1.76 m/s
+  by frame 141 at either dt. At 1/240 it is slack where the ball meets it and slows it a frame later.
+- **The pole segments' contact margin at a smaller dt:** no. The readings are geometric (box gap less radius). The
+  ball touches the side of the top segment, the one the flag is attached to.
+
+**Predictions** (script header):
+- B1 missed: the 1/240 centroid is further from the axis, not nearer.
+- B2 missed: the aim alone does not decide it.
+- B3 held.
+- B4 held, but the fixed-pole flag stands out and is never met, so it repeats the no-flag arm.
+- B5 held.
+- T1 held. T2 missed: the 1/240 ball has more particles in reach before its least gap, 34 against 28.
+- S1 held.
+
+**What this means for the bounds** (Steven's call; nothing changed here):
+- **The flag-hit bound depends on the aim.** "The ball thrown at the flag never touches the pole" holds at 1/120
+  because of where a still-swinging flag happens to be at 2 s, not because of a margin. A throw aimed off the pole
+  (the flag's free half) would test "the flag moves the pole" without the flag having to stop the ball first.
+- **The step-count pin** (two steps a frame) is independent of this.
+
 ## 2026-12-06 — Why `frictionPenaltyReset` throws: a brick pinched under the ball carries 1,000 N of friction on rows the reset left with no stiffness, and steps by metres; not the clash path, not `startAtRest`, and worse with more iterations. Lowering a clamped row to μ × its normal penalty instead (`frictionPenaltyCap`, opt-in) loses no body in 5 of 5 on Brick Walls 27k and Brick Ring 110k and keeps the slide at 0.962× Coulomb (STE-3763)
 
 `scripts/friction-reset-throws.ts` on `main` at `9272d6b`, branch `ste-3763-reset-throws`. Headless Dawn on the M4 Max
