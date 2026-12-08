@@ -1,6 +1,11 @@
 # Scene spec — design proposal, 2026-12-02, STE-3648
 
-Status: **direction and the four decisions below approved by Steven on 2026-12-02; not yet
+Status on 2026-12-08: **implemented.** `World.load(spec, options)` and `world.describe()` shipped
+in 0.4.0-rc.1 with scene spec version 4 ([CHANGELOG](../CHANGELOG.md), "Scene description and
+loading"; `src/lib/world.ts`). The proposal below is kept as written on 2026-12-02; the progress
+log and the version sections record what was built.
+
+Status on 2026-12-02: **direction and the four decisions below approved by Steven on 2026-12-02; not yet
 implemented.** Source inspected: `main`
 at `8002b4b`. It is milestone 3 of the [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented).
 
