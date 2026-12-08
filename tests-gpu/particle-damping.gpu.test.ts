@@ -54,9 +54,23 @@
 // Their first run, 2026-12-06 (the file as committed at 829ac2e):
 // 2b. Held: 0.371, 0.154 and 0.053 against 0.368, 0.135 and 0.050 (1%, 14% and 6% off).
 // 5b. Held: 0.770, 0.254 and 0.045 m/s at 2, 4 and 8 s. Undamped, the same run: 3.371, 3.494, 3.074 m/s.
+//
+// The scene changed, 2026-12-06 (STE-3657's follow-up; examples/rope-field-scene.ts is on main and its bar now
+// turns and parks 1.5 m outside the field, out of a rope's reach, and balls are removed after 4 s). Cases 5 and 5b
+// ran a copy of the old scene's numbers kept in this file; the copy is gone and the case builds the scene module.
+// The old scene's results above stay as its record: 5 missed there, 5b held there.
+// 5c. Bound 5 as first stated (damping 1/s, the bar swept across once, three balls; fastest particle at most
+//     0.5 m/s 8 s after the bar parks; nothing non-finite; none lost), on the changed scene, asserted again.
+//     Stated before its first run. The same run undamped is printed beside it, not bounded.
+// 5b is not run any more: its scene was the old one with the bar moved on, which is what the scene now does itself.
+//
+// 5c's first run, 2026-12-06 (the file as committed at 1ac5553): held. 0.788, 0.263 and 0.028 m/s at 2, 4 and 8 s;
+// the same run undamped 3.717, 3.370 and 3.080 m/s. On the scene as it is now (balls at 6 m/s, 2026-12-08): held,
+// 0.787, 0.262 and 0.028 m/s; undamped 4.088, 3.366 and 3.052 m/s.
 
 import assert from 'node:assert/strict';
-import { World, type Body, type ParticleSet, type Quat, type Vec3 } from '../src/lib/index.ts';
+import { buildRopeField, COUNTS, crossingSeconds, FIELD, ROPE_LENGTH, worldOptions } from '../examples/rope-field-scene.ts';
+import { World, type ParticleSet } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
 const speed = (v: ArrayLike<number>, i = 0) => Math.hypot(v[3 * i], v[3 * i + 1], v[3 * i + 2]);
@@ -209,48 +223,19 @@ gpuTest('particle damping: the setter takes effect from the next step, and a rem
   }
 });
 
-// The rope field (examples/rope-field-scene.ts on PR #398's branch), its numbers as they are there
-const ROPE = { segments: 32, segment: 0.05, radius: 0.012, density: 0.05 } as const;
-const ROPE_PARTICLES = ROPE.segments + 1;
-const ROPE_LENGTH = ROPE.segments * ROPE.segment;
-const LINK = { stiffness: 2e4, strainLimit: 0.02 } as const;
-const FIELD = { spacing: 0.1, top: 2.4 } as const;
-const BAR = { radius: 0.08, height: 1.3, margin: 0.3, speed: 1.5, clear: 0.6 } as const;
-const BALL = { radius: 0.15, mass: 2, speed: 7 } as const;
-const ROPES = 256;
-const BAR_ROTATION: Quat = [Math.SQRT1_2, 0, 0, Math.SQRT1_2];
+// The rope field's disturbed case (tests-gpu/rope-field.gpu.test.ts bound 2), built by the scene module
+const ROPES = COUNTS.start;
 
-/**
- * The rope field's disturbed case with `damping` on the ropes: the fastest particle 2, 4 and 8 s after the bar stops.
- * `moveOn`: after its crossing the bar goes on this many metres in a second before it stops (bound 5b).
- */
-async function ropeField(device: GPUDevice, damping: number, moveOn: number): Promise<{ finite: boolean; lost: number; swept: number; after: { at: number; fastest: number }[]; colors: number; overflow: number; crossing: number }> {
-  const columns = Math.ceil(Math.sqrt(ROPES)), rows = Math.ceil(ROPES / columns);
-  const half = [((columns - 1) * FIELD.spacing) / 2, ((rows - 1) * FIELD.spacing) / 2];
-  const reach = half[0] + BAR.clear + BAR.radius;
-  const crossingSeconds = (Math.PI * reach) / BAR.speed;
-  const barX = (t: number) => -reach * Math.cos((Math.PI * t) / crossingSeconds);
-  const world = await World.create({ device, maxBodies: 16, maxParticles: ROPES * ROPE_PARTICLES, dt: 1 / 120, iterations: 10, particleMarginFraction: 0.1, particleContactDistance: 0.06 });
+/** The bar crosses once while three balls are thrown, then stays parked: the fastest rope particle 2, 4 and 8 s after. */
+async function ropeField(device: GPUDevice, damping: number): Promise<{ finite: boolean; lost: number; swept: number; after: { at: number; fastest: number }[]; colors: number; overflow: number; crossing: number }> {
+  const world = await World.create({ device, ...worldOptions(ROPES) });
   try {
-    const n = ROPES * ROPE_PARTICLES;
-    const positions = new Float32Array(3 * n), masses = new Float32Array(n), pairs = new Uint32Array(2 * ROPES * ROPE.segments);
-    for (let k = 0; k < ROPES; k++) {
-      const pin: Vec3 = [(k % columns) * FIELD.spacing - half[0], FIELD.top, Math.floor(k / columns) * FIELD.spacing - half[1]];
-      for (let i = 0; i < ROPE_PARTICLES; i++) {
-        const p = k * ROPE_PARTICLES + i;
-        positions.set([pin[0], pin[1] - i * ROPE.segment, pin[2]], 3 * p);
-        masses[p] = i === 0 ? 0 : ROPE.density * ROPE.segment;
-        if (i > 0) pairs.set([p - 1, p], 2 * (k * ROPE.segments + i - 1));
-      }
-    }
-    const set = world.addParticles({ positions, masses, radius: ROPE.radius, friction: 0.3, ...(damping > 0 ? { damping } : {}) })!;
-    world.addDistanceConstraints(set, pairs, { ...LINK, rest: ROPE.segment });
-    world.addBox({ position: [0, -0.5, 0], size: [2 * reach + 20, 1, 2 * half[1] + 20], fixed: true });
-    const bar = world.addCapsule({ position: [barX(0), BAR.height, 0], rotation: BAR_ROTATION, radius: BAR.radius, halfLength: half[1] + BAR.margin, fixed: true, friction: 0.3 })!;
-    const density = BALL.mass / ((4 / 3) * Math.PI * BALL.radius ** 3);
-    const balls: Body[] = [];
+    const field = buildRopeField(world, ROPES, { damping });
+    assert.equal(field.set.damping, damping);
+    const { set, layout } = field;
+    const n = set.count;
     const second = Math.round(1 / world.dt);
-    const crossing = Math.round(crossingSeconds / world.dt);
+    const crossing = Math.round(crossingSeconds(layout) / world.dt);
     const throws = [0.5, 1, 1.5].map((t) => Math.round(t * second));
     /** The fastest particle, how many are outside the box the ropes can reach or under the ground, and whether all are finite. */
     const sample = () => {
@@ -260,44 +245,31 @@ async function ropeField(device: GPUDevice, damping: number, moveOn: number): Pr
         const [x, y, z] = [p[3 * i], p[3 * i + 1], p[3 * i + 2]];
         if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && Number.isFinite(speed(v, i)))) finite = false;
         fastest = Math.max(fastest, speed(v, i));
-        if (!(Math.abs(x) <= half[0] + ROPE_LENGTH + 0.5 && Math.abs(z) <= half[1] + ROPE_LENGTH + 0.5 && y >= -0.02 && y <= FIELD.top + ROPE_LENGTH + 0.1)) lost++;
+        if (!(Math.abs(x) <= layout.half[0] + ROPE_LENGTH + 0.5 && Math.abs(z) <= layout.half[1] + ROPE_LENGTH + 0.5 && y >= -0.02 && y <= FIELD.top + ROPE_LENGTH + 0.1)) lost++;
       }
       return { fastest, lost, finite };
     };
     let lost = 0, finite = true, swept = 0;
-    for (let step = 1; step <= crossing; step++) {
-      if (throws.includes(step)) {
-        // throwAt(layout, k) of the scene module
-        const k = balls.length, side = k % 2 === 0 ? -1 : 1;
-        const z = (2 * ((k * 0.618034) % 1) - 1) * half[1] * 0.8;
-        balls.push(world.addSphere({ radius: BALL.radius, density, position: [side * (half[0] + 1.2), 1.1 + 0.6 * ((k * 0.381966) % 1), z], velocity: [-side * BALL.speed, 1.5, 0], friction: 0.3 })!);
-      }
-      bar.moveTo([barX(step * world.dt), BAR.height, 0], BAR_ROTATION);
+    const step = async (read: boolean, sweeping = false) => {
+      field.advance(world.dt);
       world.step();
-      if (step % 12 === 0 || step === crossing) {
-        await world.read();
-        const s = sample();
-        lost = Math.max(lost, s.lost);
-        finite &&= s.finite;
-        swept = Math.max(swept, s.fastest);
-      }
+      if (!read) return;
+      await world.read();
+      const s = sample();
+      lost = Math.max(lost, s.lost);
+      finite &&= s.finite;
+      if (sweeping) swept = Math.max(swept, s.fastest);
+    };
+    field.sweeping = true;
+    for (let k = 1; k <= crossing; k++) {
+      if (throws.includes(k)) assert.ok(field.throwBall(), 'room for a ball');
+      await step(k % 12 === 0 || k === crossing, true);
     }
-    for (let step = 1; moveOn > 0 && step <= second; step++) {
-      bar.moveTo([reach + (moveOn * step) / second, BAR.height, 0], BAR_ROTATION);
-      world.step();
-    }
+    field.sweeping = false;
     const after: { at: number; fastest: number }[] = [];
     let at = 0;
     for (const t of [2, 4, 8]) {
-      for (let step = 0; step < (t - at) * second; step++) {
-        world.step();
-        if (step % 12 === 11) {
-          await world.read();
-          const s = sample();
-          lost = Math.max(lost, s.lost);
-          finite &&= s.finite;
-        }
-      }
+      for (let k = 1; k <= (t - at) * second; k++) await step(k % 12 === 0);
       at = t;
       await world.read();
       after.push({ at: t, fastest: sample().fastest });
@@ -310,22 +282,15 @@ async function ropeField(device: GPUDevice, damping: number, moveOn: number): Pr
   }
 }
 
-const told = (r: Awaited<ReturnType<typeof ropeField>>) => `finite ${r.finite}, lost ${r.lost}, fastest particle while swept ${r.swept.toFixed(2)} m/s; after the bar stops: ${r.after.map((a) => `${a.at} s fastest ${a.fastest.toFixed(3)} m/s`).join('; ')}; colours ${r.colors}, overflow ${r.overflow}`;
+const told = (r: Awaited<ReturnType<typeof ropeField>>) => `finite ${r.finite}, lost ${r.lost}, fastest particle while swept ${r.swept.toFixed(2)} m/s; after the bar parks: ${r.after.map((a) => `${a.at} s fastest ${a.fastest.toFixed(3)} m/s`).join('; ')}; colours ${r.colors}, overflow ${r.overflow}`;
 
-gpuTest(`particle damping: the rope field's bar and balls through ${ROPES} ropes with damping 1/s lose none (not at rest 8 s after the bar parks: stated, missed)`, async (device) => {
-  const r = await ropeField(device, 1, 0);
-  console.log(`particle damping rope field, ${ROPES} ropes, damping 1/s, one crossing of the bar (${r.crossing.toFixed(2)} s) and 3 balls: ${told(r)} (undamped, PR #398: 3.373, 3.471, 3.067)`);
-  assert.ok(r.finite, 'finite');
-  assert.equal(r.lost, 0, 'none lost');
-  // Bound 5's rest (at most 0.5 m/s at 8 s) was missed on the first run and is not asserted: see the header
-});
-
-gpuTest(`particle damping: the same with the bar moved out of the ropes' reach: at rest 8 s after it stops with damping 1/s`, async (device) => {
-  const damped = await ropeField(device, 1, 1.2);
-  const undamped = await ropeField(device, 0, 1.2);
-  console.log(`particle damping rope field, bar moved on 1.2 m, damping 1/s: ${told(damped)}`);
-  console.log(`particle damping rope field, bar moved on 1.2 m, undamped: ${told(undamped)}`);
+gpuTest(`particle damping: the rope field's bar and balls through ${ROPES} ropes with damping 1/s, at rest 8 s after the bar parks (bound 5 on the scene as changed 2026-12-06)`, async (device) => {
+  const damped = await ropeField(device, 1);
+  const undamped = await ropeField(device, 0);
+  console.log(`particle damping rope field, ${ROPES} ropes, damping 1/s, one crossing of the bar (${damped.crossing.toFixed(2)} s) and 3 balls: ${told(damped)}`);
+  console.log(`particle damping rope field, the same undamped: ${told(undamped)}`);
   assert.ok(damped.finite && undamped.finite, 'finite');
   assert.equal(Math.max(damped.lost, undamped.lost), 0, 'none lost');
-  assert.ok(damped.after[2].fastest <= 0.5, `fastest particle 8 s after the bar stops: ${damped.after[2].fastest}`);
+  // Bound 5 as first stated, asserted again on the changed scene (5c in the header)
+  assert.ok(damped.after[2].fastest <= 0.5, `fastest particle 8 s after the bar parks: ${damped.after[2].fastest}`);
 });

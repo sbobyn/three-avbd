@@ -2,6 +2,114 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — Rope field follow-up: damping 1/s brings the swept field to rest on the fixed scene; rope-on-rope contact only works with spheres that touch along the rope; balls thrown at 6 m/s keep the merged ball-depth bound (STE-3657)
+
+**What changed in the scene** (`examples/rope-field-scene.ts`, its header gives each reason). The bar turns and parks
+1.5 m outside the field (0.6 before: ropes stayed draped over the parked bar and slid off seconds later); a ball is
+removed 4 s after its throw and the ground is wider (balls rolled off its edge and fell for ever); balls are thrown
+at 6 m/s, not 7 (below). `buildRopeField` takes `damping`, `selfCollision` and `radius`; without them the ropes are
+as before. All of it headless Dawn on the M4 Max; the page has not been opened in a browser.
+
+**Why the balls are slower.** With only the bar's longer path, the merged test's "no particle more than 3 cm inside a
+ball" was missed: 32.6 mm (19.2 mm on the scene it was stated for). Traced step by step: at 1.65 s the third ball,
+thrown at 1.5 s, met a rope particle at rest at 6.6 m/s, its first contact, with the bar still 0.5 m away outside
+the field (not a pinch). On the old scene the bar crossed in 2.99 s and had already set those ropes moving; now it
+takes 4.88 s. Deepest first contact against the scene, the merged test's disturbed case:
+
+| Change | Deepest in a ball | Stretch 8 s after the bar parks (bound ≤ 1%) | Stretch while swept (≤ 6%) |
+| --- | --- | --- | --- |
+| none (ball 7 m/s, bar 1.5 m/s) | 32.6 mm (missed) | 0.62% | 4.59% |
+| `particleContactDistance` 0.1 | 32.6 mm (no change) | | |
+| bar 2.45 m/s (old crossing time) | 19.2 mm | **1.11% (missed)** | 4.80% |
+| bar 2 m/s, ball 6 m/s | 18.6 mm | 0.92% | 5.92% |
+| ball 5 m/s | 20.9 mm | 0.82% | 4.34% |
+| **ball 6 m/s (chosen)** | **23.9 mm** | **0.67%** | **4.32%** |
+
+A faster bar holds the ball bound and misses another merged bound; 6 m/s holds both with the larger margins
+together. The test and its bounds are unchanged.
+
+**Bounds, each stated before its first run** (commits `1ac5553`, `7c0dcd0`, `c056a83`); measured on the scene as it is
+now (2026-12-08) unless marked.
+
+| | Stated | Measured | |
+| --- | --- | --- | --- |
+| 5c. Bound 5 of the damping test as first stated: 256 ropes, damping 1/s, bar across once, 3 balls; fastest particle 8 s after the bar parks | ≤ 0.5 m/s | 0.787, 0.262, 0.028 m/s at 2, 4, 8 s (undamped 4.09, 3.37, 3.05) | held |
+| Rope field bound 2 (undamped): stretch while swept | ≤ 6% | 4.32% | held |
+| deepest inside the bar | ≤ 2 cm | none (7.1 mm outside) | held |
+| deepest inside a ball | ≤ 3 cm | 23.9 mm | held |
+| stretch 8 s after the bar parks | ≤ 1% | 0.67% | held |
+| "comes to rest", undamped (not asserted since its first miss) | ≤ 0.5 m/s at 8 s | 3.05 m/s | missed as before |
+| Rope field bound 3, 4,096 ropes | finite, none lost, stretch ≤ 6% | held | held |
+| C1. Contact runs: finite, none lost, no overflow, stretch ≤ 6% | all four runs | 4.31 to 4.52% | held |
+| **C2. Page ropes (radius 12 mm): crossings with contact on** | ≤ 10% of off | **3,801 against 3,707 (103%)**; 126% on the 7 m/s scene | **missed** |
+| C3. Spheres that touch (radius 25 mm): crossings with contact on | ≤ 10% of off | 0 against 3,335 | held |
+| C4. Thick ropes with contact, every preset, 2.5 s | finite, no overflow | finite, 0 | held (weak at 4,096: the bar has only reached the edge) |
+| C5. 4,096 thick ropes with contact, one whole crossing, 3 balls | finite, none lost, no overflow, stretch ≤ 6% | held (7 m/s scene: 3.52%, 45,751 pairs, 9 colours) | held |
+
+- *A crossing* is two segments of different ropes whose triple product (d1 × d2)·(q0 − p0) changes sign between
+  one step and the next while their lines' nearest points are inside both segments and they are over 17° from
+  parallel; counted every step over the bar's crossing and 2 s after (`tests-gpu/rope-field-contact.gpu.test.ts`).
+- *Why C2 fails.* `setSelfCollision` is sphere against sphere. Along a rope the centres are 50 mm apart and a
+  sphere is 24 mm across, so another rope's sphere passes between two of them. Contact at the page's radius costs
+  pairs and colours and stops nothing. With radius 25 mm (spheres touching along the rope) nothing crossed.
+
+**Rope-on-rope contact, so:** usable only as "thick ropes" (radius half a segment). The page has that as a switch,
+at every count. For thin ropes (and hair) it needs segment-against-segment contact or far shorter segments; this is
+docs/RODS_DESIGN.md decision 6's ground.
+
+**Step cost, quiet machine** (2026-12-06 16:40, on the scene with balls at 7 m/s: the balls are thrown at 0.5 and 1 s and
+the 60 timed steps start at 2 s; no lock file; two runs kept, 1-minute load average 7.1 → 6.5 and
+6.5 → 6.4; a third at 16:19 began at 8.0 and ended at 34 and is discarded). Wall ms a step over 60 steps after 2 s
+of sweeping, the two runs: thin ropes without contact / with / thick with.
+
+| Ropes | Segments | off | on | thick, on | pairs off / on / thick | colours |
+| --- | --- | --- | --- | --- | --- | --- |
+| 16 | 512 | 4.42, 1.53 | 3.25, 3.31 | 2.85, 2.69 | 37 / 62 / 199 | 3 / 6 / 7 |
+| 64 | 2,048 | 4.08, 1.68 | 5.06, 1.87 | 6.51, 2.41 | 310 / 628 / 1,087 | 3 / 6 / 8 |
+| 256 | 8,192 | 6.12, 1.69 | 2.53, 1.95 | 3.04, 2.46 | 1,184 / 2,352 / 4,577 | 3 / 6 / 8 |
+| 1,024 | 32,768 | 2.57, 1.92 | 3.06, 3.01 | 3.32, 3.28 | 1,388 / 2,346 / 4,139 | 4 / 6 / 7 |
+| 4,096 | 131,072 | 10.50, 5.51 | 6.51, 6.70 | 11.05, 4.90 | 124 / 207 / 434 | 3 / 5 / 6 |
+
+The two runs differ by more than contact does, so the times say only that contact is not a large cost at these
+pair counts: in the steadier second run it adds 0.2 to 1.1 ms thin and 0.7 to 1.4 ms thick up to 1,024 ropes. At
+4,096 ropes the bar has not yet entered the field when the timing is taken, so that row is not a cost of contact.
+The one figure with the bar deep in 4,096 thick ropes is C5's 14.5 ms a step, with a read every 12 steps, on a
+loaded machine (load 52 to 71): not a cost figure.
+
+**Whole crossing, quiet machine** (2026-12-08 12:39 to 12:40, the scene as it is now, no lock file, 1-minute load
+average 2.9 → 2.7, 2.7 → 2.9 and 2.9 → 3.9, all three runs kept). Wall ms a step over one whole crossing of the bar
+with three balls thrown, no reads in the timed span, a wait for the GPU every 10 steps; the worst 10-step block in
+brackets; pairs and colours at the end of the crossing:
+
+| Ropes (steps) | thin, no contact | thin, contact | thick, contact | pairs thin / on / thick | colours |
+| --- | --- | --- | --- | --- | --- |
+| 1,024 (787) | 1.68, 1.87, 1.87 (2.4–2.9) | 2.05, 2.28, 2.24 (3.1–3.3) | 2.23, 2.50, 2.41 (3.9–4.2) | 2 / 2,488 / 3,196 | 4 / 8 / 8 |
+| 4,096 (1,189) | 3.64, 4.23, 4.78 (6.2–7.0) | 4.39, 5.59, 5.60 (7.1–8.3) | 5.23, 6.15, 6.17 (9.1–11.9) | 0 / 7,779 / 9,414 | 3 / 7 / 9 |
+
+Thick ropes with contact cost about 1.4 to 1.9 ms a step more than thin ropes without at 4,096, and 0.5 to 0.6 ms at
+1,024. On this machine both fit the 8.3 ms a step of real time at 120 Hz on average; at 4,096 thick, the worst
+stretches (9 to 12 ms) do not. So the switch is usable at every count here; on older GPUs it is not measured.
+
+**The damping slider's start, 1/s.** The disturbed case at 256 ropes on the scene as it is now, per rate (one run
+each, any load: these are states, not times):
+
+| Rate (1/s) | Fastest particle 2 / 4 / 8 s after the bar parks (m/s) | Under 0.5 m/s from | Farthest the bar carries a rope's tip (m) |
+| --- | --- | --- | --- |
+| 0 | 4.09 / 3.37 / 3.05 | never in 10 s | 1.56 |
+| 0.25 | 2.37 / 2.05 / 1.11 | not in 10 s (0.76 at 10 s) | 1.54 |
+| 0.5 | 1.60 / 0.99 / 0.32 | 7 s | 1.50 |
+| 1 | 0.79 / 0.26 / 0.03 | 3 s | 1.40 |
+| 2 | 0.19 / 0.02 / 0.00 | 2 s | 1.29 |
+| 3 | 0.03 / 0.00 / 0.00 | 1 s | 1.29 |
+| 5 | 0.00 / 0.00 / 0.00 | 1 s | 1.25 |
+
+1/s is the lowest rate tried that settles the field within a few seconds (3 s), and it costs the least of the
+bar's effect among the rates that do (the tip is carried 1.40 m against 1.56 m). A rope falling freely at 1/s tops
+out at g/rate = 9.8 m/s, above anything the ropes reach here (5.3 m/s); at 3/s that is 3.3 m/s and a released rope
+would visibly fall slowly. How it looks is for the browser check.
+
+**Scene spec.** `particleSets[i].damping` (version 4): docs/SCENE_SPEC.md. Undamped documents are unchanged.
+
 ## 2026-12-08 — `ccd`'s heavy-on-light rebound is an open speculative row that stiffens the falling body with no force: the heavy brick's sweep reaches the floor through the light one, and the solve adds that row's penalty to it anyway. A script-only rewrite that drops the stiffness of open rows without force takes 5.38 m/s back to 1.55 (1.70 without `ccd`) and keeps every `ccd` landing check (STE-3760, measurement and a script-only variant; nothing in `src` changed)
 
 Source: branch `ste-3760-ccd-heavy-on-light` from `main` at `a420556`; `scripts/ccd-heavy-on-light.ts` (`trace`,

@@ -3882,8 +3882,10 @@ world.update(frameSeconds);
   not damped. The setter follows `set.friction`: checked as `addParticles` checks it, a throw changes nothing, it
   throws on a removed set, and it applies from the next step. A removed set's slots go back to the default
   record. Throws with a custom solve module (as body damping refuses). The snapshot fingerprint holds a rate above
-  0 (an undamped set's line is unchanged, so older snapshots restore as before). Limits: `World.describe` reports
-  a damped set as a gap (no scene spec field yet); the CPU reference has no velocity damping for bodies or
+  0 (an undamped set's line is unchanged, so older snapshots restore as before). Since 2026-12-06 (branch
+  `ste-3657-rope-field-damping` from `main` at `fc6daf3`) the scene spec holds it: `World.describe` writes
+  `particleSets[i].damping` (version 4) and `World.load` restores it ([SCENE_SPEC](SCENE_SPEC.md), "A particle
+  set's damping"); before that describe reported a damped set as a gap. Limits: the CPU reference has no velocity damping for bodies or
   particles, so there is no reference comparison; one rate a set, not per particle.
   `tests-gpu/particle-damping.gpu.test.ts`, M4 Max only: a free particle's speed within 0.004% of `2·exp(-t)` at
   dt 1/60 and 1/240; a 16-segment pendulum rope's swing energy at rate 0.5/s over the same rope undamped is 0.371,
