@@ -89,6 +89,12 @@
 //   s240to120   settle at dt 1/240, throw and catch at 1/120, aimed at its own centroid (a240's)
 // Predictions (2026-12-08, before its first run):
 //   S1 The shape decides: s120to240 stays over 0.01 m clear of the pole; s240to120 touches it.
+// Outcome of `swap` (2026-12-08, first run): S1 held. s120to240 stays 0.0178 m clear (frame 140, 1.90 m/s); s240to120
+//   touches, -0.0008 m (frame 142, segment 4, 1.07 m/s). The catch's step size moves the closest point by 3.6 mm on the
+//   1/120 shape (0.0214 at 1/120, 0.0178 at 1/240) and by 24.6 mm on the 1/240 shape (-0.0254 at 1/240, -0.0008 at
+//   1/120), but does not decide whether the ball touches.
+// Outcomes: docs/FINDINGS.md 2026-12-08 "Why the ball thrown at the flag reaches the pole at dt 1/240". Predictions stay
+// as written.
 
 import { at, BALL, buildFlagPole, CLOTH, FLAG, POLE, SEGMENTS, TOP_SEGMENT, WORLD } from '../examples/flag-pole-scene.ts';
 import { type Body, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
