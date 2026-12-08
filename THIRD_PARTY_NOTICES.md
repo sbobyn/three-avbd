@@ -365,3 +365,31 @@ https://github.com/dimforge/rapier — Apache-2.0. The library runtime does not 
    limitations under the License.
 
 ```
+
+## NeDO-Web-Sim mesh generators
+
+`examples/nedo-web-sim-meshes.ts` ports three procedural mesh generators (`createClothGrid`,
+`createTetBox`, `createTetSphere`, `src/core/mesh/primitives.ts`) from NeDO-Web-Sim
+<https://github.com/scottstts/NeDO-Web-Sim> at tag v0.3.0 (commit
+`444eb5381fad94e91637a2be6efe8b451920290c`), so that the benchmark example pages can build the
+same meshes. Changes are listed in that file's header. Apache License, Version 2.0 (the full text
+is under "Rapier comparison harness" above). The library runtime does not include it. Their
+NOTICE file:
+
+```
+nedo-web-sim
+Licensed under the Apache License, Version 2.0.
+
+This product includes software algorithms and pretrained weights derived from:
+
+1. Neural Deformable Optimizer (NeDO)
+   Authors: Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen
+   Source: https://github.com/zhojyu/nedo (commit df8f8945dabcc45cb35e5b664cddb71f00b40c61)
+   Checkpoint: checkpoints/2026-12-05.pt (SHA-256: 2be06733c735120e89ad008b1a79e216290a3026db9b83d5cb6389e06b3c498f)
+   License: Apache License, Version 2.0
+
+2. Newton Physics Engine (Divide and Truncate / DAT & separating-plane collision utilities)
+   Copyright (c) 2025-2026 The Newton Developers
+   Source: https://github.com/newton-physics/newton
+   License: Apache License, Version 2.0
+```
