@@ -1,19 +1,21 @@
 // NeDO-Web-Sim's benchmark scenes on our side (STE-3774): their meshes (nedo-web-sim-meshes.ts, ported from
 // https://github.com/scottstts/NeDO-Web-Sim v0.3.0, Apache-2.0) and their parameters, run by this library's solver.
-// What is theirs and what differs is in each scene's module (nedo-web-sim-ball-scene.ts); this file draws the scene,
+// What is theirs and what differs is in each scene's module (nedo-web-sim-ball-scene.ts, nedo-web-sim-cloth-scene.ts); this file draws the scene,
 // steps it in real time (at most five 1/300 s steps a frame: a slower frame runs it in slow motion) and shows the
 // frame time. ?scene= picks the scene. Restart rebuilds the World (the old one and its meshes are destroyed first).
 // Their solver is not here: this is our half of a same-scene benchmark, not a side-by-side.
 //
 // Not yet checked in a browser: no browser, screenshot or dev server may run on the development machine, so this page
-// is checked by typecheck, the build and headless Dawn only (the scene in tests-gpu/nedo-web-sim-ball.gpu.test.ts and
-// scripts/nedo-web-sim-ball.ts). Look first at: whether the ball is a closed round surface; whether it lands 0.2 s
-// in, squashes and bounces without turning inside out; the frame time against the 1/60 s a frame needs.
+// is checked by typecheck, the build and headless Dawn only (the scenes in tests-gpu/nedo-web-sim-ball.gpu.test.ts,
+// tests-gpu/nedo-web-sim-cloth.gpu.test.ts and the scripts). Look first at: whether the ball is a closed round surface;
+// whether it lands 0.2 s in, squashes and bounces without turning inside out; whether the cloth hangs from its two
+// corners and folds onto the floor without tearing or holes; the frame time against the 1/60 s a frame needs.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, recommendedLimits, TetMesh, World } from '../src/lib/index.ts';
+import { BodyMesh, ClothMesh, recommendedLimits, TetMesh, World, type WorldOptions } from '../src/lib/index.ts';
 import * as ball from './nedo-web-sim-ball-scene.ts';
+import * as cloth from './nedo-web-sim-cloth-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -45,7 +47,7 @@ interface SceneDef {
   caption: string;
   camera: { target: [number, number, number]; position: [number, number, number] };
   build: (world: World, material: (o: THREE.MeshStandardNodeMaterialParameters) => THREE.MeshStandardNodeMaterial) => Pick<SceneRun, 'meshes' | 'state' | 'read'>;
-  worldOptions: () => ReturnType<typeof ball.worldOptions>;
+  worldOptions: () => Omit<WorldOptions, 'renderer' | 'device'>;
 }
 
 const SCENES: Record<string, SceneDef> = {
@@ -68,6 +70,29 @@ const SCENES: Record<string, SceneDef> = {
     },
   },
 };
+
+const clothScene = (arm: cloth.Arm): SceneDef => ({
+  label: arm === 'off' ? '10K hanging cloth' : '10K hanging cloth, self-collision',
+  caption: `Their 10K cloth benchmark: a 1.2 m sheet, ${fmt(cloth.GRID.vertexCount)} vertices and ${fmt(cloth.GRID.triangleCount)} triangles (their generator), pinned at two corners of one edge, cotton (0.2 kg/m², damping ${cloth.THEIRS.dampingRate} /s). `
+    + `Their membrane and dihedral bending are springs of ${cloth.CALIBRATED.stretch} N/m and Bergou bending of ${cloth.CALIBRATED.bending.toExponential(2)} N·m here, fitted by scripts/nedo-web-sim-cloth-calibrate.ts (in-plane Poisson ratio 1/3 against their 0.5). `
+    + (arm === 'off' ? `No self-contact; ${1e3 * cloth.ARMS.off.thickness} mm particle spheres against the floor (a box). ` : `Vertex-against-vertex self-collision of ${1e3 * cloth.ARMS.on.thickness} mm spheres (theirs: vertex–triangle and edge–edge). `)
+    + `${Math.round(1 / cloth.WORLD.dt)} Hz, ${cloth.WORLD.iterations} iterations as theirs. Measured headless on an M4 Max only.`,
+  camera: { target: [0, 0.35, 0], position: [1.6, 1.0, 1.9] },
+  worldOptions: () => cloth.worldOptions(),
+  build(world, material) {
+    const built = cloth.buildCloth(world, arm);
+    const ground = new BodyMesh(world, { bodies: [built.ground], material: material({ color: 0xd8d0c2, roughness: 0.85 }) });
+    const sheet = new ClothMesh(world, built.cloth, { material: material({ color: 0x3d6fc8, roughness: 0.7 }) });
+    let read: cloth.ClothState | null = null;
+    return {
+      meshes: [ground, sheet],
+      read: async () => { await world.read(); read = cloth.clothState(built.cloth, cloth.ARMS[arm].thickness); },
+      state: () => read ? `lowest point ${(1e3 * read.low).toFixed(0)} mm up, largest edge strain ${(100 * read.maxStrain).toFixed(1)}%, pinned corners off by ${(1e3 * read.pinDrift).toFixed(2)} mm` : '…',
+    };
+  },
+});
+SCENES.cloth = clothScene('off');
+SCENES['cloth-self'] = clothScene('on');
 
 try {
   requireWebGpu();
