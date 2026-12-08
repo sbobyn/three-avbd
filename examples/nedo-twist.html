@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Twisting cloth · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Twisting cloth</h1>
+      <p>A square sheet held by its top and bottom rows. Each held row turns about the vertical axis, the two in
+      opposite senses, 3 turns each at 60° a second (18 s, 6 turns between the ends), then stops. There is no
+      gravity. Scene after NeDO's example (<a href="https://github.com/zhojyu/nedo">github.com/zhojyu/nedo</a>,
+      Apache-2.0), rebuilt from its published parameters and run by this library's solver; no code or assets of
+      theirs are used.</p>
+      <p><b>Limit: the cloth passes through itself.</b> This library's cloth
+      self-contact is between particle spheres only, vertex against vertex: no vertex against triangle, no edge
+      against edge. Measured headless on an M4 Max (docs/FINDINGS.md, "NeDO twisting cloth"): with self-collision
+      on, the sheet winds into a rope 14 cm across and none of its edges pierces its own triangles for the first two
+      of the six turns; by then its edges are stretched to three times their length, the spheres no longer cover
+      it, and layers go through each other (4,571 edges through triangles at the end). With self-collision off, a
+      cloth's default, it passes through itself within half a turn and never winds up. The status line counts the
+      crossings every two seconds.</p>
+      <div class="row" id="presets" role="group" aria-label="Sheets"></div>
+      <div class="row"><button type="button" id="again" disabled>Run again</button> <button type="button" id="self" disabled aria-pressed="true">Self-collision: on</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption">The sheet is a 1 m, 41 × 41 particle <code>World.addCloth</code> with
+      <code>selfCollision</code>; its two rows are pinned to kinematic targets that the page turns. Against NeDO's
+      values: the same twist, density (0.4 kg/m²) and friction (0.2); their sheet's size and vertex count are not
+      published; particles of 12.5 mm radius against a 1.5 mm contact radius, so the rope is thicker; a spring on
+      each edge (50 N/m) in place of their membrane; 240 Hz against 600 Hz, 10 iterations as theirs (600 Hz, 20
+      iterations or a stiffer cloth did not keep the layers apart). Four steps a frame took 30 to 85 ms there for
+      one sheet with other work on the GPU, so the page may run slower than real time: the status line shows the
+      speed. The count every two seconds is done on the CPU and shows as a hitch.</p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/nedo-twist.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./nedo-twist.ts"></script>
+  </body>
+</html>
