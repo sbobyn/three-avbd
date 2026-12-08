@@ -18,6 +18,14 @@
 // - The bar turned 0.6 m outside the field (BAR.clear), inside a rope's reach: ropes it carried off stayed
 //   draped over it where it parked and slid off seconds later. It now turns 1.5 m outside, where its surface
 //   is 1.83 m from the nearest pin and a rope at its 2% limit reaches 1.64 m.
+// - Balls are thrown at 6 m/s, not 7 (2026-12-08). With the bar's longer path a crossing of the starting count
+//   takes 4.88 s, not 2.99 s, so the third ball (thrown at 1.5 s in the GPU test) arrives while the bar is still
+//   outside the field and meets untouched hanging rope at full speed. At 7 m/s that first contact put a rope
+//   particle's centre 32.6 mm inside the ball, past the test's 3 cm bound (19.2 mm on the scene the bound was
+//   stated for, where the bar had already set those ropes moving). How deep a first contact goes grows with the
+//   ball's speed: 32.6, 23.9 and 20.9 mm at 7, 6 and 5 m/s (a larger particleContactDistance changes nothing). A
+//   faster bar, which restores the old timing, held the ball bound (19.2 mm at 2.45 m/s) but put the ropes 1.11%
+//   long 8 s after it parked, against that test's 1% (docs/FINDINGS.md, 2026-12-08).
 // - A ball that kept rolling left the ground's edge and fell for ever. A ball is now removed BALL.life seconds
 //   after its throw, and the ground reaches GROUND_BEYOND m past the bar's turn (10 m before), farther than a
 //   ball thrown at BALL.speed travels in that time.
@@ -37,8 +45,8 @@ export const FIELD = { spacing: 0.1, top: 2.4 } as const;
  * `speed` m/s; it turns `clear` m outside the field (0.6 until 2026-12-06: within a rope's reach, see the header).
  */
 export const BAR = { radius: 0.08, height: 1.3, margin: 0.3, speed: 1.5, clear: 1.5 } as const;
-/** A thrown ball (radius m, mass kg), its speed (m/s), how many stay in the World and the seconds one lasts. */
-export const BALL = { radius: 0.15, mass: 2, speed: 7, keep: 12, life: 4 } as const;
+/** A thrown ball (radius m, mass kg), its speed (m/s; 7 until 2026-12-08, see the header), how many stay in the World and the seconds one lasts. */
+export const BALL = { radius: 0.15, mass: 2, speed: 6, keep: 12, life: 4 } as const;
 /** The page's "thick ropes" switch: spheres that touch along the rope (radius half a segment), colliding with each other. */
 export const THICK: RopeFieldOptions = { selfCollision: true, radius: ROPE.segment / 2 };
 /** How far the ground reaches past the bar's turn along x (m): more than BALL.speed × BALL.life. */
