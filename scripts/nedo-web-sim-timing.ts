@@ -23,11 +23,14 @@ export function quantile(xs: readonly number[], q: number): number {
   return s[Math.min(s.length - 1, Math.max(0, Math.ceil(q * s.length) - 1))];
 }
 
-/** Other node processes that use the GPU (tests, benches, scripts), by script name. */
+/**
+ * Other node processes that use the GPU (tests, benches, scripts), by script name. This script's siblings
+ * (scripts/nedo-web-sim-*) are left out: they wait for the same lock, and counting each other they would wait forever.
+ */
 export function otherGpuWork(self: string): string[] {
   try {
     return execSync('ps -axo pid=,command=', { encoding: 'utf8' }).split('\n')
-      .filter((l) => /node( |$)/.test(l) && /gpu\.test|bench[23]d|scripts\/|vitest|playwright/.test(l) && !l.includes(self) && !l.includes(String(process.pid)))
+      .filter((l) => /node( |$)/.test(l) && /gpu\.test|bench[23]d|scripts\/|vitest|playwright/.test(l) && !l.includes(self) && !/scripts\/nedo-web-sim-/.test(l) && !l.startsWith(`${process.pid} `) && !l.includes(` ${process.pid} `))
       .map((l) => (l.match(/[\w.-]+\.ts\b/g) ?? []).slice(0, 2).join(' ')).filter(Boolean);
   } catch {
     return [];
