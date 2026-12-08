@@ -5,7 +5,7 @@
 // and every bound stay as they are. Headless Dawn on the M4 Max only; nothing here says anything about an M1 or a GTX
 // 1080. No timings. Nothing is rendered.
 //
-//   node --experimental-transform-types --no-warnings scripts/flag-pole-ball.ts [trace]
+//   node --experimental-transform-types --no-warnings scripts/flag-pole-ball.ts [trace | swap]
 //
 // Every arm runs the test's `run(device, 'flag')` loop: the scene's World (WORLD, 'serial', 10 iterations) at the arm's
 // dt, 120 frames of world.update(1/60) to settle, then a ball thrown from 3 m in front (+z) of its aim point, which by
@@ -75,6 +75,20 @@
 //      faster than a120's by over 0.5 m/s.
 //   T2 a240's ball has fewer particles within reach in the frame before its least gap than a120's (less cloth
 //      between it and the pole).
+// Outcomes of `trace` (2026-12-08, first run):
+//   T1 held: within 5 cm of the pole first at frame 140 in both; a240's ball at 4.50 m/s, a120's at 2.48. In its first
+//      frame in the cloth a120's ball goes from 9.07 to 6.61 m/s (6 then 39 particles in reach), a240's from 9.07 to
+//      8.93 (18 in reach), then 7.02, 4.50, 1.76.
+//   T2 MISSED: a240 has more in reach in the frame before its least gap (34 against 28).
+//   Also read: a240's ball passes beside the pole, not in front of it (its centre at x -0.147, z down to 0.056 by frame
+//   151): it grazes the top segment's side, deepest -0.0254 m at frame 141, clear again by frame 145.
+//
+// Part `swap` (added 2026-12-08 after `trace`, before its own run): which of the flag's settled shape and the step
+// size during the catch decides it. World.dt is changed just before the throw (the solver's state carries over).
+//   s120to240   settle at dt 1/120, throw and catch at 1/240, aimed at its own centroid (a120's)
+//   s240to120   settle at dt 1/240, throw and catch at 1/120, aimed at its own centroid (a240's)
+// Predictions (2026-12-08, before its first run):
+//   S1 The shape decides: s120to240 stays over 0.01 m clear of the pole; s240to120 touches it.
 
 import { at, BALL, buildFlagPole, CLOTH, FLAG, POLE, SEGMENTS, TOP_SEGMENT, WORLD } from '../examples/flag-pole-scene.ts';
 import { type Body, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -172,8 +186,8 @@ function buildChanged(world: World, change: { noFlag?: boolean; poleFixed?: bool
   };
 }
 
-interface Arm { dt: number; aim?: 'a120' | 'a240'; change?: { noFlag?: boolean; poleFixed?: boolean }; world?: Partial<WorldOptions> }
-const TRACE = process.argv[2] === 'trace';
+interface Arm { dt: number; throwDt?: number; aim?: 'a120' | 'a240'; change?: { noFlag?: boolean; poleFixed?: boolean }; world?: Partial<WorldOptions> }
+const TRACE = process.argv[2] === 'trace', SWAP = process.argv[2] === 'swap';
 const ALL_ARMS: [string, Arm][] = [
   ['a120', { dt: 1 / 120 }],
   ['a240', { dt: 1 / 240 }],
@@ -184,7 +198,8 @@ const ALL_ARMS: [string, Arm][] = [
   ['polefixed240', { dt: 1 / 240, aim: 'a240', change: { poleFixed: true } }],
   ['ccd240', { dt: 1 / 240, world: { ccd: true } }],
 ];
-const ARMS = TRACE ? ALL_ARMS.slice(0, 2) : ALL_ARMS;
+const SWAP_ARMS: [string, Arm][] = [['s120to240', { dt: 1 / 120, throwDt: 1 / 240 }], ['s240to120', { dt: 1 / 240, throwDt: 1 / 120 }]];
+const ARMS = TRACE ? ALL_ARMS.slice(0, 2) : SWAP ? SWAP_ARMS : ALL_ARMS;
 const centroids: Record<string, Vec3> = {};
 const f = (v: number, d = 4) => v.toFixed(d);
 
@@ -200,6 +215,7 @@ for (const [name, arm] of ARMS) {
       const c = scene.flag ? centroid(scene.flag.positions) : null;
       if (c) centroids[name] = c;
       to = arm.aim ? centroids[arm.aim] : c!;
+      if (arm.throwDt) world.dt = arm.throwDt;
       from = [to[0], to[1], to[2] + 3];
       ball = scene.throwBall(from, to);
       if (!ball) throw new Error('no ball');
