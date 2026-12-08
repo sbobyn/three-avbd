@@ -404,6 +404,28 @@
 //     (4k), showcase-scale). "No more WORSE than 3 mm's 4": held at both; "no fewer BETTER than 2": MISSED at 2 mm. The
 //     single-run Pyramid: 25.3 mm at 2 mm; at 1 mm slot 113 is thrown 204 mm.
 
+//
+// Added 2026-12-06 (STE-3760, the landing itself: docs/FINDINGS.md "Deep landings between moving bodies"), before
+// `brick8` ran; `ccdDynamic` (src/avbd3d/gpu/wgsl-ccd-dynamic.ts, opt-in beside `ccd`) had by then run its tests only:
+//   brick8     brick6's 20 runs (run 0 as built, runs 1-19 with one brick built 10 µm along x; thrown: a brick over
+//              40 mm from its built place, horizontally, at step 900) with the landing covered. Rules: the default;
+//              stickByForce; stickByForce with ccd at 4.8 m/s (`ccd: true`'s speed at 1/60) and no ccdDynamic;
+//              stickByForce with ccd at 4.8, 2 and 1 m/s and ccdDynamic; and ccdDynamic with ccd at 4.8 and 1 m/s
+//              without stickByForce. Also per rule: the largest move of any brick in any run, and the bricks over
+//              10 mm summed over the 20 runs.
+//              Predicted. The default 0 of 20 and stickByForce 14 of 20, as brick6 (the GPU repeats itself; 90%).
+//              stickByForce with ccd alone: at least 8 of 20 (ccd does not cover two bricks; 75%). With ccdDynamic
+//              at 4.8 m/s: at most 4 of 20 (rows 1-3 arrive at 2.6-4.5 m/s, under the speed, and keep up to 75 mm
+//              of phase; 60%). At 2 m/s: at most 1 of 20 (60%). At 1 m/s: 0 of 20, the pass for "matches the
+//              default" (55%), and its largest move under the default's 28 mm (50%). ccdDynamic without
+//              stickByForce: 0 of 20 at both speeds (80%).
+//
+// `brick8` outcome (2026-12-06, GPU, load 32-59). Every prediction held. Runs of 20 with a thrown brick, the largest
+// move, and bricks over 10 mm summed over the runs: default 0, 28 mm, 653; stickByForce 14, 2,508 mm, 588;
+// stickByForce with ccd 4.8 m/s alone 13, 3,146 mm, 575; stickByForce with ccdDynamic at 4.8 m/s 0, 33 mm, 569; at
+// 2 m/s 0, 22 mm, 726; at 1 m/s 0, 24 mm, 406; ccdDynamic without stickByForce at 4.8 m/s 0, 26 mm, 526; at 1 m/s 0,
+// 27 mm, 397. With the landing covered stickByForce matches the default's 0 of 20.
+
 import { buildCompounds, PAGE_OPTIONS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
@@ -937,17 +959,23 @@ if (want('push2')) {
 
 // ---- thrown runs of 20 by rule (stated in the header before its run) --------------------------------------------------------
 
-if (want('brick6') || want('brick7')) {
+if (want('brick6') || want('brick7') || parts.includes('brick8')) {
+  const rules8: [string, object, object?][] = [
+    ['default', {}], ['stickByForce', { stickByForce: true }], ['stickByForce, ccd 4.8 m/s', { stickByForce: true }, { ccdMinSpeed: 4.8 }],
+    ...[4.8, 2, 1].map((v): [string, object, object] => [`stickByForce, ccd ${v} m/s, ccdDynamic`, { stickByForce: true, ccdDynamic: true }, { ccdMinSpeed: v }]),
+    ...[4.8, 1].map((v): [string, object, object] => [`ccd ${v} m/s, ccdDynamic`, { ccdDynamic: true }, { ccdMinSpeed: v }]),
+  ];
   const rules6: [string, object][] = [['default', {}], ['stickByForce', { stickByForce: true }], ...[10, 5, 3, 2, 1, 0.5].map((x): [string, object] => [`limit ${x} mm`, { stickByForce: true, stickSlipLimit: x / 1000 }])];
   const rules7: [string, object][] = [...[50, 20, 10, 5, 2].map((x): [string, object] => [`depth limit ${x} mm`, { stickByForce: true, stickDepthLimit: x / 1000 }]), ['depth limit 5 mm, slip limit 3 mm', { stickByForce: true, stickDepthLimit: 0.005, stickSlipLimit: 0.003 }]];
-  const rules = [...(want('brick6') ? rules6 : []), ...(want('brick7') ? rules7 : [])];
+  const rules: [string, object, object?][] = [...(want('brick6') ? rules6 : []), ...(want('brick7') ? rules7 : []), ...(parts.includes('brick8') ? rules8 : [])];
   if (want('brick7') && !('stickDepthLimit' in new Solver())) { console.log('brick7: stickDepthLimit was withdrawn (header); it exists in commit 3689220 only'); process.exit(0); }
   const opts = pyramidScene.options ?? {};
   const own = typeof pyramidScene.params === 'function' ? pyramidScene.params(opts) : pyramidScene.params;
   const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}) };
   console.log(`\n### brick6, brick7: the Pyramid, 20 runs a rule, largest horizontal move from built at step 900 (mm) (${load()})`);
-  for (const [name, ruleOpts] of rules) {
+  for (const [name, ruleOpts, ruleParams] of rules) {
     const most: number[] = [];
+    let over10 = 0;
     for (let k = 0; k < 20; k++) {
       const ref = new Solver();
       pyramidScene.build(ref, opts);
@@ -956,12 +984,13 @@ if (want('brick6') || want('brick7')) {
       const solver = new GpuSolver3D(gpu, ref, { bodyCapacity: ref.bodies.length + 16, capacity: pyramidScene.capacity?.(opts), ...ruleOpts });
       const read = async () => { await gpu.queue.onSubmittedWorkDone(); return new Float32Array(await solver.readBodies()); };
       const built = await read();
-      for (let step = 1; step <= 900; step++) { Object.assign(solver.params, params, { up: REF_UP }); solver.step(); if (step % 50 === 0) await gpu.queue.onSubmittedWorkDone(); }
+      for (let step = 1; step <= 900; step++) { Object.assign(solver.params, params, ruleParams ?? {}, { up: REF_UP }); solver.step(); if (step % 50 === 0) await gpu.queue.onSubmittedWorkDone(); }
       const end = await read();
       solver.destroy();
       most.push(Math.max(...ref.bodies.map((b, i) => (b.mass > 0 ? fromBuilt(end, built, i) : 0))));
+      over10 += ref.bodies.filter((b, i) => b.mass > 0 && fromBuilt(end, built, i) > 0.01).length;
     }
-    console.log(`  ${name}: thrown (a brick over 40 mm) in ${most.filter((x) => x > 0.04).length} of 20; largest per run: ${most.map((x) => f(x * 1000, 0)).join(' ')}`);
+    console.log(`  ${name}: thrown (a brick over 40 mm) in ${most.filter((x) => x > 0.04).length} of 20; largest per run: ${most.map((x) => f(x * 1000, 0)).join(' ')}${parts.includes('brick8') ? `; bricks over 10 mm, all runs: ${over10}` : ''}`);
   }
 }
 

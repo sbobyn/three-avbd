@@ -100,19 +100,19 @@ async function scenario(options: object, worldOptions: object = {}) {
 
 // The same log's fingerprint on origin/main (967ed50), before any change of this work (pinned there by
 // tests/cloth-strain-limit.test.ts on the D3-2 follow-up branch; the scenario is copied unchanged).
-const MAIN = '2c18c7aceb9995d1f118408119b75b7a93bf33fd0ee188a15de2a44b847eeb65'; // until 2026-12-06 (STE-3768, adjacency sort): 8e183eb633e5b3117514ff8f6bb14634d28c79d5749965966fb3ebcc7c6b9432
+const MAIN = '0f72eeea71c9c5a452473de1578fe34bc16f664e5c886b78201191138377cdad'; // until 2026-12-08 (STE-3768, pending colour search): 2c18c7aceb9995d1f118408119b75b7a93bf33fd0ee188a15de2a44b847eeb65 // until 2026-12-06 (STE-3768, adjacency sort): 8e183eb633e5b3117514ff8f6bb14634d28c79d5749965966fb3ebcc7c6b9432
 
 // 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. MAIN is now the
 // scenario's fingerprint with their opt-outs (OPT_OUT, asserted below to reproduce it exactly); DEFAULT is the default
 // World's, whose solve and particle modules hold the guard's lines.
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
-const DEFAULT = '1036c9da14f700ea1dcb34286f0d35b73955499d6598565c516fe0907c8a3d56'; // until 2026-12-06 (STE-3768, adjacency sort): 33216a85a9bee9461e9ee69cc5d7e769f7797147505d165f50d0c0dda6c10fde
+const DEFAULT = '9fb0f00cc91a2e6b4f42b33764a0ec05656e6f1efe33d68d51edc47f7db820ca'; // until 2026-12-08 (STE-3768, pending colour search): 1036c9da14f700ea1dcb34286f0d35b73955499d6598565c516fe0907c8a3d56 // until 2026-12-06 (STE-3768, adjacency sort): 33216a85a9bee9461e9ee69cc5d7e769f7797147505d165f50d0c0dda6c10fde
 
 // 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The pins
 // above are now those of its opt-out (HOLD, asserted to reproduce them exactly); REWIND is the default World's, whose
 // guard also rewinds colours and contacts.
 const HOLD = { contactOverflowGuard: 'hold' } as const;
-const REWIND = '55821fa5757de78594cac42203c51cccf55ed4ccd5b3ae945de0d77a33415559'; // until 2026-12-06 (STE-3768, adjacency sort): ce8fda391986b504c089112614ad15cbb93a54d8f1232327cf25ea9c88885d80
+const REWIND = '88828f93f64f2bc0376121b2443a33c6aca0d91840aaafc1640ba5cc2decb468'; // until 2026-12-08 (STE-3768, pending colour search): 55821fa5757de78594cac42203c51cccf55ed4ccd5b3ae945de0d77a33415559 // until 2026-12-06 (STE-3768, adjacency sort): ce8fda391986b504c089112614ad15cbb93a54d8f1232327cf25ea9c88885d80
 
 test('bending is a variant: the default modules hold none of it; the rewrites apply once to every module and compose', () => {
   const marks = ['fn bendS(', 'T_BEND', 'endpoints4'];
