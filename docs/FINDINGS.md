@@ -2,6 +2,83 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — `ccd`'s heavy-on-light rebound is an open speculative row that stiffens the falling body with no force: the heavy brick's sweep reaches the floor through the light one, and the solve adds that row's penalty to it anyway. A script-only rewrite that drops the stiffness of open rows without force takes 5.38 m/s back to 1.55 (1.70 without `ccd`) and keeps every `ccd` landing check (STE-3760, measurement and a script-only variant; nothing in `src` changed)
+
+Source: branch `ste-3760-ccd-heavy-on-light` from `main` at `a420556`; `scripts/ccd-heavy-on-light.ts` (`trace`,
+`trace2`, `variants`, `common`), predictions committed before each run. Headless Dawn on the M4 Max only, at load
+83–168 with other workers' jobs (counts, depths and speeds; no timings); nothing about an M1 or a GTX 1080.
+
+**The case.** As `scripts/dynamic-landings.ts energy` (2026-12-06): a light brick B (1 × 0.5 × 1 m, density 1)
+resting on a fixed floor, a heavy brick A (density 10) dropped level on it at 20–30 m/s, 8 phases of the step. With
+`ccd` alone at 1 m/s A leaves at 3.56 and 5.38 m/s, without `ccd` at 0.81 and 1.70. No energy is added (the two
+bricks' kinetic plus potential energy never passes its start, in any arm): it is a bounce.
+
+**Which row.** `trace2` reads the raw contact records (the stored C0 and the impact bit) every step:
+- The bounce is made in **one step**, the first in which A and B have contacts. In that step every pair is as it is
+  without `ccd` except one: an **A-floor** manifold. A at 30 m/s is a `ccd` mover against the fixed floor, and its
+  sweep (0.5 m) reaches the floor through B, so `ccd` gives it speculative points there, all open (C0 over the margin).
+- That row never pushes (its λ is 0), but the solve adds a row's penalty to the body's Hessian whatever its force
+  (`wgsl-solve.ts`: `addRow` takes `k.pen` with the force clamped to 0), and this row carries A's mass-penalty floor,
+  1.8e4 on each of 4 points, ten times B-floor's. A is stiffened along the normal with no force, and the step ends
+  differently: in phase 7 A leaves at 5.38 m/s and B is lifted 51 mm in that one step (without `ccd`: 0.17 m/s,
+  2.4 mm).
+- In other phases the same step lifts B only 10.7 mm (2.4 without `ccd`), but that is past the floor's contact range,
+  B at 0.64 m/s is not a mover, and in the next step **B has no floor contact at all**: the A-B row drives it 209 mm
+  into the floor at 13 m/s. Its floor contact comes back the step after with the impact bit (λ 0) and recovers at
+  1% a step under the heavy brick.
+- So it is neither the light brick's floor row going from speculative to touching nor the impact bit: the bit acts
+  only after B has stopped sinking, and keeping the warm start (`warm` below) changes nothing on this case.
+
+**The narrowest change, script-only** (`variants`; the device's shader text rewritten as compiled). `inert`: in the
+solve, a contact row that was open at the step's start (C0 over the margin) and whose normal force is 0 adds no
+stiffness (its three rows' penalty taken as 0 in the Hessian). Only speculative rows are open at the step's start, so
+nothing changes without `ccd`. `warm`: the impact bit set but never acted on.
+
+| ratio, speed | no `ccd`: A up / B into the floor | `ccd` 1 m/s | `ccd` + `inert` | `ccd` + `warm` |
+| --- | --- | --- | --- | --- |
+| 10, 20 m/s | 0.81 m/s / 0.0 mm | 3.56 / 153.5 | **0.78 / 0.0** | 3.56 / 153.5 |
+| 10, 30 m/s | 1.70 / 8.6 | 5.38 / 209.2 | **1.55 / 42.0** | 5.38 / 209.2 |
+| 1, 30 m/s | 1.53 / 2.1 | 1.83 / 16.3 | **1.60 / 3.6** | 1.83 / 16.3 |
+| 0.1, 30 m/s | 1.06 / 0.4 | 1.17 / 3.6 | 1.25 / 4.0 | 1.17 / 3.6 |
+
+Cells at 5 and 10 m/s are equal in all four arms. `ccd`'s own job is kept by `inert` to the digit:
+`tests-gpu/ccd-rebound.gpu.test.ts`'s mesh-wall shots (box and hull at 50, 100, 200 m/s and density 1,000 at 50) all
+stop with at most 0.015 m/s back out, and a brick at 30 m/s onto the fixed floor stops 3.2 mm past rest and leaves at
+0.002 m/s. `warm` loses it (4 of 8 shots back out at up to 1.82 m/s; the floor brick at 1.16 m/s), which is what the
+impact bit is for. What `inert` does not remove: B is still pressed 42 mm into the floor in the worst phase at ratio
+10, 30 m/s (not traced).
+
+**How common** (`common`: `ccd: true` at 4.8 m/s, one run a scene, 300 steps, the ragdoll pile 600). A "loaded open
+row" is a dynamic body's all-open padded manifold with a fixed body, in a step in which that body also has a closed
+manifold with another dynamic body: the configuration above, without asking whether it bounces.
+
+| scene | loaded open rows | per 1,000 dynamic body-steps | bodies | fastest body, last 100 steps, `ccd` / `ccd` + `inert` |
+| --- | --- | --- | --- | --- |
+| Pyramid | 0 | 0 | 0 | 0.11 / 0.12 m/s |
+| Box Pile (4k) | 454 | 0.38 | 231 | 11.06 / 11.27 |
+| Wall Smash (2k) | 199 | 0.33 | 46 | 27.39 / 27.36 |
+| Jointed Drop (34k) | 1,655 | 0.16 | 1,153 | 15.56 / 12.90 |
+| ragdoll pile (the page) | 203 | 0.15 | 157 | 0.37 / 1.04 |
+
+Rare per body-step but present wherever bodies fall onto bodies near the ground; the configuration needs a body
+faster than the `ccd` speed whose sweep reaches a fixed surface through another body. The fastest-body column is
+one run of chaotic scenes and settles nothing; the ragdoll pile's 1.04 against 0.37 is the one to check first.
+
+**What it means for `ccd` as a default.** The rebound is `ccd`'s (no `ccd`, no rebound), it needs a mover over the
+`ccd` speed on a body near a fixed surface, and it is made by a stiffness without force, not by energy. The
+candidate is small and leaves `ccd`'s landing checks as they are: an opt-in (or a change under `ccd` only, since only
+speculative rows are open at the step's start) that drops an open, forceless row's stiffness from the Hessian. Before
+it is built: an ensemble on the ragdoll pile and Jointed Drop (`inert` against plain, the verdict rule of
+`scripts/stick-default-gpu.ts scenes`), and the 42 mm case. The reference does the same as the GPU here (`src/avbd3d/ref/manifold.ts`
+`updatePrimal` stamps the penalty into the left-hand side whatever the force, as upstream avbd-demo does), so `inert`
+would be a departure from the ported solve; it only bites on rows the reference never has (speculative ones), and the
+reference stays untouched either way.
+
+Predictions. trace: H1 missed, H2 held, H3 not measured (its "open" read the step's end). trace2: K1 held, K2 missed as
+written, K3 held. variants: L1 missed in its floor clause (42 mm against "under 20"), its speed clause held; L2, L3,
+L4 held. common: M1 missed twice (the Pyramid has none; most per body-step in the Box Pile, not Wall Smash), "under
+50 per 1,000" held.
+
 ## 2026-12-06 — What remains between today and `stickByForce` as a default: with `ccd` and `ccdDynamic` the Pyramid's throw is gone (0 of 20) and the tables hold, but the Bridge is worse, two walls and the small box pile read worse in a 46-scene sweep, the option disturbs a jointed deck by itself, and the cost is not measured (STE-3760, measurement only, nothing flipped)
 
 Source: branch `ste-3760-stick-default-remaining`, stacked on `ste-3760-ccd-dynamic` (#402).
