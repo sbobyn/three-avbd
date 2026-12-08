@@ -212,6 +212,8 @@ export interface SolveStageOptions {
   exactSpin?: boolean;
   /** Whether `code` was made with the friction penalty reset (./wgsl-friction-reset.ts), which the native-sensor variant gets too. Default false. */
   frictionPenaltyReset?: boolean;
+  /** Whether `code` was made with the friction penalty cap (./wgsl-friction-reset.ts), which the native-sensor variant gets too. Default false. */
+  frictionPenaltyCap?: boolean;
   /** Whether `code` was made with the stick bit set by force (./wgsl-stick-by-force.ts), which the native-sensor variant gets too. Default false. */
   stickByForce?: boolean;
   /** With stickByForce: the slip limit `code` was made with (./wgsl-stick-by-force.ts stickSlipLimitWGSL), which the native-sensor variant gets too. Default none. */
@@ -297,6 +299,7 @@ export class SolveStage3D {
   private readonly bodyFrameInertia: boolean;
   private readonly exactSpin: boolean;
   private readonly frictionPenaltyReset: boolean;
+  private readonly frictionPenaltyCap: boolean;
   private readonly stickByForce: boolean;
   private readonly stickSlipLimit: number | undefined;
   private readonly gyroscopicMidpoint: boolean;
@@ -327,6 +330,7 @@ export class SolveStage3D {
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
     this.exactSpin = options.exactSpin ?? false;
     this.frictionPenaltyReset = options.frictionPenaltyReset ?? false;
+    this.frictionPenaltyCap = options.frictionPenaltyCap ?? false;
     this.stickByForce = options.stickByForce ?? false;
     this.stickSlipLimit = options.stickSlipLimit;
     this.gyroscopicMidpoint = options.gyroscopicMidpoint ?? false;
@@ -451,7 +455,7 @@ export class SolveStage3D {
     const d = this.device;
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    const code = clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashParallel);
+    const code = clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashParallel);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });

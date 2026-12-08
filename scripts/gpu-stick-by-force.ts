@@ -281,7 +281,9 @@ const mm = (x: number, d = 2) => f(x * 1000, d);
 const label = (on: boolean) => (on ? 'stickByForce' : 'default');
 // limit=<metres> (2026-12-06, scripts/stick-default-gpu.ts's `again`): the option is then stickByForce with that stickSlipLimit
 const LIMIT = process.argv.slice(2).find((x) => x.startsWith('limit='))?.slice(6);
-const option = (on: boolean): { stickByForce?: true; stickSlipLimit?: number } => (on ? { stickByForce: true, ...(LIMIT === undefined ? {} : { stickSlipLimit: Number(LIMIT) }) } : {});
+// ccd=dynamic (2026-12-06, STE-3760, scripts/dynamic-landings.ts `tables`): the option's arm also runs `ccd: true` and `ccdDynamic`
+const CCD_DYNAMIC = process.argv.slice(2).includes('ccd=dynamic');
+const option = (on: boolean): { stickByForce?: true; stickSlipLimit?: number; ccd?: true; ccdDynamic?: true } => (on ? { stickByForce: true, ...(LIMIT === undefined ? {} : { stickSlipLimit: Number(LIMIT) }), ...(CCD_DYNAMIC ? { ccd: true as const, ccdDynamic: true as const } : {}) } : {});
 
 const held = async (w: World) => { const s = await w.readContactStorage(); return `held steps ${s.heldSteps ?? '-'} of ${s.step}`; };
 /** Steps from..to, reading every 10 steps (yielding: the overflow guard's storage grows from those readbacks). */

@@ -146,8 +146,8 @@ const scenarios: Record<string, (extra: GpuSolverOptions) => string[]> = {
 
 /** SHA-256 of each scenario's log joined by newlines, and its length, taken on origin/main at a1a6557. */
 const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
-  rigid: ['5f6fc26a7b786151cae6dce9b14c69a3eba1c504a9d7a291f8c2c5e24819fa40', 1406], // until 2026-12-06 (STE-3768, adjacency sort): 9a505c13a0ab64eb161bcb33b56672ec1f662796772b23dc70211a12253d693c
-  particles: ['014caf02c797d3ca95caa3f414a469a64023127ab930c8bc5ce9833b5724f6d5', 1307], // until 2026-12-06 (STE-3768, adjacency sort): 31a234b8b6b00e05a4bfeefc3f32dce8fc6b46cd8f6a185f8f979e189b65b020
+  rigid: ['355dce059b53740eb03c66985040ffee8e0abd2e5bedc5335317523593da465f', 1406], // until 2026-12-08 (STE-3768, pending colour search): 5f6fc26a7b786151cae6dce9b14c69a3eba1c504a9d7a291f8c2c5e24819fa40 // until 2026-12-06 (STE-3768, adjacency sort): 9a505c13a0ab64eb161bcb33b56672ec1f662796772b23dc70211a12253d693c
+  particles: ['4fe46b0eeda58aa97b71041741cd1a0bdfaa36e52e721d8917a17a3fd2ca2466', 1307], // until 2026-12-08 (STE-3768, pending colour search): 014caf02c797d3ca95caa3f414a469a64023127ab930c8bc5ce9833b5724f6d5 // until 2026-12-06 (STE-3768, adjacency sort): 31a234b8b6b00e05a4bfeefc3f32dce8fc6b46cd8f6a185f8f979e189b65b020
 };
 
 /**
@@ -157,8 +157,8 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const OPT_OUT: GpuSolverOptions = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
-  rigid: ['d940aba935d658a1d9ace1ac2de23737db424183a83f30fa7ab979e5de328040', 1406], // until 2026-12-06 (STE-3768, adjacency sort): 6291f680a626dbad9555f4cf9d052f33b150fc1ea5a489b87cd9dfb99151e565
-  particles: ['c1e19502f4517a7d9730ceb2f6fc14df4a8ce17d2b9b23762da4afa2f06f33af', 1307], // until 2026-12-06 (STE-3768, adjacency sort): 53d97e0a82decc33e3a0c36e7a9146f613f0997702f00452ccbde761957473cc
+  rigid: ['e531c505ea10c0e8b3a557aa2c8ec0d0cd79a37a1790ac468efa2ed1390ba0c8', 1406], // until 2026-12-08 (STE-3768, pending colour search): d940aba935d658a1d9ace1ac2de23737db424183a83f30fa7ab979e5de328040 // until 2026-12-06 (STE-3768, adjacency sort): 6291f680a626dbad9555f4cf9d052f33b150fc1ea5a489b87cd9dfb99151e565
+  particles: ['c42ee848f4f9048063f63503f5fadf51d0d9e1f6a576804fd355c706532298a7', 1307], // until 2026-12-08 (STE-3768, pending colour search): c1e19502f4517a7d9730ceb2f6fc14df4a8ce17d2b9b23762da4afa2f06f33af // until 2026-12-06 (STE-3768, adjacency sort): 53d97e0a82decc33e3a0c36e7a9146f613f0997702f00452ccbde761957473cc
 };
 
 test('a solver without islands makes, writes, compiles, binds and dispatches what origin/main did', () => {
