@@ -38,7 +38,30 @@
 // before, every scene: 0 body words over 6 checkpoints, 0 colour-buffer and 0 counter words over 66 steps. Steps of
 // those left with a body pending: Brick Ring (110k) 7 (most 41), (28k) 1 (12), Jointed Drop (34k) 1 (37).
 //
-//   node --experimental-transform-types --no-warnings scripts/pending-colour-search.ts [parts] [runs]
+// Timed run (2026-12-08, 11:49-11:54, under the lock; load averages 20-121 from other workers' CPU jobs all through,
+// and 13-23 other node GPU-test processes on Brick Ring (110k)'s before runs 2-4 and after runs 2-4: those six runs
+// do not count. The profiled phases are GPU timestamp queries, which the load moved little.)
+//   C2 MISSED (2026-12-08) on every bound, by little: steps 18-20 before, colouring 13.43-13.89 ms (predicted
+//      13.4-13.8) and GPU total 24.51-24.84 (24.0-24.4); after, colouring 1.70-2.36 (1.8-2.6) and total
+//      12.65-13.57 (12.3-13.4); other steps of 11-30 apart by at most 0.26 ms (0.15). What it was for held: the
+//      colouring on the pending steps falls by 11.3-12.0 ms and the step's GPU total by 11.0-12.0 ms.
+//   C3, the runs that count (before 1, 5, 6; after 1, 5, 6): worst step of 11-600 26.77-28.03 ms (step 20) before,
+//      14.85-17.83 after (held); over 2x 3 before, 0 after (held); over 1.5x 4-8 before, 2-4 after (MISSED
+//      (2026-12-08): predicted 0-3). Medians 9.07-9.47 before (spread 4.4%) and 9.35-9.49 after (1.5%): not within
+//      1%, so no ratio counts (MISSED on that).
+//   C4 MISSED (2026-12-08): worst of 11-30 6.79-7.84 ms before and 7.04-7.64 after, both over the predicted bounds
+//      (step 14 in 11 of 12 runs, under load). Neither kernel left a body pending on steps 11-30 of the profiled runs
+//      and the two kernels' colouring there is within 0.20 ms: the change has nothing to do on Brick Ring (28k).
+//   C5: no words differ A against B where none differ A against A' (held; Settled pile 32k differs on one kernel
+//      again, 924,071 words A against A'). B/A within 0.99-1.01 in 9 of the 11 cases that count; MISSED (2026-12-08)
+//      in Brick gables 6.7k (1.015) and Hanging sheet 2.5k (1.021), at load averages 13-27.
+//
+// Rerun of the sweep for those two and the four whose A'/A did not count (Chain mail 1.6k, Hanging sheet 10k and
+// 40k, Draped sheet 10k), `SWEEP_ONLY`, prediction committed before it runs:
+//   C6 every case whose A'/A is within 1% reads B/A 0.99-1.01, Brick gables 6.7k and Hanging sheet 2.5k among them:
+//      the change adds one AND to a round a body and has nothing else to do where nothing is pending.
+//
+//   SWEEP_ONLY='name,name' node --experimental-transform-types --no-warnings scripts/pending-colour-search.ts [parts] [runs]
 
 import { createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
@@ -253,8 +276,9 @@ async function sweep(): Promise<void> {
   console.log(`\n## sweep: A before, B after, A' before; clashFallback 'serial'; ${ROUNDS} rounds of ${BATCHES} batches of ${PER} steps a solver after the case's lead-in`);
   console.log("| case | bodies | A ms/step | B ms/step | B/A | A'/A | counts | words differing A/B, A/A' | load |");
   console.log('|---|---|---|---|---|---|---|---|---|');
+  const only = process.env.SWEEP_ONLY?.split(',').map((x) => x.trim());
   for (const c of [...BENCH_CASES, ...DEFORMABLE_CASES]) {
-    if (c.tier === 'large') continue;
+    if (c.tier === 'large' || (only && !only.includes(c.name))) continue;
     const solvers = (['before', 'after', 'before'] as Kernel[]).map((kernel) => {
       const ref = new Solver();
       c.build(ref);
