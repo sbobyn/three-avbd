@@ -115,7 +115,7 @@ export interface WorldOptions {
    * (m/s) gets speculative contacts with fixed boxes, spheres and capsules (floors, walls) its step's sweep
    * could reach, which push only once the gap would close, so it cannot pass through a thin fixed body in one
    * step. Default: off, and the World compiles what it did before; once on, the variants stay compiled (also
-   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies, hull
+   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies (opt-in: `ccdDynamic`), hull
    * against a fixed hull, rotation, static meshes and heightfields. Built-in collisions only (no SDF).
    * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following
    * `dt` when it changes. A snapshot restores only into a World with CCD on or off as the saved one had it.
@@ -218,6 +218,13 @@ export interface WorldOptions {
    * rider's effective μ was 0.235 of 0.5). Measured on an M4 Max only; docs/API.md "Friction penalty reset".
    */
   frictionPenaltyReset?: boolean;
+  /**
+   * Opt-in, default false (STE-3763, 2026-12-06; absent or false: the World compiles exactly what it did). A friction
+   * row whose force the cone clamps is made no stiffer than μ × its normal row (GpuSolverOptions.frictionPenaltyCap):
+   * the slide and rider gains of `frictionPenaltyReset` without the bricks it throws out of walls hit by a ball. Not
+   * together with `frictionPenaltyReset`. Measured on an M4 Max only; docs/API.md "Friction penalty cap".
+   */
+  frictionPenaltyCap?: boolean;
   /**
    * Opt-in, default false (STE-3764, 2026-12-05; absent or false: the World compiles exactly what it did). A contact
    * whose friction was at its limit in the last step was sliding, so it gives up the anchors of where it rested
@@ -400,6 +407,15 @@ export interface WorldOptions {
    */
   ccdTurnCompounds?: boolean;
   /**
+   * Opt-in, default false (STE-3760): with `ccd` on, two DYNAMIC bodies closing faster than the `ccd` speed also get a
+   * speculative contact (boxes, spheres, capsules and hulls; not hull against hull, compounds, meshes or particles),
+   * so a body landing fast on another stops at the contact margin, where without it the pair is first seen up to
+   * closing speed × dt inside each other and is held there. No effect while `ccd` is off. False or absent: the World
+   * compiles and computes exactly what it did. Fixed at creation; not part of what a snapshot checks (as
+   * `ccdTurnCompounds`). Measured on an M4 Max only; docs/API.md "CCD between dynamic bodies".
+   */
+  ccdDynamic?: boolean;
+  /**
    * Opt-in, default false (STE-3760, 2026-12-06; GpuSolverOptions.ccdCapsuleTouchingFirst): with `ccd` on, capsules
    * rest less deep on meshes and heightfields. `ccd` tests each triangle with the capsule's radius grown by its pad, and
    * the open points that finds near the capsule's ends displaced a touching point between them; with this, for a
@@ -409,6 +425,15 @@ export interface WorldOptions {
    * Measured on an M4 Max only; docs/API.md "CCD capsule slot rule".
    */
   ccdCapsuleTouchingFirst?: boolean;
+  /**
+   * Opt-in, default false (STE-3760, 2026-12-08; GpuSolverOptions.ccdInertOpenRows): with `ccd` on, a contact that `ccd`
+   * makes before two bodies touch (a speculative contact, open at the step's start) adds no stiffness while it has no
+   * force. Without it a heavy body falling fast onto a light one resting on the ground can leave bouncing (5.38 m/s
+   * where it leaves at 1.70 without `ccd`). What `ccd` stops still stops. No effect while `ccd` is off (the solve
+   * module is the variant's text, and computes what it did). Not part of what a snapshot checks. Measured on an M4 Max only;
+   * docs/API.md "CCD: open rows without stiffness".
+   */
+  ccdInertOpenRows?: boolean;
   /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
@@ -1931,6 +1956,7 @@ export class World {
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.exactSpin ? { exactSpin: true } : {}),
       ...(options.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}),
+      ...(options.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}),
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(options.stickByForce ? { stickByForce: true } : {}),
       ...(options.stickSlipLimit !== undefined ? { stickSlipLimit: options.stickSlipLimit } : {}),
@@ -1947,7 +1973,9 @@ export class World {
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
       ...(options.clashFallback !== undefined ? { clashFallback: options.clashFallback } : {}),
       ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
+      ...(options.ccdDynamic ? { ccdDynamic: true } : {}),
       ...(options.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
+      ...(options.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -2082,6 +2110,8 @@ export class World {
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
     if (options.frictionPenaltyReset !== undefined && typeof options.frictionPenaltyReset !== 'boolean') throw new TypeError(`World.create: frictionPenaltyReset must be true or false, not ${String(options.frictionPenaltyReset)}`);
+    if (options.frictionPenaltyCap !== undefined && typeof options.frictionPenaltyCap !== 'boolean') throw new TypeError(`World.create: frictionPenaltyCap must be true or false, not ${String(options.frictionPenaltyCap)}`);
+    if (options.frictionPenaltyCap && options.frictionPenaltyReset) throw new TypeError('World.create: frictionPenaltyCap and frictionPenaltyReset are one rule each for the same rows; choose one');
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new TypeError(`World.create: releaseSlidingAnchors must be true or false, not ${String(options.releaseSlidingAnchors)}`);
     if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new TypeError(`World.create: stickByForce must be true or false, not ${String(options.stickByForce)}`);
     if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
@@ -2101,7 +2131,9 @@ export class World {
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new TypeError(`World.create: stepStartArms must be true or false, not ${String(options.stepStartArms)}`);
     if (options.clashFallback !== undefined && options.clashFallback !== 'serial' && options.clashFallback !== 'parallel') throw new TypeError(`World.create: clashFallback must be 'serial' or 'parallel', not ${String(options.clashFallback)}`);
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new TypeError(`World.create: ccdTurnCompounds must be true or false, not ${String(options.ccdTurnCompounds)}`);
+    if (options.ccdDynamic !== undefined && typeof options.ccdDynamic !== 'boolean') throw new TypeError(`World.create: ccdDynamic must be true or false, not ${String(options.ccdDynamic)}`);
     if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new TypeError(`World.create: ccdCapsuleTouchingFirst must be true or false, not ${String(options.ccdCapsuleTouchingFirst)}`);
+    if (options.ccdInertOpenRows !== undefined && typeof options.ccdInertOpenRows !== 'boolean') throw new TypeError(`World.create: ccdInertOpenRows must be true or false, not ${String(options.ccdInertOpenRows)}`);
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);

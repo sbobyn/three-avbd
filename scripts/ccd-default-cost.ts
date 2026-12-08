@@ -59,6 +59,23 @@
 //      meshes (1.011-1.018, 1.012-1.014). MISSED (2026-12-06) for the ragdoll pile: 1.114-1.117 and 1.045-1.047.
 //   P9 held for the cloth pile (0.992; 1.002-1.013). MISSED (2026-12-06) for the box pile: 1.060-1.081 and
 //      1.046-1.055. Mass ratio: not measured (no row counts).
+//
+// `inert` (2026-12-08, STE-3760, branch ste-3760-ccd-inert-open-rows; added before its run): what `ccdInertOpenRows`
+// does to `ccd`'s cost. Four Worlds a run: A `ccd: null`, B `ccd: true`, C `ccd: true, ccdInertOpenRows: true`, A'
+// `ccd: null`; timed as `cost` (same rounds, batches, windows, 3 runs). Rows print the 1-minute load; a row taken at a
+// load over 10 is discarded (the lead's rule), and a ratio counts only where A'/A is within 1%. The option adds one
+// select per rigid contact row in the solve and nothing else, but B and C take different trajectories.
+//   Predicted: R1 (60%) C/B within 0.98-1.02 in every counted row of terrain 4,000, ragdoll pile 200 and box pile
+//      10,000, both windows. R2 (50%) every scene and window has at least 2 counted rows of 3 (shared GPU).
+//   Outcome (2026-12-08, after the workers' GPU lock cleared at 12:37; load 2.6-4.1 for every row but box pile run 3,
+//   whose two rows read 37-63 and are discarded). Counted rows, C/B: terrain early 1.021, 1.008, late 1.038, 1.026;
+//   ragdoll pile early 1.002, 0.997, 0.995, late 0.992, 0.987, 0.990; box pile early 1.060, 1.058, late 1.040. R1
+//   MISSED (2026-12-08): held for the ragdoll pile only; terrain to 1.038 and the box pile 1.040-1.060. R2 MISSED
+//   (2026-12-08): the box pile's late window has 1 counted row (run 2's A'/A 1.889, run 3 over load 10); every other
+//   scene and window 2 or 3. Counted B/A (`ccd`) and C/A (`ccd` + the option): terrain early 1.266, 1.249 / 1.293,
+//   1.259, late 1.007, 1.036 / 1.045, 1.063; ragdoll pile early 1.114-1.118 / 1.112-1.117, late 1.046-1.050 /
+//   1.036-1.039; box pile early 1.071, 1.073 / 1.135, 1.136, late 1.060 / 1.102. B and C take different trajectories;
+//   the option's cost at equal state is not isolated.
 
 import os from 'node:os';
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
@@ -85,7 +102,7 @@ const want = (p: string) => parts.length === 0 || parts.includes(p);
 const load = () => os.loadavg().map((v) => v.toFixed(1)).join(' ');
 
 /** `ccd: null` (off: main's default, and the default as it was on #384's branch) or `ccd: true` (#384's default). */
-type Ccd = { ccd: null | true };
+type Ccd = { ccd: null | true; ccdInertOpenRows?: true };
 interface Scene { world: World; before?: (step: number) => void }
 const compoundHeights = groundHeights();
 const terrainGrid = terrainHeights();
@@ -199,6 +216,33 @@ async function cost() {
   }
 }
 
+async function inert() {
+  console.log(`\n== inert: A ccd off, B ccd: true, C ccd: true + ccdInertOpenRows, A' ccd off; ${ROUNDS} rounds of ${BATCHES} batches of ${PER} steps per World and window; 3 runs`);
+  console.log('| scene | run | window | A ms/step | B ms/step | C ms/step | B/A | C/A | C/B | A\'/A | counts | held A/B/C/A\' | load (1, 5, 15 min) |');
+  console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+  for (const [name, make] of Object.entries(SCENES)) {
+    if (only && !only.some((o) => name.startsWith(o))) continue;
+    for (let run = 1; run <= 3; run++) {
+      const scenes = [await make({ ccd: null }), await make({ ccd: true }), await make({ ccd: true, ccdInertOpenRows: true }), await make({ ccd: null })];
+      try {
+        for (const [window, start] of [['early', 30], ['late', 900]] as const) {
+          await lockstep(scenes, start);
+          const before = os.loadavg()[0];
+          const [a, b, c, a2] = await timed(scenes);
+          const after = os.loadavg()[0];
+          const held = await Promise.all(scenes.map(async (s) => (await s.world.readContactStorage()).heldSteps ?? 0));
+          const aa = a2 / a;
+          for (const s of scenes) if (s.world.error) throw s.world.error;
+          const quiet = before <= 10 && after <= 10;
+          console.log(`| ${name} | ${run} | ${window} (from step ${start + 1}) | ${a.toFixed(3)} | ${b.toFixed(3)} | ${c.toFixed(3)} | ${(b / a).toFixed(3)} | ${(c / a).toFixed(3)} | ${(c / b).toFixed(3)} | ${aa.toFixed(3)} | ${!quiet ? 'no (load)' : Math.abs(aa - 1) <= 0.01 ? 'yes' : 'no'} | ${held.join('/')} | ${before.toFixed(1)} → ${after.toFixed(1)}; ${load()} |`);
+        }
+      } finally {
+        for (const s of scenes) s.world.destroy();
+      }
+    }
+  }
+}
+
 /** World y of the ground under (x, z) (the heightfield at the origin, unturned), or null off the grid. */
 function groundY(hf: Heightfield, x: number, z: number): number | null {
   const u = (x - hf.xs[0]) / hf.cell[0], v = (z - hf.zs[0]) / hf.cell[1];
@@ -283,5 +327,6 @@ async function lost() {
 console.log(`M4 Max, headless Dawn; load average at start ${load()}`);
 if (want('lost')) await lost();
 if (want('cost')) await cost();
+if (parts.includes('inert')) await inert();
 console.log(`load average at end ${load()}`);
 process.exit(0);
