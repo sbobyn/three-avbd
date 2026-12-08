@@ -26,6 +26,10 @@
 //   U4 `ccd`, `ccdDynamic`, `ccdCapsuleTouchingFirst` and the option together compile on the device and step (a
 //      mesh and a capsule thrown at it, the heavy brick dropped on the light one at 30 m/s): no validation error, no
 //      held step, no overflow, every body finite; the heavy brick's upward speed at most 2 m/s.
+//
+// First run (2026-12-08, 327c157, load 45-55): U1-U4 held as written. U1 0.78 m/s at 20 and 1.55 at 30 (energy
+// never over the start); the control (`ccd` alone) 5.38. U2 the fastest back out 0.031 m/s (ccd-rebound's own bound
+// 0.1), the floor brick 3.2 mm past rest.
 
 import assert from 'node:assert/strict';
 import { type Body, type Quat, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';

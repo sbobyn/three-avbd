@@ -2,6 +2,89 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — `ccdInertOpenRows` (opt-in beside `ccd`): a row `ccd` padded, open at the step's start and without force, adds no stiffness. The heavy brick on a light one leaves at 0.78 and 1.55 m/s at 20 and 30 m/s (`ccd` alone 3.56 and 5.38, no `ccd` 0.81 and 1.70); `ccd`'s bullet and floor checks hold; Jointed Drop is SAME, the ragdoll pile DIFFERENT (its fastest body late is higher in 4 of 5 runs, not traced); with it `ccd` costs 1–6% a step more on terrain and the 10,000-box pile, nothing on the ragdoll pile (STE-3760, opt-in, default unchanged; nothing flipped)
+
+Source: branch `ste-3760-ccd-inert-open-rows` from `main` at `d2aa4a3`; `scripts/ccd-heavy-on-light.ts` (`trace42`,
+`ensemble`, `openrows`, `ensemble2`), `scripts/ccd-default-cost.ts inert`, and
+`tests-gpu/ccd-inert-open-rows.gpu.test.ts`; predictions and bounds committed before each run. Headless Dawn on the
+M4 Max only; nothing about an M1 or a GTX 1080. Counts, depths and speeds at load 45–78 with other workers' jobs;
+timings as stated below.
+
+**The 42 mm press** (`trace42`). Under `inert` the light brick is pressed into the floor 16.0, 42.0, 0, 1.9, 5.0, 8.8,
+0, 0 mm by phase at ratio 10, 30 m/s. In the worst phase the heavy brick is first seen 399 mm into the light one (two
+dynamic bodies: `ccd` alone does not pad them), and the next step presses B 40.2 mm into the floor under `inert` and
+under `ccd` alone alike; the two are the same through that step. It is the first contact between two dynamic bodies
+(what `ccdDynamic` pads), not `inert`'s doing. P1 (predicted: the phase-3 lift path) MISSED.
+
+**Which rows `inert` touched** (`openrows`, `ccd` alone, read every 10th step). The script's `inert` took any row with
+C0 over the margin. That is not only `ccd`'s speculative rows: an ordinary contact whose anchors are apart at the
+step's start stores gap + margin, over the margin too (the 2026-12-08 entry below says "only speculative rows are
+open at the step's start"; that is wrong). A padded open row stores (gap + margin) / (1 − α), over 1 m at α 0.99.
+
+| scene, steps | rows read | open, padded (λn 0) | open, ordinary (λn 0; between two dynamic bodies) |
+| --- | --- | --- | --- |
+| ragdoll pile, 1–100 | 12,943 | 6 (5) | 1 (1; 0) |
+| ragdoll pile, 501–600 | 31,794 | 0 | 6 (6; 3) |
+| Jointed Drop (34k), 1–100 | 894,413 | 199 (175) | 180,003 (179,036; 179,995) |
+| Jointed Drop (34k), 501–600 | 969,534 | 0 | 3,617 (3,037; 3,610) |
+
+So the option is narrowed to padded rows (C0·(1 − α) over the margin). The rows behind the rebound are padded ones
+(the heavy brick's sweep reaches the floor through the light brick), and ordinary rows keep the reference's
+behaviour. Q1 and Q2 held as written.
+
+**The option** (`ccdInertOpenRows`, docs/API.md "CCD: open rows without stiffness"). A rewrite of the built-in solve
+module's three rigid contact rows; default off, and off every module is the text it was. With the option and `ccd` off
+the module is the variant's text and computes as before (`Params.fineGrid.w` 0). GPU test, first run (bounds before):
+U1 the heavy brick at ratio 10 leaves at 0.78 m/s at 20 m/s and 1.55 at 30 (bound: no `ccd` + 0.3 m/s), energy never
+over its start; `ccd` alone 5.38 (control). U2 `ccd-rebound`'s 32 shots back out at most 0.031 m/s (its bound 0.1),
+a brick at 30 m/s on the floor 3.2 mm past rest. U3 bit for bit unchanged without `ccd`, and with `ccd` on a resting
+stack. U4 with `ccd`, `ccdDynamic` and `ccdCapsuleTouchingFirst` it compiles and steps. All held.
+
+**Shipped scenes** (5 runs an arm, run k with gravity × (1 + k·1e-6); `scripts/stick-default-gpu.ts scenes`' verdict
+rule; movers over 1 mm over steps 540–600, kinetic energy at 600, fastest body over 501–600 sampled every 10th):
+
+| scene | arm | movers | KE at 600 (J) | fastest, 501–600 (m/s) | lost | verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| ragdoll pile | `ccd` | 446–482 | 0.024–0.549 | 0.20, 0.49, 0.38, 0.30, 0.18 | 0 | |
+| ragdoll pile | `inert` (script) | 438–464 | 0.020–0.239 | 0.88, 1.29, 0.21, 0.70, 0.37 | 0 | DIFFERENT |
+| ragdoll pile | option | 444–465 | 0.018–0.242 | 1.07, 1.29, 0.21, 0.63, 0.37 | 0 | DIFFERENT |
+| Jointed Drop (34k) | `ccd` | 33,564–33,785 | 89.5–259 | 6.62–9.05 | 0 | |
+| Jointed Drop (34k) | `inert` (script) | 33,698–33,805 | 61.3–175 | 5.81–8.10 | 0 | SAME |
+| Jointed Drop (34k) | option | 33,514–33,783 | 59.4–203 | 7.36–9.84 | 0 | SAME |
+
+The `ccd` arm repeats to the digit between the two ensembles: each run is deterministic here. On the ragdoll pile
+neither arm is WORSE (movers and energy within or under `ccd`'s), but the fastest body over the last 100 steps is
+higher with the option in 4 of 5 runs (median 0.63 m/s against `ccd`'s largest 0.49). The pile has about 6 padded open
+rows in the sampled first 100 steps and none late, so this is a trajectory that went another way early, not something
+the option does late; what moves at about 1 m/s there is not identified. N1 and N3 MISSED in their fastest-body clause
+("within `ccd`'s range or under"), their "not WORSE" clause held; N2 and N4 held.
+
+**Cost** (`scripts/ccd-default-cost.ts inert`; four Worlds a run: A `ccd` off, B `ccd: true`, C `ccd: true` with the
+option, A' off; 3 runs, an early window from step 31 and a late one from step 901). Taken after the workers' GPU
+lock cleared, at load 2.6–4.1; the box pile's third run (load 37–63) is discarded, and a row counts only where A'/A
+is within 1%. Counted rows:
+
+| scene | window | B/A (`ccd`) | C/A (`ccd` + option) | C/B |
+| --- | --- | --- | --- | --- |
+| terrain 4,000 | early | 1.249, 1.266 | 1.259, 1.293 | 1.008, 1.021 |
+| terrain 4,000 | late | 1.007, 1.036 | 1.045, 1.063 | 1.026, 1.038 |
+| ragdoll pile 200 | early | 1.114–1.118 | 1.112–1.117 | 0.995–1.002 |
+| ragdoll pile 200 | late | 1.046–1.050 | 1.036–1.039 | 0.987–0.992 |
+| box pile 10,000 | early | 1.071, 1.073 | 1.135, 1.136 | 1.058, 1.060 |
+| box pile 10,000 | late | 1.060 (one row) | 1.102 | 1.040 |
+
+`ccd`'s own ratios agree with the quiet 2026-12-06 table (terrain 1.255 early, ragdoll pile 1.114 / 1.045, box pile
+1.06–1.08 / 1.05). The option adds nothing on the ragdoll pile, 1–4% on terrain and 4–6% on the box pile. B and C
+take different trajectories, so whether that is the select in the solve or the motion it changes is not isolated.
+R1 (C/B within 0.98–1.02 everywhere) MISSED for terrain and the box pile; R2 (2 counted rows of 3 in every scene and
+window) MISSED for the box pile's late window.
+
+**For `ccd` on by default (#384), a measurement only; nothing is flipped.** The heavy-on-light rebound was the one
+landing `ccd` made worse than no `ccd`; with the option it is no worse (0.78 and 1.55 m/s against 0.81 and 1.70),
+and `ccd`'s own checks are unchanged. The option does not remove the light brick's press into the floor (42 mm at 30
+m/s; 8.6 without `ccd`), which is the dynamic-dynamic first contact. With the option `ccd` costs 1.26–1.29 a step on terrain early (1.05–1.06 late), 1.11 / 1.04 on the ragdoll pile and 1.14 / 1.10 on the 10,000-box pile, against 1.25–1.27 / 1.01–1.04, 1.11 / 1.05 and 1.07 / 1.06 without it. So the option improves the case on rebounds and makes it worse on cost by up to 6% where boxes pile. The ragdoll pile's late fastest body is
+the open question against making the option part of `ccd`.
+
 ## 2026-12-08 — `ccd`'s heavy-on-light rebound is an open speculative row that stiffens the falling body with no force: the heavy brick's sweep reaches the floor through the light one, and the solve adds that row's penalty to it anyway. A script-only rewrite that drops the stiffness of open rows without force takes 5.38 m/s back to 1.55 (1.70 without `ccd`) and keeps every `ccd` landing check (STE-3760, measurement and a script-only variant; nothing in `src` changed)
 
 Source: branch `ste-3760-ccd-heavy-on-light` from `main` at `a420556`; `scripts/ccd-heavy-on-light.ts` (`trace`,

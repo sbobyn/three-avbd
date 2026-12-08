@@ -151,6 +151,14 @@
 //            playground's GpuSim path takes it too).
 //            Predicted: N3 (60%) the ragdoll pile is SAME or DIFFERENT, not WORSE, and the option's median fastest
 //            over 501-600 is within plain's 5-run range or under it. N4 (65%) Jointed Drop is SAME.
+//            Outcome (2026-12-08, load 45-59 at the start, 16 at the end). The plain arm repeats `ensemble`'s to the
+//            digit (each run k is deterministic here). Ragdoll pile, option: movers 444-465, KE 0.018-0.242 J,
+//            fastest 1.07, 1.29, 0.21, 0.63, 0.37 m/s (plain 0.20, 0.49, 0.38, 0.30, 0.18; higher in 4 of 5 runs),
+//            none lost; verdict DIFFERENT (median fastest 0.63). N3: "not WORSE" held; "fastest within plain's range
+//            or under" MISSED (2026-12-08). The option's runs are close to `inert`'s (0.88, 1.29, 0.21, 0.70, 0.37),
+//            so the difference comes from the few padded rows (`openrows`: 6 in the sampled steps 1-100), not from
+//            ordinary ones. What moves at about 1 m/s late in the pile is not identified. Jointed Drop: option movers
+//            33,514-33,783, KE 59.4-203 J, fastest 7.36-9.84 m/s, none lost; verdict SAME. N4 held.
 
 import { execSync } from 'node:child_process';
 import { World, type Body, type WorldOptions } from '../src/lib/index.ts';

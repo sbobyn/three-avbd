@@ -67,6 +67,15 @@
 // select per rigid contact row in the solve and nothing else, but B and C take different trajectories.
 //   Predicted: R1 (60%) C/B within 0.98-1.02 in every counted row of terrain 4,000, ragdoll pile 200 and box pile
 //      10,000, both windows. R2 (50%) every scene and window has at least 2 counted rows of 3 (shared GPU).
+//   Outcome (2026-12-08, after the workers' GPU lock cleared at 12:37; load 2.6-4.1 for every row but box pile run 3,
+//   whose two rows read 37-63 and are discarded). Counted rows, C/B: terrain early 1.021, 1.008, late 1.038, 1.026;
+//   ragdoll pile early 1.002, 0.997, 0.995, late 0.992, 0.987, 0.990; box pile early 1.060, 1.058, late 1.040. R1
+//   MISSED (2026-12-08): held for the ragdoll pile only; terrain to 1.038 and the box pile 1.040-1.060. R2 MISSED
+//   (2026-12-08): the box pile's late window has 1 counted row (run 2's A'/A 1.889, run 3 over load 10); every other
+//   scene and window 2 or 3. Counted B/A (`ccd`) and C/A (`ccd` + the option): terrain early 1.266, 1.249 / 1.293,
+//   1.259, late 1.007, 1.036 / 1.045, 1.063; ragdoll pile early 1.114-1.118 / 1.112-1.117, late 1.046-1.050 /
+//   1.036-1.039; box pile early 1.071, 1.073 / 1.135, 1.136, late 1.060 / 1.102. B and C take different trajectories;
+//   the option's cost at equal state is not isolated.
 
 import os from 'node:os';
 import { buildClothPile, START as CLOTH_START, worldOptions as clothOptions } from '../examples/cloth-pile-scene.ts';
