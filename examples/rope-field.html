@@ -16,7 +16,9 @@
       <code>addDistanceConstraints</code> with a 2% strain limit; the bar is a fixed capsule moved by
       <code>moveTo</code>, the balls are spheres. The ropes are drawn as ribbons straight from the GPU. Pick how
       many, stop the bar, and throw balls with the button or Space. Damping is how fast a rope's motion dies away
-      (at 0 they are still swinging 10 s after the bar stops). Thin ropes pass through each other; the thick ones collide with each other.</p>
+      (at 0 they are still swinging 10 s after the bar stops). Thin ropes pass through each other; the thick ones collide with each other. Over a whole crossing of the bar
+      at 4,096 ropes a step took 3.6 to 4.8 ms with thin ropes and 5.2 to 6.2 ms with thick colliding ones (its worst
+      stretches 9 to 12 ms), measured headless on an M4 Max only; older GPUs are not measured.</p>
       <p><strong>Not yet checked in a browser:</strong> this page has only been built and its scene run headless
       (Dawn, M4 Max). Look first at whether the ropes draw at all and face the camera, whether they drape over
       the bar without passing through it, how long they keep swinging at the starting damping, and whether thick

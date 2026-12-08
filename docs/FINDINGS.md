@@ -74,7 +74,21 @@ The two runs differ by more than contact does, so the times say only that contac
 pair counts: in the steadier second run it adds 0.2 to 1.1 ms thin and 0.7 to 1.4 ms thick up to 1,024 ropes. At
 4,096 ropes the bar has not yet entered the field when the timing is taken, so that row is not a cost of contact.
 The one figure with the bar deep in 4,096 thick ropes is C5's 14.5 ms a step, with a read every 12 steps, on a
-loaded machine (load 52 to 71): not a cost figure. A quiet whole-crossing time at 4,096 is not measured.
+loaded machine (load 52 to 71): not a cost figure.
+
+**Whole crossing, quiet machine** (2026-12-08 12:39 to 12:40, the scene as it is now, no lock file, 1-minute load
+average 2.9 → 2.7, 2.7 → 2.9 and 2.9 → 3.9, all three runs kept). Wall ms a step over one whole crossing of the bar
+with three balls thrown, no reads in the timed span, a wait for the GPU every 10 steps; the worst 10-step block in
+brackets; pairs and colours at the end of the crossing:
+
+| Ropes (steps) | thin, no contact | thin, contact | thick, contact | pairs thin / on / thick | colours |
+| --- | --- | --- | --- | --- | --- |
+| 1,024 (787) | 1.68, 1.87, 1.87 (2.4–2.9) | 2.05, 2.28, 2.24 (3.1–3.3) | 2.23, 2.50, 2.41 (3.9–4.2) | 2 / 2,488 / 3,196 | 4 / 8 / 8 |
+| 4,096 (1,189) | 3.64, 4.23, 4.78 (6.2–7.0) | 4.39, 5.59, 5.60 (7.1–8.3) | 5.23, 6.15, 6.17 (9.1–11.9) | 0 / 7,779 / 9,414 | 3 / 7 / 9 |
+
+Thick ropes with contact cost about 1.4 to 1.9 ms a step more than thin ropes without at 4,096, and 0.5 to 0.6 ms at
+1,024. On this machine both fit the 8.3 ms a step of real time at 120 Hz on average; at 4,096 thick, the worst
+stretches (9 to 12 ms) do not. So the switch is usable at every count here; on older GPUs it is not measured.
 
 **The damping slider's start, 1/s.** The disturbed case at 256 ropes on the scene as it is now, per rate (one run
 each, any load: these are states, not times):
