@@ -26,6 +26,18 @@
 //   C5 sweep: B/A is 0.99-1.01 in every case whose A'/A is within 1%, and no word differs between A and B where none
 //      differs between A and A' (Settled pile 32k differed on one kernel on 2026-12-06).
 //
+// First `identical` run (2026-12-06, 17:06-17:09, before the timed parts): bodies, colour buffer and counters differed
+// in Brick Ring (110k) (10,322,643 body words) and (28k) (3,065,799), none in the other three scenes. Not the kernel:
+// a run of either Brick Ring reading everything back after every step (so each sim's readback, and with it its
+// adaptation, landed on the same step) read no word apart over 600 steps, before against after, before against
+// before and after against after. The harness let each sim adapt whenever its readback landed; `identical` now
+// adapts both on fixed steps and runs before against before too. C1 is judged on that run. The timed run that
+// followed (17:16) was stopped after one run and counts for nothing.
+//
+// `identical` with both sims adapting on fixed steps (2026-12-08): C1 held. Before against after and before against
+// before, every scene: 0 body words over 6 checkpoints, 0 colour-buffer and 0 counter words over 66 steps. Steps of
+// those left with a body pending: Brick Ring (110k) 7 (most 41), (28k) 1 (12), Jointed Drop (34k) 1 (37).
+//
 //   node --experimental-transform-types --no-warnings scripts/pending-colour-search.ts [parts] [runs]
 
 import { createHash } from 'node:crypto';
@@ -119,14 +131,36 @@ function makeSim(name: string, kernel: Kernel, clashFallback: ClashFallback) {
   return { sim, s: sim.solver as unknown as Inner, params };
 }
 
+/**
+ * A sim that adapts its colour cap and rounds on fixed steps. The sim adapts from a readback that lands whenever the
+ * GPU returns it (sim.ts refresh), so two sims of one scene can adapt on different steps and part ways: the first
+ * `identical` run (2026-12-06, 17:06) read 10,322,643 body words apart in Brick Ring (110k) that way, and a run
+ * reading everything back every step none. Here the sim's own readback is off and both sims adapt, awaited, every
+ * 10 steps (the sim's cadence).
+ */
+async function fixedSim(name: string, kernel: Kernel) {
+  const x = makeSim(name, kernel, 'serial');
+  x.sim.readbackEvery = Number.MAX_SAFE_INTEGER;
+  // The constructor's readback: let it land (and adapt) before the first step
+  await x.sim.sync();
+  return x;
+}
+
 async function identical(): Promise<void> {
-  console.log(`\n## identical: before against after, clashFallback 'serial', ${STEPS} steps (${load()}, other GPU jobs ${gpuJobs()})`);
+  console.log(`\n## identical: before against after (and, as a control, before against before), clashFallback 'serial', ${STEPS} steps, adapting every 10 steps (${load()}, other GPU jobs ${gpuJobs()})`);
   for (const name of ['Brick Ring (110k)', 'Brick Ring (28k)', 'Ragdolls on Cloth (24k)', 'Jointed Drop (34k)', 'Chain Mail (1.6k)']) {
-    const a = makeSim(name, 'before', 'serial'), b = makeSim(name, 'after', 'serial');
+    for (const pair of [['before', 'after'], ['before', 'before']] as [Kernel, Kernel][]) await identicalPair(name, pair);
+  }
+}
+
+async function identicalPair(name: string, [ka, kb]: [Kernel, Kernel]): Promise<void> {
+  {
+    const a = await fixedSim(name, ka), b = await fixedSim(name, kb);
     let bodies = 0, colours = 0, counters = 0, bodyChecks = 0, colourChecks = 0, pendingSteps = 0, mostPending = 0;
     for (let n = 1; n <= STEPS; n++) {
       for (const x of [a, b]) { Object.assign(x.sim.params, x.params); x.sim.step(); }
       await gpu.queue.onSubmittedWorkDone();
+      if (n % 10 === 0) for (const x of [a, b]) x.sim.solver.adapt(await x.sim.solver.readCounters());
       if (n <= 60 || n % 100 === 0) {
         const [ca, cb] = [new Uint32Array(await a.s.read(a.s.storage.counterBuffer, COUNTER_WORDS * 4)), new Uint32Array(await b.s.read(b.s.storage.counterBuffer, COUNTER_WORDS * 4))];
         counters += differing(ca, cb);
@@ -140,7 +174,7 @@ async function identical(): Promise<void> {
         bodyChecks++;
       }
     }
-    console.log(`${name}: ${b.s.bodyCount} body slots; words differing: bodies ${bodies} over ${bodyChecks} checkpoints, colour buffer ${colours} and counters ${counters} over ${colourChecks} steps; steps of those that left a body pending ${pendingSteps} (most pending ${mostPending})`);
+    console.log(`${name}, ${ka} against ${kb}: ${b.s.bodyCount} body slots; words differing: bodies ${bodies} over ${bodyChecks} checkpoints, colour buffer ${colours} and counters ${counters} over ${colourChecks} steps; steps of those that left a body pending ${pendingSteps} (most pending ${mostPending})`);
     a.sim.destroy();
     b.sim.destroy();
   }
