@@ -393,7 +393,21 @@ export const ENTRIES: Entry[] = [
     description: 'Two soft tet beams in bands of two materials: one hangs (light and heavy bands), one is a cantilever (soft and stiff); a slider sets the ratio, 1:1 to 1,000:1. Scenes after NeDO\'s examples (github.com/zhojyu/nedo).',
     href: './nedo-beams.html', source: 'examples/nedo-beams.ts', thumb: 'nedo-beams.svg', thumbKind: 'illustration',
     thumbAlt: 'Two striped soft beams: one hanging from a ceiling block, one a cantilever folded down at the wall',
-    limits: 'Starts at 16 pairs and 100:1, 120 Hz with 30 iterations (NeDO: 15). No velocity damping for particles exists, so the cantilever swings for seconds where NeDO\'s is at rest in 2 s. The page turns the solver\'s start-at-rest rule off; with it on the cantilever creeps instead of falling. At 1,000:1 the cantilever\'s tip swings to 1.8 m on a 0.4 m beam. Headless on an M4 Max under load a frame took 40 ms at one pair. Not yet checked in a browser.',
+    limits: 'Starts at 16 pairs and 100:1, 120 Hz with 30 iterations (NeDO: 15). No velocity damping for particles exists, so the cantilever swings for seconds where NeDO\'s is at rest in 2 s. The page keeps the solver\'s start-at-rest rule for rigid bodies only (startAtRest: \'rigid\'); applied to particles too, the cantilever creeps instead of falling. At 1,000:1 the cantilever\'s tip swings to 1.8 m on a 0.4 m beam. Headless on an M4 Max under load a frame took 40 ms at one pair. Not yet checked in a browser.',
+  },
+  {
+    id: 'nedo-squishy', title: 'Squishy ball', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A soft tet ball, 0.3 m across, dropped 0.5 m: it lands, squashes and bounces. Buttons pour up to 256 into a box. A scene after NeDO\'s example (github.com/zhojyu/nedo).',
+    href: './nedo-squishy.html', source: 'examples/nedo-squishy.ts', thumb: 'nedo-squishy.svg', thumbKind: 'illustration',
+    thumbAlt: 'A soft ball squashed flat against the ground where it lands, a second ball still falling above it',
+    limits: 'Starts at one ball, 120 Hz with 10 iterations (NeDO: 300 Hz, 15). The ball comes back up 7 cm from a 0.5 m drop: the solver\'s step damps the bounce. Contact is a sphere at each of its 125 particles, not its surface. At landing its lowest point goes 2 cm into the ground. Not yet checked in a browser.',
+  },
+  {
+    id: 'nedo-twist', title: 'Twisting cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A sheet held by two rows that turn in opposite senses, 6 turns between them, no gravity. The cloth passes through itself: the page counts it. A scene after NeDO\'s example (github.com/zhojyu/nedo).',
+    href: './nedo-twist.html', source: 'examples/nedo-twist.ts', thumb: 'nedo-twist.svg', thumbKind: 'illustration',
+    thumbAlt: 'A sheet of cloth held by its top and bottom rows and wrung into a twisted rope between them',
+    limits: 'Cloth self-contact is vertex against vertex only (no vertex–triangle or edge–edge). With it on, no edge pierces the sheet for the first 2 of 6 turns; then layers pass through (4,571 crossings at the end). With it off the sheet passes through itself within half a turn. 240 Hz, 10 iterations (NeDO: 600 Hz); headless on an M4 Max under load one sheet took 7 to 21 ms a step, slower than real time. Not yet checked in a browser.',
   },
   {
     id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',

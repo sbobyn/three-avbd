@@ -77,6 +77,272 @@ out at g/rate = 9.8 m/s, above anything the ropes reach here (5.4 m/s); at 3/s t
 would visibly fall slowly. How it looks is for the browser check.
 
 **Scene spec.** `particleSets[i].damping` (version 4): docs/SCENE_SPEC.md. Undamped documents are unchanged.
+## 2026-12-06 — NeDO twisting cloth: the cloth passes through itself. With `selfCollision` (vertex against vertex, the only cloth self-contact there is) a sheet wrung between two turning rows winds into a rope and no edge pierces it for the first 2 of 6 turns; then its edges are stretched past twice their length, the particle spheres stop covering it, and 4,571 edges end up through its triangles. Without `selfCollision` it goes through itself within half a turn. 600 Hz, 20 iterations and a stiffer cloth do not help (STE-3691, a page, no library change; what a self-contact slice needs is at the end)
+
+Source: branch `ste-3691-nedo-twist` from `main` at `9272d6b`. Scene `examples/nedo-twist-scene.ts` (page
+`examples/nedo-twist.html`), a scene after NeDO's example (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
+its published parameters (`examples/configs/twist.yaml`, the set-up in `examples/scenes.py`); no code or assets of
+theirs. Headless Dawn on the **M4 Max only**, other workers' GPU runs kept out by the shared lock but the machine
+busy; step times varied twofold between runs of the same setting and are indicative only. Nothing was viewed: no
+browser may run on this machine. Script `scripts/nedo-twist.ts`; every run's series in
+`docs/measurements/nedo-twist-2026-12-06.json`. The GPU test's bounds were committed at `3256349` before its first
+run; all held.
+
+**The scene.** A sheet held along its lowest and highest rows; each row turns about the vertical axis, the two in
+opposite senses, 3 turns each at 60°/s (18 s, 6 turns between the ends), then holds. No gravity. The rows stay 1 m
+apart, so the twist must stretch the sheet whatever its stiffness.
+
+| | NeDO | Here |
+|---|---|---|
+| Twist, gravity, density (0.4 kg/m²), friction (0.2) | as above | the same |
+| Sheet | their own mesh; size and vertex count not published | 1 m square, 41 × 41 particles (`THREE.PlaneGeometry`) |
+| Contact | radius 1.5 mm | particle spheres of 12.5 mm (half the spacing), vertex against vertex |
+| Cloth model | membrane, tri_ke 50, tri_ka 50, bending 0.005 (their units) | a spring on each edge, 50 N/m; quadratic bending 1e-4 N·m |
+| Held rows | vertices prescribed | pinned to two kinematic targets (`addTargets`, `attach` with `'pin'`) |
+| Step | 1/600 s, 10 iterations | 1/240 s, 10 iterations |
+
+**What exists for cloth self-contact, and what does not.**
+- A cloth's own particles do not collide with each other at all unless `addCloth({ selfCollision: true })` (or
+  `world.setSelfCollision(set, true)`) is asked for. That is the default.
+- With it, each particle is a sphere of `thickness` and collides with every other self-colliding particle, of its
+  own cloth or another's, except pairs joined by an edge or opposite across one. Vertex against vertex only.
+- There is no vertex–triangle contact, no edge–edge contact, no continuous detection between particles (contact is
+  found once a step from positions), and nothing that untangles a cloth once it is through itself.
+
+**Measured: does it pass through itself? Yes, both ways.** "Crossings" is the number of (edge, triangle) pairs of
+the sheet, sharing no particle, where the edge's segment goes through the triangle (`selfIntersections`, brute
+force on the CPU; 0 for a sheet that has not passed through itself). One sheet, read every 0.5 s to 20 s. "Waist"
+is the farthest from the axis of the particles that began in the middle fifth of the height (0.5 m flat).
+
+| Time (turns between the ends) | 2 s (0.67) | 4 s (1.33) | 6 s (2) | 8 s (2.67) | 12 s (4) | 16 s (5.33) | 20 s (6, held) |
+|---|---|---|---|---|---|---|---|
+| `selfCollision` on: crossings | 0 | 0 | 0 | 43 | 375 | 2,254 | 4,571 |
+| on: largest edge strain | 105% | 160% | 219% | 259% | 316% | 345% | 415% |
+| on: waist | 0.133 m | 0.091 m | 0.081 m | 0.072 m | 0.079 m | 0.071 m | 0.071 m |
+| off: crossings | 211 | 0 | 12 | 241 | 0 | 27 | 34 |
+| off: largest edge strain | 71% | 72% | 8% | 69% | 3% | 72% | 7% |
+| off: waist | 0.319 m | 0.343 m | 0.496 m | 0.319 m | 0.493 m | 0.336 m | 0.436 m |
+
+- **Off** (a cloth's default): the first crossing is at 1.5 s, half a turn between the ends. The sheet goes through
+  itself each time the rows have turned a further turn each and is flat again every 6 s (waist back at 0.49 m,
+  strain under 10%). It never winds up.
+- **On**: the sheet winds into a rope about 14 cm across and no edge pierces a triangle up to 6 s, two turns
+  between the ends. The first crossings are at 6.5 s; from there they grow to 4,571 at the end (of 4,880 edges
+  against 3,200 triangles), and stay when the rows stop. Two runs gave the same counts.
+- **Why it gives way at two turns.** Vertex spheres keep two layers apart only while they cover the sheet: a
+  radius of at least 0.36 of the spacing (docs/API.md "Self-collision"). The radius here is half the rest spacing,
+  but by 4 s the most stretched edges are 2.6 times their rest length and by 6 s 3.2 times, so there the spheres
+  are 0.19 and 0.16 of the spacing and a vertex of another layer goes between them. The stretch is the scene's:
+  the held rows stay 1 m apart while the sheet winds.
+- **What did not help** (each one run, `selfCollision` on):
+
+| Setting | First crossing | Crossings at 20 s | Largest strain |
+|---|---|---|---|
+| 240 Hz, 10 iterations, 50 N/m (the page) | 6.5 s | 4,571 | 416% |
+| 600 Hz (NeDO's step) | 6.5 s | 3,582 | 398% |
+| 20 iterations | 7.0 s | 4,349 | 406% |
+| 200 N/m | 3.0 s | 4,683 | 467% |
+| 500 N/m at 600 Hz | 3.0 s | 3,741 | 335% |
+
+  A stiffer cloth passes through sooner, and is stretched as much: the strain is set by the geometry. A strain
+  limit was not tried; with the rows held apart it cannot be met.
+- No contact overflow and no held step in any run. The held particles sat on their turned rows to under a
+  thousandth of a millimetre.
+- **Cost**: one sheet (1,681 particles) took 7.4 to 21 ms a step wrung with `selfCollision` across runs of the same
+  setting (machine load), 2.9 ms in the test's run without it. At four steps a frame the page is slower than real
+  time on this machine under this load; the page's status line shows the speed and offers at most four sheets.
+
+**What a self-contact slice needs** (not built; in the order that this scene suggests):
+1. **Vertex–triangle contact for cloth against cloth** (itself or another): a particle against the triangles of the
+   mesh, with the triangle's three particles sharing the reaction by barycentric weights. This is the piece whose
+   absence is measured above: it covers a stretched or coarse sheet where spheres do not. It needs triangle
+   candidates per particle (the particle broadphase finds particle pairs today; a triangle is three of them, so
+   either triangles enter the grid by their bounds or a particle's candidate triangles are those of the particles
+   it is near), a contact record with four bodies (today's manifold has two: the solve's rows, colouring and
+   adjacency all assume a pair), and the exclusion of a particle's own triangles.
+2. **Edge–edge contact**, for two folds crossing where neither has a vertex near the other's face: the same
+   four-particle record with two and two weights. Without it, vertex–triangle alone still lets a coarse edge saw
+   through another.
+3. **Something for the step in between**: contact is found once a step from positions, so two layers closing by
+   more than a thickness in a step are found on the wrong side. For particle pairs `particleCcd` pads the search by
+   the closing speed; triangles would need the same, or a line search that stops a step before a crossing.
+4. **A side that persists**: a particle found on the wrong side of a triangle is pushed further through. Each
+   contact needs the side it began on kept while it lasts (the manifold's reuse of contacts is where it would
+   live), or untangling done as its own pass.
+5. **The four-body record's cost on the M1 and GTX 1080**: more candidates per particle and a wider record, within
+   the 8 storage buffers a pipeline may bind. Not measured anywhere.
+6. **A bound to hold it to**: this page. `tests-gpu/nedo-twist.gpu.test.ts` bound 5 pins the defect (at least 100
+   crossings at 12 s); a slice that works turns that into 0 crossings through all six turns, and the page's switch
+   and status line show it.
+
+## 2026-12-06 — NeDO squishy ball: a 0.3 m tet ball made in code (a lattice cube pushed out to a sphere, 125 particles, 320 tets) falls NeDO's 0.5 m on time, squashes to 72% of its height and keeps its volume within 7%, but comes back up only 7 cm (9.5 cm at NeDO's 300 Hz and 15 iterations): the step damps the bounce; 256 poured into a box lose none at 8.9 ms a step under load (STE-3658, a page, no library change)
+
+Source: branch `ste-3658-nedo-squishy` from `main` at `9272d6b`. Scene `examples/nedo-squishy-scene.ts` (page
+`examples/nedo-squishy.html`), a scene after NeDO's example (https://github.com/zhojyu/nedo, Apache-2.0), rebuilt from
+its published parameters (`examples/configs/squishy-ball.yaml`, the set-up in `examples/scenes.py`); no code or
+assets of theirs (their ball is a mesh they ship; this one is made in code). Headless Dawn on the **M4 Max only**,
+other workers' GPU runs kept out by the shared lock but the machine busy (load average 35); step times are
+indicative. Nothing was viewed: no browser may run on this machine. Script `scripts/nedo-squishy.ts`; the pour rows
+in `docs/measurements/nedo-squishy-2026-12-06.json`. The GPU test's bounds were committed at `3c3948f` before its
+first run; all held.
+
+**Their parameters against ours.**
+
+| | NeDO | Here |
+|---|---|---|
+| Ball | 0.3 m, 1,000 kg/m³, E 1e5 Pa, ν 0.4, friction 0.6 | the same (14.14 kg) |
+| Start | tilted 20° about x and 35° about z, at rest, lowest point 0.5 m up | the same |
+| Ground | 3 × 0.5 × 3 m slab | the same |
+| Mesh | their own tet mesh | a 4³-cell lattice cube mapped to a sphere: 125 particles, 320 tets; smallest tet 0.10 of the largest by volume |
+| Contact | their surface, radius 2 mm | a sphere of 28 mm at each particle (the nodes sit 28 mm inside the ball's surface) |
+| Step | 1/300 s, 15 iterations, 4 s | 1/120 s, 10 iterations |
+
+The particle radius is fixed by the mesh from both sides (`tests/nedo-squishy.test.ts`): two particles of colliding
+bodies rest 53.2 mm apart, which must be under the 55.2 mm between a ball's own closest particles that share no tet
+(or the ball presses on itself at rest) and over the 37.8 mm from a surface triangle's middle to its corners (or
+another ball's particle goes through a face).
+
+**One ball, 4 s** (the page's settings unless a column says otherwise; one run each):
+
+| | 120 Hz, 10 it (page) | 120 Hz, 15 it | 120 Hz, 20 it | 240 Hz, 10 it | 300 Hz, 15 it (NeDO's) |
+|---|---|---|---|---|---|
+| First touch (free fall 0.319 s) | 0.317 s | 0.317 s | 0.317 s | 0.317 s | 0.320 s |
+| Top at its flattest (0.3 m at rest) | 0.215 m | 0.228 m | 0.231 m | 0.226 m | 0.232 m |
+| Lowest point under the ground's surface | 20 mm | 21 mm | 21 mm | 14 mm | 11 mm |
+| Comes back up (lowest point) | 69 mm | 60 mm | 44 mm | 99 mm | 95 mm |
+| Volume, least | 0.928 | 0.945 | 0.949 | 0.945 | 0.945 |
+| At 4 s: centre height; fastest particle | 0.126 m; 0.002 m/s | 0.126; 0.014 | 0.126; 0.008 | 0.126; 0.018 | 0.126; 0.021 |
+
+Rows two to five were taken on the STE-3773 branch with the start-at-rest rule kept off particles; the page's column
+is `main`'s. The rule costs this ball little: its centre has dropped 1.005 of ½gt² at 0.25 s with the rule and 1.023
+without (the integrator's own figure is 1.033), and it touches down at 0.317 s either way, so the page does not
+depend on STE-3773. Tet damping β of 2 and 5 ms changed the rebound to 48 and 51 mm and nothing else of note; the
+page uses none.
+
+- **The bounce is small.** An elastic ball dropped 0.5 m comes back 7 cm here. Nothing in the scene damps it (β
+  0): implicit Euler at 120 Hz and 10 iterations does. More iterations at 120 Hz make it smaller (44 mm at 20), a
+  shorter step larger (99 mm at 240 Hz). How high NeDO's comes back is not in their configuration, so this is not a
+  comparison with theirs.
+- **It sinks into the ground on landing**: its lowest point reaches 20 mm under the surface (11 mm at 300 Hz), which
+  is the World's 1 cm contact margin and 1 cm more. It rests with its centre 0.126 m up (0.15 undeformed), squashed
+  by its own 14 kg at 1e5 Pa, volume 0.995.
+- It drifts 8.5 cm sideways over 4 s: it lands tilted and rolls.
+
+**Poured** (waves into an open box, each wave released 0.5 m above the heap after a readback; to 3 s after the last
+wave; step time with the GPU waited every 10 steps, load average 35):
+
+| Balls | Particles | Lost | Closest centres (0.3 m across) | Least volume | Fastest at the end | ms a step |
+|---|---|---|---|---|---|---|
+| 16 | 2,000 | 0 | 0.256 m | 0.967 | 0.009 m/s | 4.98 |
+| 64 | 8,000 | 0 | 0.242 m | 0.939 | 0.003 m/s | 5.89 |
+| 256 | 32,000 | 0 | 0.238 m | 0.924 | 0.008 m/s | 8.86 |
+
+No contact overflow and no held step at any count. A 60 Hz frame is two steps: 64 balls fit one (11.8 ms) on this
+machine under this load; 256 take 17.7 ms, just over. Neither figure was taken on a quiet machine, in a browser, or
+with anything drawn. The page offers 1, 16, 64 and 256.
+
+**What does not work or is not shown.** Contact is the particles', not the surface's: between its 98 surface
+particles a ball has no contact, so something smaller than about 4 cm could enter it, and two balls meet node
+against node (centres as close as 0.238 m in the heap). The mesh's corner tets are flat (a tenth of the largest's
+volume). The ball's look in a browser, and frame time with drawing, are unchecked.
+
+## 2026-12-06 — Start at rest holds a soft body up: the rule freezes slow particles held by stiff elements (the NeDO cantilever hangs 62 mm with it, 430 mm without, reference 444 mm); World `startAtRest: 'rigid'` keeps the rule for rigid bodies only; cloth falls the same either way but flags and the cloth pile move more freely without it; a stiff tet body still falls slowly in every mode, which is the warm start, not the rule (STE-3773, opt-in, default unchanged)
+
+Source: branch `ste-3773-start-at-rest` from `main` at `6b2fbc1`. `src/avbd3d/gpu/wgsl-rest-start.ts` (the variant),
+World `startAtRest`, `tests/rest-start-variant.test.ts`, `tests-gpu/rest-start.gpu.test.ts` (bounds committed at
+`aaffc4c` before its first run; all held), `scripts/rest-start.ts`. Headless Dawn on the **M4 Max only**, one run a
+row, other workers' GPU runs kept out by the shared lock; nothing was viewed in a browser. No timing was taken.
+
+**The rule.** `warmStartBodies` starts a dynamic body whose fastest point is slower than 0.1 m/s from its step-start
+pose x⁻ instead of x⁻ + v·dt + w·g·dt² (Stage 8m: a resting rigid stack never corrects the extrapolated guess at few
+iterations). A particle is a body to it.
+
+**Why it holds a tet body up.** The solve moves one particle at a time with its neighbours where they are. A
+particle of mass m held by elements of stiffness K moves about (m/dt²)/(m/dt² + K) of the way to its inertial target
+in a sweep, since moving alone stretches its tets. For a jelly-pour cube (m 0.0156 kg, dt 1/120: m/dt² 225 N/m) K is
+about E·h: 3.3e3 N/m at 1e5 Pa, 3.3e5 N/m at 1e7 Pa, so a sweep gains about 6% or 0.07%. From x⁻ the whole body
+therefore gains a fraction of g·dt² in a step; its speed stays under 0.1 m/s; it is started from x⁻ again. From the
+extrapolated start every particle has already moved by the same amount, which stretches nothing. So the threshold
+is applied per particle, but the stall is the body's: the elastic solve cannot carry a rigid translation in few
+sweeps, and the rule removes the only thing that carried it. Tets act at their full material stiffness from the
+first iteration; cloth's stretch rows ramp up from a soft penalty, and a cloth sheet falls correctly with the rule.
+
+**Measured, by `startAtRest`** (`'rigid'` and `false` gave the same figure in every row; the cantilever's agree to
+the bit):
+
+| Scene (its page's settings) | `true` (default) | `'rigid'` / `false` |
+|---|---|---|
+| NeDO cantilever 100:1, tip over 5–6 s (CPU reference 444.4 mm) | 62.1 mm (deepest 67.1) | 430.1 mm (deepest 785.1) |
+| Jelly cube 1e5 Pa released from rest, drop over ½gt² at 0.25 / 0.5 / 1 s | 0.786 / 0.887 / 0.942 | 0.986 / 0.993 / 0.996 |
+| The same cube at 1e7 Pa | 0.0006 / 0.0003 / 0.0002 | 0.093 / 0.167 / 0.289 |
+| Cloth sheet 32 × 32, defaults, the same | 1.033 / 1.016 / 1.008 | 1.033 / 1.016 / 1.008 |
+| Cloth sheet at the tablecloth's 2e4 N/m, 2% limit | 1.033 / 1.017 / 1.008 | 1.033 / 1.017 / 1.008 |
+| Cloth pile, 8 sheets: mean height at 1 / 2 / 6 s | 0.553 / 0.550 / 0.542 m | 0.548 / 0.537 / 0.532 m |
+| Cloth pile: fastest particle over 5–6 s; mean speed | 0.282 m/s; 1.4 mm/s | 0.064 m/s; 1.7 mm/s |
+| Cloth pile: closest pair over 2r; pairs under 2r | 0.685; 9,777 | 0.684; 10,325 |
+| Tablecloth, one table, still for 2 s: cloth mean / lowest / far border row below rest | 9.05 / 18.82 / 14.12 mm | 9.05 / 18.68 / 14.19 mm |
+| Flags (4), wind from the first step as the page: mean particle speed over 3–4 s | 0.090 m/s | 0.152 m/s |
+| Flags, 4 s in still air then 4 s of the 9 m/s wind: mean speed over the last second | 0.046 m/s | 0.645 m/s |
+| Flags in still air: free edge's drop at 1 / 2 / 4 s | 0.8 / 2.3 / 1.9 mm | 26.9 / 31.2 / 16.1 mm |
+| Jelly pour, 64 cubes, 4 s after the last wave: heap top; mean height; fastest particle | 0.449 m; 0.196 m; 0.017 m/s | 0.442 m; 0.193 m; 0.005 m/s |
+
+1.033 at 0.25 s is the integrator's own exact figure (n(n+1)/2 steps of g·dt² at n = 30), not an error.
+
+- **Cloth** falls identically and lies on a table identically (within 0.14 mm). It is affected where it moves
+  slowly while loaded: the pile comes to rest 1 cm lower and stops (with the rule a sheet still slips at 0.28 m/s
+  after 5 s and the mean height is still falling at 6 s: the rule holds sheets up on their way down, as it does the
+  cantilever, only less). Flags are affected most: flags that have hung in still air stay nearly still when the wind
+  comes (0.046 against 0.645 m/s), and in still air a flag does not droop at all with the rule.
+- **The jelly pour** lands the same and settles 7 mm lower without the rule, with a slower fastest particle. Cubes
+  are poured with 0.2 m/s sideways, so they are not at rest when released; the rule acts once they slow in the heap.
+- The tablecloth's fast pull was also run (2 s after 2 s still): all 30 props moved over 5 cm in every mode and their
+  travel differed run to run by metres, so it says nothing about the rule and is not tabulated.
+
+**The option.** World `startAtRest`: `true` (default; compiles exactly what it did), `'rigid'` (a `warmStartBodies`
+variant whose slow test is false for a particle; one line rewritten, its own module, the default's layout and group;
+composes with `startAtRestMovingSupport`), `false` (the solver's parameter off for everything; no shader change). A
+stack of six boxes steps identically with `'rigid'` and the default (largest difference 0 m over 240 steps). The
+beams page now uses `'rigid'` in place of `world.solver.params.startAtRest = false`; its test's readings are
+unchanged to the digit (430.1 mm, deepest 785.1).
+
+**Which should become the default: `'rigid'`.** `false` gives up Stage 8m's tall walls, which is what the rule is
+for. A narrower form (only particles held by tets) was not built: no row above shows the rule helping cloth or
+loose particles, flags and the pile are better without it, and telling a tet-held particle from a cloth one in
+`warmStartBodies` needs a per-particle mark the body record does not have. What `'rigid'` has not been measured on:
+ropes, the ragdoll-on-cloth and garment pages, sleeping worlds with particles, and anything on the M1 or GTX 1080.
+
+**Not fixed: a stiff tet body released from rest falls slowly in every mode** (1e7 Pa: 17% of ½gt² at 0.5 s with
+the rule off). The extrapolated start is x⁻ + v·dt + w·g·dt², where w (the original VBD paper's adaptive warm
+start) is last step's acceleration along gravity over g: 0 on the first step, then whatever the solve achieved. So
+1 − w shrinks by the solve's share a step, 0.07% a sweep at 1e7 Pa: the same stall, slower. A trial (not in this
+branch) that starts every particle at w = 1 gave both cubes and both sheets exactly 1.033 / 1.017 / 1.008, but the
+cantilever then gained energy: 870 mm over 5–6 s, deepest 1,126 mm, against 430 and 785. So "particles always start
+from the full inertial guess" is not a safe fix as it stands; it would need the pinned and contact cases looked at
+separately (a follow-up, with a stiff cube's free fall as its bound).
+
+**What a change of default to `'rigid'` would touch.** Not made here. Found by running both suites once with the World's default switched to `'rigid'` in the working tree
+(reverted, never committed; 2026-12-06, headless Dawn, M4 Max):
+
+- **CPU suite: 30 of 1,494 tests fail, all of one kind.** Every World then compiles one module more (the
+  `warmStartBodies` variant), so every test that pins what a default World "makes, writes, compiles and dispatches"
+  against `origin/main`, or counts its modules, moves: `aero`, `bending`, `body-frame-inertia-variant`,
+  `capsule-variant`, `clash-parallel-variant`, `cloth-strain-limit`, `cloth-tethers`, `heightfield` (case 11),
+  `hinge-servo`, `joint-pull`, `mesh-variant` (case 11), `moving-support-variant`, `rayleigh-damping`,
+  `rest-start-variant`, `self-collision`, `sleeping-gpu-host` (2), `speculative-variant` (2), `strain-limit` (3),
+  `tet-damping-variant`, `world-hinge` (2), `world-particles` (2), `world-swing-twist` (3). A default that compiled
+  the variant only once a World holds particles would leave the rigid-only ones alone; a default made by editing the
+  line in `wgsl-solve.ts` instead would move the module text pins for every World.
+- **GPU suite: 5 of 961 fail** (956 pass, 0 skipped), each a behaviour bound on a scene with particles: the cape
+  crowd's depth-against-speed table (`cape-crowd`), the flag field's strain bounds (`flag-field`), the garment
+  crowd's walk (`garment-crowd`), the hanging sheet a kinematic capsule passes inside `particleContactDistance`
+  ("moves as it does without the option", `speculative-particles`), and tet contact (n), two cubes meeting head-on
+  and conserving momentum (`tet-contact`). Each needs reading before any bound is retaken; none was looked into
+  here. Every other particle test passed unchanged, among them the cloth pile, tablecloth, jelly pour (tet contact
+  q), sleeping and snapshot tests.
+- This branch's own pin: `tests-gpu/rest-start.gpu.test.ts` bounds 2 and 3 hold the default's defect (the cantilever
+  under a quarter of the reference, the cube under 95% of free fall) and are written by passing `true`, so they
+  would stand; the beams page and test already pass `'rigid'`.
+
 ## 2026-12-06 — Brick Ring 110k's worst step after the sort: 13.5 of its 24 ms are 16 colouring rounds in which the ball finds, each time, that no colour under the cap is free; a body that has found that should not search again (design note, no change) (STE-3768)
 
 Source: branch `ste-3768-brick-ring-step-20`, on the adjacency sort's branch (#405). `scripts/brick-ring-step-20.ts`
