@@ -3,7 +3,7 @@
 // constraints (structural, shear and bend), one corner pinned and the opposite one along its edge
 // attached to a kinematic target moving on a circle, falling onto a few rigid shapes.
 
-import type { ParticleSet, Target, World } from '../src/lib/index.ts';
+import type { ParticleSet, Target, World } from 'three-avbd';
 
 /** The sheet: n × n particles `spacing` apart, flat at `height`; `mass` kg and `radius` m each. */
 export const SHEET = { n: 14, spacing: 0.12, height: 2.0, mass: 0.02, radius: 0.03 } as const;

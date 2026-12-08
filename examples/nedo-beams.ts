@@ -13,7 +13,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { recommendedLimits, TetMesh, World } from '../src/lib/index.ts';
+import { recommendedLimits, TetMesh, World } from 'three-avbd';
 import { buildNedoBeams, COUNTS, deflectionOf, hangingStretch, LENGTH, type NedoBeams, PLACE, RATIO, REFERENCE, rootsOf, START, START_AT_REST, stretchOf, THEIRS, WIDTH, worldOptions } from './nedo-beams-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

@@ -9,7 +9,7 @@
 // (three-avbd, not three-avbd/advanced).
 
 import * as THREE from 'three/webgpu';
-import { type Body, type Cloth, convexHull, type HullShape, type TargetGroup, type Vec3, type World } from '../src/lib/index.ts';
+import { type Body, type Cloth, convexHull, type HullShape, type TargetGroup, type Vec3, type World } from 'three-avbd';
 
 /** A table: its top's width (x, along the pull) and depth (z), the top surface's height and the top's thickness (m). */
 export const TABLE = { width: 1.2, depth: 1.2, top: 0.75, thickness: 0.04, friction: 0.4 } as const;

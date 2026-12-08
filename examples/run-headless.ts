@@ -1,6 +1,6 @@
 // Runs a headless example (one that takes a GPUDevice and returns plain data) in the browser and
 // prints its result. The examples themselves do not touch the DOM or a renderer.
-import { recommendedLimits } from '../src/lib/index.ts';
+import { recommendedLimits } from 'three-avbd';
 
 export async function runHeadless(example: (device: GPUDevice) => Promise<unknown>) {
   const output = document.getElementById('output')!;

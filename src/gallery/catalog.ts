@@ -444,9 +444,17 @@ export const ENTRIES: Entry[] = [
     limits: 'Needs a track file you capture yourself on a hardware GPU; none ships with the site. Transforms only: no velocities, events or World state, so it cannot restore a World or claim a repeatable replay. Example-local, provisional format.',
   },
   {
+    id: 'scene-file', title: 'Scene file', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Load a scene file (a scene spec as JSON) with World.load: start from a sample, edit or paste the JSON, open your own, and save the running World back out.',
+    href: './scene-file.html', source: 'examples/scene-file.ts', thumb: 'scene-file.svg', thumbKind: 'illustration',
+    thumbAlt: 'A JSON scene file loading into a box pyramid with a ball rolling at it',
+    links: [{ label: 'Make your own scene file', href: sourceUrl('docs/USER_GUIDE.md#make-your-own-scene-file') }, { label: 'Scene spec reference', href: sourceUrl('docs/SCENE_SPEC.md') }],
+    limits: 'Draws boxes, spheres, capsules, hulls, compounds\' box, sphere and capsule parts, and particles. Meshes and heightfields need asset files the page does not take, and cloth draws as particles. Not yet checked in a browser.',
+  },
+  {
     id: 'static-projectile', title: 'Static projectile queries', group: 'library', kind: 'command', engines: ['avbd'], requires: 'node',
     description: 'Sweep spheres against static meshes on the CPU with three-avbd/queries; no browser or GPU needed.',
-    command: 'node --experimental-transform-types examples/static-projectile.ts', source: 'examples/static-projectile.ts', thumb: 'static-projectile.svg', thumbKind: 'illustration',
+    command: 'node --experimental-transform-types --import ./scripts/use-source.ts examples/static-projectile.ts', source: 'examples/static-projectile.ts', thumb: 'static-projectile.svg', thumbKind: 'illustration',
     thumbAlt: 'A sphere swept along a dashed path, stopping where it meets a wall',
   },
   {

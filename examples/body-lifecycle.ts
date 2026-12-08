@@ -1,5 +1,5 @@
 // Installed projects import this same public entry from 'three-avbd'.
-import { World } from '../src/lib/index.ts';
+import { World } from 'three-avbd';
 
 /** Call with an application-owned WebGPU device; no renderer or internal solver imports. */
 export async function bodyLifecycle(device: GPUDevice) {

@@ -8,7 +8,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ClothMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, ClothMesh, recommendedLimits, World } from 'three-avbd';
 import { buildTablecloth, COUNTS, countAt, positionOf, PRESETS, PULL, type Pull, SLIDER_STEPS, TABLE, tableAt, type Tablecloth, worldOptions } from './tablecloth-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

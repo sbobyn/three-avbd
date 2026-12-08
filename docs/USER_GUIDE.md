@@ -271,6 +271,51 @@ reloading and rejecting a bad file while keeping the previous track all worked. 
 file is shipped. Large scenes, pixel quality, touch, memory stress, other devices and
 deterministic re-simulation remain unqualified.
 
+## Make your own scene file
+
+A scene file is a scene spec as JSON: every body, joint and particle of a scene as plain data, which
+`World.load` builds into a World and `world.describe()` writes back out (STE-3346; the format and every
+field are in [SCENE_SPEC.md](SCENE_SPEC.md)). Run `pnpm dev` and open `/examples/scene-file.html`
+([source](../examples/scene-file.ts)): pick a sample, edit its JSON in the box and load it again, open
+your own file, or **Save** the running World as a new file. The page has not been checked in a browser
+yet; its two samples load and step on headless Dawn (`tests-gpu/scene-file-samples.gpu.test.ts`, M4 Max).
+
+Three ways to make one:
+
+1. **Edit a sample.** [`pyramid.scene.json`](../examples/scenes/pyramid.scene.json) (version 1: a ground,
+   55 boxes and a ball rolled at them) and [`joints.scene.json`](../examples/scenes/joints.scene.json)
+   (version 3: a chain on ball joints that break past 2,000 N, and a door on a hinge with limits and a
+   velocity motor) hold one body or constraint a line. A body states its `shape`, `size` (full widths; a
+   sphere's diameter three times), `position`, `rotation` (x, y, z, w), velocities, `mass` (0: fixed) and
+   principal `inertia`, `friction` and bounding `radius`. A number `gravity` is along z, so z is up.
+2. **Build it in code and describe it.** Make the World as usual, then
+   `sceneSpecToJSON(world.describe())` after a `world.read()` (poses are the last read). `describe` throws
+   `World.DescribeError` listing anything a spec cannot hold. Solver settings (`dt`, `iterations`, `ccd`,
+   `sleep`, contact reporting) are not written: pass them to `World.load`.
+3. **Write it by hand** from [SCENE_SPEC.md](SCENE_SPEC.md). `sceneSpecFromJSON(text)` checks the version,
+   that every number is finite and that every index is in range; it does not check a mass or a shape name.
+   `World.load` then refuses, naming it, the first entry a World cannot hold.
+
+In your project:
+
+```ts
+import { BodyMesh, World } from 'three-avbd';
+const { world, bodies, joints } = await World.load(json, { renderer }); // bodies[i] is spec.bodies[i]
+scene.add(new BodyMesh(world, { bodies: 'box' }), new BodyMesh(world, { bodies: 'sphere' }));
+```
+
+Meshes and heightfields are named by asset id and need World.load's `assets` option, which the page
+does not take. A spec is authored content, not a checkpoint: it starts afresh (no warm start or
+contacts); to continue a run, load the same spec and `world.restore(snapshot)`.
+
+**Copying an example.** Since 2026-12-08 (STE-3288) the gallery's "Build with the library" examples
+import only `three-avbd`, its subpaths (`three-avbd/cook`, `/pool`, `/queries`, `/advanced`), Three.js and
+the files beside them in `examples/` (a test, `tests/library-examples.test.ts`, holds them to it). Copy
+the page's `.html`, `.ts`, its `-scene.ts`, `startup.ts` and `interlocking-rapier-lifecycle.ts`, and the
+`.css` it links; in the CSS, copy `src/ui/tokens.css` beside it and point its `@import` there, or delete
+that line (styling only). In this repository the package name resolves to `src/lib`: a Vite alias, the
+`paths` in `tsconfig.json`, and for Node `--import ./scripts/use-source.ts` (the `test` scripts load it).
+
 ## What's in the demo
 
 - **The paper's scenes.** Brick Ring (110,000 bricks, Fig. 1), Brick Walls (Fig. 3), Wall

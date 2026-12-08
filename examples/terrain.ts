@@ -7,7 +7,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, recommendedLimits, World } from 'three-avbd';
 import { buildTerrain, COUNTS, countAt, positionOf, PRESETS, SLIDER_STEPS, TERRAIN, type TerrainScene, terrainHeights, terrainLayout, worldOptions } from './terrain-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

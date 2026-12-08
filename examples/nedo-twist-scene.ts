@@ -32,7 +32,7 @@
 //   sooner): the twist stretches the edges whatever the stiffness, since the held rows stay 1 m apart.
 
 import * as THREE from 'three/webgpu';
-import type { Cloth, TargetGroup, World } from '../src/lib/index.ts';
+import type { Cloth, TargetGroup, World } from 'three-avbd';
 
 type Vec3 = [number, number, number];
 

@@ -4,7 +4,7 @@
 // into the valleys. One heightfield body (World.addHeightfield) holds the 524,288 triangles. Public API only
 // (three-avbd, not three-avbd/advanced).
 
-import type { Body, World } from '../src/lib/index.ts';
+import type { Body, World } from 'three-avbd';
 
 /** The slider's range and where it starts (a count safe on old GPUs; never the maximum). */
 export const COUNTS = { min: 500, max: 64_000, start: 4_000 } as const;
