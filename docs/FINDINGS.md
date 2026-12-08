@@ -2,6 +2,103 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-06 — Start at rest holds a soft body up: the rule freezes slow particles held by stiff elements (the NeDO cantilever hangs 62 mm with it, 430 mm without, reference 444 mm); World `startAtRest: 'rigid'` keeps the rule for rigid bodies only; cloth falls the same either way but flags and the cloth pile move more freely without it; a stiff tet body still falls slowly in every mode, which is the warm start, not the rule (STE-3773, opt-in, default unchanged)
+
+Source: branch `ste-3773-start-at-rest` from `main` at `6b2fbc1`. `src/avbd3d/gpu/wgsl-rest-start.ts` (the variant),
+World `startAtRest`, `tests/rest-start-variant.test.ts`, `tests-gpu/rest-start.gpu.test.ts` (bounds committed at
+`aaffc4c` before its first run; all held), `scripts/rest-start.ts`. Headless Dawn on the **M4 Max only**, one run a
+row, other workers' GPU runs kept out by the shared lock; nothing was viewed in a browser. No timing was taken.
+
+**The rule.** `warmStartBodies` starts a dynamic body whose fastest point is slower than 0.1 m/s from its step-start
+pose x⁻ instead of x⁻ + v·dt + w·g·dt² (Stage 8m: a resting rigid stack never corrects the extrapolated guess at few
+iterations). A particle is a body to it.
+
+**Why it holds a tet body up.** The solve moves one particle at a time with its neighbours where they are. A
+particle of mass m held by elements of stiffness K moves about (m/dt²)/(m/dt² + K) of the way to its inertial target
+in a sweep, since moving alone stretches its tets. For a jelly-pour cube (m 0.0156 kg, dt 1/120: m/dt² 225 N/m) K is
+about E·h: 3.3e3 N/m at 1e5 Pa, 3.3e5 N/m at 1e7 Pa, so a sweep gains about 6% or 0.07%. From x⁻ the whole body
+therefore gains a fraction of g·dt² in a step; its speed stays under 0.1 m/s; it is started from x⁻ again. From the
+extrapolated start every particle has already moved by the same amount, which stretches nothing. So the threshold
+is applied per particle, but the stall is the body's: the elastic solve cannot carry a rigid translation in few
+sweeps, and the rule removes the only thing that carried it. Tets act at their full material stiffness from the
+first iteration; cloth's stretch rows ramp up from a soft penalty, and a cloth sheet falls correctly with the rule.
+
+**Measured, by `startAtRest`** (`'rigid'` and `false` gave the same figure in every row; the cantilever's agree to
+the bit):
+
+| Scene (its page's settings) | `true` (default) | `'rigid'` / `false` |
+|---|---|---|
+| NeDO cantilever 100:1, tip over 5–6 s (CPU reference 444.4 mm) | 62.1 mm (deepest 67.1) | 430.1 mm (deepest 785.1) |
+| Jelly cube 1e5 Pa released from rest, drop over ½gt² at 0.25 / 0.5 / 1 s | 0.786 / 0.887 / 0.942 | 0.986 / 0.993 / 0.996 |
+| The same cube at 1e7 Pa | 0.0006 / 0.0003 / 0.0002 | 0.093 / 0.167 / 0.289 |
+| Cloth sheet 32 × 32, defaults, the same | 1.033 / 1.016 / 1.008 | 1.033 / 1.016 / 1.008 |
+| Cloth sheet at the tablecloth's 2e4 N/m, 2% limit | 1.033 / 1.017 / 1.008 | 1.033 / 1.017 / 1.008 |
+| Cloth pile, 8 sheets: mean height at 1 / 2 / 6 s | 0.553 / 0.550 / 0.542 m | 0.548 / 0.537 / 0.532 m |
+| Cloth pile: fastest particle over 5–6 s; mean speed | 0.282 m/s; 1.4 mm/s | 0.064 m/s; 1.7 mm/s |
+| Cloth pile: closest pair over 2r; pairs under 2r | 0.685; 9,777 | 0.684; 10,325 |
+| Tablecloth, one table, still for 2 s: cloth mean / lowest / far border row below rest | 9.05 / 18.82 / 14.12 mm | 9.05 / 18.68 / 14.19 mm |
+| Flags (4), wind from the first step as the page: mean particle speed over 3–4 s | 0.090 m/s | 0.152 m/s |
+| Flags, 4 s in still air then 4 s of the 9 m/s wind: mean speed over the last second | 0.046 m/s | 0.645 m/s |
+| Flags in still air: free edge's drop at 1 / 2 / 4 s | 0.8 / 2.3 / 1.9 mm | 26.9 / 31.2 / 16.1 mm |
+| Jelly pour, 64 cubes, 4 s after the last wave: heap top; mean height; fastest particle | 0.449 m; 0.196 m; 0.017 m/s | 0.442 m; 0.193 m; 0.005 m/s |
+
+1.033 at 0.25 s is the integrator's own exact figure (n(n+1)/2 steps of g·dt² at n = 30), not an error.
+
+- **Cloth** falls identically and lies on a table identically (within 0.14 mm). It is affected where it moves
+  slowly while loaded: the pile comes to rest 1 cm lower and stops (with the rule a sheet still slips at 0.28 m/s
+  after 5 s and the mean height is still falling at 6 s: the rule holds sheets up on their way down, as it does the
+  cantilever, only less). Flags are affected most: flags that have hung in still air stay nearly still when the wind
+  comes (0.046 against 0.645 m/s), and in still air a flag does not droop at all with the rule.
+- **The jelly pour** lands the same and settles 7 mm lower without the rule, with a slower fastest particle. Cubes
+  are poured with 0.2 m/s sideways, so they are not at rest when released; the rule acts once they slow in the heap.
+- The tablecloth's fast pull was also run (2 s after 2 s still): all 30 props moved over 5 cm in every mode and their
+  travel differed run to run by metres, so it says nothing about the rule and is not tabulated.
+
+**The option.** World `startAtRest`: `true` (default; compiles exactly what it did), `'rigid'` (a `warmStartBodies`
+variant whose slow test is false for a particle; one line rewritten, its own module, the default's layout and group;
+composes with `startAtRestMovingSupport`), `false` (the solver's parameter off for everything; no shader change). A
+stack of six boxes steps identically with `'rigid'` and the default (largest difference 0 m over 240 steps). The
+beams page now uses `'rigid'` in place of `world.solver.params.startAtRest = false`; its test's readings are
+unchanged to the digit (430.1 mm, deepest 785.1).
+
+**Which should become the default: `'rigid'`.** `false` gives up Stage 8m's tall walls, which is what the rule is
+for. A narrower form (only particles held by tets) was not built: no row above shows the rule helping cloth or
+loose particles, flags and the pile are better without it, and telling a tet-held particle from a cloth one in
+`warmStartBodies` needs a per-particle mark the body record does not have. What `'rigid'` has not been measured on:
+ropes, the ragdoll-on-cloth and garment pages, sleeping worlds with particles, and anything on the M1 or GTX 1080.
+
+**Not fixed: a stiff tet body released from rest falls slowly in every mode** (1e7 Pa: 17% of ½gt² at 0.5 s with
+the rule off). The extrapolated start is x⁻ + v·dt + w·g·dt², where w (the original VBD paper's adaptive warm
+start) is last step's acceleration along gravity over g: 0 on the first step, then whatever the solve achieved. So
+1 − w shrinks by the solve's share a step, 0.07% a sweep at 1e7 Pa: the same stall, slower. A trial (not in this
+branch) that starts every particle at w = 1 gave both cubes and both sheets exactly 1.033 / 1.017 / 1.008, but the
+cantilever then gained energy: 870 mm over 5–6 s, deepest 1,126 mm, against 430 and 785. So "particles always start
+from the full inertial guess" is not a safe fix as it stands; it would need the pinned and contact cases looked at
+separately (a follow-up, with a stiff cube's free fall as its bound).
+
+**What a change of default to `'rigid'` would touch.** Not made here. Found by running both suites once with the World's default switched to `'rigid'` in the working tree
+(reverted, never committed; 2026-12-06, headless Dawn, M4 Max):
+
+- **CPU suite: 30 of 1,494 tests fail, all of one kind.** Every World then compiles one module more (the
+  `warmStartBodies` variant), so every test that pins what a default World "makes, writes, compiles and dispatches"
+  against `origin/main`, or counts its modules, moves: `aero`, `bending`, `body-frame-inertia-variant`,
+  `capsule-variant`, `clash-parallel-variant`, `cloth-strain-limit`, `cloth-tethers`, `heightfield` (case 11),
+  `hinge-servo`, `joint-pull`, `mesh-variant` (case 11), `moving-support-variant`, `rayleigh-damping`,
+  `rest-start-variant`, `self-collision`, `sleeping-gpu-host` (2), `speculative-variant` (2), `strain-limit` (3),
+  `tet-damping-variant`, `world-hinge` (2), `world-particles` (2), `world-swing-twist` (3). A default that compiled
+  the variant only once a World holds particles would leave the rigid-only ones alone; a default made by editing the
+  line in `wgsl-solve.ts` instead would move the module text pins for every World.
+- **GPU suite: 5 of 961 fail** (956 pass, 0 skipped), each a behaviour bound on a scene with particles: the cape
+  crowd's depth-against-speed table (`cape-crowd`), the flag field's strain bounds (`flag-field`), the garment
+  crowd's walk (`garment-crowd`), the hanging sheet a kinematic capsule passes inside `particleContactDistance`
+  ("moves as it does without the option", `speculative-particles`), and tet contact (n), two cubes meeting head-on
+  and conserving momentum (`tet-contact`). Each needs reading before any bound is retaken; none was looked into
+  here. Every other particle test passed unchanged, among them the cloth pile, tablecloth, jelly pour (tet contact
+  q), sleeping and snapshot tests.
+- This branch's own pin: `tests-gpu/rest-start.gpu.test.ts` bounds 2 and 3 hold the default's defect (the cantilever
+  under a quarter of the reference, the cube under 95% of free fall) and are written by passing `true`, so they
+  would stand; the beams page and test already pass `'rigid'`.
+
 ## 2026-12-06 — Brick Ring 110k's worst step after the sort: 13.5 of its 24 ms are 16 colouring rounds in which the ball finds, each time, that no colour under the cap is free; a body that has found that should not search again (design note, no change) (STE-3768)
 
 Source: branch `ste-3768-brick-ring-step-20`, on the adjacency sort's branch (#405). `scripts/brick-ring-step-20.ts`
