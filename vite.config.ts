@@ -63,6 +63,8 @@ export default defineConfig({
         exampleJellyPour: 'examples/jelly-pour.html',
         exampleNedoSheets: 'examples/nedo-sheets.html',
         exampleNedoBeams: 'examples/nedo-beams.html',
+        exampleNedoSquishy: 'examples/nedo-squishy.html',
+        exampleNedoTwist: 'examples/nedo-twist.html',
       },
     },
   },
