@@ -2,6 +2,126 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — The flag pole's growing swing: the flag gains energy in its own plane, through its bend rows, because the step leaves its solve short of convergence (10 iterations at dt 1/120 for 2.5 g particles on 2e4 and 2e3 N/m rows); it needs no moving pole and no ball. dt 1/240 settles it in every run, parallel or serial; more particle iterations and softer bend rows do not. The scene's settings, not a defect found in the solver. No page change: dt 1/240 fails the scene's test (two steps a frame are pinned, and the ball thrown at the flag then reaches the pole) (STE-3771, measurement only)
+
+Source: branch `ste-3771-flag-pole-energy` from `main` at `d2aa4a3`. `scripts/flag-pole-energy.ts` only, with parts
+`find`, `vary` and `fix`. Predictions are in its header, committed before each part's first run, and the outcomes
+are recorded under them. After the first `find` run, three measures were found wrong and corrected (dated there):
+- The onset took the first swing.
+- The springs were left out of the elastic energy.
+- The closest point counted the first swing.
+
+Headless Dawn on the **M4 Max only**, the GPU awaited and the body and joint buffers read after every step, other
+workers' GPU runs kept out by the shared lock. No timing was taken. Nothing was rendered; "settled" and "moving" come
+from the measures below. Nothing here says anything about the M1 or the GTX 1080.
+
+The scene as `examples/flag-pole-scene.ts` builds it, with no ball, no sway and no wind, run for 1,800 steps (15 s).
+- **Kinetic energy:** ½mv² + ½ΣIω² over the flag's particles and the pole's four dynamic segments.
+- **Elastic energy:** ½k(|pA − pB| − rest)² over every finite-stiffness distance row and spring.
+- **Moving:** faster than 0.05 m/s.
+- **Settled:** under 1e-3 J of kinetic energy and at most 6 moving at the last step.
+- **Push:** every flag particle given +0.3 m/s (0.11 J) after step 240, out of the flag's plane (z) or in it (y).
+
+**Where it starts and what carries it** (`find`, `clashFallback: 'parallel'`, 3 runs, which ended in one state):
+
+| | parallel (all 3 runs) | serial (the page) |
+|---|---|---|
+| Kinetic energy: the first swing's peak; the smallest after it; 10 times that; the largest from step 600 | 3.34 J at 121; 0.0078 J at 455; step 543; 2.94 J at 1,536 | 3.19 J at 122; settles |
+| At step 1,800: kinetic; moving | 0.38 J; 934 | 5.2e-5 J; 0 |
+| Share of the kinetic energy at the 10-times step | the flag 99.8%, its outer 20 of 40 columns 98.9%; 32.8% of the flag's out of its plane | — |
+| At step 1,800 | the flag 93.5% (the outer 10 columns 68.5%), 16.7% out of plane; the pole 6.5% (5.7% linear, 0.8% bend, 0.0% twist); spring elastic 10.0 J | — |
+| Flag inside a lower pole segment's margin, from step 600 | 325 steps, deepest 5.1 mm | 138 steps, 3.4 mm |
+
+- The first swing is the flag falling from flat to hanging in its plane (it starts flat out from the pole). The
+  motion that then grows starts at step 455.
+- The growth is the flag's free half, mostly in its own plane, and it then pumps the pole (the springs hold 10 J at
+  the end).
+- The mechanical energy (kinetic, elastic and gravitational) rises on 23–133 steps in every 150-step window from
+  step 451 on, by 0.1–29 J a window. Serial's rises stop after step 1,050.
+
+**What it needs** (`vary`: one change each from the parallel scene; two runs without a push and two with the z push;
+"settled" as above):
+
+| Change | Without a push: kinetic at the end; moving | With the z push |
+|---|---|---|
+| none (page settings, parallel) | 3.2e-5 J; 0, and 0.38 J; 934 (the two runs differ) | settled, both |
+| `'serial'` | settled | settled |
+| bend rows removed | settled | settled |
+| pole segments all fixed | still (4e-9 J) | **grows to 5.84 J**, 985 moving |
+| attachments held to the world, not the pole | 0.28 J; 446 (3.19 J at step 1,180) | one settled, one with 27 moving (6.6e-4 J) |
+| cloth rows and bend rows at a quarter (5e3, 5e2) | 2.0e-4 J; 9 | **grows to 1.06 J**, 464 moving |
+| `startAtRest: 'rigid'` / `false` | 0.036 / 0.21 J; 486 / 995 | 0.31 / 0.18–0.43 J; 979–1,001 |
+| iterations 20 | 0.026 J; 295 | **grows to 1.31 J** |
+| iterations 40 | 0.0015 J; 61 | settled |
+| particleIterations 20 / 40 | 0.008 J; 55 / settled and 0.029 J; 399 | settled |
+| dt 1/240 (3,600 steps) | settled | settled |
+
+- **The flag gains the energy itself.** With the pole held still, a pushed flag grows to 5.8 J. Without bend rows,
+  no run moves after its first swing. So the pole's springs and joints, and the coupling through the attachments,
+  are not needed.
+- **Contact with the pole is not sufficient:** the dt 1/240 runs touch a lower segment on 373 and 1,837 steps and
+  settle.
+- **The start-at-rest rule is what lets the page's serial flag come to rest.** With the rule off, or `'rigid'` (off
+  for particles), the flag never settles in any run.
+- **Convergence decides it.** More iterations damp it, but not monotonically: 20 is worse than 10 from the push,
+  and particleIterations 30 is worse than 20 (below).
+- **Reading:** a converged step is implicit Euler and loses energy. At 10 iterations a step of 1/120 s leaves the
+  particle solve of these rows short of convergence: m/dt² is 36 N/m against 2e4 on the cloth rows and 2e3 on the
+  bend rows. Such a step can gain energy, and does on the in-plane modes the bend rows couple.
+- No defect was found in the distance row (`wgsl-particles.ts` `addParticleJoint`: the penalty with a lumped,
+  positive geometric stiffness, as `ref/forces.ts` DistanceConstraint has it). That is a reading, not a proof.
+
+**The fix, by a bake-off** (`fix`). The rule was fixed before the run. Each candidate keeps the scene's elements
+(structural, shear and bend rows, after the paper's Fig. 5) and gets 8 runs with `'parallel'`: 4 without a push, 2
+with the z push and 2 with the y push. A candidate passes if all 8 settle. Of those that pass, the least solver work
+a simulated second wins: steps a second times the larger of iterations and particleIterations.
+
+| Candidate | Settled | Work (page: 1,200) |
+|---|---|---|
+| dt 1/240 | **8 of 8** (at most 4.1e-5 J, none moving) | 2,400 |
+| particleIterations 30 | 2 of 8 (three runs without a push grow to 2.13 J, 727 moving) | 3,600 |
+| particleIterations 40 | 4 of 8 (all four without a push end with 399 moving) | 4,800 |
+| bend rows at 1e3 N/m | 5 of 8 (21–26 moving) | 1,200 |
+| bend rows at 5e2 N/m | 2 of 8 (22–89 moving) | 1,200 |
+| dt 1/240 with `'serial'` (added after; see below) | **8 of 8** (at most 1.4e-5 J) | 2,400 |
+
+dt 1/240 passes, and some of its runs still rise tenfold for a while (to 0.12–0.26 J) before they settle. The page
+cannot drop `'serial'` without changing a test: `tests/clash-fallback-default.test.ts` "the flag-pole page asks for
+`'serial'` and says so" pins it, and is not edited. So the serial arm was added, with its prediction, and settles 8
+of 8.
+
+**No page change.** The rule's last step is that the winner passes `tests-gpu/flag-pole.gpu.test.ts` unchanged, and
+dt 1/240 fails it twice:
+- The test pins two steps a frame (`world.stepCount === 2 × frames`: 1,200 against 600).
+- A scratch copy, outside the repo, with only that line at four steps a frame then fails "the ball thrown at the
+  flag never touches the pole". The ball ends 0.0187 m inside the pole's margin, against at least 0.01 m clear.
+- Every other bound in it held: still, at the pole, wide, swaying, attachment error 7.5–8.3 mm, stretch under 10%.
+
+No other candidate passed, so by the rule fixed before the run there is no fix. The page stays at dt 1/120 with
+`'serial'`. A page at dt 1/240 needs these decisions, the lead's and the owner's:
+- whether the two-steps pin and the flag-hit bound are retaken, and why the ball reaches the pole at 1/240 (not
+  looked into);
+- whether `'serial'` is then dropped, which `tests/clash-fallback-default.test.ts` also pins.
+
+**Predictions** (script header):
+- F1 held.
+- F2 held on the onset and the flag's share, and **missed** on the plane (in-plane, not out of it) and on the pole
+  (no twist).
+- **F3 missed**: the flag touches the lower segments.
+- **V1 missed**: the page's push decays, and the rule-off arms never settle without meeting "grows".
+- V2 held by its measure, with the residual motion in the table above.
+- V3 held for the fixed pole, and **missed** for the world-held flag and the soft cloth.
+- X1–X4 held.
+
+**Not settled:**
+- Why more particle iterations can be worse (30 against 20) while the rigid bodies keep 10: an iteration past the
+  rigid count solves the flag against a still pole. Not investigated.
+- Whether a converged solve of this flag ever gains energy. it40 left 61 moving (0.0015 J) and dt 1/240 settles,
+  which points to no.
+- Why the ball thrown at the flag reaches the pole at dt 1/240, and the page's look and frame time there; nothing
+  was viewed.
+- Anything on the M1 or the GTX 1080.
+
 ## 2026-12-08 — `startAtRest` on rigid bodies: the only rigid case found that it gets wrong is the rider on a `moveTo` platform (1.56 m and 1.65 m behind at 10 iterations); `startAtRest: 'rigid'` does not change that, bit for bit; conveyors, turntables, pushers, carts, glides, slow pushes and a pendulum come out the same with it on or off (within 0.5 mm and 2%); what it was bought for still holds (the 40-course ring: 0 of 9,840 bricks down with it, 8,711 without). Recommendation: keep it, narrowed by `startAtRestMovingSupport`, as its own default change (STE-3773, measurement only, nothing flipped)
 
 Source: branch `ste-3773-start-at-rest-rigid` from `main` at `615bfc6` (merged up to `a420556`, no conflicts).
