@@ -5,7 +5,7 @@
 // and every bound stay as they are. Headless Dawn on the M4 Max only; nothing here says anything about an M1 or a GTX
 // 1080. No timings. Nothing is rendered.
 //
-//   node --experimental-transform-types --no-warnings scripts/flag-pole-ball.ts
+//   node --experimental-transform-types --no-warnings scripts/flag-pole-ball.ts [trace]
 //
 // Every arm runs the test's `run(device, 'flag')` loop: the scene's World (WORLD, 'serial', 10 iterations) at the arm's
 // dt, 120 frames of world.update(1/60) to settle, then a ball thrown from 3 m in front (+z) of its aim point, which by
@@ -44,6 +44,37 @@
 //   B5 Not CCD: ccd240 reads as a240 within 1 mm.
 //   So: the test aims at wherever the flag hangs, and at dt 1/240 it hangs close enough to the pole that a ball aimed at
 //   its centroid passes within reach of the pole; not a contact or step-size defect.
+//
+// Outcomes (2026-12-08, first run; each arm once: 'serial' repeats):
+//   arm           centroid (x, y, z)        path      flag   pole (frame, segment, ball speed, segment moved)
+//   a120          (-0.010, 2.515, -0.001)   -0.184    137     0.0214 (141, 3, 1.56 m/s, 0.012 m)   clear
+//   a240          (-0.147, 2.574,  0.092)   -0.068    138    -0.0254 (141, 4, 1.76 m/s, 0.015 m)   touches
+//   a240-aim120                             -0.178    138     0.0061 (139, 3, 4.91 m/s, 0.002 m)   within 1 cm
+//   a120-aim240                             -0.064    138     0.0141 (144, 3, 1.12 m/s, 0.008 m)   clear
+//   noflag240                               -0.044    -      -0.0283 (140, 4, 7.02 m/s, 0.006 m)   touches
+//   noflag120                               -0.044    -      -0.0437 (140, 4, 9.15 m/s, 0.000 m)   touches
+//   polefixed240  (1.065, 3.082, 0.000)     -0.043    never  -0.0265 (140, 4, 6.51 m/s, 0)         touches
+//   ccd240        as a240, every figure
+//   B1 MISSED: a120's centroid is the nearer, on the pole's axis (x -0.010); a240's is 0.137 m further, on the same
+//      side, and 0.092 m nearer the thrower. Both aim points are inside the pole's reach (|x| under 0.04 + 0.15 m).
+//   B2 MISSED: the aim is not all of it. a240-aim120 ends 6.1 mm from the pole (misses the bound, does not touch);
+//      a120-aim240 stays 14.1 mm clear. For either aim point the 1/240 run ends nearer the pole.
+//   B3 held: with no flag the ball touches the pole at both dts; the free arc to either aim point passes 4-18 cm into
+//      the pole's reach. The test's aim point is behind the flag, on the pole, at both dts: the flag is what keeps
+//      the ball off at 1/120.
+//   B4 held, but says less than meant: with the pole fixed the flag stands out stiffly (centroid x 1.065) and the ball
+//      never meets it, so it is noflag240 again.
+//   B5 held: ccd240 is a240 in every printed figure.
+//
+// Part `trace` (added 2026-12-08 after the first run, before its own): a120 and a240 as above, every frame from the
+// throw to 30 frames after it: the ball's speed, its least gap to a pole segment, how many particles are within reach
+// of it (centre distance less both radii under 0), and how far along the throw (−z) it has gone past the pole's front
+// face (z = 0.04).
+// Predictions (2026-12-08, before its first run):
+//   T1 a240's ball keeps more speed through the flag: at the frame each first comes within 5 cm of the pole, a240's is
+//      faster than a120's by over 0.5 m/s.
+//   T2 a240's ball has fewer particles within reach in the frame before its least gap than a120's (less cloth
+//      between it and the pole).
 
 import { at, BALL, buildFlagPole, CLOTH, FLAG, POLE, SEGMENTS, TOP_SEGMENT, WORLD } from '../examples/flag-pole-scene.ts';
 import { type Body, type Vec3, World, type WorldOptions } from '../src/lib/index.ts';
@@ -142,7 +173,8 @@ function buildChanged(world: World, change: { noFlag?: boolean; poleFixed?: bool
 }
 
 interface Arm { dt: number; aim?: 'a120' | 'a240'; change?: { noFlag?: boolean; poleFixed?: boolean }; world?: Partial<WorldOptions> }
-const ARMS: [string, Arm][] = [
+const TRACE = process.argv[2] === 'trace';
+const ALL_ARMS: [string, Arm][] = [
   ['a120', { dt: 1 / 120 }],
   ['a240', { dt: 1 / 240 }],
   ['a240-aim120', { dt: 1 / 240, aim: 'a120' }],
@@ -152,6 +184,7 @@ const ARMS: [string, Arm][] = [
   ['polefixed240', { dt: 1 / 240, aim: 'a240', change: { poleFixed: true } }],
   ['ccd240', { dt: 1 / 240, world: { ccd: true } }],
 ];
+const ARMS = TRACE ? ALL_ARMS.slice(0, 2) : ALL_ARMS;
 const centroids: Record<string, Vec3> = {};
 const f = (v: number, d = 4) => v.toFixed(d);
 
@@ -191,6 +224,15 @@ for (const [name, arm] of ARMS) {
       for (let i = 0; i < FLAG.nx * FLAG.ny; i++) {
         if (Math.hypot(p[3 * i] - ball.position[0], p[3 * i + 1] - ball.position[1], p[3 * i + 2] - ball.position[2]) - BALL.radius - FLAG.radius < 0) { flagFrame = frame; break; }
       }
+    }
+    if (TRACE && frame <= SETTLE + 31) {
+      let inReach = 0, least = Infinity;
+      if (scene.flag) {
+        const p = scene.flag.positions;
+        for (let i = 0; i < FLAG.nx * FLAG.ny; i++) if (Math.hypot(p[3 * i] - ball.position[0], p[3 * i + 1] - ball.position[1], p[3 * i + 2] - ball.position[2]) - BALL.radius - FLAG.radius < 0) inReach++;
+      }
+      scene.pole.forEach((seg, i) => (least = Math.min(least, boxGapAt(seg.position, seg.rotation, [POLE.width, SEGMENTS[i], POLE.width], ball!.position) - BALL.radius)));
+      console.log(`  ${name} frame ${frame}: speed ${f(Math.hypot(...ball.velocity), 2)} m/s, gap to the pole ${f(least)} m, particles in reach ${inReach}, ball centre z ${f(ball.position[2])} m (front face 0.04 + radius 0.15 = 0.19)`);
     }
     scene.pole.forEach((seg, i) => {
       const gap = boxGapAt(seg.position, seg.rotation, [POLE.width, SEGMENTS[i], POLE.width], ball!.position) - BALL.radius;
