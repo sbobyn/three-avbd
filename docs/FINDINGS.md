@@ -2,6 +2,81 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — NeDO-Web-Sim's 10K hanging cloth on our side: their grid (10,201 vertices, 20,000 triangles), pins and cotton, with springs of 19.4 N/m and Bergou bending of 1.08e-6 N·m fitted to their membrane and dihedral bending, take 1.87 ms a step (p95 1.96) at 300 Hz and 5 iterations on the M4 Max, headless Dawn; our in-plane Poisson ratio is 1/3 against their 0.5, and the pinned corners' edges stretch to 5.4 times their length (STE-3774, a scene and two scripts, no library change)
+
+Source: branch `ste-3774-nedo-cloth` (stacked on `ste-3774-nedo-ball`). Scene `examples/nedo-web-sim-cloth-scene.ts`
+(on the page `examples/nedo-web-sim.html`, not checked in a browser). Their grid comes from the port
+`examples/nedo-web-sim-meshes.ts` (NeDO-Web-Sim v0.3.0, `444eb53`, Apache-2.0).
+- Scripts: `scripts/nedo-web-sim-cloth-calibrate.ts` (CPU) and `scripts/nedo-web-sim-cloth.ts` (GPU).
+- Rows: `docs/measurements/nedo-web-sim-cloth-calibration-2026-12-08.json` and
+  `docs/measurements/nedo-web-sim-cloth-2026-12-08.json`.
+
+The run conditions are the squishy-ball entry's: headless Dawn on the **M4 Max only**, quiet lock held, no other
+node GPU process at the start or the end. **Their code was not run.**
+
+**Calibration** (CPU, analytic, on their grid at the 10K cloth's 12 mm spacing). Their energies are evaluated from
+their docs and reference code, which was read, not run. The membrane is ½μ(|f0|² + |f1|² − 2J) + ½B(J − 1)², with
+μ = triKe = 10 and B = triKa + triKe = 30 N/m. The bending is ½·edgeKe·L0·θ² per hinge, with edgeKe = 3e-4 N.
+- **Stretch.** A 0.24 × 0.12 m strip of their grid is pulled along x by a line load σ, with its left edge held in x
+  only, and solved to equilibrium by Newton's method (largest residual 7e-14 N). The fit is the edge stiffness that
+  gives our strip their strain over its middle third.
+
+  | σ (N/m) | k fitted (N/m) | Strain (both) | Their lateral strain | Ours at that k |
+  |---|---|---|---|---|
+  | 0.5 | 20.85 | 1.69% | −0.84% | −0.63% |
+  | **2.35** (ρgH, the 10K cloth's mean top-edge load) | **19.40** | 8.34% | −4.15% | −3.07% |
+  | 5 | 17.43 | 19.1% | −9.33% | −6.82% |
+  | 10 | 14.07 | 44.1% | −20.3% | −14.6% |
+
+  The scene uses 19.4 N/m. Residual, in small-strain theory:
+  - **Poisson ratio:** a spring net has 1/3, their membrane 0.5. No k matches both stretch and lateral contraction:
+    ours contracts about 26% less sideways.
+  - **Moduli at 19.4 N/m:** shear modulus 9.7 against their 10 (−3%); area modulus 19.4 against 30 (−35%); 2D
+    Young's modulus 25.9 against 30.
+  - **Load dependence:** their membrane softens as it stretches, so the fitted k falls with the load, from 20.8 to
+    14.1 N/m between 0.5 and 10 N/m.
+- **Bending.** A 0.24 m patch is bent isometrically into a cylinder of curvature 1/m. The energy of its 560 interior
+  hinges is compared under both models.
+  - The fitted k is 1.20e-6 N·m for the grid axes and 0.96e-6 for the diagonals. The alternating diagonals make
+    the two models' ratio anisotropic by 22%.
+  - The scene uses the mean, 1.08e-6 N·m. The ratio at curvature 0.1/m matches the one at 1/m: both energies are
+    quadratic.
+  - Their effective bending rigidity is about edgeKe × spacing = 3.6e-6 N·m.
+
+**Timing** (the method of the squishy-ball entry: the whole 2 s timeline, 600 steps, after 10 warm-up steps, in
+frames of 5 steps with the GPU waited after each, 5 runs, 590 frames; their window as theirs, 5 runs).
+
+| Contact arm | Iterations | Timeline median ms/step | p95 | Runs' medians | Their window, median ms/step |
+|---|---|---|---|---|---|
+| off: no self-contact, 2 mm particles | 5 (theirs) | 1.871 | 1.956 | 1.862–1.879 | 1.658 |
+| off | 10 | 3.342 | 3.650 | 3.289–3.386 | 3.417 |
+| on: vertex self-collision, 5 mm | 5 | 1.970 | 2.093 | 1.955–2.015 | 1.658 |
+| on | 10 | 3.384 | 3.681 | 3.362–3.436 | 3.192 |
+
+**Quality** (one run each, read every 5 steps; edges piercing triangles counted as on the twisting-cloth page):
+
+| | off, 5 it | off, 10 it | on, 5 it | on, 10 it |
+|---|---|---|---|---|
+| Finite; pinned corners' drift | yes; 0 m | yes; 0 m | yes; 0 m | yes; 0 m |
+| Largest edge strain ever | 4.39 | 3.79 | 4.37 | 3.79 |
+| Edge strain at 2 s: mean / largest | 1.5% / 1.91 | 1.4% / 1.42 | 1.7% / 2.01 | 1.5% / 1.43 |
+| Lowest particle surface (into the plane) | −11.0 mm | −11.0 mm | −8.2 mm | −8.1 mm |
+| Edges piercing triangles at 1 s / 2 s | 0 / 103 | 0 / 0 | 0 / 0 | 4 / 0 |
+| Centre of mass at 2 s; fastest particle | 0.122 m; 0.82 m/s | 0.139 m; 1.53 m/s | 0.121 m; 1.17 m/s | 0.141 m; 1.59 m/s |
+| Held steps; overflow | 0; 0 | 0; 0 | 0; 0 | 0; 0 |
+
+Notes on the quality table:
+- **Pinned corners.** The cloth's whole weight (2.8 N) hangs from the two pinned vertices. Their few edges, at
+  19.4 N/m, stretch to 4–5 times their 12 mm length. The rest of the cloth stretches 1.5% on average.
+  - Their membrane is as soft (a strip at 10 N/m stretches 44%). But it is nonlinear, and its area term stiffens as
+    J grows, so the corner strain on their side is unknown until their code is run.
+  - This is the largest material residual for this scene.
+- **Floor.** The 1.2 m cloth hangs 0.7 m from its pins, so it reaches the plane within the 2 s. At worst, particles
+  go 8–11 mm into the box (landing time not recorded).
+- **Self-contact.** Without self-contact the folded cloth passes through itself (103 crossings at 2 s at 5
+  iterations). With vertex self-collision at 5 mm it does not by 2 s. Theirs has vertex–triangle and edge–edge
+  self-contact, with a 2 mm radius.
+
 ## 2026-12-08 — NeDO-Web-Sim's squishy ball on our side: their mesh (1,331 vertices, 6,000 tets), rubber, 300 Hz and 5 iterations take 1.52 ms a step (p95 1.75) on the M4 Max, headless Dawn; at 5 iterations the ball lands 2 steps late and 11 mm into the plane, at 10 on time and 7 mm (STE-3774, a scene and a script, no library change)
 
 Source: branch `ste-3774-nedo-ball` (stacked on `ste-3774-nedo-meshes`, from `main` at `a420556`). Scene

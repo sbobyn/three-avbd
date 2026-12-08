@@ -411,10 +411,10 @@ export const ENTRIES: Entry[] = [
   },
   {
     id: 'nedo-web-sim', title: 'NeDO-Web-Sim scenes', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
-    description: 'The benchmark scenes of NeDO-Web-Sim (github.com/scottstts/NeDO-Web-Sim) built from their mesh generators and parameters and run by this solver: the squishy ball (1,331 vertices, 6,000 tets).',
+    description: 'The benchmark scenes of NeDO-Web-Sim (github.com/scottstts/NeDO-Web-Sim) built from their mesh generators and parameters and run by this solver: the squishy ball (6,000 tets) and the 10K hanging cloth.',
     href: './nedo-web-sim.html', source: 'examples/nedo-web-sim.ts', thumb: 'nedo-web-sim.svg', thumbKind: 'illustration',
     thumbAlt: 'A faceted tet ball just touching a flat floor, a grid of its surface triangles drawn on it',
-    limits: 'Our half of a same-scene benchmark only: their solver is not on the page. The plane is a box, contact is a 2 mm sphere at each vertex (theirs a 2 mm barrier), 300 Hz and 5 iterations as theirs. Headless on an M4 Max only. Not yet checked in a browser.',
+    limits: 'Our half of a same-scene benchmark only: their solver is not on the page. The plane is a box, contact is a sphere at each vertex (theirs a 2 mm barrier), 300 Hz and 5 iterations as theirs. The cloth is springs and Bergou bending fitted to their membrane, not their model (Poisson ratio 1/3 against 0.5). Headless on an M4 Max only. Not yet checked in a browser.',
   },
   {
     id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',

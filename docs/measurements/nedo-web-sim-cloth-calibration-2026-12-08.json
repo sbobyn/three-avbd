@@ -1,0 +1,90 @@
+{
+  "date": "2026-12-08",
+  "source": "scripts/nedo-web-sim-cloth-calibrate.ts (CPU, analytic; their energies from their docs, not their code run)",
+  "stretch": [
+    {
+      "sigmaNPerM": 0.5,
+      "k": 20.848,
+      "theirStrain": 0.01688,
+      "ourStrain": 0.01688,
+      "theirLateral": -0.00844,
+      "ourLateral": -0.00633
+    },
+    {
+      "sigmaNPerM": 2.354,
+      "k": 19.4,
+      "theirStrain": 0.08341,
+      "ourStrain": 0.08341,
+      "theirLateral": -0.04151,
+      "ourLateral": -0.0307
+    },
+    {
+      "sigmaNPerM": 5,
+      "k": 17.425,
+      "theirStrain": 0.19054,
+      "ourStrain": 0.19054,
+      "theirLateral": -0.09329,
+      "ourLateral": -0.06816
+    },
+    {
+      "sigmaNPerM": 10,
+      "k": 14.073,
+      "theirStrain": 0.44108,
+      "ourStrain": 0.44108,
+      "theirLateral": -0.20274,
+      "ourLateral": -0.14581
+    }
+  ],
+  "stretchK": 19.4,
+  "theory": {
+    "theirs": {
+      "mu": 10,
+      "lambda": 20,
+      "areaModulus": 30,
+      "youngs2d": 30,
+      "poisson": 0.5
+    },
+    "oursAtK": {
+      "mu": 9.699976405763584,
+      "lambda": 9.699976405763584,
+      "areaModulus": 19.399952811527168,
+      "youngs2d": 25.86660374870289,
+      "poisson": 0.3333333333333333
+    }
+  },
+  "bend": [
+    {
+      "axisDeg": 0,
+      "kappa": 1,
+      "theirs": 4.7174e-8,
+      "oursAtK1": 0.039311,
+      "ratio": 0.0000012
+    },
+    {
+      "axisDeg": 45,
+      "kappa": 1,
+      "theirs": 5.951e-8,
+      "oursAtK1": 0.061991,
+      "ratio": 9.5997e-7
+    },
+    {
+      "axisDeg": 90,
+      "kappa": 1,
+      "theirs": 4.7174e-8,
+      "oursAtK1": 0.039311,
+      "ratio": 0.0000012
+    },
+    {
+      "axisDeg": 135,
+      "kappa": 1,
+      "theirs": 5.951e-8,
+      "oursAtK1": 0.061991,
+      "ratio": 9.5997e-7
+    }
+  ],
+  "bendingK": 0.00000108,
+  "bendingAnisotropy": 0.2223,
+  "bendingRatioAtSmallCurvature": 0.0000012,
+  "interiorHinges": 560,
+  "largestResidualN": 7.19e-14
+}
