@@ -58,6 +58,7 @@ import { tetTopologyWGSL } from './wgsl-tet.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
+import { ccdInertOpenRowsWGSL } from './wgsl-ccd-inert.ts';
 import { frictionPenaltyResetWGSL } from './wgsl-friction-reset.ts';
 import { stickByForceSolveWGSL, stickSlipLimitWGSL } from './wgsl-stick-by-force.ts';
 import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
@@ -815,6 +816,15 @@ export interface GpuSolverOptions {
    */
   ccdTurnCompounds?: boolean;
   /**
+   * Opt-in, default false (STE-3760, ./wgsl-ccd-dynamic.ts, docs/API.md "CCD between dynamic bodies"): with CCD on,
+   * a pair of DYNAMIC bodies of a built-in shape (box, sail, sphere, capsule, hull; not particles, not compounds)
+   * closing faster than GpuParams3D.ccdMinSpeed also gets a speculative contact, padded by their relative sweep, so
+   * the pair stops at the contact margin and not up to closing speed × dt inside each other. No effect while CCD is
+   * off. False or absent: the CCD variants compile the text they did, and the solver computes exactly what it did.
+   * Fixed at construction. Needs the built-in contact shaders. Measured on an M4 Max only.
+   */
+  ccdDynamic?: boolean;
+  /**
    * Opt-in, default false (STE-3760, 2026-12-06, ./wgsl-ccd.ts ccdCapsuleTouchingFirstWGSL, docs/API.md "CCD capsule slot
    * rule"): with CCD on, in a capsule's contacts with a mesh or heightfield (capsule bodies and compounds' capsule
    * children), a touching point is not displaced from its slot by an open, speculative one, for a capsule padded by its
@@ -823,6 +833,16 @@ export interface GpuSolverOptions {
    * point. Off, or while CCD is off, the solver compiles and computes exactly what it did. Measured on an M4 Max only.
    */
   ccdCapsuleTouchingFirst?: boolean;
+  /**
+   * Opt-in, default false (STE-3760, 2026-12-08, ./wgsl-ccd-inert.ts, docs/API.md "CCD: open rows without stiffness"):
+   * while CCD is on, a rigid body's contact row that CCD padded and that was open at the step's start (a speculative
+   * contact), and that has no normal force, adds no stiffness to the body's system; it pushes and stiffens as before
+   * once it closes. Without it a heavy body falling fast onto a light one resting on the ground is stiffened by its open
+   * row against the ground and leaves bouncing. False or absent: the solver compiles exactly what it did. On, the
+   * solve module is the variant, which computes what the plain module does while CCD is off (Params.fineGrid.w 0).
+   * Needs the built-in solve shaders. Measured on an M4 Max only.
+   */
+  ccdInertOpenRows?: boolean;
   /**
    * Opt-in, default false (STE-3696, ./wgsl-body-inertia.ts, docs/API.md "Body-frame inertia"): the
    * primal's inertial block uses each body's principal moments about its own axes, R diag(I) Rᵀ at
@@ -1360,8 +1380,12 @@ export class GpuSolver3D {
   readonly clashFallback: ClashFallback;
   /** GpuSolverOptions.ccdTurnCompounds (true unless set false: it follows CCD). */
   readonly ccdTurnCompounds: boolean;
+  /** GpuSolverOptions.ccdDynamic. */
+  readonly ccdDynamic: boolean;
   /** GpuSolverOptions.ccdCapsuleTouchingFirst. */
   readonly ccdCapsuleTouchingFirst: boolean;
+  /** GpuSolverOptions.ccdInertOpenRows. */
+  readonly ccdInertOpenRows: boolean;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.exactSpin. */
@@ -1713,8 +1737,14 @@ export class GpuSolver3D {
     this.clashFallback = options.clashFallback ?? (options.shaders?.solve !== undefined ? 'serial' : 'parallel');
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new Error('GpuSolver3D: ccdTurnCompounds must be boolean');
     this.ccdTurnCompounds = options.ccdTurnCompounds ?? true;
+    if (options.ccdDynamic !== undefined && typeof options.ccdDynamic !== 'boolean') throw new Error('GpuSolver3D: ccdDynamic must be boolean');
+    this.ccdDynamic = options.ccdDynamic ?? false;
+    if (this.ccdDynamic && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: ccdDynamic needs the built-in contact shaders');
     if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new Error('GpuSolver3D: ccdCapsuleTouchingFirst must be boolean');
     this.ccdCapsuleTouchingFirst = options.ccdCapsuleTouchingFirst ?? false;
+    if (options.ccdInertOpenRows !== undefined && typeof options.ccdInertOpenRows !== 'boolean') throw new Error('GpuSolver3D: ccdInertOpenRows must be boolean');
+    this.ccdInertOpenRows = options.ccdInertOpenRows ?? false;
+    if (this.ccdInertOpenRows && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: ccdInertOpenRows needs the built-in solve shaders');
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
     if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
@@ -2030,6 +2060,7 @@ export class GpuSolver3D {
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       ...(this.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: this.particlePairMarginFraction } : {}),
       ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
+      ...(this.ccdDynamic ? { ccdDynamic: true } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
@@ -2052,7 +2083,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -3283,7 +3314,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const pulled = this.pull ? pullSolveWGSL(built) : built;
     const code = this.servo && hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashFallback === 'parallel');
+    return ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashFallback === 'parallel'), this.ccdInertOpenRows);
   }
 
   /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */
