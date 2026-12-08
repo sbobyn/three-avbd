@@ -815,6 +815,15 @@ export interface GpuSolverOptions {
    */
   ccdTurnCompounds?: boolean;
   /**
+   * Opt-in, default false (STE-3760, ./wgsl-ccd-dynamic.ts, docs/API.md "CCD between dynamic bodies"): with CCD on,
+   * a pair of DYNAMIC bodies of a built-in shape (box, sail, sphere, capsule, hull; not particles, not compounds)
+   * closing faster than GpuParams3D.ccdMinSpeed also gets a speculative contact, padded by their relative sweep, so
+   * the pair stops at the contact margin and not up to closing speed × dt inside each other. No effect while CCD is
+   * off. False or absent: the CCD variants compile the text they did, and the solver computes exactly what it did.
+   * Fixed at construction. Needs the built-in contact shaders. Measured on an M4 Max only.
+   */
+  ccdDynamic?: boolean;
+  /**
    * Opt-in, default false (STE-3760, 2026-12-06, ./wgsl-ccd.ts ccdCapsuleTouchingFirstWGSL, docs/API.md "CCD capsule slot
    * rule"): with CCD on, in a capsule's contacts with a mesh or heightfield (capsule bodies and compounds' capsule
    * children), a touching point is not displaced from its slot by an open, speculative one, for a capsule padded by its
@@ -1350,6 +1359,8 @@ export class GpuSolver3D {
   readonly clashFallback: ClashFallback;
   /** GpuSolverOptions.ccdTurnCompounds (true unless set false: it follows CCD). */
   readonly ccdTurnCompounds: boolean;
+  /** GpuSolverOptions.ccdDynamic. */
+  readonly ccdDynamic: boolean;
   /** GpuSolverOptions.ccdCapsuleTouchingFirst. */
   readonly ccdCapsuleTouchingFirst: boolean;
   /** GpuSolverOptions.bodyFrameInertia. */
@@ -1701,6 +1712,9 @@ export class GpuSolver3D {
     this.clashFallback = options.clashFallback ?? (options.shaders?.solve !== undefined ? 'serial' : 'parallel');
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new Error('GpuSolver3D: ccdTurnCompounds must be boolean');
     this.ccdTurnCompounds = options.ccdTurnCompounds ?? true;
+    if (options.ccdDynamic !== undefined && typeof options.ccdDynamic !== 'boolean') throw new Error('GpuSolver3D: ccdDynamic must be boolean');
+    this.ccdDynamic = options.ccdDynamic ?? false;
+    if (this.ccdDynamic && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: ccdDynamic needs the built-in contact shaders');
     if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new Error('GpuSolver3D: ccdCapsuleTouchingFirst must be boolean');
     this.ccdCapsuleTouchingFirst = options.ccdCapsuleTouchingFirst ?? false;
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
@@ -2014,6 +2028,7 @@ export class GpuSolver3D {
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       ...(this.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: this.particlePairMarginFraction } : {}),
       ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
+      ...(this.ccdDynamic ? { ccdDynamic: true } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);

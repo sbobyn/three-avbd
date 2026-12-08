@@ -115,7 +115,7 @@ export interface WorldOptions {
    * (m/s) gets speculative contacts with fixed boxes, spheres and capsules (floors, walls) its step's sweep
    * could reach, which push only once the gap would close, so it cannot pass through a thin fixed body in one
    * step. Default: off, and the World compiles what it did before; once on, the variants stay compiled (also
-   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies, hull
+   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies (opt-in: `ccdDynamic`), hull
    * against a fixed hull, rotation, static meshes and heightfields. Built-in collisions only (no SDF).
    * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following
    * `dt` when it changes. A snapshot restores only into a World with CCD on or off as the saved one had it.
@@ -399,6 +399,15 @@ export interface WorldOptions {
    * on an M4 Max only; docs/API.md "CCD turn check for compounds".
    */
   ccdTurnCompounds?: boolean;
+  /**
+   * Opt-in, default false (STE-3760): with `ccd` on, two DYNAMIC bodies closing faster than the `ccd` speed also get a
+   * speculative contact (boxes, spheres, capsules and hulls; not hull against hull, compounds, meshes or particles),
+   * so a body landing fast on another stops at the contact margin, where without it the pair is first seen up to
+   * closing speed × dt inside each other and is held there. No effect while `ccd` is off. False or absent: the World
+   * compiles and computes exactly what it did. Fixed at creation; not part of what a snapshot checks (as
+   * `ccdTurnCompounds`). Measured on an M4 Max only; docs/API.md "CCD between dynamic bodies".
+   */
+  ccdDynamic?: boolean;
   /**
    * Opt-in, default false (STE-3760, 2026-12-06; GpuSolverOptions.ccdCapsuleTouchingFirst): with `ccd` on, capsules
    * rest less deep on meshes and heightfields. `ccd` tests each triangle with the capsule's radius grown by its pad, and
@@ -1947,6 +1956,7 @@ export class World {
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
       ...(options.clashFallback !== undefined ? { clashFallback: options.clashFallback } : {}),
       ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
+      ...(options.ccdDynamic ? { ccdDynamic: true } : {}),
       ...(options.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
@@ -2101,6 +2111,7 @@ export class World {
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new TypeError(`World.create: stepStartArms must be true or false, not ${String(options.stepStartArms)}`);
     if (options.clashFallback !== undefined && options.clashFallback !== 'serial' && options.clashFallback !== 'parallel') throw new TypeError(`World.create: clashFallback must be 'serial' or 'parallel', not ${String(options.clashFallback)}`);
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new TypeError(`World.create: ccdTurnCompounds must be true or false, not ${String(options.ccdTurnCompounds)}`);
+    if (options.ccdDynamic !== undefined && typeof options.ccdDynamic !== 'boolean') throw new TypeError(`World.create: ccdDynamic must be true or false, not ${String(options.ccdDynamic)}`);
     if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new TypeError(`World.create: ccdCapsuleTouchingFirst must be true or false, not ${String(options.ccdCapsuleTouchingFirst)}`);
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
