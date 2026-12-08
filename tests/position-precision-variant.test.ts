@@ -255,8 +255,10 @@ test('stability composes with the precision the first bending element turns on (
   const stability = { updateGuard: true, trustRegion: { rotation: 0.25, translation: 0.25 } };
   for (const positionPrecision of [undefined, 'f32'] as const) {
     // The guard's opt-out (2026-12-04, STE-3702: was made without stability, the guard then off by default)
-    const plain = await clothWorld(2e-3, positionPrecision, {}, { stability: { updateGuard: false } });
-    const both = await clothWorld(2e-3, positionPrecision, {}, { stability });
+    // startAtRestMovingSupport: false pins the pre-2026-12-08 default (STE-3773, moving support default): the moving-support
+    // copy of a solve module is rewritten after every other variant, so it is not stabilityWGSL of its twin's copy
+    const plain = await clothWorld(2e-3, positionPrecision, {}, { stability: { updateGuard: false }, startAtRestMovingSupport: false });
+    const both = await clothWorld(2e-3, positionPrecision, {}, { stability, startAtRestMovingSupport: false });
     assert.equal(both.modules.length, plain.modules.length);
     let changed = 0;
     both.modules.forEach((m, k) => {

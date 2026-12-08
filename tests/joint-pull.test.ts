@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import { J_BREAK_BEND, J_LAM_ANG, J_LAM_LIN, J_PULL, J_YIELD, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { pullSolveWGSL } from '../src/avbd3d/gpu/wgsl-joint-pull.ts';
+import { movingSupportWGSL } from '../src/avbd3d/gpu/wgsl-moving-support.ts';
 import { sensorProofSolveWGSL, solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Joint as RefJoint } from '../src/avbd3d/ref/forces.ts';
@@ -117,9 +118,9 @@ test('pull threshold (host): a rewrite of every built-in solve module, compiled 
     }
     // The variant is the control's solve module with the rewrite: once, at the first such joint, nothing at a later one
     const solve = modules(control.before).find((m) => m.includes('fn dualJoint'))!;
-    assert.deepEqual(modules(pullBefore.before).filter((m) => m.includes(PULL)), [pullSolveWGSL(solve)]);
+    assert.deepEqual(modules(pullBefore.before).filter((m) => m.includes(PULL)), [pullSolveWGSL(solve), movingSupportWGSL(pullSolveWGSL(solve))]); // until 2026-12-08 (STE-3773, moving support default): [pullSolveWGSL(solve)]
     assert.deepEqual(modules(pullLater.before).filter((m) => m.includes(PULL)), []);
-    assert.deepEqual(modules(pullLater.after).filter((m) => m.includes(PULL)), [pullSolveWGSL(solve)]);
+    assert.deepEqual(modules(pullLater.after).filter((m) => m.includes(PULL)), [pullSolveWGSL(solve), movingSupportWGSL(pullSolveWGSL(solve))]); // until 2026-12-08 (STE-3773, moving support default): [pullSolveWGSL(solve)]
     // No buffer, layout or binding added: 8 storage buffers at most, as the control
     const layouts = (log: string[]) => log.filter((l) => l.startsWith('layout '));
     assert.deepEqual(layouts(pullBefore.before), layouts(control.before));

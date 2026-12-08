@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { World } from '../src/lib/world.ts';
+import { movingSupportWGSL } from '../src/avbd3d/gpu/wgsl-moving-support.ts';
 import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL } from '../src/avbd3d/gpu/wgsl-joint-tuning.ts';
 import { stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
@@ -131,9 +132,9 @@ test('a World compiles the hinge module only once its first hinge is added', asy
     const [, controlFirst, controlSecond] = await scenario('ball', storage);
     assert.ok(modules(before).includes(guard(solveBodyAuxWGSL)) && modules(before).every((m) => !m.includes('T_HINGE')));
     // The first hinge compiles the hinge module, once, and rebuilds the solve pipelines on it
-    assert.deepEqual(modules(first).filter((m) => m.includes('T_HINGE')), [hinge]);
+    assert.deepEqual(modules(first).filter((m) => m.includes('T_HINGE')), [hinge, movingSupportWGSL(hinge)]); // until 2026-12-08 (STE-3773, moving support default): [hinge]
     assert.deepEqual(modules(second).filter((m) => m.includes('T_HINGE')), []);
-    assert.deepEqual(modules(controlSecond).filter((m) => m.includes('T_HINGE')), [hinge], 'control: at its first hinge');
+    assert.deepEqual(modules(controlSecond).filter((m) => m.includes('T_HINGE')), [hinge, movingSupportWGSL(hinge)], 'control: at its first hinge'); // until 2026-12-08 (STE-3773, moving support default): [hinge]
     const pipelines = first.filter((l) => l.startsWith('pipeline ')).map((l) => l.split(' ').at(-1));
     for (const entry of ['warmStartJoints', 'warmStartBodies', 'primal', 'dual', 'updateVelocities']) assert.ok(pipelines.includes(entry), `${entry} rebuilt`);
     // Every other module is what the same World with a ball joint there compiles
@@ -167,7 +168,7 @@ test('joint tuning: a World without it, or with one changing nothing, does what 
       // The default World's log with every solve module (the one with warmStartJoints) tuned
       const expected = base.map((l) => (l.startsWith('module ') && l.includes('fn warmStartJoints(') ? `module ${tuneJointsWGSL(l.slice(7), tuning)}` : l));
       assert.deepEqual(log, expected, JSON.stringify(joints));
-      assert.equal(modules(log).filter((m) => m.startsWith('// Joint tuning')).length, 2, 'the first solve module and the hinge module');
+      assert.equal(modules(log).filter((m) => m.startsWith('// Joint tuning')).length, 4, 'the first solve module and the hinge module'); // until 2026-12-08 (STE-3773, moving support default): 2 (each now with its moving-support warmStartBodies copy)
     }
   }
 });
