@@ -663,12 +663,13 @@ Friction is a per-object option in destruction (`friction?: number`, default 0.5
 preset field; the physical block gives each preset one. Their `jointStrength` multiplies a link capacity computed as
 `strength · area · density · g` (`index.ts:1198`), which is a fracture model and stays theirs.
 
-**The unit question is the one real decision.** Destruction's densities are t/m³ in name but are passed to the solver
-as kg per m³ of volume (`mass: density · size³`, `index.ts:707`), so a 1 m³ concrete block weighs 2.4 "kg" there, and
-its `strength` thresholds (N, momentum changed per step) are calibrated at that scale. Moving to SI densities
-multiplies every mass, and so every impulse its thresholds compare against, by 1,000. Options: destruction keeps its
-scale by passing a `densityScale` of 0.001 when it resolves (no behaviour change, recommended for the move), or it
-rescales its strengths and re-tunes its demos (a separate project). Either way three-avbd's presets stay SI.
+**Units: a conversion, not a mismatch** (corrected 2026-12-08 at the three-destruction lead's request; the first
+draft said destruction's densities were "t/m³ in name but kg/m³ at the solver"). Destruction uses one consistent
+system: tonnes, metres and seconds, so `mass = density · volume` is in tonnes, forces are in kN and torques in kN·m.
+Since its #194 its joint thresholds (`yieldTorque`, `breakTorque`, `breakPull`) are calibrated in real kN and kN·m,
+and its `strength` thresholds at that scale. That system is deliberate and stays destruction's. Resolving a
+three-avbd preset (SI, kg/m³) for a tonne-system host is a unit conversion: a `densityScale` of 0.001 (kg → t),
+applied when destruction resolves, keeps its tonne system unchanged. three-avbd's presets stay SI.
 
 ### 5.4 What destruction must change to move to three-avbd 0.5
 
@@ -688,6 +689,22 @@ commits behind and still shows 0.3.0; that checkout was not touched.
 4. **Names:** its `MaterialPreset`, `MaterialName` and `materialPreset` do not clash with `PhysicsMaterial`; keep its
    names. Its `strength` and `toughness` must not appear in three-avbd's common block (they would mean different
    things), which §3.1 already avoids.
+
+5. **Mass-independent defaults at tonne scale (three-avbd's side).** Several solver defaults are absolute numbers
+   tuned on kilogram-scale scenes: the penalty floor `PENALTY_MIN` = 1 that new joint and contact rows start from,
+   and the ramps above it. A host whose masses are in tonnes therefore sees different behaviour from the same scene in
+   kilograms. A fixed joint made under load starts slack and drops before it catches: 0.007 rad in tonnes against
+   0.29 rad in kilograms for a beam held at 1.25× its weight torque. This is STE-3755, which is **open and not fixed
+   in 0.5**; its measured candidate starts were tuned, not predicted, and it is parked. Until it is fixed:
+   - `joints.initialPenalty` (World; N/m, STE-3664) starts fixed and ball joints' **pull** rows at a chosen penalty
+     instead of 1. It does not cover angle rows, and break forces tuned for the default start may need re-scaling.
+     Destruction drives `GpuSolver3D` through `three-avbd/advanced`, not World, so whether the same start is reachable
+     there must be checked at the move, not assumed.
+   - The material contract (§3) does not change these defaults. A preset's density is resolved and scaled by the host
+     (§5.3); the solver's stiffness defaults do not read the material, so no preset assumes kilogram masses beyond its
+     density.
+   A tonne-scale host should therefore expect STE-3755's slack start at 0.5 as at 0.4. The fix belongs in three-avbd,
+   with matching behaviour in kilograms and tonnes as one of its acceptance bounds.
 
 ## 6. Cost and risk
 
