@@ -15,13 +15,20 @@
       balls thrown through them. Every rope is 32 particles under a pinned one, joined by
       <code>addDistanceConstraints</code> with a 2% strain limit; the bar is a fixed capsule moved by
       <code>moveTo</code>, the balls are spheres. The ropes are drawn as ribbons straight from the GPU. Pick how
-      many, stop the bar, and throw balls with the button or Space.</p>
+      many, stop the bar, and throw balls with the button or Space. Damping is how fast a rope's motion dies away
+      (at 0 they are still swinging 10 s after the bar stops). Thin ropes pass through each other; the thick ones collide with each other. Over a whole crossing of the bar
+      at 4,096 ropes a step took 3.6 to 4.8 ms with thin ropes and 5.2 to 6.2 ms with thick colliding ones (its worst
+      stretches 9 to 12 ms), measured headless on an M4 Max only; older GPUs are not measured.</p>
       <p><strong>Not yet checked in a browser:</strong> this page has only been built and its scene run headless
       (Dawn, M4 Max). Look first at whether the ropes draw at all and face the camera, whether they drape over
-      the bar without passing through it, and how long they keep swinging.</p>
+      the bar without passing through it, how long they keep swinging at the starting damping, and whether thick
+      ropes pile against each other instead of passing through.</p>
       <div class="row"><label for="count">Ropes</label><output id="countText" for="count"></output>
         <input type="range" id="count" min="0" max="100" step="1" disabled /></div>
       <div class="row" id="presets" role="group" aria-label="Rope count presets"></div>
+      <div class="row"><label for="damping">Damping</label><output id="dampingText" for="damping"></output>
+        <input type="range" id="damping" min="0" max="5" step="0.05" disabled /></div>
+      <div class="row"><label for="thick">Thick ropes that collide with each other</label><input type="checkbox" id="thick" disabled /></div>
       <div class="row"><label for="sweep">Sweep the bar</label><input type="checkbox" id="sweep" disabled />
         <button type="button" id="throw" disabled>Throw a ball</button></div>
       <div class="status" id="status" aria-live="off">Starting…</div>
