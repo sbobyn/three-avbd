@@ -40,10 +40,53 @@
 //            in at least one step in which B sinks (B a mover toward the floor; its warm start then zeroed). K3
 //            (50%) without ccd no point of any pair is open or carries the bit (the bit is ccd's; no speculative
 //            rows without it).
+//            Outcome (2026-12-08, load 168, on main a420556 + this script). B deepest in the floor by phase under ccd
+//            16, 40, 22, 209, 154, 111, 74, 0 mm. K1 HELD: in step 2 (A first meets B) under ccd an A-floor manifold
+//            exists, 4 points, all open at the step's start, no impact bit on B-floor; its λ is 0 at the end of the
+//            step and its penalty 1.80e4 (phase 7) and 1.88e4 (phase 3): A's mass-penalty floor, ten times B-floor's
+//            1.80e3. The solve adds a row's penalty to the body's Hessian whatever its force (wgsl-solve.ts: addRow
+//            takes k.pen.x with ev.F.x clamped to 0), so this open row stiffens A along the normal by 4 × 1.8e4 with
+//            no force. It is the only pair that differs in that step, and in it the solve ends differently: phase 7,
+//            A 5.38 m/s up and B lifted 51 mm (without ccd 0.17 m/s, 2.4 mm); phase 3, A 1.05 and B lifted 10.7 mm
+//            (0.32, 2.4 mm). K2 MISSED as written: in phase 3 the B-floor points carry the bit in step 4 (4 of 4,
+//            λ 0), after B has stopped sinking; B sinks in step 3 with NO B-floor manifold at all (lifted 10.7 mm in
+//            step 2, past the floor's contact range, B at 0.64 m/s is not a mover) and the A-B row drives it down at
+//            13.2 m/s, 209 mm into the floor, where it then rises at 1%/step under a heavy A. K3 held.
+//   variants the same drop grid as `energy` (ratios 0.1, 1, 10 × 5, 10, 20, 30 m/s × 8 phases, 120 steps), arms: no
+//            ccd; ccd at 1 m/s (`plain`); and two script-only rewrites under ccd at 1 m/s (createShaderModule wrapped):
+//              `inert`  in the solve, a contact row open at the step's start (c0x over the margin) whose normal force
+//                       is 0 adds no stiffness (its three rows' penalty taken as 0 in the Hessian; as
+//                       scripts/ccd-default-capsules.ts `inert`);
+//              `warm`   the impact bit is set but never acted on (the warm start of a closed padded contact kept).
+//            Readouts per cell: A's largest upward speed, B's deepest in the floor, the largest E(k) - E(0) over the
+//            incoming kinetic energy. And `ccd`'s own job under each: the mesh-wall shots of
+//            tests-gpu/ccd-rebound.gpu.test.ts (box and hull at 50, 100, 200 m/s, density 1, and 50 m/s at 1000; each
+//            must stop, not pass, and move back out under 0.1 m/s), and a brick at 30 m/s onto the fixed floor, 8
+//            phases (deepest past rest; upward speed after).
+//            Predicted (2026-12-08, before its run): L1 (60%) `inert` brings A's largest upward speed at ratio 10, 20
+//            and 30 m/s to no more than no ccd's + 0.3 m/s (0.81 and 1.70 there), and B's deepest in the floor under
+//            20 mm in every cell. L2 (55%) `warm` alone does not: ratio 10 at 30 m/s still over 3 m/s. L3 (60%)
+//            `inert` keeps ccd's job: every shot stops, none passes or moves back out at 0.1 m/s or more, and the
+//            brick on the floor stops within 5 mm past rest (plain's figure to within 1 mm). L4 (70%) no arm passes
+//            E(0) by over 1% of the incoming in any cell.
+//   common   how often the configuration occurs in shipped scenes with `ccd: true` (4.8 m/s): playground Pyramid, Box
+//            Pile (4k), Wall Smash (2k), Jointed Drop (34k), and the ragdoll pile page; 300 steps (the pile 600).
+//            Counted each step from the raw records: open padded manifolds of a dynamic body with a fixed body (every
+//            point open at the step's start) in a step in which that body also has a closed manifold with another
+//            dynamic body: "loaded open rows", per 1,000 dynamic body-steps, and the bodies they touch. Also the
+//            fastest dynamic body over the last 100 steps under `plain` and `inert`.
+//            Predicted: M1 (55%) loaded open rows in every one of the five, under 50 per 1,000 body-steps in each;
+//            most in Wall Smash and the Pyramid's first 60 steps (bodies falling onto bodies near the ground).
 
 import { execSync } from 'node:child_process';
 import { World, type Body, type WorldOptions } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
+import { buildRagdollPile, COUNTS as RAGDOLL_COUNTS, pileLayout as ragdollLayout, worldOptions as ragdollOptions } from '../examples/ragdoll-pile-scene.ts';
+import { B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
+import { gpuParams3D, REF_UP } from '../src/avbd3d/gpu/solver.ts';
+import { allScenes3D } from '../src/avbd3d/sim.ts';
+import { backendParams3D } from '../src/ui/viewer-ui.ts';
 import { CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import { CCD_IMPACT_BIT } from '../src/avbd3d/gpu/wgsl-ccd.ts';
 
@@ -106,8 +149,8 @@ if (parts.includes('trace')) {
 }
 
 /** The contact records as the last step left them, with the stored C0 normal and the raw key (the solver's own readout strips the impact bit). */
-async function rawContacts(world: World): Promise<{ a: number; b: number; key: number; c0x: number; lam: number; pen: number }[]> {
-  const solver = world.solver as unknown as { readCounters(): Promise<{ manifolds: number; contacts: number }>; manifoldCapacity: number; contactCapacity: number; storage: { parity: number; manifoldBuffers: GPUBuffer[]; contactBuffers: GPUBuffer[] }; read(b: GPUBuffer, n: number): Promise<ArrayBuffer> };
+async function rawContacts(world: { solver: unknown }): Promise<{ a: number; b: number; key: number; c0x: number; lam: number; pen: number }[]> {
+  const solver = world.solver as { readCounters(): Promise<{ manifolds: number; contacts: number }>; manifoldCapacity: number; contactCapacity: number; storage: { parity: number; manifoldBuffers: GPUBuffer[]; contactBuffers: GPUBuffer[] }; read(b: GPUBuffer, n: number): Promise<ArrayBuffer> };
   const c = await solver.readCounters();
   const pairs = Math.min(c.manifolds, solver.manifoldCapacity), points = Math.min(c.contacts, solver.contactCapacity), last = 1 - solver.storage.parity;
   const [mw, cw] = await Promise.all([solver.read(solver.storage.manifoldBuffers[last], pairs * MANIFOLD_WORDS * 4), solver.read(solver.storage.contactBuffers[last], points * CONTACT_WORDS * 4)]);
@@ -121,6 +164,150 @@ async function rawContacts(world: World): Promise<{ a: number; b: number; key: n
     }
   }
   return out;
+}
+
+// ---- variants and common (stated in the header before their run) --------------------------------------------------------
+
+type Variant = 'plain' | 'inert' | 'warm';
+let variant: Variant = 'plain';
+const applied: Record<string, number> = {};
+const ROWS = '    addRow(&acc, l0, cross(r, l0), k.pen.x, ev.F.x);\n    addRow(&acc, l1, cross(r, l1), k.pen.y, ev.F.y);\n    addRow(&acc, l2, cross(r, l2), k.pen.z, ev.F.z);\n';
+const IMPACT_LAM = '      lam = select(prev.lam, vec3f(0.0), (prev.key & 0x40000000u) != 0u);\n';
+const IMPACT_COPY = 'select(k.lam, vec3f(0.0), (k.key & 0x40000000u) != 0u) * params.alpha * params.gamma';
+const realModule = gpu.createShaderModule.bind(gpu);
+gpu.createShaderModule = (d: GPUShaderModuleDescriptor) => {
+  let code = d.code;
+  if (variant === 'inert' && code.includes(ROWS)) {
+    if (code.split(ROWS).length !== 2) throw new Error(`inert: the rows are not there once in ${d.label}`);
+    code = code.replace(ROWS, '    let ccdPen = select(k.pen, vec3f(0.0), ev.F.x == 0.0 && k.c0x > params.contactMargin);\n' + ROWS.replaceAll('k.pen.', 'ccdPen.'));
+    applied[`inert: ${d.label}`] = (applied[`inert: ${d.label}`] ?? 0) + 1;
+  }
+  if (variant === 'warm' && (code.includes(IMPACT_LAM) || code.includes(IMPACT_COPY))) {
+    code = code.replaceAll(IMPACT_LAM, '      lam = prev.lam;\n').replaceAll(IMPACT_COPY, 'k.lam * params.alpha * params.gamma');
+    applied[`warm: ${d.label}`] = (applied[`warm: ${d.label}`] ?? 0) + 1;
+  }
+  return realModule({ ...d, code });
+};
+
+if (parts.includes('variants')) {
+  console.log(`\n### variants (${load()})`);
+  const { gridMesh } = await import('../tests/helpers/meshes.ts');
+  const arms: [string, Variant, Partial<WorldOptions>][] = [['no ccd', 'plain', {}], ['plain', 'plain', { ccd: { minSpeed: 1 } } as Partial<WorldOptions>], ['inert', 'inert', { ccd: { minSpeed: 1 } } as Partial<WorldOptions>], ['warm', 'warm', { ccd: { minSpeed: 1 } } as Partial<WorldOptions>]];
+  const R = 0.05, SQ = Math.SQRT1_2;
+  const CUBE: number[] = [];
+  for (let k = 0; k < 8; k++) CUBE.push(k & 1 ? R : -R, k & 2 ? R : -R, k & 4 ? R : -R);
+  // Copied from scripts/ccd-default-capsules.ts (tests-gpu/ccd-rebound.gpu.test.ts's mesh wall with gravity)
+  const shot = async (kind: 'box' | 'hull', speed: number, density: number) => {
+    const world = await World.create({ device: gpu, maxBodies: 8, ccd: true });
+    try {
+      world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
+      world.addStaticMesh(gridMesh(4, 4, 1), { position: [0, 2, 0], rotation: [0, 0, -SQ, SQ] });
+      const common = { position: [2 + 0.5 * speed * DT, 2, 0] as [number, number, number], velocity: [-speed, 0, 0] as [number, number, number], density };
+      const b: Body = kind === 'box' ? world.addBox({ size: [2 * R, 2 * R, 2 * R], ...common })! : world.addHull({ points: CUBE, ...common })!;
+      let hit = 0, passed = false, rebound = 0;
+      for (let st = 1; hit === 0 ? st <= 12 : st <= hit + 12; st++) {
+        world.step();
+        await world.read();
+        if (b.position[0] < 0) passed = true;
+        if (hit === 0 && !passed && Math.abs(b.velocity[0]) < 0.1 * speed) hit = st;
+        if (hit > 0) rebound = Math.max(rebound, b.velocity[0]);
+      }
+      return { hit, passed, rebound };
+    } finally {
+      world.destroy();
+    }
+  };
+  for (const [name, v, world] of arms) {
+    variant = v;
+    console.log(`  ${name}:`);
+    for (const ratio of [0.1, 1, 10]) {
+      const cells: string[] = [];
+      for (const speed of [5, 10, 20, 30]) {
+        let up = 0, floor = 0, gain = -Infinity;
+        for (let p = 0; p < PHASES; p++) {
+          const rows = await drop(world, speed, ratio, p, 120);
+          const mA = ratio * T, mB = T, keIn = 0.5 * mA * speed * speed;
+          const e = (r: Row) => mA * (0.5 * r.vA * r.vA + G * r.yA) + mB * (0.5 * r.vB * r.vB + G * r.yB);
+          const y0B = rows[0].yB + rows[0].floor, y0A = y0B + T + ((p + 0.5) / PHASES) * speed * DT;
+          const e0 = mA * (0.5 * speed * speed + G * y0A) + mB * G * y0B;
+          for (const r of rows) { up = Math.max(up, r.vA); floor = Math.max(floor, r.floor); gain = Math.max(gain, (e(r) - e0) / keIn); }
+        }
+        cells.push(`${speed} m/s: A up ${f(up, 2)}, B in the floor ${f(floor * 1000)} mm, gain ${f(gain * 100, 2)}%`);
+      }
+      console.log(`    ratio ${ratio} | ${cells.join(' | ')}`);
+    }
+    if (name === 'no ccd') continue;
+    const shots: string[] = [];
+    let bad = 0;
+    for (const kind of ['box', 'hull'] as const) for (const [density, speed] of [[1, 50], [1, 100], [1, 200], [1000, 50]]) {
+      const r = await shot(kind, speed, density);
+      if (r.hit === 0 || r.passed || r.rebound >= 0.1) bad++;
+      shots.push(`${kind}/${density}/${speed} ${f(r.rebound, 3)}${r.hit === 0 ? ' (never stopped)' : ''}${r.passed ? ' (passed)' : ''}`);
+    }
+    let deep = 0, back = 0;
+    for (let p = 0; p < PHASES; p++) {
+      const w = await World.create({ device: gpu, maxBodies: 8, sleep: false, dt: DT, iterations: 10, gravity: [0, -G, 0], ccd: { minSpeed: 1 } } as WorldOptions);
+      w.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true, friction: 0.5 });
+      const A = w.addBox({ size: SIZE, position: [0, T / 2 - MARGIN + ((p + 0.5) / PHASES) * 30 * DT, 0], friction: 0.5, velocity: [0, -30, 0] })!;
+      for (let k = 1; k <= 60; k++) { w.step(); await w.read(); deep = Math.max(deep, T / 2 - MARGIN - A.position[1]); if (k > 2) back = Math.max(back, A.velocity[1]); }
+      w.destroy();
+    }
+    console.log(`    ccd's job: shots ${bad} of 8 past the test's bound (${shots.join(', ')}); a brick at 30 m/s on the fixed floor: deepest past rest ${f(deep * 1000)} mm, up after ${f(back, 3)} m/s`);
+  }
+  variant = 'plain';
+  console.log(`  modules rewritten: ${Object.entries(applied).map(([k, n]) => `${k} × ${n}`).join('; ')}`);
+}
+
+if (parts.includes('common')) {
+  console.log(`\n### common: loaded open rows in shipped scenes with ccd at 4.8 m/s (${load()})`);
+  type Run = { solver: { readBodies(): Promise<ArrayBuffer> }; step: () => void; destroy: () => void; steps: number };
+  const playground = (name: string, steps: number): Run => {
+    const scene = allScenes3D.find((x) => x.name === name)!;
+    const opts = scene.options ?? {};
+    const own = typeof scene.params === 'function' ? scene.params(opts) : scene.params;
+    const params = { ...gpuParams3D(), up: REF_UP, ...backendParams3D('gpu'), ...(own ?? {}), ccdMinSpeed: 0.08 / DT };
+    const sim = createGpuSim3D(gpu, scene.name, params);
+    return { solver: sim.solver as never, step: () => { Object.assign(sim.params, params); sim.step(); }, destroy: () => sim.destroy(), steps };
+  };
+  const ragdolls = async (steps: number): Promise<Run> => {
+    const count = RAGDOLL_COUNTS.start, world = await World.create({ device: gpu, ...ragdollOptions(ragdollLayout(count)), ccd: true } as WorldOptions);
+    buildRagdollPile(world, count);
+    return { solver: world.solver as never, step: () => world.step(), destroy: () => world.destroy(), steps };
+  };
+  const cases: [string, () => Promise<Run> | Run][] = [['Pyramid', () => playground('Pyramid', 300)], ['Box Pile (4k)', () => playground('Box Pile (4k)', 300)], ['Wall Smash (2k)', () => playground('Wall Smash (2k)', 300)], ['Jointed Drop (34k)', () => playground('Jointed Drop (34k)', 300)], ['ragdoll pile (the page)', () => ragdolls(600)]];
+  for (const [name, make] of cases) {
+    const line: string[] = [];
+    for (const v of ['plain', 'inert'] as Variant[]) {
+      variant = v;
+      const r = await make();
+      let loaded = 0, bodySteps = 0, early = 0, fastest = 0;
+      const touched = new Set<number>();
+      for (let k = 1; k <= r.steps; k++) {
+        r.step();
+        const b = new Float32Array(await r.solver.readBodies());
+        const dyn = (i: number) => b[i * BODY_FLOATS + B_SIZE + 3] > 0;
+        let n = 0;
+        for (let i = 0; i < b.length / BODY_FLOATS; i++) if (dyn(i)) { n++; if (k > r.steps - 100) fastest = Math.max(fastest, Math.hypot(b[i * BODY_FLOATS + B_VEL], b[i * BODY_FLOATS + B_VEL + 1], b[i * BODY_FLOATS + B_VEL + 2])); }
+        bodySteps += n;
+        if (v !== 'plain') continue;
+        const cs = await rawContacts(r);
+        // Per manifold (pair): every point open at the start, and the pair's kind
+        const pairs = new Map<string, { a: number; b: number; open: boolean }>();
+        for (const c of cs) { const key = `${c.a}:${c.b}`; const m = pairs.get(key); const open = c.c0x > MARGIN + 1e-4; if (m) m.open &&= open; else pairs.set(key, { a: c.a, b: c.b, open }); }
+        const closedDyn = new Set<number>();
+        for (const m of pairs.values()) if (!m.open && dyn(m.a) && dyn(m.b)) { closedDyn.add(m.a); closedDyn.add(m.b); }
+        for (const m of pairs.values()) {
+          if (!m.open || dyn(m.a) === dyn(m.b)) continue;
+          const body = dyn(m.a) ? m.a : m.b;
+          if (closedDyn.has(body)) { loaded++; touched.add(body); if (k <= 60) early++; }
+        }
+      }
+      r.destroy();
+      line.push(v === 'plain' ? `loaded open rows ${loaded} (${f((loaded / bodySteps) * 1000, 2)} per 1,000 body-steps; ${early} in steps 1-60), on ${touched.size} bodies; plain: fastest over the last 100 steps ${f(fastest, 2)} m/s` : `inert: ${f(fastest, 2)} m/s`);
+    }
+    variant = 'plain';
+    console.log(`  ${name}: ${line.join('; ')}`);
+  }
 }
 
 if (parts.includes('trace2')) {
