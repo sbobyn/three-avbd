@@ -1139,6 +1139,19 @@ flowchart LR
   Page -->|links only| Demos[Existing demo pages]
 ```
 
+Library examples and package names (2026-12-08, STE-3288, base `ed3fa12`): the "Build with the library"
+examples import only `three-avbd`, its exported subpaths, Three.js and files beside them in `examples/`
+(`tests/library-examples.test.ts`). Nothing in the package changed: `package.json` `exports` is still
+the list, and in the repository each entry maps to its `src/lib` source.
+
+```mermaid
+flowchart LR
+  Exports[package.json exports] --> Entries[scripts/source-entries.ts]
+  Entries --> Vite[vite.config.ts alias] --> Pages[library example pages]
+  Entries --> Hook[scripts/use-source.ts: Node --import] --> Tests[pnpm test / test:gpu, scripts]
+  Paths[tsconfig.json paths] -.held equal by test.-> Entries
+```
+
 ### Demo UI consistency overlay — 2026-11-09, STE-3288
 
 Based on gallery head `da7c6197189ae69f1970b2381219e594ea50d801`, the shared
@@ -1255,7 +1268,7 @@ device, settings and provenance must accompany performance claims.
 | `src/app3d/`, `src/app2d/`, `src/ui/` | Interactive solver demos and shared controls/calibration. The 3D playground loads every scene from its spec and looks, made in one build (`src/avbd3d/sim.ts` `sceneData3D`), into its live sims (`RefSim3D`, `GpuSim3D`: live settings, adaptive GPU storage, HUD stats, cuts, debug geometry), and picks, drags and shoots through `src/interaction/` (2026-12-03). The 2D playground's solver menu is the reference and the WebGPU solver (`PLAYGROUND_BACKENDS`, `playgroundBackend` in `src/avbd2d/sim.ts`); without WebGPU it runs the reference; the SoA solvers are not reachable from it (2026-12-03, STE-3648) |
 | `src/sdf-showcase/`, `src/sdf-released/`, `src/sdf-gears/` | Bounded SDF demos; reference metrics and playback queue policy |
 | `src/comparison/`, `src/results/`, `scripts/` | AVBD/Rapier adapters, quality metrics, benchmark and provenance tools |
-| `examples/` | Public API consumer journeys, including lifecycle/pool/SDF and pose capture/playback; `examples/index.html` is the gallery |
+| `examples/` | Public API consumer journeys, including lifecycle/pool/SDF and pose capture/playback; `examples/index.html` is the gallery. Since 2026-12-08 (STE-3288) the library examples import `three-avbd` and its subpaths by name, resolved to `src/lib` by `scripts/source-entries.ts` (Vite alias, `tsconfig.json` `paths`, and `scripts/use-source.ts` for Node) |
 | `src/gallery/`, `public/gallery/` | Static demo gallery: dependency-free catalog, filters and SVG illustrations ([design](GALLERY_DESIGN.md)) |
 | `src/avbd3d/gpu/world-anchor-policy.ts`, `wgsl-world-anchor-policy.ts` | Private opt-in admission and preparation; `WorldJoint` commands own target/lifetime, legacy rows unchanged |
 | `src/avbd3d/gpu/sensor-preparation.ts`, native activation in `solver.ts` | Lazy native setup, current slot metadata and guarded contacts; public intent is owned by World/Body/pool |

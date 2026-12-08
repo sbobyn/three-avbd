@@ -29,7 +29,7 @@
 //   then creeps instead of falling: 26 mm of deflection after 6 s at 15 iterations, 62 at 30, 317 at 120, where it
 //   should hang 420 mm down. The page has a switch to show it.
 
-import type { ParticleSet, TetElements, Vec3, World } from '../src/lib/index.ts';
+import type { ParticleSet, TetElements, Vec3, World } from 'three-avbd';
 
 /** The beam: cells along its length and across, the cell (m), the bands along its length, Poisson's ratio. */
 export const BEAM = { cells: [16, 2, 2] as const, cell: 0.025, bands: 8, poisson: 0.3 } as const;

@@ -33,7 +33,7 @@
 // pairs' friction, layer by layer. Nothing is attached.
 
 import * as THREE from 'three/webgpu';
-import type { Body, Cloth, Quat, Vec3, World } from '../src/lib/index.ts';
+import type { Body, Cloth, Quat, Vec3, World } from 'three-avbd';
 
 /** NeDO's published values for this scene, for the page and the record (never read by the solver). */
 export const THEIRS = { radius: 0.002, gap: 0.008, dt: 1 / 300, iterations: 15, triKe: 20, triKa: 40, edgeKe: 0.003 } as const;

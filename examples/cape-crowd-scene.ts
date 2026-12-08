@@ -9,7 +9,7 @@
 // rigid bodies share one solve. Public API only (three-avbd, not three-avbd/advanced).
 
 import * as THREE from 'three/webgpu';
-import type { Body, ParticleSet, ProxySpec, SkeletonBinding, Vec3, World } from '../src/lib/index.ts';
+import type { Body, ParticleSet, ProxySpec, SkeletonBinding, Vec3, World } from 'three-avbd';
 
 /** The bones of a figure, parents first (each bone's parent is in BONE_PARENTS). */
 export const BONES = ['hips', 'spine', 'neck', 'head', 'shoulderL', 'armL', 'forearmL', 'shoulderR', 'armR', 'forearmR', 'thighL', 'shinL', 'thighR', 'shinR'] as const;

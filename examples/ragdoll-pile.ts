@@ -6,7 +6,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, recommendedLimits, World } from 'three-avbd';
 import { buildRagdollPile, COUNTS, countAt, pileLayout, positionOf, PRESETS, type RagdollPile, SLIDER_STEPS, WORLD, worldOptions } from './ragdoll-pile-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

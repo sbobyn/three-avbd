@@ -30,7 +30,7 @@
 //   after its throw, and the ground reaches GROUND_BEYOND m past the bar's turn (10 m before), farther than a
 //   ball thrown at BALL.speed travels in that time.
 
-import type { Body, DistanceConstraints, ParticleSet, Quat, Vec3, World } from '../src/lib/index.ts';
+import type { Body, DistanceConstraints, ParticleSet, Quat, Vec3, World } from 'three-avbd';
 
 /** One rope: `segments` segments of `segment` m at `density` kg/m, its particles' collision radius (m). */
 export const ROPE = { segments: 32, segment: 0.05, radius: 0.012, density: 0.05 } as const;

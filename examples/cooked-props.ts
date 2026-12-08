@@ -11,8 +11,8 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { bodyMeshGeometry, colliderGeometry, cookCollider, type CookedCollider, type CookLevel } from '../src/lib/cook.ts';
-import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { bodyMeshGeometry, colliderGeometry, cookCollider, type CookedCollider, type CookLevel } from 'three-avbd/cook';
+import { BodyMesh, recommendedLimits, World } from 'three-avbd';
 import { buildModels, buildProps, COUNTS, countAt, DEFAULT_LEVELS, levelConflict, LEVELS, type Levels, type Model, MODEL_NAMES, type ModelName, pileLayout, positionOf, PRESETS, type PropScene, SLIDER_STEPS, uniformLevels, worldOptions, YARD } from './cooked-props-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

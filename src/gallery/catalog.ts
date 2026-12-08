@@ -446,7 +446,7 @@ export const ENTRIES: Entry[] = [
   {
     id: 'static-projectile', title: 'Static projectile queries', group: 'library', kind: 'command', engines: ['avbd'], requires: 'node',
     description: 'Sweep spheres against static meshes on the CPU with three-avbd/queries; no browser or GPU needed.',
-    command: 'node --experimental-transform-types examples/static-projectile.ts', source: 'examples/static-projectile.ts', thumb: 'static-projectile.svg', thumbKind: 'illustration',
+    command: 'node --experimental-transform-types --import ./scripts/use-source.ts examples/static-projectile.ts', source: 'examples/static-projectile.ts', thumb: 'static-projectile.svg', thumbKind: 'illustration',
     thumbAlt: 'A sphere swept along a dashed path, stopping where it meets a wall',
   },
   {

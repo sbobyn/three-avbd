@@ -25,7 +25,7 @@
 //   rest; docs/API.md "Start at rest") does not apply to the particles. Theirs has no such rule.
 // - The solver: a learned optimizer (theirs) against AVBD (ours). An iteration is not the same unit on both sides.
 
-import type { Body, ParticleSet, TetElements, World } from '../src/lib/index.ts';
+import type { Body, ParticleSet, TetElements, World } from 'three-avbd';
 import { BENCH_MESHES, tetMasses, tetSphere } from './nedo-web-sim-meshes.ts';
 
 type Vec3 = [number, number, number];

@@ -11,7 +11,7 @@
 // held 10,000:1 at every height tried. The ratio is honest as heavy slab : one light block; per pier
 // it is a sixteenth of that.
 
-import type { Body, Vec3, World } from '../src/lib/index.ts';
+import type { Body, Vec3, World } from 'three-avbd';
 
 /** The mass ratios on offer: the heavy slab over one light block. */
 export const RATIOS: readonly number[] = [10, 100, 1_000, 10_000];
