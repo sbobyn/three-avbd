@@ -2,6 +2,131 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — A pending body no longer searches for a colour again in the same step: Brick Ring 110k's pending steps lose 11–12 ms of colouring and its worst step falls from 27–28 ms to 15–18 ms; the colouring is word for word main's; the cap waited on its 10-step readback, which is not a bug in its rule (STE-3768, default shader change)
+
+**Default shader change (same results, word for word). Roll back by reverting this commit.**
+
+Source: branch `ste-3768-pending-colour-search` from `main` at `615bfc6`, merged with `main` at `a420556`. The round
+in `src/core/wgsl-topology.ts` (shared by the 2D and 3D GPU solvers), `tests-gpu/pending-colour-search.gpu.test.ts`,
+`scripts/pending-colour-search.ts`. Predictions were committed in the script's header before each run (`3e101cb`,
+`7047932`); misses are marked there and below. Headless Dawn, **M4 Max only**. This is option 1 of the entry "Brick
+Ring 110k's worst step after the sort" below.
+
+**What changed.** In a Jones-Plassmann round, a pending body that beats all its pending neighbours looks for the
+smallest colour its settled neighbours leave free. When none is free under the cap it takes the last colour and stays
+pending, so the clash is counted. Until now it did that search again every later round of the step, with the same
+answer. Now the round marks it SEARCHED and later rounds copy it through.
+- The bit is `SEARCHED = 512`, in the body's colouring state word beside `PENDING = 256` (colour in the low 8 bits).
+  No buffer, binding or layout changed; the 3D topology stage stays at 8 storage buffers.
+- It is cleared every step: `colorCompact` and `colorMark` write each state word afresh before the rounds, and
+  `colorCount` stores only the colour and `PENDING` after them. No kernel outside the rounds reads the bit.
+
+**Why the result is the same, and the test that checks it rather than the argument.** Once the body has beaten all
+its pending neighbours, every one of them stays pending while it does (each has a pending neighbour that beats it),
+and a settled body is copied through the rounds. So the colours it reads cannot change, and neither can its answer.
+`tests-gpu/pending-colour-search.gpu.test.ts` colours graphs written straight into the buffers three ways: the
+shipped round, `main`'s round (kept in the test word for word), and the CPU. It checks every body's colour and pending
+bit after the rounds, and the colour buffer word for word after `colorCount`:
+- a body whose neighbours hold every colour under the cap, caps 2–64, with 1, 2, 3 or 5 such bodies adjacent to each
+  other, 2–32 rounds;
+- the case the argument could be wrong in, built on purpose: a pending neighbour of the body that settles in a later
+  round on a colour the body could have used (a clash between two of its neighbours, in all six priority orders of
+  the three bodies, 144 graphs); it came up in the test's graphs more than 10 times, as the test asserts;
+- random graphs of 1,500–4,000 bodies, degree 3–80, caps 2–24, static bodies among them, 2–32 rounds; over 1,000 bodies
+  searched without a free colour.
+It fails with each of three broken rounds tried (marking a body that did not beat its neighbours; dropping the
+pending bit; marking a body that found a colour).
+
+**Identical runs.** `scripts/pending-colour-search.ts identical`: two sims of a scene, `clashFallback: 'serial'`, 600
+steps, adapting their colour cap every 10 steps, body buffers compared every 100 steps and the whole colour buffer
+and the counters on steps 1–60 and every 100th. **0 words differ** in every scene, after against before and before
+against before: Brick Ring 110k (a body pending after 7 of those steps, up to 41), Brick Ring 28k (1, 12), Ragdolls on
+Cloth 24k, Jointed Drop 34k (joints; 1, 37) and Chain Mail 1.6k (joints). The sweep's A and B agree word for word in
+every case where A and A' do.
+
+The first `identical` run read 10,322,643 body words apart on Brick Ring 110k and 3,065,799 on 28k. That was the
+script, not the kernel: each sim adapted its cap whenever its asynchronous readback landed, so two sims could adapt on
+different steps. With every step read back (so both adapt on the same step), Brick Ring 28k read no word apart over 600 steps,
+after against before, before against before and after against after. The script now adapts both sims on fixed
+steps, with before against before as a control. The 2026-12-06 adjacency-sort entry's `identical` runs used the
+earlier script; they read 0 words, but on that script a 0 depended on the readbacks landing alike.
+
+**Brick Ring 110k, `clashFallback: 'parallel'`.** GPU phases from timestamp queries, 2 runs a kernel:
+
+| Steps | Colouring before | Colouring after | GPU total before | GPU total after | Pending after |
+|---|---|---|---|---|---|
+| 14–17 | 1.11–1.25 ms | 0.98–1.11 ms | 11.40–12.26 ms | 11.40–12.06 ms | 11, 9, 6, 1 |
+| 18 | 13.43–13.70 | 2.36 | 24.51–24.64 | 13.24–13.57 | 29 |
+| 19 | 13.76–13.89 | 1.84–1.90 | 24.64–24.84 | 12.71–13.04 | 38 |
+| 20 | 13.63–13.70 | 1.70–1.77 | 24.58–24.64 | 12.65–12.85 | 43 |
+| 21 | 2.29 | 2.36–2.42 | 13.43–13.57 | 13.37–13.57 | 0 |
+
+On the other steps of 11–30 the two kernels' colouring is within 0.26 ms. Wall time, 6 runs a kernel interleaved, of
+which 3 a kernel count (the other six ran beside 13–23 other workers' GPU test processes):
+
+| | Before | After |
+|---|---|---|
+| Worst step of 11–600 | 26.77–28.03 ms (step 20) | 14.85–17.83 ms |
+| Steps 18–20 | 24.88–28.03 ms | 13.34–14.90 ms |
+| Steps over 2× / 1.5× the median | 3 / 4–8 | 0 / 2–4 |
+| Median | 9.07–9.47 ms (spread 4.4%) | 9.35–9.49 ms (1.5%) |
+
+Neither kernel's medians agree within 1%, so their ratio does not count. Brick Ring 28k leaves no body pending on
+steps 11–30 under `'parallel'` and its colouring is within 0.20 ms on either kernel: nothing to gain or lose there.
+
+**No scene slower.** The sweep (A before, B after, A' before, `'serial'`): B/A 0.991–1.007 in 9 of the 11 cases whose
+A'/A is within 1%; Brick gables 6.7k read 1.015 and Hanging sheet 2.5k 1.021, at load averages 13–27. A rerun of those two, and of the four whose A'/A did not count (Chain mail 1.6k, Hanging sheet 10k and 40k,
+Draped sheet 10k), is still owed. It could not get the GPU: from 12:13 to 12:38 the lock was held but other workers'
+timed scripts did not finish, and from 12:38 to 14:09 they held the GPU throughout. Until it runs, those two readings
+stand as stated: not evidence of a cost, not excluded either.
+
+**Why the cap was not grown from step 13.** The rule ("grow when fewer than 2 colours are spare, or the colouring
+clashed") runs only when the counters are read back: every 10 steps in the playground sim and in `World`. A trace of
+Brick Ring 110k (`'parallel'`):
+
+| Step | Cap the step ran with | Colours used | Pending after |
+|---|---|---|---|
+| 1–8 | 8 | 5 | 0 |
+| 9 | 8 | 7 | 0 |
+| 10 (read back: 8 of 8 used; cap grows to 13) | 8 | 8 | 0 |
+| 11 | 13 | 11 | 0 |
+| 12–13 | 13 | 13 | 0 |
+| 14–17 | 13 | 13 | 11, 9, 6, 1 |
+| 18–19 | 13 | 13 | 29, 38 |
+| 20 (read back: 13 used, 43 clashes; cap 18, rounds 32) | 13 | 13 | 43 |
+| 21 | 18 | 14 | 0 |
+
+The rule acted at the first read where it could (step 10, 8 of 8: up to used + 3 + 2 = 13). The ball's contact took
+those five colours within two steps, and the next read was at step 20. So it is not a bug in the rule; it is the
+10-step cadence and how far the rule grows. Reading back sooner after a clash, or growing by more, would remove the
+pending steps, but would change which colours bodies get and so the results. Not done here.
+
+**Predictions** (script header). Held: C1 on the fixed `identical`; C3 on the worst step (14.85–17.83 ms, predicted
+14–18) and on steps over 2× (0); C5 on words. **Missed (2026-12-08):**
+- C1 on the first `identical` run (the script's race, above).
+- C2 on every bound, by little: colouring before up to 13.89 ms (predicted to 13.8), GPU total before 24.51–24.84
+  (24.0–24.4), colouring after from 1.70 (1.8), GPU total after up to 13.57 (13.4), other steps within 0.26 ms (0.15).
+- C3 on steps over 1.5× (2–4 after; predicted 0–3) and on the medians (not within 1%).
+- C4: Brick Ring 28k's worst of 11–30 was 6.79–7.84 ms before and 7.04–7.64 after, over both bounds (step 14,
+  under load).
+- C5 in Brick gables 6.7k (1.015) and Hanging sheet 2.5k (1.021).
+- C6 (the rerun): not run yet (above).
+
+**Text pins.** 126 module-text sha256 pins in 18 test files retaken on the lead's ruling, each with its previous value
+in a dated comment (`// until 2026-12-08 (STE-3768, pending colour search): …`). No count, bound, digest or fixture
+changed. That the round is the only difference: with `main`'s `src/core/wgsl-topology.ts` put back, the CPU suite
+passes 1,516 of 1,516 on the old pins. Each of the 92 distinct hashed texts that hold the round becomes, byte for byte,
+an old text once the round's three edits are undone.
+
+**Limits.**
+- One machine, under heavy load from other workers all through the timed runs (load averages 13–121). The GPU phases
+  are timestamp queries and moved little; the wall times are the weaker evidence.
+- The pending steps remain: Brick Ring 110k still clashes on steps 14–20; only their colouring cost is gone. Steps
+  18–20 still cost 12.7–13.6 ms of GPU time against about 12 ms on step 17.
+
+Reproduce: `node --experimental-transform-types --no-warnings scripts/pending-colour-search.ts identical,ring,sweep`;
+`node --experimental-transform-types --test tests-gpu/pending-colour-search.gpu.test.ts`.
+
 ## 2026-12-08 — Why the ball thrown at the flag reaches the pole at dt 1/240: the scene test aims at the flag's centroid, which lies on the pole at both step sizes, so only the flag keeps the ball off. At 1/240 the flag, still swinging at the throw, hangs 0.14 m further round the pole and 0.09 m nearer the thrower; its cloth slows the ball later, and the ball grazes the top segment's side. Not CCD (off, and on changes nothing), not the pole's contact margin; the catch's step size sets the depth, not whether it touches (STE-3771, measurement only; the page, its test and its bounds unchanged)
 
 Source: branch `ste-3771-ball-reaches-pole` from `main` at `082979c`. `scripts/flag-pole-ball.ts` only, with its
