@@ -1,0 +1,418 @@
+# Cloth self-contact between triangles and edges — design proposal, 2026-12-08, STE-3691
+
+Status: proposal for review. Nothing here is built. The owner approved the slice's direction on 2026-12-08: contact
+between a cloth's triangles and edges, as the next step after vertex spheres. The first implementation slice waits
+for the lead's review of this document.
+
+Sources:
+- This repository at `main` `ed3fa12`. Code is cited as `file:line` at that commit.
+- [FINDINGS](FINDINGS.md): 2026-12-08 "NeDO-Web-Sim beside us" (STE-3774); 2026-12-06 "NeDO twist" and "NeDO sheets"
+  (STE-3691). Also `docs/measurements/nedo-bench-2026-12-08.json`.
+- [CLOTH_DESIGN](CLOTH_DESIGN.md) §2 and §4.3; [DEFORMABLES_DESIGN](DEFORMABLES_DESIGN.md) §3.5.
+- VBD (Chen et al. 2024) and AVBD (Giles et al. 2025), from the owner's paper notes and the papers. OGC (Chen et al.,
+  ACM TOG 44(4) 2025) is cited only from its abstract and project page.
+- NeDO-Web-Sim v0.3.0 (`444eb53`, Apache-2.0). It was read in a local clone outside this repository and was not run
+  for this document. Its paths are relative to that repository. Nothing of theirs is copied here. Their barrier and
+  their safety step are a reference, not a template.
+
+No GPU run was made for this document. Every cost below is an estimate or a prediction (§7), not a measurement.
+
+## Conclusion first
+
+- **The rows.** Add vertex–triangle (VT) and edge–edge (EE) contact rows to the AVBD loop as hard contacts. They are
+  the same normal row and two friction rows that every contact has today, with λ ≥ 0, the friction cone, the
+  penalty ramp and warm start. The only difference is that each row acts on four particles, weighted:
+  - VT: `(1, −b₀, −b₁, −b₂)`, where `b` is the barycentric coordinate of the closest point on the triangle.
+  - EE: `(1 − s, s, −(1 − t), −t)`, where `s` and `t` place the closest points on the two edges.
+- **When rows are made.** As every contact today, they are found once a step at the step's start, from the step's
+  start positions. The normal and weights are then fixed for the step. A row holds a separation `τ` (the cloth's
+  self-contact thickness).
+- **Pairs that are not yet touching.** A pair still apart at the step's start gets a speculative row. It pushes
+  only if the step would close the gap, as [particle CCD](API.md) does today for particle pairs.
+- **Which side.** Each pair keeps the side it was first found on, from step to step. That side sets the normal's
+  sign, so a pair that has slipped never adopts the wrong side.
+- **No barrier, no truncation step.** NeDO-Web-Sim needs both because its optimizer has no hard rows. Here the rows
+  are hard. A per-vertex displacement bound (OGC, Newton's VBD, NeDO's DAT) stays a later option, used only if the
+  acceptance cases miss without it (§6, S4).
+- **No new storage buffer in any existing pipeline.**
+  - A contact's four particles fit in today's records: the manifold holds two, and the contact holds two more plus
+    the weights (§3.4).
+  - Topology already binds the contact points (`layout.ts:758`), so it can read all four.
+  - The solve reads manifolds and contacts already.
+  - The one new pass, which finds the candidates, binds 5 storage buffers.
+- **Opt-in, per particle set.** Defaults compile byte for byte what they do today. Today's sphere path is
+  unchanged, so `tests-gpu/nedo-twist.gpu.test.ts` bound 5 still holds on it. That bound pins the sphere path's
+  defect, and the new mode is tested in its own files.
+- **Smallest first slice (S1): VT rows only.**
+  - The CPU reference and the GPU, with single-step parity.
+  - Candidates come from today's particle grid, queried per triangle. No new grid.
+  - Tests: unit cases, plus the 3-layer cloth and the twist, measured against the predictions in §7.
+- **Later slices.** EE comes in S2, after a broadphase bake-off. S3 is the World, spec and page.
+- **Predictions to check.** VT alone should keep NeDO-Web-Sim's 3-layer cloth crossing-free through the drop and
+  settle. It should not keep the wrung twist crossing-free: edges pass through edges there, so the twist needs EE.
+
+## 1. What exists, and why it fails
+
+- **Today's contact is vertex spheres.** `setSelfCollision` pairs two particles when both are in self-colliding
+  ranges (`wgsl-self-collision.ts:46-58`). Each particle is a sphere of the cloth's `thickness`. There is no VT or
+  EE contact, no untangling, and no side.
+- **The spheres must overlap to close the gaps.** To stop a vertex passing between another layer's spheres, the
+  radius must be at least 0.36 × the vertex spacing ([CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3). So a stack is at least
+  two radii thick.
+  - NeDO-Web-Sim's 3-layer cloth has 36.7 mm spacing and 8 mm between layers. Spheres would need 13 mm radii, so
+    the layers would start overlapped.
+  - The NeDO sheets scene had to start its layers 22 mm apart, against NeDO's 8 mm (FINDINGS 2026-12-06).
+- **Stretching opens the gaps.** In the NeDO twist (41 × 41 sheet, 240 Hz × 10, `tests-gpu/nedo-twist.gpu.test.ts`):
+  - With spheres, no edge goes through a triangle up to 6 s.
+  - Crossings then grow: 43 at 8 s, 100 at 10 s, 375 at 12 s and 4,571 at 20 s.
+  - Edges stretch to 316%, and spheres sized for the rest spacing no longer cover the sheet.
+  - Bound 5 pins this: at least 100 crossings at 12 s.
+- **The sphere path is cheap.** On the 10K hanging cloth it adds 0.07 ms of GPU time a step (GPU p50 1.638 ms on,
+  1.573 off), because a flat cloth makes no pairs. Their self-contact costs 1.42 ms a step on the same cloth (5.164
+  against 3.745, pipelined, M4 Max; FINDINGS 2026-12-08). That gap is the cost this design must stay near.
+
+## 2. How others handle it
+
+| | VBD (2024) | AVBD (2025) | OGC (2025) | NeDO-Web-Sim v0.3.0 |
+|---|---|---|---|---|
+| Solver | Vertex block descent; Newton step per vertex, coloured | VBD plus a dual pass (augmented Lagrangian), hard rows | A contact model for VBD-style local solvers | A learned GNN optimizer from per-vertex gradients only; Jacobi-like, no colouring, no Hessian (their `docs/design.md:117-147`) |
+| Pairs | VT and EE | Rigid contacts; self-collision from VBD not revisited | VT and EE on offset geometry | VT and EE, unsigned distance with closest points clamped (`energyContactVt.wgsl:49-99`, `energyContactEe.wgsl:49-88`) |
+| Energy or row | Quadratic penalty on depth; contact normal held constant for derivatives | Hard rows: `λ ≥ 0`, friction cone, ramped penalty, warm start | Offset surfaces give orthogonal forces and large radii | Cubic penalty `k(r − d)³/(3r)`, r 2 mm, k 1000; finite at d = 0, so it alone cannot stop a crossing (`energyRef.ts:385-395`) |
+| Detection | CCD every n_col iterations, DCD between; can miss events, which the next step's DCD is relied on to catch | Linearised once per step; detection "not part of the contribution" and as costly as the solve | Each vertex's own displacement bound, found with detection; no CCD | Spatial hash of triangles and edges by AABB centre; VT one thread a vertex, EE one a sorted edge; 8 B a pair, global lists, capacity 65,536 VT and 131,072 EE that grow (`spatialHashBuild.wgsl:94-112`, `spatialHashQueryVt.wgsl:104-156`) |
+| Safety | CCD (Newton's `SolverVBD` exposes a conservative-bound relaxation, default 0.42) | none beyond the rows | Bounds guarantee no penetration | DAT: each proposal is cut to a separating plane per pair (γ 0.85), and each vertex is kept within R = 0.5 γ × queryRadius (4.25 mm by default) of its last hashed position, re-hashing when that binds (`datTruncateVt.wgsl:186-221`, `datCommit.wgsl:33-65`) |
+| Friction | Smoothed IPC friction | Coulomb cone, static/dynamic switch | — | Smoothed IPC-style `ρ(2 − ρ)`; normal not lagged; ε = 0.01 m/s × dt (`energyRef.ts:398-435`) |
+| Cost seen | Offline scale | 9.8 ms for 110K blocks with detection (RTX 4090) | 6.3 ms a step for a 50-layer drop (RTX 4090) | 1.42 ms a step for self-contact on the 10K cloth (M4 Max, ours measured); about 146 dispatches a substep in `dat-exact`, by our count of their encoder |
+
+What this design takes from them:
+- **From VBD:** the VT and EE pairs, the weighted four-vertex block, and a normal held constant within the step.
+- **From AVBD:** hard rows and the dual pass, which this solver already has, and linearising once per step.
+- **From NeDO:** primitives hashed by their AABB, global pair lists that grow, skipping pairs that share a vertex,
+  and the clamped closest-point routines. These ideas are common to the field; no code is taken.
+
+What it leaves out, and why:
+- **Their barrier and DAT.** A penalty that is finite at contact needs a truncation step to stop crossings. A hard
+  row does not.
+- **CCD inside the iterations.** It would put collision passes inside the iteration loop. That costs dispatches,
+  which are the M1's limit ([CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; PLAN §5).
+
+## 3. Design
+
+### 3.1 Scope and switch
+
+- **What collides.** A particle set with triangles: today, cloth made by `addCloth`, whose `topology.triangles` and
+  `topology.edges` exist.
+  - Every such set in mesh mode collides with itself and with every other set in mesh mode.
+  - A pair is skipped when its two primitives share a particle. The skip is topological; there is no list.
+- **The switch.** For example `world.setSelfContact(set, { thickness })`, or `addCloth({ selfContact: 'triangles' })`
+  (the name is decision D1, §9). It is opt-in, and a set uses either spheres or mesh contact, not both.
+- **Vertex spheres in mesh mode.** They are off between mesh-mode sets, so a stack can be thinner than two radii.
+  Each particle stays a sphere of `thickness` against rigid bodies, as today.
+- **Refusals.** The same as `setSelfCollision`: sleep, islands and fixed storage.
+- **Out of scope:** cloth faces against rigid corners, soft-body surfaces (tets), untangling cloth that already
+  intersects, and contact events for particles.
+
+### 3.2 Broadphase
+
+Options:
+
+| | A. Today's particle grid, queried per triangle | B. A hash of triangles and edges (as NeDO) | C. BVH over primitives |
+|---|---|---|---|
+| VT | One thread a triangle. It scans the grid cells under its AABB, grown by `τ` + the speculative pad (below), and tests every particle found. Exact: any vertex near the triangle is in that box. Each (vertex, triangle) pair is tested once. | One thread a vertex. It scans 27 cells of a triangle hash. | Traverse per vertex |
+| EE | Per edge, find the particles near it, then those particles' edges. The box must also grow by half the longest edge, and edges stretch 3× in the twist. Needs a list of each vertex's edges. | One thread an edge in a hash of edges | Traverse per edge |
+| New buffers | Triangles (VT); for EE also edges and each vertex's edges. All static, only in the new pass. | The same, plus hash keys, order and cell starts, rebuilt each step | Nodes, rebuilt or refit each step |
+| New dispatches a step | 2: the largest particle travel, then candidates | About 5 to 8: count, scan, scatter, then VT and EE queries | More (build and refit) |
+| Risk | Cell size follows the particle radius, so a big triangle scans many cells. Thin triangles in a plane keep it at about (edge/cell)² × 2. | Cell size from the largest primitive, so one stretched edge makes every cell large. NeDO keeps a bucket for oversized primitives. | Code size; ordering |
+
+**Recommendation.** Use A for VT in S1. It adds no grid and its query is exact. Decide EE (S2) by a bake-off of A
+against B on pre-fixed metrics: the twist's crossings and GPU time a step on the 10K cloth and the twist (decision
+D2). C is not proposed.
+
+**Speculative pad.** Each primitive's box grows by `τ` plus how far the pair can close in the step. That is the
+largest last-step travel of the primitive's particles, `|v|·dt + |g|·dt²`, plus the largest such travel among all
+mesh-mode particles. The second term is one reduction a step, into a counters word. Pairs found only through the
+pad are kept only if they are closing, as particle CCD does (`API.md`, "Which pairs").
+
+### 3.3 Rows
+
+**VT** (vertex `v`, triangle `(t₀, t₁, t₂)`), at the step's start:
+- `p = Σ bᵢ tᵢ` is the closest point on the triangle (clamped to its edges and corners).
+- `d = |x_v − p|`.
+- The normal is `n = (x_v − p) / d` when `d > ε`, else the pair's side times the triangle normal. If `n` points
+  against the stored side (`n · σ n_tri < 0`, with `n_tri` the triangle's normal), the pair has crossed: `n`
+  becomes `σ n_tri`.
+
+**EE** (edges `(a₀, a₁)` and `(b₀, b₁)`):
+- Closest points `pₐ = a₀ + s(a₁ − a₀)` and `p_b = b₀ + t(b₁ − b₀)`, clamped to the segments.
+- `n = (pₐ − p_b)/|pₐ − p_b|`.
+- Parallel edges take `s = 0` and clamp, as the usual routine does. That is fine here because `n` comes from the
+  closest points, not from `eₐ × e_b`.
+- With `|pₐ − p_b| ≤ ε` the stored side gives `n = σ (eₐ × e_b)/|eₐ × e_b|`. If that is degenerate as well, the
+  pair is skipped this step.
+
+**The row** has `n` and the weights fixed for the step:
+- Normal row: `C(x) = n · Σ wᵢ xᵢ − τ`, with `w` the four weights above (a vertex of a triangle gets `−bᵢ`).
+- Friction rows: on `t₁` and `t₂` (the contact basis of `n`), the weighted motion since the step's start,
+  `Σ wᵢ (xᵢ − xᵢ⁻)`. That is the slip AVBD's friction uses for a two-body contact, with the cone `|λ_t| ≤ μ λ_n`
+  and the static/dynamic switch.
+- Particle `i`'s block: `wᵢ (k C + λ) n` in the gradient and `wᵢ² k n nᵀ` in the Hessian, per row.
+  - This is rank one and positive semi-definite, as for a particle–rigid contact today (`wgsl-particles.ts:104-122`).
+  - With all `w` = ±1 it is that contact exactly.
+- The dual pass updates `λ` and the penalty as for any contact. The row is hard (`λ ≥ 0`, penalty ramped, warm
+  started). `C⁻` is stored with the margin and the speculative rule: a gap is stored `/(1 − α)`, so the row pushes
+  only if the gap would close (`wgsl-collision.ts:804-811`).
+
+**Thickness and margin.**
+- `τ` is a per-set separation, in metres. Two sets meet at the mean of their two `τ`.
+- Rows rest at `τ` less a margin. The margin is a fraction of `τ`, as `particlePairMarginFraction` is for spheres,
+  default 0.1. The solver's 1 cm default contact margin would undo an 8 mm gap.
+- NeDO's contact radius (2 mm) is where its penalty starts, not a separation it holds.
+- For the 3-layer case, `τ` = 4 mm: half the gap, so the layers start apart and settle about 3.6 mm apart.
+
+**Side.**
+- The side `σ` is found once, when a pair first appears: the sign of `(x_v − t₀) · n_tri` for VT, and of
+  `(pₐ − p_b) · (eₐ × e_b)` for EE.
+- It uses the step's start positions. If those are within `ε` of the plane, it uses `x − v·dt`.
+- It is stored in the contact's key and carried while the pair stays in the list, through the warm-start match
+  (§3.4).
+- A pair that leaves the list and comes back finds its side again. So a crossing that happens unseen within one
+  step is taken as the new side. §3.6 says when that can happen.
+
+**Friction.**
+- The pair's coefficient is the larger of the two sets' particle friction, as today's pairs choose it. NeDO uses the
+  smaller of `v` and `t₀`.
+- A VT or EE contact keeps no static-friction anchors beyond the step. This is the same as today's particle
+  contacts, whose creep was measured at 1.1e-4 m in 1.5 s ([CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3).
+
+### 3.4 Records: four particles in today's layout
+
+Today a contact is a manifold of 8 words and contact points of 16 words each:
+- Manifold: `ids` = (a, b, first contact, count | generation << 4), and `geo` = (normal, friction)
+  (`layout.ts:654-657`).
+- Contact point: `rA`, `key`, `rB`, `c0x`, `pen`, `c0y`, `lam`, `c0z` (`layout.ts:663-672`).
+
+A VT or EE contact is a manifold with one contact point:
+
+| Word | Today (two bodies) | Mesh contact |
+|---|---|---|
+| `ids.xy` | bodies a, b | `v` and `t₀` (VT); `a₀` and `b₀` (EE) |
+| `geo` | normal, friction | the same |
+| `rA.xyz` | body-local anchor on A | weights `(b₀, b₁, b₂)` (VT) or `(s, t, 0)` (EE) |
+| `key` | feature, STICK_BIT | `MESH_FEATURE`, VT/EE, side bit, the triangle or edge index (24 bits) |
+| `rB.xy` | anchor on B | the other two particles, `t₁` and `t₂` (VT) or `a₁` and `b₁` (EE), as f32 integers. Exact below 2²⁴ bodies; the solver throws above that in mesh mode. Integers are not bit-cast, so no denormal can be flushed. |
+| `c0*`, `pen`, `lam` | C⁻, penalty, λ per row | the same meaning |
+
+**Warm start.** Last step's pairs are found through the contacts table by (a, b) (`wgsl-collision.ts:733-745`).
+- Two mesh contacts can share (a, b). For example, a vertex near two triangles whose first particle is the same.
+- So the mesh lookup walks the same probe chain until the key matches as well.
+- No new table, and the table's insert is unchanged.
+
+**Every reader of `rA`/`rB` must know these records.** The list to audit in S1, so that each either skips mesh
+contacts or handles them:
+- `copyContacts` and `reuseContacts` (`wgsl-collision.ts:768-819`);
+- contact events;
+- the sensor and SDF passes;
+- sleeping's park and unpark (refused anyway);
+- the CCD and particle-margin rewrites;
+- `readContacts`.
+
+S1 adds a test that lists every module reading the contact struct and checks each one's mesh handling, as
+`tests/particle-ccd-variant.test.ts` checks its rewrites' anchors.
+
+### 3.5 Topology and colouring
+
+- **Bending already does this for joint records.** The 3D topology has a four-endpoint variant for bending records
+  (`wgsl-bending.ts:8-13`):
+  - adjacency gets one entry per endpoint;
+  - a body's neighbours are the other three endpoints of each entry;
+  - the adjacency is sized for four entries a slot.
+- **The mesh variant does the same for contacts.** `endpoints(id)` (`core/wgsl-topology.ts:87-91`) returns four
+  for a contact whose first point's key has `MESH_FEATURE`, reading `rB.xy` from `contactPoints`. `contactPoints`
+  is already bound (`layout.ts:758`).
+- **Colours.**
+  - Each mesh contact makes its four particles a clique. For the colouring, two particles in one row must differ.
+  - A vertex resting on a triangle joins it to 3 more particles.
+  - The cap is 64 colours (`core/gpu-layout.ts:11`). A clash falls back as today.
+  - Colour counts are predicted in §7 and measured in S1.
+- **Sort key.** The adjacency sort key orders a contact by its "other body" and `topoSecondary`. For a mesh
+  contact it uses `ids.y` and the key's index, so the order is the same from run to run.
+
+### 3.6 What can still pass, and the safety option
+
+Rows exist only for pairs found at the step's start. A crossing can still happen in four ways:
+1. **A pair outside the pad.** The pad uses last step's velocities. A sudden acceleration (a target jerked, a fast
+   collision) can move a pair further than the pad. Particle CCD has the same limit.
+2. **Sliding off the triangle.** The row is a plane through the step's start normal. A vertex that slides off the
+   triangle's edge within the step is held by that plane, not by the next triangle. The next triangle is usually in
+   the list too, because the pad covers the neighbourhood.
+3. **Rows not converged.** At low iteration counts a hard row is not met exactly. The penalty ramp and α
+   stabilisation correct it over the next steps, but a pair can sit inside `τ` for a while. A crossing needs the
+   error to exceed `τ`.
+4. **Wrong side on re-entry.** A pair that left the list and returns after an unseen crossing takes the crossed
+   side (§3.3).
+
+**The option, if the acceptance cases miss (S4).** A per-vertex displacement bound, the idea OGC, Newton's VBD and
+NeDO's DAT share.
+- At detection, each particle stores `β_v` = γ × its distance to the nearest non-adjacent primitive within reach,
+  in a spare lane of its body record.
+- The particle primal clamps `|x − x⁻| ≤ β_v`.
+- For the pairs in the list, this forbids a crossing.
+- Its cost: it caps how far cloth can move in a step. At 240 Hz with `β` = 4 mm, a particle moves at most about
+  1 m/s. OGC and NeDO answer this by re-detecting within the step. Here that would mean collision passes inside the
+  iteration loop. So S4 is built only if S1 and S2 miss the acceptance cases, and its effect on falling cloth is
+  measured first.
+
+### 3.7 Binding budget (storage buffers; uniforms do not count; limit 8)
+
+| Pipeline | Today | With mesh contact |
+|---|---|---|
+| Mesh candidates (new) | — | **5**: bodies, triangles (and edges in S2), grid, pairs, counters |
+| Broadphase | 7 | 7, unchanged |
+| Contacts | 8 (9 with hulls) | 8 (9): a `meshContacts` entry point in a variant of the module. It reads candidates from a region of the existing `pairs` buffer (two `vec2u` a candidate: `(v or a₀, t₀ or b₀)`, `(t₁ or a₁, t₂ or b₁)`) and writes manifolds and contacts. |
+| Topology | 8 | 8: reads `contactPoints`, already bound |
+| Solve, particle primal, dual | 8 | 8: reads manifolds and contacts, already bound |
+
+Option B (S2, if chosen) adds a hash buffer to the candidate pass only: 6 or 7 storage buffers.
+
+### 3.8 Memory and cost
+
+**Static, mesh-mode sets only.** Triangles take 12 B a triangle. EE adds 8 B an edge, plus each vertex's edges if
+option A is chosen.
+
+| | Vertices | Triangles | Edges | Static (VT; with EE) |
+|---|---|---|---|---|
+| Twist | 1,681 | 3,200 | 4,880 | 38 KB; 77 KB |
+| 3-layer (3 × 31 × 31) | 2,883 | 5,400 | 8,280 | 65 KB; 131 KB |
+| 10K cloth | 10,201 | 20,000 | 30,200 | 240 KB; 480 KB |
+| 100K cloth (316 × 316) | 99,856 | 198,450 | 298,305 | 2.4 MB; 4.8 MB |
+
+**Per contact (arithmetic).**
+- Manifold 32 B + contact point 64 B, both double-buffered for warm start: 192 B.
+- Candidate 16 B; adjacency 4 entries.
+- About 220 B in all.
+
+How many contacts:
+- **Flat cloth: almost none.** For a hanging sheet there are none: a non-incident triangle in the same plane is
+  more than `τ` + pad away. NeDO finds 140,811 VT and 322,213 EE pairs on the 10K cloth because its query radius
+  (15 mm) is larger than the 12 mm spacing.
+- **A stack.** Each layer surface gives about 1 VT per vertex per side. EE gives about the number of edges each edge
+  crosses in projection, 3 to 4 per edge, so 6 to 10 per vertex.
+- Estimated contacts:
+
+| Case | VT | EE | Memory |
+|---|---|---|---|
+| 3-layer (2,883 vertices) | 3 to 6K | 8 to 25K | 7 MB at most |
+| Two 100K layers | about 0.4M | 1 to 2M | 0.3 to 0.5 GB |
+
+The EE estimate for two stacked 100K layers is over budget. It is also over the 128 MiB storage-binding limit that
+`contacts` would need. So:
+- EE at 100K needs a cap: rows only for pairs already within `τ`, or closing.
+- EE rows can be dropped where a VT row on the same particles already holds.
+- This is decision D3. S2 measures the counts before choosing.
+
+**Time (M4 Max, predictions).**
+- Detection grows with the number of triangles.
+- Rows cost what the existing contacts cost per row: one weighted 3 × 3 block for each of the four particles.
+- The cost budget proposed for acceptance (§4) is:
+
+| | Detection, flat hanging cloth | Stacked or wound cloth |
+|---|---|---|
+| 10K | at most 0.3 ms GPU a step | at most 2× the GPU step of the same scene on the sphere path |
+| 100K | at most 3 ms GPU a step | measured, not bounded, until D3 |
+
+## 4. Acceptance (measurable)
+
+All checks are headless on Dawn on the M4 Max. M1 and GTX 1080 figures are not claimed until measured there.
+Existing tests, bounds and fixtures are unchanged. The sphere path's pinned defect (twist bound 5) keeps holding,
+because that path is not touched.
+
+1. **3-layer cloth at their 8 mm gap.** NeDO-Web-Sim's benchmark scene (their `tests/browser/benchmark.spec.ts`
+   :133-149):
+   - three 1.1 m sheets of 30 × 30 segments, 8 mm apart, on a sphere of r 0.2 m, 300 Hz;
+   - our iterations and material as the NeDO sheets scene chose them;
+   - mesh mode with `τ` 4 mm.
+
+   Read every 5 steps for 4 s. Bounds:
+   - **no edge through a triangle**, counting each sheet against itself and the others;
+   - the layer order held for at least 95% of the vertices measured;
+   - nothing non-finite;
+   - no contact overflow.
+2. **The twisting cloth through all six turns.** `examples/nedo-twist-scene.ts` (41 × 41, 240 Hz × 10, the turns
+   take 18 s) in mesh mode. Read every 0.5 s to 18 s. Bounds:
+   - **0 crossings at every read**;
+   - waist under 0.12 m at 6 s and 12 s, as bound 4 today;
+   - finite;
+   - no overflow.
+
+   It goes in a new test file. `nedo-twist.gpu.test.ts` stays as it is.
+3. **Cost against today's sphere path.**
+   - `scripts/nedo-bench.ts`'s 10K hanging cloth, our side, with a mesh-mode arm. Compare its GPU p50 with the
+     sphere 'on' arm's (1.638 ms on 2026-12-08), quiet lock held.
+   - Bound: within the §3.8 budget.
+   - The twist and the 3-layer ms a step are recorded beside the sphere path's. A 100K flat cloth is recorded.
+4. **Parity.** A single step of the CPU reference's VT (and later EE) rows against the GPU's, within the f32
+   envelope used for particles today. It uses a vertex onto a triangle at rest, at speed, and at an edge and a
+   corner.
+5. **Defaults.** No pinned module hash, fingerprint or fixture changes (`tests/self-collision.test.ts`,
+   `tests/damping.test.ts`, `tests/particle-collision.test.ts`), and the oracle fixtures reproduce as before.
+
+## 5. The cases that show the gap today
+
+These are first runs, recorded in S1 and S2 against the predictions in §7:
+- **A vertex dropped onto the centre of one large triangle,** larger than twice the sphere radius. Today it passes
+  through.
+- **Two sheets dropped crosswise** with `τ` = 2 mm at 36 mm spacing. Today they pass through at that radius.
+- **The 3-layer and twist cases above.**
+
+## 6. Slices
+
+| Slice | What | Evidence |
+|---|---|---|
+| **S1 (first; held for review)** | VT rows on the CPU reference (an opt-in constraint, so `oracle3d` stays bit-identical) and the GPU: the candidate pass (option A), the `meshContacts` contacts variant, topology for four endpoints on contacts, the particle-primal and dual variants, side and warm start through the keyed lookup; a solver-level switch plus the World switch (D1) | Parity (§4.4), the §5 unit cases, the reader audit (§3.4), defaults byte for byte (§4.5); 3-layer and twist measured, bounded only where §7 predicts a pass |
+| S2 | EE rows; the bake-off of A and B for EE; the EE count policy (D3) | §4.1 and §4.2 asserted; §4.3 measured |
+| S3 | `addCloth({ selfContact })`, scene spec, the 3-layer page beside the NeDO sheets, API and CLOTH_DESIGN updates | The page's scene module through the World, headless |
+| S4 (only if S2 misses §4.1 or §4.2) | The per-vertex displacement bound (§3.6) | The miss it fixes, and falling cloth not slowed beyond a stated bound |
+
+Each slice is a draft PR that says "Part of STE-3691".
+
+## 7. Predictions (committed before any code)
+
+| # | Prediction | If wrong |
+|---|---|---|
+| P1 | S1 (VT only), 3-layer at 8 mm: **0 crossings through the drop and settle (to 2 s)**; crossings start once the sheets wind on the sphere, 1 to 50 by 4 s | Even the flat stack crosses: the side or the pad is wrong, fix before S2 |
+| P2 | S1, twist: 0 crossings to 6 s (as spheres); at 12 s between 10 and 150 (spheres: 375). Not 0, because a wrung rope crosses edge through edge | 0 at 12 s means EE matters less than thought: S2 shrinks |
+| P3 | S2 (VT + EE), 3-layer: 0 crossings through 4 s | — |
+| P4 | S2, twist: 0 crossings to 12 s; to 18 s, 0 with a confidence of 60%, the risk being 300% edge strain and degenerate triangles | A miss at 18 s with no slip outside the pad points to S4 |
+| P5 | 10K flat hanging cloth, mesh mode, GPU per step: +0.10 to +0.25 ms over the sphere arm with VT; +0.2 to +0.5 ms with EE | Over 0.3 ms with VT: option A's cell scan is the cost, try B |
+| P6 | 3-layer contact counts at rest on the sphere: VT 3K to 6K, EE 8K to 25K | — |
+| P7 | Colours: the twist and the 3-layer stay at or under 16, never near the cap of 64 | More: the cliques need a cheaper colouring rule |
+| P8 | 100K flat hanging cloth, VT detection: +1 to +3 ms GPU a step | — |
+| P9 | Every existing pinned hash, fingerprint and fixture unchanged by S1 | Any change is a bug in the opt-in gating |
+
+## 8. Risks, and what I could not determine
+
+- **EE count at scale** (§3.8) is the largest unknown. It can exceed the 128 MiB binding limit for two stacked
+  100K layers.
+- **Readers of contact anchors** (§3.4). A missed reader would read weights as anchors. The S1 audit test is the
+  guard.
+- **Already intersecting cloth** (for example, after a miss) is not untangled. The side keeps a crossed pair
+  crossed only if it was found crossed. No untangling (intersection-contour) method is proposed.
+- **f32 near contact.** `n · Σ wᵢ xᵢ` subtracts metre-scale positions to millimetre gaps. It should be formed from
+  differences (`x_v − t₀` etc.), as the bending and tet rows are (`wgsl-bending.ts:36-39`).
+- **M1 and GTX 1080.** The candidate pass adds 2 dispatches a step (S1). Their cost there is unmeasured, and PLAN §5
+  names dispatch count as the M1's limit.
+- **NeDO's DAT** was read, not run. Its guarantee as described in its code (a separating plane per pair, plus the
+  motion budget) was not checked here.
+
+## 9. Decisions for the lead
+
+- **D1 — The switch's name and level.** Recommended: `world.setSelfContact(set, { thickness })` beside
+  `setSelfCollision`, and `addCloth({ selfContact: 'triangles', selfThickness })`. Refused together with spheres on
+  the same set.
+- **D2 — EE broadphase.** Recommended: decide by an S2 bake-off of A (today's grid) against B (a primitive hash),
+  on the twist's crossings and the 10K cloth's GPU time.
+- **D3 — EE count policy at scale.** Recommended: rows only for pairs within `τ`, or closing; and drop an EE pair
+  whose closest points sit at an endpoint (VT holds it). Measure in S2 before capping further.
+- **D4 — S1's acceptance.** Recommended:
+  - assert P1's settle phase, parity and defaults;
+  - record P2 and the costs, without asserting them;
+  - assert the twist through six turns only in S2.
