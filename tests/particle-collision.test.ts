@@ -155,9 +155,9 @@ const rigidScenarios: Record<string, (extra?: GpuSolverOptions) => string[]> = {
 
 /** SHA-256 of each scenario's log joined by newlines, and its length, taken on origin/main at 1ec39b9. */
 const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
-  plain: ['5583dd8768834320bfda432547d1142aa26d89b7722f485aca8d0a91187c05ec', 1162], // until 2026-12-06 (STE-3768, adjacency sort): 95b20a8a543290594c22a325f70b7e17798f098b313b3275b46f37106693cbb8
-  variants: ['b8efe2b16a65a169d4629589f9aed0ce064e90aa8d748d444e93d481a4ad9cd1', 1851], // until 2026-12-06 (STE-3768, adjacency sort): 2c5ca21ed14ca5b1b9e1d125726a44f6e48ef99b7cc1df583f9095d892f3fa30
-  distance: ['ee8de5db28c23ca4404e975453455a821299107ae433a6fb30dc155d1c6b5c8f', 796], // until 2026-12-06 (STE-3768, adjacency sort): 50e383d47c76e2e3f22c4c5f1372e35aa5588823335dc4e6af0d3250cc6bca54
+  plain: ['21d32d59a89e5a28e9be22bf821bd5ac3a6783f2ef6ca3be60197e7117175952', 1162], // until 2026-12-08 (STE-3768, pending colour search): 5583dd8768834320bfda432547d1142aa26d89b7722f485aca8d0a91187c05ec // until 2026-12-06 (STE-3768, adjacency sort): 95b20a8a543290594c22a325f70b7e17798f098b313b3275b46f37106693cbb8
+  variants: ['c59e36b92c8188fbbf2ca902693963fb4e634384b5cccaaf6c8f007abf8186b6', 1851], // until 2026-12-08 (STE-3768, pending colour search): b8efe2b16a65a169d4629589f9aed0ce064e90aa8d748d444e93d481a4ad9cd1 // until 2026-12-06 (STE-3768, adjacency sort): 2c5ca21ed14ca5b1b9e1d125726a44f6e48ef99b7cc1df583f9095d892f3fa30
+  distance: ['0d6907b6f01aaa9d8f2605e28e45539ab69d95d996d6af601b4e5f5a25490cf6', 796], // until 2026-12-08 (STE-3768, pending colour search): ee8de5db28c23ca4404e975453455a821299107ae433a6fb30dc155d1c6b5c8f // until 2026-12-06 (STE-3768, adjacency sort): 50e383d47c76e2e3f22c4c5f1372e35aa5588823335dc4e6af0d3250cc6bca54
 };
 
 /**
@@ -169,9 +169,9 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const OPT_OUT: GpuSolverOptions = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
-  plain: ['448a03328e22aaf562cae14e09e581655bed9d5802c31827c0b0fc3602bd1a9c', 1162], // until 2026-12-06 (STE-3768, adjacency sort): 08ae5d01cac2fd964826c25578ec05f6c1d2192a7f6e09de88f0767cb178b1ff
-  variants: ['7668023b3adfa0618b0d79436d9d262171dbc019f04c8f6167455182b8d3c814', 1851], // until 2026-12-06 (STE-3768, adjacency sort): 1babc3fbe88cdf7c86a8e8ebc1044f10f877c3452ad0fdfd986a80355dba0038
-  distance: ['5ed79361f77f61aff9498533bdc67667a52de5e11b5e42ce6511d6e31a6404f5', 796], // until 2026-12-06 (STE-3768, adjacency sort): 2d60dbd1eec2fe228457536f71ebd4cc8b2190f9c41502cf7689672f705bc285
+  plain: ['33a26baa336bf2b3c1f3c38b807fd878b4d5e438faa5610aa2318c9d91940d0b', 1162], // until 2026-12-08 (STE-3768, pending colour search): 448a03328e22aaf562cae14e09e581655bed9d5802c31827c0b0fc3602bd1a9c // until 2026-12-06 (STE-3768, adjacency sort): 08ae5d01cac2fd964826c25578ec05f6c1d2192a7f6e09de88f0767cb178b1ff
+  variants: ['2aa08707d6e26cb85b1a8679675b24569a148a444501b6952596c6fbb2010ab4', 1851], // until 2026-12-08 (STE-3768, pending colour search): 7668023b3adfa0618b0d79436d9d262171dbc019f04c8f6167455182b8d3c814 // until 2026-12-06 (STE-3768, adjacency sort): 1babc3fbe88cdf7c86a8e8ebc1044f10f877c3452ad0fdfd986a80355dba0038
+  distance: ['05acb0fbe91aaa36393db808214c4a2fb444ff541087af21d8e6d700cb2fa5b1', 796], // until 2026-12-08 (STE-3768, pending colour search): 5ed79361f77f61aff9498533bdc67667a52de5e11b5e42ce6511d6e31a6404f5 // until 2026-12-06 (STE-3768, adjacency sort): 2d60dbd1eec2fe228457536f71ebd4cc8b2190f9c41502cf7689672f705bc285
 };
 
 test('a solver without a particle region makes, writes, compiles and dispatches what origin/main did', () => {
