@@ -2,8 +2,8 @@
 // and S2 (edge–edge, and the D2 bake-off of its broadphases) record against their predictions. Headless Dawn on this
 // machine only (an M4 Max when this was written): nothing here is a claim for the M1 or the GTX 1080.
 //
-// `--edges` (default 'off,hash'): edge–edge to run each part with, 'hash' (the edge hash), 'capped' (the edge hash with
-// its cell capped at twice the mean edge, §14) or 'off' (vertex–triangle only, S1). The D2 bake-off's other arm, 'grid', ran from commit 835dd79 (FINDINGS 2026-12-09).
+// `--edges` (default 'off,hash'): edge–edge to run each part with, 'hash' (the edge hash) or 'off' (vertex–triangle only,
+// S1). The D2 bake-off's other arm, 'grid', ran from commit 835dd79 (FINDINGS 2026-12-09).
 // Parts (`--parts`, default all):
 //   cost    the 10K hanging cloth of scripts/nedo-bench.ts (examples/nedo-web-sim-cloth-scene.ts), our side: 'off' (no
 //           self-contact, 2 mm radius), 'on' (vertex spheres, 5 mm: the bench's arm) and 'mesh-<edges>' (2 mm radius,
@@ -32,6 +32,7 @@ import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import * as THREE from 'three/webgpu';
 import { create, globals } from 'webgpu';
+import type { MeshEdgeMode } from '../src/avbd3d/gpu/mesh-contact-stage.ts';
 import { MESH_BIT, MESH_EDGE_BIT } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
 import type { Cloth, World } from '../src/lib/index.ts';
 import { quantile, takeQuietLock } from './nedo-web-sim-timing.ts';
@@ -39,15 +40,8 @@ import { quantile, takeQuietLock } from './nedo-web-sim-timing.ts';
 Object.assign(globalThis, globals);
 const { values } = parseArgs({ options: { lock: { type: 'string' }, parts: { type: 'string', default: 'cost,big,layers,classify,twist' }, edges: { type: 'string', default: 'off,hash' }, runs: { type: 'string', default: '3' }, json: { type: 'string' } } });
 const parts = new Set(values.parts!.split(','));
-/** An edge–edge arm: 'off', 'hash' (the edge hash, its default cell) or 'capped' (the edge hash, its cell capped: §14). */
-type EdgeArm = 'off' | 'hash' | 'capped';
-const modes = values.edges!.split(',') as EdgeArm[];
-for (const m of modes) if (!['hash', 'capped', 'off'].includes(m)) throw new Error(`--edges: hash, capped or off, not ${m}`);
-/** Sets a world's edge–edge mode and hash cell for its next mesh contact. */
-function setEdges(world: World, arm: EdgeArm) {
-  world.solver.meshEdgeMode = arm === 'off' ? 'off' : 'hash';
-  world.solver.meshEdgeCell = arm === 'capped' ? 'capped' : 'longest';
-}
+const modes = values.edges!.split(',') as MeshEdgeMode[];
+for (const m of modes) if (!['hash', 'off'].includes(m)) throw new Error(`--edges: hash or off, not ${m}`);
 const runs = Number(values.runs);
 const release = values.lock ? await takeQuietLock(values.lock, 'self-contact-measure.ts') : () => {};
 
@@ -132,9 +126,9 @@ function crossingsOf(cloths: Cloth[]): number {
 }
 
 /** The 3-layer scene (examples/nedo-sheets-scene.ts's sphere, ground, material, dt and iterations), its 31 × 31 sheets 8 mm apart, edge–edge by `mode`. */
-async function layerScene(selfThickness: number | null, mode: EdgeArm = 'off') {
+async function layerScene(selfThickness: number | null, mode: MeshEdgeMode = 'off') {
   const world = await Worlds.create({ device, maxBodies: 3, maxParticles: 3 * 31 * 31, dt: sheets.WORLD.dt, iterations: sheets.WORLD.iterations, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1, storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 8, contacts: 16 } } });
-  setEdges(world, mode);
+  world.solver.meshEdgeMode = mode;
   world.addBox({ size: [4, sheets.GROUND.thickness, 4], position: [0, -sheets.GROUND.thickness / 2, 0], fixed: true, friction: sheets.GROUND.friction });
   const sphere = world.addSphere({ radius: sheets.SPHERE.radius, position: [0, sheets.SPHERE.radius, 0], fixed: true, friction: sheets.SPHERE.friction })!;
   const g = new THREE.PlaneGeometry(1.1, 1.1, 30, 30);
@@ -201,10 +195,10 @@ async function rowsOf(world: World): Promise<{ vt: number; ee: number }> {
 try {
   if (parts.has('cost')) {
     // The bench's ours arms, plus mesh: 'off' with self-contact at τ 4 mm (twice their 2 mm radius), one arm a broadphase
-    const arms: [string, Record<string, unknown>, EdgeArm][] = [
+    const arms: [string, Record<string, unknown>, MeshEdgeMode][] = [
       ['off', { ...nws.ARMS.off }, 'off'],
       ['on', { ...nws.ARMS.on }, 'off'],
-      ...modes.map((m): [string, Record<string, unknown>, EdgeArm] => [`mesh-${m}`, { ...nws.ARMS.off, selfContact: 'triangles', selfThickness: 0.004 }, m]),
+      ...modes.map((m): [string, Record<string, unknown>, MeshEdgeMode] => [`mesh-${m}`, { ...nws.ARMS.off, selfContact: 'triangles', selfThickness: 0.004 }, m]),
     ];
     const result: Record<string, unknown> = {};
     for (const [name, arm, mode] of arms) {
@@ -212,7 +206,7 @@ try {
       let counters: unknown = null;
       for (let r = 0; r <= runs; r++) {
         const world = await Worlds.create({ device, ...nws.worldOptions() });
-        setEdges(world, mode);
+        world.solver.meshEdgeMode = mode;
         world.addBox({ size: nws.GROUND.size, position: [0, -nws.GROUND.size[1] / 2, 0], fixed: true, friction: nws.GROUND.friction });
         const cloth = world.addCloth(nws.geometry(), { weld: 0, density: nws.THEIRS.density, stretch: nws.CALIBRATED.stretch, bending: nws.CALIBRATED.bending, friction: nws.THEIRS.friction, pins: nws.THEIRS.pins, ...arm })!;
         cloth.set.damping = nws.THEIRS.dampingRate;
@@ -232,14 +226,14 @@ try {
     const result: Record<string, unknown> = {};
     const n = 316;
     for (const name of ['off', ...modes.map((m) => `mesh-${m}`)]) {
-      const mode = (name === 'off' ? 'off' : name.slice(5)) as EdgeArm;
+      const mode = (name === 'off' ? 'off' : name.slice(5)) as MeshEdgeMode;
       const p50s: number[] = [];
       let counters: unknown = null;
       for (let r = 0; r <= Math.min(runs, 2); r++) {
         // 4 a body, not 16: the cloth has no ground and no sphere pairs in self-contact, and 16 a particle (1.6M contacts,
         // 102 MB) leaves no room under the 128 MiB binding for the mesh pool
         const world = await Worlds.create({ device, maxBodies: 2, maxParticles: n * n, dt: 1 / 300, iterations: 5, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1, storage: { growth: 'adaptive', perBody: { pairs: 4, manifolds: 4, contacts: 4 } } });
-        setEdges(world, mode);
+        world.solver.meshEdgeMode = mode;
         const g = new THREE.PlaneGeometry(2, 2, n - 1, n - 1);
         const cloth = world.addCloth(g, { matrix: new THREE.Matrix4().makeTranslation(0, 1.5, 0), weld: 0, density: 0.2, stretch: 50, bending: 1e-5, thickness: 0.002, pins: [0, n - 1], ...(name !== 'off' ? { selfContact: 'triangles' as const, selfThickness: 0.004 } : {}) })!;
         const ms = await gpuFrames(world, 10, 300, 5);
@@ -309,7 +303,7 @@ try {
   if (parts.has('classify')) {
     // The settle only (the sphere still): what crosses at 2 s, by thickness and broadphase
     const result: Record<string, unknown> = {};
-    const arms: [string, number | null, EdgeArm][] = [];
+    const arms: [string, number | null, MeshEdgeMode][] = [];
     for (const mode of modes) for (const tau of [0.004, 0.008, 0.012]) arms.push([`${mode} tau ${tau * 1000} mm`, tau, mode]);
     arms.push(['no self-contact', null, 'off']);
     for (const [name, tau, mode] of arms) {
@@ -328,7 +322,7 @@ try {
     const result: Record<string, unknown> = {};
     for (const mode of modes) {
       const world = await Worlds.create({ device, ...twist.worldOptions(1) });
-      setEdges(world, mode);
+      world.solver.meshEdgeMode = mode;
       const scene = twist.buildNedoTwist(world, 1, { selfCollision: false });
       const cloth = scene.sheets[0];
       world.setSelfContact(cloth.set, { thickness: 0.004 });

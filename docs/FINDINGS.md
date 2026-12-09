@@ -2,16 +2,17 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
-## 2026-12-09 — The capped edge hash cell does not pay: the cell shrinks 55.6 → 43.7 mm and the edges tested per edge 318 → 203, but meshEdgeHash takes 3.67 ms against 3.74, the long-edge pass adds 1.05 ms, and a step is slower (10K 8.43 → 8.55 ms, 100K 23.06 → 24.92). The same pairs are listed. E1 and E2 held; E3 to E5 and E6's ms missed (STE-3691, opt-in `edgeCell: 'capped'`, default unchanged)
+## 2026-12-09 — The capped edge hash cell does not pay: the cell shrinks 55.6 → 43.7 mm and the edges tested per edge 318 → 203, but meshEdgeHash takes 3.67 ms against 3.74, the long-edge pass adds 1.05 ms, and a step is slower (10K 8.43 → 8.55 ms, 100K 23.06 → 24.92). The same pairs are listed. E1 and E2 held; E3 to E5 and E6's ms missed. The code is not kept (STE-3691, measurement only, no library change)
 
 Source: branch `ste-3691-edge-cell` from `main` at `9017161`; predictions E1 to E6 committed first
-([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §14, `ff61d25`), results in §14.1. Headless Dawn on the M4 Max only
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §14, `ff61d25`), results in §14.1. The opt-in, its tests and the
+scripts' arm were measured at `39e3255` and removed after (only this record merged); recover them from that commit. Headless Dawn on the M4 Max only
 (Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
 
 How it was measured: one session under the GPU quiet lock (2026-12-09 09:00 UTC), each arm beside the default.
 `scripts/self-contact-diagnose.ts --parts passes --edge-cell longest|capped` (§13's replay of the mesh passes from the
 10K hanging cloth at 1 s, 200 times, p50) and `scripts/self-contact-measure.ts --parts cost,big,layers,twist --edges
-hash,capped` (both scripts take the new arm). The candidate equality is asserted in
+hash,capped` (both scripts' arm at `39e3255`). The candidate equality was asserted in that commit's
 `tests-gpu/mesh-contact.gpu.test.ts`.
 
 Results:
@@ -30,8 +31,8 @@ What it means:
   edges), but taking a third of the tests away took 2% of the time. What does set it is not found.
 - **The long-edge pass cannot use the GPU** as built: a workgroup per long edge, 4 of them, each sweeping all 30,200
   edges.
-- **Not worth keeping as built:** nothing listed or crossed changes, and every step measured is slower. The default is
-  unchanged; whether to merge the opt-in or only this record is the lead's decision.
+- **Not kept:** nothing listed or crossed changes, and every step measured is slower. The lead merged this record
+  and dropped the code. Open: what sets meshEdgeHash's cost (§14.1).
 
 ## 2026-12-09 — Why edge–edge rows let the fold cross: the stack's hem lands on the ground and stops inside one step while the sheets above close 8.5 mm in it, against a 1.4 mm pad taken from a relative speed of about 0; pairs at an endpoint are skipped as well. The side flip is refuted. Of the edge–edge cost, 97% is meshEdgeHash, whose cell 16 stretched edges set. Edge–edge rows also make runs differ (STE-3691, measurement only, no library change)
 

@@ -7,8 +7,6 @@
 //            stepped 1 s; then the mesh passes replayed from that state, each in its own compute pass with
 //            timestamps (meshTravel, meshCandidates and the six edge–edge passes), `--repeats` times, p50 each. With
 //            the longest edge, the hash cell and, on the CPU from the same positions, the edges each edge tests.
-//            `--edge-cell capped` (§14): the cell capped at twice the mean edge, with its two passes (meshEdgeLong,
-//            meshEdgeLongPairs) and its long edges; the tests then count each long edge's against every edge.
 //   repeat   the 3-layer scene (scripts/self-contact-measure.ts's) twice to 0.5 s: whether two runs of one mode give
 //            bitwise equal positions.
 //   fold     the 3-layer scene stepped one step at a time to `--fold-to` s (default 0.5), reading every position and
@@ -19,22 +17,20 @@
 //   twist    the same classification for examples/nedo-twist-scene.ts (self-contact τ 4 mm), stepped to 6 s and then
 //            traced from 6 s to `--twist-to` s (default 12.5).
 //
-// Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--edge-cell longest|capped] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--json <file>]
 
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import * as THREE from 'three/webgpu';
 import { create, globals } from 'webgpu';
 import { WORKGROUP_SIZE } from '../src/core/gpu-layout.ts';
-import { H_EDGE_COUNT, H_EDGE_MAX, H_EDGE_SUM, H_LONG_CAP, H_LONG_COUNT, H_TAU_MAX, H_TRAVEL, MESH_BIT, MESH_EDGE_BIT, MESH_HEADER_WORDS, MESH_SIDE_BIT } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
+import { H_EDGE_MAX, H_TAU_MAX, H_TRAVEL, MESH_BIT, MESH_EDGE_BIT, MESH_HEADER_WORDS, MESH_SIDE_BIT } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
 import type { Cloth, World } from '../src/lib/index.ts';
 import { quantile } from './nedo-web-sim-timing.ts';
 
 Object.assign(globalThis, globals);
-const { values } = parseArgs({ options: { parts: { type: 'string', default: 'passes,repeat,fold,twist' }, repeats: { type: 'string', default: '200' }, 'fold-to': { type: 'string', default: '0.5' }, 'twist-to': { type: 'string', default: '12.5' }, 'edge-cell': { type: 'string', default: 'longest' }, json: { type: 'string' } } });
+const { values } = parseArgs({ options: { parts: { type: 'string', default: 'passes,repeat,fold,twist' }, repeats: { type: 'string', default: '200' }, 'fold-to': { type: 'string', default: '0.5' }, 'twist-to': { type: 'string', default: '12.5' }, json: { type: 'string' } } });
 const parts = new Set(values.parts!.split(','));
-const edgeCell = values['edge-cell'] as 'longest' | 'capped';
-if (edgeCell !== 'longest' && edgeCell !== 'capped') throw new Error(`--edge-cell: longest or capped, not ${edgeCell}`);
 
 const gpu = create([]);
 const adapter = (await gpu.requestAdapter())!;
@@ -332,7 +328,6 @@ try {
   if (parts.has('passes')) {
     const world = await Worlds.create({ device, ...nws.worldOptions() });
     world.solver.meshEdgeMode = 'hash';
-    world.solver.meshEdgeCell = edgeCell;
     world.addBox({ size: nws.GROUND.size, position: [0, -nws.GROUND.size[1] / 2, 0], fixed: true, friction: nws.GROUND.friction });
     const cloth = world.addCloth(nws.geometry(), { weld: 0, density: nws.THEIRS.density, stretch: nws.CALIBRATED.stretch, bending: nws.CALIBRATED.bending, friction: nws.THEIRS.friction, pins: nws.THEIRS.pins, ...nws.ARMS.off, selfContact: 'triangles', selfThickness: 0.004 })!;
     cloth.set.damping = nws.THEIRS.dampingRate;
@@ -346,13 +341,11 @@ try {
       ['meshTravel', Math.max(1, groups(stage.end - stage.first))],
       ['meshCandidates', groups(stage.triangles)],
       ['meshEdgeLength', groups(stage.edges)],
-      ...(edgeCell === 'capped' ? [['meshEdgeLong', groups(stage.edges)] as [string, number]] : []),
       ['meshHashClear', groups(stage.table + 1)],
       ['meshHashCount', groups(stage.edges)],
       ['meshHashScan', 1],
       ['meshHashScatter', groups(stage.edges)],
       ['meshEdgeHash', groups(stage.edges)],
-      ...(edgeCell === 'capped' ? [['meshEdgeLongPairs', stage.longRoom] as [string, number]] : []),
     ];
     const repeats = Number(values.repeats);
     const qs = device.createQuerySet({ type: 'timestamp', count: 2 * seq.length });
@@ -383,50 +376,34 @@ try {
     enc.copyBufferToBuffer(stage.buffer, 0, staging, 0, MESH_HEADER_WORDS * 4);
     device.queue.submit([enc.finish()]);
     await staging.mapAsync(GPUMapMode.READ);
-    const header = staging.getMappedRange().slice(0);
-    const hf = new Float32Array(header), hw = new Uint32Array(header);
+    const hf = new Float32Array(staging.getMappedRange().slice(0));
     staging.unmap();
     const edgeMax = hf[H_EDGE_MAX], tauMax = hf[H_TAU_MAX], travel = Math.max(hf[H_TRAVEL], hf[H_TRAVEL + 1]);
-    // 'capped': twice the mean edge (the GPU's sum and count), and whether the long edges were tested apart
-    const twiceMean = edgeCell === 'capped' && hw[H_EDGE_COUNT] > 0 ? (2 * (hw[H_EDGE_SUM + 1] * 4294.967296 + hw[H_EDGE_SUM] * 1e-6)) / hw[H_EDGE_COUNT] : Infinity;
-    const apart = edgeCell === 'capped' && hw[H_LONG_COUNT] <= hw[H_LONG_CAP];
-    const cell = (apart ? Math.min(edgeMax, twiceMean) : edgeMax) + tauMax + 2 * travel;
+    const cell = edgeMax + tauMax + 2 * travel;
     // The hash on the CPU from the read positions: edges each edge tests (later edges in its 27 cells, as meshEdgeHash)
     const p = cloth.set.positions;
     const E = cloth.topology.edges;
     const cells = new Map<string, number[]>();
     const lengths: number[] = [];
     const cellOf = (e: number) => [0, 1, 2].map((c) => Math.floor(0.5 * (p[3 * E[2 * e] + c] + p[3 * E[2 * e + 1] + c]) / cell));
-    const length = (e: number) => Math.hypot(p[3 * E[2 * e]] - p[3 * E[2 * e + 1]], p[3 * E[2 * e] + 1] - p[3 * E[2 * e + 1] + 1], p[3 * E[2 * e] + 2] - p[3 * E[2 * e + 1] + 2]);
-    // Long edges (tested apart, not hashed): each tests every other edge, the pairs of two long edges once
-    const long = (e: number) => apart && length(e) > twiceMean;
-    let longEdges = 0;
     for (let e = 0; e < E.length / 2; e++) {
-      lengths.push(length(e));
-      if (long(e)) {
-        longEdges++;
-        continue;
-      }
       const k = cellOf(e).join(',');
       if (!cells.has(k)) cells.set(k, []);
       cells.get(k)!.push(e);
+      lengths.push(Math.hypot(p[3 * E[2 * e]] - p[3 * E[2 * e + 1]], p[3 * E[2 * e] + 1] - p[3 * E[2 * e + 1] + 1], p[3 * E[2 * e] + 2] - p[3 * E[2 * e + 1] + 2]));
     }
-    let tests = 2 * (longEdges * (E.length / 2 - 1) - (longEdges * (longEdges - 1)) / 2);
+    let tests = 0;
     for (let e = 0; e < E.length / 2; e++) {
-      if (long(e)) continue;
       const [x, y, z] = cellOf(e);
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) tests += (cells.get(`${x + dx},${y + dy},${z + dz}`) ?? []).length;
     }
     lengths.sort((a, b) => a - b);
     const p50 = ms.map((m) => quantile(m, 0.5));
-    // The edge–edge passes (six; eight capped)
     const six = p50.slice(2).reduce((a, b) => a + b, 0);
     out.passes = {
-      edgeCell,
       ms: Object.fromEntries(seq.map(([entry], i) => [entry, { p50: r3(p50[i]), p95: r3(quantile(ms[i], 0.95)) }])),
       sixSumMs: r3(six), shareOfSix: Object.fromEntries(seq.slice(2).map(([entry], i) => [entry, r3(p50[i + 2] / six)])),
       edges: E.length / 2, table: stage.table, edgeMaxMm: r3(edgeMax * 1e3), cellMm: r3(cell * 1e3), travelMm: r3(travel * 1e3),
-      ...(edgeCell === 'capped' ? { twiceMeanMm: r3(twiceMean * 1e3), longEdges: hw[H_LONG_COUNT], longRoom: hw[H_LONG_CAP], apart, longEdgesCpu: longEdges } : {}),
       edgeLengthMm: { p50: r3(quantile(lengths, 0.5) * 1e3), p99: r3(quantile(lengths, 0.99) * 1e3), max: r3(lengths[lengths.length - 1] * 1e3), over24mm: lengths.filter((l) => l > 0.024).length },
       occupiedCells: cells.size, testsPerEdge: r3(tests / (E.length / 2) / 2), counters: await world.solver.readMeshContactCounters(),
     };

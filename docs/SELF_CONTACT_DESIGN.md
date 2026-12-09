@@ -666,7 +666,8 @@ binds and dispatches exactly what it does now. With `'capped'`:
 
 ### 14.1 Results (2026-12-09, headless Dawn on the M4 Max only)
 
-Source: branch `ste-3691-edge-cell` at `39e3255`. Every arm ran in one session under the GPU quiet lock, the default
+Source: branch `ste-3691-edge-cell` at `39e3255`, the commit that holds the opt-in, its tests and the scripts' arm
+(removed after; recover them from it). Every arm ran in one session under the GPU quiet lock, the default
 (`'hash'`, the longest edge's cell) beside `'capped'`, with `scripts/self-contact-diagnose.ts --parts passes
 --edge-cell longest|capped` and `scripts/self-contact-measure.ts --parts cost,big,layers,twist --edges hash,capped`.
 
@@ -690,6 +691,9 @@ What it means:
 - **On a flat cloth it only costs.** At 100K, no edge is long and nothing is listed, yet a step takes 1.86 ms more:
   meshEdgeLength's three more atomics on single words over 300,000 edges, meshEdgeLong over every edge, the long
   pass's 3,000 empty workgroups, the flag reads. Not separated.
-- **The opt-in is not worth keeping as built.** It changes nothing listed and nothing crossed (E1, E6), and every step
-  measured is slower. Making it pay would need the hash pass's cost found first, then the long pass split across
-  workgroups; neither is in this change. The default is unchanged.
+- **The opt-in is not kept.** It changes nothing listed and nothing crossed (E1, E6), and every step measured is
+  slower. The lead merged this record and dropped the code (2026-12-09). Making it pay would need the hash pass's
+  cost found first, then the long pass split across workgroups.
+
+**Open question (not investigated):** a third fewer tests took 2% off meshEdgeHash, so its cost is probably
+occupancy, memory traffic or divergence rather than the number of tests.

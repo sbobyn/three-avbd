@@ -108,17 +108,6 @@ export const H_SORTED_OFFSET = 17;
 export const H_EDGE_MAX = 18;
 /** Cumulative: edge–edge candidates listed. */
 export const H_EDGE_LISTED = 19;
-/** 'capped' (§14): this step's summed edge length (µm; this word the low 32 bits, the next the carries) and edges summed. */
-export const H_EDGE_SUM = 20;
-export const H_EDGE_COUNT = 22;
-/** 'capped': this step's long edges (over twice the mean; may pass the room, and then none is tested apart), the room, the word the list starts at, and the word each edge's long flag (1 or 0) starts at. */
-export const H_LONG_COUNT = 23;
-export const H_LONG_CAP = 24;
-export const H_LONG_OFFSET = 25;
-export const H_LONG_FLAGS = 26;
-
-/** Long edges a 'capped' stage lists: 1% of its edges, at least one (one meshEdgeLongPairs workgroup each, at most 65,535). */
-export const meshLongRoom = (edges: number): number => Math.min(65535, Math.max(1, Math.ceil(edges / 100)));
 
 const CONSTANTS_WGSL = /* wgsl */ `
 const MESH_BIT = ${MESH_BIT}u;
@@ -519,88 +508,6 @@ fn meshEdgeHash(@builtin(global_invocation_id) gid: vec3u) {
   }
 }
 `;
-
-/** Replaces `from` in `code`, which must hold it exactly once. */
-function replaceOnce(code: string, from: string, to: string, what: string): string {
-  const parts = code.split(from);
-  if (parts.length !== 2) throw new Error(`mesh contact: the candidates module holds ${what} ${parts.length - 1} times, not once; update ./wgsl-mesh-contact.ts`);
-  return parts.join(to);
-}
-
-/**
- * The candidates module: MESH_CANDIDATES_WGSL itself, or with `capped` (STE-3691, docs/SELF_CONTACT_DESIGN.md §14) the
- * edge hash's cell capped at twice the mean edge: meshEdgeLength also sums and counts the edges, meshEdgeLong flags and
- * lists the edges over the cap, meshEdgeHash skips them, and meshEdgeLongPairs tests each listed one against every
- * edge. With more long edges than the room, nothing is skipped and the cell is the longest edge's, as without.
- */
-export function meshCandidatesWGSL(capped: boolean): string {
-  if (!capped) return MESH_CANDIDATES_WGSL;
-  let s = MESH_CANDIDATES_WGSL;
-  s = replaceOnce(s, `    atomicStore(&mesh[${H_EDGE_MAX}u], 0u);\n`,
-    `    atomicStore(&mesh[${H_EDGE_MAX}u], 0u);\n` +
-    `    // The capped cell (§14): this step's sum, count and long edges from none\n` +
-    `    atomicStore(&mesh[${H_EDGE_SUM}u], 0u);\n    atomicStore(&mesh[${H_EDGE_SUM + 1}u], 0u);\n` +
-    `    atomicStore(&mesh[${H_EDGE_COUNT}u], 0u);\n    atomicStore(&mesh[${H_LONG_COUNT}u], 0u);\n`, "meshTravel's clears");
-  s = replaceOnce(s, `  atomicMax(&mesh[${H_EDGE_MAX}u], bitcast<u32>(length(bodies[b].pos.xyz - bodies[a].pos.xyz)));\n`,
-    `  let l = length(bodies[b].pos.xyz - bodies[a].pos.xyz);\n` +
-    `  atomicMax(&mesh[${H_EDGE_MAX}u], bitcast<u32>(l));\n` +
-    `  // The sum in µm over two words: a carry into the second when the first wraps\n` +
-    `  let um = u32(min(l * 1.0e6, 4.0e9));\n` +
-    `  let low = atomicAdd(&mesh[${H_EDGE_SUM}u], um);\n` +
-    `  if (low > 0xffffffffu - um) { atomicAdd(&mesh[${H_EDGE_SUM + 1}u], 1u); }\n` +
-    `  atomicAdd(&mesh[${H_EDGE_COUNT}u], 1u);\n`, "meshEdgeLength's max");
-  s = replaceOnce(s, `  return bitcast<f32>(word(${H_EDGE_MAX}u)) + bitcast<f32>(word(${H_TAU_MAX}u)) + 2.0 * travelMax();\n`,
-    `  return min(bitcast<f32>(word(${H_EDGE_MAX}u)), longLimit()) + bitcast<f32>(word(${H_TAU_MAX}u)) + 2.0 * travelMax();\n`, 'the hash cell');
-  s = replaceOnce(s, '  if (!edgeOf(e, &E)) { return; }\n', '  if (!edgeOf(e, &E) || isLong(e)) { return; }\n', "meshEdgeHash's edge");
-  s = replaceOnce(s, '          considerEdges(E, f);\n', '          if (isLong(f)) { continue; }\n          considerEdges(E, f);\n', "meshEdgeHash's test");
-  return s + /* wgsl */ `
-/** Twice the mean edge this step (meshEdgeLength's sum and count), or 1e30 before any. */
-fn twiceMean() -> f32 {
-  let n = word(${H_EDGE_COUNT}u);
-  if (n == 0u) { return 1.0e30; }
-  return 2.0 * (f32(word(${H_EDGE_SUM + 1}u)) * 4294.967296 + f32(word(${H_EDGE_SUM}u)) * 1.0e-6) / f32(n);
-}
-
-/** Whether the long edges are tested apart this step: as many as the room or fewer. */
-fn longApart() -> bool { return word(${H_LONG_COUNT}u) <= word(${H_LONG_CAP}u); }
-
-/** The hash cell's edge term: twice the mean edge while the long edges are tested apart, else no cap. */
-fn longLimit() -> f32 { return select(1.0e30, twiceMean(), longApart()); }
-
-/** Whether edge e is tested apart (meshEdgeLongPairs) this step. */
-fn isLong(e: u32) -> bool { return longApart() && word(word(${H_LONG_FLAGS}u) + e) != 0u; }
-
-/** Each edge's long flag (over twice the mean), and the long ones listed while there is room. */
-@compute @workgroup_size(64)
-fn meshEdgeLong(@builtin(global_invocation_id) gid: vec3u) {
-  let e = gid.x;
-  if (e >= word(${H_EDGES}u)) { return; }
-  let r = edgeRecord(e);
-  let a = word(r);
-  let b = word(r + 1u);
-  let over = bodyEnabled(a) && bodyEnabled(b) && length(bodies[b].pos.xyz - bodies[a].pos.xyz) > twiceMean();
-  atomicStore(&mesh[word(${H_LONG_FLAGS}u) + e], select(0u, 1u, over));
-  if (!over) { return; }
-  let k = atomicAdd(&mesh[${H_LONG_COUNT}u], 1u);
-  if (k < word(${H_LONG_CAP}u)) { atomicStore(&mesh[word(${H_LONG_OFFSET}u) + k], e); }
-}
-
-/** Listed long edge (a workgroup each) against every edge: each pair once (two long edges from the lower one's), the lower edge index first, by considerEdges. */
-@compute @workgroup_size(64)
-fn meshEdgeLongPairs(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {
-  let count = word(${H_LONG_COUNT}u);
-  if (count > word(${H_LONG_CAP}u) || wid.x >= count) { return; }
-  let l = word(word(${H_LONG_OFFSET}u) + wid.x);
-  let edges = word(${H_EDGES}u);
-  for (var f = li; f < edges; f += 64u) {
-    if (f == l || (f < l && isLong(f))) { continue; }
-    var E: Edge;
-    if (!edgeOf(min(l, f), &E)) { continue; }
-    considerEdges(E, max(l, f));
-  }
-}
-`;
-}
 
 /**
  * meshContacts, on the contacts layout less the hull buffer (./mesh-contact-stage.ts; its bindings as
