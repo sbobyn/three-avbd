@@ -24,10 +24,13 @@
 //   twist   examples/nedo-twist-scene.ts in mesh mode (no spheres; τ 4 mm), for each `--edges`: crossings every 0.5 s
 //           to 18 s, the waist at 6 and 12 s, finite, overflow, colours, GPU ms a step.
 // `--pad` (default 'relative'): the candidate tests' pad for every mesh arm (§15).
+// The layers part also reads the cloth's kinetic energy Σ ½ m v² and its fastest particle (§18; its α arms ran with
+// `--mesh-alpha` and a library hook, both removed, recoverable from 251ea9b).
+// `--layers-to` (default 4): the layers part's end in s; the figures past it are null.
 // The GPU quiet lock: `--lock <file>` takes it here (scripts/nedo-web-sim-timing.ts takeQuietLock, which also waits for
 // every other GPU process); or run the script under a wrapper that holds it, without `--lock`.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts [--lock <file>] [--parts cost,big,layers,classify,twist] [--edges off,hash] [--pad relative|directional] [--runs 3] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts [--lock <file>] [--parts cost,big,layers,classify,twist] [--edges off,hash] [--pad relative|directional] [--layers-to 4] [--runs 3] [--json <file>]
 
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -39,7 +42,7 @@ import type { Cloth, World } from '../src/lib/index.ts';
 import { quantile, takeQuietLock } from './nedo-web-sim-timing.ts';
 
 Object.assign(globalThis, globals);
-const { values } = parseArgs({ options: { lock: { type: 'string' }, parts: { type: 'string', default: 'cost,big,layers,classify,twist' }, edges: { type: 'string', default: 'off,hash' }, pad: { type: 'string', default: 'relative' }, runs: { type: 'string', default: '3' }, json: { type: 'string' } } });
+const { values } = parseArgs({ options: { lock: { type: 'string' }, parts: { type: 'string', default: 'cost,big,layers,classify,twist' }, edges: { type: 'string', default: 'off,hash' }, pad: { type: 'string', default: 'relative' }, 'layers-to': { type: 'string', default: '4' }, runs: { type: 'string', default: '3' }, json: { type: 'string' } } });
 const parts = new Set(values.parts!.split(','));
 const modes = values.edges!.split(',') as MeshEdgeMode[];
 for (const m of modes) if (!['hash', 'off'].includes(m)) throw new Error(`--edges: hash or off, not ${m}`);
@@ -47,6 +50,8 @@ const runs = Number(values.runs);
 /** The candidate tests' pad for every mesh arm (docs/SELF_CONTACT_DESIGN.md §15). */
 const pad = values.pad as MeshPad;
 if (!['relative', 'directional'].includes(pad)) throw new Error(`--pad: relative or directional, not ${pad}`);
+/** The layers part's end (s, default 4; §18 ran 0.5 and 0 to 2 s). */
+const layersTo = Number(values['layers-to']);
 const release = values.lock ? await takeQuietLock(values.lock, 'self-contact-measure.ts') : () => {};
 
 const gpu = create([]);
@@ -189,6 +194,22 @@ function classifyCrossings(cloths: Cloth[]) {
   };
 }
 
+/** The cloths' kinetic energy Σ ½ m v² (J) and fastest particle (m/s), as of the last readback. */
+function motionOf(cloths: Cloth[]): { energy: number; fastest: number } {
+  let energy = 0;
+  let fastest = 0;
+  for (const c of cloths) {
+    const v = c.set.velocities;
+    for (let i = 0; i < c.set.count; i++) {
+      const v2 = v[3 * i] ** 2 + v[3 * i + 1] ** 2 + v[3 * i + 2] ** 2;
+      energy += 0.5 * c.set.masses[i] * v2;
+      fastest = Math.max(fastest, Math.sqrt(v2));
+    }
+  }
+  return { energy, fastest };
+}
+const mean = (xs: number[]) => Number((xs.reduce((a, b) => a + b, 0) / xs.length).toPrecision(4));
+
 /** Mesh contact rows now held: vertex–triangle and edge–edge (a contact list read). */
 async function rowsOf(world: World): Promise<{ vt: number; ee: number }> {
   const list = await world.solver.readContactList();
@@ -259,14 +280,14 @@ try {
     const result: Record<string, unknown> = {};
     for (const mode of modes) {
       const { world, sphere, cloths } = await layerScene(0.004, mode);
-      const reads: { t: number; crossings: number; finite: boolean; overflow: number; manifolds: number; colors: number }[] = [];
+      const reads: { t: number; crossings: number; finite: boolean; overflow: number; manifolds: number; colors: number; energy: number; fastest: number }[] = [];
       let listed = 0;
       let edgeListed = 0;
       const perStep: number[] = [];
       const edgePerStep: number[] = [];
       const ms: number[] = [];
       let rowsAt2s = { vt: 0, ee: 0 };
-      for (let step = 5; step <= 1200; step += 5) {
+      for (let step = 5; step <= Math.round(layersTo / sheets.WORLD.dt); step += 5) {
         armed = true;
         for (let k = 0; k < 5; k++) {
           const t = world.stepCount * sheets.WORLD.dt;
@@ -285,20 +306,24 @@ try {
         edgeListed = m.edgeListed;
         if (step === 600) rowsAt2s = await rowsOf(world);
         const finite = cloths.every((cl) => cl.set.positions.every(Number.isFinite));
-        reads.push({ t: r3(step * sheets.WORLD.dt), crossings: crossingsOf(cloths), finite, overflow: c.overflow, manifolds: c.manifolds, colors: (c as { colors?: number }).colors ?? -1 });
+        reads.push({ t: r3(step * sheets.WORLD.dt), crossings: crossingsOf(cloths), finite, overflow: c.overflow, manifolds: c.manifolds, colors: (c as { colors?: number }).colors ?? -1, ...motionOf(cloths) });
       }
       if (world.error) throw world.error;
-      const at = (t: number) => reads.find((r) => Math.abs(r.t - t) < 1e-9)!;
+      const at = (t: number) => reads.find((r) => Math.abs(r.t - t) < 1e-9) ?? null;
+      const atRead = (xs: number[], t: number) => { const r = at(t); return r ? r3(xs[reads.indexOf(r)]) : null; };
       const firstCrossing = reads.find((r) => r.crossings > 0)?.t ?? null;
       result[mode] = {
         settle: { maxCrossingsTo2s: Math.max(...reads.filter((r) => r.t <= 2).map((r) => r.crossings)) },
-        crossingsAt: Object.fromEntries([1, 2, 2.5, 3, 3.5, 4].map((t) => [t, at(t).crossings])),
+        crossingsAt: Object.fromEntries([1, 2, 2.5, 3, 3.5, 4].map((t) => [t, at(t)?.crossings ?? null])),
         maxCrossings: Math.max(...reads.map((r) => r.crossings)),
         firstCrossing, finite: reads.every((r) => r.finite), overflowReads: reads.filter((r) => r.overflow).length,
-        manifoldsAt2s: at(2).manifolds, manifoldsAt4s: at(4).manifolds, rowsAt2s, maxColors: Math.max(...reads.map((r) => r.colors)),
-        candidatesPerStep: { at2s: r3(perStep[reads.indexOf(at(2))]), at4s: r3(perStep[reads.indexOf(at(4))]), max: r3(Math.max(...perStep)) },
-        edgeCandidatesPerStep: { at2s: r3(edgePerStep[reads.indexOf(at(2))]), at4s: r3(edgePerStep[reads.indexOf(at(4))]), max: r3(Math.max(...edgePerStep)) },
+        manifoldsAt2s: at(2)?.manifolds ?? null, manifoldsAt4s: at(4)?.manifolds ?? null, rowsAt2s, maxColors: Math.max(...reads.map((r) => r.colors)),
+        candidatesPerStep: { at2s: atRead(perStep, 2), at4s: atRead(perStep, 4), max: r3(Math.max(...perStep)) },
+        edgeCandidatesPerStep: { at2s: atRead(edgePerStep, 2), at4s: atRead(edgePerStep, 4), max: r3(Math.max(...edgePerStep)) },
         gpuMsPerStep: { p50: r3(quantile(ms, 0.5)), p95: r3(quantile(ms, 0.95)) },
+        // §18: jitter and energy (J; m/s)
+        energyMean: { from1p5to2s: mean(reads.filter((r) => r.t > 1.5 && r.t <= 2).map((r) => r.energy)), from2to4s: mean(reads.filter((r) => r.t > 2 && r.t <= 4).map((r) => r.energy)) },
+        fastest1to2s: Math.max(...reads.filter((r) => r.t > 1 && r.t <= 2).map((r) => r.fastest)),
         meshCounters: await world.solver.readMeshContactCounters(),
       };
       console.log(`layers ${mode}: ${JSON.stringify(result[mode])}`);

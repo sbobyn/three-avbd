@@ -540,6 +540,8 @@ flowchart TD
   (§15 G3: 30 crossings or fewer at 2 s on the 3-layer scene): 192 → 52, with every crossing through a row it held
   (detection closed), for +1.1 ms a step on the 10K cloth. The bake-off's `'speed'` (the full own speed) was worse on
   every count and is not offered (measured at `f3d398f`).
+  A measurement-only `GpuSolver3D.meshAlpha` (2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §18)
+  measured mesh rows at a lower α and was removed (no value won); its code is recoverable from `251ea9b`.
   Since STE-3658 D5 slice 2 (2026-12-04, source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`) a record may
   be a **Stable Neo-Hookean tetrahedron** (`T_TET`, [`layout.ts`](../src/avbd3d/gpu/layout.ts)): four particles in
   `T_BEND`'s layout (info's two, then `restStart.x/.y`), D_m⁻¹'s rows in `rA.xyz`, `rB.xyz`, `rest.xyz`, V₀, μ, λ
