@@ -587,3 +587,57 @@ replay's six summed is checked against the in-step difference (§12: 8.39 − 3.
 | C4 | The six in the replay sum to 3.5 to 5 ms | Outside: the replay does not stand for the step |
 
 A fix is proposed only once one pass dominates, with its own prediction, and built only after the lead agrees.
+
+### 13.1 Measured (2026-12-09)
+
+`scripts/self-contact-diagnose.ts` on `ae329b4`'s library (no library change), headless Dawn on the M4 Max only:
+`--parts passes,repeat,fold,twist` at 08:30 UTC, then `--parts repeat,fold,twist` at 08:34 with the heights,
+speed pads and the repeat's three arms added. [FINDINGS](FINDINGS.md) 2026-12-09 "Why edge–edge rows let the fold
+cross" holds the numbers.
+
+| # | 2026-12-09 | Measured |
+|---|---|---|
+| F1 | **Held: the main cause, with F2.** | 64 and 65 of the fold's 117 and 115 crossing edge pairs (runs 1 and 2). Every fold crossing is in steps 95 to 99 (0.317 to 0.33 s), with an endpoint at the ground (median 0.4 mm above it): the lower sheet's hem lands and stops in the step, the sheets above close 8.5 mm (p50; 10.8 at most) in it, against a pad of 1.4 mm (p50) from last step's relative speed, which was near 0 (the sheets fell together) |
+| F2 | **Held.** | 49 of each run's pairs: a closest point at an endpoint at k − 1, so not listed (D3), and no VT row of the endpoint either in 45 to 46 |
+| F3 | **Refuted.** | No pair's cross normal changed sign between k − 2 and k − 1; no row pointed through |
+| F4 | **Held, as a consequence.** | 78 of the pairs missed, in each run, are listed a step or two later already crossed, and kept crossed |
+| F5 | **Rare.** | 3 and 1 pairs |
+| C1 | **Held.** | meshEdgeHash 3.87 ms of the six's 4.00 (97%) |
+| C2 | **Missed by 0.4 mm; its point held.** | The longest edge 39.6 mm (16 edges over 24 mm; p50 12.3, p99 18.3): a 55.6 mm cell (with τ 4 and twice the 6.0 mm travel), and 318 edges tested per edge |
+| C3 | **Held.** | meshHashScan 0.13 ms |
+| C4 | **Held.** | The six sum to 4.00 ms (the in-step difference: 4.47) |
+
+The other four edge–edge passes read 0 at p50: under the timestamps' 65.5 µs step here. meshCandidates (S1's
+vertex–triangle pass) takes 1.84 ms in the same replay.
+
+**The twist.** The same signatures, in bursts (steps 1554, 1782, 2942): F1 6 and 9, F2 4 to 6, vertex through face
+12 to 20, F3 none. But its pairs close 8.5 mm (p50) in a step whose speeds give a pad of 0.15 to 0.3 mm and whose
+speed changed 0.008 m/s (p50) over the step before: no pad from velocities lists them. What moves them is not
+found. Two runs of B alone are not bitwise equal (below), so the 12 s gap between B and A is within B's own
+run-to-run spread and is not attributed to B.
+
+**Not deterministic with edge–edge rows.** Two runs of the 3-layer scene to 0.5 s: bitwise equal with no
+self-contact and with vertex–triangle rows only; 5.5 and 6.5 cm apart with edge–edge rows. The cause is not found
+(a guess, not measured: edge–edge manifolds share their `(a₀, b₀)` ids far more often than vertex–triangle ones,
+so an order fixed by ids may tie).
+
+### 13.2 Proposals (for the lead; nothing built)
+
+**Fold: list by speed, and list vertex–edge pairs.** Both parts are needed: F1 is a pad that assumes the pair keeps
+its relative velocity, F2 a pair skipped at an endpoint. As an opt-in first (`setMeshContact({ pad: 'speed' })`, the
+default byte-identical):
+1. Pad the candidate tests (VT and EE) by the larger of the relative pad and the fastest endpoint's own travel,
+   `max |v| · dt`: the closing if one side stops dead in the step. Rows stay as now (made when within τ or closing).
+2. List EE pairs whose closest point is at an endpoint too, as vertex–edge rows (normal `d / |d|`, kept side as now).
+Predicted, from the measured events (each pair's gap at k − 1 against the pad it would have had): the speed pad lists
+107 of the 114 pairs missed at the fold (twice it, 113). So: **3-layer at τ 4 mm, 2 s: 30 crossings or fewer** (from
+184 to 214); the twist unchanged within its spread (its misses are not in any velocity); candidates a step in the
+3-layer at 2 s 2× to 4× (the layers within τ + 10 mm of each other while falling); the 10K flat cloth +0.2 to +0.6 ms.
+If the 3-layer misses: the remaining crossings' signature says which part.
+
+**Cost: cap the hash cell, list the few long edges.** The cell is the longest edge plus the reach, so 16 stretched
+edges set it for all 30,200. Cap the edge term at twice the mean edge (an atomic sum beside meshEdgeLength's max) and
+put edges over the cap on a short list that one pass tests against every edge; fall back to today's cell if the
+list passes 1% of the edges. Every pair is still found by one path or the other. Predicted on the 10K cloth: the cell
+55.6 → about 41 mm, tests per edge 318 → 160 to 190, **meshEdgeHash 3.87 → 1.8 to 2.4 ms**, the long pass under
+0.1 ms. The travel term (12 of the 55.6 mm) and S1's 1.84 ms vertex–triangle pass are the next costs, not in this.
