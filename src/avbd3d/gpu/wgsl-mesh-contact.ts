@@ -890,7 +890,7 @@ fn dualMesh(mf: Manifold) {
 /** The four-endpoint topology kernels `code` (./wgsl-bending.ts bendTopologyWGSL, with aero's and tet's if any) with a mesh contact's four particles. */
 export function meshTopologyWGSL(code: string): string {
   if (code.includes('// mesh contact: four particles')) throw new Error("mesh contact: the module already holds mesh contact (endpoints4's last return)");
-  return rewrite(
+  let s = rewrite(
     code,
     '  return vec4i(e, -1, -1);\n}\n',
     `  // mesh contact: four particles (the vertex, t₀, then t₁ and t₂ from its point; or a₀, b₀, then a₁ and b₁)
@@ -906,4 +906,41 @@ export function meshTopologyWGSL(code: string): string {
 `,
     "endpoints4's last return",
   );
+  // §16: the sort key names the second pair of a mesh contact's particles too, so no two of a particle's rows tie
+  s = rewrite(
+    s,
+    `fn adjKey(b: u32, id: u32) -> vec2u {
+  if (id < params.jointCount) { return vec2u(0u, id); }
+  let e = endpoints(id);
+  let other = select(e.x, e.y, e.x == i32(b));
+  return vec2u(u32(other + 2), topoSecondary(id - params.jointCount));
+}
+
+fn keyLess(a: vec2u, b: vec2u) -> bool {
+  return a.x < b.x || (a.x == b.x && a.y < b.y);
+}
+`,
+    `fn adjKey(b: u32, id: u32) -> vec4u {
+  if (id < params.jointCount) { return vec4u(0u, id, 0u, 0u); }
+  let e = endpoints(id);
+  let other = select(e.x, e.y, e.x == i32(b));
+  // A mesh contact: also b₀ and b₁ (edge–edge) or t₀ and t₂ (vertex–triangle), which with the key name the row
+  var rest = vec2u(0u);
+  let mf = contacts[id - params.jointCount];
+  if ((mf.ids.w & 15u) == 1u && mf.ids.z < params.contactCapacity && (contactPoints[mf.ids.z].key & ${MESH_BIT}u) != 0u) {
+    rest = vec2u(mf.ids.y, u32(contactPoints[mf.ids.z].rB.y));
+  }
+  return vec4u(u32(other + 2), topoSecondary(id - params.jointCount), rest);
+}
+
+fn keyLess(a: vec4u, b: vec4u) -> bool {
+  if (a.x != b.x) { return a.x < b.x; }
+  if (a.y != b.y) { return a.y < b.y; }
+  if (a.z != b.z) { return a.z < b.z; }
+  return a.w < b.w;
+}
+`,
+    'adjKey and keyLess',
+  );
+  return s;
 }

@@ -2,6 +2,30 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-09 — Edge–edge self-contact runs now repeat bit for bit: two of a particle's edge–edge rows tied in the adjacency sort, so the solve summed them in atomic order; the four-word mesh key fixes it with no cost and no change to vertex–triangle-only or no-self-contact runs (STE-3691, mesh contact only, default unchanged)
+
+Source: branch `ste-3691-adj-key` from `main` at `7a6b717`; cause and predictions H1 to H4 committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §16, `b07da2f`), results in §16.1. Headless Dawn on the M4 Max only
+(Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured: one session under the GPU quiet lock (2026-12-09 10:03 to 10:15 UTC), the build before the fix
+(`eb48324`) and after (`7247e0d`): `scripts/self-contact-diagnose.ts --parts repeat` (the 3-layer scene to 0.5 s,
+twice for each of no self-contact, vertex–triangle only and edge–edge; a hash of each run's positions, new) and
+`scripts/self-contact-measure.ts --parts layers --edges hash`.
+
+Results:
+- **Before:** edge–edge runs 7.0 cm apart (8,647 of 8,649 coordinates); no self-contact and vertex–triangle only
+  bitwise equal, as FINDINGS 2026-12-09 found.
+- **After:** edge–edge runs bitwise equal; no self-contact and vertex–triangle only the same hashes as before.
+- **Cost:** 3-layer 14.641 ms a step before and after (p50).
+
+What it means:
+- **The cause was the sort key** (`adjKey`: the other body and the contact key). A mesh contact's key names its
+  first edge only, and for any particle but `a₀` the other body is `a₀`, so rows `(e, f)` and `(e, f′)` tied. With
+  `b₀` and `b₁` in the key, a particle's rows sort the same every run.
+- **Measurements of edge–edge runs before this** each came from one run that would not repeat: their spreads stand,
+  and from here two runs of one build agree.
+
 ## 2026-12-09 — A pad for when one side stops dead lists every pair the fold crossed at, yet 52 to 57 crossings remain at 2 s (from 192), each through a row it held: the fold's problem is now the vertex–triangle row, not detection. Neither form reached ≤ 30 (G3 missed); the own-speed form costs +5.7 ms a step on the 10K cloth, the directional one +1.1 ms (STE-3691, opt-in `pad`, default unchanged)
 
 Source: branch `ste-3691-fold-fix` from `main` at `7a6b717`; predictions G1 to G7 and the lead's G8 committed first
