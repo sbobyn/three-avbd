@@ -877,3 +877,53 @@ cross; the edge–edge rows did not hold that pair. Not classified further here.
 
 **With `'relative'`** (to 2 s): 8 such events, V1 1, the not-predicted kind 7; its 123 crossings with no row held are
 §13.1's detection misses.
+
+## 18. Mesh rows at a lower α, the slide-over pairs, and the no-row crossings (predictions committed 2026-12-09, before any code)
+
+The lead approved three measurements after §17 (2026-12-09), no default changed:
+
+**A. A lower α for mesh rows only.** A measurement-only opt-in, `GpuSolver3D.meshAlpha` (`@internal`, `null` the
+default, set before the first `setMeshContact`, compiled in): a mesh row's normal row asks for (1 − meshAlpha) of its
+step-start depth instead of (1 − α), and a speculative row stores its gap over (1 − meshAlpha), so its gap means the
+same. The warm start keeps the step's α (λ·α·γ), so only the stabilization moves. `null` compiles the modules it does
+now, byte for byte (asserted). Arms: 0.99 (the step's α, the baseline), 0.9, 0.5, 0. The 3-layer scene, τ 4 mm,
+`pad: 'directional'`: `scripts/self-contact-measure.ts --parts layers` to 4 s and `scripts/self-contact-diagnose.ts
+--parts fold --fold-to 2`.
+
+Jitter and energy are new metrics of the layers part, from the reads every 5 steps: the cloth's kinetic energy
+Σ ½ m v² averaged over 1.5 to 2 s (draped, the sphere still) and over 2 to 4 s (the sphere turning), and the fastest
+particle over 1 to 2 s.
+
+| # | Prediction (baseline 0.99 measured in the same session) | If it misses |
+|---|---|---|
+| A1 | Crossings at 2 s: 0.9 from 10 to 30; 0.5 and 0 at 10 or fewer | More: holding a vertex in the plane is not what lets it through |
+| A2 | V1 events to 2 s (30 at 0.99, §17.1, repeated exactly): 0.9 at 10 or fewer; 0.5 and 0 at 3 or fewer | — |
+| A3 | Energy and jitter: 0.9 within 1.5× of 0.99 on all three; 0.5 1.5× to 4×; 0 over 4×, its fastest particle over 0.5 m/s (a 3.6 mm depth taken out in one 1/300 s step is about 1 m/s) | Lower: the penalty, not α, limits the push |
+| A4 | Crossings at 4 s fall with α as at 2 s, except 0, whose energy adds crossings: more than 0.5's | — |
+| A5 | GPU ms a step within 5% of 0.99 for every arm; every arm finite, no overflow | — |
+
+Fixed now, before any run: a value **clearly wins** if its crossings at 2 s are 30 or fewer (§15's G3) and at most
+half of 0.99's, its energy over both windows and its fastest particle at most 2× of 0.99's, it is finite with no
+overflow, and its GPU ms within 5%. Of those, the highest α (the least change) is proposed as an opt-in; nothing is
+built until the lead replies. None: the miss is recorded.
+
+**B. The two slide-over vertices** (§17.1: 1079 and 1803, 12 events). For each pair of a fan edge and an edge of the
+face that passed each other in the step (the signed volume of their four points changed sign, both closest points
+inside), at k − 1:
+- **E1** an edge–edge row held the pair (found and crossed);
+- **E2** no row, and the pair's closest points at k − 1 were at an end (s or t not in (0, 1)): meshEdgeContact's
+  interior test rejects it;
+- **E3** no row, interior, within τ plus the pad (not closing, or the edges near parallel);
+- **E4** no row, interior, past τ plus the pad (a pad miss).
+Predicted: **E2** for both: the face's edge passes over the vertex near the fan edge's end, where the closest point
+is the vertex itself.
+
+**C. The 3 crossings with no row** (§17.1) are one place in one step: step 479 (1.597 s), one sheet's particles
+979 to 1044 near its boundary, two edge pairs and a vertex through a face. Each pair was 5.9 to 6.5 mm apart at
+k − 1 with a pad of 0.01 mm, and 0.6 to 0.7 mm past at k: 6 mm closed in one step, from a pair at rest. Either:
+- **C1 noise**: run to run, such a snap happens or not; before §16's sort key, runs differed, and §15.1's one run did
+  not have one. Signature: the same trace with §16's sort key reverted (a scratch worktree, `2991708` reverted, not
+  committed), five runs: one or more no-row events in at least one;
+- **C2 the order**: §16's order exposes it. Signature: 0 no-row events in all five.
+Predicted: **C1**. Also recorded, whichever holds: the in-step displacement of the six particles at step 479 against
+the scene's largest that step.
