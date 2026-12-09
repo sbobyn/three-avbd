@@ -2,6 +2,83 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — Rapier rerun on current main, M4 Max, Rapier 0.21.0 on one CPU thread
+
+**Summary**:
+- **Rapier wins**: small scenes at equal quality, jointed chains, the heavy stack and analytic
+  accuracy.
+- **three-avbd wins**: settling a 1k pile to the contact target, resting 10k scenes with sleep,
+  scale, and the rotating-blade CCD case.
+- **`directPrimal`** halves three-avbd's small-scene step and changes no result.
+
+STE-3288; a harness and docs, no library change.
+
+Source:
+- **Harness**: branch `ste-3288-rapier-rerun`, `scripts/rapier-rerun.ts`.
+- **Library source**: `main` at `ed3fa12` (0.4.0-rc.1 plus later fixes), unchanged by this branch.
+- **Raw data**: [measurements/rapier-rerun-2026-12-08.json](measurements/rapier-rerun-2026-12-08.json).
+- **Full tables**: [COMPARISON.md §3](COMPARISON.md#rerun-on-current-main--2026-12-08).
+
+How it was measured:
+- **Environment**: Node v25.2.1, Dawn (`webgpu` 0.6.1), the M4 Max. No claim for the M1 or the
+  GTX 1080.
+- **Rapier**: `@dimforge/rapier3d-compat` 0.21.0 is non-SIMD WASM on Node's main thread, so it
+  runs on 1 thread.
+- **Processes and order**: one process per engine, variant and run, each with a 20-step warm-up.
+  The variant order alternates between runs.
+- **Runs**: 5 per variant; deterministic outcome cases ran once.
+- **Quiet GPU**: the shared lock, plus a check for other Node GPU work before and after each run.
+  Four disturbed runs were repeated.
+- **Timing**: `runOne` batches of 10 steps, each waited for; median and p95 over all batches. GPU
+  time is the summed compute-pass timestamps of a separate run.
+- **Repeatability**: every run replayed bit for bit, and every quality number was identical across
+  runs.
+
+**Caveat: GPU load outside the lock.** Chunks B–D (the 110k ring, piles, joints, CCD and events)
+ran on a busier GPU than chunk A (grids, sphere stack and 9k ring). A control at the end reran the
+9k ring at 2.35 ms/step against chunk A's 1.79. With none of this work running, the GPU reported a
+median of 61–62 % busy (`ioreg` device utilization). Those three-avbd times may read up to about
+30 % high; quality and Rapier are unaffected.
+
+Results (ms/step median; three-avbd GPU time in brackets; quality first):
+
+| Case | Rapier | three-avbd | Quality |
+|---|---|---|---|
+| rest-grid-100, 4 iterations | 0.17 (sleeping on: 0.018) | 1.37 at margin 0.001 (0.95); `directPrimal` 0.65 (0.57); sleep 0.58 (0.47) | both meet the target (three-avbd at margin 0.001 or with sleep) |
+| rest-grid-10k, 4 iterations | 14.6 (sleeping on: 1.05) | 1.38 at margin 0.001; `directPrimal` 0.84; sleep **0.57** (0.48) | both meet it, as for the 100-body grid |
+| sphere-pile-hcp-100, 4 / 10 iterations | **0.35 / 0.67** | 1.40 / 3.44 at margin 0.001; `directPrimal` 0.74 / 1.55 | both meet it at margin 0.001; Rapier rests at 0.3–0.7 mm |
+| pile-1k-settled, 10 iterations, last 1 s | 5.28 | **3.88** at margin 0.001 (2.29) | only three-avbd meets the target and settles (2.4 / 2.9 mm against Rapier's 2.2 / 12.7) |
+| pile-10k-settled, 4 iterations, last 1 s | 38.5 (sleeping on: 1.22) | 2.15; sleep **0.70** | both miss; three-avbd still has a few bodies at up to 1.2 m/s |
+| ring-9k / ring-110k, 4 iterations | 56.6 / 1,124 | 1.79 / 11.8 (8.6–9.0 in quieter chunk-A runs) | both miss (impact scenes): no ratio |
+| chain-20, joint error | 0.64 mm at 16 iterations, 0.079 ms | 1.4 mm at 32 iterations, 12.0 ms | Rapier is more accurate at every matched point |
+| chain-heavy (1000:1), joint error | 43.6 mm at 16, 0.083 ms | 46.5 mm at 10, 3.80 ms; 120 mm at 4 against Rapier's 697 mm | matched at about 45 mm, Rapier cheaper; three-avbd better at 4 iterations |
+| stack-heavy | settles and meets the target at 16 and 64 iterations | no count from 4 to 32 does | **Rapier** |
+| analytic (free fall, slide, spin) | 17 mm, 4 mm, 0.0002 rad | 162 mm, 40 mm, 0.033 rad | **Rapier** in every case |
+| impact-1/100/1000 | no tunnelling; 250 mm overlap with or without CCD | no tunnelling; 250 mm, **13–17 mm with `ccd`** | at mass ratio 1 three-avbd loses 14 % of the momentum (9 % with CCD); Rapier gives the inelastic answer |
+| impact-rotate | misses with or without CCD | only `ccd` hits | **three-avbd with `ccd`** |
+| contact events, hcp-100 / pile-1k | ≈ 0 ms | +0.46 / +0.55 ms per frame | different event definitions; counts not like for like |
+
+Conclusions:
+- **Small scenes are Rapier's.** At 100 bodies, at the same quality, Rapier is 4–8× cheaper.
+  At 1k on the grid the two are level without sleeping (1.48 against 1.51 ms). Sleeping cuts
+  Rapier's resting step a further 9–12×, to 0.018 ms at 100 bodies and 0.12 ms at 1k.
+- **`directPrimal`** saves 0.6–0.7 ms a step at 4 iterations on small and resting scenes (1.39 →
+  0.65 ms on the 100-body grid), about the ~0.63 ms fixed cost the scope audit named. It saves 1.9 ms
+  at 10 iterations (3.45 → 1.55 ms on the sphere stack), but only 0.1–0.2 ms on busy piles and
+  nothing measurable on the rings. It does not close the small-scene gap. Measurement only: no
+  default changed.
+- **Resting 10k is three-avbd's with sleep.** 0.57 ms against Rapier's 1.05 ms on the grid; 0.70
+  against 1.22 ms on the pile. The three-avbd figure is the solver encoding every step; a fully
+  asleep `World` encodes none, which is not measured.
+- **Iteration-bound accuracy is Rapier's.** Joint chains, the heavy stack and analytic motion. The
+  exceptions: the 1000:1 chain at low iteration counts, and the rotating-blade CCD case.
+- **Not covered**:
+  - Capsules, hinges, compounds and meshes, because the harness's Rapier backend builds only
+    boxes, spheres and ball joints.
+  - Rendered frame time, retained GPU bytes and `World`-level sleep.
+- **Follow-up**: rerun chunks B–D when the GPU is quiet, preferably with the desktop idle, to
+  remove the up-to-30 % caveat on those three-avbd times.
+
 ## 2026-12-08 — NeDO-Web-Sim beside us, each in its own Node + Dawn process on the M4 Max: on the 10K hanging cloth ours takes 1.65 ms a step (GPU 1.64) against their 5.16 (GPU 5.47) at fp32 and 3.01 (GPU 3.32) at f16; on the squishy ball ours takes 1.86 (GPU 1.23) against their 1.62 (GPU 1.49), and 0.96 without their self-contact. Their ball lands on time and 7 mm into the plane, ours 2 steps late and 11 mm; their cloth's corner edges stretch to 15 times their length, ours to 5 (STE-3774, a benchmark script, no library change)
 
 Source: branch `ste-3774-nedo-bench` (stacked on `ste-3774-nedo-cloth`). Harness `scripts/nedo-bench.ts`; quality
