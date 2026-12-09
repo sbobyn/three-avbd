@@ -1117,3 +1117,47 @@ against T. The vertex–triangle row already holds that contact.
 Measured against the same fixed metrics as §15: crossings at 2 s (G3, 30 or fewer), the 10K cloth's cost, the twist,
 and determinism. The alternative is to turn such an edge–edge row's side to R's, which keeps the row but needs the
 same lookup. Neither addresses the D1 handoff in part 2.
+
+## 21. Why runs with no reads mid-run do not repeat (hypotheses committed 2026-12-09, before measuring)
+
+(§20, the edge-row bake-off, is on #444's branch; this section is numbered past it.) §20.1 found that
+`scripts/self-contact-diagnose.ts --parts repeat` (the 3-layer scene, 150 steps with no read until the end, twice)
+does not repeat:
+- with `pad: 'directional'`, it differed in 5 of 5 runs (0.98 to 12.9 mm), on `main` at `6c185cc` and on that branch;
+- with `'relative'` (the default, which §16.1 found bitwise), it differed in 1 of 5.
+
+The fold trace, which reads back every step, gave the same events twice. That compares events, not positions bit for
+bit, so it is weaker evidence than it looked.
+
+**What the loop rules out, by reading:**
+- The repeat steps 150 times synchronously. World.step issues a counters readback every 10 steps (`ADAPT_EVERY`),
+  and `adapt` runs when it resolves, but a synchronous loop never yields, so none resolves before the final `await`.
+  Both runs therefore issue the same commands: no growth, colour-cap or guard decision depends on timing.
+- WebGPU orders a queue's writes, copies and dispatches, and zero-initialises buffers. A buffer read before it is
+  written in a step reads last step's (or zero) data the same way every run.
+
+So the cause has to be on the GPU, inside a dispatch. The candidates (the lead's three, restated for this
+constraint), each with the signature that would identify it:
+
+| # | Hypothesis | Signature |
+|---|---|---|
+| R1 | **A race inside a dispatch**: an invocation reads a word that another invocation of the same dispatch writes, or several invocations write one word without an atomic | At the first step the runs differ, one buffer differs whose writing pass had equal inputs in both runs. Its values are not a reordering of the other run's. A sync after every step does not remove it, though load may change how often |
+| R2 | **Atomic slot order reaching a result**: a slot an atomic hands out (the candidate pool, manifolds, contacts, the warm-start table) decides a result. Examples: ties in a sort, a capped pool that drops by order, two rows with one key where the table finds whichever went in first | At the first differing step, a buffer holds the same records in another order (the same multiset). The first *value* that differs is downstream: a λ or penalty warm-started from a different row, or a different row set |
+| R3 | **A counter or pool not reset each step** (the lead's): it carries over, and with R2 decides which records fit | A header counter or pool cursor grows across steps in both runs. It differs only through R2's order |
+| R4 | **The pad's velocity source races** (the lead's): `bodies[].vel` read by a mesh pass while another pass writes it | Differences start in the mesh candidates or rows, not in bodies, and need `'directional'` (which reads velocities in more places). By reading, the mesh passes only read `vel`, in dispatches after the solve that writes it. Unlikely |
+| R5 | **A read before a write across steps** (the lead's): stale or uninitialised data | Ruled out by reading as a cause of difference (see above), unless the loop is not what both runs submit: then a per-step sync removes it, and the command streams differ |
+
+**The measurements (short runs, under the lock; Steven is using the GPU for demos today):**
+- E1 (which rows): the repeat on `'none'`, `'off'` (vertex–triangle only) and `'hash'`, each pad, twice. If `'none'`
+  and `'off'` repeat and `'hash'` does not, edge–edge rows are in the path.
+- E2 (does sync matter): the repeat with `await device.queue.onSubmittedWorkDone()` after every step, comparing
+  positions bit for bit; the same for the fold trace's run. R5 predicts this repeats; R1 and R2 do not.
+- E3 (where it starts): run k steps with no reads, twice, for k doubling then bisected, to the first step whose
+  positions differ. At that k and k − 1, read every buffer a step writes (bodies, pairs, manifolds, contacts, both
+  parities, the warm-start table, the mesh buffer, the adjacency) and diff:
+  - the first that differs, and
+  - whether it is a reordering (R2/R3) or new values (R1).
+
+**Fixed before measuring:** a fix ships only if it is small, keeps the defaults' text byte-identical where the cause
+is not in them (or, where it is, changes only the order-dependent choice, with the pins unchanged), and the repeat
+then gives equal hashes in 5 of 5 runs on each pad. Otherwise the record stops at a draft PR with a proposal.
