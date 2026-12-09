@@ -721,3 +721,20 @@ Without mesh contact the module is untouched.
 | H2 | No self-contact and vertex–triangle only: the same positions, bit for bit, as before the change (a hash of the positions from each build) | A vertex–triangle tie existed after all |
 | H3 | Without mesh contact, every module, buffer and dispatch unchanged (the pins, the gate) | A bug in the gating |
 | H4 | 3-layer GPU ms a step within 5% (the sort's key is two words longer only in the mesh module) | — |
+
+### 16.1 Results (2026-12-09, headless Dawn on the M4 Max only)
+
+Source: branch `ste-3691-adj-key` at `7247e0d`; the "before" build is `eb48324` (the same tree less the fix). One
+session under the GPU quiet lock: `scripts/self-contact-diagnose.ts --parts repeat` on each build (each config run
+twice, a hash of each run's positions) and `scripts/self-contact-measure.ts --parts layers --edges hash` on each.
+
+| # | Measured | |
+|---|---|---|
+| H1 | Edge–edge (`'hash'`) runs: before 7.0 cm apart at 0.5 s (8,647 of 8,649 coordinates differ); after, **bitwise equal** (both `1285c236…`), first run | held |
+| H2 | No self-contact `e2acef32…` and vertex–triangle only `f136a44d…`, the same hashes before and after, each run twice | held |
+| H3 | The pins and the gate unchanged | held |
+| H4 | 3-layer GPU p50 14.641 → 14.641 ms a step (p95 19.05 → 18.74); crossings 195 and 194 at 2 s, within 184 to 214 | held |
+
+What it means: the cause was the sort key, as read; nothing else in the mesh contact path depends on the order the
+atomics leave. Earlier measurements of edge–edge runs (§12 to §15) each came from one run of a scene that did not
+repeat; their run-to-run spreads stand as measured.
