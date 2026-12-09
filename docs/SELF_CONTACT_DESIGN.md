@@ -735,6 +735,6 @@ twice, a hash of each run's positions) and `scripts/self-contact-measure.ts --pa
 | H3 | The pins and the gate unchanged | held |
 | H4 | 3-layer GPU p50 14.641 → 14.641 ms a step (p95 19.05 → 18.74); crossings 195 and 194 at 2 s, within 184 to 214 | held |
 
-What it means: the cause was the sort key, as read; nothing else in the mesh contact path depends on the order the
-atomics leave. Earlier measurements of edge–edge runs (§12 to §15) each came from one run of a scene that did not
+What it means: the cause was the sort key, as read. In this scene to 0.5 s nothing else in the mesh contact path
+showed a dependence on the order the atomics leave; other scenes and longer runs are not checked. Earlier measurements of edge–edge runs (§12 to §15) each came from one run of a scene that did not
 repeat; their run-to-run spreads stand as measured.
