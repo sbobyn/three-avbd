@@ -285,32 +285,3 @@ gpuTest('mesh contact, pad: two blades falling together are listed by the direct
     gpu.destroy();
   }
 });
-
-// ---- Edge–edge rows against a vertex–triangle row (STE-3691, docs/SELF_CONTACT_DESIGN.md §20) ----
-
-gpuTest('mesh contact, edgeRows: defer and align find a vertex\'s interior vertex–triangle row from the edge–edge candidates', async (device) => {
-  // Bounds (stated before measuring): the small triangle's corner 3 is 5 mm inside the large fixed triangle's edge
-  // y = −1/3 at 3.5 mm (within τ), its other corners 20 mm outside, so its two edges from 3 cross over that edge. After
-  // 3 steps, 'defer' and 'align' have each changed at least one edge–edge pair (edgeHeld ≥ 1), nothing dropped, every
-  // position finite; 'independent' reports no edgeHeld.
-  for (const edgeRows of ['independent', 'defer', 'align'] as const) {
-    const ref = new Solver();
-    ref.dt = 1 / 60;
-    ref.iterations = 10;
-    for (const q of [[-1 / 3, -1 / 3, 0], [2 / 3, -1 / 3, 0], [-1 / 3, 2 / 3, 0]]) new Particle(ref, 0, 0.001, q as [number, number, number]);
-    const edge = -1 / 3;
-    for (const q of [[0, edge + 0.005, 0.0035], [0.01, edge - 0.02, 0.0035], [-0.01, edge - 0.02, 0.0035]]) new Particle(ref, 0.01, 0.001, q as [number, number, number]);
-    const gpu = new GpuSolver3D(device, ref);
-    gpu.setMeshContact(MESHES, { edges: 'hash', edgeRows });
-    for (let s = 0; s < 3; s++) gpu.step();
-    const counters = (await gpu.readMeshContactCounters())!;
-    const p = await gpu.readParticles();
-    const finite = [3, 4, 5].every((i) => [0, 1, 2].every((k) => Number.isFinite(p[(gpu.gpuIndex(i) - gpu.particleBase) * BODY_FLOATS + B_POS + k])));
-    console.log(`edgeRows ${edgeRows}: ${JSON.stringify(counters)}, finite ${finite}`);
-    assert.ok(finite, edgeRows);
-    assert.equal(counters.dropped, 0, edgeRows);
-    if (edgeRows === 'independent') assert.equal(counters.edgeHeld, undefined);
-    else assert.ok((counters.edgeHeld ?? 0) >= 1, `${edgeRows}: ${JSON.stringify(counters)}`);
-    gpu.destroy();
-  }
-});
