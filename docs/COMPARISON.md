@@ -99,7 +99,8 @@ This section supersedes the step times of the earlier tables below; those stay a
   M1 or the GTX 1080.
 - **three-avbd**: Node v25.2.1 with Dawn (`webgpu` 0.6.1), library source of `main` at `ed3fa12`
   (0.4.0-rc.1 plus later fixes). The runs used branch commits `7c40469` and `1d13788`, which add
-  only the harness and docs.
+  only the harness and docs. Later `main` adds only opt-in solver paths these runs do not use
+  (cloth self-contact; `startAtRestMovingSupport`, a `World` default).
 - **Rapier**: `@dimforge/rapier3d-compat` **0.21.0**, the pinned version. The compat build is
   non-SIMD WASM and runs **single-threaded** on Node's main thread, so every Rapier number below
   uses one CPU core.

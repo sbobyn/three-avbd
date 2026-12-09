@@ -288,6 +288,8 @@ STE-3288; a harness and docs, no library change.
 Source:
 - **Harness**: branch `ste-3288-rapier-rerun`, `scripts/rapier-rerun.ts`.
 - **Library source**: `main` at `ed3fa12` (0.4.0-rc.1 plus later fixes), unchanged by this branch.
+  Later `main` adds opt-in cloth self-contact (STE-3691) and `startAtRestMovingSupport`, on by
+  default in `World` but opt-in on the solver (STE-3773). These solver-level runs use neither.
 - **Raw data**: [measurements/rapier-rerun-2026-12-08.json](measurements/rapier-rerun-2026-12-08.json).
 - **Full tables**: [COMPARISON.md §3](COMPARISON.md#rerun-on-current-main--2026-12-08).
 
