@@ -69,6 +69,16 @@
 //      of A's, and B/A of the GPU total within 0.99-1.01: no phase got slower. Neither case leaves a body pending
 //      after its lead-in, so the round has nothing more to do than one AND a body a round.
 //
+// Quiet rerun (2026-12-08, 18:47, under the lock after a 2-hour queue; load averages 15-17 from other workers' CPU
+// tests, one of which started during the run; Brick gables 6.7k and Hanging sheet 2.5k only):
+//   C6 held for Hanging sheet 2.5k: B/A 1.004, A'/A 1.008 (it read 1.021 on the first run). Brick gables 6.7k:
+//      A'/A 0.964, so its B/A (1.013) does not count, again.
+//   C7 MISSED (2026-12-08) as framed: the timestamp queries tick in 0.066 ms, coarser than the 0.02 ms bound. Colouring,
+//      the phase the change touches, read the same median for A, B and A' in both cases (0.131 ms). Brick gables 6.7k:
+//      total 0.983 A, 0.983 B, 1.049 A'; solve 0.393 A, 0.459 B, 0.459 A' (one tick, A against A' too). Hanging sheet
+//      2.5k: total 2.949 A, 3.015 B (1.022), 2.687 A' (0.911); solve 2.228, 2.163, 2.032. The two before-solvers
+//      differ as much as before and after: no phase got slower that this can see.
+//
 //   SWEEP_ONLY='name,name' node --experimental-transform-types --no-warnings scripts/pending-colour-search.ts [parts] [runs]
 
 import { createHash } from 'node:crypto';

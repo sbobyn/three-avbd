@@ -2,6 +2,50 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — The pending colour search costs Brick gables 6.7k and Hanging sheet 2.5k nothing that can be seen: the 1.5% and 2.1% readings under load did not come back (STE-3768, measurement only)
+
+Source: branch `ste-3768-sweep-rerun` from `main` at `0923716`. `scripts/pending-colour-search.ts sweep,phases`, the
+two cases only (`SWEEP_ONLY`). Predictions C6 and C7 were committed before the run (`7047932`, `ccb7461`). Headless
+Dawn, **M4 Max only**. Run at 18:47 under the workers' GPU lock, with no other GPU job busy when it started. Load
+averages were 15–17 from other workers' CPU tests, and one of those started during the run. The question is from the
+entry "A pending body no longer searches for a colour again" below. There, under load averages of 13–27, the sweep
+read Brick gables 6.7k at B/A 1.015 and Hanging sheet 2.5k at 1.021.
+
+**Wall time** (A before, B after, A' before, `'serial'`, 5 rounds of 3 batches of 20 steps a solver):
+
+| Case | A ms/step | B/A | A'/A | Counts | Words differing A/B, A/A' |
+|---|---|---|---|---|---|
+| Brick gables 6.7k | 1.132 | 1.013 | 0.964 | no | 0, 0 |
+| Hanging sheet 2.5k | 4.649 | 1.004 | 1.008 | yes | 0, 0 |
+
+**GPU phases** (timestamp queries, 100 profiled steps a solver, median; the timer ticks in 0.066 ms):
+
+| Case | Solver | Collision | Adjacency | Colouring | Solve | Total |
+|---|---|---|---|---|---|---|
+| Brick gables 6.7k | A | 0.328 | 0.066 | 0.131 | 0.393 | 0.983 |
+| | B | 0.328 | 0.066 | 0.131 | 0.459 | 0.983 |
+| | A' | 0.328 | 0.066 | 0.131 | 0.459 | 1.049 |
+| Hanging sheet 2.5k | A | 0.131 | 0.066 | 0.131 | 2.228 | 2.949 |
+| | B | 0.131 | 0.066 | 0.131 | 2.163 | 3.015 |
+| | A' | 0.131 | 0.066 | 0.131 | 2.032 | 2.687 |
+
+- Neither case leaves a body pending after its lead-in, so the round does one more AND a body and nothing else.
+- Colouring, the only phase the change touches, reads the same for A, B and A' in both cases, to the timer's tick.
+- Wherever B differs from A in another phase, A' (the same kernel as A) differs by as much or more.
+- Hanging sheet 2.5k's wall-time ratio now counts and reads 1.004. Brick gables 6.7k's does not count (its two
+  before-solvers are 3.6% apart), but its GPU total is 0.983 ms before and after.
+
+**Conclusion:** no cost that this measurement can see. The earlier readings were the load.
+
+**Predictions.** C6 held for Hanging sheet 2.5k and could not be judged for Brick gables 6.7k (A'/A 0.964). **C7
+missed (2026-12-08) as framed:** it asked for 2% or 0.02 ms per phase, finer than the 0.066 ms tick. Brick gables
+6.7k's solve read one tick more for B, and for A' too. Hanging sheet 2.5k's total read B/A 1.022, but A'/A 0.911.
+
+**Limits.** One run, two cases, one machine, with CPU load from other workers. The timer's tick (0.066 ms) is 7–50% of
+the smaller phases, so a cost under a tick is not excluded. Nothing in it shows one.
+
+Reproduce: `SWEEP_ONLY='Brick gables 6.7k,Hanging sheet 2.5k' node --experimental-transform-types --no-warnings scripts/pending-colour-search.ts sweep,phases`.
+
 ## 2026-12-08 — A pending body no longer searches for a colour again in the same step: Brick Ring 110k's pending steps lose 11–12 ms of colouring and its worst step falls from 27–28 ms to 15–18 ms; the colouring is word for word main's; the cap waited on its 10-step readback, which is not a bug in its rule (STE-3768, default shader change)
 
 **Default shader change (same results, word for word). Roll back by reverting this commit.**
