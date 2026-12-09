@@ -7,6 +7,8 @@
 // - two crossing strips: a sheet dropped crosswise onto a pinned one stays above it;
 // - edge–edge: seeded steps of a blade landing on a crossing edge; the blade resting on the GPU alone and falling
 //   without edges. (The D2 bake-off's test that both broadphases list the same pairs went with the losing one.)
+// - the pad (opt-in, docs/SELF_CONTACT_DESIGN.md §15): two blades falling together, apart by more than the thickness,
+//   are listed by the own-travel pads and not by the relative one.
 // Bounds were stated before measuring; measured values are printed.
 
 import assert from 'node:assert/strict';
@@ -255,6 +257,31 @@ gpuTest('mesh contact, edge–edge: a blade rests on a crossing edge on the GPU 
       assert.ok(z <= TAU, `${mode}: rests at ${z}`);
       assert.ok(counters.dropped === 0 && counters.edgeListed > 0, `${mode}: ${JSON.stringify(counters)}`);
     }
+    gpu.destroy();
+  }
+});
+
+// ---- The pad (STE-3691, docs/SELF_CONTACT_DESIGN.md §15) ----
+
+gpuTest('mesh contact, pad: two blades falling together are listed by the speed and directional pads, not the relative one', async (device) => {
+  // Bound (G2, stated before measuring): the crossing blades, both free and falling at 3 m/s, the upper edge 10 mm
+  // above the lower (6 mm past τ, relative speed 0): one step lists the edge–edge pair with 'speed' and 'directional'
+  // (own travel 50 mm at 60 Hz), none with 'relative'.
+  for (const pad of ['relative', 'speed', 'directional'] as const) {
+    const ref = new Solver();
+    ref.dt = 1 / 60;
+    ref.iterations = 10;
+    const v: [number, number, number] = [0, 0, -3];
+    const lower = [[-0.5, 0, 0], [0.5, 0, 0], [0, 0, -0.5]].map((q) => new Particle(ref, 0.01, 0.001, q as [number, number, number], v));
+    const upper = [[0, -0.5, 0.01], [0, 0.5, 0.01], [0, 0, 0.51]].map((q) => new Particle(ref, 0.01, 0.001, q as [number, number, number], v));
+    for (const t of [lower, upper]) for (const [a, b] of [[0, 1], [1, 2], [2, 0]]) new DistanceConstraint(ref, t[a], t[b], [0, 0, 0], [0, 0, 0], Infinity);
+    const gpu = new GpuSolver3D(device, ref);
+    gpu.setMeshContact(MESHES, { pad });
+    gpu.step();
+    const counters = (await gpu.readMeshContactCounters())!;
+    console.log(`pad ${pad}: ${JSON.stringify(counters)}`);
+    if (pad === 'relative') assert.equal(counters.edgeListed, 0, `${pad}: ${JSON.stringify(counters)}`);
+    else assert.ok(counters.edgeListed > 0 && counters.dropped === 0, `${pad}: ${JSON.stringify(counters)}`);
     gpu.destroy();
   }
 });
