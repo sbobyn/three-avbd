@@ -482,6 +482,45 @@ Conclusions:
   - Rendered frame time, retained GPU bytes and `World`-level sleep.
 - **Follow-up**: rerun chunks B–D when the GPU is quiet, preferably with the desktop idle, to
   remove the up-to-30 % caveat on those three-avbd times.
+## 2026-12-08 — The flag-pole scene test throws its ball at the flag's free half: at the particle of the free half farthest from the pole's axis, not at the whole flag's centroid (which lies on the pole). The ball meets the flag, passes 0.19 m clear of the pole at dt 1/120 and 0.46 m at 1/240, and moves the pole's top 0.15–0.16 m at both; every other bound is as it was (STE-3771, a test change approved by Steven; the page unchanged)
+
+Source: branch `ste-3771-flag-aim-free-half` from `main` at `ed3fa12`; `scripts/flag-pole-aim.ts` (`where`, `test`),
+predictions in its header before each run (`where` ran before its commit, noted there);
+`tests-gpu/flag-pole.gpu.test.ts`. Headless Dawn on the M4 Max only, `'serial'`, one run an arm (it repeats); no
+timings; nothing about an M1 or a GTX 1080.
+
+**Why the aim changed.** The test aimed the ball at the whole flag's centroid. That point lies on the pole at both
+step sizes, so the flag had to stop the ball before the pole. It did at dt 1/120 and not at 1/240: the entry "Why the
+ball thrown at the flag reaches the pole at dt 1/240" below.
+
+**The free half's centroid is no better** (`where`, the flag read at the throw as the test reads it):
+
+| dt | whole flag (x, y, z) | arc to it | free half, columns 20–39 | its x range | arc to it |
+| --- | --- | --- | --- | --- | --- |
+| 1/120 | (−0.010, 2.515, −0.001) | −0.184 m | (−0.011, 2.134, −0.087) | −0.385 to 0.227 | −0.189 m |
+| 1/240 | (−0.147, 2.574, 0.092) | −0.068 m | (−0.192, 2.218, 0.103) | −0.667 to 0.140 | −0.017 m |
+
+"Arc" is the ball's free flight to the point against the pole as it stands (box gap less the ball's radius; under 0
+is within reach). The free half hangs round the pole, so its centroid is on the axis at 1/120. W1 MISSED, W2 held.
+
+**The new aim**: the free half's particle with the largest |x| (across the throw, which is along −z). `test` copies
+the test's first case line for line at each dt, with the step count at (1/60)/dt a frame:
+
+| dt | aim | reaches the flag | pole gap (bound over 0.01 m) | pole top moved (bound over 0.01 m) |
+| --- | --- | --- | --- | --- |
+| 1/120 | old: centroid | −0.0387 | 0.0206 m, held | 0.214 m |
+| 1/120 | free half | −0.0292 | **0.1898 m**, held | 0.153 m |
+| 1/240 | old: centroid | −0.0249 | −0.0187 m, **missed** | 0.205 m |
+| 1/240 | free half | −0.0198 | **0.4637 m**, held | 0.159 m |
+
+Every other bound held in every arm at both dts (invariants, the same state before the throw, the wide ball, the ball
+at the pole). The ball now clips the flag and goes on (9.12 m/s at the throw); before, the flag stopped it (0.5–0.6
+m/s). A1 held. A2 missed in its figures: the old aim reads 0.0206 and −0.0187 m here, not `flag-pole-ball.ts`' 0.0214
+and −0.0254 (its loop does not read back while settling); its outcome held.
+
+**In the test.** `freeHalf` replaces `centroid` as the flag aim, with the old aim in a dated comment. The 10 mm
+clearance bound, the two-steps-a-frame pin and every other bound are unchanged. The test passes at dt 1/120 (2 of 2):
+pole gap 0.1898 m, top moved 0.153 m.
 
 ## 2026-12-08 — NeDO-Web-Sim beside us, each in its own Node + Dawn process on the M4 Max: on the 10K hanging cloth ours takes 1.65 ms a step (GPU 1.64) against their 5.16 (GPU 5.47) at fp32 and 3.01 (GPU 3.32) at f16; on the squishy ball ours takes 1.86 (GPU 1.23) against their 1.62 (GPU 1.49), and 0.96 without their self-contact. Their ball lands on time and 7 mm into the plane, ours 2 steps late and 11 mm; their cloth's corner edges stretch to 15 times their length, ours to 5 (STE-3774, a benchmark script, no library change)
 
