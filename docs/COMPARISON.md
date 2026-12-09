@@ -50,10 +50,10 @@ out of frame budget.
 |---|---|---|---|
 | Box, sphere | has | has | 0.4 |
 | Convex hull | has | has, at most 32 vertices (`MAX_HULL_VERTICES`, `src/avbd3d/hull.ts`; larger point sets are reduced to 32). Native hull collision needs a ninth storage buffer per stage; otherwise hulls collide as their bounding box (warned once; `requireHulls: true` refuses instead) | 0.4 |
-| Capsule | has | missing as a body (capsule only in CPU static queries) | 0.5 |
+| Capsule | has | has: `world.addCapsule({ radius, halfLength })` (0.4.0-rc.1, STE-3340) | 0.4 |
 | Cylinder, cone, round shapes | has | missing: approximate with a hull | doc |
-| Compound colliders | has | missing: one shape per body; weld bodies with fixed joints instead | later |
-| Triangle mesh, heightfield | has | missing in the solver; `three-avbd/queries` has CPU rays, sphere/capsule overlaps and sweeps against static meshes, independent of the GPU world | later |
+| Compound colliders | has | has: `world.addCompound({ parts })` with box, sphere, capsule and hull parts (0.4.0-rc.1, STE-3341, STE-3343) | 0.4 |
+| Triangle mesh, heightfield | has | has, static: `world.addStaticMesh(geometry)` (moves as a fixed body with `moveTo`) and `world.addHeightfield({ heights, rows, columns, size })` with holes; boxes, hulls, capsules, spheres, compounds and particles collide with them (0.4.0-rc.1, STE-3343). `three-avbd/queries` still offers CPU queries against static meshes on their own | 0.4 |
 | Voxels | has (`ShapeType.Voxels`) | no collider; Voxel City uses one body per voxel | doc |
 | Non-convex via SDF | no (trimesh or decomposition) | has, **experimental** (`three-avbd/sdf`, [SDF_WORLD.md](SDF_WORLD.md)) | 0.4 experimental |
 
@@ -66,7 +66,8 @@ out of frame budget.
 | Breakable joints | none built in (no threshold in the 0.21 declarations) | **has**: `breakForce`, `breakOnPull`, `onBreak`, all on the GPU | 0.4 |
 | Plastic joints | none | **has**: `yieldForce` bends and keeps the bend, `breakBend` tears | 0.4 |
 | Joint force readout | has | has: `world.readJoints()` → `joint.force` | 0.4 |
-| Revolute, prismatic, rope, generic; motors and limits | has | missing (a hinge can be made from two ball joints, below) | 0.5: hinge; rest later |
+| Revolute (hinge) with limits and motors | has | has: `addJoint(a, b, { type: 'hinge', axisA, axisB, limits, motor })`, velocity and position motors; `swingTwist` limits on ball joints (0.4.0-rc.1, STE-3336, STE-3338, STE-3697). Known issue STE-3745: a hinge limit can jump past its angle when a ragdoll presses it | 0.4 |
+| Prismatic, rope, generic | has | missing | later |
 | Multibody (reduced coordinates) | has | missing | never |
 
 ### Queries, events, integration
@@ -74,14 +75,14 @@ out of frame budget.
 | Capability | Rapier 0.21 | three-avbd | Plan |
 |---|---|---|---|
 | Nearest raycast | has, synchronous | has: GPU, async, batched (`world.raycasts`, up to 65,535 rays a call); brute force rays × bodies; the answer arrives a frame or two later | 0.4 |
-| All hits, shape casts, point/AABB queries vs bodies | has | missing against GPU bodies (CPU static meshes only) | 0.5 |
-| CCD | has (`enableCcd`, soft CCD) | missing: discrete collision only. Use smaller steps (below) | doc |
-| Sensors | has | missing (`reportContacts` still collides) | 0.5 |
+| All hits, shape casts, point/AABB queries vs bodies | has, synchronous | partial: `world.querySnapshot()` gives `raycast`, `raycastAll`, `overlap`, `sweep` and `closestPoint` on the CPU over a read snapshot of the bodies, so a frame or more old (0.4.0-rc.1, STE-3344) | 0.4 |
+| CCD | has (`enableCcd`, soft CCD) | partial, opt-in: `ccd: true \| { minSpeed }` (and `world.ccd`), speculative contacts for fast dynamic bodies against fixed shapes; `ccdDynamic` opt-in for two dynamic bodies. Not covered: hull against a fixed hull, large rotation within a step. Known issue STE-3746: at 60 Hz a fast box can tumble through a wall (0.4.0-rc.1, STE-3343) | 0.4 experimental |
+| Sensors | has | has: body option `sensor` and `body.setSensor`; overlaps reported asynchronously with the other events; not on SDF or custom collision (0.4.0-rc.1, STE-3328) | 0.4 |
 | Contact begin/end events | has | partial: begin/end with point, normal and the begin step's impulse, filtered on the GPU and delivered at the next readback; bounded, with loss counters | 0.4 |
 | Contact force events | has (threshold per collider) | missing | later |
 | Collision filtering | collision groups, solver groups, hooks | partial: 32-bit group/mask | doc |
 | Character, vehicle, PID controllers | has | missing | later (character); never (vehicle) |
-| Snapshots (save/restore) | has (`takeSnapshot`) | missing | later |
+| Snapshots (save/restore) | has (`takeSnapshot`) | has: `world.save()`, `world.restore(snapshot)`, `World.encodeSnapshot` / `decodeSnapshot`; a snapshot restores only into a World rebuilt with the same options and structure (0.4.0-rc.1, STE-3347) | 0.4 |
 | Debug render | has (`world.debugRender()`) | demo-only | 0.5 small helper |
 | Rendering | copy poses from CPU into your meshes | **zero-copy**: `BodyMesh` draws from the solver's GPU buffer | 0.4 |
 | Headless | WASM anywhere | WebGPU needed: Node with Dawn (`World.create({ device })`), workers | 0.4 |
@@ -345,7 +346,7 @@ comparisons so far ran Rapier with sleeping **off**; Rapier with sleeping on is 
 |---|---|---|
 | Same machine | deterministic (default packages; per the pinned package's README) | bit-identical on the same device when capacities are fixed up front and never grown: 600-step runs of a 4k box pile, 28k ring and 24k ragdolls compared bit for bit ([FINDINGS 8o](FINDINGS.md#2026-09-25--stage-8o-deterministic-gpu-steps-same-device)). Measured on the solver directly; through `World` this needs `storage: { growth: 'fixed' }`, since adaptive growth follows readback timing **(unverified through World)** |
 | Across machines | `@dimforge/rapier3d-deterministic(-compat)`: cross-platform determinism, slower build | **not provided** (f32 on different GPUs and drivers) |
-| Save / restore | `takeSnapshot` / `restoreSnapshot` | missing |
+| Save / restore | `takeSnapshot` / `restoreSnapshot` | `world.save()` / `world.restore()` (same options and structure only) |
 | When state is visible | synchronously after `world.step()` | on the GPU at once (rendering sees it); on the CPU after `await world.read()`, a frame or two later |
 | Raycasts | synchronous | async, batched; a frame or two |
 | Contact events | drained after each step | delivered with the next readback, in step order |
