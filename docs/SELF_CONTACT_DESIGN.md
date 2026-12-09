@@ -505,3 +505,41 @@ Predicted: B wins. A's box grows by the longest edge on every side, so on the 10
 cells: +1 to +4 ms for A, +0.2 to +0.6 ms for B.
 
 The loser is committed once, so the bake-off can be rerun, and then removed. FINDINGS records the commit.
+
+## 12. Progress: S2 built (2026-12-09)
+
+Source: branch `ste-3691-ee-contact` from `main` at `62623ae` (S1 merged). Measured on the M4 Max under headless Dawn
+only; [FINDINGS](FINDINGS.md) 2026-12-09 "Edge–edge self-contact (S2)" holds the runs. The bake-off build, both
+options, is `835dd79`; D2's choice, the edge hash (B), is `e7443d0`.
+
+What S2 holds: EE rows on the CPU reference (`SelfContact.edges`, brute force) and the GPU (the edge hash's passes,
+`meshEdgeContact`), on by default wherever VT rows are (`setMeshContact({ edges: 'hash' | 'off' })`,
+`GpuSolver3D.meshEdgeMode`). The §11 design held, with these departures:
+
+- **Candidates: 8 a vertex plus 1 an edge, one pool.** 4 an edge put the 100K cloth at 230 MB of contacts, over the
+  128 MiB binding (D3's assert caught it).
+- **CCD is refused with mesh contact.** `CCD_IMPACT_BIT` is `MESH_BIT` (bit 30) and bits 25 to 31 are all taken; with
+  both on, a one-point impact contact would have been solved as a mesh row. An S1 defect, found while counting rows.
+- **The key's index has 25 bits** (bit 25 is the EE bit): 2²⁵ triangles or edges at most.
+- The blade test's lower bound (0.8 τ) missed on its first run, at 3.18 mm against 3.2 mm: recorded, not asserted.
+
+| # | Prediction (§11) | 2026-12-09 | Measured |
+|---|---|---|---|
+| Q1 | 3-layer, still: τ 4 mm ≤ 10; 8 and 12 mm 0 | **Missed** | τ 4 mm 184 to 214; 8 mm 148; 12 mm 6. 169 to 183 of them two edges through each other: by its clause the EE rows or their detection are wrong; which is not found |
+| Q2 | 3-layer turning, by 4 s: τ 4 mm ≤ 30; 8 and 12 mm ≤ 10 | **Missed** for 4 mm; 8 and 12 mm not run | 184 to 214, the 2 s count: the turn adds none (not S4) |
+| Q3 | Twist: 0 to 6 s; ≤ 20 at 12 s; ≤ 200 at 18 s | **Held** to 6 s and at 18 s; **missed** at 12 s | 0 to 6 s in six runs; 23 to 34 at 12 s; 48 to 121 at 18 s (3,946 without edges) |
+| Q4 | EE rows, 3-layer at 2 s: 3,000 to 12,000; none dropped | **Missed** (fewer); none dropped held | 1,248 to 1,276 |
+| Q5 | Colours: 3-layer ≤ 24, twist ≤ 32, never 64 | **Held** | 16 to 17; 21 to 26 |
+| Q6 | 10K cloth, VT + EE: +0.2 to +0.5 ms over spheres | **Missed** | +6.24 ms (8.39 against 2.15); VT alone +1.77. By its clause, detection on a flat cloth is the cost |
+| Q7 | 100K cloth, VT + EE detection: +2 to +6 ms | **Missed** | +8.14 ms (23.15 against 15.01); VT alone +2.19 (S1's P8 held) |
+| Q8 | Every pinned hash, fingerprint and fixture unchanged | **Held** | `env -u COLLAPSE_BUILDING pnpm check` on `e7443d0`: CPU 1,558 pass, GPU 1,021 pass, build |
+
+S1's P5 and P8, unmeasured in S1, now are: P5 (VT +0.10 to +0.25 ms on the 10K cloth) **missed** at +1.77 ms; P8
+(+1 to +3 ms on the 100K) **held** at +2.19 ms.
+
+**Bake-off.** The gate's first reading failed at 12 s of the twist (B 34, A 23; 30.3 allowed); three runs each give
+A 23 to 26, B 28 to 34, medians within. The 3-layer is within on the first reading and the medians, over by 2 in one
+of three pairs. Both list the same pairs from the same state. B is chosen on cost (79% lower on the 10K cloth, as
+predicted: A's box passes the cell cap on a 2 mm grid and scans every later edge); the lead confirms the gate reading.
+
+Open: the 3-layer's fold crossings (Q1), and which of the hash's six passes costs Q6's 4.5 ms.
