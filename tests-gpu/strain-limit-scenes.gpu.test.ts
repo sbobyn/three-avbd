@@ -65,7 +65,7 @@ const pct = (x: number) => `${(100 * x).toFixed(1)}%`;
 
 interface FlagWorst { attach: number; stretch: number; corner: number; ground: number }
 
-/** The flag-pole scene for 600 steps (tests-gpu/flag-pole.gpu.test.ts's run, reading every 5th frame), a ball thrown at the flag at 2 s, or the base swaying. */
+/** The flag-pole scene for 300 frames, 1,200 steps at its dt 1/240 (600 at 1/120 until 2026-12-09) (tests-gpu/flag-pole.gpu.test.ts's run, reading every 5th frame), a ball thrown at the flag at 2 s, or the base swaying. */
 async function flag(device: GPUDevice, limit: number, mode: 'ball' | 'sway'): Promise<FlagWorst & { overflow: number | null }> {
   const world = await World.create({ device, ...WORLD });
   limitStructural(world, FLAG.nx, limit);

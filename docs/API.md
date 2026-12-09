@@ -2795,7 +2795,7 @@ What stays `'serial'` without being asked, because its contract is a run that re
 | The picture scenes (Starry Night, Mona Lisa Tower) | `createGpuSim3D` passes `'serial'` for a scene with its own `capacity`, unless the caller's solver options say otherwise; `tools/painting-preview.ts` states it | [`clash-fallback-default.test.ts`](../tests/clash-fallback-default.test.ts) |
 | The harness backends (`avbd-gpu-3d`, `avbd-world-3d`) | [`backend.ts`](../src/harness/backend.ts) passes `'serial'` | the same |
 | `tools/determinism.ts`, `tools/world-determinism.ts` | each passes `'serial'` | the same |
-| The flag pole page | the scene's World options (`WORLD`, `examples/flag-pole-scene.ts`) hold `'serial'` (its open instability), and the page's caption says so | the same |
+| The flag pole page | the scene's World options (`WORLD`, `examples/flag-pole-scene.ts`) hold `'serial'`, and the page's caption says so. Since 2026-12-09 (STE-3771) the page steps at dt 1/240, which settles the swing that kept it on `'serial'`; it stays `'serial'` because under `'parallel'` two Worlds built alike do not reach the same state before a throw, which its test compares (`scripts/flag-pole-dt.ts` `parallel`) | the same |
 | A custom solve module (`shaders.solve`) | the default stays `'serial'`, since `'parallel'` is refused with one | the same |
 
 Not kept on `'serial'`, and why:

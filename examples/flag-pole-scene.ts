@@ -28,7 +28,7 @@ export const SWAY = { amplitude: 0.15, rate: 0.5 } as const;
 export const BALL = { radius: 0.15, density: 150, speed: 9, keep: 6 } as const;
 /**
  * The World options the scene needs: four steps per 60 Hz frame (dt 1/240), 10 iterations.
- * dt 1/240 (STE-3771, 2026-12-08; it was 1/120, two steps a frame): at 1/120 the flag's own solve is short of
+ * dt 1/240 (STE-3771, 2026-12-09; it was 1/120, two steps a frame): at 1/120 the flag's own solve is short of
  * convergence and its swing can grow with no ball thrown; 1/240 settled it in 8 of 8 runs, parallel or serial, where
  * more iterations and softer bend rows did not (docs/FINDINGS.md 2026-12-08 "The flag pole's growing swing").
  * `clashFallback: 'serial'` (STE-3768, 2026-12-06) is what this scene ran before 'parallel' became the default; it was

@@ -73,7 +73,7 @@ function freeHalf(p: ArrayLike<number>): Vec3 {
 }
 
 const SETTLE = 120; // frames (2 s) before the throw
-const AFTER = 180; // frames (3 s) after it: 1,200 steps in all (600 at dt 1/120, until 2026-12-08)
+const AFTER = 180; // frames (3 s) after it: 1,200 steps in all (600 at dt 1/120, until 2026-12-09)
 
 type Aim = 'none' | 'flag' | 'pole' | 'miss';
 interface Run { worst: Worst; tops: Vec3[]; flags: Float32Array[]; nearFlag: number; nearPole: number; ballSpeed: [number, number] }
@@ -117,8 +117,10 @@ async function run(device: GPUDevice, aim: Aim, sway = false): Promise<Run> {
       scene.pole.forEach((s, k) => (nearPole = Math.min(nearPole, boxGap(s, [POLE.width, SEGMENTS[k], POLE.width], ball!.position) - BALL.radius)));
     }
   }
-  // Four steps a frame: the scene's dt 1/240 (STE-3771, 2026-12-08). Until then dt 1/120 and the pin read
-  // `world.stepCount === 2 * (SETTLE + AFTER)` (600 steps)
+  // Four steps a frame: the scene's dt 1/240. Retaken 2026-12-09 (STE-3771, approved by Steven): the pin was
+  // `world.stepCount === 2 * (SETTLE + AFTER)` (two steps a frame, dt 1/120, 600 steps). At dt 1/120 the flag's solve is
+  // short of convergence and its swing can grow with no ball thrown; dt 1/240 settled it in 8 of 8 runs (docs/FINDINGS.md
+  // 2026-12-08 "The flag pole's growing swing"). Every other bound is unchanged
   assert.equal(world.stepCount, 4 * (SETTLE + AFTER));
   const result: Run = { worst, tops, flags, nearFlag, nearPole, ballSpeed: [speedBefore, ball ? Math.hypot(...ball.velocity) : 0] };
   world.destroy();
