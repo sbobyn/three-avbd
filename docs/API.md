@@ -542,6 +542,9 @@ flowchart TD
   every count and is not offered (measured at `f3d398f`).
   A measurement-only `GpuSolver3D.meshAlpha` (2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §18)
   measured mesh rows at a lower α and was removed (no value won); its code is recoverable from `251ea9b`.
+  An opt-in `setMeshContact({ edgeRows: 'defer' | 'align' })` (2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md)
+  §20) changed edge–edge rows beside an interior vertex–triangle row and was removed (neither form met its aim); its code
+  is recoverable from `ea0a3fb`.
   Since STE-3658 D5 slice 2 (2026-12-04, source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`) a record may
   be a **Stable Neo-Hookean tetrahedron** (`T_TET`, [`layout.ts`](../src/avbd3d/gpu/layout.ts)): four particles in
   `T_BEND`'s layout (info's two, then `restStart.x/.y`), D_m⁻¹'s rows in `rA.xyz`, `rB.xyz`, `rest.xyz`, V₀, μ, λ

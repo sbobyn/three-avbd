@@ -26,6 +26,7 @@
 // `--pad` (default 'relative'): the candidate tests' pad for every mesh arm (§15).
 // The layers part also reads the cloth's kinetic energy Σ ½ m v² and its fastest particle (§18; its α arms ran with
 // `--mesh-alpha` and a library hook, both removed, recoverable from 251ea9b).
+// The §20 edge-row arms ran with `--edge-rows` and a library option, both removed (recoverable from ea0a3fb).
 // `--layers-to` (default 4): the layers part's end in s; the figures past it are null.
 // The GPU quiet lock: `--lock <file>` takes it here (scripts/nedo-web-sim-timing.ts takeQuietLock, which also waits for
 // every other GPU process); or run the script under a wrapper that holds it, without `--lock`.
