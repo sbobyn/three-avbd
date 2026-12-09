@@ -697,3 +697,27 @@ What it means:
 
 **Open question (not investigated):** a third fewer tests took 2% off meshEdgeHash, so its cost is probably
 occupancy, memory traffic or divergence rather than the number of tests.
+
+## 16. Why edge–edge rows make runs differ, and the fix (predictions committed 2026-12-09, before any code)
+
+(§15, the fold fix's pad, is on its own branch; this section is numbered past it.) §13.1 found that two runs of the
+3-layer scene with edge–edge rows differ (5.5 and 6.5 cm at 0.5 s), while no self-contact and vertex–triangle rows
+alone repeat bit for bit. **The cause, by reading** (not yet by experiment): the topology sorts each particle's
+constraint list into a fixed order (`adjKey` in [`wgsl-topology.ts`](../src/core/wgsl-topology.ts): the other body,
+then `topoSecondary`, the contact key), so the primal sums a particle's rows the same way every run; equal keys keep
+the order the atomic fill left. A mesh contact has four particles but its key names two: for any particle not `a₀`,
+`other` is `a₀`, and the key holds only the first edge `e` of an edge–edge pair. So the rows `(e, f)` and `(e, f′)`
+on one particle tie whenever both are present, which a fold makes common. A vertex–triangle key holds the triangle,
+which with the vertex names the row, so those never tie.
+
+**The fix (mesh contact only):** [`meshTopologyWGSL`](../src/avbd3d/gpu/wgsl-mesh-contact.ts) also rewrites
+`adjKey` and `keyLess` to a four-word key: for a mesh contact, `b₀` and `b₁` (the second edge, or `t₀` and `t₂`) after
+the two words as now; `0, 0` for every other constraint. Only ties are reordered, and vertex–triangle rows had none.
+Without mesh contact the module is untouched.
+
+| # | Prediction | If it misses |
+|---|---|---|
+| H1 | Two runs of the 3-layer scene to 0.5 s with edge–edge rows (`scripts/self-contact-diagnose.ts --parts repeat`) are bitwise equal | Another order-dependent sum or emission: the cause is not (only) the sort |
+| H2 | No self-contact and vertex–triangle only: the same positions, bit for bit, as before the change (a hash of the positions from each build) | A vertex–triangle tie existed after all |
+| H3 | Without mesh contact, every module, buffer and dispatch unchanged (the pins, the gate) | A bug in the gating |
+| H4 | 3-layer GPU ms a step within 5% (the sort's key is two words longer only in the mesh module) | — |
