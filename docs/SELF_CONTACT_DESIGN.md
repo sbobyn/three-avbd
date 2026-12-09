@@ -733,3 +733,30 @@ others are this change's bake-off:
 
 If neither form holds G3, the miss is recorded and the change stops at a draft PR: nothing is tuned past these
 metrics (the lead, 2026-12-09).
+
+### 15.1 Results (2026-12-09, headless Dawn on the M4 Max only)
+
+Source: branch `ste-3691-fold-fix` at `f52e8cb`. One session under the GPU quiet lock, the three pads one after
+another: `scripts/self-contact-measure.ts --parts cost,big,layers,twist --edges hash --pad <pad>` and
+`scripts/self-contact-diagnose.ts --parts fold --pad <pad>`, to 0.5 s as G8 says and then to 2 s (below).
+
+| # | Measured (`'relative'` → `'speed'`, `'directional'`) | |
+|---|---|---|
+| G1 | `'relative'` compiles the default's text (asserted); the pins and the gate unchanged | held |
+| G2 | The blades falling together: 1 edge–edge candidate with `'speed'` and `'directional'`, 0 with `'relative'` (first run) | held |
+| G3 | **Crossings at 2 s: 192 → 57, 52** (≤ 30 predicted). Both then grow while the sphere turns: 131 and 84 at 4 s (`'relative'` stays at 192). First crossing 0.317 → 0.333, 0.533 s | **missed** by both |
+| G4 | Candidates a step at 2 s: VT 776 → 929, 895; EE 1,212 → 1,504, 1,473 (1.15× to 1.24×: fewer than predicted); none dropped | missed (fewer), none dropped held |
+| G5 | 3-layer 14.62 → 17.42, 16.19 ms (held). **10K hanging cloth 8.44 → 14.13, 9.57 ms** (+5.7 and +1.1 ms; missed): `'speed'` lists 5.35 M vertex–triangle candidates over the run against 21 K, `'directional'` 70 K. 100K flat cloth 22.98 → 22.89, 22.99 (held; nothing listed) | 3-layer held, 10K missed |
+| G6 | Twist at 12 s 29 → 5, 8 (below the 23 to 34 spread: fewer); at 18 s 82 → 99, 60 (within 48 to 121) | missed (fewer at 12 s) |
+| G7 | No choice: neither holds G3 | — |
+| G8 | To 0.5 s (as stated): `'relative'` 135 events no row held, 7 held; `'speed'` 0 and 8; `'directional'` no event before 0.5 s. **To 2 s** (the window G3 counts; run after, the same classification): `'relative'` 126 and 15; **`'speed'` 0 and 56, `'directional'` 0 and 51**. Of the held: 50 and 49 a vertex through a face its vertex–triangle row held, 5 and 2 an endpoint a vertex–triangle row held, 1 and 0 an edge–edge row | found and crossed: the larger share, all of it |
+
+What it means:
+- **Detection is no longer the fold's problem.** With either own-travel pad, every crossing to 2 s had a row at the
+  step it crossed; without, 126 of 141 had none. The next step is the rows themselves: almost all are a vertex going
+  through a face whose vertex–triangle row it held. Why that row does not hold is not measured here.
+- **Neither form reaches G3**, so per the lead nothing is tuned and the change stops here, as a draft. `'directional'`
+  has the fewer crossings (52 against 57 at 2 s, 84 against 131 at 4 s) and the smaller cost; `'speed'` is ruled out
+  by its 10K cost (a fast sheet lists its own neighbours: 5.35 M candidates).
+- The twist's 12 s count fell below its spread with both pads, against G6: some of its misses were in the velocities
+  after all.
