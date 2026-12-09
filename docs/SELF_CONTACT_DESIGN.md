@@ -729,3 +729,7 @@ others are this change's bake-off:
 | G5 | GPU ms a step: 3-layer 13.9 → 15 to 19 (`'speed'`), 15 to 18 (`'directional'`); 10K hanging cloth 8.43 → +0.2 to +0.6 ms (`'directional'`), +0.5 to +2 ms (`'speed'`); 100K flat cloth within 5% (`'directional'`), none dropped with either | — |
 | G6 | Twist: within the default's spread (23 to 34 at 12 s, 48 to 121 at 18 s): its misses are not in any velocity (§13.1) | Fewer: some were |
 | G7 | Choice: `'directional'` if both hold G3; then the cheaper on G5 | — |
+| G8 | Added by the lead before any run: of the crossings that remain, the share that **no row held** at the step they crossed (no edge–edge row of the pair and no vertex–triangle row of an endpoint against the partner's triangles; for a vertex through a face, no vertex–triangle row), against the share **found and crossed anyway** (a row held). The diagnose script's fold part with the arm, each event once, to 0.5 s. Predicted: with either new pad, found-and-crossed is the larger share (the pad lists what §13.1 missed) | Mostly not held: detection is still the next step; mostly held: row strength is |
+
+If neither form holds G3, the miss is recorded and the change stops at a draft PR: nothing is tuned past these
+metrics (the lead, 2026-12-09).
