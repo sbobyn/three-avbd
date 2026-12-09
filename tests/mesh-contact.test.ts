@@ -6,14 +6,16 @@
 //     as the contacts layout already is), the pairs and adjacency sized for it, reuse forced off;
 //   - the reader audit (§3.4): every module that reads a manifold's contact points takes the mesh branch first, or
 //     cannot see a mesh manifold;
-//   - the refusals.
+//   - the refusals;
+//   - the capped edge hash cell (opt-in, docs/SELF_CONTACT_DESIGN.md §14): the default module unchanged, its passes and
+//     their order when on.
 // GPU behaviour is in tests-gpu/mesh-contact.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
-import { meshParticlesWGSL, meshSolveWGSL, meshTopologyWGSL } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
+import { MESH_CANDIDATES_WGSL, meshCandidatesWGSL, meshLongRoom, meshParticlesWGSL, meshSolveWGSL, meshTopologyWGSL } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
@@ -218,4 +220,32 @@ test('refusals: CCD and mesh contact, either way (an impact and a mesh contact s
   fast.step();
   assert.throws(() => fast.addCloth(g, { selfContact: 'triangles' }), /mesh contact is refused with CCD/);
   fast.destroy();
+});
+
+test('capped edge cell (§14): off, the candidates module is the default\'s; on, two more passes in order, within the storage limit', async () => {
+  assert.equal(meshCandidatesWGSL(false), MESH_CANDIDATES_WGSL);
+  const capped = meshCandidatesWGSL(true);
+  for (const fn of ['fn meshEdgeLong(', 'fn meshEdgeLongPairs(', 'fn twiceMean(', 'fn isLong(']) assert.equal(capped.split(fn).length - 1, 1, fn);
+  assert.equal(capped.split('isLong(f)').length - 1, 2, 'meshEdgeHash and meshEdgeLongPairs skip long partners');
+  assert.ok(!MESH_CANDIDATES_WGSL.includes('isLong'));
+  assert.deepEqual([1, 99, 100, 101, 240, 1e9].map(meshLongRoom), [1, 1, 1, 2, 3, 65535]);
+  const { device, log, pipelines } = loggingDevice();
+  const world = await World.create({ clashFallback: 'serial', device, maxBodies: 4, maxParticles: 128 });
+  (world.solver as Any).meshEdgeCell = 'capped';
+  world.addCloth(new THREE.PlaneGeometry(1, 1, 5, 5), { selfContact: 'triangles' });
+  world.step();
+  assert.equal((world.solver as Any).meshContact.edgeCell, 'capped');
+  for (const label of ['meshEdgeLong', 'meshEdgeLongPairs']) assert.ok(pipelines.some((p) => p.label === label && p.storage <= 8), label);
+  const mods = modules(log);
+  assert.ok(mods.some((m) => m.includes('fn meshEdgeLongPairs(')) && !mods.some((m) => m === MESH_CANDIDATES_WGSL), 'the capped module, not the default');
+  const at = log.findIndex((l) => l === 'pipe meshTravel');
+  const order = log.slice(at).filter((l) => l.startsWith('pipe mesh')).slice(0, 11);
+  assert.deepEqual(order, ['pipe meshTravel', 'pipe meshCandidates', 'pipe meshEdgeLength', 'pipe meshEdgeLong', 'pipe meshHashClear', 'pipe meshHashCount', 'pipe meshHashScan', 'pipe meshHashScatter', 'pipe meshEdgeHash', 'pipe meshEdgeLongPairs', 'pipe meshContacts']);
+  // meshEdgeLongPairs: one workgroup per listed long edge's room (a 5 × 5 plane's 85 edges: 1)
+  assert.equal(log[log.indexOf('pipe meshEdgeLongPairs') + 1], 'd 1');
+  world.destroy();
+  const bad = await World.create({ device: loggingDevice().device, maxBodies: 4, maxParticles: 128 });
+  (bad.solver as Any).meshEdgeCell = 'mean';
+  assert.throws(() => bad.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { selfContact: 'triangles' }), /edgeCell is 'longest' or 'capped'/);
+  bad.destroy();
 });

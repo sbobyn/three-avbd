@@ -7,6 +7,8 @@
 // - two crossing strips: a sheet dropped crosswise onto a pinned one stays above it;
 // - edge–edge: seeded steps of a blade landing on a crossing edge; the blade resting on the GPU alone and falling
 //   without edges. (The D2 bake-off's test that both broadphases list the same pairs went with the losing one.)
+// - the capped edge hash cell (opt-in, docs/SELF_CONTACT_DESIGN.md §14) lists the same pairs as the default's, with
+//   no long edge, a few (tested apart) and more than its room (the fallback).
 // Bounds were stated before measuring; measured values are printed.
 
 import assert from 'node:assert/strict';
@@ -256,5 +258,98 @@ gpuTest('mesh contact, edge–edge: a blade rests on a crossing edge on the GPU 
       assert.ok(counters.dropped === 0 && counters.edgeListed > 0, `${mode}: ${JSON.stringify(counters)}`);
     }
     gpu.destroy();
+  }
+});
+
+// ---- The capped edge hash cell (STE-3691, docs/SELF_CONTACT_DESIGN.md §14) ----
+
+/**
+ * The D2 bake-off's sheets (from 835dd79's grid-against-hash test): two 7 × 7 sheets (2 cm, hard edges), the upper
+ * turned 30° and falling onto the lower, pinned at its corners. `under` of the lower sheet's pinned corners are moved
+ * under its middle, 2 mm below it: each one's three edges become long (about 8 cm against a mean near 2.3 cm) and lie
+ * along the sheet, near its own edges and, as the upper lands, the upper's.
+ */
+function sheets(under: number) {
+  const n = 7;
+  const s = 0.02;
+  const ref = new Solver();
+  ref.dt = 1 / 60;
+  ref.iterations = 10;
+  const lower: Particle[] = [];
+  const upper: Particle[] = [];
+  const c = Math.cos(Math.PI / 6), sn = Math.sin(Math.PI / 6);
+  const moved: Record<number, [number, number, number]> = { 0: [0.01, 0.005, -0.002], [n * n - 1]: [-0.005, -0.01, -0.002] };
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const k = i * n + j;
+      const corner = (i === 0 || i === n - 1) && (j === 0 || j === n - 1);
+      const at = (k === 0 && under >= 1) || (k === n * n - 1 && under >= 2) ? moved[k] : [(i - 3) * s, (j - 3) * s, 0];
+      lower.push(new Particle(ref, corner ? 0 : 1e-4, 0.001, at as [number, number, number]));
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const x = (i - 3) * s, y = (j - 3) * s;
+      upper.push(new Particle(ref, 1e-4, 0.001, [c * x - sn * y, sn * x + c * y, 0.012], [0, 0, -0.3]));
+    }
+  }
+  const tris = (base: number) => {
+    const t: number[] = [];
+    for (let i = 0; i + 1 < n; i++) {
+      for (let j = 0; j + 1 < n; j++) {
+        const k = base + i * n + j;
+        t.push(k, k + n, k + n + 1, k, k + n + 1, k + 1);
+      }
+    }
+    return t;
+  };
+  for (const [sheet, base] of [[lower, 0], [upper, n * n]] as const) {
+    const t = tris(base);
+    const done = new Set<string>();
+    for (let k = 0; k < t.length; k += 3) {
+      for (let e = 0; e < 3; e++) {
+        const [a, b] = [t[k + e] - base, t[k + ((e + 1) % 3)] - base].sort((x, y) => x - y);
+        if (!done.has(`${a},${b}`)) (done.add(`${a},${b}`), new DistanceConstraint(ref, sheet[a], sheet[b], [0, 0, 0], [0, 0, 0], Infinity));
+      }
+    }
+  }
+  const meshes = [{ first: 0, count: n * n, thickness: TAU, triangles: tris(0) }, { first: n * n, count: n * n, thickness: TAU, triangles: tris(n * n) }];
+  ref.selfContact = new SelfContact(meshes.map((m) => ({ triangles: Array.from(m.triangles, (i) => ref.bodies[i]), thickness: TAU })));
+  return { ref, meshes };
+}
+
+gpuTest('mesh contact, capped edge cell: lists the same pairs as the default cell, with no, a few and too many long edges', async (device) => {
+  // Bounds (E1, stated before measuring): from the reference's state at each seed, one step lists as many edge–edge
+  // and vertex–triangle candidates with edgeCell 'capped' as with 'longest', and some of each; the 240 edges' room is
+  // 3, so the capped stage counts 0 long edges with no corner moved, 3 with one (tested apart) and 6 with two (the
+  // fallback: the longest edge's cell, nothing tested apart).
+  for (const under of [0, 1, 2]) {
+    const { ref, meshes } = sheets(under);
+    let frame = 0;
+    let totals = { edges: 0, vertices: 0 };
+    for (const at of [0, 2, 4, 8, 20]) {
+      while (frame < at) {
+        ref.step();
+        frame++;
+      }
+      const counts = [];
+      for (const edgeCell of ['longest', 'capped'] as const) {
+        const gpu = new GpuSolver3D(device, ref, { spatialSort: false });
+        gpu.params.massPenalty = false;
+        gpu.setMeshContact(meshes, { edges: 'hash', edgeCell });
+        gpu.seedFrom(ref);
+        gpu.step();
+        counts.push((await gpu.readMeshContactCounters())!);
+        gpu.destroy();
+      }
+      const [longest, capped] = counts;
+      console.log(`capped cell, ${under} corner(s) under, frame ${at}: longest ${JSON.stringify(longest)}, capped ${JSON.stringify(capped)}`);
+      assert.equal(capped.edgeListed, longest.edgeListed, `${under} under, frame ${at}: edge–edge candidates`);
+      assert.equal(capped.listed, longest.listed, `${under} under, frame ${at}: vertex–triangle candidates`);
+      assert.equal(longest.longEdges, undefined);
+      assert.equal(capped.longEdges, 3 * under, `${under} under, frame ${at}: long edges`);
+      totals = { edges: totals.edges + longest.edgeListed, vertices: totals.vertices + longest.listed };
+    }
+    assert.ok(totals.edges > 0 && totals.vertices > 0, `${under} under: ${JSON.stringify(totals)}`);
   }
 });

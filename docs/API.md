@@ -527,6 +527,14 @@ flowchart TD
   `meshHashScatter` and `meshEdgeHash` (27 cells an edge), its regions after the edges in the mesh buffer. The
   particle primal and dual take the four particles with weights `1 − s`, `s`, `−(1 − t)`, `−t`. `setMeshContact`
   now refuses CCD (an impact's key bit is the mesh bit) and `readContactList` keeps bit 30 with mesh contact.
+  Opt-in since 2026-12-09 (STE-3691, source: branch `ste-3691-edge-cell` from `main` at `9017161`;
+  [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §14): `edgeCell: 'capped'` caps the hash cell's edge term at twice the
+  mean edge. The candidates module is then `meshCandidatesWGSL(true)` (the default's text otherwise, asserted):
+  `meshEdgeLength` also sums the edges (µm, header words 20–22), `meshEdgeLong` (after it) flags each edge over twice
+  the mean and lists up to `meshLongRoom(edges)` (1 %) of them (words 23–26, regions after the hash's),
+  `meshEdgeHash` skips the flagged edges, and `meshEdgeLongPairs` (after it, a workgroup a listed edge) tests each
+  against every edge, each pair once with the lower edge first as the hash does. More long edges than the room:
+  nothing is skipped and the cell is the longest edge's, as the default's. Same bindings, no new buffer.
   Since STE-3658 D5 slice 2 (2026-12-04, source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`) a record may
   be a **Stable Neo-Hookean tetrahedron** (`T_TET`, [`layout.ts`](../src/avbd3d/gpu/layout.ts)): four particles in
   `T_BEND`'s layout (info's two, then `restStart.x/.y`), D_m⁻¹'s rows in `rA.xyz`, `rB.xyz`, `rest.xyz`, V₀, μ, λ
@@ -4486,10 +4494,11 @@ Opt-in, absent by default ([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md); its S1
   `describe()` reports it as a gap (scene spec in S3); `save`/`restore` fingerprint it. Refused in a World made with
   `sleep`, with CCD (`World.ccd`: an impact and a mesh contact share a key bit), and by a solver with islands or fixed
   storage.
-- Solver level (`three-avbd/advanced`): `GpuSolver3D.setMeshContact(meshes, { candidatesPerVertex, candidatesPerEdge, marginFraction, edges })`
+- Solver level (`three-avbd/advanced`): `GpuSolver3D.setMeshContact(meshes, { candidatesPerVertex, candidatesPerEdge, marginFraction, edges, edgeCell })`
   (particle-region runs `{ first, count, thickness, triangles }`, replacing the previous ones; one candidate pool of
-  8 a vertex and 1 an edge by default; `edges` `'hash'` or `'off'`, default `GpuSolver3D.meshEdgeMode`, `'hash'`),
-  `readMeshContactCounters()` (`listed`, `edgeListed`, `dropped`, `slotScans`), `meshContactCode`. The CPU reference has the
+  8 a vertex and 1 an edge by default; `edges` `'hash'` or `'off'`, default `GpuSolver3D.meshEdgeMode`, `'hash'`;
+  `edgeCell` `'longest'` or `'capped'`, default `GpuSolver3D.meshEdgeCell`, `'longest'`, opt-in since 2026-12-09),
+  `readMeshContactCounters()` (`listed`, `edgeListed`, `dropped`, `slotScans`; `longEdges` with `'capped'`), `meshContactCode`. The CPU reference has the
   same rows (`Solver.selfContact = new SelfContact(meshes)`, `.edges`, `src/avbd3d/ref/self-contact.ts`), which the GPU
   matches within 2.7e-8 m (vertex–triangle) and 2.6e-7 m (edge–edge) over two steps from seeded states
   (`tests-gpu/mesh-contact.gpu.test.ts`; bound 1e-6 m a step).
