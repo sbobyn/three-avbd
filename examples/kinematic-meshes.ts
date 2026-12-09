@@ -8,7 +8,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, recommendedLimits, World } from 'three-avbd';
 import { buildPans, COUNTS, countAt, PAN, type Pan, type PanScene, panLayout, positionOf, PRESETS, SLIDER_STEPS, worldOptions } from './kinematic-meshes-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

@@ -13,7 +13,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, recommendedLimits, TetMesh, World } from '../src/lib/index.ts';
+import { BodyMesh, recommendedLimits, TetMesh, World } from 'three-avbd';
 import { BALL, ballState, COUNTS, NedoSquishy, PARTICLES_PER_BALL, POUR, RADIUS, START, TETS_PER_BALL, THEIRS, worldOptions } from './nedo-squishy-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

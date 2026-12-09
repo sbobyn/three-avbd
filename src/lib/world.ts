@@ -256,12 +256,13 @@ export interface WorldOptions {
    */
   stickSlipLimit?: number;
   /**
-   * Opt-in, default false (STE-3761, 2026-12-05; absent or false: the World compiles exactly what it did). A body
-   * touching a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a
-   * turntable) is then never started at rest (GpuSolverOptions.startAtRestMovingSupport). Without it a body riding a
-   * platform that turns back can be left behind: slower than 0.1 m/s where the platform turns, it keeps its speed while
-   * the platform turns away (docs/FINDINGS.md "A rider left behind on a reversing platform"). It changes nothing when
-   * `world.solver.params.startAtRest` is off. Measured on an M4 Max only; docs/API.md under `moveTo`.
+   * Default true since 2026-12-08 (STE-3773, default change; it was opt-in from 2026-12-05, STE-3761). A body touching
+   * a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a turntable)
+   * is never started at rest (GpuSolverOptions.startAtRestMovingSupport, whose own default stays false). Without it a
+   * body riding a platform that turns back can be left behind: slower than 0.1 m/s where the platform turns, it keeps
+   * its speed while the platform turns away (docs/FINDINGS.md "A rider left behind on a reversing platform": 1.56 m
+   * behind at 10 iterations, 0.086 m with it). `false` compiles exactly what the World did before 2026-12-08. It changes
+   * nothing when `world.solver.params.startAtRest` is off. Measured on an M4 Max only; docs/API.md under `moveTo`.
    */
   startAtRestMovingSupport?: boolean;
   /**
@@ -1895,6 +1896,10 @@ export class World {
   private readonly bends = new Set<BendingElements>();
   /** Particle sets whose particles collide with each other and with other such sets (setSelfCollision, D3-7). */
   private readonly selfColliding = new Set<ParticleSet>();
+  /** Sets in vertex–triangle self-contact (setSelfContact), with their thickness and triangles. */
+  private readonly selfContacting = new Map<ParticleSet, { thickness: number; triangles: Uint32Array }>();
+  /** Each cloth set's triangles (addCloth), setSelfContact's default. */
+  private readonly setTriangles = new WeakMap<ParticleSet, Uint32Array>();
   private pendingAttachments: Attachment[] = [];
   private readonly attachments = new Set<Attachment>();
   /** Pin attachments held (placed or pending). */
@@ -1960,7 +1965,8 @@ export class World {
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(options.stickByForce ? { stickByForce: true } : {}),
       ...(options.stickSlipLimit !== undefined ? { stickSlipLimit: options.stickSlipLimit } : {}),
-      ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
+      // On unless asked off (default since 2026-12-08, STE-3773; `false` restores what the World compiled before)
+      ...(options.startAtRestMovingSupport !== false ? { startAtRestMovingSupport: true } : {}),
       ...(options.startAtRest === 'rigid' ? { startAtRestRigidOnly: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
@@ -2073,6 +2079,7 @@ export class World {
       tets: [...this.tetSets, ...this.pendingTets],
       wind: this.wind,
       selfColliding: [...this.selfColliding],
+      ...(this.selfContacting.size ? { selfContacting: this.selfContacting.size } : {}),
       exclusions: this.exclusions.map(({ set, d, list }) => ({ set, d, list })),
       attachments: [...this.attachments, ...this.pendingAttachments],
       targets: [...this.targetSet],
@@ -3610,6 +3617,7 @@ export class World {
     for (const t of [...this.tetSets, ...this.pendingTets]) if (t.set === set) t.remove();
     for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.set === set) a.remove();
     if (this.selfColliding.delete(set)) this.updateSelfRanges();
+    if (this.selfContacting.delete(set)) this.updateSelfContacts();
     this.exclusions = this.exclusions.filter((e) => e.set !== set);
     set.markRemoved();
     this.liveSets.delete(set);
@@ -3988,6 +3996,7 @@ export class World {
     this.assertLive(what);
     if (!(set instanceof ParticleSet) || !this.liveSets.has(set)) throw new Error(`World.${what}: set is a live ParticleSet of this World`);
     if (on === this.selfColliding.has(set)) return;
+    if (on && this.selfContacting.has(set)) throw new Error(`World.${what}: set is in vertex–triangle self-contact (setSelfContact); a set uses spheres or triangles, not both`);
     if (on) this.selfColliding.add(set);
     else this.selfColliding.delete(set);
     try {
@@ -4022,6 +4031,62 @@ export class World {
 
   private updateSelfRanges(): void {
     this.solver.setSelfCollisionRanges([...this.selfColliding].map((set) => ({ first: set.offset, count: set.count })));
+  }
+
+  /**
+   * Vertex–triangle self-contact (STE-3691 S1, docs/SELF_CONTACT_DESIGN.md §3; opt-in): from the next step every
+   * particle of `set` keeps the pair's thickness (half of each set's `thickness`, m) from every triangle of `set` and
+   * of every other set in self-contact, on the side it came from, except the triangles it is a corner of.
+   * `triangles`: the set's triangles as particle index triples (default: the cloth's, for a set made by addCloth).
+   * `null` turns it off. The first set turned on compiles the mesh contact passes and rows (GpuSolver3D.setMeshContact);
+   * refused for a self-colliding set (spheres: setSelfCollision), and by the solver with sleep, islands, fixed storage,
+   * sensors or a collision backend.
+   *
+   * Limits (S1): vertex–triangle rows only, so two edges can still pass through each other (edge–edge rows are S2); a
+   * pair that is found already crossed is kept crossed; no contact events for particles.
+   */
+  setSelfContact(set: ParticleSet, options: { thickness: number; triangles?: ArrayLike<number> } | null): void {
+    const what = 'setSelfContact';
+    this.assertLive(what);
+    if (!(set instanceof ParticleSet) || !this.liveSets.has(set)) throw new Error(`World.${what}: set is a live ParticleSet of this World`);
+    const was = this.selfContacting.get(set);
+    if (options === null) {
+      if (!was) return;
+      this.selfContacting.delete(set);
+    } else {
+      if (this.selfColliding.has(set)) throw new Error(`World.${what}: set is self-colliding (setSelfCollision); a set uses spheres or triangles, not both`);
+      const { thickness } = options;
+      if (!(typeof thickness === 'number' && thickness > 0 && Number.isFinite(Math.fround(thickness)))) throw new RangeError(`World.${what}: thickness is a finite distance above 0 (m)`);
+      const given = options.triangles ?? this.setTriangles.get(set);
+      if (!given) throw new TypeError(`World.${what}: triangles are needed for a set not made by addCloth`);
+      if (!(given.length % 3 === 0 && Array.prototype.every.call(given, (x: number) => Number.isInteger(x) && x >= 0 && x < set.count))) {
+        throw new RangeError(`World.${what}: triangles are particle index triples within the set`);
+      }
+      this.selfContacting.set(set, { thickness, triangles: Uint32Array.from(given) });
+    }
+    try {
+      this.updateSelfContacts();
+    } catch (error) {
+      if (was) this.selfContacting.set(set, was);
+      else this.selfContacting.delete(set);
+      throw error;
+    }
+  }
+
+  /** `set`'s vertex–triangle self-contact (setSelfContact): its thickness and triangles, or null. */
+  selfContactOf(set: ParticleSet): { thickness: number; triangles: Uint32Array } | null {
+    return this.selfContacting.get(set) ?? null;
+  }
+
+  /** @internal addCloth: the set's triangles (particle index triples), setSelfContact's default. */
+  registerTriangles(set: ParticleSet, triangles: Uint32Array): void {
+    this.setTriangles.set(set, triangles);
+  }
+
+  private updateSelfContacts(): void {
+    // (Until the first set: nothing compiled or made)
+    if (!this.selfContacting.size && !this.solver.meshContactCode) return;
+    this.solver.setMeshContact([...this.selfContacting].map(([set, { thickness, triangles }]) => ({ first: set.offset, count: set.count, thickness, triangles: Array.from(triangles, (t) => set.offset + t) })));
   }
 
   /** @internal BendingElements.setEnabled. */
@@ -4964,6 +5029,9 @@ export class World {
     for (const set of [...this.liveSets].sort((x, y) => x.offset - y.offset)) {
       // A damped set's rate is part of what a snapshot assumes; an undamped set's line is as before the option (STE-3657)
       f.add(`set ${set.offset} ${set.count} ${set.radius} ${set.friction} ${this.selfColliding.has(set)}${set.damping > 0 ? ` damping ${set.damping}` : ''}`).addWords(bits(set.masses)).addWords(bits(set.pinned)).addWords(bits(set.pinHeld));
+      // A set in self-contact: its thickness and triangles (a set without has the lines it had before; STE-3691)
+      const contact = this.selfContacting.get(set);
+      if (contact) f.add(`selfContact ${contact.thickness}`).addWords(contact.triangles);
     }
     for (const d of [...this.distances].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
       f.add(`distance ${String(d.stiffness)} ${d.strainLimit} ${d.damping} ${d.enabled}`).addWords(bits(d.slots)).addWords(bits(d.rest));

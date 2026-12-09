@@ -4,7 +4,7 @@
 // count so the pile is always about as wide as it is tall, whatever the slider says. Public API
 // only (three-avbd, not three-avbd/advanced).
 
-import type { Body, Vec3, World } from '../src/lib/index.ts';
+import type { Body, Vec3, World } from 'three-avbd';
 
 /** The slider's range and where it starts (a count safe on old GPUs; never the maximum). */
 export const COUNTS = { min: 1_000, max: 500_000, start: 20_000 } as const;

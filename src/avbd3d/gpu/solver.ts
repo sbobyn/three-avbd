@@ -30,6 +30,7 @@ import { TetElement } from '../ref/tet.ts';
 import { QuadraticBending } from '../ref/bending.ts';
 import { SwingTwist } from '../ref/swing-twist.ts';
 import { Manifold } from '../ref/manifold.ts';
+import { EdgeEdgeContact, MeshPairContact, VertexTriangleContact } from '../ref/self-contact.ts';
 import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts';
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
@@ -56,6 +57,8 @@ import { pullSolveWGSL } from './wgsl-joint-pull.ts';
 import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { tetTopologyWGSL } from './wgsl-tet.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
+import { MESH_BIT, MESH_EDGE_BIT, MESH_INDEX_MASK, MESH_SIDE_BIT, type MeshPad, meshSolveWGSL, meshTopologyWGSL } from './wgsl-mesh-contact.ts';
+import { meshEdges, MeshContactStage3D, type MeshContactCounters, type MeshContactMesh, type MeshEdgeMode } from './mesh-contact-stage.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
 import { ccdInertOpenRowsWGSL } from './wgsl-ccd-inert.ts';
@@ -1350,6 +1353,25 @@ export class GpuSolver3D {
    * (enableAero). Implies `bending` (the four-endpoint variants).
    */
   private aero = false;
+  /**
+   * Whether the solve, particle and topology modules hold vertex–triangle self-contact (./wgsl-mesh-contact.ts,
+   * STE-3691 S1): since the first setMeshContact. Implies `bending` (the four-endpoint variants).
+   */
+  private meshCode = false;
+  /** The mesh contact passes and their buffer (setMeshContact), or null. */
+  private meshContact: MeshContactStage3D | null = null;
+  /** The margin fraction meshContacts was compiled with. */
+  private meshMargin = 0.1;
+  /**
+   * Edge–edge self-contact for the next setMeshContact that names none (STE-3691 S2): 'hash' (the edge hash, D2's
+   * bake-off winner, docs/SELF_CONTACT_DESIGN.md §11), or 'off' for vertex–triangle contact only (S1).
+   */
+  meshEdgeMode: MeshEdgeMode = 'hash';
+  /**
+   * The candidate tests' pad for the next setMeshContact that names none (STE-3691, docs/SELF_CONTACT_DESIGN.md §15):
+   * 'relative' (the default), or opt-in 'directional' (the closing if one side stops dead).
+   */
+  meshPad: MeshPad = 'relative';
   /**
    * Whether the particle and topology modules hold the tet elements (T_TET, ./wgsl-tet.ts, STE-3658 D5):
    * from the reference at construction, or since the first appendTets (enableTets). Implies `bending`
@@ -2717,12 +2739,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (slot !== this.jointCount) throw new Error('seedFrom: joints differ from the reference');
 
     const manifolds = ref.forces.filter((f): f is Manifold => f instanceof Manifold);
-    const n = manifolds.reduce((sum, m) => sum + m.contacts.length, 0);
-    if (n > this.contactCapacity || manifolds.length > this.manifoldCapacity) throw new Error('seedFrom: too many contacts');
+    // The reference's vertex–triangle and edge–edge contacts (ref/self-contact.ts) as mesh contact records, after the manifolds
+    const mesh = ref.forces.filter((f): f is MeshPairContact => f instanceof MeshPairContact);
+    if (mesh.length && !this.meshContact) throw new Error('seedFrom: the reference has self-contacts and this solver no mesh contact (setMeshContact)');
+    const n = manifolds.reduce((sum, m) => sum + m.contacts.length, 0) + mesh.length;
+    if (n > this.contactCapacity || manifolds.length + mesh.length > this.manifoldCapacity) throw new Error('seedFrom: too many contacts');
     const cWords = new ArrayBuffer(Math.max(n, 1) * CONTACT_WORDS * 4);
     const cu = new Uint32Array(cWords);
     const cf = new Float32Array(cWords);
-    const mWords = new ArrayBuffer(Math.max(manifolds.length, 1) * MANIFOLD_WORDS * 4);
+    const mWords = new ArrayBuffer(Math.max(manifolds.length + mesh.length, 1) * MANIFOLD_WORDS * 4);
     const mu = new Uint32Array(mWords);
     const mf = new Float32Array(mWords);
     let k = 0;
@@ -2742,12 +2767,35 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         cf.set([...c.lambda, c.C0[2]], o + K_LAM);
       }
     });
+    mesh.forEach((c, j) => {
+      const [a, b, c1, c2] = c.bodies.map((body) => index.get(body)!);
+      const i = manifolds.length + j;
+      mu.set([a, b, k, 1], i * MANIFOLD_WORDS);
+      mf.set([c.basis[0], c.basis[1], c.basis[2], c.friction], i * MANIFOLD_WORDS + M_GEO);
+      const o = k++ * CONTACT_WORDS;
+      const side = c.side < 0 ? MESH_SIDE_BIT : 0;
+      if (c instanceof EdgeEdgeContact) {
+        // (The reference numbers its edges as the stage does: a₀ below a₁, and the first edge's index below the second's)
+        const edge = this.meshContact!.edge(a, c1);
+        if (edge < 0 || a > c1 || b > c2 || this.meshContact!.edge(b, c2) <= edge) throw new Error('seedFrom: an edge–edge contact\'s edges are not the mesh contact edges in the stage\'s order');
+        cf.set([c.s, c.t, 0], o + K_RA);
+        cu[o + K_RA + 3] = (MESH_BIT | MESH_EDGE_BIT | side | edge) >>> 0;
+      } else {
+        const tri = this.meshContact!.triangle(b, c1, c2);
+        if (tri < 0) throw new Error('seedFrom: a vertex–triangle contact\'s triangle is not one of the mesh contact triangles');
+        cf.set((c as VertexTriangleContact).b, o + K_RA);
+        cu[o + K_RA + 3] = (MESH_BIT | side | tri) >>> 0;
+      }
+      cf.set([c1, c2, 0, c.C0[0]], o + K_RB);
+      cf.set([...c.penalty, c.C0[1]], o + K_PEN);
+      cf.set([...c.lambda, c.C0[2]], o + K_LAM);
+    });
     // The next step reads last step's contacts from the buffers it does not write
     this.device.queue.writeBuffer(this.storage.contactBuffers[1 - this.storage.parity], 0, cWords);
     this.device.queue.writeBuffer(this.storage.manifoldBuffers[1 - this.storage.parity], 0, mWords);
     const counters = new Uint32Array(COUNTER_WORDS);
     counters[C_CONTACTS] = n;
-    counters[C_MANIFOLDS] = manifolds.length;
+    counters[C_MANIFOLDS] = manifolds.length + mesh.length;
     this.device.queue.writeBuffer(this.storage.counterBuffer, 0, counters);
     // Seeded afresh: every slot's sleep state goes
     if (this.sleepStage) {
@@ -3314,7 +3362,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const pulled = this.pull ? pullSolveWGSL(built) : built;
     const code = this.servo && hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
-    return ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashFallback === 'parallel'), this.ccdInertOpenRows);
+    const all = ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashFallback === 'parallel'), this.ccdInertOpenRows);
+    // Mesh contact's dual last (setMeshContact)
+    return this.meshCode ? meshSolveWGSL(all) : all;
   }
 
   /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */
@@ -3387,12 +3437,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     return this.bending;
   }
 
-  /** The topology kernels: the default, or the four-endpoint (bending) variant, with the aero records' three endpoints and the tet records' four. */
+  /** The topology kernels: the default, or the four-endpoint (bending) variant, with the aero records' three endpoints, the tet records' four and a mesh contact's four. */
   private topologyCode(bending: boolean, aero: boolean, tet: boolean): string {
     if (!bending) return this.topologyBase;
     const four = bendTopologyWGSL(this.topologyBase);
     const aired = aero ? aeroTopologyWGSL(four) : four;
-    return tet ? tetTopologyWGSL(aired) : aired;
+    const tetted = tet ? tetTopologyWGSL(aired) : aired;
+    return this.meshCode ? meshTopologyWGSL(tetted) : tetted;
   }
 
   /**
@@ -3627,6 +3678,110 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     for (const slot of slots) this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_AERO_DRAG) * 4, word);
   }
 
+  /**
+   * Vertex–triangle (STE-3691 S1) and edge–edge (S2) self-contact (docs/SELF_CONTACT_DESIGN.md §3;
+   * ./wgsl-mesh-contact.ts): from the next step, every particle of `meshes` keeps the pair's thickness (half each mesh's
+   * τ, m) from every triangle of them but its own, on the side it came from, and (`edges`, default `meshEdgeMode`)
+   * every edge of their triangles from every edge it shares no particle with. Each mesh is a run `{ first, count }` of the particle region with
+   * its triangles as triples of particle indices within the run; runs are disjoint. Replaces the previous meshes
+   * (an empty list keeps the passes, with nothing to find). The first call compiles the four-endpoint variants
+   * (enableBending) and the mesh contact rows into the solve, particle and topology modules, once.
+   *
+   * Candidates: `candidatesPerVertex` (default 8) for each mesh particle and `candidatesPerEdge` (default 1) for each
+   * edge (none with edges 'off'), one pool held past the pairs (more are dropped and counted: readMeshContactCounters). `marginFraction` (default 0.1): the contact margin, a fraction of the pair's
+   * thickness. Every buffer the passes bind stays within 128 MiB (asserted). Refused with fixed storage, islands,
+   * sleep, a collision backend, sensors, a custom solve or contacts module, a mesh particle in a self-collision range,
+   * and over 2²⁴ body slots or 2²⁵ triangles or edges. Steps with alpha above 0.999 are refused.
+   */
+  setMeshContact(meshes: readonly { first: number; count: number; thickness: number; triangles: ArrayLike<number> }[], options: { candidatesPerVertex?: number; candidatesPerEdge?: number; marginFraction?: number; edges?: MeshEdgeMode; pad?: MeshPad } = {}): void {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (!this.particleCapacity) throw new Error('GpuSolver3D: mesh contact needs a particle region (maxParticles)');
+    if (this.fixed) throw new Error('GpuSolver3D: fixed storage budgets no mesh contact: it needs adaptive storage');
+    if (this.islands) throw new Error('GpuSolver3D: mesh contact is refused with islands (island labels read two endpoints a manifold)');
+    if (this.sleepStage) throw new Error('GpuSolver3D: mesh contact is refused with sleep (its kernels read two endpoints a manifold)');
+    if (this.collisionBackend) throw new Error('GpuSolver3D: mesh contact needs the built-in collision (no backend)');
+    if (this.sensorProof || this.nativeSensors) throw new Error('GpuSolver3D: mesh contact is refused with sensors');
+    if (this.collision.ccd || (this.params.ccdMinSpeed ?? 0) > 0) throw new Error('GpuSolver3D: mesh contact is refused with CCD (ccdMinSpeed): an impact and a mesh contact share key bit 30');
+    if (this.solve.custom || this.collision.customContacts) throw new Error('GpuSolver3D: mesh contact needs the built-in solve and contacts modules');
+    if (this.particleBase + this.particleCapacity > 2 ** 24) throw new RangeError('setMeshContact: body slots past 2^24 (a mesh contact holds two corners as f32)');
+    const perVertex = options.candidatesPerVertex ?? 8;
+    if (!(Number.isInteger(perVertex) && perVertex >= 1)) throw new RangeError(`setMeshContact: candidatesPerVertex is a positive integer, not ${perVertex}`);
+    const perEdge = options.candidatesPerEdge ?? 1;
+    if (!(Number.isInteger(perEdge) && perEdge >= 1)) throw new RangeError(`setMeshContact: candidatesPerEdge is a positive integer, not ${perEdge}`);
+    const edgeMode = options.edges ?? this.meshEdgeMode;
+    const pad = options.pad ?? this.meshPad;
+    if (pad !== 'relative' && pad !== 'directional') throw new RangeError(`setMeshContact: pad is 'relative' or 'directional', not ${String(pad)}`);
+    if (edgeMode !== 'hash' && edgeMode !== 'off') throw new RangeError(`setMeshContact: edges is 'hash' or 'off', not ${String(edgeMode)}`);
+    const margin = options.marginFraction ?? 0.1;
+    if (!(margin >= 0 && margin < 1)) throw new RangeError(`setMeshContact: marginFraction is in [0, 1), not ${margin}`);
+    if (this.meshContact && margin !== this.meshMargin) throw new Error('setMeshContact: marginFraction is compiled in; it cannot change');
+    const sorted = [...meshes].sort((x, y) => x.first - y.first);
+    const slots: MeshContactMesh[] = [];
+    let vertices = 0;
+    let triangles = 0;
+    for (const [k, m] of sorted.entries()) {
+      const { first, count, thickness, triangles: t } = m;
+      if (!(Number.isInteger(first) && Number.isInteger(count) && first >= 0 && count > 0 && first + count <= this.particleCapacity)) {
+        throw new RangeError(`setMeshContact: mesh (${first}, ${count}) is not within the ${this.particleCapacity} particle slots`);
+      }
+      if (k > 0 && first < sorted[k - 1].first + sorted[k - 1].count) throw new RangeError(`setMeshContact: meshes (${sorted[k - 1].first}, ${sorted[k - 1].count}) and (${first}, ${count}) overlap`);
+      if (!(thickness > 0 && Number.isFinite(Math.fround(thickness)))) throw new RangeError(`setMeshContact: thickness is finite and above 0, not ${thickness}`);
+      if (t.length % 3 !== 0) throw new RangeError(`setMeshContact: mesh (${first}, ${count}) has ${t.length} triangle indices, not a multiple of 3`);
+      const tri = new Uint32Array(t.length);
+      for (let i = 0; i < t.length; i++) {
+        const v = t[i];
+        if (!(Number.isInteger(v) && v >= first && v < first + count)) throw new RangeError(`setMeshContact: triangle index ${v} is not within mesh (${first}, ${count})`);
+        tri[i] = this.particleBase + v;
+      }
+      for (let i = 0; i < this.selfRanges.length; i += 2) {
+        if (this.particleBase + first < this.selfRanges[i + 1] && this.selfRanges[i] < this.particleBase + first + count) throw new Error('setMeshContact: a mesh particle is in a self-collision range (spheres and mesh contact on the same particles)');
+      }
+      slots.push({ first: this.particleBase + first, count, thickness: Math.fround(thickness), triangles: tri });
+      vertices += count;
+      triangles += t.length / 3;
+    }
+    if (triangles > MESH_INDEX_MASK + 1) throw new RangeError(`setMeshContact: ${triangles} triangles, over 2^25`);
+    const edges = edgeMode === 'off' ? 0 : meshEdges(slots).length;
+    if (edges > MESH_INDEX_MASK + 1) throw new RangeError(`setMeshContact: ${edges} edges, over 2^25`);
+    // Compile once (every text first: a rewrite that misses throws before anything changes)
+    if (!this.meshCode) {
+      this.enableBending();
+      this.meshCode = true;
+      try {
+        const topology = this.topologyCode(true, this.aero, this.tet);
+        const solve = this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true);
+        this.solve.recompile(solve, this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, this.aero, this.damping, this.precision, this.tet, this.tetDamping, true);
+        this.topology.recompile(topology);
+      } catch (error) {
+        this.meshCode = false;
+        throw error;
+      }
+    }
+    const capacity = Math.max(1, perVertex * vertices + perEdge * edges);
+    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin, edgeMode, pad);
+    const old = this.meshContact;
+    this.meshContact = stage;
+    this.meshMargin = margin;
+    this.collision.mesh = stage;
+    old?.destroy();
+    // A manifold and a contact a candidate, past what the narrowphase holds; the pairs buffer holds the candidates
+    this.storage.manifoldArity = 4;
+    this.storage.meshCandidates = capacity;
+    const manifolds = this.manifoldCapacity + capacity;
+    this.allocateContacts(this.contactCapacity + capacity, Math.max(this.pairCapacity, manifolds), manifolds);
+    if (this.manifoldCapacity < manifolds) throw new RangeError(`setMeshContact: ${manifolds} manifolds do not fit a binding of ${this.device.limits.maxStorageBufferBindingSize} bytes`);
+  }
+
+  /** The mesh contact passes' cumulative counts since setMeshContact (a readback), or null without mesh contact. */
+  async readMeshContactCounters(): Promise<MeshContactCounters | null> {
+    return this.meshContact ? this.meshContact.readCounters() : null;
+  }
+
+  /** Whether the solve, particle and topology modules hold mesh contact (setMeshContact). */
+  get meshContactCode(): boolean {
+    return this.meshCode;
+  }
+
   /** Whether the broadphase pairs self-colliding particles (setSelfCollisionRanges with a range, once). */
   get selfCollisionCode(): boolean {
     return this.collision.selfCollision;
@@ -3654,6 +3809,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       if (this.fixed) throw new Error('GpuSolver3D: fixed storage budgets no self-collision ranges: self-collision needs adaptive storage');
       if (this.islands) throw new Error('GpuSolver3D: self-collision is refused with islands (not measured with particle–particle contacts)');
       if (this.sleepStage) throw new Error('GpuSolver3D: self-collision is refused with sleep (not measured with particle–particle contacts)');
+      for (const [a, b] of runs) {
+        if (this.meshContact?.covers(a, b)) throw new Error('setSelfCollisionRanges: a self-collision range holds mesh contact particles (setMeshContact)');
+      }
       this.collision.useSelfCollision();
     }
     // Sorted, overlapping or touching runs merged
@@ -4153,6 +4311,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (!(typeof v === 'number' && v >= 0 && Number.isFinite(Math.fround(v)))) throw new RangeError(`ccdMinSpeed is a finite speed of at least 0 (m/s), not ${v}`);
     if (v === 0) return 0;
     if (this.collisionBackend) throw new Error('ccdMinSpeed: CCD is for the built-in collision shaders, not a collision backend (SDF)');
+    // An impact's key bit (CCD_IMPACT_BIT) is a mesh contact's (MESH_BIT): the solve would take a one-point impact for a mesh row
+    if (this.meshContact) throw new Error('ccdMinSpeed: CCD is refused with mesh contact (setMeshContact): an impact and a mesh contact share key bit 30');
     // c0 = (gap + margin) / (1 − α) for an open contact (wgsl-ccd.ts)
     if (!(this.params.alpha <= 0.999)) throw new RangeError(`ccdMinSpeed needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     this.collision.useCcd();
@@ -4298,6 +4458,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.sensorProof || this.customShaders || this.collisionBackend) throw new Error('Native sensors require built-in standard shaders, outside sensorProof');
     if (this.nativeSensors) return;
+    if (this.meshContact) throw new Error('GpuSolver3D: native sensors are refused with mesh contact (setMeshContact)');
     for (const body of this.bodies) this.assertNativeShape(body.nativeShape);
     const native = this.collision.makeNativeSensorPipelines();
     const solvePipes = this.solve.makeNativeSensorPipelines();
@@ -4767,6 +4928,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (backend === this.collisionBackend) return;
     if (backend && this.bodies.some((b) => b?.capsule)) throw new Error('GpuSolver3D: capsules collide only through the built-in narrowphase; remove them before installing a collision backend');
     if (backend && this.bodies.some((b) => b?.geometry)) throw new Error('GpuSolver3D: static meshes collide only through the built-in geometry path; remove them before installing a collision backend');
+    if (backend && this.meshContact) throw new Error('GpuSolver3D: mesh contact (setMeshContact) needs the built-in collision; no backend');
     // (Fixed storage refuses here, before the backend prepares or the old one goes)
     this.assertBackendSwitchAllowed();
     backend?.prepare(this);
@@ -4803,6 +4965,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // (Checked, and its variants compiled, before anything of this step is written)
     // particleCcd: c0 = (gap + margin) / (1 − α) for an open contact (wgsl-particle-ccd.ts)
     if (this.particleCcd && !(this.params.alpha <= 0.999)) throw new RangeError(`particleCcd needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
+    // Mesh contact: c0 = (gap + margin) / (1 − α) for an open contact (wgsl-mesh-contact.ts)
+    if (this.meshContact && !(this.params.alpha <= 0.999)) throw new RangeError(`mesh contact needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     // deepContacts: its normal row divides by 1 − α (wgsl-deep-contacts.ts)
     if (this.deepContacts && !(this.params.alpha <= 0.999)) throw new RangeError(`deepContacts needs alpha at most 0.999 (its normal row divides by 1 - alpha), not ${this.params.alpha}`);
     this.particleSpeculation = this.speculativeDistance();
@@ -4817,7 +4981,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // The witness is its own narrowphase module: made on the first enable, refused over custom contacts
     if (witnessChanged) this.collision.useBoxWitness(this.params.deepestBoxWitness);
     // An SDF backend writes its own contacts each step; manifold reuse applies to the built-in narrowphase.
-    const reuseManifolds = !witnessChanged && !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !this.sleepStage && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
+    const reuseManifolds = !witnessChanged && !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !this.sleepStage && !this.meshContact && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
     if (this.particleSpeculation !== this.gridSpeculation) this.radiiDirty = true;
     // D2: whether any rigid slot holds a body with mass; every change to one sets radiiDirty
     if (this.skipRigidPrimal && this.radiiDirty) {
@@ -5330,7 +5494,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         out.push({
           a: mu[o],
           b: mu[o + 1],
-          feature: (key & ~(STICK_BIT | SDF_ROLLING_BIT | ((this.sensorProof || this.nativeSensors) && !this.collisionBackend ? STANDARD_SENSOR_BIT : 0) | (this.collisionBackend ? 0 : CCD_IMPACT_BIT))) >>> 0,
+          feature: (key & ~(STICK_BIT | SDF_ROLLING_BIT | ((this.sensorProof || this.nativeSensors) && !this.collisionBackend ? STANDARD_SENSOR_BIT : 0) | (this.collisionBackend || this.meshContact ? 0 : CCD_IMPACT_BIT))) >>> 0,
           stick: (key & STICK_BIT) !== 0,
           rolling: (key & SDF_ROLLING_BIT) !== 0,
           rA: [...cf.subarray(k + K_RA, k + K_RA + 3)],
@@ -5473,8 +5637,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const want = (demand: number, capacity: number, bit: number) =>
       (counters.overflow & bit) !== 0 || demand > GROW_AT * capacity ? Math.max(GROW_TO * demand, 1.25 * capacity) : capacity;
     const contacts = want(demand.contacts, this.contactCapacity, 2);
-    const pairs = want(demand.pairs, this.pairCapacity, 1);
     const manifolds = want(demand.manifolds, this.manifoldCapacity, 4);
+    // Mesh contacts are manifolds without a broadphase pair, and manifolds are capped at the pairs
+    const pairs = this.meshContact ? Math.max(want(demand.pairs, this.pairCapacity, 1), manifolds) : want(demand.pairs, this.pairCapacity, 1);
     if (this.capacityCanGrow(contacts, pairs, manifolds)) {
       this.allocateContacts(contacts, pairs, manifolds);
       this.storageAtLimit = false;
@@ -5602,6 +5767,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     this.solve?.release();
     this.islands?.destroy();
     this.sleepStage?.destroy();
+    this.meshContact?.destroy();
     this.collisionBackend?.destroy();
     this.collisionBackend = null;
     this.guard?.destroy();

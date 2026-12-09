@@ -121,8 +121,8 @@ async function rigidWorld(extra: Partial<WorldOptions>): Promise<string[]> {
 
 /** SHA-256 of each scenario's log joined by newlines, and its length, taken on origin/main at b42e0d5 (and 5241a95, the same). */
 const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
-  adaptive: ['5bc58485d790907fc1913951fbed9dfac215bd7c25f68a8a3a4b85acbd72c0a2', 2671], // until 2026-12-08 (STE-3768, pending colour search): f2bd663f2e226fbde08de8657f825963480e585021034401a6d8bf513c7e228a // until 2026-12-06 (STE-3768, adjacency sort): ff51f63f845be44f5f67979536bda215b467075425d8bdaf7f49d70b87be8080
-  fixed: ['8e9a041702fadb22452dd0337dde02fce468be4b2b64a7f94bb7a3faae680f61', 2656], // until 2026-12-08 (STE-3768, pending colour search): 61cacbb446b1fbd35c35d47aac73086bf87a1882d2733f1644bf207217763309 // until 2026-12-06 (STE-3768, adjacency sort): 24dd4b8dee0d217fca3149ba5cfe7770bda4763d99459b1dcee3deab0d7c33e4
+  adaptive: ['aedc3e4113acad72ffe14fd8d7e9042e3ad6d35edf71237f4317932f88b322bf', 2675], // until 2026-12-08 (STE-3773, moving support default): 5bc58485d790907fc1913951fbed9dfac215bd7c25f68a8a3a4b85acbd72c0a2, 2671 // until 2026-12-08 (STE-3768, pending colour search): f2bd663f2e226fbde08de8657f825963480e585021034401a6d8bf513c7e228a // until 2026-12-06 (STE-3768, adjacency sort): ff51f63f845be44f5f67979536bda215b467075425d8bdaf7f49d70b87be8080
+  fixed: ['09dced1e6887af26ef76c2c683728e5b8b34082f840ab1ab92ef4206076668bf', 2658], // until 2026-12-08 (STE-3773, moving support default): 8e9a041702fadb22452dd0337dde02fce468be4b2b64a7f94bb7a3faae680f61, 2656 // until 2026-12-08 (STE-3768, pending colour search): 61cacbb446b1fbd35c35d47aac73086bf87a1882d2733f1644bf207217763309 // until 2026-12-06 (STE-3768, adjacency sort): 24dd4b8dee0d217fca3149ba5cfe7770bda4763d99459b1dcee3deab0d7c33e4
 };
 
 /**
@@ -131,8 +131,8 @@ const MAIN_FINGERPRINTS: Record<string, [string, number]> = {
  * equals the origin/main baseline above, asserted beside these. Recorded on the STE-3695 branch.
  */
 const GUARDED_FINGERPRINTS: Record<string, [string, number]> = {
-  adaptive: ['f005dec41de7d4af180041504051de2b7b5616b6e90b78bb9eaa6aad671be490', 2766], // until 2026-12-08 (STE-3768, pending colour search): 93e3e82bc9954ed497d21b4a0ad2acb13970b83202c038f1d21481b8a09eead6 // until 2026-12-06 (STE-3768, adjacency sort): 65b3a0d033ce7d5341c5753c3f6d3ab237649465f8e23754acde0389db28afcc
-  fixed: ['7af662c823629bef5082888515dadd29885c79e672b6f2aa33f81cc237339a05', 2681], // until 2026-12-08 (STE-3768, pending colour search): c54d9a11e6ff9a921e102cc2c0baada916f2b0350b47809aadb637102e8b2120 // until 2026-12-06 (STE-3768, adjacency sort): b6eead95c53fc92645f331bcadd1f8a89bb61b432b6b6a739c056b3525ee74b9
+  adaptive: ['fbfcf9d5d0b94f7dcfddadc8956aa3475d2fab96d4b70bf11c9e78d2f5ed4e71', 2770], // until 2026-12-08 (STE-3773, moving support default): f005dec41de7d4af180041504051de2b7b5616b6e90b78bb9eaa6aad671be490, 2766 // until 2026-12-08 (STE-3768, pending colour search): 93e3e82bc9954ed497d21b4a0ad2acb13970b83202c038f1d21481b8a09eead6 // until 2026-12-06 (STE-3768, adjacency sort): 65b3a0d033ce7d5341c5753c3f6d3ab237649465f8e23754acde0389db28afcc
+  fixed: ['a4feaddc77d4ab0644d8087490d840d8fb669ee3f1cd35f8cb4490599ddabcab', 2683], // until 2026-12-08 (STE-3773, moving support default): 7af662c823629bef5082888515dadd29885c79e672b6f2aa33f81cc237339a05, 2681 // until 2026-12-08 (STE-3768, pending colour search): c54d9a11e6ff9a921e102cc2c0baada916f2b0350b47809aadb637102e8b2120 // until 2026-12-06 (STE-3768, adjacency sort): b6eead95c53fc92645f331bcadd1f8a89bb61b432b6b6a739c056b3525ee74b9
 };
 
 /**
@@ -143,9 +143,9 @@ const GUARDED_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
-  adaptive: ['7847072f2d60922966c862a67831584d912a15950e1c9bce13b282aaa3659e32', 2766], // until 2026-12-08 (STE-3768, pending colour search): a8bed55257216d6fb5630b186e64e5fca634f00d6cd7adcbcb419caeb750031a // until 2026-12-06 (STE-3768, adjacency sort): cc57a354a1cfd4a7c24b5d8cc09d92ad3dde1074d8f9cf932bfae66b8cb0ff32
-  fixed: ['3287c5da7a6c247f9be43823b456f81f474bfc8ef16f3da18ee93b5af2484eac', 2681], // until 2026-12-08 (STE-3768, pending colour search): 0320bea67f37e6c6664b976477bc88e5cea8f7e4afd67363bd30370c1852ffa4 // until 2026-12-06 (STE-3768, adjacency sort): 19c3d0b1f96d57a483da943ebc480aab250d912f1468dcf4a853b7294660f620
-  particles: ['dfbed24bf890943e8c30c42eea656ecbd1e42c36efa75b1e63eb75f3ef44647d', 7399], // until 2026-12-08 (STE-3768, pending colour search): 7a5f9a63128fd949b969cbdc5d21043819cf20fa0a3b96a1c27c1cddc50ea578 // until 2026-12-06 (STE-3768, adjacency sort): d5916b73f9984efd286a99a3a6d32a3bb67ea93f660bcedb9c6b693966dea607
+  adaptive: ['81f1d50f7b5fd729d4ea55caf9103ed6f1422ab7af10fc9d890475c85c58dc79', 2770], // until 2026-12-08 (STE-3773, moving support default): 7847072f2d60922966c862a67831584d912a15950e1c9bce13b282aaa3659e32, 2766 // until 2026-12-08 (STE-3768, pending colour search): a8bed55257216d6fb5630b186e64e5fca634f00d6cd7adcbcb419caeb750031a // until 2026-12-06 (STE-3768, adjacency sort): cc57a354a1cfd4a7c24b5d8cc09d92ad3dde1074d8f9cf932bfae66b8cb0ff32
+  fixed: ['520e2cf55e5e4db46d68f140a8f7b701248fbb51319d53ab57e30b2fccf013f3', 2683], // until 2026-12-08 (STE-3773, moving support default): 3287c5da7a6c247f9be43823b456f81f474bfc8ef16f3da18ee93b5af2484eac, 2681 // until 2026-12-08 (STE-3768, pending colour search): 0320bea67f37e6c6664b976477bc88e5cea8f7e4afd67363bd30370c1852ffa4 // until 2026-12-06 (STE-3768, adjacency sort): 19c3d0b1f96d57a483da943ebc480aab250d912f1468dcf4a853b7294660f620
+  particles: ['06dc07be6521c85bfab0051250b4931fe6cc45304a29192bbb94885d90aae351', 7403], // until 2026-12-08 (STE-3773, moving support default): dfbed24bf890943e8c30c42eea656ecbd1e42c36efa75b1e63eb75f3ef44647d, 7399 // until 2026-12-08 (STE-3768, pending colour search): 7a5f9a63128fd949b969cbdc5d21043819cf20fa0a3b96a1c27c1cddc50ea578 // until 2026-12-06 (STE-3768, adjacency sort): d5916b73f9984efd286a99a3a6d32a3bb67ea93f660bcedb9c6b693966dea607
 };
 
 /**
@@ -156,9 +156,9 @@ const DEFAULT_FINGERPRINTS: Record<string, [string, number]> = {
  */
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
-  adaptive: ['985df36963ba62b213b1214f3123d77f2f9e496e05f4cdf1279d3a5efb0870ca', 2795], // until 2026-12-08 (STE-3768, pending colour search): ffbdd1711017df79790fc40ee12bf3b9496f04b4676bb602d14c20677146575d // until 2026-12-06 (STE-3768, adjacency sort): f1f0998af5b4983268e91f98030c8cea1dd6b86f87ee2b848ad7017df57fea7c
-  fixed: ['3287c5da7a6c247f9be43823b456f81f474bfc8ef16f3da18ee93b5af2484eac', 2681], // until 2026-12-08 (STE-3768, pending colour search): 0320bea67f37e6c6664b976477bc88e5cea8f7e4afd67363bd30370c1852ffa4 // until 2026-12-06 (STE-3768, adjacency sort): 19c3d0b1f96d57a483da943ebc480aab250d912f1468dcf4a853b7294660f620
-  particles: ['2c930f12c0c4858c5d1e2bdcae8d26a3e572f916bfebbebef27b75018fbbf104', 7443], // until 2026-12-08 (STE-3768, pending colour search): bd46ad506daa28c419cfc22aeecd38e28d96198b8290c1ee8223e0e2167069c8 // until 2026-12-06 (STE-3768, adjacency sort): e08f955805ba6671cbb288435ff07a210dc28df469ef50d7e14308b30a987365
+  adaptive: ['881113db7224b7ac5ed212cf56447680fd22df218925df8cf8e2fb8670d82dfb', 2799], // until 2026-12-08 (STE-3773, moving support default): 985df36963ba62b213b1214f3123d77f2f9e496e05f4cdf1279d3a5efb0870ca, 2795 // until 2026-12-08 (STE-3768, pending colour search): ffbdd1711017df79790fc40ee12bf3b9496f04b4676bb602d14c20677146575d // until 2026-12-06 (STE-3768, adjacency sort): f1f0998af5b4983268e91f98030c8cea1dd6b86f87ee2b848ad7017df57fea7c
+  fixed: ['520e2cf55e5e4db46d68f140a8f7b701248fbb51319d53ab57e30b2fccf013f3', 2683], // until 2026-12-08 (STE-3773, moving support default): 3287c5da7a6c247f9be43823b456f81f474bfc8ef16f3da18ee93b5af2484eac, 2681 // until 2026-12-08 (STE-3768, pending colour search): 0320bea67f37e6c6664b976477bc88e5cea8f7e4afd67363bd30370c1852ffa4 // until 2026-12-06 (STE-3768, adjacency sort): 19c3d0b1f96d57a483da943ebc480aab250d912f1468dcf4a853b7294660f620
+  particles: ['b6e4c87935d6bc37a3e6076276a30ad035f7dd4bbc16cd075e48a89731e6b55f', 7447], // until 2026-12-08 (STE-3773, moving support default): 2c930f12c0c4858c5d1e2bdcae8d26a3e572f916bfebbebef27b75018fbbf104, 7443 // until 2026-12-08 (STE-3768, pending colour search): bd46ad506daa28c419cfc22aeecd38e28d96198b8290c1ee8223e0e2167069c8 // until 2026-12-06 (STE-3768, adjacency sort): e08f955805ba6671cbb288435ff07a210dc28df469ef50d7e14308b30a987365
 };
 
 test('a World without particles or targets makes, writes, compiles and dispatches what origin/main did', async () => {
@@ -367,12 +367,12 @@ test('a World with particles and targets but no pins makes, writes and dispatche
   assert.deepEqual(await particleWorld(false, OPT_OUT), log, 'deterministic');
   assert.equal(log.filter((l) => l === 'module <targets>').length, 1);
   // Taken on origin/main at 46a00a8 with the same scenario
-  assert.deepEqual([sha(log.join('\n')), log.length], ['389fa04dd725262b06eb22bfa67c2e01fdf99f6b1322fc5b401f54cfb33c426e', 7244]); // until 2026-12-08 (STE-3768, pending colour search): 01eeb592a8a9067830629bdc0bb8cf3e97eda6ccf913cfe0856070c5b4b905d3 // until 2026-12-06 (STE-3768, adjacency sort): 14ac37f6dfb17bbea795e84a867e552c85d07979cabc204fe146fbf00dc435fa
+  assert.deepEqual([sha(log.join('\n')), log.length], ['a851bc9aad0818fa78ba082521f8ff915645ac8e1680bee057010184f7ce2769', 7248]); // until 2026-12-08 (STE-3773, moving support default): 389fa04dd725262b06eb22bfa67c2e01fdf99f6b1322fc5b401f54cfb33c426e, 7244 // until 2026-12-08 (STE-3768, pending colour search): 01eeb592a8a9067830629bdc0bb8cf3e97eda6ccf913cfe0856070c5b4b905d3 // until 2026-12-06 (STE-3768, adjacency sort): 14ac37f6dfb17bbea795e84a867e552c85d07979cabc204fe146fbf00dc435fa
   // 2026-12-03, STE-3695: the default World's log now includes the contact overflow guard; without
   // it (above) it still equals the origin/main baseline. Recorded on the STE-3695 branch.
   const guarded = await particleWorld(undefined, { ...OPT_OUT, ...HOLD });
   assert.deepEqual(await particleWorld(undefined, { ...OPT_OUT, ...HOLD }), guarded, 'guarded: deterministic');
-  assert.deepEqual([sha(guarded.join('\n')), guarded.length], ['990f90eb4834a2493c5201be50292ea6cd8bc0062202a44b2f5d9218e75e9f12', 7399]); // until 2026-12-08 (STE-3768, pending colour search): 7fdeda0357b92e8afa66be6e6437c81a3961ea9c05f70d66a834bed4a6a63012 // until 2026-12-06 (STE-3768, adjacency sort): e12e28d57b97a1dc0eff23f99d58280462215f0d3e49cfbbff00d6a8eb4448c9
+  assert.deepEqual([sha(guarded.join('\n')), guarded.length], ['59414651115f8adf886cbee5c381cad7d810f69a681c557d91f512a45f226f82', 7403]); // until 2026-12-08 (STE-3773, moving support default): 990f90eb4834a2493c5201be50292ea6cd8bc0062202a44b2f5d9218e75e9f12, 7399 // until 2026-12-08 (STE-3768, pending colour search): 7fdeda0357b92e8afa66be6e6437c81a3961ea9c05f70d66a834bed4a6a63012 // until 2026-12-06 (STE-3768, adjacency sort): e12e28d57b97a1dc0eff23f99d58280462215f0d3e49cfbbff00d6a8eb4448c9
   // With the update guard too (DEFAULT_FINGERPRINTS above), under the rewinding guard's opt-out
   const held = await particleWorld(undefined, HOLD);
   assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS.particles);

@@ -10,7 +10,7 @@
 // (docs/FINDINGS.md "f32 position precision away from the origin"). Public API only.
 
 import * as THREE from 'three/webgpu';
-import type { Body, Cloth, SkeletonBinding, Vec3, World } from '../src/lib/index.ts';
+import type { Body, Cloth, SkeletonBinding, Vec3, World } from 'three-avbd';
 import {
   BONES, CAPE, CAPE_PARTICLES, capeAt, capeLocal, collarSkin, contactDistanceFor, crowdLayout, type CrowdLayout,
   EXTRA_BODIES, type Gait, type GaitName, GAITS, makeSkeleton, type Path, poseSkeleton, PROPS, PROXIES, PROXY_FRICTION, START, WALL,

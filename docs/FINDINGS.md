@@ -2,6 +2,486 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-09 — The fold's vertices sit in the face's plane because their own edge–edge rows push them in: against every V1 vertex's vertex–triangle row, the edge–edge rows between its fan edges and that face's edges press back at 0.38 to 2.19 times its force. The two rows disagree on the side. 1013's lost row is detection at an end (D1) (STE-3691, measurement only, the fold's last diagnosis round)
+
+Source: branch `ste-3691-fold-last` from `main` at `d725593`. The predictions were committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §19, `a2ad3e3`), and the results are in §19.1. Headless Dawn on the
+M4 Max only (Apple · metal-3, macOS 26.6.2). Nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured. `scripts/self-contact-diagnose.ts --parts fold --fold-to 2 --pad directional` (3-layer scene,
+τ 4 mm) now does three more things:
+- It tests sides against each step's own plane.
+- For each V1 vertex, it sums every other row's push along its row's normal (mesh rows, and the particles' rows
+  against the sphere and the ground). The weights are the primal's.
+- For an event with no row held, it replays the candidate test and the row filter for each loaded edge–edge row
+  that the fastest particle lost, with the pool's dropped count.
+
+Results:
+- The same 46 events as §17.1. All 42 vertex-through-face events are V1, from 8 vertices.
+- **The squeeze:** 6 of the 8 vertices are at 0.5 or more of their row's push (P1, as written).
+  - The rows that squeeze are the vertex's own edge–edge rows against the same face's edges, at 0.38 to 2.19 times
+    the row's push (0.87 to 2.19 at 7 of 8).
+  - Other faces, the sphere and the ground add almost nothing.
+  - The predicted mechanism (a face above and below in the stack) missed.
+- **1013:** its edge–edge row's closest point reached an end (t = 0) at k − 1, so detection skipped the pair (D1, as
+  predicted). Not the pad (0.30 mm apart), the filter, the cap or a key.
+  - The vertex–triangle row meant to take over held λ 0, and the particle moved 9.03 mm.
+
+What it means:
+- **The fold's crossings are rows that disagree on the side.** The vertex–triangle row keeps the side the vertex came
+  from, while the edge–edge rows of the same contact take the side the geometry shows once the vertex is a few
+  hundredths of a mm through. Their pushes cancel, so the vertex stays in the plane and then passes.
+  - This also accounts for §17.1's penalty that hardly ramps (the rows cancel) and §18.1's α result (α changes
+    neither row's side).
+- **Proposed, not built:** an opt-in where an edge–edge row defers to a vertex–triangle row (none between v's edges
+  and T's while v holds an interior row against T). It would be measured on §15's fixed metrics.
+  - It covers 38 of 42 V1 events.
+  - It does not cover 1013's handoff at an end (3 of 46 events).
+
+## 2026-12-09 — A lower α for mesh rows does not keep a vertex off a face: every lower α crosses more (0.9: 441 at 2 s, 0.5 blows up, 0: 124, against 49), and at α 0 the vertex still sits in the plane. The 3 crossings with no row held are one rare snap of one trajectory, not §16's order (STE-3691, measurement only, no default changed)
+
+Source: branch `ste-3691-alpha-mesh` from `main` at `57a52ad`. Predictions were committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §18, `ff79052`), and the results are in §18.1. Headless Dawn on the M4
+Max only (Apple · metal-3, macOS 26.6.2). Other load showed in ioreg (54 to 90% GPU utilization), so GPU ms are
+compared only within one job. Nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured:
+- **The hook.** `GpuSolver3D.meshAlpha` (`@internal`, measurement only, `null` compiles the default's text, asserted)
+  reads mesh rows' stabilization at its own α. The warm start keeps the step's α.
+- **The α arms.** The 3-layer scene, τ 4 mm, `pad: 'directional'`. `scripts/self-contact-diagnose.ts --parts fold
+  --fold-to 2` and `scripts/self-contact-measure.ts --parts layers` (new: the cloth's kinetic energy and fastest
+  particle; `--layers-to`), for α none, 0.99, 0.9, 0.5 and 0.
+- **C.** The fold trace five times without §16's sort key, in a scratch worktree, not committed.
+
+Results:
+- **Crossings at 2 s** (none 49): 0.9 441, 0.5 1.5 M, 0 124. At 0.9, 1,012 at 4 s.
+- **Energy, 1.5 to 2 s** (none 1.8e-4 J): 0.9 5.6e-2, 0.5 906 (finite, the fastest particle at 979 m/s), 0 5.6e-5.
+- **V1 vertices to 2 s** (none 8): 0.9 11, 0.5 16, 0 8. At α 0 the V1 vertices still end at −3.95 to −3.99 mm (about
+  −τ), with penalties of 307 to 2,869, and the row starts pointing through (V2, 18 events).
+- **The fixed rule:** no value wins, so nothing is proposed.
+- **Correction to 2026-12-09's "row lets it stay in the plane" entry.** Its 12 "slide-over" events are V1: each vertex
+  was within 0.03 mm of the face's own plane and crossed it, which a side test against last step's normal missed. So
+  all 42 events are V1, 8 vertices.
+- **The 3 crossings with no row held.** None of the five runs without §16's key had one. Neither did the α-0.99
+  arm, which differs from `main` only in round-off. That leaves one of seven traced trajectories with the snap.
+  - Particle 1013 lost a loaded edge–edge row (λ −26.6) while its vertex–triangle row (λ −26.7) went to 0, and it
+    moved 9.03 mm in one step (the scene's p99 that step: 0.30 mm).
+
+What it means:
+- **α is not the cause.** §17.1's reading (stabilization at 1% a step) is refuted: with α 0 the row asks for the whole
+  depth and the vertex still stays in the plane. A lower α adds energy (0.9, 0.5) or side flips (0) instead. The next
+  candidate, not measured, is **conflicting rows**: a vertex between two faces of the stack, each row pushing it
+  towards the other.
+- **§16's order exposes nothing systematic.** A deterministic run either always or never shows a rare snap. Event
+  counts over seven trajectories of the same scene range from 38 to 56. Why the loaded edge–edge row was not re-made
+  is not measured.
+
+## 2026-12-09 — A vertex goes through a face whose row it holds because the row lets it stay in the plane: 6 vertices sit within 0.05 mm of the face, τ deep, their rows persistent, right-sided and interior with penalties of 241 to 552 that hardly ramp; side, boundary normal and the other endpoint are refuted. Two more pass under a face that slides over them (STE-3691, diagnosis only, no library change)
+
+Source: branch `ste-3691-vt-row-diagnosis` from `main` at `6bb5be6`; hypotheses V1 to V4 committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §17, `413fa07`), results in §17.1. Headless Dawn on the M4 Max only
+(Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured: `scripts/self-contact-diagnose.ts --parts fold --fold-to 2 --pad directional` (the 3-layer
+scene, τ 4 mm), whose fold trace now also breaks each vertex-through-face event with a row held into V4 (the other
+endpoint went through), V2 (the row pointed through), V3 (a boundary row), V1 (otherwise), with each row's normal,
+weights, λ and penalty at the crossing step and a step before. Twice with `'directional'` (identical), once with
+`'relative'`.
+
+Results (`'directional'`, to 2 s):
+- 46 crossing events, 43 through a row held, 3 with none (a different trajectory from §15.1's 51 and 0, since the
+  sort key fix).
+- Of the 42 vertex-through-face events with a row held: **V1 30 (6 vertices)**, V2 0, V3 0, V4 0, and 12 (2 vertices)
+  where no end changed side.
+- V1's vertices: 0.0006 to 0.048 mm past the face at k − 1 and at k, depth about −τ; their rows interior, on the
+  kept side, present a step before; penalty 241 to 552, +0.1 to +4 over the step; λ −0.76 to −9.9.
+
+What it means:
+- **The fold's remaining crossings are vertices held in the face's plane**, not pushed out to τ, by rows that are
+  right in side and normal. With a penalty that hardly ramps, the dual sees 0.003 to 0.04 mm of error, not 4 mm: the
+  reading (not tested) is AVBD's stabilization, which removes (1 − α) = 1% of a standing depth a step. The next
+  measurement is the same trace with a lower α for mesh rows.
+- **The other two** are a face sliding over a vertex already past its plane: an edge–edge pair the rows did not hold.
+
+## 2026-12-09 — Edge–edge self-contact runs now repeat bit for bit: two of a particle's edge–edge rows tied in the adjacency sort, so the solve summed them in atomic order; the four-word mesh key fixes it with no cost and no change to vertex–triangle-only or no-self-contact runs (STE-3691, mesh contact only, default unchanged)
+
+Source: branch `ste-3691-adj-key` from `main` at `7a6b717`; cause and predictions H1 to H4 committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §16, `b07da2f`), results in §16.1. Headless Dawn on the M4 Max only
+(Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured: one session under the GPU quiet lock (2026-12-09 10:03 to 10:15 UTC), the build before the fix
+(`eb48324`) and after (`7247e0d`): `scripts/self-contact-diagnose.ts --parts repeat` (the 3-layer scene to 0.5 s,
+twice for each of no self-contact, vertex–triangle only and edge–edge; a hash of each run's positions, new) and
+`scripts/self-contact-measure.ts --parts layers --edges hash`.
+
+Results:
+- **Before:** edge–edge runs 7.0 cm apart (8,647 of 8,649 coordinates); no self-contact and vertex–triangle only
+  bitwise equal, as FINDINGS 2026-12-09 found.
+- **After:** edge–edge runs bitwise equal; no self-contact and vertex–triangle only the same hashes as before.
+- **Cost:** 3-layer 14.641 ms a step before and after (p50).
+
+What it means:
+- **The cause was the sort key** (`adjKey`: the other body and the contact key). A mesh contact's key names its
+  first edge only, and for any particle but `a₀` the other body is `a₀`, so rows `(e, f)` and `(e, f′)` tied. With
+  `b₀` and `b₁` in the key, a particle's rows sort the same every run.
+- **Measurements of edge–edge runs before this** each came from one run that would not repeat: their spreads stand,
+  and from here two runs of one build agree.
+
+## 2026-12-09 — A pad for when one side stops dead lists every pair the fold crossed at, yet 52 to 57 crossings remain at 2 s (from 192), each through a row it held: the fold's problem is now the vertex–triangle row, not detection. Neither form reached ≤ 30 (G3 missed); the own-speed form costs +5.7 ms a step on the 10K cloth, the directional one +1.1 ms (STE-3691, opt-in `pad`, default unchanged)
+
+Source: branch `ste-3691-fold-fix` from `main` at `7a6b717`; predictions G1 to G7 and the lead's G8 committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §15, `34edb4d`, `2aaa0d1`), results in §15.1. Headless Dawn on the
+M4 Max only (Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured: one session under the GPU quiet lock (2026-12-09 09:30 to 09:50 UTC), the pads one after
+another. `scripts/self-contact-measure.ts --parts cost,big,layers,twist --edges hash --pad <pad>` and
+`scripts/self-contact-diagnose.ts --parts fold --pad <pad>` (§13's trace and classification; each event once), to
+0.5 s as G8 was stated and then to 2 s, the window the crossings are counted at. Both scripts take the new `--pad`.
+
+Results (`'relative'`, the default → `'speed'`, `'directional'`):
+- **3-layer crossings:** 192 → 57, 52 at 2 s; 192 → 131, 84 at 4 s, growing while the sphere turns.
+- **Missed or held** (to 2 s): no row held at the crossing step 126 → 0, 0; a row held 15 → 56, 51; of those, a
+  vertex through a face with its vertex–triangle row 12 → 50, 49.
+- **Cost:** 3-layer 14.62 → 17.42, 16.19 ms a step; 10K hanging cloth 8.44 → 14.13, 9.57 ms (vertex–triangle
+  candidates over its run 21 K → 5.35 M, 70 K); 100K flat cloth 22.98 → 22.89, 22.99; none dropped anywhere.
+- **Twist:** 29 → 5, 8 at 12 s; 82 → 99, 60 at 18 s.
+
+What it means:
+- **The fold is no longer a detection miss.** The own-travel pad lists what the relative pad missed (§13.1's F1 and
+  F2, the stopped hem); what crosses now does so through a vertex–triangle row it held. Row strength (or that row's
+  side or normal) is the next question; not measured here.
+- **`'directional'` is the better form** on every count measured: fewer crossings and a fifth of `'speed'`'s added
+  10K cost, because it leaves out a moving sheet's own neighbours across its plane. Neither is a default candidate as
+  is: G3 missed, and the change stops at a draft PR (the lead's rule: no tuning past the fixed metrics).
+- **Shipped as an opt-in** (the lead's decision): `pad: 'directional'`, G3 still a miss; `'relative'` the default.
+  `'speed'` is not offered; its code is recoverable from `f3d398f`.
+
+## 2026-12-09 — The capped edge hash cell does not pay: the cell shrinks 55.6 → 43.7 mm and the edges tested per edge 318 → 203, but meshEdgeHash takes 3.67 ms against 3.74, the long-edge pass adds 1.05 ms, and a step is slower (10K 8.43 → 8.55 ms, 100K 23.06 → 24.92). The same pairs are listed. E1 and E2 held; E3 to E5 and E6's ms missed. The code is not kept (STE-3691, measurement only, no library change)
+
+Source: branch `ste-3691-edge-cell` from `main` at `9017161`; predictions E1 to E6 committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §14, `ff61d25`), results in §14.1. The opt-in, its tests and the
+scripts' arm were measured at `39e3255` and removed after (only this record merged); recover them from that commit. Headless Dawn on the M4 Max only
+(Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured: one session under the GPU quiet lock (2026-12-09 09:00 UTC), each arm beside the default.
+`scripts/self-contact-diagnose.ts --parts passes --edge-cell longest|capped` (§13's replay of the mesh passes from the
+10K hanging cloth at 1 s, 200 times, p50) and `scripts/self-contact-measure.ts --parts cost,big,layers,twist --edges
+hash,capped` (both scripts' arm at `39e3255`). The candidate equality was asserted in that commit's
+`tests-gpu/mesh-contact.gpu.test.ts`.
+
+Results:
+- **Same pairs** (E1, asserted): equal edge–edge and vertex–triangle counts at five seeds of two 7 × 7 sheets with 0, 3
+  and 6 long edges (the last over the room of 3: the fallback).
+- **Replay** (E3): cell 55.64 → 43.71 mm (twice the mean edge 27.66 mm, 4 long edges, room 302); 651 → 1,060 cells
+  occupied; edges tested per edge 318.5 → 203.2; meshEdgeHash 3.736 → 3.670 ms p50; meshEdgeLong under 65.5 µs;
+  meshEdgeLongPairs 1.049 ms; the edge–edge passes 3.87 → 4.85 ms.
+- **A step** (E4, E5): 10K hanging cloth 8.428 → 8.546 ms p50 over 3 runs; 100K flat cloth 23.056 → 24.917 ms, with
+  nothing listed and no long edge.
+- **Crossings and time** (E6): 3-layer 192 and 196 at 2 s, 13.88 → 15.66 ms a step; twist 25 and 33 at 12 s, 116 and
+  61 at 18 s, 14.44 → 15.45 ms.
+
+What it means:
+- **meshEdgeHash's time is not its tests.** C2/C3 of FINDINGS 2026-12-09 held (the cell was set by the longest
+  edges), but taking a third of the tests away took 2% of the time. What does set it is not found.
+- **The long-edge pass cannot use the GPU** as built: a workgroup per long edge, 4 of them, each sweeping all 30,200
+  edges.
+- **Not kept:** nothing listed or crossed changes, and every step measured is slower. The lead merged this record
+  and dropped the code. Open: what sets meshEdgeHash's cost (§14.1).
+
+## 2026-12-09 — Why edge–edge rows let the fold cross: the stack's hem lands on the ground and stops inside one step while the sheets above close 8.5 mm in it, against a 1.4 mm pad taken from a relative speed of about 0; pairs at an endpoint are skipped as well. The side flip is refuted. Of the edge–edge cost, 97% is meshEdgeHash, whose cell 16 stretched edges set. Edge–edge rows also make runs differ (STE-3691, measurement only, no library change)
+
+Source: branch `ste-3691-fold-diagnosis` from `main` at `ae329b4`; `scripts/self-contact-diagnose.ts` (new). Headless
+Dawn on the M4 Max only (Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+Hypotheses F1 to F5 and C1 to C4 were committed first ([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §13, `84c9f43`);
+§13.1 holds each held or missed, §13.2 the proposals.
+
+How it was measured:
+- **Fold.** The 3-layer scene of FINDINGS 2026-12-09 (τ 4 mm, edge–edge 'hash'), stepped one step at a time to 0.5 s,
+  reading every position, velocity and mesh contact row after each step. For each edge through a triangle new at step
+  k, its mutual partner (an edge of the triangle, sharing no particle, through a triangle beside the first edge) is
+  taken at the end of k − 1: the closest points, the distance, the cross normal, the pad the candidate test used, the
+  fastest endpoint's own travel, the lowest endpoint's height; and the rows held for the pair in steps k − 1 to k + 2.
+  Each pair is counted once. Two runs (08:30 and 08:34 UTC).
+- **Twist.** `examples/nedo-twist-scene.ts`, τ 4 mm, the same trace from 6 to 12.5 s.
+- **Repeat.** The 3-layer scene twice to 0.5 s each with no self-contact, vertex–triangle rows only, and both.
+- **Passes.** The 10K hanging cloth (τ 4 mm, edge–edge), stepped 1 s; then meshTravel, meshCandidates and the six
+  edge–edge passes replayed from that state, each in its own compute pass with timestamps, 200 times (p50); the
+  longest edge, the hash cell and the edges each edge tests (on the CPU, from the same positions).
+
+Results:
+- **Fold, run 2** (run 1 within a few of each): 115 crossing edge pairs and 23 vertices through faces, all in steps 95
+  to 99 (0.317 to 0.33 s). F1, gap over the pad, no row: 65. F2, a closest point at an endpoint, no row: 49 (no
+  vertex–triangle row of the endpoint either in 46). F5, a right row crossed anyway: 1. F3, a row pointing through:
+  0, and no cross normal changed sign. 78 of the missed pairs (78 in run 1 too) are listed one or two steps later, already crossed, and
+  kept crossed (F4).
+- **Where and how fast.** The pairs' lowest endpoint is 0.4 mm above the ground (median; 10th to 90th percentile −1.7
+  to +1.4 mm, the particles' radius 2 mm). In the crossing step the closest points close 8.5 mm (p50; 10.8 most),
+  about the fall's 3 m/s × dt; the pad was 1.4 mm (p50, 3.6 most); the endpoints' speed had changed 0.15 m/s (p50)
+  over the step before. The lower sheet's hem stops on the ground inside the step; the sheets above it fell with it,
+  so their relative speed, and the pad, was near 0.
+- **What would have listed them.** Against each missed pair's gap at k − 1: the relative pad 5 of 114; the fastest
+  endpoint's own travel (`max |v| · dt`, p50 11.7 mm) 107; twice it 113 (counting the endpoint pairs as listed).
+- **Twist** (6 to 12.5 s, run 2): F1 6, F2 6, F5 0, F3 0, vertices through faces 20, in bursts. Its pairs close
+  8.5 mm (p50) in a step whose speeds give 0.15 to 0.3 mm of pad and changed 0.008 m/s over the step before: what
+  moves them in that step is not in the velocities, and not found.
+- **Repeat.** No self-contact and vertex–triangle only: bitwise equal. With edge–edge rows: 5.5 cm (run 1) and 6.5 cm
+  (run 2) apart at 0.5 s, every coordinate different.
+- **Passes** (10K cloth at 1 s): meshEdgeHash 3.87 ms p50 (p95 5.11), meshHashScan 0.13, the other four under the
+  timestamps' 65.5 µs step: 4.00 ms for the six (the in-step difference was 4.47). meshCandidates, S1's
+  vertex–triangle pass, 1.84 ms. The longest edge 39.6 mm (16 over 24 mm; p50 12.3, p99 18.3), the cell 55.6 mm
+  (+4 mm τ, +2 × 6.0 mm travel), 651 cells occupied, 318 edges tested per edge.
+
+What it means:
+- **The fold is a detection miss at an impact, not a weak or wrong row.** The candidate pad assumes the pair keeps
+  last step's relative velocity; a sheet stopped by the ground breaks that for the sheets falling onto it. The
+  endpoint rule (D3: a vertex–triangle row holds an endpoint) fails at the hem, where the vertex is outside the
+  triangles beside the edge. A miss is then permanent: the pair is found crossed and its side kept.
+- **The twist's B-above-A gap is not attributed to B.** B differs from itself run to run, and the twist's misses
+  have the fold's signatures, from motion no velocity shows.
+- **Edge–edge rows break bitwise repeatability**, which no self-contact and vertex–triangle rows keep. Not found why.
+- **The edge–edge cost is one pass and one number:** the cell, set by the longest of 30,200 edges.
+
+## 2026-12-09 — Edge–edge self-contact (S2): the wrung sheet has no crossing to 6 s and 48 to 121 at 18 s, against 3,946 with vertex–triangle rows alone; the 3-layer stack still ends with 184 to 214 at 2 s (326 without edges), most of them two edges through each other. D2 goes to the edge hash: 8.39 ms a step on the 10K cloth against the grid's 39.68. Q1, Q2, Q4, Q6 and Q7 missed (STE-3691 S2, opt-in, default unchanged)
+
+Source: branch `ste-3691-ee-contact` (from `main` at `62623ae`, S1 squash-merged). Headless Dawn on the M4 Max only
+(Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080. Predictions and the bake-off's
+metrics: [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §11, committed before any S2 code (`2b55bc1`); its §12 holds
+the table of predictions held and missed.
+
+How it was measured:
+- `scripts/self-contact-measure.ts --edges off,grid,hash --runs 3` (all parts, run 2026-12-09 07:52 to 08:02 UTC on
+  the bake-off build, `835dd79`), then `--parts layers,twist --edges grid,hash,grid,hash` and `--parts classify
+  --edges hash` (08:05 to 08:12 UTC, with `7e4b817`'s change, which only refuses CCD with mesh contact and keeps bit
+  30 in `readContactList`; the first run's row counts read 0 without it). `off` is S1's vertex–triangle rows alone;
+  `grid` and `hash` add edge–edge rows by D2's options A and B. The scenes are S1's (FINDINGS 2026-12-08), τ 4 mm and
+  2 mm particles unless stated. The 100K cloth's storage is 4 a body (16 left no room under the 128 MiB binding for the
+  mesh pool: S1's own pool already overflowed there, which is why S1 had no P8).
+- Candidates: 8 a vertex plus 1 an edge, one pool (`candidatesPerEdge`; 4 an edge put the 100K cloth at 230 MB).
+
+Results:
+- **Twist** (τ 4 mm, three runs each with edges): vertex–triangle only 20 at 2 s, 495 at 6 s, 1,714 at 12 s, 3,946
+  at 18 s. With edges, none to 6 s in all six runs (first at 6.5 to 7 s); `grid` 23, 24, 26 at 12 s and 116, 90, 48
+  at 18 s; `hash` 34, 28, 28 and 67, 115, 121. Waist 0.074 to 0.075 m at 6 s, 0.045 to 0.046 m at 12 s. Finite, no
+  overflow, 21 to 26 colours. GPU 13.7 to 14.8 ms a step against 6.97 without edges.
+- **3-layer** (τ 4 mm): vertex–triangle only 326 at 2 s (364 the most to 2 s). With edges `grid` 202, 196, 188 and
+  `hash` 195, 184, 214 at 2 s, the first at 0.32 to 0.33 s, and the same count at 4 s after the sphere turns: none is
+  added through the turn. Rows at 2 s: 755 to 793 vertex–triangle, 1,248 to 1,276 edge–edge, none dropped. 16 to 17
+  colours. GPU 14.6 to 15.6 ms a step (`hash`) and 18.5 to 19.2 (`grid`) against 10.6 without edges.
+- **What crosses at 2 s** (the still sphere): with `hash` at τ 4 mm 204 and 189 (183 and 169 of them two edges
+  through each other, 43 and 41 fans), at 8 mm 148, at 12 mm 6 (none mutual); vertex–triangle only 326, 237, 26;
+  no self-contact 4,595. Every crossing, with any rows, has both endpoints 3 mm or more from the triangle it crosses.
+  Edge–edge rows at 2 s grow with τ: 1,247, 1,453, 2,228.
+- **10K hanging cloth**, GPU p50 of 3 runs: no self-contact 2.01 ms a step, spheres 2.15, vertex–triangle only 3.92,
+  with `hash` edges 8.39, with `grid` edges 39.68. Over 2 s each lists about 21,000 vertex–triangle and 12,000
+  edge–edge candidates (20 a step), none dropped. The grid arm fell back to every later edge for 17.4 million edge
+  steps, nearly every edge in every step: its box, grown by the longest edge, covers more than the 4,096-cell cap of
+  the 2 mm particle grid.
+- **100K flat cloth**, GPU p50: no self-contact 15.01 ms a step, vertex–triangle only 17.20, `hash` 23.15, `grid`
+  27.09. Nothing is listed: a flat hanging cloth has no pair within reach, as §3.8 expected.
+
+The bake-off (§11's metrics, fixed before):
+- **Gate.** One run each, as the metric reads: the 3-layer at 2 s is within (202 and 195), the twist at 12 s is not
+  (`hash` 34 against `grid` 23, 30.3 allowed). Three runs each: the 3-layer 188 to 202 against 184 to 214 (medians 196
+  and 195; the third pair, 188 against 214, over by 2), the twist 23 to 26 against 28 to 34 (medians 24 and 28,
+  within). `hash` read above `grid` at 12 s in all three pairs and below it at 18 s in two. The two options list the
+  same pairs from the same state (a GPU test of the bake-off build, five seeded frames of two 7 × 7 sheets), so I read
+  the spread as divergence between runs, which one run each cannot separate from a defect; the gate as written fails
+  on its first reading, and the lead confirms or overrules the choice below.
+- **Cost.** `hash`'s 10K p50 is 79% below `grid`'s; its 3-layer ms are lower and its twist ms 3 to 7% higher (10%
+  allowed). **B, the edge hash, is chosen.** The grid arm is in `835dd79` and removed in `e7443d0`.
+
+What it means:
+- **Edge–edge rows hold the slowly wrung sheet.** The twist crossings that S1 left (523 at 6 s) are gone to 6 s and
+  fall 30- to 80-fold at 18 s.
+- **They do not hold the stack's fold.** The 3-layer still crosses at the first fold (0.3 s), and §11's miss clause
+  for mostly mutual pairs says the edge–edge rows or their detection are wrong there. I have not found which: the
+  rows hold a blade on an edge (the GPU matches the reference within 2.6e-7 m), the two broadphases list the same
+  pairs, and none is dropped. A larger τ removes most of it (6 at 12 mm), which points at pairs first found too close
+  or already through in the step the fold closes them. Not found yet, and not assumed.
+- **Detection costs more than §11 expected**, on a flat cloth with no pair to hold: the edge hash adds 4.5 ms over
+  vertex–triangle on the 10K cloth and 6.0 ms on the 100K. Which of its six passes costs it is not measured.
+- **Vertex–triangle detection alone** (S1's P5 and P8, unmeasured in S1): +1.77 ms over spheres on the 10K cloth
+  (P5 predicted +0.10 to +0.25: missed) and +2.19 ms on the 100K (P8, +1 to +3: held).
+- **CCD and mesh contact shared key bit 30** (`CCD_IMPACT_BIT` is `MESH_BIT`): with both on, a one-point impact
+  contact would have been solved as a mesh row. Found here; S2 refuses the pair (`7e4b817`). Bits 25 to 31 are all
+  taken, so the two cannot share a solver until one of them moves off the key.
+
+## 2026-12-08 — Vertex–triangle self-contact (S1): three 31 × 31 sheets settling on a sphere end with 363 edges through triangles at 2 s, against 4,595 without; 329 of them are two edges through each other, which vertex–triangle rows do not hold; no vertex is left within 3 mm of a triangle it crosses. P1 and P2 missed; the cost (P5, P8) is not measured, the GPU had no quiet window (STE-3691 S1, opt-in, default unchanged)
+
+Source: branch `ste-3691-vt-contact` (from `main` at `ab63c49`, `main` at `e67df48` merged in). Headless Dawn on the
+M4 Max only (Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080. Design and
+predictions: [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §4 and §7, committed before any code; its §10 holds the
+table of predictions held and missed.
+
+How it was measured:
+- `scripts/self-contact-measure.ts --parts layers,twist` (run 2026-12-08 22:47 UTC, library code as committed in
+  `c39c40b`). **Layers**: NeDO-Web-Sim's 3-layer scene, three 1.1 m sheets of 30 × 30 segments (36.7 mm edges), 8 mm
+  apart, on a fixed sphere of r 0.2 m that is still for 2 s and then turns (`examples/nedo-sheets-scene.ts`'s timeline,
+  material, 12 iterations, dt 1/300), particle radius 2 mm, self-contact τ 4 mm. Read every 5 steps to 4 s: edges
+  through triangles over the three sheets together (each against itself and the others,
+  `examples/nedo-twist-scene.ts` `countCrossings`). **Twist**: `examples/nedo-twist-scene.ts` with self-contact τ 4 mm
+  in place of spheres, read every 0.5 s to 18 s.
+- What crosses was found with a diagnostic script run after it (same scene and step, its classification now
+  `--parts classify` of the same script, which has not been run as committed: the GPU quiet lock was held by other
+  work for the four hours after). Each edge through a triangle is taken with its endpoints' distance to that
+  triangle, and called a **mutual pair** when the edge crosses a triangle beside an edge that crosses one beside it
+  (two edges through each other), a **fan** when two or more edges of one vertex cross one triangle (a vertex through
+  a face).
+
+Results:
+- **Layers.** First crossing at 0.30 s, as the sheets fold over the sphere; 350 at 1 s, 363 at 2 s (365 the most to
+  2 s), 366 at 4 s. All finite, no contact overflow, 15 colours at most. 1,909 manifolds in all at 2 s (the sphere's
+  and the ground's included), 1,407 vertex–triangle candidates a step at 2 s (2,174 at most), none dropped.
+- **What crosses** (diagnostic, at 2 s): 329 of the 363 are mutual pairs; 75 fans. Every crossing has both endpoints
+  3 mm or more from the triangle it crosses (τ 4 mm, its margin 0.4 mm). The first event, at 0.30 s, is one pair:
+  the edges 1039–1070 (sheet 2) and 2034–2035 (sheet 3), each through the other's triangles, their endpoints 3.6 to
+  21 mm from them. Once crossed a pair stays crossed (a contact keeps the side it was found on), so the count holds
+  from 1.5 s. Without self-contact (2 mm spheres against the rigid bodies only) the same scene has 4,595 at 2 s, 1,295
+  of them with an endpoint under 1 mm. With τ 8 mm, 235 at 1.9 s; with τ 12 mm, 12, all within one sheet.
+- **Twist.** 0 crossings at 0.5 and 1 s, 4 at 1.5 s, 20 at 2 s, 523 at 6 s, 1,817 at 12 s, 5,435 at 18 s; the
+  sphere path has none to 6 s, 43 at 8 s and 375 at 12 s, but its spheres are 12.5 mm (two particles touch at 25
+  mm, the vertex spacing) against τ 4 mm here, so the two arms are not at one thickness. Waist 0.071 m at 6 s and 0.052
+  m at 12 s (bound 4's 0.12 m holds). Largest edge strain (`sheetState`) 1.39 at 6 s, 1.87 at 12 s. Finite, no
+  overflow, 24 colours at most.
+- **The candidate pass** scanned every mesh particle (the slot-scan fallback) for 1,574,227 of the layers' 6.48
+  million triangle steps (24%): its triangles' search boxes cover more grid cells (2 mm particles) than the mesh has
+  particles. None in the twist.
+- **Cost not measured.** The 10K hanging cloth and the 100K flat cloth (`--parts cost,big`) waited 2 hours for a quiet
+  GPU (other measurement scripts held it throughout) and were stopped without a run.
+
+What it means:
+- **The design's premise for S1 does not hold at this resolution.** It expected vertex–triangle rows to hold a stack
+  through its settle and edge–edge crossings to matter once a sheet is wrung. With edges nine times τ, a stack folding
+  over a sphere is crossed edge through edge from its first fold. The rows themselves hold: 12.7 times fewer
+  crossings than without, and no vertex is found within 3 mm of a triangle it crosses. Nothing found points to the
+  side or the pad being wrong (the miss clause of P1).
+- So edge–edge rows (S2) are not an addition for wrung cloth but the main part of the stack's acceptance, and a
+  crossing once made is kept: S2 cannot be judged on a count that S1 starts with.
+- The slot-scan fallback is the common path on a 2 mm-particle grid with 37 mm triangles. Its cost is part of S2's
+  bake-off of option A against B.
+
+## 2026-12-08 — The pending colour search costs Brick gables 6.7k and Hanging sheet 2.5k nothing that can be seen: the 1.5% and 2.1% readings under load did not come back (STE-3768, measurement only)
+
+Source: branch `ste-3768-sweep-rerun` from `main` at `0923716`. `scripts/pending-colour-search.ts sweep,phases`, the
+two cases only (`SWEEP_ONLY`). Predictions C6 and C7 were committed before the run (`7047932`, `ccb7461`). Headless
+Dawn, **M4 Max only**. Run at 18:47 under the workers' GPU lock, with no other GPU job busy when it started. Load
+averages were 15–17 from other workers' CPU tests, and one of those started during the run. The question is from the
+entry "A pending body no longer searches for a colour again" below. There, under load averages of 13–27, the sweep
+read Brick gables 6.7k at B/A 1.015 and Hanging sheet 2.5k at 1.021.
+
+**Wall time** (A before, B after, A' before, `'serial'`, 5 rounds of 3 batches of 20 steps a solver):
+
+| Case | A ms/step | B/A | A'/A | Counts | Words differing A/B, A/A' |
+|---|---|---|---|---|---|
+| Brick gables 6.7k | 1.132 | 1.013 | 0.964 | no | 0, 0 |
+| Hanging sheet 2.5k | 4.649 | 1.004 | 1.008 | yes | 0, 0 |
+
+**GPU phases** (timestamp queries, 100 profiled steps a solver, median; the timer ticks in 0.066 ms):
+
+| Case | Solver | Collision | Adjacency | Colouring | Solve | Total |
+|---|---|---|---|---|---|---|
+| Brick gables 6.7k | A | 0.328 | 0.066 | 0.131 | 0.393 | 0.983 |
+| | B | 0.328 | 0.066 | 0.131 | 0.459 | 0.983 |
+| | A' | 0.328 | 0.066 | 0.131 | 0.459 | 1.049 |
+| Hanging sheet 2.5k | A | 0.131 | 0.066 | 0.131 | 2.228 | 2.949 |
+| | B | 0.131 | 0.066 | 0.131 | 2.163 | 3.015 |
+| | A' | 0.131 | 0.066 | 0.131 | 2.032 | 2.687 |
+
+- Neither case leaves a body pending after its lead-in, so the round does one more AND a body and nothing else.
+- Colouring, the only phase the change touches, reads the same for A, B and A' in both cases, to the timer's tick.
+- Wherever B differs from A in another phase, A' (the same kernel as A) differs by as much or more.
+- Hanging sheet 2.5k's wall-time ratio now counts and reads 1.004. Brick gables 6.7k's does not count (its two
+  before-solvers are 3.6% apart), but its GPU total is 0.983 ms before and after.
+
+**Conclusion:** no cost that this measurement can see. The earlier readings were the load.
+
+**Predictions.** C6 held for Hanging sheet 2.5k and could not be judged for Brick gables 6.7k (A'/A 0.964). **C7
+missed (2026-12-08) as framed:** it asked for 2% or 0.02 ms per phase, finer than the 0.066 ms tick. Brick gables
+6.7k's solve read one tick more for B, and for A' too. Hanging sheet 2.5k's total read B/A 1.022, but A'/A 0.911.
+
+**Limits.** One run, two cases, one machine, with CPU load from other workers. The timer's tick (0.066 ms) is 7–50% of
+the smaller phases, so a cost under a tick is not excluded. Nothing in it shows one.
+
+Reproduce: `SWEEP_ONLY='Brick gables 6.7k,Hanging sheet 2.5k' node --experimental-transform-types --no-warnings scripts/pending-colour-search.ts sweep,phases`.
+
+## 2026-12-08 — Rapier rerun on current main, M4 Max, Rapier 0.21.0 on one CPU thread
+
+**Summary**:
+- **Rapier wins**: small scenes at equal quality, jointed chains, the heavy stack and analytic
+  accuracy.
+- **three-avbd wins**: settling a 1k pile to the contact target, resting 10k scenes with sleep,
+  scale, and the rotating-blade CCD case.
+- **`directPrimal`** halves three-avbd's small-scene step and changes no result.
+
+STE-3288; a harness and docs, no library change.
+
+Source:
+- **Harness**: branch `ste-3288-rapier-rerun`, `scripts/rapier-rerun.ts`.
+- **Library source**: `main` at `ed3fa12` (0.4.0-rc.1 plus later fixes), unchanged by this branch.
+  Later `main` adds opt-in cloth self-contact (STE-3691) and `startAtRestMovingSupport`, on by
+  default in `World` but opt-in on the solver (STE-3773). These solver-level runs use neither.
+- **Raw data**: [measurements/rapier-rerun-2026-12-08.json](measurements/rapier-rerun-2026-12-08.json).
+- **Full tables**: [COMPARISON.md §3](COMPARISON.md#rerun-on-current-main--2026-12-08).
+
+How it was measured:
+- **Environment**: Node v25.2.1, Dawn (`webgpu` 0.6.1), the M4 Max. No claim for the M1 or the
+  GTX 1080.
+- **Rapier**: `@dimforge/rapier3d-compat` 0.21.0 is non-SIMD WASM on Node's main thread, so it
+  runs on 1 thread.
+- **Processes and order**: one process per engine, variant and run, each with a 20-step warm-up.
+  The variant order alternates between runs.
+- **Runs**: 5 per variant; deterministic outcome cases ran once.
+- **Quiet GPU**: the shared lock, plus a check for other Node GPU work before and after each run.
+  Four disturbed runs were repeated.
+- **Timing**: `runOne` batches of 10 steps, each waited for; median and p95 over all batches. GPU
+  time is the summed compute-pass timestamps of a separate run.
+- **Repeatability**: every run replayed bit for bit, and every quality number was identical across
+  runs.
+
+**Caveat: GPU load outside the lock.** Chunks B–D (the 110k ring, piles, joints, CCD and events)
+ran on a busier GPU than chunk A (grids, sphere stack and 9k ring). A control at the end reran the
+9k ring at 2.35 ms/step against chunk A's 1.79. With none of this work running, the GPU reported a
+median of 61–62 % busy (`ioreg` device utilization). Those three-avbd times may read up to about
+30 % high; quality and Rapier are unaffected.
+
+Results (ms/step median; three-avbd GPU time in brackets; quality first):
+
+| Case | Rapier | three-avbd | Quality |
+|---|---|---|---|
+| rest-grid-100, 4 iterations | 0.17 (sleeping on: 0.018) | 1.37 at margin 0.001 (0.95); `directPrimal` 0.65 (0.57); sleep 0.58 (0.47) | both meet the target (three-avbd at margin 0.001 or with sleep) |
+| rest-grid-10k, 4 iterations | 14.6 (sleeping on: 1.05) | 1.38 at margin 0.001; `directPrimal` 0.84; sleep **0.57** (0.48) | both meet it, as for the 100-body grid |
+| sphere-pile-hcp-100, 4 / 10 iterations | **0.35 / 0.67** | 1.40 / 3.44 at margin 0.001; `directPrimal` 0.74 / 1.55 | both meet it at margin 0.001; Rapier rests at 0.3–0.7 mm |
+| pile-1k-settled, 10 iterations, last 1 s | 5.28 | **3.88** at margin 0.001 (2.29) | only three-avbd meets the target and settles (2.4 / 2.9 mm against Rapier's 2.2 / 12.7) |
+| pile-10k-settled, 4 iterations, last 1 s | 38.5 (sleeping on: 1.22) | 2.15; sleep **0.70** | both miss; three-avbd still has a few bodies at up to 1.2 m/s |
+| ring-9k / ring-110k, 4 iterations | 56.6 / 1,124 | 1.79 / 11.8 (8.6–9.0 in quieter chunk-A runs) | both miss (impact scenes): no ratio |
+| chain-20, joint error | 0.64 mm at 16 iterations, 0.079 ms | 1.4 mm at 32 iterations, 12.0 ms | Rapier is more accurate at every matched point |
+| chain-heavy (1000:1), joint error | 43.6 mm at 16, 0.083 ms | 46.5 mm at 10, 3.80 ms; 120 mm at 4 against Rapier's 697 mm | matched at about 45 mm, Rapier cheaper; three-avbd better at 4 iterations |
+| stack-heavy | settles and meets the target at 16 and 64 iterations | no count from 4 to 32 does | **Rapier** |
+| analytic (free fall, slide, spin) | 17 mm, 4 mm, 0.0002 rad | 162 mm, 40 mm, 0.033 rad | **Rapier** in every case |
+| impact-1/100/1000 | no tunnelling; 250 mm overlap with or without CCD | no tunnelling; 250 mm, **13–17 mm with `ccd`** | at mass ratio 1 three-avbd loses 14 % of the momentum (9 % with CCD); Rapier gives the inelastic answer |
+| impact-rotate | misses with or without CCD | only `ccd` hits | **three-avbd with `ccd`** |
+| contact events, hcp-100 / pile-1k | ≈ 0 ms | +0.46 / +0.55 ms per frame | different event definitions; counts not like for like |
+
+Conclusions:
+- **Small scenes are Rapier's.** At 100 bodies, at the same quality, Rapier is 4–8× cheaper.
+  At 1k on the grid the two are level without sleeping (1.48 against 1.51 ms). Sleeping cuts
+  Rapier's resting step a further 9–12×, to 0.018 ms at 100 bodies and 0.12 ms at 1k.
+- **`directPrimal`** saves 0.6–0.7 ms a step at 4 iterations on small and resting scenes (1.39 →
+  0.65 ms on the 100-body grid), about the ~0.63 ms fixed cost the scope audit named. It saves 1.9 ms
+  at 10 iterations (3.45 → 1.55 ms on the sphere stack), but only 0.1–0.2 ms on busy piles and
+  nothing measurable on the rings. It does not close the small-scene gap. Measurement only: no
+  default changed.
+- **Resting 10k is three-avbd's with sleep.** 0.57 ms against Rapier's 1.05 ms on the grid; 0.70
+  against 1.22 ms on the pile. The three-avbd figure is the solver encoding every step; a fully
+  asleep `World` encodes none, which is not measured.
+- **Iteration-bound accuracy is Rapier's.** Joint chains, the heavy stack and analytic motion. The
+  exceptions: the 1000:1 chain at low iteration counts, and the rotating-blade CCD case.
+- **Not covered**:
+  - Capsules, hinges, compounds and meshes, because the harness's Rapier backend builds only
+    boxes, spheres and ball joints.
+  - Rendered frame time, retained GPU bytes and `World`-level sleep.
+- **Follow-up**: rerun chunks B–D when the GPU is quiet, preferably with the desktop idle, to
+  remove the up-to-30 % caveat on those three-avbd times.
 ## 2026-12-08 — The flag-pole scene test throws its ball at the flag's free half: at the particle of the free half farthest from the pole's axis, not at the whole flag's centroid (which lies on the pole). The ball meets the flag, passes 0.19 m clear of the pole at dt 1/120 and 0.46 m at 1/240, and moves the pole's top 0.15–0.16 m at both; every other bound is as it was (STE-3771, a test change approved by Steven; the page unchanged)
 
 Source: branch `ste-3771-flag-aim-free-half` from `main` at `ed3fa12`; `scripts/flag-pole-aim.ts` (`where`, `test`),

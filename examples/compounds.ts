@@ -13,7 +13,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, recommendedLimits, World } from 'three-avbd';
 import { buildCompounds, type CompoundScene, COUNTS, countAt, groundHeights, type Kind, KINDS, pageOptions, pileLayout, positionOf, PRESETS, SLIDER_STEPS, TERRAIN, worldOptions } from './compounds-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

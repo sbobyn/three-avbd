@@ -85,6 +85,7 @@ export async function runOne(engine: Engine, scene: Scene, repeat: number, o: Op
     r.initialContacts = contactQuality(scene, initial);
     // Never let a batch straddle the lead-in/timed boundary. A short final batch retains its weight.
     for (const [count, measured] of [[o.lead, false], [o.steps, true]] as const) {
+      if (measured) await adapter.prepare?.();
       for (let done = 0; done < count;) {
         check();
         const n = Math.min(o.batchSize, count - done);
@@ -115,6 +116,7 @@ export async function runOne(engine: Engine, scene: Scene, repeat: number, o: Op
     // Replay both lead-in and measurement windows, catching transient storage faults and NaNs.
     for (let step = 1; step <= o.lead + o.steps; step++) {
       check();
+      if (step === o.lead + 1) await adapter.prepare?.();
       adapter.step();
       await adapter.complete();
       r.diagnostics = await adapter.inspect();
