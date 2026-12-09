@@ -2,6 +2,34 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-09 — Edge–edge self-contact runs that do not repeat: the cause is colour clashes, which the default `clashFallback: 'parallel'` does not repeat (documented). Edge–edge rows need 17 to 19 colours against a cap of 16; `'serial'`, or a cap of 24, repeats 5 of 5 on both pads. No library change (STE-3691, measurement and docs only)
+
+Source: branch `ste-3691-repeat` from `main` at `4a31d5a`. The hypotheses and their signatures were committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §21, `758a669`); the results are in §21.1. Headless Dawn on the M4 Max
+only (Apple · metal-3, macOS 26.6.2). Nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured: `scripts/self-contact-repeat.ts` (new), the 3-layer scene for 150 steps, 2 to 5 runs a setting,
+with positions compared bit for bit. After each step, queue-ordered copies record the step's clash count and colours
+in use, so the loop still never yields. Short runs, under the GPU quiet lock.
+
+Results:
+- No self-contact and vertex–triangle only repeat. Edge–edge rows do not: `'directional'` 3 of 3 differ, `'relative'`
+  1 of 3. A sync after every step does not help.
+- Nothing overflows, is held or is dropped; positions are equal to step 64 and 6 µm apart at step 100.
+- The colour cap is 16. With edge–edge rows, from step 38, 88 of 150 steps leave one pending body; vertex–triangle
+  only uses the same 16 colours with no clash.
+- `clashFallback: 'serial'`: 5 of 5 equal on both pads. Cap 24: 0 clashes, 5 of 5 equal (19 and 17 colours used).
+- With reads every step (`adapt` running): `adapt` had shrunk the cap to 13 before contact. Steps 38 to 40 then left
+  84 to 97 pending bodies each, and runs differed.
+
+What it means:
+- **The 2026-12-09 entry "Edge–edge self-contact runs now repeat bit for bit" holds only when the colouring leaves no
+  clash.** Its "bitwise" was a 'parallel' race that usually resolves the same way: 4 of 5 `'relative'` runs gave its
+  hash. Whether its sort-key fix was also needed was not measured.
+- Runs that must repeat pass `clashFallback: 'serial'`. docs/API.md's mesh contact entry is qualified.
+- Proposed, not built: an opt-in colour floor for mesh contact (P2), or adapt keeping colours after a clash (P3).
+  Either changes what the default dispatches, so neither is a byte-identical fix.
+
 ## 2026-12-09 — Edge–edge rows that defer to, or align with, a vertex–triangle row: neither meets 30 crossings at 2 s ('defer' 65, 'align' 83, the default 49). The miss is recorded and nothing was tuned. 'directional' repeats are not bitwise on main either (STE-3691, opt-in, the default unchanged)
 
 Source: branch `ste-3691-ee-defer` from `main` at `6c185cc`. The design and predictions were committed first

@@ -1237,3 +1237,106 @@ is one reading). `'defer'`'s 3 of 3 suggests it lives in edge–edge rows that c
 
 **Open question (unchanged, out of scope):** the 1013 handoff, why the vertex–triangle row that should take over an
 edge–edge row at an end holds λ 0.
+## 21. Why runs with no reads mid-run do not repeat (hypotheses committed 2026-12-09, before measuring)
+
+(§20, the edge-row bake-off, is on #444's branch; this section is numbered past it.) §20.1 found that
+`scripts/self-contact-diagnose.ts --parts repeat` (the 3-layer scene, 150 steps with no read until the end, twice)
+does not repeat:
+- with `pad: 'directional'`, it differed in 5 of 5 runs (0.98 to 12.9 mm), on `main` at `6c185cc` and on that branch;
+- with `'relative'` (the default, which §16.1 found bitwise), it differed in 1 of 5.
+
+The fold trace, which reads back every step, gave the same events twice. That compares events, not positions bit for
+bit, so it is weaker evidence than it looked.
+
+**What the loop rules out, by reading:**
+- The repeat steps 150 times synchronously. World.step issues a counters readback every 10 steps (`ADAPT_EVERY`),
+  and `adapt` runs when it resolves, but a synchronous loop never yields, so none resolves before the final `await`.
+  Both runs therefore issue the same commands: no growth, colour-cap or guard decision depends on timing.
+- WebGPU orders a queue's writes, copies and dispatches, and zero-initialises buffers. A buffer read before it is
+  written in a step reads last step's (or zero) data the same way every run.
+
+So the cause has to be on the GPU, inside a dispatch. The candidates (the lead's three, restated for this
+constraint), each with the signature that would identify it:
+
+| # | Hypothesis | Signature |
+|---|---|---|
+| R1 | **A race inside a dispatch**: an invocation reads a word that another invocation of the same dispatch writes, or several invocations write one word without an atomic | At the first step the runs differ, one buffer differs whose writing pass had equal inputs in both runs. Its values are not a reordering of the other run's. A sync after every step does not remove it, though load may change how often |
+| R2 | **Atomic slot order reaching a result**: a slot an atomic hands out (the candidate pool, manifolds, contacts, the warm-start table) decides a result. Examples: ties in a sort, a capped pool that drops by order, two rows with one key where the table finds whichever went in first | At the first differing step, a buffer holds the same records in another order (the same multiset). The first *value* that differs is downstream: a λ or penalty warm-started from a different row, or a different row set |
+| R3 | **A counter or pool not reset each step** (the lead's): it carries over, and with R2 decides which records fit | A header counter or pool cursor grows across steps in both runs. It differs only through R2's order |
+| R4 | **The pad's velocity source races** (the lead's): `bodies[].vel` read by a mesh pass while another pass writes it | Differences start in the mesh candidates or rows, not in bodies, and need `'directional'` (which reads velocities in more places). By reading, the mesh passes only read `vel`, in dispatches after the solve that writes it. Unlikely |
+| R5 | **A read before a write across steps** (the lead's): stale or uninitialised data | Ruled out by reading as a cause of difference (see above), unless the loop is not what both runs submit: then a per-step sync removes it, and the command streams differ |
+
+**The measurements (short runs, under the lock; Steven is using the GPU for demos today):**
+- E1 (which rows): the repeat on `'none'`, `'off'` (vertex–triangle only) and `'hash'`, each pad, twice. If `'none'`
+  and `'off'` repeat and `'hash'` does not, edge–edge rows are in the path.
+- E2 (does sync matter): the repeat with `await device.queue.onSubmittedWorkDone()` after every step, comparing
+  positions bit for bit; the same for the fold trace's run. R5 predicts this repeats; R1 and R2 do not.
+- E3 (where it starts): run k steps with no reads, twice, for k doubling then bisected, to the first step whose
+  positions differ. At that k and k − 1, read every buffer a step writes (bodies, pairs, manifolds, contacts, both
+  parities, the warm-start table, the mesh buffer, the adjacency) and diff:
+  - the first that differs, and
+  - whether it is a reordering (R2/R3) or new values (R1).
+
+**Fixed before measuring:** a fix ships only if it is small, keeps the defaults' text byte-identical where the cause
+is not in them (or, where it is, changes only the order-dependent choice, with the pins unchanged), and the repeat
+then gives equal hashes in 5 of 5 runs on each pad. Otherwise the record stops at a draft PR with a proposal.
+
+### 21.1 Results (2026-12-09, headless Dawn on the M4 Max only)
+
+Source: branch `ste-3691-repeat` from `main` at `4a31d5a`, the hypotheses committed first (`758a669`). Headless Dawn
+on the M4 Max only (Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured. `scripts/self-contact-repeat.ts` (new, measurement only) runs the 3-layer scene, as the
+diagnose repeat does, 2 to 5 times for each setting and compares the positions bit for bit. After every step it copies
+the step's clash count and colours in use into a buffer; these are queue-ordered copies, so the loop still never
+yields. It can also read every GPU buffer the solver holds and diff them, and set the World's `clashFallback`, the
+solver's colour cap and its rounds. Each run took about 5 s, all under the lock.
+
+**The cause: colour clashes, solved by the default `clashFallback: 'parallel'`.** That fallback is documented as not
+repeatable (STE-3768, docs/API.md "Clashing-colour fallback"). With edge–edge rows, this scene's colouring needs
+more colours than the cap. The leftover pending body is then solved in the same pass as a neighbour, and the result
+depends on which workgroup wins.
+
+| | Measured | Reading |
+|---|---|---|
+| E1 | `'none'` and `'off'` (vertex–triangle only) equal 3 of 3 on both pads; `'hash'` differs: `'directional'` 3 of 3 (to 14 mm), `'relative'` 1 of 3 | edge–edge rows are in the path |
+| E2 | A sync after every step (`onSubmittedWorkDone`, or `world.read()`) still differs, 1 of 3 each | R5 refuted; the fold trace (reads every step) repeated its events but not its positions |
+| E3 | Positions equal through step 64 and differing by 6 µm at step 100. No overflow, no held step, nothing dropped, the same counts in every run. Pairs, manifolds, contacts and the adjacency hold different words from step 64. Those buffers hold slot indices, so word-level diffs cannot separate a reordering from new values | R3 refuted (no counter or pool runs out); R2 alone does not explain a difference that starts at round-off |
+| E4 | `clashFallback: 'serial'`: equal 5 of 5 on both pads | the difference is in a clashing colour |
+| E5 | The per-step trace, no reads: the cap is 16 (the cloth's bending raised it from 8) and the rounds 32. From step 38, **88 of 150 steps leave one pending body**, with 16 colours in use. Vertex–triangle only: the same 16 colours, 0 clashes | edge–edge rows (four particles a row) need more colours than the cap; a loop that never yields never lets `adapt` grow it |
+| E6 | Cap 24: 0 clash steps, equal 5 of 5 on both pads (19 colours used with `'directional'`, 17 with `'relative'`) | R1 confirmed, in this form |
+| E6′ | Reads every step (`adapt` runs): after quiet readbacks `adapt` had shrunk the cap to 13 by step 38. The contact then left 84 to 97 pending bodies on steps 38 to 40, until the next readback grew it. Runs differ 1 of 3 | an app that yields every frame also clashes, at every contact onset after a quiet spell |
+
+Verdicts:
+- **R1 confirmed:** a race inside a dispatch. It is the clashing colour's documented one, not a bug in the mesh
+  passes.
+- **R2 not the cause:** with no clash, the slot order the atomics give reaches no result (E4, E6).
+- **R3 refuted:** nothing ran out (E3).
+- **R4 refuted:** with no clash, `'directional'` repeats (E6).
+- **R5 refuted:** a sync does not help (E2).
+
+What it means:
+- **§16.1's "bitwise" was a 'parallel' race that usually resolves the same way.** One pending body a step often
+  wins the same way: `'relative'` gave `1285c236…` in 4 of 5 runs. `'serial'` and cap 24 each give a different
+  hash, every time.
+- Whether §16's four-word sort key was also needed is not measured here: the build before it was not rerun with
+  `'serial'`.
+- **What #438 claimed for the shipped opt-in ("edge–edge runs repeat bit for bit") holds only when the colouring
+  leaves no clash.** Repeatable runs need `clashFallback: 'serial'`, or a colour cap that the rows never fill.
+- The default library is as documented. `'parallel'` was chosen knowing clashing colours do not repeat; this
+  scene is one where they occur.
+
+**No library fix is in this change.** Both fixes found change which colours the default compiles or dispatches, so
+neither keeps the defaults byte-identical:
+- raising the colour floor when mesh contact is on;
+- making adapt's shrink keep room for contact onsets.
+
+Proposals (none built):
+- **P1 (docs only, in this change):** qualify the claim in docs/API.md's mesh contact entry and in FINDINGS. Tests
+  and scripts that need repeatable mesh-contact runs pass `clashFallback: 'serial'`.
+- **P2 (opt-in, then a default flip):** `setMeshContact` raises the colour cap and its floor (as `appendBends` raises
+  the cap for its elements' degree). The value would come from the rows' four particles: here, 24 left 5 spare.
+  To measure: cost (each colour under the cap is a dispatch an iteration) and clash steps on the 3-layer scene, the
+  10K cloth and the twist, with adapt running.
+- **P3 (library-wide, larger):** adapt keeps a floor of the colours used at the last clash for longer, or reads back
+  sooner after one (FINDINGS 2026-12-06 noted the 10-step cadence).
