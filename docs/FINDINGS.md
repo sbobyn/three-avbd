@@ -2,6 +2,71 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-09 — Edge–edge self-contact (S2): the wrung sheet has no crossing to 6 s and 48 to 121 at 18 s, against 3,946 with vertex–triangle rows alone; the 3-layer stack still ends with 184 to 214 at 2 s (326 without edges), most of them two edges through each other. D2 goes to the edge hash: 8.39 ms a step on the 10K cloth against the grid's 39.68. Q1, Q2, Q4, Q6 and Q7 missed (STE-3691 S2, opt-in, default unchanged)
+
+Source: branch `ste-3691-ee-contact` (from `main` at `62623ae`, S1 squash-merged). Headless Dawn on the M4 Max only
+(Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080. Predictions and the bake-off's
+metrics: [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §11, committed before any S2 code (`2b55bc1`); its §12 holds
+the table of predictions held and missed.
+
+How it was measured:
+- `scripts/self-contact-measure.ts --edges off,grid,hash --runs 3` (all parts, run 2026-12-09 07:52 to 08:02 UTC on
+  the bake-off build, `835dd79`), then `--parts layers,twist --edges grid,hash,grid,hash` and `--parts classify
+  --edges hash` (08:05 to 08:12 UTC, with `7e4b817`'s change, which only refuses CCD with mesh contact and keeps bit
+  30 in `readContactList`; the first run's row counts read 0 without it). `off` is S1's vertex–triangle rows alone;
+  `grid` and `hash` add edge–edge rows by D2's options A and B. The scenes are S1's (FINDINGS 2026-12-08), τ 4 mm and
+  2 mm particles unless stated. The 100K cloth's storage is 4 a body (16 left no room under the 128 MiB binding for the
+  mesh pool: S1's own pool already overflowed there, which is why S1 had no P8).
+- Candidates: 8 a vertex plus 1 an edge, one pool (`candidatesPerEdge`; 4 an edge put the 100K cloth at 230 MB).
+
+Results:
+- **Twist** (τ 4 mm, three runs each with edges): vertex–triangle only 20 at 2 s, 495 at 6 s, 1,714 at 12 s, 3,946
+  at 18 s. With edges, none to 6 s in all six runs (first at 6.5 to 7 s); `grid` 23, 24, 26 at 12 s and 116, 90, 48
+  at 18 s; `hash` 34, 28, 28 and 67, 115, 121. Waist 0.074 to 0.075 m at 6 s, 0.045 to 0.046 m at 12 s. Finite, no
+  overflow, 21 to 26 colours. GPU 13.7 to 14.8 ms a step against 6.97 without edges.
+- **3-layer** (τ 4 mm): vertex–triangle only 326 at 2 s (364 the most to 2 s). With edges `grid` 202, 196, 188 and
+  `hash` 195, 184, 214 at 2 s, the first at 0.32 to 0.33 s, and the same count at 4 s after the sphere turns: none is
+  added through the turn. Rows at 2 s: 755 to 793 vertex–triangle, 1,248 to 1,276 edge–edge, none dropped. 16 to 17
+  colours. GPU 14.6 to 15.6 ms a step (`hash`) and 18.5 to 19.2 (`grid`) against 10.6 without edges.
+- **What crosses at 2 s** (the still sphere): with `hash` at τ 4 mm 204 and 189 (183 and 169 of them two edges
+  through each other, 43 and 41 fans), at 8 mm 148, at 12 mm 6 (none mutual); vertex–triangle only 326, 237, 26;
+  no self-contact 4,595. Every crossing, with any rows, has both endpoints 3 mm or more from the triangle it crosses.
+  Edge–edge rows at 2 s grow with τ: 1,247, 1,453, 2,228.
+- **10K hanging cloth**, GPU p50 of 3 runs: no self-contact 2.01 ms a step, spheres 2.15, vertex–triangle only 3.92,
+  with `hash` edges 8.39, with `grid` edges 39.68. Over 2 s each lists about 21,000 vertex–triangle and 12,000
+  edge–edge candidates (20 a step), none dropped. The grid arm fell back to every later edge for 17.4 million edge
+  steps, nearly every edge in every step: its box, grown by the longest edge, covers more than the 4,096-cell cap of
+  the 2 mm particle grid.
+- **100K flat cloth**, GPU p50: no self-contact 15.01 ms a step, vertex–triangle only 17.20, `hash` 23.15, `grid`
+  27.09. Nothing is listed: a flat hanging cloth has no pair within reach, as §3.8 expected.
+
+The bake-off (§11's metrics, fixed before):
+- **Gate.** One run each, as the metric reads: the 3-layer at 2 s is within (202 and 195), the twist at 12 s is not
+  (`hash` 34 against `grid` 23, 30.3 allowed). Three runs each: the 3-layer 188 to 202 against 184 to 214 (medians 196
+  and 195; the third pair, 188 against 214, over by 2), the twist 23 to 26 against 28 to 34 (medians 24 and 28,
+  within). `hash` read above `grid` at 12 s in all three pairs and below it at 18 s in two. The two options list the
+  same pairs from the same state (a GPU test of the bake-off build, five seeded frames of two 7 × 7 sheets), so I read
+  the spread as divergence between runs, which one run each cannot separate from a defect; the gate as written fails
+  on its first reading, and the lead confirms or overrules the choice below.
+- **Cost.** `hash`'s 10K p50 is 79% below `grid`'s; its 3-layer ms are lower and its twist ms 3 to 7% higher (10%
+  allowed). **B, the edge hash, is chosen.** The grid arm is in `835dd79` and removed in `e7443d0`.
+
+What it means:
+- **Edge–edge rows hold the slowly wrung sheet.** The twist crossings that S1 left (523 at 6 s) are gone to 6 s and
+  fall 30- to 80-fold at 18 s.
+- **They do not hold the stack's fold.** The 3-layer still crosses at the first fold (0.3 s), and §11's miss clause
+  for mostly mutual pairs says the edge–edge rows or their detection are wrong there. I have not found which: the
+  rows hold a blade on an edge (the GPU matches the reference within 2.6e-7 m), the two broadphases list the same
+  pairs, and none is dropped. A larger τ removes most of it (6 at 12 mm), which points at pairs first found too close
+  or already through in the step the fold closes them. Not found yet, and not assumed.
+- **Detection costs more than §11 expected**, on a flat cloth with no pair to hold: the edge hash adds 4.5 ms over
+  vertex–triangle on the 10K cloth and 6.0 ms on the 100K. Which of its six passes costs it is not measured.
+- **Vertex–triangle detection alone** (S1's P5 and P8, unmeasured in S1): +1.77 ms over spheres on the 10K cloth
+  (P5 predicted +0.10 to +0.25: missed) and +2.19 ms on the 100K (P8, +1 to +3: held).
+- **CCD and mesh contact shared key bit 30** (`CCD_IMPACT_BIT` is `MESH_BIT`): with both on, a one-point impact
+  contact would have been solved as a mesh row. Found here; S2 refuses the pair (`7e4b817`). Bits 25 to 31 are all
+  taken, so the two cannot share a solver until one of them moves off the key.
+
 ## 2026-12-08 — Vertex–triangle self-contact (S1): three 31 × 31 sheets settling on a sphere end with 363 edges through triangles at 2 s, against 4,595 without; 329 of them are two edges through each other, which vertex–triangle rows do not hold; no vertex is left within 3 mm of a triangle it crosses. P1 and P2 missed; the cost (P5, P8) is not measured, the GPU had no quiet window (STE-3691 S1, opt-in, default unchanged)
 
 Source: branch `ste-3691-vt-contact` (from `main` at `ab63c49`, `main` at `e67df48` merged in). Headless Dawn on the

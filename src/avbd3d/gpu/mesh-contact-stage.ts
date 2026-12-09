@@ -1,12 +1,14 @@
-// The vertex–triangle self-contact passes of a solver given mesh contact (GpuSolver3D.setMeshContact; STE-3691 S1,
-// ./wgsl-mesh-contact.ts): the mesh buffer, the candidate layout and pipelines, meshContacts on the collision
-// stage's contacts layout, and the three dispatches CollisionStage3D.encode runs after the narrowphase. A solver
-// without mesh contact makes none of it.
+// The self-contact passes of a solver given mesh contact (GpuSolver3D.setMeshContact; STE-3691 S1 vertex–triangle,
+// S2 edge–edge; ./wgsl-mesh-contact.ts): the mesh buffer, the candidate layout and pipelines, meshContacts on its own
+// layout, and the dispatches CollisionStage3D.encode runs after the narrowphase. A solver without mesh contact makes
+// none of it.
 
 import { WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import {
-  H_CAPACITY, H_DROPPED, H_END, H_FIRST, H_LISTED, H_MESHES, H_SLOT_SCANS, H_TAU_MAX, H_TRIANGLE_OFFSET, H_TRIANGLES,
-  MESH_CANDIDATES_WGSL, MESH_CONTACT_GROUPS, MESH_HEADER_WORDS, MESH_RANGE_WORDS, MESH_TRIANGLE_WORDS, meshContactsWGSL,
+  H_CAPACITY, H_CURSOR_OFFSET, H_DROPPED, H_EDGE_LISTED, H_EDGE_OFFSET, H_EDGES, H_END,
+  H_FIRST, H_HASH_MASK, H_HASH_OFFSET, H_LISTED, H_MESHES, H_SLOT_SCANS, H_SORTED_OFFSET, H_TAU_MAX, H_TRIANGLE_OFFSET,
+  H_TRIANGLES, MESH_CANDIDATES_WGSL, MESH_CONTACT_GROUPS, MESH_EDGE_WORDS, MESH_HEADER_WORDS, MESH_RANGE_WORDS,
+  MESH_TRIANGLE_WORDS, meshContactsWGSL,
 } from './wgsl-mesh-contact.ts';
 
 /** The most bytes any buffer a mesh contact pass binds may hold (STE-3691 D3: asserted at every bind). */
@@ -32,11 +34,16 @@ export interface MeshContactStorage {
   readonly manifoldBuffers: [GPUBuffer, GPUBuffer];
 }
 
+/** Edge–edge contact by the edge hash (STE-3691 S2; D2 decided by the bake-off, ./wgsl-mesh-contact.ts), or 'off' for vertex–triangle contact only. */
+export type MeshEdgeMode = 'hash' | 'off';
+
 /** Cumulative mesh contact counts since setMeshContact (readMeshContactCounters). */
 export interface MeshContactCounters {
-  /** Candidates listed (vertex within a triangle's thickness plus pad). */
+  /** Vertex–triangle candidates listed (vertex within a triangle's thickness plus pad). */
   listed: number;
-  /** Candidates past the capacity, dropped. */
+  /** Edge–edge candidates listed. */
+  edgeListed: number;
+  /** Candidates past the capacity, dropped (either kind). */
   dropped: number;
   /** Triangles that looped over the mesh particle slots instead of the grid's cells (a box over more cells than slots, or than MESH_CELL_CAP). */
   slotScans: number;
@@ -44,11 +51,37 @@ export interface MeshContactCounters {
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
+/** The candidate layout's entry points. */
+const ENTRIES = ['meshTravel', 'meshCandidates', 'meshEdgeLength', 'meshHashClear', 'meshHashCount', 'meshHashScan', 'meshHashScatter', 'meshEdgeHash'] as const;
+
+/** Every mesh's edges (each triangle's, once) as [lower slot, higher slot, mesh], sorted by the lower then the higher. */
+export function meshEdges(meshes: readonly MeshContactMesh[]): [number, number, number][] {
+  const seen = new Set<number>();
+  const list: [number, number, number][] = [];
+  meshes.forEach((m, k) => {
+    const t = m.triangles;
+    for (let i = 0; i < t.length; i += 3) {
+      for (const [x, y] of [[t[i], t[i + 1]], [t[i + 1], t[i + 2]], [t[i + 2], t[i]]]) {
+        const a = Math.min(x, y), b = Math.max(x, y);
+        // (Slots are below 2^24: the pair fits a double exactly)
+        const key = a * 16777216 + b;
+        if (!seen.has(key)) (seen.add(key), list.push([a, b, k]));
+      }
+    }
+  });
+  return list.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+}
+
 export class MeshContactStage3D {
   readonly buffer: GPUBuffer;
   /** Candidates the pairs buffer holds past the broadphase's pairs. */
   readonly capacity: number;
   readonly triangles: number;
+  /** Edges (each triangle's, once), and the edge–edge broadphase. */
+  readonly edges: number;
+  readonly edgeMode: MeshEdgeMode;
+  /** 'hash': the table's size (a power of two). */
+  private readonly table: number;
   /** The particle slots meshTravel covers. */
   readonly first: number;
   readonly end: number;
@@ -59,28 +92,38 @@ export class MeshContactStage3D {
   private readonly contactsLayout: GPUBindGroupLayout;
   /** meshContacts' group per contact parity. */
   private contactGroups: GPUBindGroup[] = [];
-  private readonly pipes: Record<'meshTravel' | 'meshCandidates' | 'meshContacts', GPUComputePipeline>;
+  private readonly pipes: Record<(typeof ENTRIES)[number] | 'meshContacts', GPUComputePipeline>;
   private group: GPUBindGroup | null = null;
   /** Each mesh's body slots [first, end). */
   private readonly ranges: [number, number][];
   /** Triangle index by its corners' slots "t0,t1,t2" (seedFrom). */
   private readonly triangleIndex = new Map<string, number>();
+  /** Edge index by its ends' slots "a,b", the lower first (seedFrom). */
+  private readonly edgeIndex = new Map<string, number>();
 
   /**
    * `meshes` sorted by first and disjoint (checked by the solver). `marginFraction` is compiled into meshContacts.
    */
-  constructor(device: GPUDevice, storage: MeshContactStorage, meshes: readonly MeshContactMesh[], capacity: number, marginFraction: number) {
+  constructor(device: GPUDevice, storage: MeshContactStorage, meshes: readonly MeshContactMesh[], capacity: number, marginFraction: number, edgeMode: MeshEdgeMode = 'off') {
     this.device = device;
     this.storage = storage;
     this.capacity = capacity;
+    this.edgeMode = edgeMode;
     let triangles = 0;
     for (const m of meshes) triangles += m.triangles.length / 3;
     this.triangles = triangles;
     this.first = meshes.length ? meshes[0].first : 0;
     this.end = meshes.length ? meshes[meshes.length - 1].first + meshes[meshes.length - 1].count : 0;
     this.ranges = meshes.map((m) => [m.first, m.first + m.count]);
+    // Edges: each triangle's, once, the lower slot first, sorted by it then the higher
+    const edgeList = edgeMode === 'off' ? [] : meshEdges(meshes);
+    this.edges = edgeList.length;
+    this.table = 1 << Math.ceil(Math.log2(Math.max(this.edges, 1)));
     const triangleOffset = MESH_HEADER_WORDS + MESH_RANGE_WORDS * meshes.length;
-    const words = new Uint32Array(triangleOffset + MESH_TRIANGLE_WORDS * triangles);
+    const edgeOffset = triangleOffset + MESH_TRIANGLE_WORDS * triangles;
+    const hashOffset = edgeOffset + MESH_EDGE_WORDS * this.edges;
+    const hashWords = edgeMode === 'hash' ? 2 * this.table + 1 + this.edges : 0;
+    const words = new Uint32Array(hashOffset + hashWords);
     const f = new Float32Array(words.buffer);
     words[H_MESHES] = meshes.length;
     words[H_TRIANGLES] = triangles;
@@ -88,6 +131,19 @@ export class MeshContactStage3D {
     words[H_CAPACITY] = capacity;
     words[H_FIRST] = this.first;
     words[H_END] = this.end;
+    words[H_EDGES] = this.edges;
+    words[H_EDGE_OFFSET] = edgeOffset;
+    words[H_HASH_OFFSET] = hashOffset;
+    words[H_HASH_MASK] = this.table - 1;
+    words[H_CURSOR_OFFSET] = hashOffset + this.table + 1;
+    words[H_SORTED_OFFSET] = hashOffset + 2 * this.table + 1;
+    edgeList.forEach(([a, b, mesh], e) => {
+      const o = edgeOffset + MESH_EDGE_WORDS * e;
+      words[o] = a;
+      words[o + 1] = b;
+      words[o + 2] = mesh;
+      this.edgeIndex.set(`${a},${b}`, e);
+    });
     f[H_TAU_MAX] = Math.max(0, ...meshes.map((m) => m.thickness));
     let t = 0;
     meshes.forEach((m, k) => {
@@ -119,11 +175,8 @@ export class MeshContactStage3D {
     });
     const own = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
     const shared = device.createPipelineLayout({ bindGroupLayouts: [this.contactsLayout] });
-    this.pipes = {
-      meshTravel: device.createComputePipeline({ label: 'meshTravel', layout: own, compute: { module: candidates, entryPoint: 'meshTravel' } }),
-      meshCandidates: device.createComputePipeline({ label: 'meshCandidates', layout: own, compute: { module: candidates, entryPoint: 'meshCandidates' } }),
-      meshContacts: device.createComputePipeline({ label: 'meshContacts', layout: shared, compute: { module: contacts, entryPoint: 'meshContacts' } }),
-    };
+    const pipes = Object.fromEntries(ENTRIES.map((entryPoint) => [entryPoint, device.createComputePipeline({ label: entryPoint, layout: own, compute: { module: candidates, entryPoint } })]));
+    this.pipes = { ...pipes, meshContacts: device.createComputePipeline({ label: 'meshContacts', layout: shared, compute: { module: contacts, entryPoint: 'meshContacts' } }) } as MeshContactStage3D['pipes'];
     this.buffer = device.createBuffer({ label: 'mesh contact 3d', size: words.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     device.queue.writeBuffer(this.buffer, 0, words);
   }
@@ -155,6 +208,18 @@ export class MeshContactStage3D {
       pass.setPipeline(this.pipes.meshCandidates);
       pass.dispatchWorkgroups(groups(this.triangles));
     }
+    if (this.edges > 0) {
+      const run = (entry: (typeof ENTRIES)[number], workgroups: number) => {
+        pass.setPipeline(this.pipes[entry]);
+        pass.dispatchWorkgroups(workgroups);
+      };
+      run('meshEdgeLength', groups(this.edges));
+      run('meshHashClear', groups(this.table + 1));
+      run('meshHashCount', groups(this.edges));
+      run('meshHashScan', 1);
+      run('meshHashScatter', groups(this.edges));
+      run('meshEdgeHash', groups(this.edges));
+    }
     pass.setPipeline(this.pipes.meshContacts);
     pass.setBindGroup(0, this.contactGroups[parity]);
     pass.dispatchWorkgroups(Math.max(1, Math.min(MESH_CONTACT_GROUPS, groups(this.capacity))));
@@ -163,6 +228,11 @@ export class MeshContactStage3D {
   /** The index of the triangle with corners at body slots t0, t1, t2 in that order, or -1. */
   triangle(t0: number, t1: number, t2: number): number {
     return this.triangleIndex.get(`${t0},${t1},${t2}`) ?? -1;
+  }
+
+  /** The index of the edge between body slots a and b (either order), or -1. */
+  edge(a: number, b: number): number {
+    return this.edgeIndex.get(`${Math.min(a, b)},${Math.max(a, b)}`) ?? -1;
   }
 
   /** Whether any mesh holds a body slot in [a, b). */
@@ -180,7 +250,7 @@ export class MeshContactStage3D {
     try {
       await staging.mapAsync(GPUMapMode.READ);
       const w = new Uint32Array(staging.getMappedRange().slice(0));
-      return { listed: w[H_LISTED], dropped: w[H_DROPPED], slotScans: w[H_SLOT_SCANS] };
+      return { listed: w[H_LISTED], edgeListed: w[H_EDGE_LISTED], dropped: w[H_DROPPED], slotScans: w[H_SLOT_SCANS] };
     } finally {
       staging.destroy();
     }

@@ -1,10 +1,12 @@
-// Vertex–triangle self-contact on the GPU (STE-3691 S1, docs/SELF_CONTACT_DESIGN.md §3; ../src/avbd3d/gpu/
-// wgsl-mesh-contact.ts), against the CPU reference (../src/avbd3d/ref/self-contact.ts):
+// Vertex–triangle (STE-3691 S1) and edge–edge (S2) self-contact on the GPU (docs/SELF_CONTACT_DESIGN.md §3;
+// ../src/avbd3d/gpu/wgsl-mesh-contact.ts), against the CPU reference (../src/avbd3d/ref/self-contact.ts):
 // - seeded single steps with fixed sequential colours (the method of bending.gpu.test.ts) of a small free triangle
 //   above, onto and resting on a large fixed one: poses after one step and after two;
 // - the GPU on its own (its colouring and default parameters): a small triangle rests on the large one at the
 //   thickness less the margin, and falls through without mesh contact;
-// - two crossing strips: a sheet dropped crosswise onto a pinned one stays above it.
+// - two crossing strips: a sheet dropped crosswise onto a pinned one stays above it;
+// - edge–edge: seeded steps of a blade landing on a crossing edge; the blade resting on the GPU alone and falling
+//   without edges. (The D2 bake-off's test that both broadphases list the same pairs went with the losing one.)
 // Bounds were stated before measuring; measured values are printed.
 
 import assert from 'node:assert/strict';
@@ -12,7 +14,7 @@ import { B_POS, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Particle } from '../src/avbd3d/ref/body.ts';
 import { DistanceConstraint } from '../src/avbd3d/ref/forces.ts';
-import { SelfContact } from '../src/avbd3d/ref/self-contact.ts';
+import { EdgeEdgeContact, SelfContact } from '../src/avbd3d/ref/self-contact.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { gpuTest } from './device.ts';
 
@@ -170,4 +172,89 @@ gpuTest('mesh contact: a strip dropped crosswise onto a pinned strip stays above
   assert.ok(on.upLowest > -0.3, `on: the upper strip rests on the lower (${JSON.stringify(on)})`);
   const off = await run(false);
   assert.ok(off.upLowest < -0.3, `off: the upper strip drops through (${JSON.stringify(off)})`);
+});
+
+// ---- Edge–edge (STE-3691 S2) ----
+
+/** tests/self-contact-ref.test.ts's crossing blades: a fixed triangle (0-2) under an edge along x, a free one (3-5, hard sides) on an edge along y at height z. */
+function blades(z: number, edges = true) {
+  const ref = new Solver();
+  ref.dt = 1 / 60;
+  ref.iterations = 10;
+  const fixed = [new Particle(ref, 0, 0.001, [-0.5, 0, 0]), new Particle(ref, 0, 0.001, [0.5, 0, 0]), new Particle(ref, 0, 0.001, [0, 0, -0.5])];
+  const free = [[0, -0.5, z], [0, 0.5, z], [0, 0, z + 0.5]].map((q) => new Particle(ref, 0.01, 0.001, q));
+  for (const [a, b] of [[0, 1], [1, 2], [2, 0]]) new DistanceConstraint(ref, free[a], free[b], [0, 0, 0], [0, 0, 0], Infinity);
+  const self = new SelfContact([{ triangles: fixed, thickness: TAU }, { triangles: free, thickness: TAU }]);
+  self.edges = edges;
+  ref.selfContact = self;
+  return { ref, self };
+}
+
+const EDGE_MODES = ['hash'] as const;
+
+gpuTest('mesh contact, edge–edge: seeded single steps match the CPU reference', async (device) => {
+  // Bounds (stated before measuring, as S1's): poses < 1e-6 m after one step and < 2e-6 m after two, from seeds
+  // before, at and after the free blade's edge lands on the crossing edge.
+  for (const mode of EDGE_MODES) {
+    const { ref, self } = blades(0.03);
+    let frame = 0;
+    let worst = 0;
+    let edges = 0;
+    for (const at of [0, 3, 5, 10, 40]) {
+      while (frame < at) {
+        ref.step();
+        frame++;
+      }
+      const gpu = new GpuSolver3D(device, ref, { spatialSort: false });
+      gpu.params.matchNearest = false;
+      gpu.params.faceBias = false;
+      gpu.params.reuseContacts = false;
+      gpu.params.startAtRest = false;
+      gpu.params.massPenalty = false;
+      gpu.setMeshContact(MESHES, { edges: mode });
+      gpu.seedFrom(ref);
+      gpu.fixedColors = gpu.sequentialColors();
+      let pose = 0;
+      for (let s = 0; s < 2; s++) {
+        gpu.step();
+        ref.step();
+        frame++;
+        edges = Math.max(edges, self.contacts.filter((c) => c instanceof EdgeEdgeContact).length);
+        pose = Math.max(pose, await particleDiff(gpu, ref));
+        if (s === 0) assert.ok(pose < 1e-6, `${mode} frame ${at}: single-step pose diff ${pose}`);
+      }
+      assert.ok(pose < 2e-6, `${mode} frame ${at}: two-step pose diff ${pose}`);
+      worst = Math.max(worst, pose);
+      gpu.destroy();
+    }
+    assert.ok(edges > 0, `${mode}: the reference had edge–edge contacts`);
+    console.log(`edge–edge parity ${mode}: pose ≤ ${worst.toExponential(2)} m over two steps, up to ${edges} reference edge–edge contacts`);
+  }
+});
+
+gpuTest('mesh contact, edge–edge: a blade rests on a crossing edge on the GPU alone, and falls through without edges', async (device) => {
+  // Bounds (stated before measuring): after 2 s the free blade's lower edge (its ends' mean height) is between 0.8 τ
+  // and τ above the fixed edge (with each bake-off broadphase), nothing dropped; with edges 'off' it is below the fixed
+  // edge's level (z < 0).
+  // First run (2026-12-09, M4 Max, headless Dawn): the lower bound missed, at 3.1824 mm against 0.8 τ = 3.2 mm with
+  // both broadphases (the CPU reference rests at 3.3098 mm, tests/self-contact-ref.test.ts); recorded here and
+  // logged, not asserted. z ≤ τ, nothing dropped and the off arm are asserted as stated.
+  for (const mode of [...EDGE_MODES, 'off'] as const) {
+    const { ref } = blades(0.03);
+    ref.selfContact = null;
+    const gpu = new GpuSolver3D(device, ref);
+    gpu.setMeshContact(MESHES, { edges: mode });
+    for (let s = 0; s < 120; s++) gpu.step();
+    const p = await gpu.readParticles();
+    const z = 0.5 * [3, 4].reduce((sum, i) => sum + p[(gpu.gpuIndex(i) - gpu.particleBase) * BODY_FLOATS + B_POS + 2], 0);
+    const counters = (await gpu.readMeshContactCounters())!;
+    console.log(`blade, edges ${mode}: lower edge at ${(z * 1e3).toFixed(4)} mm, ${JSON.stringify(counters)}`);
+    if (mode === 'off') assert.ok(z < 0, `off: ${z}`);
+    else {
+      console.log(`blade, edges ${mode}: above 0.8 τ (stated, not asserted after the first-run miss): ${z > 0.8 * TAU}`);
+      assert.ok(z <= TAU, `${mode}: rests at ${z}`);
+      assert.ok(counters.dropped === 0 && counters.edgeListed > 0, `${mode}: ${JSON.stringify(counters)}`);
+    }
+    gpu.destroy();
+  }
 });

@@ -68,7 +68,7 @@ flowchart TD
   Commands -. "opt-in WorldOptions.ccdInertOpenRows, 2026-12-08 STE-3760 (branch ste-3760-ccd-inert-open-rows): the solve module leaves a row ccd padded, open at the step's start and without force, out of the body's system while ccd is on (text rewrite, no buffer or pass added)" .-> Solve
   Commands -. "opt-in WorldOptions.frictionPenaltyCap, 2026-12-06 STE-3763 (branch ste-3763-reset-throws): the contact dual lowers a clamped friction row's penalties to mu times its normal penalty (solve module text only)" .-> Solve
   SDF --> Solve
-  Commands -. "opt-in World.setSelfContact / addCloth selfContact 'triangles', 2026-12-08 STE-3691 S1 (branch ste-3691-vt-contact): GpuSolver3D.setMeshContact; after the narrowphase meshTravel, meshCandidates (mesh buffer, pairs-buffer region) and meshContacts write one-point vertex-triangle manifolds; the topology, particle primal and dual take their four particles (text rewrites)" .-> Collision
+  Commands -. "opt-in World.setSelfContact / addCloth selfContact 'triangles', 2026-12-08 STE-3691 S1 (branch ste-3691-vt-contact): GpuSolver3D.setMeshContact; after the narrowphase meshTravel, meshCandidates (mesh buffer, pairs-buffer region) and meshContacts write one-point vertex-triangle manifolds; the topology, particle primal and dual take their four particles (text rewrites). 2026-12-09 S2 (branch ste-3691-ee-contact): edge-edge manifolds too, from meshEdgeLength and the edge hash (meshHashClear, meshHashCount, meshHashScan, meshHashScatter, meshEdgeHash) before meshContacts" .-> Collision
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
   Buffers -. "WorldOptions.interpolate, 2026-12-05 STE-3757: BodyMesh also reads each record's initialPos and initialRot (the step-start pose) and blends to pos and rot" .-> Draw
@@ -518,6 +518,15 @@ flowchart TD
   Without it every module, buffer and dispatch is byte-identical (`tests/mesh-contact.test.ts`, the cloth
   fingerprints pinned in `tests/self-collision.test.ts`)
   ([Vertex–triangle self-contact](#vertextriangle-self-contact-s1-2026-12-08-ste-3691)).
+  Since STE-3691 S2 (2026-12-09, source: branch `ste-3691-ee-contact` from `main` at `62623ae`;
+  [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §11–12) a mesh contact may also be **edge–edge**: ids
+  `(a₀, b₀, first, 1 | step << 4)`, the closest points' parameters `(s, t, 0)` in `rA`, `a₁` and `b₁` as f32 in
+  `rB.xy`, the key `0x40000000 | 0x02000000 | side << 27 | edge` (the index mask now 25 bits). Between
+  `meshCandidates` and `meshContacts`, on the candidate layout (no new binding): `meshEdgeLength` (the longest edge),
+  then the edge hash (D2's choice by bake-off): `meshHashClear`, `meshHashCount`, `meshHashScan` (one workgroup),
+  `meshHashScatter` and `meshEdgeHash` (27 cells an edge), its regions after the edges in the mesh buffer. The
+  particle primal and dual take the four particles with weights `1 − s`, `s`, `−(1 − t)`, `−t`. `setMeshContact`
+  now refuses CCD (an impact's key bit is the mesh bit) and `readContactList` keeps bit 30 with mesh contact.
   Since STE-3658 D5 slice 2 (2026-12-04, source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`) a record may
   be a **Stable Neo-Hookean tetrahedron** (`T_TET`, [`layout.ts`](../src/avbd3d/gpu/layout.ts)): four particles in
   `T_BEND`'s layout (info's two, then `restStart.x/.y`), D_m⁻¹'s rows in `rA.xyz`, `rB.xyz`, `rest.xyz`, V₀, μ, λ
@@ -4440,6 +4449,8 @@ Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departur
 
 #### Vertex–triangle self-contact (S1, 2026-12-08, STE-3691)
 
+Edge–edge rows since S2 (2026-12-09); the anchor keeps S1's name.
+
 ```ts
 const a = world.addCloth(sheet, { matrix: m1, thickness: 0.002, selfContact: 'triangles', selfThickness: 0.004 })!;
 const b = world.addCloth(sheet, { matrix: m2, thickness: 0.002, selfContact: 'triangles', selfThickness: 0.004 })!;
@@ -4463,16 +4474,25 @@ Opt-in, absent by default ([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md); its S1
   step's velocities) of a triangle gets a contact row like a rigid contact's (normal and friction, ramped
   penalty, warm start), acting on the vertex and the triangle's three corners by their barycentric weights.
   The side is taken when the pair is first found and kept while it stays found.
-- **Limits (S1):** vertex–triangle rows only: two edges can still pass through each other (edge–edge rows
-  are S2). A pair that is found already crossed is kept crossed. No contact events for particles;
-  `readContactList` reports a mesh contact as a pair `(v, t₀)` whose `feature` has bit 30 set and whose
-  `rA` is the barycentric weights. `describe()` reports it as a gap (scene spec in S3); `save`/`restore`
-  fingerprint it. Refused in a World made with `sleep`, and by a solver with islands or fixed storage.
-- Solver level (`three-avbd/advanced`): `GpuSolver3D.setMeshContact(meshes, { candidatesPerVertex, marginFraction })`
-  (particle-region runs `{ first, count, thickness, triangles }`, replacing the previous ones),
-  `readMeshContactCounters()` (`listed`, `dropped`, `slotScans`), `meshContactCode`. The CPU reference has the
-  same rows (`Solver.selfContact = new SelfContact(meshes)`, `src/avbd3d/ref/self-contact.ts`), which the GPU
-  matches within 2.7e-8 m over two steps from seeded states (`tests-gpu/mesh-contact.gpu.test.ts`; bound 1e-6 m a step).
+- Edge–edge (S2, 2026-12-09): every edge of the triangles also keeps the pair's thickness from every edge it
+  shares no particle with, when both closest points are inside the segments (at an endpoint the vertex–triangle
+  row holds it), through a row on the four particles at the closest points. A wrung sheet stays uncrossed to 6 s
+  at τ 4 mm (`examples/nedo-twist-scene.ts`); a stack folding over a sphere still crosses at the fold, and edge–edge
+  detection costs GPU time even on a flat cloth (+4.5 ms a step over vertex–triangle on 10K vertices) ([FINDINGS](FINDINGS.md)
+  2026-12-09).
+- **Limits:** a pair that is found already crossed is kept crossed. No contact events for particles;
+  `readContactList` reports a mesh contact as a pair `(v, t₀)` (vertex–triangle, `rA` the barycentric weights) or
+  `(a₀, b₀)` (edge–edge, bit 25 also set, `rA` the parameters `s`, `t`) whose `feature` has bit 30 set.
+  `describe()` reports it as a gap (scene spec in S3); `save`/`restore` fingerprint it. Refused in a World made with
+  `sleep`, with CCD (`World.ccd`: an impact and a mesh contact share a key bit), and by a solver with islands or fixed
+  storage.
+- Solver level (`three-avbd/advanced`): `GpuSolver3D.setMeshContact(meshes, { candidatesPerVertex, candidatesPerEdge, marginFraction, edges })`
+  (particle-region runs `{ first, count, thickness, triangles }`, replacing the previous ones; one candidate pool of
+  8 a vertex and 1 an edge by default; `edges` `'hash'` or `'off'`, default `GpuSolver3D.meshEdgeMode`, `'hash'`),
+  `readMeshContactCounters()` (`listed`, `edgeListed`, `dropped`, `slotScans`), `meshContactCode`. The CPU reference has the
+  same rows (`Solver.selfContact = new SelfContact(meshes)`, `.edges`, `src/avbd3d/ref/self-contact.ts`), which the GPU
+  matches within 2.7e-8 m (vertex–triangle) and 2.6e-7 m (edge–edge) over two steps from seeded states
+  (`tests-gpu/mesh-contact.gpu.test.ts`; bound 1e-6 m a step).
 
 #### Particle iterations (2026-12-04, STE-3653)
 

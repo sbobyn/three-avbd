@@ -139,16 +139,20 @@ test('addCloth with selfContact: the mesh passes and rows, every pipeline within
     assert.ok(mods.some((m) => m.includes('fn endpoints4(') && m.includes('return vec4i(e, i32(k.rB.x), i32(k.rB.y));')), 'topology with a mesh contact\'s four particles');
     // No pipeline over 8 storage buffers (the contacts layout's ninth with hulls is the device's 9, as before)
     for (const p of pipelines) assert.ok(p.storage <= storage, `${p.label}: ${p.storage} storage buffers`);
-    for (const label of ['meshTravel', 'meshCandidates', 'meshContacts']) assert.ok(pipelines.some((p) => p.label === label && p.storage <= 8), label);
+    for (const label of ['meshTravel', 'meshCandidates', 'meshEdgeLength', 'meshHashClear', 'meshHashCount', 'meshHashScan', 'meshHashScatter', 'meshEdgeHash', 'meshContacts']) {
+      assert.ok(pipelines.some((p) => p.label === label && p.storage <= 8), label);
+    }
     // Pairs hold the candidates past the pairs, and manifolds fit under the pairs
     assert.ok(state.storage.meshCandidates >= 8 * 36 && state.storage.manifoldArity === 4, JSON.stringify(state.storage));
     assert.ok(state.pairs >= state.manifolds);
     assert.ok(log.some((l) => l.startsWith(`buf pairs ${(state.pairs + 1 + 3 * state.storage.meshCandidates) * 8} `)), 'the pairs buffer with the mesh region');
-    // The three passes every step, after the narrowphase
+    // The passes every step, after the narrowphase, in order (edge–edge by the edge hash)
     const steps = log.filter((l) => l === 'pipe meshTravel').length;
     assert.equal(steps, 4, 'meshTravel in each of the 4 steps');
     const at = log.findIndex((l) => l === 'pipe meshTravel');
-    assert.ok(log.lastIndexOf('pipe narrowphase', at) >= 0 && log.slice(at, at + 6).includes('pipe meshCandidates') && log.slice(at, at + 8).includes('pipe meshContacts'));
+    assert.ok(log.lastIndexOf('pipe narrowphase', at) >= 0);
+    const order = log.slice(at).filter((l) => l.startsWith('pipe mesh')).slice(0, 9);
+    assert.deepEqual(order, ['pipe meshTravel', 'pipe meshCandidates', 'pipe meshEdgeLength', 'pipe meshHashClear', 'pipe meshHashCount', 'pipe meshHashScan', 'pipe meshHashScatter', 'pipe meshEdgeHash', 'pipe meshContacts']);
   }
 });
 
@@ -198,4 +202,20 @@ test('refusals: spheres and triangles on one set, either way; a set without tria
   const asleep = await World.create({ device: loggingDevice().device, maxBodies: 4, maxParticles: 128, sleep: true });
   assert.throws(() => asleep.addCloth(g, { selfContact: 'triangles' }), /sleep/);
   asleep.destroy();
+});
+
+test('refusals: CCD and mesh contact, either way (an impact and a mesh contact share key bit 30)', async () => {
+  const g = new THREE.PlaneGeometry(1, 1, 3, 3);
+  const world = await World.create({ device: loggingDevice().device, maxBodies: 4, maxParticles: 128 });
+  world.addCloth(g, { selfContact: 'triangles' });
+  world.ccd = true;
+  assert.throws(() => world.step(), /CCD is refused with mesh contact/);
+  world.ccd = null;
+  world.step();
+  world.destroy();
+  const fast = await World.create({ device: loggingDevice().device, maxBodies: 4, maxParticles: 128, ccd: true });
+  assert.throws(() => fast.addCloth(g, { selfContact: 'triangles' }), /mesh contact is refused with CCD/);
+  fast.step();
+  assert.throws(() => fast.addCloth(g, { selfContact: 'triangles' }), /mesh contact is refused with CCD/);
+  fast.destroy();
 });
