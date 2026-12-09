@@ -11,7 +11,7 @@
 // the same way, each optional and absent by default: JellyOptions for a cube's material and worldOptions' second
 // argument for the World's, so with none given the scene is exactly the one it was (what the GPU tests run).
 
-import { latticeTets, type ParticleSet, type TetElements, type Body, type World } from '../src/lib/index.ts';
+import { latticeTets, type ParticleSet, type TetElements, type Body, type World } from 'three-avbd';
 
 /** One cube: cells a side, side (m), Young's modulus (Pa), Poisson's ratio, density (kg/m³). */
 export const JELLY = { cells: 3, side: 0.1, youngs: 1e5, poisson: 0.3, density: 1000 } as const;

@@ -9,7 +9,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, type Body, ClothMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, type Body, ClothMesh, recommendedLimits, World } from 'three-avbd';
 import { buildGarmentCrowd, COLORS, COUNTS, countAt, type GaitName, type GarmentCrowd, GARMENT, positionOf, PRESETS, SKIRT, SKIRT_EVERY, SLIDER_STEPS, WORLD, worldOptions } from './garment-crowd-scene.ts';
 import { CAPE } from './cape-crowd-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';

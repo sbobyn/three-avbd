@@ -8,7 +8,7 @@
 // steps: a shin 0.5 m into one at 4,000 in five layers). Public World API only (three-avbd, not
 // three-avbd/advanced).
 
-import type { Body, Quat, Vec3, World } from '../src/lib/index.ts';
+import type { Body, Quat, Vec3, World } from 'three-avbd';
 import { buildCapsuleRagdoll, CAPSULE_RAGDOLL_BODIES, CAPSULE_RAGDOLL_JOINTS, type CapsuleRagdoll, capsuleFootToPelvis } from './capsule-ragdolls-scene.ts';
 
 /** The count control's range and where it starts (conservative for older GPUs; never the maximum). */

@@ -3,7 +3,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, convexHull, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, convexHull, recommendedLimits, World } from 'three-avbd';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;

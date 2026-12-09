@@ -6,7 +6,7 @@
 //     ball joints at the shoulders and hips, limited hinges at the spine, neck, elbows and knees.
 // Public World API only.
 
-import type { Body, Joint, Vec3, World } from '../src/lib/index.ts';
+import type { Body, Joint, Vec3, World } from 'three-avbd';
 
 /**
  * The chain: `links` boxes `length` m long and `width` m square, `density` kg/m³, hinge limits

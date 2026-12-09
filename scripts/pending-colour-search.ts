@@ -63,6 +63,22 @@
 //
 // C6 not run yet (2026-12-08): the GPU was not free from 12:13 to 14:09 (others' timed scripts held it).
 //
+// Added 2026-12-08 after #421 merged, before the rerun: `phases`, the same three solvers a case (`SWEEP_ONLY`), each
+// step profiled (timestamp queries), 5 rounds of 20 steps a solver interleaved; the median of each phase. Prediction:
+//   C7 in Brick gables 6.7k and Hanging sheet 2.5k, B's median of every phase is within 2% or 0.02 ms (the larger)
+//      of A's, and B/A of the GPU total within 0.99-1.01: no phase got slower. Neither case leaves a body pending
+//      after its lead-in, so the round has nothing more to do than one AND a body a round.
+//
+// Quiet rerun (2026-12-08, 18:47, under the lock after a 2-hour queue; load averages 15-17 from other workers' CPU
+// tests, one of which started during the run; Brick gables 6.7k and Hanging sheet 2.5k only):
+//   C6 held for Hanging sheet 2.5k: B/A 1.004, A'/A 1.008 (it read 1.021 on the first run). Brick gables 6.7k:
+//      A'/A 0.964, so its B/A (1.013) does not count, again.
+//   C7 MISSED (2026-12-08) as framed: the timestamp queries tick in 0.066 ms, coarser than the 0.02 ms bound. Colouring,
+//      the phase the change touches, read the same median for A, B and A' in both cases (0.131 ms). Brick gables 6.7k:
+//      total 0.983 A, 0.983 B, 1.049 A'; solve 0.393 A, 0.459 B, 0.459 A' (one tick, A against A' too). Hanging sheet
+//      2.5k: total 2.949 A, 3.015 B (1.022), 2.687 A' (0.911); solve 2.228, 2.163, 2.032. The two before-solvers
+//      differ as much as before and after: no phase got slower that this can see.
+//
 //   SWEEP_ONLY='name,name' node --experimental-transform-types --no-warnings scripts/pending-colour-search.ts [parts] [runs]
 
 import { createHash } from 'node:crypto';
@@ -319,9 +335,57 @@ async function sweep(): Promise<void> {
   }
 }
 
+async function phases(): Promise<void> {
+  const ROUNDS = 5, PER = 20;
+  const only = process.env.SWEEP_ONLY?.split(',').map((x) => x.trim());
+  console.log(`\n## phases: A before, B after, A' before; clashFallback 'serial'; ${ROUNDS} rounds of ${PER} profiled steps a solver after the case's lead-in; GPU ms, median of each phase`);
+  console.log("| case | solver | collision | adjacency | coloring | solve | total | pending steps | load |");
+  console.log('|---|---|---|---|---|---|---|---|---|');
+  for (const c of [...BENCH_CASES, ...DEFORMABLE_CASES]) {
+    if (c.tier === 'large' || (only && !only.includes(c.name))) continue;
+    const solvers = (['before', 'after', 'before'] as Kernel[]).map((kernel) => {
+      const ref = new Solver();
+      c.build(ref);
+      ref.iterations = c.iterations;
+      const particles = ref.bodies.filter((b) => b.particle).length;
+      const solver = new GpuSolver3D(gpu, ref, { clashFallback: 'serial', ...(particles ? { maxParticles: particles } : { bodyCapacity: ref.bodies.length + 16 }) });
+      useKernel(solver, kernel);
+      return solver;
+    });
+    try {
+      if (!(solvers[0] as unknown as Inner).storage.timing) throw new Error('no timestamp queries on this device');
+      for (let i = 0; i < c.lead; i++) {
+        for (const s of solvers) s.step();
+        if (i % 30 === 29) for (const s of solvers) s.adapt(await s.readCounters());
+      }
+      await gpu.queue.onSubmittedWorkDone();
+      const got: StepProfile[][] = solvers.map(() => []), pending = solvers.map(() => 0);
+      for (let r = 0; r < ROUNDS; r++) {
+        for (const [k, s] of solvers.entries()) {
+          for (let i = 0; i < PER; i++) {
+            const landed = new Promise<StepProfile | undefined>((resolve) => { s.profileNextStep(resolve); setTimeout(() => resolve(undefined), 5000); });
+            s.step();
+            const p = await landed;
+            if (p) got[k].push(p);
+            if (new Uint32Array(await (s as unknown as Inner).read((s as unknown as Inner).storage.counterBuffer, COUNTER_WORDS * 4))[C_CLASHES] > 0) pending[k]++;
+          }
+        }
+      }
+      const at = load().replace('load averages: ', '');
+      for (const [k, label] of ['A', 'B', "A'"].entries()) {
+        const med = (f: (p: StepProfile) => number) => f3(median(got[k].map(f)));
+        console.log(`| ${c.name} | ${label} (${got[k].length} profiles) | ${med((p) => p.collision)} | ${med((p) => p.adjacency)} | ${med((p) => p.coloring)} | ${med((p) => p.solve)} | ${med((p) => p.total)} | ${pending[k]} | ${at} |`);
+      }
+    } finally {
+      for (const s of solvers) s.destroy();
+    }
+  }
+}
+
 console.log(`M4 Max, headless Dawn; ${load()}, other GPU jobs ${gpuJobs()}`);
 if (PARTS.includes('identical')) await identical();
 if (PARTS.includes('ring')) await ring();
 if (PARTS.includes('sweep')) await sweep();
+if (PARTS.includes('phases')) await phases();
 console.log(`\nend: ${load()}, other GPU jobs ${gpuJobs()}`);
 process.exit(0);

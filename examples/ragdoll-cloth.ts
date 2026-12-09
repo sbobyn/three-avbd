@@ -7,7 +7,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ClothMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, ClothMesh, recommendedLimits, World } from 'three-avbd';
 import { buildRagdollCloth, COUNTS, type RagdollCloth, START, worldOptions } from './ragdoll-cloth-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

@@ -8,7 +8,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ClothMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, ClothMesh, recommendedLimits, World } from 'three-avbd';
 import { buildClothPile, type ClothPile, COUNTS, RATES, type Rate, setPileSelfCollision, START, worldOptions } from './cloth-pile-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

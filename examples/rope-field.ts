@@ -14,8 +14,8 @@
 import { attribute, cameraPosition, cross, normalize, storage, transformNormalToView, uint, varying } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
-import { B_POS, BODY_FLOATS } from '../src/lib/advanced.ts';
+import { BodyMesh, recommendedLimits, World } from 'three-avbd';
+import { B_POS, BODY_FLOATS } from 'three-avbd/advanced';
 import { BALL, BAR, buildRopeField, COUNTS, countAt, DAMPING, FIELD, GROUND_BEYOND, particleAt, positionOf, PRESETS, ROPE, ROPE_PARTICLES, type RopeField, SLIDER_STEPS, THICK, worldOptions } from './rope-field-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

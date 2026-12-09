@@ -16,7 +16,7 @@
 // the public World.setSelfCollision (setPileSelfCollision).
 
 import * as THREE from 'three/webgpu';
-import type { Body, Cloth, World } from '../src/lib/index.ts';
+import type { Body, Cloth, World } from 'three-avbd';
 
 /** One sheet: n × n particles over `size` metres, its area density, friction. */
 export const SHEET = { n: 32, size: 1, density: 0.2, friction: 0.5 } as const;

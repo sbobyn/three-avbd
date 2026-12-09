@@ -8,7 +8,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { ClothMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { ClothMesh, recommendedLimits, World } from 'three-avbd';
 import { buildFlagField, COUNTS, countAt, FIELD, type FlagField, POLE, positionOf, PRESETS, SLIDER_STEPS, WIND, worldOptions } from './flag-field-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

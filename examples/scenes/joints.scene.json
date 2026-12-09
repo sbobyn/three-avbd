@@ -1,0 +1,33 @@
+{
+  "version": 3,
+  "dimension": "3d",
+  "name": "chain and hinged door",
+  "seed": null,
+  "up": "z",
+  "gravity": -9.81,
+  "hulls": [],
+  "bodies": [
+    {"shape":"box","size":[30,30,1],"position":[0,0,-0.5],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":0,"inertia":[0,0,0],"friction":0.5,"radius":21.219095},
+    {"shape":"box","size":[1,1,1],"position":[-3,0,8.5],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":0,"inertia":[0,0,0],"friction":0.5,"radius":0.866025},
+    {"shape":"box","size":[0.4,0.4,0.9],"position":[-3,0,7.55],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":43.2,"inertia":[3.492,3.492,1.152],"friction":0.5,"radius":0.531507},
+    {"shape":"box","size":[0.4,0.4,0.9],"position":[-3,0,6.65],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":43.2,"inertia":[3.492,3.492,1.152],"friction":0.5,"radius":0.531507},
+    {"shape":"box","size":[0.4,0.4,0.9],"position":[-3,0,5.75],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":43.2,"inertia":[3.492,3.492,1.152],"friction":0.5,"radius":0.531507},
+    {"shape":"box","size":[0.4,0.4,0.9],"position":[-3,0,4.85],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":43.2,"inertia":[3.492,3.492,1.152],"friction":0.5,"radius":0.531507},
+    {"shape":"box","size":[0.4,0.4,0.9],"position":[-3,0,3.95],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":43.2,"inertia":[3.492,3.492,1.152],"friction":0.5,"radius":0.531507},
+    {"shape":"box","size":[0.4,0.4,0.9],"position":[-3,0,3.05],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":43.2,"inertia":[3.492,3.492,1.152],"friction":0.5,"radius":0.531507},
+    {"shape":"box","size":[0.4,0.4,0.9],"position":[-3,0,2.15],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":43.2,"inertia":[3.492,3.492,1.152],"friction":0.5,"radius":0.531507},
+    {"shape":"sphere","size":[1.2,1.2,1.2],"position":[-3,-6,2],"rotation":[0,0,0,1],"velocity":[0,8,4],"angularVelocity":[0,0,0],"mass":2714.336053,"inertia":[390.864392,390.864392,390.864392],"friction":0.5,"radius":0.6},
+    {"shape":"box","size":[0.3,0.3,4],"position":[3,0,2],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":0,"inertia":[0,0,0],"friction":0.5,"radius":2.011219},
+    {"shape":"box","size":[2,0.15,3],"position":[4.25,0,2],"rotation":[0,0,0,1],"velocity":[0,0,0],"angularVelocity":[0,0,0],"mass":135,"inertia":[101.503125,146.25,45.253125],"friction":0.5,"radius":1.804335}
+  ],
+  "constraints": [
+    {"type":"joint","a":1,"b":2,"anchorA":[0,0,-0.5],"anchorB":[0,0,0.45],"stiffnessLin":null,"stiffnessAng":0,"fracture":2000,"fractureLinear":true,"torqueArm":1,"rest":null,"restStart":null,"yield":null,"breakBend":null},
+    {"type":"joint","a":2,"b":3,"anchorA":[0,0,-0.45],"anchorB":[0,0,0.45],"stiffnessLin":null,"stiffnessAng":0,"fracture":2000,"fractureLinear":true,"torqueArm":1,"rest":null,"restStart":null,"yield":null,"breakBend":null},
+    {"type":"joint","a":3,"b":4,"anchorA":[0,0,-0.45],"anchorB":[0,0,0.45],"stiffnessLin":null,"stiffnessAng":0,"fracture":2000,"fractureLinear":true,"torqueArm":1,"rest":null,"restStart":null,"yield":null,"breakBend":null},
+    {"type":"joint","a":4,"b":5,"anchorA":[0,0,-0.45],"anchorB":[0,0,0.45],"stiffnessLin":null,"stiffnessAng":0,"fracture":2000,"fractureLinear":true,"torqueArm":1,"rest":null,"restStart":null,"yield":null,"breakBend":null},
+    {"type":"joint","a":5,"b":6,"anchorA":[0,0,-0.45],"anchorB":[0,0,0.45],"stiffnessLin":null,"stiffnessAng":0,"fracture":2000,"fractureLinear":true,"torqueArm":1,"rest":null,"restStart":null,"yield":null,"breakBend":null},
+    {"type":"joint","a":6,"b":7,"anchorA":[0,0,-0.45],"anchorB":[0,0,0.45],"stiffnessLin":null,"stiffnessAng":0,"fracture":2000,"fractureLinear":true,"torqueArm":1,"rest":null,"restStart":null,"yield":null,"breakBend":null},
+    {"type":"joint","a":7,"b":8,"anchorA":[0,0,-0.45],"anchorB":[0,0,0.45],"stiffnessLin":null,"stiffnessAng":0,"fracture":2000,"fractureLinear":true,"torqueArm":1,"rest":null,"restStart":null,"yield":null,"breakBend":null},
+    {"type":"hinge","a":10,"b":11,"anchorA":[0.2,0,0],"anchorB":[-1.05,0,0],"axisA":[0,0,1],"rest":[0,0,0,1],"limits":[-1.4,1.4],"motor":{"type":"velocity","speed":1,"maxTorque":400},"fracture":null,"fractureLinear":false}
+  ]
+}

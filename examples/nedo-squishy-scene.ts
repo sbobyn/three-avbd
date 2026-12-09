@@ -31,7 +31,7 @@
 // The scale control (COUNTS): one ball is their scene. More are poured in waves into an open box, each wave
 // released their 0.5 m above what is already there (after a readback), which their scene does not have.
 
-import { latticeTets, type Body, type ParticleSet, type TetElements, type World } from '../src/lib/index.ts';
+import { latticeTets, type Body, type ParticleSet, type TetElements, type World } from 'three-avbd';
 
 type Vec3 = [number, number, number];
 

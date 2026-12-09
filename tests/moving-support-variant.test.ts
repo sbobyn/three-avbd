@@ -50,12 +50,15 @@ async function scene(extra: Partial<WorldOptions>) {
   return { modules: f.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7)), log: f.log, layouts: f.layouts };
 }
 
-test('a World without the option compiles and binds none of it; with it, warmStartBodies has a module and groups of its own', async () => {
-  const off = await scene({});
+// Title until 2026-12-08 (STE-3773, moving support default): 'a World without the option compiles and binds none of it; ...'
+test('a World with the option off compiles and binds none of it; with it, warmStartBodies has a module and groups of its own', async () => {
+  const off = await scene({ startAtRestMovingSupport: false }); // until 2026-12-08 (STE-3773, moving support default): scene({})
   assert.ok(off.modules.every((code) => !code.includes('onMovingSupport')));
   const integrateBinds = (log: string[]) => log.filter((l) => l.startsWith('bind integrate 3d ')).map((l) => l.slice('bind integrate 3d '.length).split(',').length);
   assert.deepEqual(integrateBinds(off.log), [3], 'one group: params, bodies, aux');
   const on = await scene({ startAtRestMovingSupport: true });
+  // On by default since 2026-12-08 (STE-3773): a World without the option is the World with it
+  assert.deepEqual((await scene({})).log, on.log, 'absent is on');
   const variants = on.modules.filter((code) => code.includes('onMovingSupport'));
   assert.equal(variants.length, 1, 'one module: warmStartBodies');
   assert.deepEqual(on.modules.filter((code) => !code.includes('onMovingSupport')), off.modules, 'the other modules are the default\'s');

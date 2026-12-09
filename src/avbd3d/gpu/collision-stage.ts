@@ -131,6 +131,11 @@ export class CollisionStage3D {
   sensorLayout: GPUBindGroupLayout | null = null;
   /** One sensor group per contact parity. */
   sensorGroups: GPUBindGroup[] = [];
+  /**
+   * Vertex–triangle self-contact (GpuSolver3D.setMeshContact, ./mesh-contact-stage.ts): its passes run after the
+   * narrowphase of a detecting built-in step, given this step's contact parity. Null (the default): none.
+   */
+  mesh: { bind(): void; encode(pass: GPUComputePassEncoder, parity: number): void } | null = null;
   groups!: {
     broad: GPUBindGroup;
     contacts: [GPUBindGroup, GPUBindGroup];
@@ -720,6 +725,7 @@ export class CollisionStage3D {
       args: group(this.layouts.args, [P, s.counterBuffer, s.colorBuffer, s.argsBuffer]),
       refs: group(this.layouts.refs, [P, s.bodyBuffer, s.refBuffer]),
     };
+    this.mesh?.bind();
   }
 
   /**
@@ -766,6 +772,7 @@ export class CollisionStage3D {
           this.run(pass, 'stagedArgs', geometry.args, 1);
           this.runIndirect(pass, 'emitStaged', geometry.emit[cur], 3, gargs);
         }
+        this.mesh?.encode(pass, cur);
       }
     }
     this.run(pass, 'argsContacts', G.args, 1);
