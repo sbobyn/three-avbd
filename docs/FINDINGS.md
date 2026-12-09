@@ -2,6 +2,38 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-09 — The capped edge hash cell does not pay: the cell shrinks 55.6 → 43.7 mm and the edges tested per edge 318 → 203, but meshEdgeHash takes 3.67 ms against 3.74, the long-edge pass adds 1.05 ms, and a step is slower (10K 8.43 → 8.55 ms, 100K 23.06 → 24.92). The same pairs are listed. E1 and E2 held; E3 to E5 and E6's ms missed. The code is not kept (STE-3691, measurement only, no library change)
+
+Source: branch `ste-3691-edge-cell` from `main` at `9017161`; predictions E1 to E6 committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §14, `ff61d25`), results in §14.1. The opt-in, its tests and the
+scripts' arm were measured at `39e3255` and removed after (only this record merged); recover them from that commit. Headless Dawn on the M4 Max only
+(Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured: one session under the GPU quiet lock (2026-12-09 09:00 UTC), each arm beside the default.
+`scripts/self-contact-diagnose.ts --parts passes --edge-cell longest|capped` (§13's replay of the mesh passes from the
+10K hanging cloth at 1 s, 200 times, p50) and `scripts/self-contact-measure.ts --parts cost,big,layers,twist --edges
+hash,capped` (both scripts' arm at `39e3255`). The candidate equality was asserted in that commit's
+`tests-gpu/mesh-contact.gpu.test.ts`.
+
+Results:
+- **Same pairs** (E1, asserted): equal edge–edge and vertex–triangle counts at five seeds of two 7 × 7 sheets with 0, 3
+  and 6 long edges (the last over the room of 3: the fallback).
+- **Replay** (E3): cell 55.64 → 43.71 mm (twice the mean edge 27.66 mm, 4 long edges, room 302); 651 → 1,060 cells
+  occupied; edges tested per edge 318.5 → 203.2; meshEdgeHash 3.736 → 3.670 ms p50; meshEdgeLong under 65.5 µs;
+  meshEdgeLongPairs 1.049 ms; the edge–edge passes 3.87 → 4.85 ms.
+- **A step** (E4, E5): 10K hanging cloth 8.428 → 8.546 ms p50 over 3 runs; 100K flat cloth 23.056 → 24.917 ms, with
+  nothing listed and no long edge.
+- **Crossings and time** (E6): 3-layer 192 and 196 at 2 s, 13.88 → 15.66 ms a step; twist 25 and 33 at 12 s, 116 and
+  61 at 18 s, 14.44 → 15.45 ms.
+
+What it means:
+- **meshEdgeHash's time is not its tests.** C2/C3 of FINDINGS 2026-12-09 held (the cell was set by the longest
+  edges), but taking a third of the tests away took 2% of the time. What does set it is not found.
+- **The long-edge pass cannot use the GPU** as built: a workgroup per long edge, 4 of them, each sweeping all 30,200
+  edges.
+- **Not kept:** nothing listed or crossed changes, and every step measured is slower. The lead merged this record
+  and dropped the code. Open: what sets meshEdgeHash's cost (§14.1).
+
 ## 2026-12-09 — Why edge–edge rows let the fold cross: the stack's hem lands on the ground and stops inside one step while the sheets above close 8.5 mm in it, against a 1.4 mm pad taken from a relative speed of about 0; pairs at an endpoint are skipped as well. The side flip is refuted. Of the edge–edge cost, 97% is meshEdgeHash, whose cell 16 stretched edges set. Edge–edge rows also make runs differ (STE-3691, measurement only, no library change)
 
 Source: branch `ste-3691-fold-diagnosis` from `main` at `ae329b4`; `scripts/self-contact-diagnose.ts` (new). Headless
