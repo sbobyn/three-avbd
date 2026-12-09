@@ -5,10 +5,10 @@
 
 import { WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import {
-  H_CAPACITY, H_CURSOR_OFFSET, H_DROPPED, H_EDGE_LISTED, H_EDGE_OFFSET, H_EDGES, H_END,
+  H_CAPACITY, H_CURSOR_OFFSET, H_DROPPED, H_EDGE_HELD, H_EDGE_LISTED, H_EDGE_OFFSET, H_EDGE_TRIANGLES, H_EDGES, H_END,
   H_FIRST, H_HASH_MASK, H_HASH_OFFSET, H_LISTED, H_MESHES, H_SLOT_SCANS, H_SORTED_OFFSET, H_TAU_MAX, H_TRIANGLE_OFFSET,
   H_TRIANGLES, MESH_CONTACT_GROUPS, MESH_EDGE_WORDS, MESH_HEADER_WORDS, MESH_RANGE_WORDS,
-  MESH_TRIANGLE_WORDS, meshCandidatesWGSL, meshContactsWGSL, type MeshPad,
+  MESH_NONE, MESH_TRIANGLE_WORDS, meshCandidatesWGSL, meshContactsWGSL, type MeshEdgeRows, type MeshPad,
 } from './wgsl-mesh-contact.ts';
 
 /** The most bytes any buffer a mesh contact pass binds may hold (STE-3691 D3: asserted at every bind). */
@@ -47,6 +47,8 @@ export interface MeshContactCounters {
   dropped: number;
   /** Triangles that looped over the mesh particle slots instead of the grid's cells (a box over more cells than slots, or than MESH_CELL_CAP). */
   slotScans: number;
+  /** With `edgeRows` (§20) only: edge–edge pairs an interior vertex–triangle row deferred or turned. */
+  edgeHeld?: number;
 }
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -82,6 +84,8 @@ export class MeshContactStage3D {
   readonly edgeMode: MeshEdgeMode;
   /** The candidate tests' pad (§15; 'relative' the default). */
   readonly pad: MeshPad;
+  /** How an edge–edge row treats a vertex–triangle row of the same contact (§20; 'independent' the default). */
+  readonly edgeRows: MeshEdgeRows;
   /** 'hash': the table's size (a power of two). */
   private readonly table: number;
   /** The particle slots meshTravel covers. */
@@ -96,6 +100,8 @@ export class MeshContactStage3D {
   private contactGroups: GPUBindGroup[] = [];
   private readonly pipes: Record<(typeof ENTRIES)[number] | 'meshContacts', GPUComputePipeline>;
   private group: GPUBindGroup | null = null;
+  /** With `edgeRows` (§20): the candidate group per contact parity, with last step's contacts, manifolds and the hash table. */
+  private heldGroups: GPUBindGroup[] = [];
   /** Each mesh's body slots [first, end). */
   private readonly ranges: [number, number][];
   /** Triangle index by its corners' slots "t0,t1,t2" (seedFrom). */
@@ -105,13 +111,17 @@ export class MeshContactStage3D {
 
   /**
    * `meshes` sorted by first and disjoint (checked by the solver). `marginFraction` is compiled into meshContacts.
+   * `edgeRows` other than 'independent' (§20) appends the edge→triangles region and binds last step's rows to the
+   * candidate passes.
    */
-  constructor(device: GPUDevice, storage: MeshContactStorage, meshes: readonly MeshContactMesh[], capacity: number, marginFraction: number, edgeMode: MeshEdgeMode = 'off', pad: MeshPad = 'relative') {
+  constructor(device: GPUDevice, storage: MeshContactStorage, meshes: readonly MeshContactMesh[], capacity: number, marginFraction: number, edgeMode: MeshEdgeMode = 'off', pad: MeshPad = 'relative', edgeRows: MeshEdgeRows = 'independent') {
     this.device = device;
     this.storage = storage;
     this.capacity = capacity;
     this.edgeMode = edgeMode;
     this.pad = pad;
+    this.edgeRows = edgeRows;
+    const held = edgeRows !== 'independent';
     let triangles = 0;
     for (const m of meshes) triangles += m.triangles.length / 3;
     this.triangles = triangles;
@@ -126,7 +136,9 @@ export class MeshContactStage3D {
     const edgeOffset = triangleOffset + MESH_TRIANGLE_WORDS * triangles;
     const hashOffset = edgeOffset + MESH_EDGE_WORDS * this.edges;
     const hashWords = edgeMode === 'hash' ? 2 * this.table + 1 + this.edges : 0;
-    const words = new Uint32Array(hashOffset + hashWords);
+    // §20: two triangle indices an edge, past the hash
+    const heldOffset = hashOffset + hashWords;
+    const words = new Uint32Array(heldOffset + (held ? 2 * this.edges : 0));
     const f = new Float32Array(words.buffer);
     words[H_MESHES] = meshes.length;
     words[H_TRIANGLES] = triangles;
@@ -163,15 +175,31 @@ export class MeshContactStage3D {
         this.triangleIndex.set(`${m.triangles[i]},${m.triangles[i + 1]},${m.triangles[i + 2]}`, t);
       }
     });
+    if (held) {
+      // Each edge's (up to two) triangles; a third or later on a non-manifold edge is left out
+      words[H_EDGE_TRIANGLES] = heldOffset;
+      words.fill(MESH_NONE, heldOffset, heldOffset + 2 * this.edges);
+      for (const [corners, t] of this.triangleIndex) {
+        const c = corners.split(',').map(Number);
+        for (const [x, y] of [[c[0], c[1]], [c[1], c[2]], [c[2], c[0]]]) {
+          const e = this.edge(x, y);
+          if (e < 0) continue;
+          const o = heldOffset + 2 * e;
+          if (words[o] === MESH_NONE) words[o] = t;
+          else if (words[o + 1] === MESH_NONE) words[o + 1] = t;
+        }
+      }
+    }
     if (words.byteLength > MESH_BINDING_LIMIT) throw new RangeError(`setMeshContact: the mesh buffer would hold ${words.byteLength} bytes, over ${MESH_BINDING_LIMIT}`);
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
     this.layout = device.createBindGroupLayout({
       label: 'mesh candidates 3d',
-      entries: (['uniform', R, W, R, W] as GPUBufferBindingType[]).map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
+      // §20: last step's contacts and manifolds and the hash table too (7 storage buffers)
+      entries: ((held ? ['uniform', R, W, R, W, R, R, W] : ['uniform', R, W, R, W]) as GPUBufferBindingType[]).map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
     });
-    const candidates = device.createShaderModule({ code: meshCandidatesWGSL(pad) });
-    const contacts = device.createShaderModule({ code: meshContactsWGSL(marginFraction, pad) });
+    const candidates = device.createShaderModule({ code: meshCandidatesWGSL(pad, edgeRows) });
+    const contacts = device.createShaderModule({ code: meshContactsWGSL(marginFraction, pad, edgeRows) });
     this.contactsLayout = device.createBindGroupLayout({
       label: 'mesh contacts 3d',
       entries: (['uniform', R, R, W, R, W, R, W, W] as GPUBufferBindingType[]).map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
@@ -191,9 +219,16 @@ export class MeshContactStage3D {
       if (b.size > MESH_BINDING_LIMIT) throw new RangeError(`mesh contact: buffer '${b.label}' holds ${b.size} bytes, over ${MESH_BINDING_LIMIT}`);
     }
     const group = (layout: GPUBindGroupLayout, buffers: GPUBuffer[]) => this.device.createBindGroup({ layout, entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })) });
-    this.group = group(this.layout, [s.paramsBuffer, s.bodyBuffer, this.buffer, s.gridBuffer, s.pairBuffer]);
     const [c0, c1] = s.contactBuffers;
     const [m0, m1] = s.manifoldBuffers;
+    // §20: the candidate passes read the parity meshContacts reads as last step's (the group a step binds: encode)
+    if (this.edgeRows !== 'independent') {
+      this.heldGroups = [
+        group(this.layout, [s.paramsBuffer, s.bodyBuffer, this.buffer, s.gridBuffer, s.pairBuffer, c1, m1, s.tableBuffer]),
+        group(this.layout, [s.paramsBuffer, s.bodyBuffer, this.buffer, s.gridBuffer, s.pairBuffer, c0, m0, s.tableBuffer]),
+      ];
+      this.group = this.heldGroups[0];
+    } else this.group = group(this.layout, [s.paramsBuffer, s.bodyBuffer, this.buffer, s.gridBuffer, s.pairBuffer]);
     // As the collision stage's contacts groups: this step's parity written, the other read
     this.contactGroups = [
       group(this.contactsLayout, [s.paramsBuffer, s.bodyBuffer, s.pairBuffer, c0, c1, m0, m1, s.tableBuffer, s.counterBuffer]),
@@ -204,7 +239,7 @@ export class MeshContactStage3D {
   /** The three passes of a detecting step writing contact parity `parity`. */
   encode(pass: GPUComputePassEncoder, parity: number): void {
     if (!this.group) throw new Error('mesh contact: not bound');
-    pass.setBindGroup(0, this.group);
+    pass.setBindGroup(0, this.heldGroups.length ? this.heldGroups[parity] : this.group);
     pass.setPipeline(this.pipes.meshTravel);
     pass.dispatchWorkgroups(Math.max(1, groups(this.end - this.first)));
     if (this.triangles > 0) {
@@ -253,7 +288,7 @@ export class MeshContactStage3D {
     try {
       await staging.mapAsync(GPUMapMode.READ);
       const w = new Uint32Array(staging.getMappedRange().slice(0));
-      return { listed: w[H_LISTED], edgeListed: w[H_EDGE_LISTED], dropped: w[H_DROPPED], slotScans: w[H_SLOT_SCANS] };
+      return { listed: w[H_LISTED], edgeListed: w[H_EDGE_LISTED], dropped: w[H_DROPPED], slotScans: w[H_SLOT_SCANS], ...(this.edgeRows !== 'independent' ? { edgeHeld: w[H_EDGE_HELD] } : {}) };
     } finally {
       staging.destroy();
     }

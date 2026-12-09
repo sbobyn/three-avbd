@@ -108,6 +108,14 @@ export const H_SORTED_OFFSET = 17;
 export const H_EDGE_MAX = 18;
 /** Cumulative: edge–edge candidates listed. */
 export const H_EDGE_LISTED = 19;
+/** With `edgeRows` (§20) only: the word the edge→triangles region starts at (two triangle indices an edge, MESH_NONE for none). */
+export const H_EDGE_TRIANGLES = 20;
+/** With `edgeRows` (§20) only, cumulative: edge–edge pairs a vertex's interior vertex–triangle row deferred ('defer') or turned ('align'). */
+export const H_EDGE_HELD = 21;
+/** No triangle (the edge→triangles region). */
+export const MESH_NONE = 0xffffffff;
+/** A candidate word's forced side (§20 'align'): this bit set, the side in MESH_SIDE_BIT. */
+export const MESH_FORCED_BIT = 0x10000000;
 
 const CONSTANTS_WGSL = /* wgsl */ `
 const MESH_BIT = ${MESH_BIT}u;
@@ -739,6 +747,14 @@ fn meshContacts(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgrou
  */
 export type MeshPad = 'relative' | 'directional';
 
+/**
+ * How an edge–edge row treats a vertex–triangle row of the same contact (STE-3691, docs/SELF_CONTACT_DESIGN.md §20):
+ * 'independent' (the default), each takes its own side; 'defer' (opt-in), no edge–edge row between an edge of v and an
+ * edge of T while v held an interior vertex–triangle row against T last step; 'align' (opt-in), that row kept with
+ * its side turned to push v along the vertex–triangle row's normal.
+ */
+export type MeshEdgeRows = 'independent' | 'defer' | 'align';
+
 /** Replaces `from` in the module `code`, which must hold it exactly once. */
 function replaceOnce(code: string, from: string, to: string, what: string): string {
   const parts = code.split(from);
@@ -762,8 +778,86 @@ fn unitOr0(d: vec3f) -> vec3f {
 }
 `;
 
-/** The candidates module (MESH_CANDIDATES_WGSL itself with 'relative'), its tests padded by `pad` (§15). */
-export function meshCandidatesWGSL(pad: MeshPad = 'relative'): string {
+/** The candidates module (MESH_CANDIDATES_WGSL itself with 'relative' and 'independent'), its tests padded by `pad` (§15), its edge–edge pairs checked against last step's vertex–triangle rows by `edgeRows` (§20). */
+export function meshCandidatesWGSL(pad: MeshPad = 'relative', edgeRows: MeshEdgeRows = 'independent'): string {
+  return heldEdges(padCandidates(pad), edgeRows);
+}
+
+/** Last step's rows in the candidates module (§20): three bindings past its five, and findMesh's lookup. */
+const HELD_WGSL = /* wgsl */ `
+@group(0) @binding(5) var<storage, read> prevContacts: array<Contact>;
+@group(0) @binding(6) var<storage, read> prevManifolds: array<Manifold>;
+@group(0) @binding(7) var<storage, read_write> table: array<atomic<u32>>;
+
+const MESH_NONE = ${MESH_NONE}u;
+const MESH_FORCED_BIT = ${MESH_FORCED_BIT}u;
+
+/** Last step's mesh contact (a, b, key, rB.y), or -1 (meshContacts' findMesh). */
+fn findMesh(a: u32, b: u32, key: u32, other: u32) -> i32 {
+  var h = hash32((a * 0x9e3779b1u) ^ hash32(b)) & params.hashMask;
+  for (var probe = 0u; probe <= params.hashMask; probe++) {
+    let s = atomicLoad(&table[h]);
+    if (s == 0u) { return -1; }
+    let ids = prevManifolds[s - 1u].ids;
+    if (ids.x == a && ids.y == b && (ids.w & 15u) == 1u && ids.z < params.contactCapacity) {
+      let k = prevContacts[ids.z];
+      if ((k.key & (MESH_BIT | MESH_EDGE_BIT | MESH_INDEX_MASK)) == key && u32(k.rB.y) == other) { return i32(s - 1u); }
+    }
+    h = (h + 1u) & params.hashMask;
+  }
+  return -1;
+}
+
+/** Last step's interior vertex–triangle row of v against triangle tri (its weights all above 0): the manifold, or -1. */
+fn interiorRow(v: u32, tri: u32) -> i32 {
+  if (tri == MESH_NONE) { return -1; }
+  let r = word(${H_TRIANGLE_OFFSET}u) + ${MESH_TRIANGLE_WORDS}u * tri;
+  let pm = findMesh(v, word(r), MESH_BIT | tri, word(r + 2u));
+  if (pm < 0) { return -1; }
+  let b = prevContacts[prevManifolds[pm].ids.z].rA;
+  return select(-1, pm, min(b.x, min(b.y, b.z)) > 0.0);
+}
+
+/**
+ * §20: the side (of cn, the first edge's side positive) an interior vertex–triangle row gives the edge pair: a vertex
+ * of edge ea against a triangle beside eb (pushed along that row's normal), else a vertex of eb against one beside ea;
+ * 0 for none.
+ */
+fn heldSide(ea: u32, a0: u32, a1: u32, eb: u32, b0: u32, b1: u32, cn: vec3f) -> f32 {
+  let region = word(${H_EDGE_TRIANGLES}u);
+  for (var j = 0u; j < 2u; j++) {
+    let tb = word(region + 2u * eb + j);
+    for (var i = 0u; i < 2u; i++) {
+      let pm = interiorRow(select(a0, a1, i == 1u), tb);
+      if (pm >= 0) { return select(-1.0, 1.0, dot(cn, prevManifolds[pm].geo.xyz) >= 0.0); }
+    }
+  }
+  for (var j = 0u; j < 2u; j++) {
+    let ta = word(region + 2u * ea + j);
+    for (var i = 0u; i < 2u; i++) {
+      let pm = interiorRow(select(b0, b1, i == 1u), ta);
+      if (pm >= 0) { return select(1.0, -1.0, dot(cn, prevManifolds[pm].geo.xyz) >= 0.0); }
+    }
+  }
+  return 0.0;
+}
+`;
+
+/** The candidates module `code` with `edgeRows`' check in considerEdges (§20); `code` itself with 'independent'. */
+function heldEdges(code: string, edgeRows: MeshEdgeRows): string {
+  if (edgeRows === 'independent') return code;
+  const listed = `  if (!(length(d) - pair <= pad)) { return; }\n  atomicAdd(&mesh[${H_EDGE_LISTED}u], 1u);\n`;
+  const check = '  // §20: a vertex\'s interior vertex–triangle row of last step against a triangle beside the other edge\n' +
+    '  let held = heldSide(E.index, E.a.x, E.a.y, f, b0, b1, cross(E.p1 - E.p0, q1 - q0));\n';
+  let s = replaceOnce(code, listed, edgeRows === 'defer'
+    ? `  if (!(length(d) - pair <= pad)) { return; }\n${check}  if (held != 0.0) {\n    atomicAdd(&mesh[${H_EDGE_HELD}u], 1u);\n    return;\n  }\n  atomicAdd(&mesh[${H_EDGE_LISTED}u], 1u);\n`
+    : `  if (!(length(d) - pair <= pad)) { return; }\n${check}  var forced = 0u;\n  if (held != 0.0) {\n    atomicAdd(&mesh[${H_EDGE_HELD}u], 1u);\n    forced = MESH_FORCED_BIT | select(0u, MESH_SIDE_BIT, held < 0.0);\n  }\n  atomicAdd(&mesh[${H_EDGE_LISTED}u], 1u);\n`, "considerEdges' pad test");
+  if (edgeRows === 'align') s = replaceOnce(s, '  atomicStore(&pairs[q + 4u], MESH_EDGE_BIT | E.index);\n', '  atomicStore(&pairs[q + 4u], MESH_EDGE_BIT | forced | E.index);\n', "considerEdges' edge word");
+  return s + HELD_WGSL;
+}
+
+/** The candidates module with `pad`'s tests (§15). */
+function padCandidates(pad: MeshPad): string {
   if (pad === 'relative') return MESH_CANDIDATES_WGSL;
   let s = MESH_CANDIDATES_WGSL;
   s = replaceOnce(s, '  let pad = max(length(vj - T.v0), max(length(vj - T.v1), length(vj - T.v2))) * params.dt;\n',
@@ -774,8 +868,15 @@ export function meshCandidatesWGSL(pad: MeshPad = 'relative'): string {
 }
 
 /** meshContacts' module (the default's text with 'relative'): with `pad` (§15), rows found through the own-travel pad kept, and boundary rows' side kept. */
-export function meshContactsWGSL(marginFraction: number, pad: MeshPad = 'relative'): string {
-  const base = contactsBase(marginFraction);
+export function meshContactsWGSL(marginFraction: number, pad: MeshPad = 'relative', edgeRows: MeshEdgeRows = 'independent'): string {
+  const padded = padContacts(contactsBase(marginFraction), pad);
+  if (edgeRows !== 'align') return padded;
+  // §20 'align': the candidate's forced side over the kept or geometric one
+  return replaceOnce(padded, '  let n = side * cn;\n', `  if ((e2.x & ${MESH_FORCED_BIT}u) != 0u) { side = select(1.0, -1.0, (e2.x & MESH_SIDE_BIT) != 0u); }\n  let n = side * cn;\n`, "meshEdgeContact's normal");
+}
+
+/** meshContacts' module `base` with `pad`'s rows (§15). */
+function padContacts(base: string, pad: MeshPad): string {
   if (pad === 'relative') return base;
   let s = base;
   s = replaceOnce(s, '  else if (dist > MESH_DEGENERATE) { n = d / dist; }\n',

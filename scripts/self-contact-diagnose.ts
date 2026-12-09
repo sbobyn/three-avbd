@@ -18,6 +18,7 @@
 //            traced from 6 s to `--twist-to` s (default 12.5).
 // `--pad` (default 'relative'): the candidate tests' pad (§15). The fold and twist tallies also split the events into
 // those no row held at the step they crossed and those a row held (found, crossed anyway: §15 G8).
+// `--edge-rows` (default 'independent'): how an edge–edge row treats a vertex–triangle row (§20).
 // The §18 α arms ran with `--mesh-alpha` and a library hook, both removed (recoverable from 251ea9b). The fold
 // trace also classifies a vertex that passes a face with neither end changing side
 // (§18 B: E1 to E4 over the fan edge's pairs with the face's edges) and, for an event no row held, each particle's
@@ -25,7 +26,7 @@
 // the side test against each step's own plane, and, for an event no row held, the replay of the candidate test and
 // row filter for each loaded edge–edge row its fastest particle lost.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--pad relative|directional] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--pad relative|directional] [--edge-rows independent|defer|align] [--json <file>]
 
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -33,16 +34,19 @@ import { parseArgs } from 'node:util';
 import * as THREE from 'three/webgpu';
 import { create, globals } from 'webgpu';
 import { WORKGROUP_SIZE } from '../src/core/gpu-layout.ts';
-import { type MeshPad, H_EDGE_MAX, H_TAU_MAX, H_TRAVEL, MESH_BIT, MESH_EDGE_BIT, MESH_HEADER_WORDS, MESH_SIDE_BIT } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
+import { type MeshEdgeRows, type MeshPad, H_EDGE_MAX, H_TAU_MAX, H_TRAVEL, MESH_BIT, MESH_EDGE_BIT, MESH_HEADER_WORDS, MESH_SIDE_BIT } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
 import type { Cloth, World } from '../src/lib/index.ts';
 import { quantile } from './nedo-web-sim-timing.ts';
 
 Object.assign(globalThis, globals);
-const { values } = parseArgs({ options: { parts: { type: 'string', default: 'passes,repeat,fold,twist' }, repeats: { type: 'string', default: '200' }, 'fold-to': { type: 'string', default: '0.5' }, 'twist-to': { type: 'string', default: '12.5' }, pad: { type: 'string', default: 'relative' }, json: { type: 'string' } } });
+const { values } = parseArgs({ options: { parts: { type: 'string', default: 'passes,repeat,fold,twist' }, repeats: { type: 'string', default: '200' }, 'fold-to': { type: 'string', default: '0.5' }, 'twist-to': { type: 'string', default: '12.5' }, pad: { type: 'string', default: 'relative' }, 'edge-rows': { type: 'string', default: 'independent' }, json: { type: 'string' } } });
 const parts = new Set(values.parts!.split(','));
 /** The candidate tests' pad (docs/SELF_CONTACT_DESIGN.md §15). */
 const pad = values.pad as MeshPad;
 if (!['relative', 'directional'].includes(pad)) throw new Error(`--pad: relative or directional, not ${pad}`);
+/** How an edge–edge row treats a vertex–triangle row of the same contact (docs/SELF_CONTACT_DESIGN.md §20). */
+const edgeRows = values['edge-rows'] as MeshEdgeRows;
+if (!['independent', 'defer', 'align'].includes(edgeRows)) throw new Error(`--edge-rows: independent, defer or align, not ${edgeRows}`);
 
 const gpu = create([]);
 const adapter = (await gpu.requestAdapter())!;
@@ -148,6 +152,7 @@ async function layerScene(config: 'hash' | 'off' | 'none' = 'hash') {
   const world = await Worlds.create({ device, maxBodies: 3, maxParticles: 3 * 31 * 31, dt: sheets.WORLD.dt, iterations: sheets.WORLD.iterations, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1, storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 8, contacts: 16 } } });
   world.solver.meshEdgeMode = config === 'off' ? 'off' : 'hash';
   world.solver.meshPad = pad;
+  world.solver.meshEdgeRows = edgeRows;
   world.addBox({ size: [4, sheets.GROUND.thickness, 4], position: [0, -sheets.GROUND.thickness / 2, 0], fixed: true, friction: sheets.GROUND.friction });
   world.addSphere({ radius: sheets.SPHERE.radius, position: [0, sheets.SPHERE.radius, 0], fixed: true, friction: sheets.SPHERE.friction });
   const g = new THREE.PlaneGeometry(1.1, 1.1, 30, 30);
@@ -560,6 +565,7 @@ try {
     const world = await Worlds.create({ device, ...nws.worldOptions() });
     world.solver.meshEdgeMode = 'hash';
     world.solver.meshPad = pad;
+    world.solver.meshEdgeRows = edgeRows;
     world.addBox({ size: nws.GROUND.size, position: [0, -nws.GROUND.size[1] / 2, 0], fixed: true, friction: nws.GROUND.friction });
     const cloth = world.addCloth(nws.geometry(), { weld: 0, density: nws.THEIRS.density, stretch: nws.CALIBRATED.stretch, bending: nws.CALIBRATED.bending, friction: nws.THEIRS.friction, pins: nws.THEIRS.pins, ...nws.ARMS.off, selfContact: 'triangles', selfThickness: 0.004 })!;
     cloth.set.damping = nws.THEIRS.dampingRate;
@@ -683,6 +689,7 @@ try {
     const world = await Worlds.create({ device, ...twist.worldOptions(1) });
     world.solver.meshEdgeMode = 'hash';
     world.solver.meshPad = pad;
+    world.solver.meshEdgeRows = edgeRows;
     const scene = twist.buildNedoTwist(world, 1, { selfCollision: false });
     const cloth = scene.sheets[0];
     world.setSelfContact(cloth.set, { thickness: 0.004 });

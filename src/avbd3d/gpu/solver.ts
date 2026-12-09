@@ -57,7 +57,7 @@ import { pullSolveWGSL } from './wgsl-joint-pull.ts';
 import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { tetTopologyWGSL } from './wgsl-tet.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
-import { MESH_BIT, MESH_EDGE_BIT, MESH_INDEX_MASK, MESH_SIDE_BIT, type MeshPad, meshSolveWGSL, meshTopologyWGSL } from './wgsl-mesh-contact.ts';
+import { MESH_BIT, MESH_EDGE_BIT, MESH_INDEX_MASK, MESH_SIDE_BIT, type MeshEdgeRows, type MeshPad, meshSolveWGSL, meshTopologyWGSL } from './wgsl-mesh-contact.ts';
 import { meshEdges, MeshContactStage3D, type MeshContactCounters, type MeshContactMesh, type MeshEdgeMode } from './mesh-contact-stage.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
@@ -1372,6 +1372,11 @@ export class GpuSolver3D {
    * 'relative' (the default), or opt-in 'directional' (the closing if one side stops dead).
    */
   meshPad: MeshPad = 'relative';
+  /**
+   * How an edge–edge row treats a vertex–triangle row of the same contact, for the next setMeshContact that names none
+   * (STE-3691, docs/SELF_CONTACT_DESIGN.md §20): 'independent' (the default), or opt-in 'defer' or 'align'.
+   */
+  meshEdgeRows: MeshEdgeRows = 'independent';
   /**
    * Whether the particle and topology modules hold the tet elements (T_TET, ./wgsl-tet.ts, STE-3658 D5):
    * from the reference at construction, or since the first appendTets (enableTets). Implies `bending`
@@ -3693,7 +3698,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
    * sleep, a collision backend, sensors, a custom solve or contacts module, a mesh particle in a self-collision range,
    * and over 2²⁴ body slots or 2²⁵ triangles or edges. Steps with alpha above 0.999 are refused.
    */
-  setMeshContact(meshes: readonly { first: number; count: number; thickness: number; triangles: ArrayLike<number> }[], options: { candidatesPerVertex?: number; candidatesPerEdge?: number; marginFraction?: number; edges?: MeshEdgeMode; pad?: MeshPad } = {}): void {
+  setMeshContact(meshes: readonly { first: number; count: number; thickness: number; triangles: ArrayLike<number> }[], options: { candidatesPerVertex?: number; candidatesPerEdge?: number; marginFraction?: number; edges?: MeshEdgeMode; pad?: MeshPad; edgeRows?: MeshEdgeRows } = {}): void {
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (!this.particleCapacity) throw new Error('GpuSolver3D: mesh contact needs a particle region (maxParticles)');
     if (this.fixed) throw new Error('GpuSolver3D: fixed storage budgets no mesh contact: it needs adaptive storage');
@@ -3711,6 +3716,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const edgeMode = options.edges ?? this.meshEdgeMode;
     const pad = options.pad ?? this.meshPad;
     if (pad !== 'relative' && pad !== 'directional') throw new RangeError(`setMeshContact: pad is 'relative' or 'directional', not ${String(pad)}`);
+    const edgeRows = options.edgeRows ?? this.meshEdgeRows;
+    if (edgeRows !== 'independent' && edgeRows !== 'defer' && edgeRows !== 'align') throw new RangeError(`setMeshContact: edgeRows is 'independent', 'defer' or 'align', not ${String(edgeRows)}`);
     if (edgeMode !== 'hash' && edgeMode !== 'off') throw new RangeError(`setMeshContact: edges is 'hash' or 'off', not ${String(edgeMode)}`);
     const margin = options.marginFraction ?? 0.1;
     if (!(margin >= 0 && margin < 1)) throw new RangeError(`setMeshContact: marginFraction is in [0, 1), not ${margin}`);
@@ -3758,7 +3765,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       }
     }
     const capacity = Math.max(1, perVertex * vertices + perEdge * edges);
-    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin, edgeMode, pad);
+    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin, edgeMode, pad, edgeRows);
     const old = this.meshContact;
     this.meshContact = stage;
     this.meshMargin = margin;

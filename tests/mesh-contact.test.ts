@@ -227,6 +227,62 @@ test('refusals: CCD and mesh contact, either way (an impact and a mesh contact s
   fast.destroy();
 });
 
+test('edgeRows (§20): independent is the default\'s text and buffer; defer and align read last step\'s rows in considerEdges, within 8 storage buffers', async () => {
+  for (const pad of ['relative', 'directional'] as const) {
+    assert.equal(meshCandidatesWGSL(pad, 'independent'), meshCandidatesWGSL(pad));
+    assert.equal(meshContactsWGSL(0.1, pad, 'independent'), meshContactsWGSL(0.1, pad));
+    assert.ok(!meshCandidatesWGSL(pad).includes('heldSide') && !meshContactsWGSL(0.1, pad).includes('MESH_FORCED'));
+    for (const rows of ['defer', 'align'] as const) {
+      const cand = meshCandidatesWGSL(pad, rows);
+      assert.equal(cand.split('fn heldSide(').length - 1, 1, `${pad} ${rows}`);
+      assert.equal(cand.split('heldSide(').length - 1, 2, `${pad} ${rows}: considerEdges calls it once`);
+      assert.ok(cand.includes('@group(0) @binding(7) var<storage, read_write> table'), 'the hash table');
+      assert.equal(cand.split('MESH_FORCED_BIT |').length - 1, rows === 'align' ? 1 : 0);
+      assert.equal(cand.split('MESH_EDGE_BIT | forced | E.index').length - 1, rows === 'align' ? 1 : 0);
+      const cont = meshContactsWGSL(0.1, pad, rows);
+      if (rows === 'defer') assert.equal(cont, meshContactsWGSL(0.1, pad), 'defer leaves meshContacts as it is');
+      else assert.equal(cont.split('(e2.x & 268435456u) != 0u').length - 1, 1, 'align: the forced side, once');
+    }
+  }
+  const header = (log: string[]) => {
+    const w = log.find((l) => l.startsWith('w mesh contact 3d @0 '))!.slice('w mesh contact 3d @0 '.length).split(',').map(Number);
+    return new Uint32Array(Uint8Array.from(w).buffer);
+  };
+  const plain = loggingDevice();
+  const w0 = await World.create({ clashFallback: 'serial', device: plain.device, maxBodies: 4, maxParticles: 128 });
+  w0.addCloth(new THREE.PlaneGeometry(1, 1, 5, 5), { selfContact: 'triangles' });
+  w0.step();
+  const words0 = header(plain.log);
+  assert.equal(words0[20], 0, 'no region by default');
+  w0.destroy();
+  for (const rows of ['defer', 'align'] as const) {
+    const { device, log, pipelines } = loggingDevice();
+    const world = await World.create({ clashFallback: 'serial', device, maxBodies: 4, maxParticles: 128 });
+    (world.solver as Any).meshEdgeRows = rows;
+    world.addCloth(new THREE.PlaneGeometry(1, 1, 5, 5), { selfContact: 'triangles' });
+    world.step();
+    world.step();
+    const stage = (world.solver as Any).meshContact;
+    assert.equal(stage.edgeRows, rows);
+    const words = header(log);
+    // The default's words, then two triangle indices an edge past them
+    assert.equal(words.length, words0.length + 2 * stage.edges);
+    assert.equal(words[20], words0.length);
+    for (let i = 0; i < words0.length; i++) if (i !== 20) assert.equal(words[i], words0[i], `word ${i}`);
+    const region = words.subarray(words0.length);
+    const tris = [...region].filter((t) => t !== 0xffffffff);
+    // A 5 × 5 grid: 50 triangles, each on 3 edges
+    assert.equal(tris.length, 150);
+    for (const label of ['meshTravel', 'meshCandidates', 'meshEdgeHash']) assert.ok(pipelines.some((p) => p.label === label && p.storage === 7), `${label}: 7 storage buffers`);
+    for (const p of pipelines) assert.ok(p.storage <= 8, `${p.label}: ${p.storage}`);
+    world.destroy();
+  }
+  const bad = await World.create({ device: loggingDevice().device, maxBodies: 4, maxParticles: 128 });
+  (bad.solver as Any).meshEdgeRows = 'skip';
+  assert.throws(() => bad.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { selfContact: 'triangles' }), /edgeRows is 'independent', 'defer' or 'align', not skip/);
+  bad.destroy();
+});
+
 test('pad (§15): relative is the default\'s text; speed and directional rewrite each candidate test and row filter once', async () => {
   assert.equal(meshCandidatesWGSL(), MESH_CANDIDATES_WGSL);
   assert.equal(meshCandidatesWGSL('relative'), MESH_CANDIDATES_WGSL);
