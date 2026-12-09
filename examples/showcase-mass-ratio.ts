@@ -6,7 +6,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, recommendedLimits, World } from 'three-avbd';
 import { buildMassRatio, bodyCount, FIELD, type MassRatioScene, PIERS, RATIOS, START_RATIO, worldOptions } from './showcase-mass-ratio-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

@@ -323,7 +323,7 @@ export const ENTRIES: Entry[] = [
     description: 'Spheres and capsules poured over a 513 × 513 heightfield of rolling hills made in code; 500 to 64,000 bodies roll into the valleys in one World.',
     href: './terrain.html', source: 'examples/terrain.ts', thumb: 'terrain.svg', thumbKind: 'illustration',
     thumbAlt: 'Layers of rolling green hills, coloured spheres and capsules resting on their slopes',
-    limits: 'Starts at 4,000 bodies. Boxes and hulls do not collide with heightfields yet, so the pour is spheres and capsules. Not yet checked in a browser.',
+    limits: 'Starts at 4,000 bodies. The pour is spheres and capsules; boxes and hulls collide with heightfields too, but this page does not pour them. Not yet checked in a browser.',
   },
   {
     id: 'compounds', title: 'Compounds', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
@@ -393,7 +393,7 @@ export const ENTRIES: Entry[] = [
     description: 'Two soft tet beams in bands of two materials: one hangs (light and heavy bands), one is a cantilever (soft and stiff); a slider sets the ratio, 1:1 to 1,000:1. Scenes after NeDO\'s examples (github.com/zhojyu/nedo).',
     href: './nedo-beams.html', source: 'examples/nedo-beams.ts', thumb: 'nedo-beams.svg', thumbKind: 'illustration',
     thumbAlt: 'Two striped soft beams: one hanging from a ceiling block, one a cantilever folded down at the wall',
-    limits: 'Starts at 16 pairs and 100:1, 120 Hz with 30 iterations (NeDO: 15). No velocity damping for particles exists, so the cantilever swings for seconds where NeDO\'s is at rest in 2 s. The page keeps the solver\'s start-at-rest rule for rigid bodies only (startAtRest: \'rigid\'); applied to particles too, the cantilever creeps instead of falling. At 1,000:1 the cantilever\'s tip swings to 1.8 m on a 0.4 m beam. Headless on an M4 Max under load a frame took 40 ms at one pair. Not yet checked in a browser.',
+    limits: 'Starts at 16 pairs and 100:1, 120 Hz with 30 iterations (NeDO: 15). The page does not use particle velocity damping (addParticles({ damping }), added after it), so the cantilever swings for seconds where NeDO\'s is at rest in 2 s. The page keeps the solver\'s start-at-rest rule for rigid bodies only (startAtRest: \'rigid\'); applied to particles too, the cantilever creeps instead of falling. At 1,000:1 the cantilever\'s tip swings to 1.8 m on a 0.4 m beam. Headless on an M4 Max under load a frame took 40 ms at one pair. Not yet checked in a browser.',
   },
   {
     id: 'nedo-squishy', title: 'Squishy ball', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
@@ -408,6 +408,13 @@ export const ENTRIES: Entry[] = [
     href: './nedo-twist.html', source: 'examples/nedo-twist.ts', thumb: 'nedo-twist.svg', thumbKind: 'illustration',
     thumbAlt: 'A sheet of cloth held by its top and bottom rows and wrung into a twisted rope between them',
     limits: 'Cloth self-contact is vertex against vertex only (no vertex–triangle or edge–edge). With it on, no edge pierces the sheet for the first 2 of 6 turns; then layers pass through (4,571 crossings at the end). With it off the sheet passes through itself within half a turn. 240 Hz, 10 iterations (NeDO: 600 Hz); headless on an M4 Max under load one sheet took 7 to 21 ms a step, slower than real time. Not yet checked in a browser.',
+  },
+  {
+    id: 'nedo-web-sim', title: 'NeDO-Web-Sim scenes', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'The benchmark scenes of NeDO-Web-Sim (github.com/scottstts/NeDO-Web-Sim) built from their mesh generators and parameters and run by this solver: the squishy ball (6,000 tets) and the 10K hanging cloth.',
+    href: './nedo-web-sim.html', source: 'examples/nedo-web-sim.ts', thumb: 'nedo-web-sim.svg', thumbKind: 'illustration',
+    thumbAlt: 'A faceted tet ball just touching a flat floor, a grid of its surface triangles drawn on it',
+    limits: 'Our half of a same-scene benchmark only: their solver is not on the page. The plane is a box, contact is a sphere at each vertex (theirs a 2 mm barrier), 300 Hz and 5 iterations as theirs. The cloth is springs and Bergou bending fitted to their membrane, not their model (Poisson ratio 1/3 against 0.5). Headless on an M4 Max only. Not yet checked in a browser.',
   },
   {
     id: 'ragdoll-cloth', title: 'Ragdolls on cloth', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
@@ -437,9 +444,17 @@ export const ENTRIES: Entry[] = [
     limits: 'Needs a track file you capture yourself on a hardware GPU; none ships with the site. Transforms only: no velocities, events or World state, so it cannot restore a World or claim a repeatable replay. Example-local, provisional format.',
   },
   {
+    id: 'scene-file', title: 'Scene file', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Load a scene file (a scene spec as JSON) with World.load: start from a sample, edit or paste the JSON, open your own, and save the running World back out.',
+    href: './scene-file.html', source: 'examples/scene-file.ts', thumb: 'scene-file.svg', thumbKind: 'illustration',
+    thumbAlt: 'A JSON scene file loading into a box pyramid with a ball rolling at it',
+    links: [{ label: 'Make your own scene file', href: sourceUrl('docs/USER_GUIDE.md#make-your-own-scene-file') }, { label: 'Scene spec reference', href: sourceUrl('docs/SCENE_SPEC.md') }],
+    limits: 'Draws boxes, spheres, capsules, hulls, compounds\' box, sphere and capsule parts, and particles. Meshes and heightfields need asset files the page does not take, and cloth draws as particles. Not yet checked in a browser.',
+  },
+  {
     id: 'static-projectile', title: 'Static projectile queries', group: 'library', kind: 'command', engines: ['avbd'], requires: 'node',
     description: 'Sweep spheres against static meshes on the CPU with three-avbd/queries; no browser or GPU needed.',
-    command: 'node --experimental-transform-types examples/static-projectile.ts', source: 'examples/static-projectile.ts', thumb: 'static-projectile.svg', thumbKind: 'illustration',
+    command: 'node --experimental-transform-types --import ./scripts/use-source.ts examples/static-projectile.ts', source: 'examples/static-projectile.ts', thumb: 'static-projectile.svg', thumbKind: 'illustration',
     thumbAlt: 'A sphere swept along a dashed path, stopping where it meets a wall',
   },
   {

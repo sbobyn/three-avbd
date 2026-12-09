@@ -8,8 +8,8 @@
 
 import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { addCollider, bodyPose, cookCollider, meshMassProperties, type CookedCollider, type CookLevel, type CookOptions } from '../src/lib/cook.ts';
-import type { Body, Quat, Vec3, World } from '../src/lib/index.ts';
+import { addCollider, bodyPose, cookCollider, meshMassProperties, type CookedCollider, type CookLevel, type CookOptions } from 'three-avbd/cook';
+import type { Body, Quat, Vec3, World } from 'three-avbd';
 import { COUNTS, countAt, positionOf, PRESETS, SLIDER_STEPS, type PileLayout } from './compounds-scene.ts';
 
 // The slider and presets are the compounds page's: 250 to 10,000, starting at 2,000

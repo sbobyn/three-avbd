@@ -390,7 +390,10 @@ flowchart TD
   [`wgsl-moving-support.ts`](../src/avbd3d/gpu/wgsl-moving-support.ts)'s rewrite of its rest test in the module the
   solver would use; its integrate layout gains adjacency (5) and manifolds (8), read-only (four storage buffers), and
   its group is made per contact parity in `SolveStage3D.bind`. Without it every module, layout and group is unchanged
-  ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)).
+  ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)). Since STE-3773 (2026-12-08, source `main` at
+  `ed3fa12` plus the `ste-3773-moving-support-default` branch) it is on by default in the World (every World makes
+  `warmStartBodies` from its own module, with that group); `startAtRestMovingSupport: false` compiles and binds what
+  the World did before. `GpuSolverOptions.startAtRestMovingSupport` stays off by default.
   Since STE-3773 (2026-12-06, source `main` at `6b2fbc1` plus the `ste-3773-start-at-rest` branch) World
   `startAtRest: 'rigid'` (`GpuSolverOptions.startAtRestRigidOnly`) likewise makes the `warmStartBodies` pipeline alone
   from a module of its own, [`wgsl-rest-start.ts`](../src/avbd3d/gpu/wgsl-rest-start.ts)'s rewrite of its slow test
@@ -1139,6 +1142,20 @@ flowchart LR
   Page -->|links only| Demos[Existing demo pages]
 ```
 
+Library examples and package names (2026-12-08, STE-3288, base `ed3fa12`): the "Build with the library"
+examples import only `three-avbd`, its exported subpaths, Three.js and files beside them in `examples/`
+(`tests/library-examples.test.ts`). Nothing in the package changed: `package.json` `exports` is still
+the list, and in the repository each entry maps to its `src/lib` source.
+
+```mermaid
+flowchart LR
+  Exports[package.json exports] --> Entries[scripts/source-entries.ts]
+  Entries --> Vite[vite.config.ts alias] --> Pages[library example pages]
+  Entries --> Hook[scripts/use-source.ts: Node --import] --> Tests[pnpm test / test:gpu, scripts]
+  Paths[tsconfig.json paths] -.held equal by test.-> Entries
+  Pages --> Load[scene-file.html: World.load / describe] --> Files[examples/scenes/*.scene.json]
+```
+
 ### Demo UI consistency overlay — 2026-11-09, STE-3288
 
 Based on gallery head `da7c6197189ae69f1970b2381219e594ea50d801`, the shared
@@ -1237,7 +1254,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
-| `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
+| `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05; the World default since 2026-12-08, STE-3773, opt-in on `GpuSolver3D`): the rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
 | `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
@@ -1255,7 +1272,7 @@ device, settings and provenance must accompany performance claims.
 | `src/app3d/`, `src/app2d/`, `src/ui/` | Interactive solver demos and shared controls/calibration. The 3D playground loads every scene from its spec and looks, made in one build (`src/avbd3d/sim.ts` `sceneData3D`), into its live sims (`RefSim3D`, `GpuSim3D`: live settings, adaptive GPU storage, HUD stats, cuts, debug geometry), and picks, drags and shoots through `src/interaction/` (2026-12-03). The 2D playground's solver menu is the reference and the WebGPU solver (`PLAYGROUND_BACKENDS`, `playgroundBackend` in `src/avbd2d/sim.ts`); without WebGPU it runs the reference; the SoA solvers are not reachable from it (2026-12-03, STE-3648) |
 | `src/sdf-showcase/`, `src/sdf-released/`, `src/sdf-gears/` | Bounded SDF demos; reference metrics and playback queue policy |
 | `src/comparison/`, `src/results/`, `scripts/` | AVBD/Rapier adapters, quality metrics, benchmark and provenance tools |
-| `examples/` | Public API consumer journeys, including lifecycle/pool/SDF and pose capture/playback; `examples/index.html` is the gallery |
+| `examples/` | Public API consumer journeys, including lifecycle/pool/SDF and pose capture/playback; `examples/index.html` is the gallery. Since 2026-12-08 (STE-3288) the library examples import `three-avbd` and its subpaths by name, resolved to `src/lib` by `scripts/source-entries.ts` (Vite alias, `tsconfig.json` `paths`, and `scripts/use-source.ts` for Node); `scene-file.html` loads scene files with `World.load` |
 | `src/gallery/`, `public/gallery/` | Static demo gallery: dependency-free catalog, filters and SVG illustrations ([design](GALLERY_DESIGN.md)) |
 | `src/avbd3d/gpu/world-anchor-policy.ts`, `wgsl-world-anchor-policy.ts` | Private opt-in admission and preparation; `WorldJoint` commands own target/lifetime, legacy rows unchanged |
 | `src/avbd3d/gpu/sensor-preparation.ts`, native activation in `solver.ts` | Lazy native setup, current slot metadata and guarded contacts; public intent is owned by World/Body/pool |
@@ -1768,8 +1785,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   dense contact needs no headroom in `maxBodies` (before STE-3695 a field of towers with
   `maxBodies` equal to its body count collapsed;
   [FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
-- **`dt` and `maxSubsteps`**: there is no CCD, so a fast body moves `v·dt` a step unchecked; a
-  smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`) is the remedy for thin walls and fast shots.
+- **`dt` and `maxSubsteps`**: without the opt-in `ccd` (since 0.4.0-rc.1), a fast body moves `v·dt` a step
+  unchecked; turn on `ccd`, or use a smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`), for thin walls and fast shots.
 - **Fixed storage** (`storage: { growth: 'fixed', ... }`): every capacity explicit, checked
   against the device before allocation and never grown. Needed for `three-avbd/pool`; no growth
   readbacks; overflow is dropped and counted (`world.contactStorage.overflowSteps`) rather than
@@ -2115,8 +2132,17 @@ fraction of g·dt² a step, stays under 0.1 m/s, and is started at rest again.
 
 ### Moving support (opt-in) — 2026-12-05, STE-3761
 
+**The World default since 2026-12-08 (STE-3773, default change; source `main` at `ed3fa12` plus the
+`ste-3773-moving-support-default` branch).** `World.create` turns it on unless `startAtRestMovingSupport: false` is
+given, which compiles and binds exactly what the World did before. `GpuSolver3D`'s option stays off by default. Why:
+the rider below ends 0.086 m from a Coulomb block instead of 1.56 m behind; the 40-course ring still loses 0 of 9,840
+bricks; conveyors, turntables, pushers, carts, glides, slow pushes and a pendulum are within 0.5 mm and 2%
+([FINDINGS](FINDINGS.md) 2026-12-08, `startAtRest` on rigid bodies). M4 Max under headless Dawn only. The heading
+keeps its old name so links to it hold.
+
 ```ts
-const world = await World.create({ device, maxBodies, startAtRestMovingSupport: true });
+const world = await World.create({ device, maxBodies }); // on by default since 2026-12-08
+const before = await World.create({ device, maxBodies, startAtRestMovingSupport: false }); // the World as before
 // on the solver: new GpuSolver3D(device, ref, { startAtRestMovingSupport: true }); fixed at construction
 ```
 
@@ -3205,7 +3231,8 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   (STE-3761, branch `ste-3761-moving-support`) `WorldOptions.startAtRestMovingSupport: true` avoids it with
   `startAtRest` kept on: a body touching a fixed body that moves this step is not started at rest, and the same rider
   stays within 0.0856 m of a Coulomb block, as with `startAtRest` off; still scenes are byte-identical and the 110k
-  ring costs 1.004× ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)).
+  ring costs 1.004× ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)). Since 2026-12-08 (STE-3773) it is
+  on by default in the World; `startAtRestMovingSupport: false` is the way back.
 - Collision groups (0.2): `group` and `collidesWith` bitmasks (32 groups) on a body, or
   `body.setCollisionGroups(group, collidesWith)` later; two bodies collide when each is in a group
   the other collides with (default: group 1, colliding with all). The broadphase reads them from a

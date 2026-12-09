@@ -1,6 +1,6 @@
 // Installed projects import these same public entries from 'three-avbd' and 'three-avbd/pool'.
-import { World } from '../src/lib/index.ts';
-import { BodyPool } from '../src/lib/pool.ts';
+import { World } from 'three-avbd';
+import { BodyPool } from 'three-avbd/pool';
 
 /** Call with an application-owned WebGPU device: a fixed-storage World, a pool, churn. */
 export async function bodyPool(device: GPUDevice) {

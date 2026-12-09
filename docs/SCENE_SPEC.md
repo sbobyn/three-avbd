@@ -1,6 +1,11 @@
 # Scene spec — design proposal, 2026-12-02, STE-3648
 
-Status: **direction and the four decisions below approved by Steven on 2026-12-02; not yet
+Status on 2026-12-08: **implemented.** `World.load(spec, options)` and `world.describe()` shipped
+in 0.4.0-rc.1 with scene spec version 4 ([CHANGELOG](../CHANGELOG.md), "Scene description and
+loading"; `src/lib/world.ts`). The proposal below is kept as written on 2026-12-02; the progress
+log and the version sections record what was built.
+
+Status on 2026-12-02: **direction and the four decisions below approved by Steven on 2026-12-02; not yet
 implemented.** Source inspected: `main`
 at `8002b4b`. It is milestone 3 of the [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented).
 
@@ -146,6 +151,23 @@ The exact field names, the 2D and 3D record differences, and how visuals key ont
   poses (`GpuSolverOptions.maxTargets`), each element with a `target` linked to it, so its anchor
   is written on the GPU each step. It still refuses `materials`. A spec's targets stay static: the
   spec has no per-frame poses. See the [backend contract](BACKEND_CONTRACT.md#progress).
+- 2026-12-08 (STE-3288): a page loads a scene file through the public API, `examples/scene-file.html`
+  (`World.load` from JSON, `world.describe()` to save), with two samples in `examples/scenes/`; see the
+  [user guide](USER_GUIDE.md#make-your-own-scene-file). **The playground's 31 scenes** (`allScenes3D`,
+  `src/avbd3d/sim.ts`) are still not remixable with the public API. They are `build(solver, options)`
+  code over the CPU reference `Solver`, snapshotted to a spec plus looks (`sceneData3D`), and run by
+  `GpuSolver3D` (`src/app3d/main.ts`), not `World`. Not done this week (estimates are planning judgment):
+  1. *Export the specs as scene files* (S): `sceneSpecToJSON(sceneData3D(name).spec)` per scene, with a
+     test that `World.load` accepts each. Unmeasured: how many it accepts. It refuses `spawns` (the
+     emitting scenes, `src/scene/world3d.ts:240`), SDF fields and materials by name, and scenes up to 110k
+     bodies make files of tens of MB.
+  2. *Looks* (S–M): colours, rope and cloth drawing and labels are keyed by body index
+     (`src/avbd3d/looks.ts`); a page would apply them through `BodyMesh.setColor` and its own meshes.
+  3. *A World-driven playground* (M–L): picking, dragging and shooting (`src/interaction/interaction3d.ts`),
+     camera views, the per-scene options (Custom's counts) and the CPU/GPU switch run against the solver
+     objects, not `World`; each would need a `World` path and its own test.
+  4. *Builders over `World`* (L): rewriting the 31 builders to call the public API, so each is a short
+     copyable file like the library examples, with a per-scene check against today's spec.
 
 ## Version 2: particles, elements, materials, targets (2026-12-03)
 

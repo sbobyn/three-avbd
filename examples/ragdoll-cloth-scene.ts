@@ -9,7 +9,7 @@
 // of the particle's radius deep (FINDINGS "Particle contact margin"), not the World's 1 cm margin.
 
 import * as THREE from 'three/webgpu';
-import type { Body, Cloth, Quat, Vec3, World } from '../src/lib/index.ts';
+import type { Body, Cloth, Quat, Vec3, World } from 'three-avbd';
 import { buildCapsuleRagdoll, CAPSULE_RAGDOLL_BODIES, CAPSULE_RAGDOLL_JOINTS, type CapsuleRagdoll, capsuleFootToPelvis } from './capsule-ragdolls-scene.ts';
 
 /** The cloth: n × n particles over `size` metres, pinned on its edges `height` m above the floor. */

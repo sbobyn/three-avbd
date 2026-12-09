@@ -4,7 +4,7 @@
 // gentle hills made in code (no downloaded assets), 128 m across with a raised rim. Public API only (three-avbd,
 // not three-avbd/advanced).
 
-import type { Body, CompoundPart, Quat, Vec3, World } from '../src/lib/index.ts';
+import type { Body, CompoundPart, Quat, Vec3, World } from 'three-avbd';
 
 /** The slider's range and where it starts (a few thousand; never the maximum). */
 export const COUNTS = { min: 250, max: 10_000, start: 2_000 } as const;

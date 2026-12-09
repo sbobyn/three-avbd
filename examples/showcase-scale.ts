@@ -6,7 +6,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, type Body, recommendedLimits, type Vec3, World } from '../src/lib/index.ts';
+import { BodyMesh, type Body, recommendedLimits, type Vec3, World } from 'three-avbd';
 import { BALL, buildScale, type Clamp, clampCount, COUNTS, countAt, positionOf, PRESETS, type ScaleScene, scaleLayout, SLIDER_STEPS, STORAGE, worldOptions } from './showcase-scale-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

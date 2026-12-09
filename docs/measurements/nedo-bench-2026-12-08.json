@@ -1,0 +1,889 @@
+{
+  "date": "2026-12-08",
+  "adapter": "apple · metal-3 · Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "deviceFeatures": [
+    "core-features-and-limits",
+    "shader-f16",
+    "timestamp-query"
+  ],
+  "runtime": "node v25.2.1, webgpu 0.6.1 (Dawn) headless, one process per arm",
+  "theirs": {
+    "repository": "https://github.com/scottstts/NeDO-Web-Sim",
+    "commit": "444eb5381fad94e91637a2be6efe8b451920290c",
+    "tag": "v0.3.0",
+    "unmodified": true,
+    "license": "Apache-2.0",
+    "weights": {
+      "fp32": {
+        "file": "nedo-2026-12-05.fp32.nedw",
+        "sha256": "3e6d141a712e698187c412a0b49b60dcc3007f7c4baed737f2a97cc9f780df56",
+        "byteLength": 454328
+      },
+      "fp16": {
+        "file": "nedo-2026-12-05.fp16.nedw",
+        "sha256": "4abacab7f3881456889c120e1a82a10215efbe62d7afbac4c0825a16bace48c2",
+        "byteLength": 227180
+      }
+    }
+  },
+  "ours": {
+    "commit": "4da2baffbac2d2619435fb88fab9d088d2907edb"
+  },
+  "settings": {
+    "dt": 0.0033333333333333335,
+    "iterations": 5,
+    "warmupSteps": 10,
+    "stepsPerFrame": 5,
+    "pipelinedFrames": 12,
+    "timelineSteps": 600,
+    "timelineFrames": 118,
+    "runsPerProcess": 5,
+    "passes": 2
+  },
+  "order": [
+    [
+      "ball theirs fp32",
+      "ball theirs f16",
+      "ball theirs fp32 no-self",
+      "ball ours",
+      "cloth theirs fp32",
+      "cloth theirs f16",
+      "cloth theirs fp32 no-self",
+      "cloth ours on",
+      "cloth ours off"
+    ],
+    [
+      "cloth ours off",
+      "cloth ours on",
+      "cloth theirs fp32 no-self",
+      "cloth theirs f16",
+      "cloth theirs fp32",
+      "ball ours",
+      "ball theirs fp32 no-self",
+      "ball theirs f16",
+      "ball theirs fp32"
+    ]
+  ],
+  "quietLock": "/private/tmp/claude-501/-Users-stevenbobyn--t3-worktrees-three-avbd-night-ste-3282-quality-20261108/050cef09-a2a2-426a-b726-b65454c61460/scratchpad/gpu-quiet.lock",
+  "notes": [
+    "M4 Max only: no claim for the M1 or the GTX 1080.",
+    "Node inflates the CPU cost of each WebGPU call (about 1.7 µs, docs/FINDINGS.md), and the libraries make different numbers of calls: encode and frame-paced times are not browser numbers. Pipelined and GPU times are the robust ones.",
+    "An iteration is not the same unit on both sides (a learned optimizer against AVBD).",
+    "GPU time is the sum of in-pass time per frame over 5 steps; copies and gaps between passes are not in it."
+  ],
+  "rows": [
+    {
+      "scene": "ball",
+      "arm": "theirs fp32",
+      "library": "theirs",
+      "selfContact": true,
+      "precisionAsked": "fp32",
+      "precisionRan": "fp32",
+      "processes": 2,
+      "pipelinedMsPerStep": {
+        "runs": 10,
+        "median": 1.622,
+        "min": 1.613,
+        "max": 1.813,
+        "perPassMedian": [
+          1.616,
+          1.679
+        ]
+      },
+      "framePacedMsPerStep": {
+        "frames": 1180,
+        "p50": 2.936,
+        "p95": 4.356,
+        "perPassP50": [
+          2.856,
+          3.074
+        ]
+      },
+      "gpuMsPerStep": {
+        "frames": 1180,
+        "p50": 1.494,
+        "p95": 1.625,
+        "spanP50": 1.494,
+        "perPassP50": [
+          1.507,
+          1.494
+        ],
+        "passesPerFrame": 1,
+        "alreadyTimedPasses": [
+          0,
+          0
+        ],
+        "passesOverCap": [
+          0,
+          0
+        ]
+      },
+      "encodeMsPerFrame": {
+        "p50": 5.864,
+        "p95": 6.836
+      },
+      "meshMatchesOurs": {
+        "positions": true,
+        "tetrahedra": true
+      },
+      "quality": {
+        "readEvery": 1,
+        "contactRadius": 0.002,
+        "finite": true,
+        "inverted tets (most at once)": 0,
+        "volume least / most": [
+          0.9778,
+          1.0004
+        ],
+        "centre fall at 0.15 s over damped free fall": 1.0096,
+        "touchdown s": 0.2033,
+        "touchdown analytic s": 0.203,
+        "touchdown − analytic, steps": 0.1,
+        "deepest vertex surface under the plane mm": 7.39,
+        "most squashed height / rest": 0.794,
+        "first rebound: centre peak m / lowest point then m": [
+          0.2293,
+          0.0789
+        ],
+        "at 2 s: centre y m": 0.1375,
+        "at 2 s: lowest vertex surface m": -0.00523,
+        "at 2 s: kinetic J": 0.028836,
+        "at 2 s: fastest m/s": 0.0999,
+        "at 2 s: volume": 0.9973,
+        "diagnostics": {
+          "nanDetected": false,
+          "invertedTetCount": 0,
+          "activeVtPairs": 416,
+          "activeEePairs": 1601,
+          "vtOverflow": 0,
+          "eeOverflow": 0,
+          "contactOverflowCount": 0
+        }
+      },
+      "gpuErrors": [],
+      "besideBefore": [
+        [],
+        []
+      ],
+      "besideAfter": [
+        [],
+        []
+      ]
+    },
+    {
+      "scene": "ball",
+      "arm": "theirs f16",
+      "library": "theirs",
+      "selfContact": true,
+      "precisionAsked": "f16",
+      "precisionRan": "f16",
+      "processes": 2,
+      "pipelinedMsPerStep": {
+        "runs": 10,
+        "median": 1.661,
+        "min": 1.657,
+        "max": 1.79,
+        "perPassMedian": [
+          1.661,
+          1.782
+        ]
+      },
+      "framePacedMsPerStep": {
+        "frames": 1180,
+        "p50": 2.981,
+        "p95": 3.247,
+        "perPassP50": [
+          2.95,
+          3.041
+        ]
+      },
+      "gpuMsPerStep": {
+        "frames": 1180,
+        "p50": 1.56,
+        "p95": 1.665,
+        "spanP50": 1.56,
+        "perPassP50": [
+          1.547,
+          1.573
+        ],
+        "passesPerFrame": 1,
+        "alreadyTimedPasses": [
+          0,
+          0
+        ],
+        "passesOverCap": [
+          0,
+          0
+        ]
+      },
+      "encodeMsPerFrame": {
+        "p50": 5.813,
+        "p95": 6.549
+      },
+      "meshMatchesOurs": {
+        "positions": true,
+        "tetrahedra": true
+      },
+      "quality": {
+        "readEvery": 1,
+        "contactRadius": 0.002,
+        "finite": true,
+        "inverted tets (most at once)": 0,
+        "volume least / most": [
+          0.9781,
+          1.0005
+        ],
+        "centre fall at 0.15 s over damped free fall": 1.0082,
+        "touchdown s": 0.2033,
+        "touchdown analytic s": 0.203,
+        "touchdown − analytic, steps": 0.1,
+        "deepest vertex surface under the plane mm": 7.37,
+        "most squashed height / rest": 0.794,
+        "first rebound: centre peak m / lowest point then m": [
+          0.2301,
+          0.0797
+        ],
+        "at 2 s: centre y m": 0.1377,
+        "at 2 s: lowest vertex surface m": -0.00512,
+        "at 2 s: kinetic J": 0.02911,
+        "at 2 s: fastest m/s": 0.1022,
+        "at 2 s: volume": 0.9974,
+        "diagnostics": {
+          "nanDetected": false,
+          "invertedTetCount": 0,
+          "activeVtPairs": 416,
+          "activeEePairs": 1601,
+          "vtOverflow": 0,
+          "eeOverflow": 0,
+          "contactOverflowCount": 0
+        }
+      },
+      "gpuErrors": [],
+      "besideBefore": [
+        [],
+        []
+      ],
+      "besideAfter": [
+        [],
+        []
+      ]
+    },
+    {
+      "scene": "ball",
+      "arm": "theirs fp32 no-self",
+      "library": "theirs",
+      "selfContact": false,
+      "precisionAsked": "fp32",
+      "precisionRan": "fp32",
+      "processes": 2,
+      "pipelinedMsPerStep": {
+        "runs": 10,
+        "median": 0.958,
+        "min": 0.953,
+        "max": 1.003,
+        "perPassMedian": [
+          0.956,
+          0.984
+        ]
+      },
+      "framePacedMsPerStep": {
+        "frames": 1180,
+        "p50": 1.118,
+        "p95": 1.182,
+        "perPassP50": [
+          1.095,
+          1.129
+        ]
+      },
+      "gpuMsPerStep": {
+        "frames": 1180,
+        "p50": 0.944,
+        "p95": 0.983,
+        "spanP50": 0.944,
+        "perPassP50": [
+          0.944,
+          0.957
+        ],
+        "passesPerFrame": 1,
+        "alreadyTimedPasses": [
+          0,
+          0
+        ],
+        "passesOverCap": [
+          0,
+          0
+        ]
+      },
+      "encodeMsPerFrame": {
+        "p50": 0.676,
+        "p95": 0.844
+      },
+      "meshMatchesOurs": {
+        "positions": true,
+        "tetrahedra": true
+      },
+      "quality": {
+        "readEvery": 1,
+        "contactRadius": 0.002,
+        "finite": true,
+        "inverted tets (most at once)": 0,
+        "volume least / most": [
+          0.9776,
+          1.0005
+        ],
+        "centre fall at 0.15 s over damped free fall": 1.0094,
+        "touchdown s": 0.2033,
+        "touchdown analytic s": 0.203,
+        "touchdown − analytic, steps": 0.1,
+        "deepest vertex surface under the plane mm": 7.21,
+        "most squashed height / rest": 0.794,
+        "first rebound: centre peak m / lowest point then m": [
+          0.2294,
+          0.0791
+        ],
+        "at 2 s: centre y m": 0.1373,
+        "at 2 s: lowest vertex surface m": -0.00524,
+        "at 2 s: kinetic J": 0.031598,
+        "at 2 s: fastest m/s": 0.1034,
+        "at 2 s: volume": 0.9973,
+        "diagnostics": {
+          "nanDetected": false,
+          "invertedTetCount": 0,
+          "activeVtPairs": 0,
+          "activeEePairs": 0,
+          "vtOverflow": 0,
+          "eeOverflow": 0,
+          "contactOverflowCount": 0
+        }
+      },
+      "gpuErrors": [],
+      "besideBefore": [
+        [],
+        []
+      ],
+      "besideAfter": [
+        [],
+        []
+      ]
+    },
+    {
+      "scene": "ball",
+      "arm": "ours",
+      "library": "ours",
+      "selfContact": false,
+      "precisionAsked": "fp32",
+      "precisionRan": "fp32",
+      "processes": 2,
+      "pipelinedMsPerStep": {
+        "runs": 10,
+        "median": 1.858,
+        "min": 1.853,
+        "max": 1.948,
+        "perPassMedian": [
+          1.858,
+          1.859
+        ]
+      },
+      "framePacedMsPerStep": {
+        "frames": 1180,
+        "p50": 1.574,
+        "p95": 1.807,
+        "perPassP50": [
+          1.563,
+          1.589
+        ]
+      },
+      "gpuMsPerStep": {
+        "frames": 1180,
+        "p50": 1.232,
+        "p95": 1.311,
+        "spanP50": 1.285,
+        "perPassP50": [
+          1.219,
+          1.232
+        ],
+        "passesPerFrame": 5,
+        "alreadyTimedPasses": [
+          0,
+          0
+        ],
+        "passesOverCap": [
+          0,
+          0
+        ]
+      },
+      "encodeMsPerFrame": {
+        "p50": 6.446,
+        "p95": 7.356
+      },
+      "meshMatchesOurs": null,
+      "quality": {
+        "readEvery": 1,
+        "contactRadius": 0.002,
+        "finite": true,
+        "inverted tets (most at once)": 0,
+        "volume least / most": [
+          0.9547,
+          1.0015
+        ],
+        "centre fall at 0.15 s over damped free fall": 0.9616,
+        "touchdown s": 0.21,
+        "touchdown analytic s": 0.203,
+        "touchdown − analytic, steps": 2.1,
+        "deepest vertex surface under the plane mm": 11.42,
+        "most squashed height / rest": 0.729,
+        "first rebound: centre peak m / lowest point then m": [
+          0.2603,
+          0.1107
+        ],
+        "at 2 s: centre y m": 0.1476,
+        "at 2 s: lowest vertex surface m": -0.00135,
+        "at 2 s: kinetic J": 0.654187,
+        "at 2 s: fastest m/s": 0.363,
+        "at 2 s: volume": 0.9992,
+        "diagnostics": {
+          "overflow": 0,
+          "heldSteps": 0
+        }
+      },
+      "gpuErrors": [],
+      "besideBefore": [
+        [],
+        []
+      ],
+      "besideAfter": [
+        [],
+        []
+      ]
+    },
+    {
+      "scene": "cloth",
+      "arm": "theirs fp32",
+      "library": "theirs",
+      "selfContact": true,
+      "precisionAsked": "fp32",
+      "precisionRan": "fp32",
+      "processes": 2,
+      "pipelinedMsPerStep": {
+        "runs": 10,
+        "median": 5.164,
+        "min": 5.151,
+        "max": 5.194,
+        "perPassMedian": [
+          5.157,
+          5.181
+        ]
+      },
+      "framePacedMsPerStep": {
+        "frames": 1180,
+        "p50": 7.09,
+        "p95": 8.038,
+        "perPassP50": [
+          7.07,
+          7.12
+        ]
+      },
+      "gpuMsPerStep": {
+        "frames": 1180,
+        "p50": 5.466,
+        "p95": 6.318,
+        "spanP50": 5.466,
+        "perPassP50": [
+          5.453,
+          5.479
+        ],
+        "passesPerFrame": 1,
+        "alreadyTimedPasses": [
+          0,
+          0
+        ],
+        "passesOverCap": [
+          0,
+          0
+        ]
+      },
+      "encodeMsPerFrame": {
+        "p50": 6.489,
+        "p95": 6.801
+      },
+      "meshMatchesOurs": {
+        "positions": true,
+        "triangles": true
+      },
+      "quality": {
+        "readEvery": 5,
+        "contactRadius": 0.002,
+        "finite": true,
+        "largest edge strain ever": 14.2841,
+        "pinned corners drift mm (most)": 0,
+        "lowest vertex surface m (under 0: into the plane)": -0.00073,
+        "edges piercing triangles": {
+          "1 s": 0,
+          "2 s": 0
+        },
+        "at 2 s: mean edge strain": 0.01155,
+        "at 2 s: largest edge strain": 7.6808,
+        "at 2 s: centre of mass y m": 0.0907,
+        "at 2 s: fastest m/s": 0.873,
+        "diagnostics": {
+          "nanDetected": false,
+          "invertedTetCount": 0,
+          "activeVtPairs": 140811,
+          "activeEePairs": 322213,
+          "vtOverflow": 0,
+          "eeOverflow": 0,
+          "contactOverflowCount": 258396
+        }
+      },
+      "gpuErrors": [],
+      "besideBefore": [
+        [],
+        []
+      ],
+      "besideAfter": [
+        [],
+        []
+      ]
+    },
+    {
+      "scene": "cloth",
+      "arm": "theirs f16",
+      "library": "theirs",
+      "selfContact": true,
+      "precisionAsked": "f16",
+      "precisionRan": "f16",
+      "processes": 2,
+      "pipelinedMsPerStep": {
+        "runs": 10,
+        "median": 3.012,
+        "min": 3.008,
+        "max": 3.021,
+        "perPassMedian": [
+          3.015,
+          3.01
+        ]
+      },
+      "framePacedMsPerStep": {
+        "frames": 1180,
+        "p50": 4.926,
+        "p95": 5.8,
+        "perPassP50": [
+          4.927,
+          4.924
+        ]
+      },
+      "gpuMsPerStep": {
+        "frames": 1180,
+        "p50": 3.316,
+        "p95": 4.168,
+        "spanP50": 3.316,
+        "perPassP50": [
+          3.303,
+          3.316
+        ],
+        "passesPerFrame": 1,
+        "alreadyTimedPasses": [
+          0,
+          0
+        ],
+        "passesOverCap": [
+          0,
+          0
+        ]
+      },
+      "encodeMsPerFrame": {
+        "p50": 6.366,
+        "p95": 6.682
+      },
+      "meshMatchesOurs": {
+        "positions": true,
+        "triangles": true
+      },
+      "quality": {
+        "readEvery": 5,
+        "contactRadius": 0.002,
+        "finite": true,
+        "largest edge strain ever": 14.2263,
+        "pinned corners drift mm (most)": 0,
+        "lowest vertex surface m (under 0: into the plane)": -0.00092,
+        "edges piercing triangles": {
+          "1 s": 0,
+          "2 s": 0
+        },
+        "at 2 s: mean edge strain": 0.0118,
+        "at 2 s: largest edge strain": 7.6031,
+        "at 2 s: centre of mass y m": 0.0905,
+        "at 2 s: fastest m/s": 1.137,
+        "diagnostics": {
+          "nanDetected": false,
+          "invertedTetCount": 0,
+          "activeVtPairs": 138711,
+          "activeEePairs": 316294,
+          "vtOverflow": 0,
+          "eeOverflow": 0,
+          "contactOverflowCount": 258396
+        }
+      },
+      "gpuErrors": [],
+      "besideBefore": [
+        [],
+        []
+      ],
+      "besideAfter": [
+        [],
+        []
+      ]
+    },
+    {
+      "scene": "cloth",
+      "arm": "theirs fp32 no-self",
+      "library": "theirs",
+      "selfContact": false,
+      "precisionAsked": "fp32",
+      "precisionRan": "fp32",
+      "processes": 2,
+      "pipelinedMsPerStep": {
+        "runs": 10,
+        "median": 3.745,
+        "min": 3.74,
+        "max": 3.754,
+        "perPassMedian": [
+          3.746,
+          3.745
+        ]
+      },
+      "framePacedMsPerStep": {
+        "frames": 1180,
+        "p50": 3.892,
+        "p95": 4.012,
+        "perPassP50": [
+          3.904,
+          3.887
+        ]
+      },
+      "gpuMsPerStep": {
+        "frames": 1180,
+        "p50": 3.736,
+        "p95": 3.788,
+        "spanP50": 3.736,
+        "perPassP50": [
+          3.736,
+          3.736
+        ],
+        "passesPerFrame": 1,
+        "alreadyTimedPasses": [
+          0,
+          0
+        ],
+        "passesOverCap": [
+          0,
+          0
+        ]
+      },
+      "encodeMsPerFrame": {
+        "p50": 0.62,
+        "p95": 0.761
+      },
+      "meshMatchesOurs": {
+        "positions": true,
+        "triangles": true
+      },
+      "quality": {
+        "readEvery": 5,
+        "contactRadius": 0.002,
+        "finite": true,
+        "largest edge strain ever": 12.4722,
+        "pinned corners drift mm (most)": 0,
+        "lowest vertex surface m (under 0: into the plane)": -0.0005,
+        "edges piercing triangles": {
+          "1 s": 0,
+          "2 s": 190
+        },
+        "at 2 s: mean edge strain": 0.01209,
+        "at 2 s: largest edge strain": 8.0428,
+        "at 2 s: centre of mass y m": 0.0801,
+        "at 2 s: fastest m/s": 0.847,
+        "diagnostics": {
+          "nanDetected": false,
+          "invertedTetCount": 0,
+          "activeVtPairs": 0,
+          "activeEePairs": 0,
+          "vtOverflow": 0,
+          "eeOverflow": 0,
+          "contactOverflowCount": 0
+        }
+      },
+      "gpuErrors": [],
+      "besideBefore": [
+        [],
+        []
+      ],
+      "besideAfter": [
+        [],
+        []
+      ]
+    },
+    {
+      "scene": "cloth",
+      "arm": "ours on",
+      "library": "ours",
+      "selfContact": true,
+      "precisionAsked": "fp32",
+      "precisionRan": "fp32",
+      "processes": 2,
+      "pipelinedMsPerStep": {
+        "runs": 10,
+        "median": 1.649,
+        "min": 1.615,
+        "max": 1.714,
+        "perPassMedian": [
+          1.676,
+          1.632
+        ]
+      },
+      "framePacedMsPerStep": {
+        "frames": 1180,
+        "p50": 1.949,
+        "p95": 2.029,
+        "perPassP50": [
+          1.95,
+          1.947
+        ]
+      },
+      "gpuMsPerStep": {
+        "frames": 1180,
+        "p50": 1.638,
+        "p95": 1.704,
+        "spanP50": 1.665,
+        "perPassP50": [
+          1.638,
+          1.638
+        ],
+        "passesPerFrame": 5,
+        "alreadyTimedPasses": [
+          0,
+          0
+        ],
+        "passesOverCap": [
+          0,
+          0
+        ]
+      },
+      "encodeMsPerFrame": {
+        "p50": 6.627,
+        "p95": 7.576
+      },
+      "meshMatchesOurs": null,
+      "quality": {
+        "readEvery": 5,
+        "contactRadius": 0.005,
+        "finite": true,
+        "largest edge strain ever": 4.3675,
+        "pinned corners drift mm (most)": 0,
+        "lowest vertex surface m (under 0: into the plane)": -0.00816,
+        "edges piercing triangles": {
+          "1 s": 0,
+          "2 s": 0
+        },
+        "at 2 s: mean edge strain": 0.01665,
+        "at 2 s: largest edge strain": 2.0051,
+        "at 2 s: centre of mass y m": 0.1212,
+        "at 2 s: fastest m/s": 1.168,
+        "diagnostics": {
+          "overflow": 0,
+          "heldSteps": 0
+        }
+      },
+      "gpuErrors": [],
+      "besideBefore": [
+        [],
+        []
+      ],
+      "besideAfter": [
+        [],
+        []
+      ]
+    },
+    {
+      "scene": "cloth",
+      "arm": "ours off",
+      "library": "ours",
+      "selfContact": false,
+      "precisionAsked": "fp32",
+      "precisionRan": "fp32",
+      "processes": 2,
+      "pipelinedMsPerStep": {
+        "runs": 10,
+        "median": 1.646,
+        "min": 1.63,
+        "max": 1.706,
+        "perPassMedian": [
+          1.646,
+          1.647
+        ]
+      },
+      "framePacedMsPerStep": {
+        "frames": 1180,
+        "p50": 1.873,
+        "p95": 1.949,
+        "perPassP50": [
+          1.87,
+          1.878
+        ]
+      },
+      "gpuMsPerStep": {
+        "frames": 1180,
+        "p50": 1.573,
+        "p95": 1.586,
+        "spanP50": 1.586,
+        "perPassP50": [
+          1.56,
+          1.573
+        ],
+        "passesPerFrame": 5,
+        "alreadyTimedPasses": [
+          0,
+          0
+        ],
+        "passesOverCap": [
+          0,
+          0
+        ]
+      },
+      "encodeMsPerFrame": {
+        "p50": 6.605,
+        "p95": 7.422
+      },
+      "meshMatchesOurs": null,
+      "quality": {
+        "readEvery": 5,
+        "contactRadius": 0.002,
+        "finite": true,
+        "largest edge strain ever": 4.3861,
+        "pinned corners drift mm (most)": 0,
+        "lowest vertex surface m (under 0: into the plane)": -0.01096,
+        "edges piercing triangles": {
+          "1 s": 0,
+          "2 s": 103
+        },
+        "at 2 s: mean edge strain": 0.01535,
+        "at 2 s: largest edge strain": 1.9072,
+        "at 2 s: centre of mass y m": 0.1219,
+        "at 2 s: fastest m/s": 0.82,
+        "diagnostics": {
+          "overflow": 0,
+          "heldSteps": 0
+        }
+      },
+      "gpuErrors": [],
+      "besideBefore": [
+        [],
+        []
+      ],
+      "besideAfter": [
+        [],
+        []
+      ]
+    }
+  ]
+}

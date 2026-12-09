@@ -11,7 +11,15 @@
     "erasableSyntaxOnly": true,
     "noEmit": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["vite/client", "node", "@webgpu/types"]
+    "types": ["vite/client", "node", "@webgpu/types"],
+    "paths": {
+      "three-avbd": ["./src/lib/index.ts"],
+      "three-avbd/sdf": ["./src/lib/sdf.ts"],
+      "three-avbd/queries": ["./src/lib/queries.ts"],
+      "three-avbd/advanced": ["./src/lib/advanced.ts"],
+      "three-avbd/pool": ["./src/lib/pool.ts"],
+      "three-avbd/cook": ["./src/lib/cook.ts"]
+    }
   },
   "include": ["src", "tests", "tests-gpu", "scripts", "examples"]
 }

@@ -18,6 +18,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { servoSolveWGSL } from '../src/avbd3d/gpu/wgsl-hinge-servo.ts';
+import { movingSupportWGSL } from '../src/avbd3d/gpu/wgsl-moving-support.ts';
 import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
@@ -186,11 +187,11 @@ test('servo (host): the position-motor rows are a variant, compiled only with th
     // Velocity motors only: no servo code at all
     assert.ok(modules([...control.before, ...control.after]).every((m) => !m.includes('fn servoRow')));
     // A position motor at the build: the hinge module comes servoed, once; setMotor later compiles nothing
-    assert.deepEqual(modules(built.before).filter((m) => m.includes('fn servoRow')), [expected]);
+    assert.deepEqual(modules(built.before).filter((m) => m.includes('fn servoRow')), [expected, movingSupportWGSL(expected)]); // until 2026-12-08 (STE-3773, moving support default): [expected]
     assert.deepEqual(modules(built.after), []);
     // The first position motor set later: the servoed module, once, at that setMotor
     assert.deepEqual(modules(later.before).filter((m) => m.includes('fn servoRow')), []);
-    assert.deepEqual(modules(later.after).filter((m) => m.includes('fn servoRow')), [expected]);
+    assert.deepEqual(modules(later.after).filter((m) => m.includes('fn servoRow')), [expected, movingSupportWGSL(expected)]); // until 2026-12-08 (STE-3773, moving support default): [expected]
     // No buffer, layout or binding added: the bind group layouts are the control's, 8 storage buffers at most
     assert.deepEqual(layouts(built.before), layouts(control.before));
     for (const l of layouts(built.before)) assert.ok((l.match(/"storage"|"read-only-storage"/g) ?? []).length <= 8, l);

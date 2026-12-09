@@ -31,6 +31,13 @@ numeric acceptance targets below are design proposals to validate before impleme
 effort/confidence is planning judgment, not delivery evidence. Later stages do not depend on
 certifying the optional STE-3282 research geometry helpers.
 
+**Current state (2026-12-08):** the tables below are the 2026-11-10 plan and are kept as written. Since
+then 0.4.0-rc.1 (2026-12-04) shipped capsule bodies, compounds, static triangle meshes, heightfields,
+sensors, damping and gravity scale, hinges with limits and motors, swing-twist limits, world anchors,
+opt-in CCD and island sleeping, save/restore and scene loading ([CHANGELOG](../CHANGELOG.md),
+"0.4.0-rc.1"). Still absent from the library: restitution, prismatic (slider) and generic joints,
+character and vehicle controllers, and cross-device determinism.
+
 ## 1. Answer in short
 
 - **Linear coverage:** umbrella [STE-3326](https://linear.app/sbobyn/issue/STE-3326) now tracks
