@@ -2,6 +2,44 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-09 — A lower α for mesh rows does not keep a vertex off a face: every lower α crosses more (0.9: 441 at 2 s, 0.5 blows up, 0: 124, against 49), and at α 0 the vertex still sits in the plane. The 3 crossings with no row held are one rare snap of one trajectory, not §16's order (STE-3691, measurement only, no default changed)
+
+Source: branch `ste-3691-alpha-mesh` from `main` at `57a52ad`. Predictions were committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §18, `ff79052`), and the results are in §18.1. Headless Dawn on the M4
+Max only (Apple · metal-3, macOS 26.6.2). Other load showed in ioreg (54 to 90% GPU utilization), so GPU ms are
+compared only within one job. Nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured:
+- **The hook.** `GpuSolver3D.meshAlpha` (`@internal`, measurement only, `null` compiles the default's text, asserted)
+  reads mesh rows' stabilization at its own α. The warm start keeps the step's α.
+- **The α arms.** The 3-layer scene, τ 4 mm, `pad: 'directional'`. `scripts/self-contact-diagnose.ts --parts fold
+  --fold-to 2` and `scripts/self-contact-measure.ts --parts layers` (new: the cloth's kinetic energy and fastest
+  particle; `--layers-to`), for α none, 0.99, 0.9, 0.5 and 0.
+- **C.** The fold trace five times without §16's sort key, in a scratch worktree, not committed.
+
+Results:
+- **Crossings at 2 s** (none 49): 0.9 441, 0.5 1.5 M, 0 124. At 0.9, 1,012 at 4 s.
+- **Energy, 1.5 to 2 s** (none 1.8e-4 J): 0.9 5.6e-2, 0.5 906 (finite, the fastest particle at 979 m/s), 0 5.6e-5.
+- **V1 vertices to 2 s** (none 8): 0.9 11, 0.5 16, 0 8. At α 0 the V1 vertices still end at −3.95 to −3.99 mm (about
+  −τ), with penalties of 307 to 2,869, and the row starts pointing through (V2, 18 events).
+- **The fixed rule:** no value wins, so nothing is proposed.
+- **Correction to 2026-12-09's "row lets it stay in the plane" entry.** Its 12 "slide-over" events are V1: each vertex
+  was within 0.03 mm of the face's own plane and crossed it, which a side test against last step's normal missed. So
+  all 42 events are V1, 8 vertices.
+- **The 3 crossings with no row held.** None of the five runs without §16's key had one. Neither did the α-0.99
+  arm, which differs from `main` only in round-off. That leaves one of seven traced trajectories with the snap.
+  - Particle 1013 lost a loaded edge–edge row (λ −26.6) while its vertex–triangle row (λ −26.7) went to 0, and it
+    moved 9.03 mm in one step (the scene's p99 that step: 0.30 mm).
+
+What it means:
+- **α is not the cause.** §17.1's reading (stabilization at 1% a step) is refuted: with α 0 the row asks for the whole
+  depth and the vertex still stays in the plane. A lower α adds energy (0.9, 0.5) or side flips (0) instead. The next
+  candidate, not measured, is **conflicting rows**: a vertex between two faces of the stack, each row pushing it
+  towards the other.
+- **§16's order exposes nothing systematic.** A deterministic run either always or never shows a rare snap. Event
+  counts over seven trajectories of the same scene range from 38 to 56. Why the loaded edge–edge row was not re-made
+  is not measured.
+
 ## 2026-12-09 — A vertex goes through a face whose row it holds because the row lets it stay in the plane: 6 vertices sit within 0.05 mm of the face, τ deep, their rows persistent, right-sided and interior with penalties of 241 to 552 that hardly ramp; side, boundary normal and the other endpoint are refuted. Two more pass under a face that slides over them (STE-3691, diagnosis only, no library change)
 
 Source: branch `ste-3691-vt-row-diagnosis` from `main` at `6bb5be6`; hypotheses V1 to V4 committed first

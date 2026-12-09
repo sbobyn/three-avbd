@@ -927,3 +927,83 @@ k − 1 with a pad of 0.01 mm, and 0.6 to 0.7 mm past at k: 6 mm closed in one s
 - **C2 the order**: §16's order exposes it. Signature: 0 no-row events in all five.
 Predicted: **C1**. Also recorded, whichever holds: the in-step displacement of the six particles at step 479 against
 the scene's largest that step.
+
+### 18.1 Results (2026-12-09, headless Dawn on the M4 Max only)
+
+Source: branch `ste-3691-alpha-mesh` from `main` at `57a52ad`, the hook and records at `c973b59`. All runs were under
+the GPU quiet lock, but the machine had other load: ioreg showed 54 to 90% GPU utilization through the runs. GPU ms
+are therefore compared only within one job. Before moving on, a correction to §17.1's classifier, found while
+recording B.
+
+**The "slide-over" kind is V1.** The vertex is within 0.03 mm of the face's plane at both ends of the step: 1079 went
+−0.028 → +0.019 mm and 1803 went +0.025 → −0.001 mm. Measured against each step's own plane, it crossed. §17's side
+test tested step k against k − 1's normal, and that missed the crossing because the face turned 0.56° and 0.24°.
+In none of these events did a fan edge and a face edge pass each other. So §17.1's 42 events are **all V1: 8
+vertices, each held in the plane by a right-sided row.** B's signatures E1 to E4 do not apply. Its prediction (E2)
+**missed**, along with the classification it was meant to refine.
+
+**A. Mesh rows at a lower α.** The diagnose trace, `'directional'`, to 2 s:
+
+| α | Events | No row held | V1 (fan edges; vertices) | Other |
+|---|---|---|---|---|
+| none (the step's 0.99) | 46 | 3 | 30 + 12 in-plane; 8 | — |
+| 0.99, compiled in | 54 | 0 | 42 + 10; 8 | — |
+| 0.9 | 170 | 53 | 53 + 37; 11 | V3 5 |
+| 0.5 | 145 | 22 | 76 + 22; 16 | V3 6, V4 1, both ends 3 |
+| 0 | 128 | 21 | 35 + 20; 8 | **V2 18**, both ends 3 |
+
+The layers measurement (`--parts layers --edges hash --pad directional`) ran to 4 s for none, 0.99 and 0.9. For 0.5
+and 0 it ran to 2 s only: their 4 s runs did not finish in 15 minutes each.
+
+| α | Crossings at 1 s, 2 s (4 s) | First | Energy 1.5 to 2 s, J (2 to 4 s) | Fastest 1 to 2 s, m/s | GPU ms p50 (same job) |
+|---|---|---|---|---|---|
+| none | 38, **49** (64) | 0.533 s | 1.80e-4 (0.511) | 1.42 | 16.38; 12.99 in the 2 s job |
+| 0.99, compiled in | 48, 52 (58) | 0.533 s | 1.64e-4 (0.469) | 0.80 | 16.33 |
+| 0.9 | 61, **441** (1,012) | 0.350 s | 5.57e-2 (0.092) | 18.4 | 33.29 |
+| 0.5 | 1,388, **1.5 M** | 0.317 s | **906** | **979** | 115.1 (2 s job) |
+| 0 | 124, **124** | 0.317 s | 5.59e-5 | 0.57 | 14.10 (2 s job) |
+
+Against the predictions:
+- **A1 missed.** Every lower α has more crossings at 2 s: 441, 1.5 M and 124, against 49.
+- **A2 missed.** V1 is not removed: 11, 16 and 8 vertices, against 8.
+- **A3 missed every way.**
+  - 0.9 is 300× the energy, not within 1.5×.
+  - 0.5 blows up: it stays finite, but at 979 m/s.
+  - 0 is the calmest arm, at 0.31× the energy. That is "lower: the penalty, not α, limits the push".
+- **A4.** 0.9's count at 4 s grows to 1,012. 0.5 and 0 were not measured to 4 s.
+- **A5 missed** for 0.9 (2×) and 0.5 (9×). 0 was +9% within its job.
+- **No value wins under the fixed rule**, so nothing is proposed.
+
+What it means:
+- **§17.1's reading is refuted: α is not what holds the vertex in the plane.** At α 0, a mesh row asks for its whole
+  depth every step. Even so, V1's vertices still end the step at −3.95 to −3.99 mm (about −τ), with penalties of 307
+  to 2,869. So something holds them there against a row that asks for the full depth.
+- **The next candidate (not measured): conflicting rows.** A vertex between two faces of a stack, pushed by each
+  face's row towards the other, would sit where those pushes balance: in a plane, not out at τ. The sheets are 8 mm
+  apart with τ at 4 mm on each side.
+- **A lower α also adds energy at 0.9 and 0.5, and adds side flips (V2) at 0.** Nothing here supports shipping a
+  mesh α.
+- **Round-off alone moves the count.** The same α compiled as a constant instead of read from the uniform gives 54
+  events instead of 46, and 52 crossings at 2 s instead of 49.
+- **One 0.5 diagnose run did not finish.** The first one ran 2 hours, until the background limit stopped it. A rerun
+  finished in 70 s with 145 events. That repeat is not established under 0.5, whose layers run blew up.
+
+**C. The 3 crossings with no row held.** The trace was rerun with §16's sort key left out, in a scratch worktree with
+the rewrite skipped (not committed). Five runs gave 0 such events each, with 56, 48, 38, 44 and 52 events held.
+
+**By the committed signature that is C2, so C1 missed.** But the 0.99-compiled arm, which keeps §16's key and
+changes only round-off, also has 0. Seven trajectories of the same scene have now been traced: none, 0.99 compiled,
+and the five without §16's key. Only one shows the snap: the one `main` happens to run.
+
+So the order exposes nothing systematic. The snap is a rare event, and a deterministic run shows it every time or
+never. The event-count spread over those seven trajectories is 38 to 56.
+
+What the snap is, measured (the rerun with rows recorded):
+- **Particle 1013's travel.** 0.004 mm in step k − 1, then **9.03 mm in step k**, the scene's largest that step
+  (p99 0.30 mm, median 0.01 mm).
+- **Its rows at k − 1.** A vertex–triangle row against (979, 980, 1010) with λ −26.7 and penalty 1,005, and an
+  edge–edge row (1013–1043 against 979–980) with λ −26.6.
+- **Its rows at k.** The edge–edge row is gone, and the vertex–triangle row has λ 0 (penalty 1,264).
+- **Not measured: why the edge–edge row was not re-made in step k.** The particle was held between two loaded rows,
+  lost one, and moved 9 mm in a step. Its neighbours' edges then crossed the faces beside it, as two edge pairs and a
+  vertex through a face. A step-start pad can't list that.

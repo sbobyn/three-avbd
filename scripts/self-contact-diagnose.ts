@@ -380,18 +380,24 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
     tally[sig] = (tally[sig] ?? 0) + 1;
     split[found ? 'held' : 'missed']++;
     // §18 C: an event no row held: its particles' travel in step k against every particle's
-    if (!found) detail.jump = jumpOf([...e, ...tri], f0, f1);
+    if (!found) detail.jump = jumpOf([...e, ...tri], f2, f0, f1);
     if (events.length < 400) events.push({ sig, ...detail });
   }
   return { tally, split, vertexFace, slideOver, events };
 
-  /** §18 C: the travel in step k (mm) of `ids` and of the scene's particles (largest, p99, median). */
-  function jumpOf(ids: number[], f0: Frame, f1: Frame) {
+  /** §18 C: the travel in step k (mm) of `ids` and of the scene's particles (largest, p99, median); the fastest of `ids`, its travel in k − 1 and its rows. */
+  function jumpOf(ids: number[], f2: Frame, f0: Frame, f1: Frame) {
     const all: number[] = [];
     for (let i = 0; i < topo.count; i++) all.push(len(sub(at(f1.p, i), at(f0.p, i))) * 1e3);
     const sorted = [...all].sort((x, y) => x - y);
     const q = (f: number) => r3(sorted[Math.min(sorted.length - 1, Math.floor(f * sorted.length))]);
-    return { particlesMm: Object.fromEntries(ids.map((i) => [i, r3(all[i])])), sceneMaxMm: r3(sorted[sorted.length - 1]), sceneP99Mm: q(0.99), sceneMedianMm: q(0.5) };
+    // The fastest of `ids`: its mesh rows (as a vertex, a corner or an edge end) at k − 1 and at k, with λ and penalty
+    const top = ids.reduce((x, y) => (all[y] > all[x] ? y : x));
+    const rowsOfParticle = (fr: Frame) => [
+      ...[...fr.vt].filter(([k]) => { const [v, t] = k.split('|'); return Number(v) === top || t.split(',').map(Number).includes(top); }).map(([k, r]) => ({ vt: k, lam0: r3(r.lam[0]), pen0: r3(r.pen[0]) })),
+      ...[...fr.ee].filter(([k]) => k.split(/[|-]/).map(Number).includes(top)).map(([k, r]) => ({ ee: k, lam0: r3(r.lam[0]), pen0: r3(r.pen[0]) })),
+    ];
+    return { particlesMm: Object.fromEntries(ids.map((i) => [i, r3(all[i])])), sceneMaxMm: r3(sorted[sorted.length - 1]), sceneP99Mm: q(0.99), sceneMedianMm: q(0.5), fastest: { particle: top, travelKm1Mm: r3(len(sub(at(f0.p, top), at(f2.p, top))) * 1e3), rowsKm1: rowsOfParticle(f0), rowsK: rowsOfParticle(f1) } };
   }
 
   /**
@@ -436,7 +442,12 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
     const flipped = e.filter((_, i) => sides[i][0] !== sides[i][1] && sides[i][0] !== 0);
     const sheet = (v: number) => topo.start.filter((s0) => s0 <= v).length - 1;
     const base = { held: e.filter((v) => f1.vt.has(key(v))), sameSheet: sheet(e[0]) === sheet(tri[0]) };
-    if (flipped.length !== 1) return { sig: flipped.length === 0 ? 'no endpoint changed side (moved in from the side)' : 'both endpoints changed side', detail: { why: base } };
+    if (flipped.length !== 1) {
+      // §18 B: each endpoint's signed distance (mm) to the face's own plane at k − 1 and at k, and the face's turn (degrees)
+      const n1 = (() => { const c = cross(sub(T1[1], T1[0]), sub(T1[2], T1[0])); return mul(c, 1 / (len(c) || 1)); })();
+      const plane = { km1Mm: e.map((v) => r3(dot(nt, sub(at(f0.p, v), T0[0])) * 1e3)), kMm: e.map((v) => r3(dot(n1, sub(at(f1.p, v), T1[0])) * 1e3)), turnDeg: r3(Math.acos(Math.min(1, Math.max(-1, dot(nt, n1)))) * 180 / Math.PI) };
+      return { sig: flipped.length === 0 ? 'no endpoint changed side (moved in from the side)' : 'both endpoints changed side', detail: { why: { ...base, plane } } };
+    }
     const v = flipped[0];
     const row = f1.vt.get(key(v));
     if (!row) return { sig: 'V4 the other endpoint, no row', detail: { why: { ...base, through: v } } };
