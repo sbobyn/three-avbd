@@ -9,12 +9,9 @@
 //   by the thickness and the pad (or every mesh particle slot, when the box covers more cells), and lists every mesh particle within the pair's thickness plus pad (the most the
 //   pair closes in the step at last step's velocities) as a candidate, in a region of the pairs buffer past the
 //   broadphase's pairs;
-// - edge–edge (S2; the same layout): meshEdgeLength (the longest edge this step), then one of two broadphases, the
-//   D2 bake-off: 'grid' (meshEdgeGrid: one thread an edge scans the particle grid under its box, grown also by the
-//   longest edge, and tests the edges listed under each particle found, every edge under its first particle) or
-//   'hash' (meshHashClear, meshHashCount, meshHashScan, meshHashScatter: the edges counting-sorted by their
-//   midpoint's cell, as large as the longest edge plus the reach; meshEdgeHash: one thread an edge tests the 27
-//   cells around its own). Either lists each pair of edges (e < f) that share no particle, whose closest points
+// - edge–edge (S2; the same layout): meshEdgeLength (the longest edge this step), meshHashClear, meshHashCount,
+//   meshHashScan, meshHashScatter (the edges counting-sorted by their midpoint's cell, as large as the longest edge
+//   plus the reach), then meshEdgeHash (one thread an edge tests the 27 cells around its own). It lists each pair of edges (e < f) that share no particle, whose closest points
 //   are both inside their segments (an endpoint is a vertex against an edge: a VT row holds it, D3) and within the
 //   pair's thickness plus pad, as a candidate;
 // - meshContacts (the contacts layout less the hull buffer: 8 storage buffers, whatever the solver's): each
@@ -39,9 +36,13 @@
 // The mesh buffer (words): a header of MESH_HEADER_WORDS (H_* below), then the meshes (MESH_RANGE_WORDS each: the
 // first body, one past the last, τ bits, 0), sorted by first and disjoint, then the triangles (MESH_TRIANGLE_WORDS
 // each: three corners as body indices, then the mesh), then the edges (MESH_EDGE_WORDS each: the lower body, the
-// higher, the mesh, 0; sorted by the lower body, then the higher), then the edges' starts by their lower body (one
-// word for each slot of [first, end], 'grid'), then the hash's cell starts (table + 1 words), cursors (table words)
-// and sorted edges (one word an edge, 'hash').
+// higher, the mesh, 0; sorted by the lower body, then the higher), then the edge hash's cell starts (table + 1 words),
+// cursors (table words) and sorted edges (one word an edge).
+//
+// Edge–edge's broadphase (D2, decided by the S2 bake-off, docs/SELF_CONTACT_DESIGN.md §11): edges hashed by their
+// midpoints into cells of the longest edge plus the reach (meshEdgeLength, meshHashClear/Count/Scan/Scatter), then one
+// thread an edge over its 27 cells (meshEdgeHash). The bake-off's other arm (one thread an edge over the particle grid)
+// is in this file's history.
 
 import { floorContactPenalty } from './layout.ts';
 import { BODY_LIFECYCLE_WGSL, contactBasis, PRELUDE_3D } from './layout.ts';
@@ -98,19 +99,15 @@ export const H_LISTED = 11;
 /** Edges, and the word their records start at. */
 export const H_EDGES = 12;
 export const H_EDGE_OFFSET = 13;
-/** 'grid': the word the edges' starts by lower body start at (slots [first, end], one past the last edge at end). */
-export const H_EDGE_START_OFFSET = 14;
-/** 'hash': cell starts (table + 1 words), the table's mask, cursors (table words) and the sorted edges (one a word). */
-export const H_HASH_OFFSET = 15;
-export const H_HASH_MASK = 16;
-export const H_CURSOR_OFFSET = 17;
-export const H_SORTED_OFFSET = 18;
+/** The edge hash: cell starts (table + 1 words), the table's mask, cursors (table words) and the sorted edges (one a word). */
+export const H_HASH_OFFSET = 14;
+export const H_HASH_MASK = 15;
+export const H_CURSOR_OFFSET = 16;
+export const H_SORTED_OFFSET = 17;
 /** The longest edge this step (f32 bits; meshEdgeLength). */
-export const H_EDGE_MAX = 19;
+export const H_EDGE_MAX = 18;
 /** Cumulative: edge–edge candidates listed. */
-export const H_EDGE_LISTED = 20;
-/** Cumulative: 'grid' edges that tested every later edge instead of grid cells (a box over more cells than edges, or than MESH_CELL_CAP). */
-export const H_EDGE_SCANS = 21;
+export const H_EDGE_LISTED = 19;
 
 const CONSTANTS_WGSL = /* wgsl */ `
 const MESH_BIT = ${MESH_BIT}u;
@@ -417,57 +414,7 @@ fn meshEdgeLength(@builtin(global_invocation_id) gid: vec3u) {
   atomicMax(&mesh[${H_EDGE_MAX}u], bitcast<u32>(length(bodies[b].pos.xyz - bodies[a].pos.xyz)));
 }
 
-/** 'grid': edge e against every later edge listed under a particle in its box, grown by the reach and the longest edge (each edge is listed under its first particle, within the longest edge of any of its points). */
-@compute @workgroup_size(64)
-fn meshEdgeGrid(@builtin(global_invocation_id) gid: vec3u) {
-  let e = gid.x;
-  let edges = word(${H_EDGES}u);
-  if (e >= edges) { return; }
-  var E: Edge;
-  if (!edgeOf(e, &E)) { return; }
-  let travel = max(length(E.v0), length(E.v1)) * params.dt;
-  let grow = 0.5 * (E.tau + bitcast<f32>(word(${H_TAU_MAX}u))) + travel + travelMax() + bitcast<f32>(word(${H_EDGE_MAX}u));
-  let lo = min(E.p0, E.p1) - vec3f(grow);
-  let hi = max(E.p0, E.p1) + vec3f(grow);
-  let lastLevel = select(0u, 1u, params.fineGrid.x < params.cellSize);
-  var cells = 0u;
-  for (var level = 0u; level <= lastLevel; level++) {
-    let size = select(params.fineGrid.x, params.cellSize, level == 1u);
-    cells = min(cells + cellsOf(vec3i(floor(lo / size)), vec3i(floor(hi / size))), MESH_CELL_CAP + 1u);
-  }
-  if (cells > min(edges, MESH_CELL_CAP)) {
-    atomicAdd(&mesh[${H_EDGE_SCANS}u], 1u);
-    for (var f = e + 1u; f < edges; f++) { considerEdges(E, f); }
-    return;
-  }
-  let first = word(${H_FIRST}u);
-  let end = word(${H_END}u);
-  let starts = word(${H_EDGE_START_OFFSET}u);
-  for (var level = 0u; level <= lastLevel; level++) {
-    let size = select(params.fineGrid.x, params.cellSize, level == 1u);
-    let c0 = vec3i(floor(lo / size));
-    let c1 = vec3i(floor(hi / size));
-    for (var z = c0.z; z <= c1.z; z++) {
-      for (var y = c0.y; y <= c1.y; y++) {
-        for (var x = c0.x; x <= c1.x; x++) {
-          let cell = vec3i(x, y, z);
-          let h = cellHash(cell, level);
-          let stop = grid[h + 1u];
-          for (var k = grid[h]; k < stop; k++) {
-            let j = grid[params.gridSortedOffset + k];
-            if (j < first || j >= end || levelOf(j) != level) { continue; }
-            let o = params.gridCellOffset + 3u * j;
-            if (any(vec3i(bitcast<i32>(grid[o]), bitcast<i32>(grid[o + 1u]), bitcast<i32>(grid[o + 2u])) != cell)) { continue; }
-            let to = word(starts + j - first + 1u);
-            for (var f = max(word(starts + j - first), e + 1u); f < to; f++) { considerEdges(E, f); }
-          }
-        }
-      }
-    }
-  }
-}
-
-/** 'hash': the cell size, the longest edge plus the most a pair's thickness and pad reach (two edges within reach have midpoints within one cell). */
+/** The edge hash's cell size, the longest edge plus the most a pair's thickness and pad reach (two edges within reach have midpoints within one cell). */
 fn hashCell() -> f32 {
   return bitcast<f32>(word(${H_EDGE_MAX}u)) + bitcast<f32>(word(${H_TAU_MAX}u)) + 2.0 * travelMax();
 }
@@ -533,7 +480,7 @@ fn meshHashScatter(@builtin(global_invocation_id) gid: vec3u) {
   atomicStore(&mesh[word(${H_SORTED_OFFSET}u) + slot], gid.x);
 }
 
-/** 'hash': edge e against every later edge whose midpoint is in one of the 27 cells around its own. */
+/** Edge e against every later edge whose midpoint is in one of the 27 cells around its own. */
 @compute @workgroup_size(64)
 fn meshEdgeHash(@builtin(global_invocation_id) gid: vec3u) {
   let e = gid.x;

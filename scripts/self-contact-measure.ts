@@ -2,7 +2,8 @@
 // and S2 (edge–edge, and the D2 bake-off of its broadphases) record against their predictions. Headless Dawn on this
 // machine only (an M4 Max when this was written): nothing here is a claim for the M1 or the GTX 1080.
 //
-// `--edges` (default 'grid,hash'): the edge–edge broadphases to run each part with ('off': vertex–triangle only, S1).
+// `--edges` (default 'off,hash'): edge–edge to run each part with, 'hash' (the edge hash) or 'off' (vertex–triangle only,
+// S1). The D2 bake-off's other arm, 'grid', ran from commit 835dd79 (FINDINGS 2026-12-09).
 // Parts (`--parts`, default all):
 //   cost    the 10K hanging cloth of scripts/nedo-bench.ts (examples/nedo-web-sim-cloth-scene.ts), our side: 'off' (no
 //           self-contact, 2 mm radius), 'on' (vertex spheres, 5 mm: the bench's arm) and 'mesh-<edges>' (2 mm radius,
@@ -25,7 +26,7 @@
 // The GPU quiet lock: `--lock <file>` takes it here (scripts/nedo-web-sim-timing.ts takeQuietLock, which also waits for
 // every other GPU process); or run the script under a wrapper that holds it, without `--lock`.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts [--lock <file>] [--parts cost,big,layers,classify,twist] [--edges grid,hash] [--runs 3] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts [--lock <file>] [--parts cost,big,layers,classify,twist] [--edges off,hash] [--runs 3] [--json <file>]
 
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -37,10 +38,10 @@ import type { Cloth, World } from '../src/lib/index.ts';
 import { quantile, takeQuietLock } from './nedo-web-sim-timing.ts';
 
 Object.assign(globalThis, globals);
-const { values } = parseArgs({ options: { lock: { type: 'string' }, parts: { type: 'string', default: 'cost,big,layers,classify,twist' }, edges: { type: 'string', default: 'grid,hash' }, runs: { type: 'string', default: '3' }, json: { type: 'string' } } });
+const { values } = parseArgs({ options: { lock: { type: 'string' }, parts: { type: 'string', default: 'cost,big,layers,classify,twist' }, edges: { type: 'string', default: 'off,hash' }, runs: { type: 'string', default: '3' }, json: { type: 'string' } } });
 const parts = new Set(values.parts!.split(','));
 const modes = values.edges!.split(',') as MeshEdgeMode[];
-for (const m of modes) if (!['grid', 'hash', 'off'].includes(m)) throw new Error(`--edges: grid, hash or off, not ${m}`);
+for (const m of modes) if (!['hash', 'off'].includes(m)) throw new Error(`--edges: hash or off, not ${m}`);
 const runs = Number(values.runs);
 const release = values.lock ? await takeQuietLock(values.lock, 'self-contact-measure.ts') : () => {};
 

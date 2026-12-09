@@ -1363,10 +1363,10 @@ export class GpuSolver3D {
   /** The margin fraction meshContacts was compiled with. */
   private meshMargin = 0.1;
   /**
-   * Edge–edge self-contact's broadphase for the next setMeshContact that names none (STE-3691 S2): 'grid' or 'hash'
-   * (the D2 bake-off, docs/SELF_CONTACT_DESIGN.md §11), or 'off' for vertex–triangle contact only (S1).
+   * Edge–edge self-contact for the next setMeshContact that names none (STE-3691 S2): 'hash' (the edge hash, D2's
+   * bake-off winner, docs/SELF_CONTACT_DESIGN.md §11), or 'off' for vertex–triangle contact only (S1).
    */
-  meshEdgeMode: MeshEdgeMode = 'grid';
+  meshEdgeMode: MeshEdgeMode = 'hash';
   /**
    * Whether the particle and topology modules hold the tet elements (T_TET, ./wgsl-tet.ts, STE-3658 D5):
    * from the reference at construction, or since the first appendTets (enableTets). Implies `bending`
@@ -3704,7 +3704,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const perEdge = options.candidatesPerEdge ?? 1;
     if (!(Number.isInteger(perEdge) && perEdge >= 1)) throw new RangeError(`setMeshContact: candidatesPerEdge is a positive integer, not ${perEdge}`);
     const edgeMode = options.edges ?? this.meshEdgeMode;
-    if (edgeMode !== 'grid' && edgeMode !== 'hash' && edgeMode !== 'off') throw new RangeError(`setMeshContact: edges is 'grid', 'hash' or 'off', not ${String(edgeMode)}`);
+    if (edgeMode !== 'hash' && edgeMode !== 'off') throw new RangeError(`setMeshContact: edges is 'hash' or 'off', not ${String(edgeMode)}`);
     const margin = options.marginFraction ?? 0.1;
     if (!(margin >= 0 && margin < 1)) throw new RangeError(`setMeshContact: marginFraction is in [0, 1), not ${margin}`);
     if (this.meshContact && margin !== this.meshMargin) throw new Error('setMeshContact: marginFraction is compiled in; it cannot change');
