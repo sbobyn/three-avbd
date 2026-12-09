@@ -24,13 +24,13 @@
 //   twist   examples/nedo-twist-scene.ts in mesh mode (no spheres; τ 4 mm), for each `--edges`: crossings every 0.5 s
 //           to 18 s, the waist at 6 and 12 s, finite, overflow, colours, GPU ms a step.
 // `--pad` (default 'relative'): the candidate tests' pad for every mesh arm (§15).
-// `--mesh-alpha` (default none: the step's α): the 3-layer scene's mesh rows' stabilization α (GpuSolver3D.meshAlpha,
-// measurement only, §18). The layers part also reads the cloth's kinetic energy Σ ½ m v² and its fastest particle.
+// The layers part also reads the cloth's kinetic energy Σ ½ m v² and its fastest particle (§18; its α arms ran with
+// `--mesh-alpha` and a library hook, both removed, recoverable from 251ea9b).
 // `--layers-to` (default 4): the layers part's end in s; the figures past it are null.
 // The GPU quiet lock: `--lock <file>` takes it here (scripts/nedo-web-sim-timing.ts takeQuietLock, which also waits for
 // every other GPU process); or run the script under a wrapper that holds it, without `--lock`.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts [--lock <file>] [--parts cost,big,layers,classify,twist] [--edges off,hash] [--pad relative|directional] [--mesh-alpha <0..0.999>] [--layers-to 4] [--runs 3] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts [--lock <file>] [--parts cost,big,layers,classify,twist] [--edges off,hash] [--pad relative|directional] [--layers-to 4] [--runs 3] [--json <file>]
 
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -42,7 +42,7 @@ import type { Cloth, World } from '../src/lib/index.ts';
 import { quantile, takeQuietLock } from './nedo-web-sim-timing.ts';
 
 Object.assign(globalThis, globals);
-const { values } = parseArgs({ options: { lock: { type: 'string' }, parts: { type: 'string', default: 'cost,big,layers,classify,twist' }, edges: { type: 'string', default: 'off,hash' }, pad: { type: 'string', default: 'relative' }, 'mesh-alpha': { type: 'string' }, 'layers-to': { type: 'string', default: '4' }, runs: { type: 'string', default: '3' }, json: { type: 'string' } } });
+const { values } = parseArgs({ options: { lock: { type: 'string' }, parts: { type: 'string', default: 'cost,big,layers,classify,twist' }, edges: { type: 'string', default: 'off,hash' }, pad: { type: 'string', default: 'relative' }, 'layers-to': { type: 'string', default: '4' }, runs: { type: 'string', default: '3' }, json: { type: 'string' } } });
 const parts = new Set(values.parts!.split(','));
 const modes = values.edges!.split(',') as MeshEdgeMode[];
 for (const m of modes) if (!['hash', 'off'].includes(m)) throw new Error(`--edges: hash or off, not ${m}`);
@@ -50,8 +50,6 @@ const runs = Number(values.runs);
 /** The candidate tests' pad for every mesh arm (docs/SELF_CONTACT_DESIGN.md §15). */
 const pad = values.pad as MeshPad;
 if (!['relative', 'directional'].includes(pad)) throw new Error(`--pad: relative or directional, not ${pad}`);
-/** The 3-layer scene's mesh rows' α (§18; null: the step's). */
-const meshAlpha = values['mesh-alpha'] === undefined ? null : Number(values['mesh-alpha']);
 /** The layers part's end (s, default 4; §18 ran 0.5 and 0 to 2 s). */
 const layersTo = Number(values['layers-to']);
 const release = values.lock ? await takeQuietLock(values.lock, 'self-contact-measure.ts') : () => {};
@@ -141,7 +139,6 @@ async function layerScene(selfThickness: number | null, mode: MeshEdgeMode = 'of
   const world = await Worlds.create({ device, maxBodies: 3, maxParticles: 3 * 31 * 31, dt: sheets.WORLD.dt, iterations: sheets.WORLD.iterations, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1, storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 8, contacts: 16 } } });
   world.solver.meshEdgeMode = mode;
   world.solver.meshPad = pad;
-  world.solver.meshAlpha = meshAlpha;
   world.addBox({ size: [4, sheets.GROUND.thickness, 4], position: [0, -sheets.GROUND.thickness / 2, 0], fixed: true, friction: sheets.GROUND.friction });
   const sphere = world.addSphere({ radius: sheets.SPHERE.radius, position: [0, sheets.SPHERE.radius, 0], fixed: true, friction: sheets.SPHERE.friction })!;
   const g = new THREE.PlaneGeometry(1.1, 1.1, 30, 30);
@@ -325,7 +322,6 @@ try {
         edgeCandidatesPerStep: { at2s: atRead(edgePerStep, 2), at4s: atRead(edgePerStep, 4), max: r3(Math.max(...edgePerStep)) },
         gpuMsPerStep: { p50: r3(quantile(ms, 0.5)), p95: r3(quantile(ms, 0.95)) },
         // §18: jitter and energy (J; m/s)
-        meshAlpha,
         energyMean: { from1p5to2s: mean(reads.filter((r) => r.t > 1.5 && r.t <= 2).map((r) => r.energy)), from2to4s: mean(reads.filter((r) => r.t > 2 && r.t <= 4).map((r) => r.energy)) },
         fastest1to2s: Math.max(...reads.filter((r) => r.t > 1 && r.t <= 2).map((r) => r.fastest)),
         meshCounters: await world.solver.readMeshContactCounters(),

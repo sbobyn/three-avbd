@@ -739,35 +739,6 @@ fn meshContacts(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgrou
  */
 export type MeshPad = 'relative' | 'directional';
 
-/**
- * @internal Measurement only (STE-3691, docs/SELF_CONTACT_DESIGN.md §18): a mesh row's stabilization α in place of
- * the step's (its normal row asks for (1 − α) of its step-start depth, and a speculative row stores its gap over
- * (1 − α)); the warm start keeps the step's. null (the default): the modules' text is unchanged. In [0, 0.999].
- */
-export type MeshAlpha = number | null;
-
-/** Throws unless `a` is a MeshAlpha. */
-export function checkMeshAlpha(a: MeshAlpha): MeshAlpha {
-  if (a === null) return null;
-  if (!(typeof a === 'number' && a >= 0 && a <= 0.999)) throw new RangeError(`meshAlpha is null or a number in [0, 0.999], not ${String(a)}`);
-  return a;
-}
-
-/** `code` with `from` (exactly `n` times) read at MESH_ALPHA, the constant appended; `code` itself when `alpha` is null. */
-function atMeshAlpha(code: string, alpha: MeshAlpha, from: string, to: string, n: number, what: string): string {
-  if (alpha === null) return code;
-  const parts = code.split(from);
-  if (parts.length !== n + 1) throw new Error(`mesh contact: the module holds ${what} ${parts.length - 1} times, not ${n}; update ./wgsl-mesh-contact.ts`);
-  const lit = String(Math.fround(alpha));
-  return `${parts.join(to)}
-// Measurement only (§18): mesh rows' stabilization
-const MESH_ALPHA: f32 = ${/[.e]/.test(lit) ? lit : `${lit}.0`};
-`;
-}
-
-/** A mesh row's evalContact call, at the step's α. */
-const MESH_EVAL_ALPHA = 'meshA(mf.ids.x, k), meshB(mf.ids.y, k), pc.alpha);';
-
 /** Replaces `from` in the module `code`, which must hold it exactly once. */
 function replaceOnce(code: string, from: string, to: string, what: string): string {
   const parts = code.split(from);
@@ -802,13 +773,9 @@ export function meshCandidatesWGSL(pad: MeshPad = 'relative'): string {
   return s + UNIT_WGSL + OWN_PAD_WGSL;
 }
 
-/** meshContacts' module (the default's text with 'relative' and a null `alpha`): with `pad` (§15), rows found through the own-travel pad kept, and boundary rows' side kept; with `alpha` (§18), speculative gaps stored over (1 − alpha). */
-export function meshContactsWGSL(marginFraction: number, pad: MeshPad = 'relative', alpha: MeshAlpha = null): string {
-  return atMeshAlpha(padContacts(contactsBase(marginFraction), pad), alpha, 'k.c0x = k.c0x / (1.0 - params.alpha);', 'k.c0x = k.c0x / (1.0 - MESH_ALPHA);', 2, "a speculative row's gap");
-}
-
-/** meshContacts' module `base` with `pad`'s rows (§15). */
-function padContacts(base: string, pad: MeshPad): string {
+/** meshContacts' module (the default's text with 'relative'): with `pad` (§15), rows found through the own-travel pad kept, and boundary rows' side kept. */
+export function meshContactsWGSL(marginFraction: number, pad: MeshPad = 'relative'): string {
+  const base = contactsBase(marginFraction);
   if (pad === 'relative') return base;
   let s = base;
   s = replaceOnce(s, '  else if (dist > MESH_DEGENERATE) { n = d / dist; }\n',
@@ -856,12 +823,8 @@ function rewrite(code: string, from: string, to: string, what: string): string {
   return parts.join(to);
 }
 
-/** The particle primal `code` (every other variant applied) with a mesh contact's rows on its four particles (at `alpha`, §18, unless null). */
-export function meshParticlesWGSL(code: string, alpha: MeshAlpha = null): string {
-  return atMeshAlpha(particleRows(code), alpha, MESH_EVAL_ALPHA, 'meshA(mf.ids.x, k), meshB(mf.ids.y, k), MESH_ALPHA);', 1, "addMeshContact's evalContact");
-}
-
-function particleRows(code: string): string {
+/** The particle primal `code` (every other variant applied) with a mesh contact's rows on its four particles. */
+export function meshParticlesWGSL(code: string): string {
   const fn = 'fn addParticleContacts(acc: ptr<function, PAcc>, m: u32, i: u32) {\n';
   let s = rewrite(
     code,
@@ -890,12 +853,8 @@ fn addMeshContact(acc: ptr<function, PAcc>, mf: Manifold, i: u32) {
   return s.replace(fn, fn + '  if (isMesh(manifolds[m])) {\n    addMeshContact(acc, manifolds[m], i);\n    return;\n  }\n');
 }
 
-/** The built-in solve module `code` (every other variant applied) with a mesh contact's dual update (at `alpha`, §18, unless null). */
-export function meshSolveWGSL(code: string, alpha: MeshAlpha = null): string {
-  return atMeshAlpha(dualRows(code), alpha, MESH_EVAL_ALPHA, 'meshA(mf.ids.x, k), meshB(mf.ids.y, k), MESH_ALPHA);', 1, "dualMesh's evalContact");
-}
-
-function dualRows(code: string): string {
+/** The built-in solve module `code` (every other variant applied) with a mesh contact's dual update. */
+export function meshSolveWGSL(code: string): string {
   const fn = 'fn dualManifold(m: u32) {\n  let mf = manifolds[m];\n';
   return rewrite(
     code,

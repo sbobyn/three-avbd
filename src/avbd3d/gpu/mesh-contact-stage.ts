@@ -8,7 +8,7 @@ import {
   H_CAPACITY, H_CURSOR_OFFSET, H_DROPPED, H_EDGE_LISTED, H_EDGE_OFFSET, H_EDGES, H_END,
   H_FIRST, H_HASH_MASK, H_HASH_OFFSET, H_LISTED, H_MESHES, H_SLOT_SCANS, H_SORTED_OFFSET, H_TAU_MAX, H_TRIANGLE_OFFSET,
   H_TRIANGLES, MESH_CONTACT_GROUPS, MESH_EDGE_WORDS, MESH_HEADER_WORDS, MESH_RANGE_WORDS,
-  MESH_TRIANGLE_WORDS, meshCandidatesWGSL, meshContactsWGSL, type MeshAlpha, type MeshPad,
+  MESH_TRIANGLE_WORDS, meshCandidatesWGSL, meshContactsWGSL, type MeshPad,
 } from './wgsl-mesh-contact.ts';
 
 /** The most bytes any buffer a mesh contact pass binds may hold (STE-3691 D3: asserted at every bind). */
@@ -104,10 +104,9 @@ export class MeshContactStage3D {
   private readonly edgeIndex = new Map<string, number>();
 
   /**
-   * `meshes` sorted by first and disjoint (checked by the solver). `marginFraction` is compiled into meshContacts,
-   * and `alpha` (measurement only, §18; null: the default's text).
+   * `meshes` sorted by first and disjoint (checked by the solver). `marginFraction` is compiled into meshContacts.
    */
-  constructor(device: GPUDevice, storage: MeshContactStorage, meshes: readonly MeshContactMesh[], capacity: number, marginFraction: number, edgeMode: MeshEdgeMode = 'off', pad: MeshPad = 'relative', alpha: MeshAlpha = null) {
+  constructor(device: GPUDevice, storage: MeshContactStorage, meshes: readonly MeshContactMesh[], capacity: number, marginFraction: number, edgeMode: MeshEdgeMode = 'off', pad: MeshPad = 'relative') {
     this.device = device;
     this.storage = storage;
     this.capacity = capacity;
@@ -172,7 +171,7 @@ export class MeshContactStage3D {
       entries: (['uniform', R, W, R, W] as GPUBufferBindingType[]).map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
     });
     const candidates = device.createShaderModule({ code: meshCandidatesWGSL(pad) });
-    const contacts = device.createShaderModule({ code: meshContactsWGSL(marginFraction, pad, alpha) });
+    const contacts = device.createShaderModule({ code: meshContactsWGSL(marginFraction, pad) });
     this.contactsLayout = device.createBindGroupLayout({
       label: 'mesh contacts 3d',
       entries: (['uniform', R, R, W, R, W, R, W, W] as GPUBufferBindingType[]).map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),

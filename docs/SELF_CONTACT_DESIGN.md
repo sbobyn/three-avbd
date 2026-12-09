@@ -1007,3 +1007,7 @@ What the snap is, measured (the rerun with rows recorded):
 - **Not measured: why the edge–edge row was not re-made in step k.** The particle was held between two loaded rows,
   lost one, and moved 9 mm in a step. Its neighbours' edges then crossed the faces beside it, as two edge pairs and a
   vertex through a face. A step-start pad can't list that.
+
+**Decision (the lead, 2026-12-09):** the record is kept and the hook is not. `GpuSolver3D.meshAlpha`, its test and
+the scripts' `--mesh-alpha` are removed; the code is recoverable from `251ea9b`. The scripts' energy, fastest-particle,
+`--layers-to`, plane and jump records stay (they need no library option).
