@@ -582,8 +582,8 @@ replay's six summed is checked against the in-step difference (§12: 8.39 − 3.
 | # | Prediction | If it misses |
 |---|---|---|
 | C1 | meshEdgeHash is 70% or more of the six | Another pass dominates: the next row |
-| C2 | The hash cell is set by a few stretched edges: the longest edge at 1 s is 40 mm or more (the edges are 11 mm at rest; the pinned corners stretch about 5×), so each edge tests hundreds of others | Under 20 mm: the cost is not the cell size |
-| C3 | meshHashScan (one workgroup over 16,384 cells) is under 0.3 ms | Over: the scan is the cost |
+| C2 | The hash cell is set by a few stretched edges: the longest edge at 1 s is 40 mm or more (the edges are 12 mm at rest; the pinned corners stretch about 5×), so each edge tests hundreds of others | Under 20 mm: the cost is not the cell size |
+| C3 | meshHashScan (one workgroup over 32,768 cells: 30,200 edges) is under 0.3 ms | Over: the scan is the cost |
 | C4 | The six in the replay sum to 3.5 to 5 ms | Outside: the replay does not stand for the step |
 
 A fix is proposed only once one pass dominates, with its own prediction, and built only after the lead agrees.
