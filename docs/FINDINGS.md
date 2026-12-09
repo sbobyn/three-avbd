@@ -24,7 +24,7 @@ Results (`'directional'`, to 2 s):
 
 What it means:
 - **The fold's remaining crossings are vertices held in the face's plane**, not pushed out to τ, by rows that are
-  right in side and normal. With a penalty that hardly ramps, the dual sees about 0.03 mm of error, not 4 mm: the
+  right in side and normal. With a penalty that hardly ramps, the dual sees 0.003 to 0.04 mm of error, not 4 mm: the
   reading (not tested) is AVBD's stabilization, which removes (1 − α) = 1% of a standing depth a step. The next
   measurement is the same trace with a lower α for mesh rows.
 - **The other two** are a face sliding over a vertex already past its plane: an edge–edge pair the rows did not hold.

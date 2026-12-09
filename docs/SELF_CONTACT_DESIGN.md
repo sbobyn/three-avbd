@@ -863,7 +863,8 @@ before** on the same side. Its penalty is 241 to 552 (PENALTY_MAX 1e10) and grew
 to −9.9. 3 of the 6 are a sheet against itself.
 
 **Not measured, the reading:** a penalty that hardly ramps while the vertex sits τ deep says the dual sees an error of
-about 0.03 mm, not 4: β·|C| over 12 iterations is the 0.1 to 4 it grew (β 10⁴; γ 0.999 takes off 0.25 a step).
+0.003 to 0.04 mm, not 4: 12 iterations of β·|C| (β 10⁴) make up the 0.1 to 4 it grew plus the 0.24 to 0.55 that
+γ 0.999 takes off a step.
 That is AVBD's stabilization: a row aims to remove (1 − α) = 1% of a standing depth a step (α 0.99), 0.04 mm here. A
 vertex pressed into a face (the fold's layers under the stack) is then held in the plane, not pushed out to τ:
 strength, by α, not by the penalty's cap. The test: the same trace with a lower α for mesh rows (a measurement
