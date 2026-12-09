@@ -697,3 +697,35 @@ What it means:
 
 **Open question (not investigated):** a third fewer tests took 2% off meshEdgeHash, so its cost is probably
 occupancy, memory traffic or divergence rather than the number of tests.
+
+## 15. The fold fix: a speed pad (predictions committed 2026-12-09, before any code)
+
+The lead approved §13.2's fold fix as an opt-in in its own change: a speed-based pad, and vertex–edge rows for the
+pairs whose closest point is at an endpoint (F2). Reading the rows again before building changed the second part.
+**A vertex–triangle row is already a vertex–edge row** when the vertex's closest point on the triangle is on its
+boundary: meshContact then takes `n = d / |d|` (§3), and every edge is a triangle's. F2's misses (46 of 49 without
+a vertex–triangle row either) were not listed, a pad miss like F1's, not a missing kind of row. What such a row
+lacks is a kept side: `d / |d|` turns over with `d` when the vertex passes the edge. So, as built:
+
+`setMeshContact({ pad })`, default `'relative'` (compiles, binds and dispatches exactly what it does now). The two
+others are this change's bake-off:
+- `'speed'` (§13.2 as written): each vertex–triangle and edge–edge candidate test pads by the larger of the relative
+  pad and the fastest of the pair's particles' own travel, `max |vᵢ| · dt`.
+- `'directional'`: the same, but each particle's travel only along the separation `d̂` (A's side − B's), towards the
+  other side: `max(0, −vₐ · d̂, v_b · d̂) · dt` over A's and B's particles. That is the closing if one side stops
+  dead; it leaves out a fast sheet's own neighbours across its plane, which `'speed'` lists at every step it moves
+  (a 300 Hz cloth at 3 m/s has a 10 mm pad against 12 mm edges).
+- Both: a pair found only through that pad keeps its row (open, c₀ = (gap + margin) / (1 − α)) whether closing or
+  not: F1's pairs had a relative speed of about 0. And a boundary vertex–triangle row keeps its side: `d / |d|`
+  turned towards last step's normal for the same pair when there was one.
+- EE-derived vertex–edge rows are **not** built. If crossings with F2's signature remain, they are next.
+
+| # | Prediction (3-layer at τ 4 mm unless said; baselines from FINDINGS 2026-12-09's runs) | If it misses |
+|---|---|---|
+| G1 | `'relative'` compiles the text it does now (asserted), every pin unchanged (the gate) | A bug in the gating |
+| G2 | Two free blades falling together at 3 m/s, 10 mm apart (over τ, relative speed 0): one step lists the edge–edge pair with `'speed'` and `'directional'`, not with `'relative'` (asserted) | The pad or its reach is wrong |
+| G3 | **Crossings at 2 s: 30 or fewer** with `'speed'` and with `'directional'` (from 184 to 214) | Over 30: the remaining crossings' signature (the diagnose script's fold part on the arm) says which part |
+| G4 | Candidates a step at 2 s, VT and EE: `'speed'` 2× to 4× (from 774 and 1,287), `'directional'` 1.5× to 3×; none dropped | More: the pad lists the sheets' own neighbours |
+| G5 | GPU ms a step: 3-layer 13.9 → 15 to 19 (`'speed'`), 15 to 18 (`'directional'`); 10K hanging cloth 8.43 → +0.2 to +0.6 ms (`'directional'`), +0.5 to +2 ms (`'speed'`); 100K flat cloth within 5% (`'directional'`), none dropped with either | — |
+| G6 | Twist: within the default's spread (23 to 34 at 12 s, 48 to 121 at 18 s): its misses are not in any velocity (§13.1) | Fewer: some were |
+| G7 | Choice: `'directional'` if both hold G3; then the cheaper on G5 | — |
