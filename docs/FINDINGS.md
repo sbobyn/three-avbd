@@ -23,11 +23,13 @@ centroid, which lies on the pole. The free-half aim (2026-12-08 entry below) rem
 **The test at 1/240** (the gate on 9d1c513, `env -u COLLAPSE_BUILDING pnpm check` exit 0; CPU 1559 of 1559, GPU 1022
 of 1022, 0 skipped):
 
-| Run | attachment error | deepest past resting on the pole | largest stretch (top attachment) |
+Each cell reads 1/240, with 1/120 (A's gate on 63945ee) in brackets:
+
+| Run | attachment error (m) | deepest past resting on the pole (cm) | largest stretch, top attachment apart |
 | --- | --- | --- | --- |
-| still, ball at the pole, ball wide (at 1/120, in A's gate) | 7.54e-3 m (1.19e-2) | −0.08 cm (0.38) | 4.6% (6.6%); at 1/120 6.3% (10.5%) |
-| ball at the flag (at 1/120, in A's gate) | 7.54e-3 m (1.19e-2) | 0.38 cm (0.72) | 11.1% (9.6%); at 1/120 10.9% (13.6%) |
-| swaying base (at 1/120, in A's gate) | 8.30e-3 m (1.22e-2) | 0.15 cm (0.07) | 7.8% (6.3%); at 1/120 15.8% (18.4%) |
+| still; ball at the pole; ball wide | 7.54e-3 (1.19e-2) | −0.08 (0.38) | 4.6% (6.3%); top 6.6% (10.5%) |
+| ball at the flag | 7.54e-3 (1.19e-2) | 0.38 (0.72) | 11.1% (10.9%); top 9.6% (13.6%) |
+| swaying base | 8.30e-3 (1.22e-2) | 0.15 (0.07) | 7.8% (15.8%); top 6.3% (18.4%) |
 
 The strain-limit scene test runs the same `WORLD` and passes at 1/240: structural stretch without → with the 2% limit is
 8.7% → 2.9% for the ball and 7.6% → 2.7% for the sway, with no overflow.
