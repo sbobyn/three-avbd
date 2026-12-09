@@ -18,7 +18,7 @@
 // disturbed after that is kept and listed in `otherGpuWorkSeen`.
 // `name@N` sets that engine's iteration count. M4 Max only: no claim for the M1 or the GTX 1080.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/rapier-rerun.ts [--groups rest,hcp,...]
+// Run: node --experimental-transform-types --no-warnings scripts/rapier-rerun.ts [--groups rest,hcp,...] [--cases ring-110k,...]
 //      [--runs N] [--lock <file>] [--json <file>]
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -301,10 +301,11 @@ function summarise(job: Job, variant: string, rows: Record<string, unknown>[]) {
 async function orchestrate(args: string[]) {
   const take = (flag: string) => { const at = args.indexOf(flag); return at >= 0 ? args.splice(at, 2)[1] : undefined; };
   const groups = take('--groups')?.split(',');
+  const cases = take('--cases')?.split(',');
   const runsOverride = take('--runs');
   const lockPath = take('--lock');
   const jsonPath = take('--json');
-  const jobs = JOBS.filter((j) => !groups || groups.includes(j.group));
+  const jobs = JOBS.filter((j) => (!groups || groups.includes(j.group)) && (!cases || cases.includes(j.case)));
   const rows: Record<string, unknown>[] = [];
   const beside: string[] = [];
   const started = Date.now();
