@@ -2,6 +2,60 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-08 — Vertex–triangle self-contact (S1): three 31 × 31 sheets settling on a sphere end with 363 edges through triangles at 2 s, against 4,595 without; 329 of them are two edges through each other, which vertex–triangle rows do not hold; no vertex is left within 3 mm of a triangle it crosses. P1 and P2 missed; the cost (P5, P8) is not measured, the GPU had no quiet window (STE-3691 S1, opt-in, default unchanged)
+
+Source: branch `ste-3691-vt-contact` (from `main` at `ab63c49`, `main` at `e67df48` merged in). Headless Dawn on the
+M4 Max only (Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080. Design and
+predictions: [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §4 and §7, committed before any code; its §10 holds the
+table of predictions held and missed.
+
+How it was measured:
+- `scripts/self-contact-measure.ts --parts layers,twist` (run 2026-12-08 22:47 UTC, library code as committed in
+  `c39c40b`). **Layers**: NeDO-Web-Sim's 3-layer scene, three 1.1 m sheets of 30 × 30 segments (36.7 mm edges), 8 mm
+  apart, on a fixed sphere of r 0.2 m that is still for 2 s and then turns (`examples/nedo-sheets-scene.ts`'s timeline,
+  material, 12 iterations, dt 1/300), particle radius 2 mm, self-contact τ 4 mm. Read every 5 steps to 4 s: edges
+  through triangles over the three sheets together (each against itself and the others,
+  `examples/nedo-twist-scene.ts` `countCrossings`). **Twist**: `examples/nedo-twist-scene.ts` with self-contact τ 4 mm
+  in place of spheres, read every 0.5 s to 18 s.
+- What crosses was found with a diagnostic script run after it (same scene and step, its classification now
+  `--parts classify` of the same script, which has not been run as committed: the GPU quiet lock was held by other
+  work for the four hours after). Each edge through a triangle is taken with its endpoints' distance to that
+  triangle, and called a **mutual pair** when the edge crosses a triangle beside an edge that crosses one beside it
+  (two edges through each other), a **fan** when two or more edges of one vertex cross one triangle (a vertex through
+  a face).
+
+Results:
+- **Layers.** First crossing at 0.30 s, as the sheets fold over the sphere; 350 at 1 s, 363 at 2 s (365 the most to
+  2 s), 366 at 4 s. All finite, no contact overflow, 15 colours at most. 1,909 manifolds in all at 2 s (the sphere's
+  and the ground's included), 1,407 vertex–triangle candidates a step at 2 s (2,174 at most), none dropped.
+- **What crosses** (diagnostic, at 2 s): 329 of the 363 are mutual pairs; 75 fans. Every crossing has both endpoints
+  3 mm or more from the triangle it crosses (τ 4 mm, its margin 0.4 mm). The first event, at 0.30 s, is one pair:
+  the edges 1039–1070 (sheet 2) and 2034–2035 (sheet 3), each through the other's triangles, their endpoints 3.6 to
+  21 mm from them. Once crossed a pair stays crossed (a contact keeps the side it was found on), so the count holds
+  from 1.5 s. Without self-contact (2 mm spheres against the rigid bodies only) the same scene has 4,595 at 2 s, 1,295
+  of them with an endpoint under 1 mm. With τ 8 mm, 235 at 1.9 s; with τ 12 mm, 12, all within one sheet.
+- **Twist.** 0 crossings at 0.5 and 1 s, 4 at 1.5 s, 20 at 2 s, 523 at 6 s, 1,817 at 12 s, 5,435 at 18 s; the
+  sphere path has none to 6 s, 43 at 8 s and 375 at 12 s, but its spheres are 12.5 mm (two particles touch at 25
+  mm, the vertex spacing) against τ 4 mm here, so the two arms are not at one thickness. Waist 0.071 m at 6 s and 0.052
+  m at 12 s (bound 4's 0.12 m holds). Largest edge strain (`sheetState`) 1.39 at 6 s, 1.87 at 12 s. Finite, no
+  overflow, 24 colours at most.
+- **The candidate pass** scanned every mesh particle (the slot-scan fallback) for 1,574,227 of the layers' 6.48
+  million triangle steps (24%): its triangles' search boxes cover more grid cells (2 mm particles) than the mesh has
+  particles. None in the twist.
+- **Cost not measured.** The 10K hanging cloth and the 100K flat cloth (`--parts cost,big`) waited 2 hours for a quiet
+  GPU (other measurement scripts held it throughout) and were stopped without a run.
+
+What it means:
+- **The design's premise for S1 does not hold at this resolution.** It expected vertex–triangle rows to hold a stack
+  through its settle and edge–edge crossings to matter once a sheet is wrung. With edges nine times τ, a stack folding
+  over a sphere is crossed edge through edge from its first fold. The rows themselves hold: 12.7 times fewer
+  crossings than without, and no vertex is found within 3 mm of a triangle it crosses. Nothing found points to the
+  side or the pad being wrong (the miss clause of P1).
+- So edge–edge rows (S2) are not an addition for wrung cloth but the main part of the stack's acceptance, and a
+  crossing once made is kept: S2 cannot be judged on a count that S1 starts with.
+- The slot-scan fallback is the common path on a 2 mm-particle grid with 37 mm triangles. Its cost is part of S2's
+  bake-off of option A against B.
+
 ## 2026-12-08 — The pending colour search costs Brick gables 6.7k and Hanging sheet 2.5k nothing that can be seen: the 1.5% and 2.1% readings under load did not come back (STE-3768, measurement only)
 
 Source: branch `ste-3768-sweep-rerun` from `main` at `0923716`. `scripts/pending-colour-search.ts sweep,phases`, the

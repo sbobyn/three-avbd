@@ -52,7 +52,14 @@ export interface BufferCapacities3D {
   readonly jointArity?: number;
   /** Words of the counter block: two more than COUNTER_WORDS with particleCcd's counts (STE-3728), else absent. */
   readonly counterWords?: number;
+  /** Adjacency entries a manifold may make: 4 with mesh contact (a vertex and three triangle corners; STE-3691), else absent (2). */
+  readonly manifoldArity?: number;
+  /** Mesh contact candidates the pairs buffer holds past its pairs (meshPairRegion; STE-3691), else absent (0). */
+  readonly meshCandidates?: number;
 }
+
+/** vec2u entries of the pairs buffer past its pairs that `candidates` mesh contact candidates take: a (count, capacity) header and three a candidate (./wgsl-mesh-contact.ts). */
+export const meshPairRegion = (candidates = 0): number => (candidates > 0 ? 1 + 3 * candidates : 0);
 export type CapacityName = keyof BufferCapacities3D;
 
 export type { BufferAccess, BufferUsageKind, RecordField, RecordLayout, SolverStage };
@@ -246,7 +253,7 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
     note: 'Written by the host only; replaced with joints.',
   }),
   pairs: spec({
-    name: 'pairs', label: 'pairs', record: PAIR_RECORD, capacity: ['pairs'], bytes: (c) => c.pairs * 8,
+    name: 'pairs', label: 'pairs', record: PAIR_RECORD, capacity: ['pairs', 'meshCandidates'], bytes: (c) => (c.pairs + meshPairRegion(c.meshCandidates)) * 8,
     usage: 'storage', pingPong: false, replacedOnGrowth: true, access: { collision: 'write' }, stability: 'internal', note: 'Not copied on growth.',
   }),
   manifoldHash: spec({
@@ -264,7 +271,7 @@ export const SOLVER_BUFFERS_3D = Object.freeze({
     note: 'Ping-pong with contacts; both halves copied on growth. A pair may name a particle slot (as its higher slot, ids.x) with a rigid body; never two particles.',
   }),
   adjacency: spec({
-    name: 'adjacency', label: 'adjacency', capacity: ['bodies', 'joints', 'manifolds', 'jointArity'], bytes: (c) => (2 * c.bodies + 1 + (c.jointArity ?? 2) * c.joints + 2 * c.manifolds) * 4,
+    name: 'adjacency', label: 'adjacency', capacity: ['bodies', 'joints', 'manifolds', 'jointArity', 'manifoldArity'], bytes: (c) => (2 * c.bodies + 1 + (c.jointArity ?? 2) * c.joints + (c.manifoldArity ?? 2) * c.manifolds) * 4,
     usage: 'storage', pingPong: false, replacedOnGrowth: true, access: { topology: 'write', solve: 'read' }, stability: 'internal',
     note: 'Made again whenever any bind group is (joint, contact, hull or statics growth).',
   }),

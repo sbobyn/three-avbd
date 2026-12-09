@@ -68,6 +68,7 @@ flowchart TD
   Commands -. "opt-in WorldOptions.ccdInertOpenRows, 2026-12-08 STE-3760 (branch ste-3760-ccd-inert-open-rows): the solve module leaves a row ccd padded, open at the step's start and without force, out of the body's system while ccd is on (text rewrite, no buffer or pass added)" .-> Solve
   Commands -. "opt-in WorldOptions.frictionPenaltyCap, 2026-12-06 STE-3763 (branch ste-3763-reset-throws): the contact dual lowers a clamped friction row's penalties to mu times its normal penalty (solve module text only)" .-> Solve
   SDF --> Solve
+  Commands -. "opt-in World.setSelfContact / addCloth selfContact 'triangles', 2026-12-08 STE-3691 S1 (branch ste-3691-vt-contact): GpuSolver3D.setMeshContact; after the narrowphase meshTravel, meshCandidates (mesh buffer, pairs-buffer region) and meshContacts write one-point vertex-triangle manifolds; the topology, particle primal and dual take their four particles (text rewrites)" .-> Collision
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
   Buffers -. "WorldOptions.interpolate, 2026-12-05 STE-3757: BodyMesh also reads each record's initialPos and initialRot (the step-start pose) and blends to pos and rot" .-> Draw
@@ -498,6 +499,25 @@ flowchart TD
   storage, islands and sleep. With no self-colliding range the broadphase and every other module are
   byte-identical and the statics hold what they did (`tests/self-collision.test.ts`, the cloth
   fingerprint pinned on `967ed50`) ([Self-collision](#self-collision-d3-7-2026-12-04-ste-3653)).
+  Since STE-3691 S1 (2026-12-08, source: branch `ste-3691-vt-contact` from `main` at `ab63c49`;
+  [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §3) a manifold may be a **vertex–triangle mesh contact**
+  (`GpuSolver3D.setMeshContact`, [`wgsl-mesh-contact.ts`](../src/avbd3d/gpu/wgsl-mesh-contact.ts),
+  [`mesh-contact-stage.ts`](../src/avbd3d/gpu/mesh-contact-stage.ts)): ids `(v, t₀, first, 1 | step << 4)`,
+  geo the normal from the triangle to the vertex and friction; its one contact point holds the barycentric
+  weights in `rA`, `t₁` and `t₂` as f32 in `rB.xy`, and the key `0x40000000 | side << 27 | triangle`. Three
+  passes after the narrowphase of each detecting step (`CollisionStage3D.mesh`): `meshTravel` and
+  `meshCandidates` on their own layout (params, bodies, a `mesh contact 3d` buffer of ranges and triangles,
+  the grid, pairs: 4 storage buffers), the candidates in a region of the pairs buffer past its pairs
+  (`BufferCapacities3D.meshCandidates`: a header and three vec2u a candidate), and `meshContacts` on the
+  contacts layout's bindings less the hull buffer (8 storage buffers), warm-started by a keyed walk of the
+  manifold hash. The topology kernels (four-endpoint variant, `endpoints4`), particle primal
+  (`addMeshContact`) and dual (`dualMesh`) take its four particles through text rewrites applied last; the
+  adjacency holds four entries a manifold (`BufferCapacities3D.manifoldArity`). Manifold reuse is off with
+  it. Refused with fixed storage, islands, sleep, sensors, a backend, a custom solve or contacts module and
+  self-collision ranges on the same particles; every buffer the passes bind is asserted within 128 MiB.
+  Without it every module, buffer and dispatch is byte-identical (`tests/mesh-contact.test.ts`, the cloth
+  fingerprints pinned in `tests/self-collision.test.ts`)
+  ([Vertex–triangle self-contact](#vertextriangle-self-contact-s1-2026-12-08-ste-3691)).
   Since STE-3658 D5 slice 2 (2026-12-04, source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`) a record may
   be a **Stable Neo-Hookean tetrahedron** (`T_TET`, [`layout.ts`](../src/avbd3d/gpu/layout.ts)): four particles in
   `T_BEND`'s layout (info's two, then `restStart.x/.y`), D_m⁻¹'s rows in `rA.xyz`, `rB.xyz`, `rest.xyz`, V₀, μ, λ
@@ -4417,6 +4437,42 @@ Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departur
   40k particles), a crumpled one 1.44× to 1.95× (its contacts and colours). Two sheets dropped crosswise
   keep every non-excluded pair 21.7 mm apart or more (r 25 mm) at 10, 20 and 40 iterations; piles of
   16 to 64 sheets of 32 × 32 stay finite with no pair under 12 mm (r 16.1 mm).
+
+#### Vertex–triangle self-contact (S1, 2026-12-08, STE-3691)
+
+```ts
+const a = world.addCloth(sheet, { matrix: m1, thickness: 0.002, selfContact: 'triangles', selfThickness: 0.004 })!;
+const b = world.addCloth(sheet, { matrix: m2, thickness: 0.002, selfContact: 'triangles', selfThickness: 0.004 })!;
+world.setSelfContact(b.set, null);                              // off again
+world.setSelfContact(ropes, { thickness: 0.004, triangles });  // any set, with its triangles
+```
+
+Opt-in, absent by default ([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md); its S1 progress note and
+[FINDINGS](FINDINGS.md) 2026-12-08 hold the measurements, M4 Max under headless Dawn only).
+
+- `addCloth({ selfContact: 'triangles', selfThickness })`: every vertex of the cloth keeps the pair's
+  thickness (half of each set's `selfThickness`) from every triangle of this cloth and of every other set in
+  self-contact, on the side it came from, except triangles it is a corner of. `selfThickness` defaults to a
+  fifth of the particle radius (a tenth of the median edge with `thickness: 'auto'`). Not with
+  `selfCollision` (a set uses spheres or triangles). `cloth.selfContact` reads it.
+- `world.setSelfContact(set, { thickness, triangles? } | null)`: the same for any particle set, from the
+  next step; `triangles` are particle index triples of the set (default: the cloth's, for a set made by
+  `addCloth`); `null` turns it off. `world.selfContactOf(set)` reads it. Each particle stays a sphere of its
+  radius against rigid bodies, as before; sets in self-contact do not collide as spheres.
+- How: each step a vertex within the pair's thickness plus how far the pair can close in the step (at last
+  step's velocities) of a triangle gets a contact row like a rigid contact's (normal and friction, ramped
+  penalty, warm start), acting on the vertex and the triangle's three corners by their barycentric weights.
+  The side is taken when the pair is first found and kept while it stays found.
+- **Limits (S1):** vertex–triangle rows only: two edges can still pass through each other (edge–edge rows
+  are S2). A pair that is found already crossed is kept crossed. No contact events for particles;
+  `readContactList` reports a mesh contact as a pair `(v, t₀)` whose `feature` has bit 30 set and whose
+  `rA` is the barycentric weights. `describe()` reports it as a gap (scene spec in S3); `save`/`restore`
+  fingerprint it. Refused in a World made with `sleep`, and by a solver with islands or fixed storage.
+- Solver level (`three-avbd/advanced`): `GpuSolver3D.setMeshContact(meshes, { candidatesPerVertex, marginFraction })`
+  (particle-region runs `{ first, count, thickness, triangles }`, replacing the previous ones),
+  `readMeshContactCounters()` (`listed`, `dropped`, `slotScans`), `meshContactCode`. The CPU reference has the
+  same rows (`Solver.selfContact = new SelfContact(meshes)`, `src/avbd3d/ref/self-contact.ts`), which the GPU
+  matches within 2.7e-8 m over two steps from seeded states (`tests-gpu/mesh-contact.gpu.test.ts`; bound 1e-6 m a step).
 
 #### Particle iterations (2026-12-04, STE-3653)
 

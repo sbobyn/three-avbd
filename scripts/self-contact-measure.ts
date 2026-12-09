@@ -1,0 +1,302 @@
+// Vertex–triangle self-contact (STE-3691 S1, docs/SELF_CONTACT_DESIGN.md §4 and §7): the measurements S1 records
+// against its predictions P1, P2, P5 to P8. Headless Dawn on this machine only (an M4 Max when this was written):
+// nothing here is a claim for the M1 or the GTX 1080.
+//
+// Parts (`--parts`, default all):
+//   cost    the 10K hanging cloth of scripts/nedo-bench.ts (examples/nedo-web-sim-cloth-scene.ts), our side, three
+//           arms: 'off' (no self-contact, 2 mm radius), 'on' (vertex spheres, 5 mm: the bench's arm) and 'mesh'
+//           (2 mm radius, vertex–triangle τ 4 mm). GPU time a step as the bench takes it: a timestamp pair on every
+//           compute pass of each 5-step frame of the 2 s timeline, summed, over 5; p50 over `--runs` fresh worlds.
+//   big     a flat hanging cloth of 316 × 316 vertices (99,856), two corners pinned, 'off' and 'mesh' (τ 4 mm, its
+//           2 mm radius): GPU time a step over 1 s at 300 Hz, the same way (P8).
+//   layers  NeDO-Web-Sim's 3-layer scene in mesh mode (§4.1): three 1.1 m sheets of 30 × 30 segments, 8 mm apart, on
+//           a sphere of r 0.2 m that settles 2 s then turns (examples/nedo-sheets-scene.ts's timeline, material,
+//           iterations and dt 1/300), τ 4 mm, 2 mm radius. Every 5 steps to 4 s: edges through triangles over all
+//           three sheets (each against itself and the others), finite, overflow; contacts and colours (P1, P6, P7).
+//   classify the 3-layer scene to 2 s (its settle) at τ 4, 8 and 12 mm and without self-contact: each edge through a
+//           triangle at 2 s, by its endpoints' distance to that triangle and whether it is one of a mutual pair (the
+//           edge crosses a triangle of an edge that crosses one of its own triangles: two edges through each other,
+//           which vertex–triangle rows do not hold) or a fan (two or more edges of one vertex through one triangle: a
+//           vertex through a face).
+//   twist   examples/nedo-twist-scene.ts in mesh mode (no spheres; τ 4 mm): crossings every 0.5 s to 18 s, the waist
+//           at 6 and 12 s, finite, overflow, colours (P2).
+// The GPU quiet lock (`--lock`) is held for the whole run (scripts/nedo-web-sim-timing.ts takeQuietLock; idle waiters
+// are not counted as GPU work).
+//
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts --lock <file> [--parts cost,big,layers,classify,twist] [--runs 3] [--json <file>]
+
+import { writeFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import * as THREE from 'three/webgpu';
+import { create, globals } from 'webgpu';
+import type { Cloth, World } from '../src/lib/index.ts';
+import { quantile, takeQuietLock } from './nedo-web-sim-timing.ts';
+
+Object.assign(globalThis, globals);
+const { values } = parseArgs({ options: { lock: { type: 'string' }, parts: { type: 'string', default: 'cost,big,layers,classify,twist' }, runs: { type: 'string', default: '3' }, json: { type: 'string' } } });
+const parts = new Set(values.parts!.split(','));
+const runs = Number(values.runs);
+const release = values.lock ? await takeQuietLock(values.lock, 'self-contact-measure.ts') : () => {};
+
+const gpu = create([]);
+const adapter = (await gpu.requestAdapter())!;
+const requiredFeatures = (['timestamp-query'] as GPUFeatureName[]).filter((f) => adapter.features.has(f));
+const device = await adapter.requestDevice({
+  requiredFeatures,
+  requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize, maxStorageBuffersPerShaderStage: adapter.limits.maxStorageBuffersPerShaderStage },
+});
+(globalThis as { __dawn?: unknown }).__dawn = [gpu, adapter, device];
+const errors: string[] = [];
+device.onuncapturederror = (e) => { errors.push(e.error.message); };
+const info = device.adapterInfo;
+const out: Record<string, unknown> = { date: new Date().toISOString(), adapter: [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') };
+console.log(`adapter ${out.adapter}`);
+
+const { World: Worlds } = await import('../src/lib/index.ts');
+const nws = await import('../examples/nedo-web-sim-cloth-scene.ts');
+const sheets = await import('../examples/nedo-sheets-scene.ts');
+const twist = await import('../examples/nedo-twist-scene.ts');
+
+// Pass timestamps (scripts/nedo-bench.ts's method), armed around the timed frames only
+const CAP = 4096;
+const querySet = device.features.has('timestamp-query') ? device.createQuerySet({ type: 'timestamp', count: CAP }) : null;
+const resolveBuffer = device.createBuffer({ size: CAP * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+const readback = device.createBuffer({ size: CAP * 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+let next = 0, armed = false;
+const begin = GPUCommandEncoder.prototype.beginComputePass;
+GPUCommandEncoder.prototype.beginComputePass = function (this: GPUCommandEncoder, descriptor?: GPUComputePassDescriptor) {
+  if (armed && querySet && !descriptor?.timestampWrites && next + 2 <= CAP) {
+    descriptor = { ...descriptor, timestampWrites: { querySet, beginningOfPassWriteIndex: next, endOfPassWriteIndex: next + 1 } };
+    next += 2;
+  }
+  return begin.call(this, descriptor);
+};
+async function harvest(): Promise<number> {
+  const n = next;
+  next = 0;
+  if (n === 0 || !querySet) return 0;
+  const encoder = device.createCommandEncoder();
+  encoder.resolveQuerySet(querySet, 0, n, resolveBuffer, 0);
+  encoder.copyBufferToBuffer(resolveBuffer, 0, readback, 0, n * 8);
+  device.queue.submit([encoder.finish()]);
+  await readback.mapAsync(GPUMapMode.READ, 0, n * 8);
+  const t = new BigUint64Array(readback.getMappedRange(0, n * 8).slice(0));
+  readback.unmap();
+  let sum = 0n;
+  for (let i = 0; i < n; i += 2) sum += t[i + 1] - t[i];
+  return Number(sum) / 1e6;
+}
+/** GPU ms a step of each `perFrame`-step frame from `from` to `to` steps (`before` poses targets or bodies). */
+async function gpuFrames(world: World, from: number, to: number, perFrame: number, before?: (step: number) => void): Promise<number[]> {
+  const step = () => { before?.(world.stepCount); world.step(); };
+  while (world.stepCount < from) step();
+  await world.read();
+  const ms: number[] = [];
+  while (world.stepCount < to) {
+    armed = true;
+    for (let k = 0; k < perFrame; k++) step();
+    armed = false;
+    await device.queue.onSubmittedWorkDone();
+    ms.push((await harvest()) / perFrame);
+  }
+  if (world.error) throw world.error;
+  return ms;
+}
+const r3 = (x: number) => Number(x.toFixed(3));
+
+/** Edges through triangles over several cloths together (examples/nedo-twist-scene.ts countCrossings on their union). */
+function crossingsOf(cloths: Cloth[]): number {
+  let n = 0;
+  const p: number[] = [], edges: number[] = [], tris: number[] = [];
+  for (const c of cloths) {
+    const pos = c.set.positions;
+    for (const e of c.topology.edges) edges.push(n + e);
+    for (const t of c.topology.triangles) tris.push(n + t);
+    for (const x of pos) p.push(x);
+    n += pos.length / 3;
+  }
+  return twist.countCrossings(p, edges, tris);
+}
+
+/** The 3-layer scene (examples/nedo-sheets-scene.ts's sphere, ground, material, dt and iterations), its 31 × 31 sheets 8 mm apart. */
+async function layerScene(selfThickness: number | null) {
+  const world = await Worlds.create({ device, maxBodies: 3, maxParticles: 3 * 31 * 31, dt: sheets.WORLD.dt, iterations: sheets.WORLD.iterations, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1, storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 8, contacts: 16 } } });
+  world.addBox({ size: [4, sheets.GROUND.thickness, 4], position: [0, -sheets.GROUND.thickness / 2, 0], fixed: true, friction: sheets.GROUND.friction });
+  const sphere = world.addSphere({ radius: sheets.SPHERE.radius, position: [0, sheets.SPHERE.radius, 0], fixed: true, friction: sheets.SPHERE.friction })!;
+  const g = new THREE.PlaneGeometry(1.1, 1.1, 30, 30);
+  const cloths: Cloth[] = [];
+  for (let j = 0; j < 3; j++) {
+    const matrix = new THREE.Matrix4().makeTranslation(0, 2 * sheets.SPHERE.radius + sheets.LAYER.drop + j * 0.008, 0).multiply(new THREE.Matrix4().makeRotationY(sheets.LAYER.turn * j)).multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
+    cloths.push(world.addCloth(g, { matrix, density: sheets.SHEET.density, thickness: 0.002, stretch: sheets.SHEET.stretch, bending: sheets.SHEET.bending, friction: sheets.SHEET.friction, ...(selfThickness === null ? {} : { selfContact: 'triangles' as const, selfThickness }) })!);
+  }
+  return { world, sphere, cloths };
+}
+
+/** Each edge through a triangle over several cloths, classified (see `classify` above). */
+function classifyCrossings(cloths: Cloth[]) {
+  const p: number[] = [], edges: number[] = [], tris: number[] = [], sheetOf: number[] = [];
+  let n = 0;
+  cloths.forEach((c, k) => {
+    for (const e of c.topology.edges) edges.push(n + e);
+    for (const t of c.topology.triangles) tris.push(n + t);
+    for (const x of c.set.positions) p.push(x);
+    for (let i = 0; i < c.set.count; i++) sheetOf.push(k);
+    n += c.set.count;
+  });
+  const found: { e: [number, number]; t: [number, number, number]; near: number }[] = [];
+  for (let e = 0; e < edges.length; e += 2) {
+    for (let t = 0; t < tris.length; t += 3) {
+      const i = edges[e], j = edges[e + 1], a = tris[t], b = tris[t + 1], c = tris[t + 2];
+      if (twist.countCrossings(p, [i, j], [a, b, c]) === 0) continue;
+      const at = (v: number) => new THREE.Vector3(p[3 * v], p[3 * v + 1], p[3 * v + 2]);
+      const tri = new THREE.Triangle(at(a), at(b), at(c));
+      const q = new THREE.Vector3();
+      const near = Math.min(...[i, j].map((v) => at(v).distanceTo(tri.closestPointToPoint(at(v), q))));
+      found.push({ e: [i, j], t: [a, b, c], near });
+    }
+  }
+  const key = (a: number, b: number) => `${Math.min(a, b)}-${Math.max(a, b)}`;
+  const triEdges = (t: number[]) => [key(t[0], t[1]), key(t[1], t[2]), key(t[0], t[2])];
+  const crossedBy = new Map<string, Set<string>>();
+  for (const x of found) {
+    const k = key(...x.e);
+    if (!crossedBy.has(k)) crossedBy.set(k, new Set());
+    for (const te of triEdges(x.t)) crossedBy.get(k)!.add(te);
+  }
+  const fans = new Map<string, number>();
+  for (const x of found) for (const v of x.e) fans.set(`${v}|${x.t.join(',')}`, (fans.get(`${v}|${x.t.join(',')}`) ?? 0) + 1);
+  return {
+    crossings: found.length,
+    mutual: found.filter((x) => triEdges(x.t).some((te) => crossedBy.get(te)?.has(key(...x.e)))).length,
+    fans: [...fans.values()].filter((c) => c >= 2).length,
+    nearestUnder1mm: found.filter((x) => x.near < 0.001).length,
+    nearest1to3mm: found.filter((x) => x.near >= 0.001 && x.near < 0.003).length,
+    nearestOver3mm: found.filter((x) => x.near >= 0.003).length,
+    sameSheet: found.filter((x) => sheetOf[x.e[0]] === sheetOf[x.t[0]]).length,
+  };
+}
+
+try {
+  if (parts.has('cost')) {
+    // The bench's ours arms, plus mesh: 'off' with vertex–triangle self-contact at τ 4 mm (twice their 2 mm radius)
+    const arms = { off: { ...nws.ARMS.off }, on: { ...nws.ARMS.on }, mesh: { ...nws.ARMS.off, selfContact: 'triangles' as const, selfThickness: 0.004 } };
+    const result: Record<string, unknown> = {};
+    for (const [name, arm] of Object.entries(arms)) {
+      const p50s: number[] = [];
+      for (let r = 0; r <= runs; r++) {
+        const world = await Worlds.create({ device, ...nws.worldOptions() });
+        world.addBox({ size: nws.GROUND.size, position: [0, -nws.GROUND.size[1] / 2, 0], fixed: true, friction: nws.GROUND.friction });
+        const cloth = world.addCloth(nws.geometry(), { weld: 0, density: nws.THEIRS.density, stretch: nws.CALIBRATED.stretch, bending: nws.CALIBRATED.bending, friction: nws.THEIRS.friction, pins: nws.THEIRS.pins, ...arm })!;
+        cloth.set.damping = nws.THEIRS.dampingRate;
+        const ms = await gpuFrames(world, 10, 600, 5);
+        world.destroy();
+        // (Run 0 warms the pipeline cache, untimed)
+        if (r > 0) p50s.push(quantile(ms, 0.5));
+      }
+      result[name] = { p50s: p50s.map(r3), p50: r3(quantile(p50s, 0.5)) };
+      console.log(`cost 10K ${name}: GPU p50 ${r3(quantile(p50s, 0.5))} ms/step (runs ${p50s.map(r3).join(', ')})`);
+    }
+    out.cost = result;
+  }
+
+  if (parts.has('big')) {
+    const result: Record<string, unknown> = {};
+    const n = 316;
+    for (const name of ['off', 'mesh'] as const) {
+      const p50s: number[] = [];
+      let counters: unknown = null;
+      for (let r = 0; r <= Math.min(runs, 2); r++) {
+        const world = await Worlds.create({ device, maxBodies: 2, maxParticles: n * n, dt: 1 / 300, iterations: 5, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1, storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 8, contacts: 16 } } });
+        const g = new THREE.PlaneGeometry(2, 2, n - 1, n - 1);
+        const cloth = world.addCloth(g, { matrix: new THREE.Matrix4().makeTranslation(0, 1.5, 0), weld: 0, density: 0.2, stretch: 50, bending: 1e-5, thickness: 0.002, pins: [0, n - 1], ...(name === 'mesh' ? { selfContact: 'triangles' as const, selfThickness: 0.004 } : {}) })!;
+        const ms = await gpuFrames(world, 10, 300, 5);
+        if (name === 'mesh') counters = await world.solver.readMeshContactCounters();
+        void cloth;
+        world.destroy();
+        if (r > 0) p50s.push(quantile(ms, 0.5));
+      }
+      result[name] = { p50s: p50s.map(r3), p50: r3(quantile(p50s, 0.5)), ...(counters ? { counters } : {}) };
+      console.log(`cost 100K ${name}: GPU p50 ${r3(quantile(p50s, 0.5))} ms/step${counters ? ` ${JSON.stringify(counters)}` : ''}`);
+    }
+    out.big = result;
+  }
+
+  if (parts.has('layers')) {
+    const { world, sphere, cloths } = await layerScene(0.004);
+    const reads: { t: number; crossings: number; finite: boolean; overflow: number; manifolds: number; colors: number }[] = [];
+    let listed = 0;
+    const perStep: number[] = [];
+    for (let step = 5; step <= 1200; step += 5) {
+      for (let k = 0; k < 5; k++) {
+        const t = world.stepCount * sheets.WORLD.dt;
+        sphere.moveTo([0, sheets.SPHERE.radius, 0], sheets.turnAboutY(sheets.sphereAngleAt(t)));
+        world.step();
+      }
+      await world.read();
+      const c = await world.solver.readCounters();
+      const m = (await world.solver.readMeshContactCounters())!;
+      perStep.push((m.listed - listed) / 5);
+      listed = m.listed;
+      const finite = cloths.every((cl) => cl.set.positions.every(Number.isFinite));
+      reads.push({ t: r3(step * sheets.WORLD.dt), crossings: crossingsOf(cloths), finite, overflow: c.overflow, manifolds: c.manifolds, colors: (c as { colors?: number }).colors ?? -1 });
+    }
+    if (world.error) throw world.error;
+    const at = (t: number) => reads.find((r) => Math.abs(r.t - t) < 1e-9)!;
+    const firstCrossing = reads.find((r) => r.crossings > 0)?.t ?? null;
+    out.layers = {
+      settle: { maxCrossingsTo2s: Math.max(...reads.filter((r) => r.t <= 2).map((r) => r.crossings)) },
+      crossingsAt: Object.fromEntries([1, 2, 2.5, 3, 3.5, 4].map((t) => [t, at(t).crossings])),
+      firstCrossing, finite: reads.every((r) => r.finite), overflowReads: reads.filter((r) => r.overflow).length,
+      manifoldsAt2s: at(2).manifolds, manifoldsAt4s: at(4).manifolds, maxColors: Math.max(...reads.map((r) => r.colors)),
+      candidatesPerStep: { at2s: r3(perStep[reads.indexOf(at(2))]), at4s: r3(perStep[reads.indexOf(at(4))]), max: r3(Math.max(...perStep)) },
+      meshCounters: await world.solver.readMeshContactCounters(),
+    };
+    console.log(`layers: ${JSON.stringify(out.layers)}`);
+    world.destroy();
+  }
+
+  if (parts.has('classify')) {
+    // The settle only (the sphere still): what crosses at 2 s, by thickness
+    const result: Record<string, unknown> = {};
+    for (const tau of [0.004, 0.008, 0.012, null]) {
+      const { world, cloths } = await layerScene(tau);
+      for (let step = 0; step < 600; step++) world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      const name = tau === null ? 'off' : `tau ${tau * 1000} mm`;
+      result[name] = classifyCrossings(cloths);
+      console.log(`classify ${name}: ${JSON.stringify(result[name])}`);
+      world.destroy();
+    }
+    out.classify = result;
+  }
+
+  if (parts.has('twist')) {
+    const world = await Worlds.create({ device, ...twist.worldOptions(1) });
+    const scene = twist.buildNedoTwist(world, 1, { selfCollision: false });
+    const cloth = scene.sheets[0];
+    world.setSelfContact(cloth.set, { thickness: 0.004 });
+    const reads: { t: number; crossings: number; waist: number; strain: number; finite: boolean; overflow: number; colors: number }[] = [];
+    const hz = 1 / twist.WORLD.dt;
+    for (let half = 1; half <= 36; half++) {
+      while (world.stepCount < (half * hz) / 2) {
+        scene.frame(world.stepCount * twist.WORLD.dt);
+        world.step();
+      }
+      await world.read();
+      const c = await world.solver.readCounters();
+      const s = twist.sheetState(cloth, scene.centres[0]);
+      reads.push({ t: half / 2, crossings: twist.selfIntersections(cloth), waist: r3(s.reach), strain: r3(s.strain), finite: s.finite, overflow: c.overflow, colors: (c as { colors?: number }).colors ?? -1 });
+    }
+    if (world.error) throw world.error;
+    out.twist = { reads, maxColors: Math.max(...reads.map((r) => r.colors)), meshCounters: await world.solver.readMeshContactCounters() };
+    console.log(`twist: crossings ${reads.map((r) => `${r.t}s ${r.crossings}`).join(', ')}; waist 6 s ${reads[11].waist}, 12 s ${reads[23].waist}; colours ≤ ${out.twist && Math.max(...reads.map((r) => r.colors))}; finite ${reads.every((r) => r.finite)}; overflow reads ${reads.filter((r) => r.overflow).length}`);
+    world.destroy();
+  }
+  if (errors.length) out.errors = errors;
+} finally {
+  release();
+}
+if (values.json) writeFileSync(values.json, JSON.stringify(out, null, 2));
+console.log(errors.length ? `device errors: ${errors.length}` : 'no device errors');
+process.exit(0);

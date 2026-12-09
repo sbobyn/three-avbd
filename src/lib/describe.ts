@@ -77,6 +77,8 @@ export interface DescribeParts {
   wind: { velocity: Vec3; gust: number; pressure: number; up: Vec3 };
   /** Self-colliding sets (setSelfCollision). */
   selfColliding: readonly ParticleSet[];
+  /** Sets in vertex–triangle self-contact (setSelfContact): a spec cannot hold them yet (STE-3691 S3). Absent: none. */
+  selfContacting?: number;
   /** excludeWhileHeld's lists, each with its set and constraint. */
   exclusions: readonly { set: ParticleSet; d: DistanceConstraints; list: Uint32Array }[];
   attachments: readonly Attachment[];
@@ -232,6 +234,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   const gravity = gx === 0 && gy === 0 ? gz + 0 : settledGravity(parts.gravity).map((g) => g + 0) as Vec3;
   if (parts.sdf) gap('world', 'SDF collisions (a spec names fields by asset; the World loader does not build them)');
   if (parts.pools) gap('world', 'body pools (reserved slots)');
+  if (parts.selfContacting) gap('world', 'vertex–triangle self-contact (setSelfContact; a spec holds it from STE-3691 S3)');
 
   // Bodies: slots 0 .. n − 1, every one live and enabled
   const last = parts.slots.reduce((at, b, i) => (b?.alive ? i : at), -1);

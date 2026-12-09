@@ -9,7 +9,7 @@ import { PrefixScan } from '../../core/scan.ts';
 import { BODY_AUX_DEFAULT, BODY_AUX_FLOATS, CONTACT_WORDS, JOINT_FLOATS, MANIFOLD_WORDS } from './layout.ts';
 import { GEOMETRY_ARGS_WORDS, STAGED_VEC4S } from './wgsl-geometry.ts';
 import type { FixedStoragePlan } from './storage-budget.ts';
-import { bufferLabels, bufferUsage, colorGroups, gridTableSize, manifoldHashSize, scanElements, SOLVER_BUFFERS_3D, type BufferCapacities3D, type SolverBufferName3D } from './buffer-descriptor.ts';
+import { bufferLabels, bufferUsage, colorGroups, gridTableSize, manifoldHashSize, meshPairRegion, scanElements, SOLVER_BUFFERS_3D, type BufferCapacities3D, type SolverBufferName3D } from './buffer-descriptor.ts';
 
 /**
  * A buffer of the descriptor's row `name` (./buffer-descriptor.ts), sized for `c`: its label
@@ -80,6 +80,10 @@ export class SolverStorage3D {
   targetLinkCapacity = 0;
   /** Adjacency entries a joint slot may make: 4 once the solver holds bending elements (GpuSolver3D.enableBending). */
   jointArity = 2;
+  /** Adjacency entries a manifold may make: 4 once the solver has mesh contact (GpuSolver3D.setMeshContact), else 2. */
+  manifoldArity = 2;
+  /** Mesh contact candidates the pairs buffer holds past its pairs (GpuSolver3D.setMeshContact), else 0. */
+  meshCandidates = 0;
   /** Counter words: COUNTER_WORDS, or two more with particleCcd (BufferCapacities3D.counterWords). */
   readonly counterWords: number;
   targetLinkBuffer: GPUBuffer | null = null;
@@ -163,6 +167,9 @@ export class SolverStorage3D {
       ...(this.targetCapacity > 0 ? { targets: this.targetCapacity, targetLinks: this.targetLinkCapacity } : {}),
       // (Only with bending elements: a solver without them has the adjacency it had before)
       ...(this.jointArity !== 2 ? { jointArity: this.jointArity } : {}),
+      // (Only with mesh contact: a solver without it has the pairs and adjacency it had before)
+      ...(this.manifoldArity !== 2 ? { manifoldArity: this.manifoldArity } : {}),
+      ...(this.meshCandidates > 0 ? { meshCandidates: this.meshCandidates } : {}),
       // (Only with particleCcd's two counts: a solver without them has the counter block it had before)
       ...(this.counterWords !== COUNTER_WORDS ? { counterWords: this.counterWords } : {}),
     };
@@ -232,7 +239,7 @@ export class SolverStorage3D {
     const maxBinding = d.limits.maxStorageBufferBindingSize;
     // Exact: a fixed plan's counts, already checked against the device's limits (manifolds <= pairs)
     const capacity = exact ? requestedContacts : Math.min(Math.ceil(requestedContacts), Math.floor(maxBinding / (CONTACT_WORDS * 4)));
-    const pairCapacity = exact ? requestedPairs : Math.min(Math.ceil(requestedPairs), Math.floor(maxBinding / 8));
+    const pairCapacity = exact ? requestedPairs : Math.min(Math.ceil(requestedPairs), Math.floor(maxBinding / 8) - meshPairRegion(this.meshCandidates));
     // Every manifold comes from a broadphase pair
     const manifoldCapacity = exact ? requestedManifolds : Math.min(Math.ceil(requestedManifolds), pairCapacity, Math.floor(maxBinding / (MANIFOLD_WORDS * 4)));
     const old = { contacts: this.contactBuffers, manifolds: this.manifoldBuffers, contactCapacity: this.contactCapacity, manifoldCapacity: this.manifoldCapacity };
