@@ -26,6 +26,35 @@ What it means:
 - **Measurements of edge–edge runs before this** each came from one run that would not repeat: their spreads stand,
   and from here two runs of one build agree.
 
+## 2026-12-09 — A pad for when one side stops dead lists every pair the fold crossed at, yet 52 to 57 crossings remain at 2 s (from 192), each through a row it held: the fold's problem is now the vertex–triangle row, not detection. Neither form reached ≤ 30 (G3 missed); the own-speed form costs +5.7 ms a step on the 10K cloth, the directional one +1.1 ms (STE-3691, opt-in `pad`, default unchanged)
+
+Source: branch `ste-3691-fold-fix` from `main` at `7a6b717`; predictions G1 to G7 and the lead's G8 committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §15, `34edb4d`, `2aaa0d1`), results in §15.1. Headless Dawn on the
+M4 Max only (Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured: one session under the GPU quiet lock (2026-12-09 09:30 to 09:50 UTC), the pads one after
+another. `scripts/self-contact-measure.ts --parts cost,big,layers,twist --edges hash --pad <pad>` and
+`scripts/self-contact-diagnose.ts --parts fold --pad <pad>` (§13's trace and classification; each event once), to
+0.5 s as G8 was stated and then to 2 s, the window the crossings are counted at. Both scripts take the new `--pad`.
+
+Results (`'relative'`, the default → `'speed'`, `'directional'`):
+- **3-layer crossings:** 192 → 57, 52 at 2 s; 192 → 131, 84 at 4 s, growing while the sphere turns.
+- **Missed or held** (to 2 s): no row held at the crossing step 126 → 0, 0; a row held 15 → 56, 51; of those, a
+  vertex through a face with its vertex–triangle row 12 → 50, 49.
+- **Cost:** 3-layer 14.62 → 17.42, 16.19 ms a step; 10K hanging cloth 8.44 → 14.13, 9.57 ms (vertex–triangle
+  candidates over its run 21 K → 5.35 M, 70 K); 100K flat cloth 22.98 → 22.89, 22.99; none dropped anywhere.
+- **Twist:** 29 → 5, 8 at 12 s; 82 → 99, 60 at 18 s.
+
+What it means:
+- **The fold is no longer a detection miss.** The own-travel pad lists what the relative pad missed (§13.1's F1 and
+  F2, the stopped hem); what crosses now does so through a vertex–triangle row it held. Row strength (or that row's
+  side or normal) is the next question; not measured here.
+- **`'directional'` is the better form** on every count measured: fewer crossings and a fifth of `'speed'`'s added
+  10K cost, because it leaves out a moving sheet's own neighbours across its plane. Neither is a default candidate as
+  is: G3 missed, and the change stops at a draft PR (the lead's rule: no tuning past the fixed metrics).
+- **Shipped as an opt-in** (the lead's decision): `pad: 'directional'`, G3 still a miss; `'relative'` the default.
+  `'speed'` is not offered; its code is recoverable from `f3d398f`.
+
 ## 2026-12-09 — The capped edge hash cell does not pay: the cell shrinks 55.6 → 43.7 mm and the edges tested per edge 318 → 203, but meshEdgeHash takes 3.67 ms against 3.74, the long-edge pass adds 1.05 ms, and a step is slower (10K 8.43 → 8.55 ms, 100K 23.06 → 24.92). The same pairs are listed. E1 and E2 held; E3 to E5 and E6's ms missed. The code is not kept (STE-3691, measurement only, no library change)
 
 Source: branch `ste-3691-edge-cell` from `main` at `9017161`; predictions E1 to E6 committed first

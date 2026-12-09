@@ -6,14 +6,16 @@
 //     as the contacts layout already is), the pairs and adjacency sized for it, reuse forced off;
 //   - the reader audit (§3.4): every module that reads a manifold's contact points takes the mesh branch first, or
 //     cannot see a mesh manifold;
-//   - the refusals.
+//   - the refusals;
+//   - the pad (opt-in, docs/SELF_CONTACT_DESIGN.md §15): 'relative' compiles the default's text; 'directional'
+//     rewrites each test and filter once; 'speed' (measured, removed) is refused.
 // GPU behaviour is in tests-gpu/mesh-contact.gpu.test.ts.
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
-import { meshParticlesWGSL, meshSolveWGSL, meshTopologyWGSL } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
+import { MESH_CANDIDATES_WGSL, meshCandidatesWGSL, meshContactsWGSL, meshParticlesWGSL, meshSolveWGSL, meshTopologyWGSL } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
@@ -223,4 +225,35 @@ test('refusals: CCD and mesh contact, either way (an impact and a mesh contact s
   fast.step();
   assert.throws(() => fast.addCloth(g, { selfContact: 'triangles' }), /mesh contact is refused with CCD/);
   fast.destroy();
+});
+
+test('pad (§15): relative is the default\'s text; speed and directional rewrite each candidate test and row filter once', async () => {
+  assert.equal(meshCandidatesWGSL(), MESH_CANDIDATES_WGSL);
+  assert.equal(meshCandidatesWGSL('relative'), MESH_CANDIDATES_WGSL);
+  assert.equal(meshContactsWGSL(0.1, 'relative'), meshContactsWGSL(0.1));
+  assert.ok(!MESH_CANDIDATES_WGSL.includes('ownPad') && !meshContactsWGSL(0.1).includes('ownPad'));
+  for (const pad of ['directional'] as const) {
+    const cand = meshCandidatesWGSL(pad);
+    const cont = meshContactsWGSL(0.1, pad);
+    assert.equal(cand.split('fn ownPad(').length - 1, 1, pad);
+    assert.equal(cand.split('ownPad(').length - 1, 3, `${pad}: consider and considerEdges`);
+    assert.equal(cont.split('ownPad(').length - 1, 3, `${pad}: meshContact and meshEdgeContact`);
+    assert.equal(cont.split('!(gap <= own)').length - 1, 2, `${pad}: both filters keep the own pad's rows`);
+    assert.equal(cont.split('prevManifolds[pm].geo.xyz').length - 1, 1, `${pad}: the boundary row's side`);
+    assert.ok(cand.includes('dot(b0, dir)'), pad);
+  }
+  const { device, log } = loggingDevice();
+  const world = await World.create({ clashFallback: 'serial', device, maxBodies: 4, maxParticles: 128 });
+  (world.solver as Any).meshPad = 'directional';
+  world.addCloth(new THREE.PlaneGeometry(1, 1, 5, 5), { selfContact: 'triangles' });
+  world.step();
+  assert.equal((world.solver as Any).meshContact.pad, 'directional');
+  assert.ok(modules(log).some((m) => m.includes('fn meshCandidates(') && m.includes('fn ownPad(')), 'the directional candidates module');
+  world.destroy();
+  const bad = await World.create({ device: loggingDevice().device, maxBodies: 4, maxParticles: 128 });
+  (bad.solver as Any).meshPad = 'own';
+  assert.throws(() => bad.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { selfContact: 'triangles' }), /pad is 'relative' or 'directional'/);
+  (bad.solver as Any).meshPad = 'speed';
+  assert.throws(() => bad.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { selfContact: 'triangles' }), /pad is 'relative' or 'directional', not speed/);
+  bad.destroy();
 });
