@@ -117,6 +117,7 @@ test('the rewrites apply once and refuse a module without their line', () => {
   assert.equal(dual.split('fn dualMesh(').length - 1, 1);
   assert.throws(() => meshSolveWGSL(''), /dualManifold 0 times/);
   assert.throws(() => meshTopologyWGSL(''), /endpoints4's last return 0 times/);
+  assert.throws(() => meshTopologyWGSL('  return vec4i(e, -1, -1);\n}\n'), /adjKey and keyLess 0 times/);
 });
 
 test('addCloth with selfContact: the mesh passes and rows, every pipeline within the storage limit, pairs and adjacency sized for it', async () => {
@@ -137,6 +138,10 @@ test('addCloth with selfContact: the mesh passes and rows, every pipeline within
     assert.ok(dual.length >= 1);
     for (const m of dual) assert.equal(m.split('fn dualMesh(').length - 1, 1);
     assert.ok(mods.some((m) => m.includes('fn endpoints4(') && m.includes('return vec4i(e, i32(k.rB.x), i32(k.rB.y));')), 'topology with a mesh contact\'s four particles');
+    // §16: its sort key names all four, so no two of a particle's rows tie
+    const topology = mods.filter((m) => m.includes('fn sortAdjacency('));
+    assert.ok(topology.some((m) => m.includes('fn adjKey(b: u32, id: u32) -> vec4u {') && m.includes('fn keyLess(a: vec4u, b: vec4u) -> bool {')), 'the four-word sort key');
+    for (const m of topology.filter((t) => t.includes('-> vec4u {'))) assert.ok(m.includes('fn endpoints4('), 'the four-word key only with mesh contact');
     // No pipeline over 8 storage buffers (the contacts layout's ninth with hulls is the device's 9, as before)
     for (const p of pipelines) assert.ok(p.storage <= storage, `${p.label}: ${p.storage} storage buffers`);
     for (const label of ['meshTravel', 'meshCandidates', 'meshEdgeLength', 'meshHashClear', 'meshHashCount', 'meshHashScan', 'meshHashScatter', 'meshEdgeHash', 'meshContacts']) {
