@@ -52,6 +52,8 @@ What it means:
 - **`'directional'` is the better form** on every count measured: fewer crossings and a fifth of `'speed'`'s added
   10K cost, because it leaves out a moving sheet's own neighbours across its plane. Neither is a default candidate as
   is: G3 missed, and the change stops at a draft PR (the lead's rule: no tuning past the fixed metrics).
+- **Shipped as an opt-in** (the lead's decision): `pad: 'directional'`, G3 still a miss; `'relative'` the default.
+  `'speed'` is not offered; its code is recoverable from `f3d398f`.
 
 ## 2026-12-09 — The capped edge hash cell does not pay: the cell shrinks 55.6 → 43.7 mm and the edges tested per edge 318 → 203, but meshEdgeHash takes 3.67 ms against 3.74, the long-edge pass adds 1.05 ms, and a step is slower (10K 8.43 → 8.55 ms, 100K 23.06 → 24.92). The same pairs are listed. E1 and E2 held; E3 to E5 and E6's ms missed. The code is not kept (STE-3691, measurement only, no library change)
 

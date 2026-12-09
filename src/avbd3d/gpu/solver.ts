@@ -1369,7 +1369,7 @@ export class GpuSolver3D {
   meshEdgeMode: MeshEdgeMode = 'hash';
   /**
    * The candidate tests' pad for the next setMeshContact that names none (STE-3691, docs/SELF_CONTACT_DESIGN.md §15):
-   * 'relative' (the default), or opt-in 'speed' or 'directional' (the closing if one side stops dead).
+   * 'relative' (the default), or opt-in 'directional' (the closing if one side stops dead).
    */
   meshPad: MeshPad = 'relative';
   /**
@@ -3710,7 +3710,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (!(Number.isInteger(perEdge) && perEdge >= 1)) throw new RangeError(`setMeshContact: candidatesPerEdge is a positive integer, not ${perEdge}`);
     const edgeMode = options.edges ?? this.meshEdgeMode;
     const pad = options.pad ?? this.meshPad;
-    if (pad !== 'relative' && pad !== 'speed' && pad !== 'directional') throw new RangeError(`setMeshContact: pad is 'relative', 'speed' or 'directional', not ${String(pad)}`);
+    if (pad !== 'relative' && pad !== 'directional') throw new RangeError(`setMeshContact: pad is 'relative' or 'directional', not ${String(pad)}`);
     if (edgeMode !== 'hash' && edgeMode !== 'off') throw new RangeError(`setMeshContact: edges is 'hash' or 'off', not ${String(edgeMode)}`);
     const margin = options.marginFraction ?? 0.1;
     if (!(margin >= 0 && margin < 1)) throw new RangeError(`setMeshContact: marginFraction is in [0, 1), not ${margin}`);

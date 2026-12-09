@@ -8,7 +8,7 @@
 // - edge–edge: seeded steps of a blade landing on a crossing edge; the blade resting on the GPU alone and falling
 //   without edges. (The D2 bake-off's test that both broadphases list the same pairs went with the losing one.)
 // - the pad (opt-in, docs/SELF_CONTACT_DESIGN.md §15): two blades falling together, apart by more than the thickness,
-//   are listed by the own-travel pads and not by the relative one.
+//   are listed by the directional pad and not by the relative one.
 // Bounds were stated before measuring; measured values are printed.
 
 import assert from 'node:assert/strict';
@@ -263,11 +263,11 @@ gpuTest('mesh contact, edge–edge: a blade rests on a crossing edge on the GPU 
 
 // ---- The pad (STE-3691, docs/SELF_CONTACT_DESIGN.md §15) ----
 
-gpuTest('mesh contact, pad: two blades falling together are listed by the speed and directional pads, not the relative one', async (device) => {
+gpuTest('mesh contact, pad: two blades falling together are listed by the directional pad, not the relative one', async (device) => {
   // Bound (G2, stated before measuring): the crossing blades, both free and falling at 3 m/s, the upper edge 10 mm
-  // above the lower (6 mm past τ, relative speed 0): one step lists the edge–edge pair with 'speed' and 'directional'
-  // (own travel 50 mm at 60 Hz), none with 'relative'.
-  for (const pad of ['relative', 'speed', 'directional'] as const) {
+  // above the lower (6 mm past τ, relative speed 0): one step lists the edge–edge pair with 'directional' (own travel
+  // 50 mm at 60 Hz), none with 'relative'. ('speed' listed it too, before it was removed: §15.1.)
+  for (const pad of ['relative', 'directional'] as const) {
     const ref = new Solver();
     ref.dt = 1 / 60;
     ref.iterations = 10;

@@ -19,7 +19,7 @@
 // `--pad` (default 'relative'): the candidate tests' pad (§15). The fold and twist tallies also split the events into
 // those no row held at the step they crossed and those a row held (found, crossed anyway: §15 G8).
 //
-// Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--pad relative|speed|directional] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--pad relative|directional] [--json <file>]
 
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -36,7 +36,7 @@ const { values } = parseArgs({ options: { parts: { type: 'string', default: 'pas
 const parts = new Set(values.parts!.split(','));
 /** The candidate tests' pad (docs/SELF_CONTACT_DESIGN.md §15). */
 const pad = values.pad as MeshPad;
-if (!['relative', 'speed', 'directional'].includes(pad)) throw new Error(`--pad: relative, speed or directional, not ${pad}`);
+if (!['relative', 'directional'].includes(pad)) throw new Error(`--pad: relative or directional, not ${pad}`);
 
 const gpu = create([]);
 const adapter = (await gpu.requestAdapter())!;

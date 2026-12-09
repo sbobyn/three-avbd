@@ -761,6 +761,10 @@ What it means:
 - The twist's 12 s count fell below its spread with both pads, against G6: some of its misses were in the velocities
   after all.
 
+**Decision (the lead, 2026-12-09):** ship `'directional'` as an opt-in, with G3 recorded as missed: it cuts the
+crossings by 73% and closes detection for +1.1 ms on the 10K cloth. `'speed'` is not offered (worse on every
+count); its code, measured above, is removed and recoverable from `f3d398f`. `'relative'` stays the default.
+
 ## 16. Why edge–edge rows make runs differ, and the fix (predictions committed 2026-12-09, before any code)
 
 (§15, the fold fix's pad, is on its own branch; this section is numbered past it.) §13.1 found that two runs of the

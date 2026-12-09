@@ -731,12 +731,13 @@ fn meshContacts(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgrou
 
 /**
  * How a candidate test pads the pair's thickness (STE-3691, docs/SELF_CONTACT_DESIGN.md §15): 'relative', the pair's
- * fastest relative speed times dt (the default); 'speed', at least the fastest of its particles' own speeds times dt
- * (the closing if one side stops dead); 'directional', at least the fastest own travel along the separation towards
- * the other side. With either of the last two, a pair found only through that pad keeps its row whether closing or
- * not, and a vertex–triangle row on the triangle's boundary (normal d / |d|) keeps last step's side.
+ * fastest relative speed times dt (the default); 'directional' (opt-in), at least the fastest of its particles' own
+ * travel along the separation towards the other side (the closing if one side stops dead). With 'directional' a pair
+ * found only through that pad keeps its row whether closing or not, and a vertex–triangle row on the triangle's
+ * boundary (normal d / |d|) keeps last step's side. (The bake-off's other form, 'speed', the full own speed, was
+ * measured and removed: §15.1, recoverable from f3d398f.)
  */
-export type MeshPad = 'relative' | 'speed' | 'directional';
+export type MeshPad = 'relative' | 'directional';
 
 /** Replaces `from` in the module `code`, which must hold it exactly once. */
 function replaceOnce(code: string, from: string, to: string, what: string): string {
@@ -745,19 +746,13 @@ function replaceOnce(code: string, from: string, to: string, what: string): stri
   return parts.join(to);
 }
 
-/** The own-travel pad: of A's particles' velocities `a` and B's `b`, along `dir` (A's side − B's, unit or zero) or at full speed. */
-function ownPadWGSL(pad: MeshPad): string {
-  const term = pad === 'speed'
-    ? (v: string, _sign: string) => `length(${v})`
-    : (v: string, sign: string) => `${sign}dot(${v}, dir)`;
-  const fold = (vs: string[], sign: string) => vs.map((v) => term(v, sign)).reduce((x, y) => `max(${x}, ${y})`);
-  return /* wgsl */ `
-/** The pad if one side stops dead (§15, '${pad}'): A's particles a0..a2 (a vertex repeated), B's b0..b2, along dir. */
+/** The own-travel pad ('directional'): of A's particles' velocities and B's, the fastest along `dir` (A's side − B's, unit or zero) towards the other side. */
+const OWN_PAD_WGSL = /* wgsl */ `
+/** The pad if one side stops dead (§15): A's particles a0, a1 (a vertex repeated), B's b0..b2, along dir. */
 fn ownPad(a0: vec3f, a1: vec3f, b0: vec3f, b1: vec3f, b2: vec3f, dir: vec3f) -> f32 {
-  return max(0.0, max(${fold(['a0', 'a1'], '-')}, ${fold(['b0', 'b1', 'b2'], '')})) * params.dt;
+  return max(0.0, max(max(-dot(a0, dir), -dot(a1, dir)), max(max(dot(b0, dir), dot(b1, dir)), dot(b2, dir)))) * params.dt;
 }
 `;
-}
 
 /** The unit vector along d, or zero. */
 const UNIT_WGSL = /* wgsl */ `
@@ -775,7 +770,7 @@ export function meshCandidatesWGSL(pad: MeshPad = 'relative'): string {
     '  let pad = max(max(length(vj - T.v0), max(length(vj - T.v1), length(vj - T.v2))) * params.dt, ownPad(vj, vj, T.v0, T.v1, T.v2, unitOr0(d)));\n', "consider's pad");
   s = replaceOnce(s, '  let pad = max(max(length(E.v0 - w0), length(E.v0 - w1)), max(length(E.v1 - w0), length(E.v1 - w1))) * params.dt;\n',
     '  let pad = max(max(max(length(E.v0 - w0), length(E.v0 - w1)), max(length(E.v1 - w0), length(E.v1 - w1))) * params.dt, ownPad(E.v0, E.v1, w0, w1, w1, unitOr0(d)));\n', "considerEdges' pad");
-  return s + UNIT_WGSL + ownPadWGSL(pad);
+  return s + UNIT_WGSL + OWN_PAD_WGSL;
 }
 
 /** meshContacts' module (the default's text with 'relative'): with `pad` (§15), rows found through the own-travel pad kept, and boundary rows' side kept. */
@@ -789,7 +784,7 @@ export function meshContactsWGSL(marginFraction: number, pad: MeshPad = 'relativ
     '  let vel = bodies[v].vel.xyz - (b.x * bodies[t.x].vel.xyz + b.y * bodies[t.y].vel.xyz + b.z * bodies[t.z].vel.xyz);\n  // Found only through the relative pad: kept while closing; within the own-travel pad (§15): kept\n  let own = ownPad(bodies[v].vel.xyz, bodies[v].vel.xyz, bodies[t.x].vel.xyz, bodies[t.y].vel.xyz, bodies[t.z].vel.xyz, n);\n  if (gap > 0.0 && !(dot(n, vel) < 0.0) && !(gap <= own)) { return; }\n', "the vertex–triangle filter");
   s = replaceOnce(s, '  let vel = ((1.0 - s) * bodies[a0].vel.xyz + s * bodies[a1].vel.xyz) - ((1.0 - t) * bodies[b0].vel.xyz + t * bodies[b1].vel.xyz);\n  // Found only through the pad: kept while closing\n  if (gap > 0.0 && !(dot(n, vel) < 0.0)) { return; }\n',
     '  let vel = ((1.0 - s) * bodies[a0].vel.xyz + s * bodies[a1].vel.xyz) - ((1.0 - t) * bodies[b0].vel.xyz + t * bodies[b1].vel.xyz);\n  // Found only through the relative pad: kept while closing; within the own-travel pad (§15): kept\n  let own = ownPad(bodies[a0].vel.xyz, bodies[a1].vel.xyz, bodies[b0].vel.xyz, bodies[b1].vel.xyz, bodies[b1].vel.xyz, n);\n  if (gap > 0.0 && !(dot(n, vel) < 0.0) && !(gap <= own)) { return; }\n', "the edge–edge filter");
-  return s + ownPadWGSL(pad);
+  return s + OWN_PAD_WGSL;
 }
 
 /** A mesh contact's two sides as bodies of a two-body contact, in the solve modules. */

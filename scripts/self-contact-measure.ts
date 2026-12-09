@@ -27,7 +27,7 @@
 // The GPU quiet lock: `--lock <file>` takes it here (scripts/nedo-web-sim-timing.ts takeQuietLock, which also waits for
 // every other GPU process); or run the script under a wrapper that holds it, without `--lock`.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts [--lock <file>] [--parts cost,big,layers,classify,twist] [--edges off,hash] [--pad relative|speed|directional] [--runs 3] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts [--lock <file>] [--parts cost,big,layers,classify,twist] [--edges off,hash] [--pad relative|directional] [--runs 3] [--json <file>]
 
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -46,7 +46,7 @@ for (const m of modes) if (!['hash', 'off'].includes(m)) throw new Error(`--edge
 const runs = Number(values.runs);
 /** The candidate tests' pad for every mesh arm (docs/SELF_CONTACT_DESIGN.md §15). */
 const pad = values.pad as MeshPad;
-if (!['relative', 'speed', 'directional'].includes(pad)) throw new Error(`--pad: relative, speed or directional, not ${pad}`);
+if (!['relative', 'directional'].includes(pad)) throw new Error(`--pad: relative or directional, not ${pad}`);
 const release = values.lock ? await takeQuietLock(values.lock, 'self-contact-measure.ts') : () => {};
 
 const gpu = create([]);

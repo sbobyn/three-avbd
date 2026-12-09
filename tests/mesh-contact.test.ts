@@ -7,8 +7,8 @@
 //   - the reader audit (§3.4): every module that reads a manifold's contact points takes the mesh branch first, or
 //     cannot see a mesh manifold;
 //   - the refusals;
-//   - the pad (opt-in, docs/SELF_CONTACT_DESIGN.md §15): 'relative' compiles the default's text; 'speed' and
-//     'directional' rewrite each test and filter once.
+//   - the pad (opt-in, docs/SELF_CONTACT_DESIGN.md §15): 'relative' compiles the default's text; 'directional'
+//     rewrites each test and filter once; 'speed' (measured, removed) is refused.
 // GPU behaviour is in tests-gpu/mesh-contact.gpu.test.ts.
 
 import assert from 'node:assert/strict';
@@ -232,7 +232,7 @@ test('pad (§15): relative is the default\'s text; speed and directional rewrite
   assert.equal(meshCandidatesWGSL('relative'), MESH_CANDIDATES_WGSL);
   assert.equal(meshContactsWGSL(0.1, 'relative'), meshContactsWGSL(0.1));
   assert.ok(!MESH_CANDIDATES_WGSL.includes('ownPad') && !meshContactsWGSL(0.1).includes('ownPad'));
-  for (const pad of ['speed', 'directional'] as const) {
+  for (const pad of ['directional'] as const) {
     const cand = meshCandidatesWGSL(pad);
     const cont = meshContactsWGSL(0.1, pad);
     assert.equal(cand.split('fn ownPad(').length - 1, 1, pad);
@@ -240,8 +240,7 @@ test('pad (§15): relative is the default\'s text; speed and directional rewrite
     assert.equal(cont.split('ownPad(').length - 1, 3, `${pad}: meshContact and meshEdgeContact`);
     assert.equal(cont.split('!(gap <= own)').length - 1, 2, `${pad}: both filters keep the own pad's rows`);
     assert.equal(cont.split('prevManifolds[pm].geo.xyz').length - 1, 1, `${pad}: the boundary row's side`);
-    assert.equal(cand.includes('length(a0)'), pad === 'speed');
-    assert.equal(cand.includes('dot(b0, dir)'), pad === 'directional');
+    assert.ok(cand.includes('dot(b0, dir)'), pad);
   }
   const { device, log } = loggingDevice();
   const world = await World.create({ clashFallback: 'serial', device, maxBodies: 4, maxParticles: 128 });
@@ -253,6 +252,8 @@ test('pad (§15): relative is the default\'s text; speed and directional rewrite
   world.destroy();
   const bad = await World.create({ device: loggingDevice().device, maxBodies: 4, maxParticles: 128 });
   (bad.solver as Any).meshPad = 'own';
-  assert.throws(() => bad.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { selfContact: 'triangles' }), /pad is 'relative', 'speed' or 'directional'/);
+  assert.throws(() => bad.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { selfContact: 'triangles' }), /pad is 'relative' or 'directional'/);
+  (bad.solver as Any).meshPad = 'speed';
+  assert.throws(() => bad.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { selfContact: 'triangles' }), /pad is 'relative' or 'directional', not speed/);
   bad.destroy();
 });
