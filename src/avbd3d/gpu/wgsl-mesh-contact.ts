@@ -1,17 +1,26 @@
-// Vertex–triangle self-contact on the GPU (STE-3691 S1, docs/SELF_CONTACT_DESIGN.md §3; the CPU reference is
-// ../ref/self-contact.ts): opt-in, compiled only once a solver is given mesh contact (GpuSolver3D.setMeshContact).
-// A solver without it compiles and dispatches exactly what it did.
+// Vertex–triangle (STE-3691 S1) and edge–edge (S2) self-contact on the GPU (docs/SELF_CONTACT_DESIGN.md §3; the CPU
+// reference is ../ref/self-contact.ts): opt-in, compiled only once a solver is given mesh contact
+// (GpuSolver3D.setMeshContact). A solver without it compiles and dispatches exactly what it did.
 //
-// Three passes a detecting step, after the narrowphase (CollisionStage3D.encode):
+// The passes of a detecting step, after the narrowphase (CollisionStage3D.encode):
 // - meshTravel (its own layout, 4 storage buffers): the most any mesh particle moved last step (|v|·dt), into one
 //   of two header words by step parity (the other cleared for the next step), and this step's candidate count reset;
 // - meshCandidates (the same layout): one thread a triangle scans the particle grid's cells under its box, grown
 //   by the thickness and the pad (or every mesh particle slot, when the box covers more cells), and lists every mesh particle within the pair's thickness plus pad (the most the
 //   pair closes in the step at last step's velocities) as a candidate, in a region of the pairs buffer past the
 //   broadphase's pairs;
+// - edge–edge (S2; the same layout): meshEdgeLength (the longest edge this step), then one of two broadphases, the
+//   D2 bake-off: 'grid' (meshEdgeGrid: one thread an edge scans the particle grid under its box, grown also by the
+//   longest edge, and tests the edges listed under each particle found, every edge under its first particle) or
+//   'hash' (meshHashClear, meshHashCount, meshHashScan, meshHashScatter: the edges counting-sorted by their
+//   midpoint's cell, as large as the longest edge plus the reach; meshEdgeHash: one thread an edge tests the 27
+//   cells around its own). Either lists each pair of edges (e < f) that share no particle, whose closest points
+//   are both inside their segments (an endpoint is a vertex against an edge: a VT row holds it, D3) and within the
+//   pair's thickness plus pad, as a candidate;
 // - meshContacts (the contacts layout less the hull buffer: 8 storage buffers, whatever the solver's): each
 //   candidate's closest point, side and rows, warm-started from last step's contact of the same (vertex, triangle),
-//   written as a one-point manifold.
+//   written as a one-point manifold; an edge–edge candidate's (meshEdgeContact) the same way, warm-started from last
+//   step's contact of the same two edges.
 // The solve, dual and topology modules take a mesh contact through rewrites of named lines (meshParticlesWGSL,
 // meshSolveWGSL, meshTopologyWGSL), as ./wgsl-bending.ts does for its records.
 //
@@ -19,28 +28,39 @@
 // and its geo the normal (from the triangle to the vertex) and friction; its one contact point holds the weights
 // (b₀, b₁, b₂) in rA, t₁ and t₂ as f32 integers in rB.xy (exact below 2²⁴ bodies), and the key MESH_BIT | side |
 // the triangle's index. The rows are a two-body contact's with body B the weighted point Σ bᵢ tᵢ: pairBody of each
-// corner, weighted, so the position-precision variant's displacements carry through.
+// corner, weighted, so the position-precision variant's displacements carry through. An edge–edge contact's: ids
+// (a₀, b₀, first, 1 | step << 4), geo the normal (from the second edge to the first) and friction, rA (s, t, 0) the
+// closest points' parameters, rB.xy a₁ and b₁, the key MESH_BIT | MESH_EDGE_BIT | side | the first edge's index;
+// its rows are a two-body contact's between the points (1 − s) a₀ + s a₁ and (1 − t) b₀ + t b₁.
 //
 // The pairs region: at vec2 index pairCapacity, (count, capacity); from pairCapacity + 1, three vec2 a candidate:
-// (v, t₀), (t₁, t₂), (triangle, τ bits).
+// (v, t₀), (t₁, t₂), (triangle, τ bits); or (a₀, b₀), (a₁, b₁), (MESH_EDGE_BIT | first edge, τ bits).
 //
 // The mesh buffer (words): a header of MESH_HEADER_WORDS (H_* below), then the meshes (MESH_RANGE_WORDS each: the
 // first body, one past the last, τ bits, 0), sorted by first and disjoint, then the triangles (MESH_TRIANGLE_WORDS
-// each: three corners as body indices, then the mesh).
+// each: three corners as body indices, then the mesh), then the edges (MESH_EDGE_WORDS each: the lower body, the
+// higher, the mesh, 0; sorted by the lower body, then the higher), then the edges' starts by their lower body (one
+// word for each slot of [first, end], 'grid'), then the hash's cell starts (table + 1 words), cursors (table words)
+// and sorted edges (one word an edge, 'hash').
 
 import { floorContactPenalty } from './layout.ts';
 import { BODY_LIFECYCLE_WGSL, contactBasis, PRELUDE_3D } from './layout.ts';
 
-/** Key bit of a mesh contact's point (bits 0-25 its triangle, 27 its side; 26 is the sensors' and stays 0). */
+/** Key bit of a mesh contact's point (bits 0-24 its triangle or first edge, 25 edge–edge, 27 its side; 26 is the sensors' and stays 0). */
 export const MESH_BIT = 0x40000000;
-/** Key bit of a mesh contact whose vertex is on the triangle's back (σ = −1). */
+/** Key bit of a mesh contact whose vertex is on the triangle's back, or whose first edge is on the second's back (σ = −1). */
 export const MESH_SIDE_BIT = 0x08000000;
-/** Key bits holding the triangle's index. */
-export const MESH_INDEX_MASK = 0x03ffffff;
+/** Key bit of an edge–edge mesh contact (S2). */
+export const MESH_EDGE_BIT = 0x02000000;
+/** Key bits holding the triangle's index, or the first edge's. */
+export const MESH_INDEX_MASK = 0x01ffffff;
 /** Header words of the mesh buffer. */
-export const MESH_HEADER_WORDS = 16;
+export const MESH_HEADER_WORDS = 32;
 export const MESH_RANGE_WORDS = 4;
 export const MESH_TRIANGLE_WORDS = 4;
+export const MESH_EDGE_WORDS = 4;
+/** meshHashScan's one workgroup. */
+export const MESH_SCAN_THREADS = 256;
 /** vec2 entries of the pairs buffer a candidate takes. */
 export const MESH_CANDIDATE_VEC2 = 3;
 /**
@@ -54,6 +74,8 @@ export const MESH_CONTACT_GROUPS = 1024;
 export const MESH_DEGENERATE = 1e-7;
 /** A vertex this near the plane takes its side from a step ago (../ref/self-contact.ts MESH_CONTACT_SIDE_EPS). */
 export const MESH_SIDE_EPS = 1e-7;
+/** Segments' squared lengths at or under this (m²) are points (../ref/self-contact.ts SEGMENT_EPS). */
+const SEGMENT_EPS = '1e-12';
 
 /** Header words. */
 export const H_MESHES = 0;
@@ -73,10 +95,27 @@ export const H_FIRST = 9;
 export const H_END = 10;
 /** Cumulative: candidates listed (for measurements). */
 export const H_LISTED = 11;
+/** Edges, and the word their records start at. */
+export const H_EDGES = 12;
+export const H_EDGE_OFFSET = 13;
+/** 'grid': the word the edges' starts by lower body start at (slots [first, end], one past the last edge at end). */
+export const H_EDGE_START_OFFSET = 14;
+/** 'hash': cell starts (table + 1 words), the table's mask, cursors (table words) and the sorted edges (one a word). */
+export const H_HASH_OFFSET = 15;
+export const H_HASH_MASK = 16;
+export const H_CURSOR_OFFSET = 17;
+export const H_SORTED_OFFSET = 18;
+/** The longest edge this step (f32 bits; meshEdgeLength). */
+export const H_EDGE_MAX = 19;
+/** Cumulative: edge–edge candidates listed. */
+export const H_EDGE_LISTED = 20;
+/** Cumulative: 'grid' edges that tested every later edge instead of grid cells (a box over more cells than edges, or than MESH_CELL_CAP). */
+export const H_EDGE_SCANS = 21;
 
 const CONSTANTS_WGSL = /* wgsl */ `
 const MESH_BIT = ${MESH_BIT}u;
 const MESH_SIDE_BIT = ${MESH_SIDE_BIT}u;
+const MESH_EDGE_BIT = ${MESH_EDGE_BIT}u;
 const MESH_INDEX_MASK = ${MESH_INDEX_MASK}u;
 const MESH_DEGENERATE = ${MESH_DEGENERATE};
 const MESH_SIDE_EPS = ${MESH_SIDE_EPS};
@@ -117,9 +156,31 @@ fn closestOnTriangle(ap: vec3f, ab: vec3f, ac: vec3f) -> vec4f {
   let w = vc * denom;
   return vec4f(1.0 - v - w, v, w, 1.0);
 }
+
+/** The closest points' parameters (s, t) of segments (p1, q1) and (p2, q2) (../ref/self-contact.ts closestOnSegments, operation for operation). */
+fn closestOnSegments(p1: vec3f, q1: vec3f, p2: vec3f, q2: vec3f) -> vec2f {
+  let d1 = q1 - p1;
+  let d2 = q2 - p2;
+  let r = p1 - p2;
+  let a = dot(d1, d1);
+  let e = dot(d2, d2);
+  let f = dot(d2, r);
+  if (a <= ${SEGMENT_EPS} && e <= ${SEGMENT_EPS}) { return vec2f(0.0); }
+  if (a <= ${SEGMENT_EPS}) { return vec2f(0.0, clamp(f / e, 0.0, 1.0)); }
+  let c = dot(d1, r);
+  if (e <= ${SEGMENT_EPS}) { return vec2f(clamp(-c / a, 0.0, 1.0), 0.0); }
+  let b = dot(d1, d2);
+  let denom = a * e - b * b;
+  var s = 0.0;
+  if (denom != 0.0) { s = clamp((b * f - c * e) / denom, 0.0, 1.0); }
+  let t = (b * s + f) / e;
+  if (t < 0.0) { return vec2f(clamp(-c / a, 0.0, 1.0), 0.0); }
+  if (t > 1.0) { return vec2f(clamp((b - c) / a, 0.0, 1.0), 1.0); }
+  return vec2f(s, t);
+}
 `;
 
-/** meshTravel and meshCandidates, on their own layout: params, bodies, mesh, grid, pairs. */
+/** meshTravel, meshCandidates and the edge–edge passes, on their own layout: params, bodies, mesh, grid, pairs. */
 export const MESH_CANDIDATES_WGSL = /* wgsl */ `
 ${PRELUDE_3D}
 ${BODY_LIFECYCLE_WGSL}
@@ -165,6 +226,7 @@ fn meshTravel(@builtin(global_invocation_id) gid: vec3u) {
     atomicStore(&mesh[${H_TRAVEL}u + ((params.step + 1u) & 1u)], 0u);
     atomicStore(&pairs[2u * params.pairCapacity], 0u);
     atomicStore(&pairs[2u * params.pairCapacity + 1u], word(${H_CAPACITY}u));
+    atomicStore(&mesh[${H_EDGE_MAX}u], 0u);
   }
   let i = word(${H_FIRST}u) + gid.x;
   if (i >= word(${H_END}u) || !bodyEnabled(i) || meshOf(i) < 0) { return; }
@@ -278,6 +340,226 @@ fn meshCandidates(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 }
+
+// ---- Edge–edge (S2) ----
+
+/** An edge as the edge passes test it: its bodies, ends, velocities, thickness, index. */
+struct Edge {
+  a: vec2u,
+  p0: vec3f,
+  p1: vec3f,
+  v0: vec3f,
+  v1: vec3f,
+  tau: f32,
+  index: u32,
+}
+
+fn edgeRecord(e: u32) -> u32 { return word(${H_EDGE_OFFSET}u) + ${MESH_EDGE_WORDS}u * e; }
+
+/** Edge e, and whether both its bodies are enabled. */
+fn edgeOf(e: u32, E: ptr<function, Edge>) -> bool {
+  let r = edgeRecord(e);
+  (*E).a = vec2u(word(r), word(r + 1u));
+  (*E).index = e;
+  if (!bodyEnabled((*E).a.x) || !bodyEnabled((*E).a.y)) { return false; }
+  (*E).p0 = bodies[(*E).a.x].pos.xyz;
+  (*E).p1 = bodies[(*E).a.y].pos.xyz;
+  (*E).v0 = bodies[(*E).a.x].vel.xyz;
+  (*E).v1 = bodies[(*E).a.y].vel.xyz;
+  (*E).tau = thickness(word(r + 2u));
+  return true;
+}
+
+/** List edges E and f (E's index below f's) as a candidate: no particle shared, both closest points inside their segments, within the pair's thickness plus the pad. */
+fn considerEdges(E: Edge, f: u32) {
+  let r = edgeRecord(f);
+  let b0 = word(r);
+  let b1 = word(r + 1u);
+  if (b0 == E.a.x || b0 == E.a.y || b1 == E.a.x || b1 == E.a.y) { return; }
+  if (!bodyEnabled(b0) || !bodyEnabled(b1)) { return; }
+  let q0 = bodies[b0].pos.xyz;
+  let q1 = bodies[b1].pos.xyz;
+  let st = closestOnSegments(E.p0, E.p1, q0, q1);
+  // A closest point at an endpoint is a vertex against an edge: a VT row holds it (D3)
+  if (!(st.x > 0.0 && st.x < 1.0 && st.y > 0.0 && st.y < 1.0)) { return; }
+  let d = (E.p0 + st.x * (E.p1 - E.p0)) - (q0 + st.y * (q1 - q0));
+  let pair = 0.5 * (E.tau + thickness(word(r + 2u)));
+  let w0 = bodies[b0].vel.xyz;
+  let w1 = bodies[b1].vel.xyz;
+  let pad = max(max(length(E.v0 - w0), length(E.v0 - w1)), max(length(E.v1 - w0), length(E.v1 - w1))) * params.dt;
+  if (!(length(d) - pair <= pad)) { return; }
+  atomicAdd(&mesh[${H_EDGE_LISTED}u], 1u);
+  let n = atomicAdd(&pairs[2u * params.pairCapacity], 1u);
+  if (n >= word(${H_CAPACITY}u)) {
+    atomicAdd(&mesh[${H_DROPPED}u], 1u);
+    return;
+  }
+  let q = 2u * (params.pairCapacity + 1u + ${MESH_CANDIDATE_VEC2}u * n);
+  atomicStore(&pairs[q], E.a.x);
+  atomicStore(&pairs[q + 1u], b0);
+  atomicStore(&pairs[q + 2u], E.a.y);
+  atomicStore(&pairs[q + 3u], b1);
+  atomicStore(&pairs[q + 4u], MESH_EDGE_BIT | E.index);
+  atomicStore(&pairs[q + 5u], bitcast<u32>(pair));
+}
+
+/** The most any edge's particles moved last step (|v|·dt), from meshTravel. */
+fn travelMax() -> f32 { return bitcast<f32>(word(${H_TRAVEL}u + (params.step & 1u))); }
+
+@compute @workgroup_size(64)
+fn meshEdgeLength(@builtin(global_invocation_id) gid: vec3u) {
+  let e = gid.x;
+  if (e >= word(${H_EDGES}u)) { return; }
+  let r = edgeRecord(e);
+  let a = word(r);
+  let b = word(r + 1u);
+  if (!bodyEnabled(a) || !bodyEnabled(b)) { return; }
+  atomicMax(&mesh[${H_EDGE_MAX}u], bitcast<u32>(length(bodies[b].pos.xyz - bodies[a].pos.xyz)));
+}
+
+/** 'grid': edge e against every later edge listed under a particle in its box, grown by the reach and the longest edge (each edge is listed under its first particle, within the longest edge of any of its points). */
+@compute @workgroup_size(64)
+fn meshEdgeGrid(@builtin(global_invocation_id) gid: vec3u) {
+  let e = gid.x;
+  let edges = word(${H_EDGES}u);
+  if (e >= edges) { return; }
+  var E: Edge;
+  if (!edgeOf(e, &E)) { return; }
+  let travel = max(length(E.v0), length(E.v1)) * params.dt;
+  let grow = 0.5 * (E.tau + bitcast<f32>(word(${H_TAU_MAX}u))) + travel + travelMax() + bitcast<f32>(word(${H_EDGE_MAX}u));
+  let lo = min(E.p0, E.p1) - vec3f(grow);
+  let hi = max(E.p0, E.p1) + vec3f(grow);
+  let lastLevel = select(0u, 1u, params.fineGrid.x < params.cellSize);
+  var cells = 0u;
+  for (var level = 0u; level <= lastLevel; level++) {
+    let size = select(params.fineGrid.x, params.cellSize, level == 1u);
+    cells = min(cells + cellsOf(vec3i(floor(lo / size)), vec3i(floor(hi / size))), MESH_CELL_CAP + 1u);
+  }
+  if (cells > min(edges, MESH_CELL_CAP)) {
+    atomicAdd(&mesh[${H_EDGE_SCANS}u], 1u);
+    for (var f = e + 1u; f < edges; f++) { considerEdges(E, f); }
+    return;
+  }
+  let first = word(${H_FIRST}u);
+  let end = word(${H_END}u);
+  let starts = word(${H_EDGE_START_OFFSET}u);
+  for (var level = 0u; level <= lastLevel; level++) {
+    let size = select(params.fineGrid.x, params.cellSize, level == 1u);
+    let c0 = vec3i(floor(lo / size));
+    let c1 = vec3i(floor(hi / size));
+    for (var z = c0.z; z <= c1.z; z++) {
+      for (var y = c0.y; y <= c1.y; y++) {
+        for (var x = c0.x; x <= c1.x; x++) {
+          let cell = vec3i(x, y, z);
+          let h = cellHash(cell, level);
+          let stop = grid[h + 1u];
+          for (var k = grid[h]; k < stop; k++) {
+            let j = grid[params.gridSortedOffset + k];
+            if (j < first || j >= end || levelOf(j) != level) { continue; }
+            let o = params.gridCellOffset + 3u * j;
+            if (any(vec3i(bitcast<i32>(grid[o]), bitcast<i32>(grid[o + 1u]), bitcast<i32>(grid[o + 2u])) != cell)) { continue; }
+            let to = word(starts + j - first + 1u);
+            for (var f = max(word(starts + j - first), e + 1u); f < to; f++) { considerEdges(E, f); }
+          }
+        }
+      }
+    }
+  }
+}
+
+/** 'hash': the cell size, the longest edge plus the most a pair's thickness and pad reach (two edges within reach have midpoints within one cell). */
+fn hashCell() -> f32 {
+  return bitcast<f32>(word(${H_EDGE_MAX}u)) + bitcast<f32>(word(${H_TAU_MAX}u)) + 2.0 * travelMax();
+}
+
+fn midCell(e: u32, size: f32) -> vec3i {
+  let r = edgeRecord(e);
+  return vec3i(floor(0.5 * (bodies[word(r)].pos.xyz + bodies[word(r + 1u)].pos.xyz) / size));
+}
+
+fn edgeHash(c: vec3i) -> u32 {
+  return ((u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u)) & word(${H_HASH_MASK}u);
+}
+
+@compute @workgroup_size(64)
+fn meshHashClear(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x <= word(${H_HASH_MASK}u) + 1u) { atomicStore(&mesh[word(${H_HASH_OFFSET}u) + gid.x], 0u); }
+}
+
+@compute @workgroup_size(64)
+fn meshHashCount(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= word(${H_EDGES}u)) { return; }
+  atomicAdd(&mesh[word(${H_HASH_OFFSET}u) + edgeHash(midCell(gid.x, hashCell()))], 1u);
+}
+
+var<workgroup> partial: array<u32, ${MESH_SCAN_THREADS}>;
+
+/** One workgroup: the counts become exclusive starts (the last word the total), copied to the cursors. */
+@compute @workgroup_size(${MESH_SCAN_THREADS})
+fn meshHashScan(@builtin(local_invocation_index) li: u32) {
+  let table = word(${H_HASH_MASK}u) + 1u;
+  let base = word(${H_HASH_OFFSET}u);
+  let cursors = word(${H_CURSOR_OFFSET}u);
+  let chunk = (table + ${MESH_SCAN_THREADS - 1}u) / ${MESH_SCAN_THREADS}u;
+  let lo = min(li * chunk, table);
+  let hi = min(lo + chunk, table);
+  var sum = 0u;
+  for (var j = lo; j < hi; j++) { sum += atomicLoad(&mesh[base + j]); }
+  partial[li] = sum;
+  workgroupBarrier();
+  if (li == 0u) {
+    var run = 0u;
+    for (var k = 0u; k < ${MESH_SCAN_THREADS}u; k++) {
+      let x = partial[k];
+      partial[k] = run;
+      run += x;
+    }
+    atomicStore(&mesh[base + table], run);
+  }
+  workgroupBarrier();
+  var run = partial[li];
+  for (var j = lo; j < hi; j++) {
+    let c = atomicLoad(&mesh[base + j]);
+    atomicStore(&mesh[base + j], run);
+    atomicStore(&mesh[cursors + j], run);
+    run += c;
+  }
+}
+
+@compute @workgroup_size(64)
+fn meshHashScatter(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= word(${H_EDGES}u)) { return; }
+  let slot = atomicAdd(&mesh[word(${H_CURSOR_OFFSET}u) + edgeHash(midCell(gid.x, hashCell()))], 1u);
+  atomicStore(&mesh[word(${H_SORTED_OFFSET}u) + slot], gid.x);
+}
+
+/** 'hash': edge e against every later edge whose midpoint is in one of the 27 cells around its own. */
+@compute @workgroup_size(64)
+fn meshEdgeHash(@builtin(global_invocation_id) gid: vec3u) {
+  let e = gid.x;
+  if (e >= word(${H_EDGES}u)) { return; }
+  var E: Edge;
+  if (!edgeOf(e, &E)) { return; }
+  let size = hashCell();
+  let c = vec3i(floor(0.5 * (E.p0 + E.p1) / size));
+  let base = word(${H_HASH_OFFSET}u);
+  let sorted = word(${H_SORTED_OFFSET}u);
+  for (var dz = -1; dz <= 1; dz++) {
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        let cell = c + vec3i(dx, dy, dz);
+        let h = edgeHash(cell);
+        let stop = word(base + h + 1u);
+        for (var k = word(base + h); k < stop; k++) {
+          let f = word(sorted + k);
+          // (Another cell with the same hash: its edges are tested from their own cell)
+          if (f <= e || any(midCell(f, size) != cell)) { continue; }
+          considerEdges(E, f);
+        }
+      }
+    }
+  }
+}
 `;
 
 /**
@@ -302,14 +584,20 @@ ${CLOSEST_WGSL}
 
 const MARGIN_FRACTION = ${marginFraction};
 
-/** Last step's contact of vertex v on triangle tri (t₀ its first corner): the manifold, or -1 (./wgsl-collision.ts hashFind, matching the key too). */
-fn findMesh(v: u32, t0: u32, tri: u32) -> i32 {
-  var h = hash32((v * 0x9e3779b1u) ^ hash32(t0)) & params.hashMask;
+/**
+ * Last step's mesh contact with ids (a, b), key bits "key" (MESH_BIT, MESH_EDGE_BIT and the index) and its point's
+ * rB.y "other" (t₂, or b₁): the manifold, or -1 (./wgsl-collision.ts hashFind, matching the key and rB.y too).
+ */
+fn findMesh(a: u32, b: u32, key: u32, other: u32) -> i32 {
+  var h = hash32((a * 0x9e3779b1u) ^ hash32(b)) & params.hashMask;
   for (var probe = 0u; probe <= params.hashMask; probe++) {
     let s = atomicLoad(&table[h]);
     if (s == 0u) { return -1; }
     let ids = prevManifolds[s - 1u].ids;
-    if (ids.x == v && ids.y == t0 && (ids.w & 15u) == 1u && ids.z < params.contactCapacity && (prevContacts[ids.z].key & (MESH_BIT | MESH_INDEX_MASK)) == (MESH_BIT | tri)) { return i32(s - 1u); }
+    if (ids.x == a && ids.y == b && (ids.w & 15u) == 1u && ids.z < params.contactCapacity) {
+      let k = prevContacts[ids.z];
+      if ((k.key & (MESH_BIT | MESH_EDGE_BIT | MESH_INDEX_MASK)) == key && u32(k.rB.y) == other) { return i32(s - 1u); }
+    }
     h = (h + 1u) & params.hashMask;
   }
   return -1;
@@ -337,7 +625,7 @@ fn meshContact(c: u32) {
   let d = ap - (b.y * ab + b.z * ac);
   let dist = length(d);
   // The side: last step's contact's, else which side of the plane the vertex is on (a step ago if on it)
-  let pm = findMesh(v, t.x, tri);
+  let pm = findMesh(v, t.x, MESH_BIT | tri, t.z);
   var side = 1.0;
   if (pm >= 0) {
     side = select(1.0, -1.0, (prevContacts[prevManifolds[pm].ids.z].key & MESH_SIDE_BIT) != 0u);
@@ -400,27 +688,126 @@ fn meshContact(c: u32) {
   contacts[first] = k;
 }
 
+/** Edge–edge candidate c's rows (../ref/self-contact.ts SelfContact.detectEdges): normal σ (eₐ × e_b)/|eₐ × e_b|. */
+fn meshEdgeContact(c: u32) {
+  let q = params.pairCapacity + 1u + ${MESH_CANDIDATE_VEC2}u * c;
+  let e0 = pairs[q];
+  let e1 = pairs[q + 1u];
+  let e2 = pairs[q + 2u];
+  let a0 = e0.x;
+  let b0 = e0.y;
+  let a1 = e1.x;
+  let b1 = e1.y;
+  let edge = e2.x & MESH_INDEX_MASK;
+  let tau = bitcast<f32>(e2.y);
+  let pa0 = bodies[a0].pos.xyz;
+  let pa1 = bodies[a1].pos.xyz;
+  let pb0 = bodies[b0].pos.xyz;
+  let pb1 = bodies[b1].pos.xyz;
+  let st = closestOnSegments(pa0, pa1, pb0, pb1);
+  let s = st.x;
+  let t = st.y;
+  if (!(s > 0.0 && s < 1.0 && t > 0.0 && t < 1.0)) { return; }
+  let d = (pa0 + s * (pa1 - pa0)) - (pb0 + t * (pb1 - pb0));
+  let cr = cross(pa1 - pa0, pb1 - pb0);
+  let lc = length(cr);
+  if (!(lc > MESH_DEGENERATE * MESH_DEGENERATE)) { return; }
+  let cn = cr / lc;
+  // The side: last step's contact's, else which side of the second edge the first's closest point is on (a step ago if on it)
+  let pm = findMesh(a0, b0, MESH_BIT | MESH_EDGE_BIT | edge, b1);
+  var side = 1.0;
+  if (pm >= 0) {
+    side = select(1.0, -1.0, (prevContacts[prevManifolds[pm].ids.z].key & MESH_SIDE_BIT) != 0u);
+  } else {
+    var sd = dot(cn, d);
+    if (abs(sd) < MESH_SIDE_EPS) {
+      let dt = params.dt;
+      let back = ((1.0 - s) * (pa0 - bodies[a0].vel.xyz * dt) + s * (pa1 - bodies[a1].vel.xyz * dt)) - ((1.0 - t) * (pb0 - bodies[b0].vel.xyz * dt) + t * (pb1 - bodies[b1].vel.xyz * dt));
+      sd = dot(cn, back);
+    }
+    side = select(-1.0, 1.0, sd >= 0.0);
+  }
+  let n = side * cn;
+  let gap = dot(n, d) - tau;
+  let vel = ((1.0 - s) * bodies[a0].vel.xyz + s * bodies[a1].vel.xyz) - ((1.0 - t) * bodies[b0].vel.xyz + t * bodies[b1].vel.xyz);
+  // Found only through the pad: kept while closing
+  if (gap > 0.0 && !(dot(n, vel) < 0.0)) { return; }
+
+  let m = atomicAdd(&counters[C_MANIFOLDS], 1u);
+  if (m >= params.manifoldCapacity) {
+    atomicOr(&counters[C_OVERFLOW], 4u);
+    return;
+  }
+  let friction = sqrt(bodies[a0].pos.w * bodies[b0].pos.w);
+  let first = atomicAdd(&counters[C_CONTACTS], 1u);
+  if (first + 1u > params.contactCapacity) {
+    atomicOr(&counters[C_OVERFLOW], 2u);
+    manifolds[m] = Manifold(vec4u(a0, b0, first, params.step << 4u), vec4f(n, friction));
+    return;
+  }
+  manifolds[m] = Manifold(vec4u(a0, b0, first, 1u | (params.step << 4u)), vec4f(n, friction));
+
+  var k: Contact;
+  k.rA = vec3f(s, t, 0.0);
+  k.key = MESH_BIT | MESH_EDGE_BIT | select(0u, MESH_SIDE_BIT, side < 0.0) | edge;
+  k.rB = vec3f(f32(a1), f32(b1), 0.0);
+  k.c0x = gap + MARGIN_FRACTION * tau;
+  if (gap > 0.0) { k.c0x = k.c0x / (1.0 - params.alpha); }
+  k.c0y = 0.0;
+  k.c0z = 0.0;
+  if (pm >= 0) {
+    // Warm start (Eq. 19)
+    let prev = prevContacts[prevManifolds[pm].ids.z];
+    k.lam = prev.lam * params.alpha * params.gamma;
+    k.pen = clamp(prev.pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
+  } else {
+    k.lam = vec3f(0.0);
+    k.pen = vec3f(PENALTY_MIN);
+  }
+  if ((params.flags & FLAG_MASS_PENALTY) != 0u) {
+    let light = min(min(dynamicMass(a0), dynamicMass(b0)), min(dynamicMass(a1), dynamicMass(b1)));
+    let floor = clamp(light / (params.dt * params.dt), PENALTY_MIN, PENALTY_MAX);
+    ${floorContactPenalty('k.pen', 'floor')}
+  }
+  contacts[first] = k;
+}
+
 @compute @workgroup_size(64)
 fn meshContacts(@builtin(global_invocation_id) gid: vec3u, @builtin(num_workgroups) launched: vec3u) {
   let head = pairs[params.pairCapacity];
   let count = min(head.x, head.y);
-  for (var c = gid.x; c < count; c += launched.x * 64u) { meshContact(c); }
+  for (var c = gid.x; c < count; c += launched.x * 64u) {
+    if ((pairs[params.pairCapacity + 3u + ${MESH_CANDIDATE_VEC2}u * c].x & MESH_EDGE_BIT) != 0u) { meshEdgeContact(c); } else { meshContact(c); }
+  }
 }
 `;
 
-/** The point Σ bᵢ tᵢ of mesh contact point k on t₀ = mf.ids.y as a body of a two-body contact, in the solve modules. */
+/** A mesh contact's two sides as bodies of a two-body contact, in the solve modules. */
 const MESH_POINT_WGSL = /* wgsl */ `
 const MESH_BIT = ${MESH_BIT}u;
+const MESH_EDGE_BIT = ${MESH_EDGE_BIT}u;
 
 /** Whether manifold mf is a mesh contact (one point whose key has MESH_BIT). */
 fn isMesh(mf: Manifold) -> bool {
   return pairCount(mf) == 1u && mf.ids.z < params.contactCapacity && (contacts[mf.ids.z].key & MESH_BIT) != 0u;
 }
 
-/** The triangle's point as a pair body: t₀'s index, no turn, the corners' displacements weighted. */
-fn meshPoint(t0: u32, k: Contact) -> PairBody {
-  let d = k.rA.x * pairBody(t0).dLin + k.rA.y * pairBody(u32(k.rB.x)).dLin + k.rA.z * pairBody(u32(k.rB.y)).dLin;
-  return PairBody(t0, vec4f(0.0, 0.0, 0.0, 1.0), d, vec3f(0.0));
+/** Side A of mesh contact point k on a = mf.ids.x: the vertex (VT), or the point (1 − s) a₀ + s a₁ as a pair body (EE). */
+fn meshA(a: u32, k: Contact) -> PairBody {
+  if ((k.key & MESH_EDGE_BIT) == 0u) { return pairBody(a); }
+  let d = (1.0 - k.rA.x) * pairBody(a).dLin + k.rA.x * pairBody(u32(k.rB.x)).dLin;
+  return PairBody(a, vec4f(0.0, 0.0, 0.0, 1.0), d, vec3f(0.0));
+}
+
+/** Side B on b = mf.ids.y as a pair body (no turn, the particles' displacements weighted): the point Σ bᵢ tᵢ (VT), or (1 − t) b₀ + t b₁ (EE). */
+fn meshB(b: u32, k: Contact) -> PairBody {
+  var d: vec3f;
+  if ((k.key & MESH_EDGE_BIT) == 0u) {
+    d = k.rA.x * pairBody(b).dLin + k.rA.y * pairBody(u32(k.rB.x)).dLin + k.rA.z * pairBody(u32(k.rB.y)).dLin;
+  } else {
+    d = (1.0 - k.rA.y) * pairBody(b).dLin + k.rA.y * pairBody(u32(k.rB.y)).dLin;
+  }
+  return PairBody(b, vec4f(0.0, 0.0, 0.0, 1.0), d, vec3f(0.0));
 }
 `;
 
@@ -439,12 +826,17 @@ export function meshParticlesWGSL(code: string): string {
     fn,
     MESH_POINT_WGSL +
       `
-/** Mesh contact mf's rows on particle i, one of its four: the contact's rows weighted by i's share (1 for the vertex, −bᵢ for a corner). */
+/** Mesh contact mf's rows on particle i, one of its four: the contact's rows weighted by i's share (VT: 1 for the vertex, −bᵢ for a corner; EE: 1 − s and s on the first edge, −(1 − t) and −t on the second). */
 fn addMeshContact(acc: ptr<function, PAcc>, mf: Manifold, i: u32) {
   let k = contacts[mf.ids.z];
-  let w = select(select(select(-k.rA.z, -k.rA.y, i == u32(k.rB.x)), -k.rA.x, i == mf.ids.y), 1.0, i == mf.ids.x);
+  var w: f32;
+  if ((k.key & MESH_EDGE_BIT) == 0u) {
+    w = select(select(select(-k.rA.z, -k.rA.y, i == u32(k.rB.x)), -k.rA.x, i == mf.ids.y), 1.0, i == mf.ids.x);
+  } else {
+    w = select(select(select(-k.rA.y, -(1.0 - k.rA.y), i == mf.ids.y), k.rA.x, i == u32(k.rB.x)), 1.0 - k.rA.x, i == mf.ids.x);
+  }
   let basis = ${contactBasis('mf.geo.xyz')};
-  let ev = evalContact(k, basis, mf.geo.w, pairBody(mf.ids.x), meshPoint(mf.ids.y, k), pc.alpha);
+  let ev = evalContact(k, basis, mf.geo.w, meshA(mf.ids.x, k), meshB(mf.ids.y, k), pc.alpha);
   addLinRow(acc, basis[0] * w, k.pen.x, ev.F.x);
   addLinRow(acc, basis[1] * w, k.pen.y, ev.F.y);
   addLinRow(acc, basis[2] * w, k.pen.z, ev.F.z);
@@ -464,12 +856,12 @@ export function meshSolveWGSL(code: string): string {
     fn,
     MESH_POINT_WGSL +
       `
-/** Mesh contact mf's dual update (dualManifold's, with the weighted point as body B; no stick bit: no anchors are kept). */
+/** Mesh contact mf's dual update (dualManifold's, with the weighted points as bodies A and B; no stick bit: no anchors are kept). */
 fn dualMesh(mf: Manifold) {
   let c = mf.ids.z;
   let k = contacts[c];
   let basis = ${contactBasis('mf.geo.xyz')};
-  let e = evalContact(k, basis, mf.geo.w, pairBody(mf.ids.x), meshPoint(mf.ids.y, k), pc.alpha);
+  let e = evalContact(k, basis, mf.geo.w, meshA(mf.ids.x, k), meshB(mf.ids.y, k), pc.alpha);
   contacts[c].lam = e.F;
   var pen = k.pen;
   if (e.F.x < 0.0) { pen.x = min(pen.x + params.betaLin * abs(e.C.x), PENALTY_MAX); }
@@ -491,7 +883,7 @@ export function meshTopologyWGSL(code: string): string {
   return rewrite(
     code,
     '  return vec4i(e, -1, -1);\n}\n',
-    `  // mesh contact: four particles (the vertex, t₀, then t₁ and t₂ from its point)
+    `  // mesh contact: four particles (the vertex, t₀, then t₁ and t₂ from its point; or a₀, b₀, then a₁ and b₁)
   if (id >= params.jointCount) {
     let mf = contacts[id - params.jointCount];
     if ((mf.ids.w & 15u) == 1u && mf.ids.z < params.contactCapacity && (contactPoints[mf.ids.z].key & ${MESH_BIT}u) != 0u) {

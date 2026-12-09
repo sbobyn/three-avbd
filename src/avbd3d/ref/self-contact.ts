@@ -1,4 +1,4 @@
-// Vertex–triangle self-contact on particles (STE-3691 S1, docs/SELF_CONTACT_DESIGN.md §3.3), not in the demo:
+// Vertex–triangle (STE-3691 S1) and edge–edge (S2) self-contact on particles (docs/SELF_CONTACT_DESIGN.md §3.3), not in the demo:
 // opt-in through Solver.selfContact, so the oracle's forces and every default result are untouched. The GPU
 // variant (../gpu/wgsl-mesh-contact.ts) is validated against this one.
 //
@@ -15,6 +15,12 @@
 // pair stays a contact, so a vertex that went through is pushed back. C⁻ = gap + margin (margin = fraction × τ);
 // an open contact (gap > 0) stores it over 1 − α, so its row pushes only if the step would close the gap. No anchors
 // are kept: the friction rows measure the step's own slip.
+//
+// Edge–edge (S2, `edges`, on by default): every pair of mesh edges (each triangle's, once) that share no particle,
+// with both closest points inside their segments (a closest point at an endpoint is a vertex against an edge, which
+// the VT row of that edge's triangle holds: D3), is a contact under the same rules, on (a₀, b₀, a₁, b₁) weighted
+// (1 − s, −(1 − t), s, −t), s and t the closest points' parameters. Its normal is σ (eₐ × e_b)/|eₐ × e_b|, σ found
+// when the pair first appears (the side of p_b that pₐ is on) and kept while it stays a contact.
 
 import { Force, PENALTY_MAX, PENALTY_MIN, type BodySystem, type Rigid } from './body.ts';
 import { clamp, cross, dot, length, min, mat3, orthonormal, vec3, type M3, type V3 } from './math.ts';
@@ -86,6 +92,53 @@ function weights(out: Float64Array, u: number, v: number, w: number): false {
   return false;
 }
 
+/**
+ * The closest points of segments (p1, q1) and (p2, q2) (Ericson, "Real-Time Collision Detection" §5.1.9): their
+ * parameters s on the first and t on the second, into `out`. Parallel segments take s = 0, as Ericson's does.
+ */
+export function closestOnSegments(out: Float64Array, p1: ArrayLike<number>, q1: ArrayLike<number>, p2: ArrayLike<number>, q2: ArrayLike<number>): void {
+  for (let k = 0; k < 3; k++) {
+    ab[k] = q1[k] - p1[k];
+    ac[k] = q2[k] - p2[k];
+    ap[k] = p1[k] - p2[k];
+  }
+  const a = dot(ab, ab);
+  const e = dot(ac, ac);
+  const f = dot(ac, ap);
+  let sv = 0;
+  let tv = 0;
+  if (a <= SEGMENT_EPS && e <= SEGMENT_EPS) {
+    sv = 0;
+    tv = 0;
+  } else if (a <= SEGMENT_EPS) {
+    sv = 0;
+    tv = clamp(f / e, 0, 1);
+  } else {
+    const c = dot(ab, ap);
+    if (e <= SEGMENT_EPS) {
+      tv = 0;
+      sv = clamp(-c / a, 0, 1);
+    } else {
+      const b = dot(ab, ac);
+      const denom = a * e - b * b;
+      sv = denom !== 0 ? clamp((b * f - c * e) / denom, 0, 1) : 0;
+      tv = (b * sv + f) / e;
+      if (tv < 0) {
+        tv = 0;
+        sv = clamp(-c / a, 0, 1);
+      } else if (tv > 1) {
+        tv = 1;
+        sv = clamp((b - c) / a, 0, 1);
+      }
+    }
+  }
+  out[0] = sv;
+  out[1] = tv;
+}
+
+/** Segments' squared lengths at or under this (m²) are points (closestOnSegments). */
+export const SEGMENT_EPS = 1e-12;
+
 /** One mesh of the opt-in self-contact: its particles' triangles and its thickness. */
 export interface SelfContactMesh {
   /** Corners, three a triangle: particles of the solver. */
@@ -95,8 +148,8 @@ export interface SelfContactMesh {
 }
 
 /**
- * The opt-in vertex–triangle self-contact of a reference solver (Solver.selfContact): every vertex of every mesh
- * against every triangle of every mesh it is not a corner of. `marginFraction` sets the margin as a share of the
+ * The opt-in self-contact of a reference solver (Solver.selfContact): every vertex of every mesh against every
+ * triangle of every mesh it is not a corner of, and (`edges`) every edge against every edge it shares no particle with. `marginFraction` sets the margin as a share of the
  * pair's thickness; `massFloor` floors a normal row's warm-started penalty at the lightest dynamic corner's m/dt²
  * (the GPU's massPenalty); off by default, as GPU parity tests run with massPenalty off.
  */
@@ -104,8 +157,12 @@ export class SelfContact {
   readonly meshes: SelfContactMesh[];
   marginFraction = MESH_CONTACT_MARGIN_FRACTION;
   massFloor = false;
-  /** Contacts by pair (vertex, mesh, triangle), carried from step to step while they stay contacts. */
-  private live = new Map<string, VertexTriangleContact>();
+  /** Edge–edge contacts (S2); false keeps vertex–triangle contacts only (S1). */
+  edges = true;
+  /** Contacts by pair (vertex, mesh, triangle; or the two edges' numbers), carried from step to step while they stay contacts. */
+  private live = new Map<string, MeshPairContact>();
+  /** Every mesh's edges (each triangle's, once, the earlier body first), with their mesh, sorted as the GPU's: the edges' numbers are their order here. */
+  private readonly edgeList: { a: Rigid; b: Rigid; mesh: number }[] = [];
   /** Each mesh particle's number, for the pairs' keys. */
   private readonly ids = new Map<Rigid, number>();
 
@@ -116,16 +173,30 @@ export class SelfContact {
     }
     this.meshes = meshes;
     for (const m of meshes) for (const b of m.triangles) if (!this.ids.has(b)) this.ids.set(b, this.ids.size);
+    // Edges ordered as the GPU orders them (by body slot, which follows the solver's body order): lower particle first
+    const rank = (b: Rigid) => b.solver.bodies.indexOf(b);
+    const seen = new Set<string>();
+    meshes.forEach((m, mesh) => {
+      for (let t = 0; t < m.triangles.length; t += 3) {
+        for (const [i, j] of [[0, 1], [1, 2], [2, 0]]) {
+          let a = m.triangles[t + i], b = m.triangles[t + j];
+          if (rank(a) > rank(b)) [a, b] = [b, a];
+          const key = `${rank(a)}:${rank(b)}`;
+          if (!seen.has(key)) (seen.add(key), this.edgeList.push({ a, b, mesh }));
+        }
+      }
+    });
+    this.edgeList.sort((x, y) => rank(x.a) - rank(y.a) || rank(x.b) - rank(y.b));
   }
 
-  /** Every contact now live (tests). */
-  get contacts(): VertexTriangleContact[] {
+  /** Every contact now live (tests): vertex–triangle and edge–edge. */
+  get contacts(): MeshPairContact[] {
     return [...this.live.values()];
   }
 
   /** Find this step's contacts (Solver.step, after the broadphase). */
   detect(solver: Solver): void {
-    const next = new Map<string, VertexTriangleContact>();
+    const next = new Map<string, MeshPairContact>();
     const vertices: { v: Rigid; mesh: number }[] = [];
     const seen = new Set<Rigid>();
     this.meshes.forEach((m, mesh) => {
@@ -163,7 +234,7 @@ export class SelfContact {
           }
           if (!(dist - tau <= pad)) continue;
           const key = `${this.ids.get(v)}:${mesh}:${t}`;
-          const prev = this.live.get(key);
+          const prev = this.live.get(key) as VertexTriangleContact | undefined;
           // The side: kept from last step, else which side of the plane the vertex is on (a step ago if on it)
           let side = prev?.side ?? 0;
           if (!side) {
@@ -194,22 +265,97 @@ export class SelfContact {
         }
       }
     }
+    if (this.edges) this.detectEdges(solver, next);
     for (const [key, c] of this.live) if (!next.has(key)) c.destroy();
     this.live = next;
+  }
+
+  /** This step's edge–edge contacts into `next` (detect). */
+  private detectEdges(solver: Solver, next: Map<string, MeshPairContact>): void {
+    const st = new Float64Array(2);
+    const pa = vec3();
+    const pb = vec3();
+    const d = vec3();
+    const ea = vec3();
+    const eb = vec3();
+    const n = vec3();
+    const dt = solver.dt;
+    const E = this.edgeList;
+    for (let e = 0; e < E.length; e++) {
+      const { a: a0, b: a1, mesh: ma } = E[e];
+      for (let f = e + 1; f < E.length; f++) {
+        const { a: b0, b: b1, mesh: mb } = E[f];
+        if (a0 === b0 || a0 === b1 || a1 === b0 || a1 === b1) continue;
+        closestOnSegments(st, a0.positionLin, a1.positionLin, b0.positionLin, b1.positionLin);
+        const [sv, tv] = st;
+        // A closest point at an endpoint is a vertex against an edge: a VT row holds it (D3)
+        if (!(sv > 0 && sv < 1 && tv > 0 && tv < 1)) continue;
+        for (let k = 0; k < 3; k++) {
+          pa[k] = a0.positionLin[k] + sv * (a1.positionLin[k] - a0.positionLin[k]);
+          pb[k] = b0.positionLin[k] + tv * (b1.positionLin[k] - b0.positionLin[k]);
+          d[k] = pa[k] - pb[k];
+          ea[k] = a1.positionLin[k] - a0.positionLin[k];
+          eb[k] = b1.positionLin[k] - b0.positionLin[k];
+        }
+        const tau = 0.5 * (this.meshes[ma].thickness + this.meshes[mb].thickness);
+        const dist = length(d);
+        let pad = 0;
+        for (const x of [a0, a1]) {
+          for (const y of [b0, b1]) {
+            const r = Math.hypot(x.velocityLin[0] - y.velocityLin[0], x.velocityLin[1] - y.velocityLin[1], x.velocityLin[2] - y.velocityLin[2]) * dt;
+            if (r > pad) pad = r;
+          }
+        }
+        if (!(dist - tau <= pad)) continue;
+        const c = cross(vec3(), ea, eb);
+        const lc = length(c);
+        if (!(lc > MESH_CONTACT_DEGENERATE * MESH_CONTACT_DEGENERATE)) continue;
+        for (let k = 0; k < 3; k++) c[k] /= lc;
+        const key = `E:${e}:${f}`;
+        const prev = this.live.get(key) as EdgeEdgeContact | undefined;
+        // The side: kept from last step, else which side of the second edge the first's closest point is on (a step ago if on it)
+        let side = prev?.side ?? 0;
+        if (!side) {
+          let sd = dot(c, d);
+          if (Math.abs(sd) < MESH_CONTACT_SIDE_EPS) {
+            sd = 0;
+            for (let k = 0; k < 3; k++) {
+              const back = (b: Rigid) => b.positionLin[k] - b.velocityLin[k] * dt;
+              sd += c[k] * ((1 - sv) * back(a0) + sv * back(a1) - ((1 - tv) * back(b0) + tv * back(b1)));
+            }
+          }
+          side = sd >= 0 ? 1 : -1;
+        }
+        for (let k = 0; k < 3; k++) n[k] = side * c[k];
+        const gap = dot(n, d) - tau;
+        // Found only through the pad: kept while closing
+        if (gap > 0) {
+          let closing = 0;
+          for (let k = 0; k < 3; k++) closing += n[k] * ((1 - sv) * a0.velocityLin[k] + sv * a1.velocityLin[k] - ((1 - tv) * b0.velocityLin[k] + tv * b1.velocityLin[k]));
+          if (!(closing < 0)) continue;
+        }
+        const contact = prev ?? new EdgeEdgeContact(solver, a0, b0, a1, b1);
+        contact.foundEdges(this, n, sv, tv, side, gap, tau, !!prev);
+        next.set(key, contact);
+      }
+    }
+  }
+
+  /** The edges' numbers' order (the GPU's edge index): the index of edge (a, b) or (b, a), or -1. */
+  edgeIndex(a: Rigid, b: Rigid): number {
+    return this.edgeList.findIndex((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a));
   }
 }
 
 /**
- * One vertex–triangle contact (SelfContact): particles v (bodyA), t₀ (bodyB), t₁ and t₂, with the rows' basis, the
- * triangle's weights, the side, C⁻, the penalties and λ of a Manifold contact's three rows.
+ * A self-contact's three rows on four particles (SelfContact): A = bodyA, B = bodyB, C and D, each weighted in the
+ * rows (`weight`), with the rows' basis, the side, C⁻, the penalties and λ of a Manifold contact's three rows.
  */
-export class VertexTriangleContact extends Force {
+export abstract class MeshPairContact extends Force {
   readonly bodyC: Rigid;
   readonly bodyD: Rigid;
-  /** Rows: normal (from the triangle to the vertex), then the two tangents. */
+  /** Rows: normal (from B's side to A's), then the two tangents. */
   readonly basis: M3 = mat3();
-  /** Barycentric weights of t₀, t₁, t₂. */
-  readonly b = vec3();
   side = 1;
   friction = 0;
   readonly C0 = vec3();
@@ -218,26 +364,23 @@ export class VertexTriangleContact extends Force {
   /** Whether detect found it this step (initialize drops it otherwise). */
   private fresh = false;
 
-  constructor(solver: Solver, v: Rigid, t0: Rigid, t1: Rigid, t2: Rigid) {
-    super(solver, v, t0);
-    this.bodyC = t1;
-    this.bodyD = t2;
-    t1.forces.push(this);
-    t2.forces.push(this);
+  constructor(solver: Solver, a: Rigid, b: Rigid, c: Rigid, d: Rigid) {
+    super(solver, a, b);
+    this.bodyC = c;
+    this.bodyD = d;
+    c.forces.push(this);
+    d.forces.push(this);
   }
 
-  /** The four particles, v first. */
+  /** The four particles: A, B, C, D. */
   get bodies(): [Rigid, Rigid, Rigid, Rigid] {
     return [this.bodyA!, this.bodyB, this.bodyC, this.bodyD];
   }
 
-  /** Weight of particle `body` in the rows: 1 for the vertex, −bᵢ for corner i. */
-  weight(body: Rigid): number {
-    if (body === this.bodyA) return 1;
-    if (body === this.bodyB) return -this.b[0];
-    if (body === this.bodyC) return -this.b[1];
-    return -this.b[2];
-  }
+  /** Weight of particle `body` in the rows. */
+  abstract weight(body: Rigid): number;
+  /** Component k of the rows' weighted displacement since the step's start, Σ wᵢ (xᵢ − xᵢ⁻). */
+  protected abstract displacement(k: number): number;
 
   override unlinkFromBodies(): void {
     super.unlinkFromBodies();
@@ -247,11 +390,10 @@ export class VertexTriangleContact extends Force {
     }
   }
 
-  /** This step's geometry (SelfContact.detect), with the warm start (Eq. 19) when it was a contact last step. */
-  found(owner: SelfContact, n: V3, b: Float64Array, side: number, gap: number, tau: number, kept: boolean): void {
+  /** This step's normal, side, C⁻ and friction (SelfContact.detect), with the warm start (Eq. 19) when it was a contact last step. */
+  protected rows(owner: SelfContact, n: V3, side: number, gap: number, tau: number, kept: boolean): void {
     const { solver } = this;
     orthonormal(this.basis, n);
-    this.b.set(b);
     this.side = side;
     this.friction = Math.sqrt(this.bodyA!.friction * this.bodyB.friction);
     const margin = owner.marginFraction * tau;
@@ -286,14 +428,10 @@ export class VertexTriangleContact extends Force {
 
   /** C (the three rows) and the cone-clamped force F, at the current positions. */
   private evaluate(alpha: number, C: V3, F: V3): { frictionScale: number; bounds: number } {
-    const [v, t0, t1, t2] = this.bodies;
     const B = this.basis;
     for (let r = 0; r < 3; r++) {
       let c = this.C0[r] * (1 - alpha);
-      for (let k = 0; k < 3; k++) {
-        const dx = v.positionLin[k] - v.initialLin[k] - (this.b[0] * (t0.positionLin[k] - t0.initialLin[k]) + this.b[1] * (t1.positionLin[k] - t1.initialLin[k]) + this.b[2] * (t2.positionLin[k] - t2.initialLin[k]));
-        c += B[3 * r + k] * dx;
-      }
+      for (let k = 0; k < 3; k++) c += B[3 * r + k] * this.displacement(k);
       C[r] = c;
       F[r] = this.penalty[r] * c + this.lambda[r];
     }
@@ -335,5 +473,58 @@ export class VertexTriangleContact extends Force {
       this.penalty[1] = min(this.penalty[1] + solver.betaLin * Math.abs(C[1]), PENALTY_MAX);
       this.penalty[2] = min(this.penalty[2] + solver.betaLin * Math.abs(C[2]), PENALTY_MAX);
     }
+  }
+}
+
+/** One vertex–triangle contact (SelfContact): particles v (bodyA), t₀ (bodyB), t₁ and t₂ (C, D), weighted (1, −b₀, −b₁, −b₂). */
+export class VertexTriangleContact extends MeshPairContact {
+  /** Barycentric weights of t₀, t₁, t₂. */
+  readonly b = vec3();
+
+  /** Weight of particle `body` in the rows: 1 for the vertex, −bᵢ for corner i. */
+  weight(body: Rigid): number {
+    if (body === this.bodyA) return 1;
+    if (body === this.bodyB) return -this.b[0];
+    if (body === this.bodyC) return -this.b[1];
+    return -this.b[2];
+  }
+
+  protected displacement(k: number): number {
+    const [v, t0, t1, t2] = this.bodies;
+    return v.positionLin[k] - v.initialLin[k] - (this.b[0] * (t0.positionLin[k] - t0.initialLin[k]) + this.b[1] * (t1.positionLin[k] - t1.initialLin[k]) + this.b[2] * (t2.positionLin[k] - t2.initialLin[k]));
+  }
+
+  /** This step's geometry (SelfContact.detect), with the warm start (Eq. 19) when it was a contact last step. */
+  found(owner: SelfContact, n: V3, b: Float64Array, side: number, gap: number, tau: number, kept: boolean): void {
+    this.b.set(b);
+    this.rows(owner, n, side, gap, tau, kept);
+  }
+}
+
+/** One edge–edge contact (SelfContact): edges (a₀, a₁) and (b₀, b₁) as bodies A = a₀, B = b₀, C = a₁, D = b₁, weighted (1 − s, −(1 − t), s, −t). */
+export class EdgeEdgeContact extends MeshPairContact {
+  /** The closest points' parameters on the first edge (s) and the second (t). */
+  s = 0;
+  t = 0;
+
+  weight(body: Rigid): number {
+    if (body === this.bodyA) return 1 - this.s;
+    if (body === this.bodyC) return this.s;
+    if (body === this.bodyB) return -(1 - this.t);
+    return -this.t;
+  }
+
+  protected displacement(k: number): number {
+    const [a0, b0, a1, b1] = this.bodies;
+    const da = (1 - this.s) * (a0.positionLin[k] - a0.initialLin[k]) + this.s * (a1.positionLin[k] - a1.initialLin[k]);
+    const db = (1 - this.t) * (b0.positionLin[k] - b0.initialLin[k]) + this.t * (b1.positionLin[k] - b1.initialLin[k]);
+    return da - db;
+  }
+
+  /** This step's geometry (SelfContact.detectEdges), with the warm start (Eq. 19) when it was a contact last step. */
+  foundEdges(owner: SelfContact, n: V3, s: number, t: number, side: number, gap: number, tau: number, kept: boolean): void {
+    this.s = s;
+    this.t = t;
+    this.rows(owner, n, side, gap, tau, kept);
   }
 }

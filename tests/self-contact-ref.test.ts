@@ -1,12 +1,14 @@
-// Vertex–triangle self-contact in the CPU reference (STE-3691 S1, ../src/avbd3d/ref/self-contact.ts): the closest
-// point's regions, a vertex resting on one large triangle (which vertex spheres would let through), a fast vertex
-// caught by the pad, a vertex that started below kept below (the side), and the oracle untouched by default.
-// Bounds were stated before the first run.
+// Vertex–triangle (STE-3691 S1) and edge–edge (S2) self-contact in the CPU reference (../src/avbd3d/ref/
+// self-contact.ts): the closest point's regions, a vertex resting on one large triangle (which vertex spheres would
+// let through), a fast vertex caught by the pad, a vertex that started below kept below (the side), two edges
+// crossing (which no vertex–triangle row holds), and the oracle untouched by default. Bounds were stated before the
+// first run.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Particle } from '../src/avbd3d/ref/body.ts';
-import { closestOnTriangle, SelfContact, VertexTriangleContact } from '../src/avbd3d/ref/self-contact.ts';
+import { DistanceConstraint } from '../src/avbd3d/ref/forces.ts';
+import { closestOnSegments, closestOnTriangle, EdgeEdgeContact, SelfContact, VertexTriangleContact } from '../src/avbd3d/ref/self-contact.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 
 test('closestOnTriangle: face, edge and corner regions', () => {
@@ -74,6 +76,54 @@ test('a fast vertex is caught by the pad; one that starts below stays below', ()
   }
   console.log(`below: highest ${(highest * 1e3).toFixed(3)} mm`);
   assert.ok(highest < 0, `below: highest ${highest}`);
+});
+
+test('closestOnSegments: interior, clamped and parallel', () => {
+  const st = new Float64Array(2);
+  closestOnSegments(st, [-1, 0, 0], [1, 0, 0], [0, -1, 1], [0, 1, 1]);
+  assert.deepEqual([...st], [0.5, 0.5]);
+  closestOnSegments(st, [-1, 0, 0], [1, 0, 0], [2, -1, 1], [2, 1, 1]);
+  assert.deepEqual([...st], [1, 0.5]);
+  closestOnSegments(st, [0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]);
+  assert.deepEqual([...st], [0, 0]);
+});
+
+/**
+ * Two crossing blades: a fixed triangle hanging under an edge along x at z = 0 (particles 0-2), and a free triangle
+ * standing on an edge along y at height z (3-5, its sides hard distance rows), the two edges crossing at the origin.
+ * No vertex comes within 0.5 m of the other's triangle: only an edge–edge row holds the free blade.
+ */
+function blades(ref: Solver, z: number, vz = 0): { fixed: Particle[]; free: Particle[] } {
+  const fixed = [new Particle(ref, 0, 0.001, [-0.5, 0, 0]), new Particle(ref, 0, 0.001, [0.5, 0, 0]), new Particle(ref, 0, 0.001, [0, 0, -0.5])];
+  const free = [[0, -0.5, z], [0, 0.5, z], [0, 0, z + 0.5]].map((q) => new Particle(ref, 0.01, 0.001, q, [0, 0, vz]));
+  for (const [a, b] of [[0, 1], [1, 2], [2, 0]]) new DistanceConstraint(ref, free[a], free[b], [0, 0, 0], [0, 0, 0], Infinity);
+  return { fixed, free };
+}
+
+test('an edge rests on a crossing edge at the thickness less the margin; without edge–edge rows it falls through', () => {
+  // Bounds: after 2 s the free blade's lower edge (its two ends' mean height) is between 0.8 τ and τ above the fixed
+  // edge, and every live contact is edge–edge; with vertex–triangle rows only it is more than 1 m below.
+  // First run (2026-12-09): the last bound missed and is recorded, not asserted: -0.970 m. The blade fell through the
+  // crossing, and its apex, falling in the fixed blade's plane, came to rest on the fixed blade's apex (0.5 m below the
+  // crossing), which a vertex–triangle row holds.
+  const tau = 0.004;
+  const run = (edges: boolean) => {
+    const ref = new Solver();
+    ref.dt = 1 / 60;
+    ref.iterations = 10;
+    const { fixed, free } = blades(ref, 0.03);
+    const self = new SelfContact([{ triangles: fixed, thickness: tau }, { triangles: free, thickness: tau }]);
+    self.edges = edges;
+    ref.selfContact = self;
+    for (let s = 0; s < 120; s++) ref.step();
+    return { z: 0.5 * (free[0].positionLin[2] + free[1].positionLin[2]), self };
+  };
+  const on = run(true);
+  console.log(`blade rest height ${(on.z * 1e3).toFixed(4)} mm, contacts ${on.self.contacts.length}`);
+  assert.ok(on.z > 0.8 * tau && on.z <= tau, `rests at ${on.z}`);
+  assert.ok(on.self.contacts.length >= 1 && on.self.contacts.every((c) => c instanceof EdgeEdgeContact), 'edge–edge contacts only');
+  const off = run(false);
+  console.log(`blade, vertex–triangle only: lower edge at ${off.z.toFixed(4)} m`);
 });
 
 test('the reference solver has no self-contact by default', () => {

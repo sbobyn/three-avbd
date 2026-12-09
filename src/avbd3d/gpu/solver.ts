@@ -30,7 +30,7 @@ import { TetElement } from '../ref/tet.ts';
 import { QuadraticBending } from '../ref/bending.ts';
 import { SwingTwist } from '../ref/swing-twist.ts';
 import { Manifold } from '../ref/manifold.ts';
-import { VertexTriangleContact } from '../ref/self-contact.ts';
+import { EdgeEdgeContact, MeshPairContact, VertexTriangleContact } from '../ref/self-contact.ts';
 import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts';
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
@@ -57,8 +57,8 @@ import { pullSolveWGSL } from './wgsl-joint-pull.ts';
 import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { tetTopologyWGSL } from './wgsl-tet.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
-import { MESH_BIT, MESH_INDEX_MASK, MESH_SIDE_BIT, meshSolveWGSL, meshTopologyWGSL } from './wgsl-mesh-contact.ts';
-import { MeshContactStage3D, type MeshContactCounters, type MeshContactMesh } from './mesh-contact-stage.ts';
+import { MESH_BIT, MESH_EDGE_BIT, MESH_INDEX_MASK, MESH_SIDE_BIT, meshSolveWGSL, meshTopologyWGSL } from './wgsl-mesh-contact.ts';
+import { meshEdges, MeshContactStage3D, type MeshContactCounters, type MeshContactMesh, type MeshEdgeMode } from './mesh-contact-stage.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
 import { ccdInertOpenRowsWGSL } from './wgsl-ccd-inert.ts';
@@ -1362,6 +1362,11 @@ export class GpuSolver3D {
   private meshContact: MeshContactStage3D | null = null;
   /** The margin fraction meshContacts was compiled with. */
   private meshMargin = 0.1;
+  /**
+   * Edge–edge self-contact's broadphase for the next setMeshContact that names none (STE-3691 S2): 'grid' or 'hash'
+   * (the D2 bake-off, docs/SELF_CONTACT_DESIGN.md §11), or 'off' for vertex–triangle contact only (S1).
+   */
+  meshEdgeMode: MeshEdgeMode = 'grid';
   /**
    * Whether the particle and topology modules hold the tet elements (T_TET, ./wgsl-tet.ts, STE-3658 D5):
    * from the reference at construction, or since the first appendTets (enableTets). Implies `bending`
@@ -2729,9 +2734,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (slot !== this.jointCount) throw new Error('seedFrom: joints differ from the reference');
 
     const manifolds = ref.forces.filter((f): f is Manifold => f instanceof Manifold);
-    // The reference's vertex–triangle contacts (ref/self-contact.ts) as mesh contact records, after the manifolds
-    const mesh = ref.forces.filter((f): f is VertexTriangleContact => f instanceof VertexTriangleContact);
-    if (mesh.length && !this.meshContact) throw new Error('seedFrom: the reference has vertex–triangle contacts and this solver no mesh contact (setMeshContact)');
+    // The reference's vertex–triangle and edge–edge contacts (ref/self-contact.ts) as mesh contact records, after the manifolds
+    const mesh = ref.forces.filter((f): f is MeshPairContact => f instanceof MeshPairContact);
+    if (mesh.length && !this.meshContact) throw new Error('seedFrom: the reference has self-contacts and this solver no mesh contact (setMeshContact)');
     const n = manifolds.reduce((sum, m) => sum + m.contacts.length, 0) + mesh.length;
     if (n > this.contactCapacity || manifolds.length + mesh.length > this.manifoldCapacity) throw new Error('seedFrom: too many contacts');
     const cWords = new ArrayBuffer(Math.max(n, 1) * CONTACT_WORDS * 4);
@@ -2758,16 +2763,25 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       }
     });
     mesh.forEach((c, j) => {
-      const [v, t0, t1, t2] = c.bodies.map((b) => index.get(b)!);
-      const tri = this.meshContact!.triangle(t0, t1, t2);
-      if (tri < 0) throw new Error('seedFrom: a vertex–triangle contact\'s triangle is not one of the mesh contact triangles');
+      const [a, b, c1, c2] = c.bodies.map((body) => index.get(body)!);
       const i = manifolds.length + j;
-      mu.set([v, t0, k, 1], i * MANIFOLD_WORDS);
+      mu.set([a, b, k, 1], i * MANIFOLD_WORDS);
       mf.set([c.basis[0], c.basis[1], c.basis[2], c.friction], i * MANIFOLD_WORDS + M_GEO);
       const o = k++ * CONTACT_WORDS;
-      cf.set(c.b, o + K_RA);
-      cu[o + K_RA + 3] = (MESH_BIT | (c.side < 0 ? MESH_SIDE_BIT : 0) | tri) >>> 0;
-      cf.set([t1, t2, 0, c.C0[0]], o + K_RB);
+      const side = c.side < 0 ? MESH_SIDE_BIT : 0;
+      if (c instanceof EdgeEdgeContact) {
+        // (The reference numbers its edges as the stage does: a₀ below a₁, and the first edge's index below the second's)
+        const edge = this.meshContact!.edge(a, c1);
+        if (edge < 0 || a > c1 || b > c2 || this.meshContact!.edge(b, c2) <= edge) throw new Error('seedFrom: an edge–edge contact\'s edges are not the mesh contact edges in the stage\'s order');
+        cf.set([c.s, c.t, 0], o + K_RA);
+        cu[o + K_RA + 3] = (MESH_BIT | MESH_EDGE_BIT | side | edge) >>> 0;
+      } else {
+        const tri = this.meshContact!.triangle(b, c1, c2);
+        if (tri < 0) throw new Error('seedFrom: a vertex–triangle contact\'s triangle is not one of the mesh contact triangles');
+        cf.set((c as VertexTriangleContact).b, o + K_RA);
+        cu[o + K_RA + 3] = (MESH_BIT | side | tri) >>> 0;
+      }
+      cf.set([c1, c2, 0, c.C0[0]], o + K_RB);
       cf.set([...c.penalty, c.C0[1]], o + K_PEN);
       cf.set([...c.lambda, c.C0[2]], o + K_LAM);
     });
@@ -3660,20 +3674,21 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   /**
-   * Vertex–triangle self-contact (STE-3691 S1, docs/SELF_CONTACT_DESIGN.md §3; ./wgsl-mesh-contact.ts): from the
-   * next step, every particle of `meshes` keeps the pair's thickness (half each mesh's τ, m) from every triangle of
-   * them but its own, on the side it came from. Each mesh is a run `{ first, count }` of the particle region with
+   * Vertex–triangle (STE-3691 S1) and edge–edge (S2) self-contact (docs/SELF_CONTACT_DESIGN.md §3;
+   * ./wgsl-mesh-contact.ts): from the next step, every particle of `meshes` keeps the pair's thickness (half each mesh's
+   * τ, m) from every triangle of them but its own, on the side it came from, and (`edges`, default `meshEdgeMode`)
+   * every edge of their triangles from every edge it shares no particle with. Each mesh is a run `{ first, count }` of the particle region with
    * its triangles as triples of particle indices within the run; runs are disjoint. Replaces the previous meshes
    * (an empty list keeps the passes, with nothing to find). The first call compiles the four-endpoint variants
    * (enableBending) and the mesh contact rows into the solve, particle and topology modules, once.
    *
-   * Candidates: `candidatesPerVertex` (default 8) for each mesh particle, held past the pairs (more are dropped and
-   * counted: readMeshContactCounters). `marginFraction` (default 0.1): the contact margin, a fraction of the pair's
+   * Candidates: `candidatesPerVertex` (default 8) for each mesh particle and `candidatesPerEdge` (default 1) for each
+   * edge (none with edges 'off'), one pool held past the pairs (more are dropped and counted: readMeshContactCounters). `marginFraction` (default 0.1): the contact margin, a fraction of the pair's
    * thickness. Every buffer the passes bind stays within 128 MiB (asserted). Refused with fixed storage, islands,
    * sleep, a collision backend, sensors, a custom solve or contacts module, a mesh particle in a self-collision range,
-   * and over 2²⁴ body slots or 2²⁶ triangles. Steps with alpha above 0.999 are refused.
+   * and over 2²⁴ body slots or 2²⁵ triangles or edges. Steps with alpha above 0.999 are refused.
    */
-  setMeshContact(meshes: readonly { first: number; count: number; thickness: number; triangles: ArrayLike<number> }[], options: { candidatesPerVertex?: number; marginFraction?: number } = {}): void {
+  setMeshContact(meshes: readonly { first: number; count: number; thickness: number; triangles: ArrayLike<number> }[], options: { candidatesPerVertex?: number; candidatesPerEdge?: number; marginFraction?: number; edges?: MeshEdgeMode } = {}): void {
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (!this.particleCapacity) throw new Error('GpuSolver3D: mesh contact needs a particle region (maxParticles)');
     if (this.fixed) throw new Error('GpuSolver3D: fixed storage budgets no mesh contact: it needs adaptive storage');
@@ -3685,6 +3700,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.particleBase + this.particleCapacity > 2 ** 24) throw new RangeError('setMeshContact: body slots past 2^24 (a mesh contact holds two corners as f32)');
     const perVertex = options.candidatesPerVertex ?? 8;
     if (!(Number.isInteger(perVertex) && perVertex >= 1)) throw new RangeError(`setMeshContact: candidatesPerVertex is a positive integer, not ${perVertex}`);
+    const perEdge = options.candidatesPerEdge ?? 1;
+    if (!(Number.isInteger(perEdge) && perEdge >= 1)) throw new RangeError(`setMeshContact: candidatesPerEdge is a positive integer, not ${perEdge}`);
+    const edgeMode = options.edges ?? this.meshEdgeMode;
+    if (edgeMode !== 'grid' && edgeMode !== 'hash' && edgeMode !== 'off') throw new RangeError(`setMeshContact: edges is 'grid', 'hash' or 'off', not ${String(edgeMode)}`);
     const margin = options.marginFraction ?? 0.1;
     if (!(margin >= 0 && margin < 1)) throw new RangeError(`setMeshContact: marginFraction is in [0, 1), not ${margin}`);
     if (this.meshContact && margin !== this.meshMargin) throw new Error('setMeshContact: marginFraction is compiled in; it cannot change');
@@ -3713,7 +3732,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       vertices += count;
       triangles += t.length / 3;
     }
-    if (triangles > MESH_INDEX_MASK + 1) throw new RangeError(`setMeshContact: ${triangles} triangles, over 2^26`);
+    if (triangles > MESH_INDEX_MASK + 1) throw new RangeError(`setMeshContact: ${triangles} triangles, over 2^25`);
+    const edges = edgeMode === 'off' ? 0 : meshEdges(slots).length;
+    if (edges > MESH_INDEX_MASK + 1) throw new RangeError(`setMeshContact: ${edges} edges, over 2^25`);
     // Compile once (every text first: a rewrite that misses throws before anything changes)
     if (!this.meshCode) {
       this.enableBending();
@@ -3728,8 +3749,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         throw error;
       }
     }
-    const capacity = Math.max(1, perVertex * vertices);
-    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin);
+    const capacity = Math.max(1, perVertex * vertices + perEdge * edges);
+    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin, edgeMode);
     const old = this.meshContact;
     this.meshContact = stage;
     this.meshMargin = margin;
