@@ -2,6 +2,33 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-09 — A vertex goes through a face whose row it holds because the row lets it stay in the plane: 6 vertices sit within 0.05 mm of the face, τ deep, their rows persistent, right-sided and interior with penalties of 241 to 552 that hardly ramp; side, boundary normal and the other endpoint are refuted. Two more pass under a face that slides over them (STE-3691, diagnosis only, no library change)
+
+Source: branch `ste-3691-vt-row-diagnosis` from `main` at `6bb5be6`; hypotheses V1 to V4 committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §17, `413fa07`), results in §17.1. Headless Dawn on the M4 Max only
+(Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured: `scripts/self-contact-diagnose.ts --parts fold --fold-to 2 --pad directional` (the 3-layer
+scene, τ 4 mm), whose fold trace now also breaks each vertex-through-face event with a row held into V4 (the other
+endpoint went through), V2 (the row pointed through), V3 (a boundary row), V1 (otherwise), with each row's normal,
+weights, λ and penalty at the crossing step and a step before. Twice with `'directional'` (identical), once with
+`'relative'`.
+
+Results (`'directional'`, to 2 s):
+- 46 crossing events, 43 through a row held, 3 with none (a different trajectory from §15.1's 51 and 0, since the
+  sort key fix).
+- Of the 42 vertex-through-face events with a row held: **V1 30 (6 vertices)**, V2 0, V3 0, V4 0, and 12 (2 vertices)
+  where no end changed side.
+- V1's vertices: 0.0006 to 0.048 mm past the face at k − 1 and at k, depth about −τ; their rows interior, on the
+  kept side, present a step before; penalty 241 to 552, +0.1 to +4 over the step; λ −0.76 to −9.9.
+
+What it means:
+- **The fold's remaining crossings are vertices held in the face's plane**, not pushed out to τ, by rows that are
+  right in side and normal. With a penalty that hardly ramps, the dual sees 0.003 to 0.04 mm of error, not 4 mm: the
+  reading (not tested) is AVBD's stabilization, which removes (1 − α) = 1% of a standing depth a step. The next
+  measurement is the same trace with a lower α for mesh rows.
+- **The other two** are a face sliding over a vertex already past its plane: an edge–edge pair the rows did not hold.
+
 ## 2026-12-09 — Edge–edge self-contact runs now repeat bit for bit: two of a particle's edge–edge rows tied in the adjacency sort, so the solve summed them in atomic order; the four-word mesh key fixes it with no cost and no change to vertex–triangle-only or no-self-contact runs (STE-3691, mesh contact only, default unchanged)
 
 Source: branch `ste-3691-adj-key` from `main` at `7a6b717`; cause and predictions H1 to H4 committed first
