@@ -512,7 +512,11 @@ flowchart TD
   contacts layout's bindings less the hull buffer (8 storage buffers), warm-started by a keyed walk of the
   manifold hash. The topology kernels (four-endpoint variant, `endpoints4`), particle primal
   (`addMeshContact`) and dual (`dualMesh`) take its four particles through text rewrites applied last; the
-  adjacency holds four entries a manifold (`BufferCapacities3D.manifoldArity`). Manifold reuse is off with
+  adjacency holds four entries a manifold (`BufferCapacities3D.manifoldArity`). Since 2026-12-09 (STE-3691,
+  source: branch `ste-3691-adj-key` from `main` at `7a6b717`; [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §16)
+  the topology rewrite also widens the adjacency sort key (`adjKey`, `keyLess`) to four words: a mesh contact's
+  `b₀` and `b₁` (`t₀` and `t₂`) after the other body and the contact key, so no two of a particle's rows tie and
+  edge–edge runs repeat bit for bit. Manifold reuse is off with
   it. Refused with fixed storage, islands, sleep, sensors, a backend, a custom solve or contacts module and
   self-collision ranges on the same particles; every buffer the passes bind is asserted within 128 MiB.
   Without it every module, buffer and dispatch is byte-identical (`tests/mesh-contact.test.ts`, the cloth
