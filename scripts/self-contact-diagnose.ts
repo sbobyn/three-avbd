@@ -18,6 +18,7 @@
 //            traced from 6 s to `--twist-to` s (default 12.5).
 // `--pad` (default 'relative'): the candidate tests' pad (§15). The fold and twist tallies also split the events into
 // those no row held at the step they crossed and those a row held (found, crossed anyway: §15 G8).
+// The §20 edge-row arms ran with `--edge-rows` and a library option, both removed (recoverable from ea0a3fb).
 // The §18 α arms ran with `--mesh-alpha` and a library hook, both removed (recoverable from 251ea9b). The fold
 // trace also classifies a vertex that passes a face with neither end changing side
 // (§18 B: E1 to E4 over the fan edge's pairs with the face's edges) and, for an event no row held, each particle's

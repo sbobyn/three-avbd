@@ -30,6 +30,43 @@ What it means:
 - Proposed, not built: an opt-in colour floor for mesh contact (P2), or adapt keeping colours after a clash (P3).
   Either changes what the default dispatches, so neither is a byte-identical fix.
 
+## 2026-12-09 — Edge–edge rows that defer to, or align with, a vertex–triangle row: neither meets 30 crossings at 2 s ('defer' 65, 'align' 83, the default 49). The miss is recorded and nothing was tuned. 'directional' repeats are not bitwise on main either (STE-3691, opt-in, the default unchanged)
+
+Source: branch `ste-3691-ee-defer` from `main` at `6c185cc`. The design and predictions were committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §20, `3ef2f0d`); the opt-in is `ea0a3fb`; the results are in §20.1.
+Headless Dawn on the M4 Max only (Apple · metal-3). Nothing here is a claim for the M1 or the GTX 1080. Runs were under
+the GPU quiet lock, but other work kept the GPU 58 to 96% busy (ioreg).
+
+What was built: `setMeshContact({ edgeRows })` / `GpuSolver3D.meshEdgeRows`, `'independent'` by default (module
+text, layout and mesh buffer asserted equal to `main`'s).
+- **`'defer'`** lists no edge–edge pair between an edge of v and an edge of T while v holds an interior vertex–triangle
+  row against T last step.
+- **`'align'`** lists it with that row's side forced.
+- The lookup is in the candidate pass, which then binds 7 storage buffers. It uses the warm-start table and a static
+  edge→triangles region of the mesh buffer.
+
+How it was measured: `'directional'`, edges `'hash'`.
+- `scripts/self-contact-measure.ts --parts cost` and `--parts layers,twist --layers-to 4 --edge-rows <form>`.
+- `scripts/self-contact-diagnose.ts --parts repeat` (three times a form) and `--parts fold --fold-to 2` (twice a form).
+
+Results (`'independent'` / `'defer'` / `'align'`):
+- 3-layer crossings at 2 s: **49 / 65 / 83** (prediction ≤ 30 for both: missed). At 4 s 64 / 167 / 106.
+- Twist at 12 s and 18 s: 36 and 78 / 453 and 856 / 24 and 174 (prediction ≤ 34 and ≤ 121: missed by both).
+- GPU ms a step: 10K cloth 9.54 / 9.27 / 9.82; 3-layer 16.33 / 14.37 / 17.11. None dropped.
+- Fold trace twice: identical / identical / different (103 and 140 events). V1 events 42 / 19 / 38 to 48.
+- 150-step repeat: equal 0 of 3 / 3 of 3 / 0 of 3.
+
+What it means:
+- `'defer'` removes edge–edge rows that were holding real contacts: edge–edge rows at 2 s fall from 1,469 to 364, and
+  74 fold events are edges crossing with no row.
+- `'align'` forces a side the edge pair does not cross on, and the forced side depends on order.
+- No form is chosen. The opt-in code is kept on the branch for the lead to keep or remove (as #436 and #441 were).
+- **`'directional'` was already not bitwise**: on `main`, the no-read repeat differed 2 of 2 times (1.7 and 12.9 mm).
+  `'relative'` (the default, §16.1's measurement) repeated in 4 of 5 runs.
+  - The fold trace (reads every step) repeats.
+  - The cause is an open question.
+- The 1013 handoff stays an open question.
+
 ## 2026-12-09 — The fold's vertices sit in the face's plane because their own edge–edge rows push them in: against every V1 vertex's vertex–triangle row, the edge–edge rows between its fan edges and that face's edges press back at 0.38 to 2.19 times its force. The two rows disagree on the side. 1013's lost row is detection at an end (D1) (STE-3691, measurement only, the fold's last diagnosis round)
 
 Source: branch `ste-3691-fold-last` from `main` at `d725593`. The predictions were committed first

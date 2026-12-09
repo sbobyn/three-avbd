@@ -1118,6 +1118,125 @@ Measured against the same fixed metrics as §15: crossings at 2 s (G3, 30 or few
 and determinism. The alternative is to turn such an edge–edge row's side to R's, which keeps the row but needs the
 same lookup. Neither addresses the D1 handoff in part 2.
 
+## 20. Edge–edge rows that defer to, or align with, a vertex–triangle row (design and predictions committed 2026-12-09, before any code)
+
+The lead approved §19.1's proposal (2026-12-09) as an opt-in with byte-identical defaults, run as a bake-off of two
+forms:
+- **`'defer'`**: no edge–edge row between an edge of v and an edge of T while v holds an interior vertex–triangle row
+  against T.
+- **`'align'`**: keep that row, but turn its side to the vertex–triangle row's: the side that pushes v along that
+  row's normal.
+
+The 1013 handoff (§19.1 part 2) is out of scope. **Open question:** why the vertex–triangle row that should take over
+an edge–edge row at an end holds λ 0.
+
+**The lookup.** "v holds an interior vertex–triangle row against T" is read from last step's rows, the ones a step
+starts from: `findMesh(v, t₀, MESH_BIT | T, t₂)` in the warm-start hash table, with the row's weights all above 0.
+The table is filled (`hashInsert`) before the mesh passes run. The triangles T are the (up to two) beside the other
+edge.
+
+Three places were considered for the lookup:
+- **L1 (chosen): in the candidate test, considerEdges.** That pass binds the mesh buffer and four storage buffers.
+  The opt-in adds last step's contacts, last step's manifolds and the hash table: **7 storage buffers**, within 8.
+  - The bind groups follow the contact parity, as meshContacts' do.
+  - The edge→triangles adjacency is a static region of the mesh buffer, two triangle indices an edge (`0xffffffff`
+    for none), appended after the hash region and named by a header word. The triangle records already in the buffer
+    give t₀ and t₂.
+  - considerEdges knows both edges' indices. For each pair past the pad test, it probes up to 8 times: two vertices
+    against two triangles, on each side.
+  - `'defer'`: the pair is not listed.
+  - `'align'`: the pair is listed with a forced side in two spare bits of its candidate word (bit 27 the side, bit
+    28 "forced"), which meshEdgeContact takes over its kept or geometric side.
+  - The side: `sign(cn · n_vt)` when v is on the first edge, its negation when on the second, where cn is the pair's
+    cross normal and n_vt the vertex–triangle row's normal (last step's manifold normal).
+  - A header counter counts the pairs it changed.
+- **L2: in meshContacts**, where findMesh already is. It binds 8 storage buffers and not the mesh buffer, so the
+  adjacency would make 9. Refused.
+- **L3: geometry only** (v's closest point on T interior and within τ, no rows). It needs no new binding, but it
+  cannot give `'align'` the vertex–triangle row's *kept* side; it would give the geometry's, the one that is wrong in
+  §19.1. Refused, so both forms share one lookup.
+
+Defaults: `setMeshContact({ edgeRows })` and `GpuSolver3D.meshEdgeRows`, `'independent'` by default. That compiles,
+binds, writes and dispatches exactly what `main` does (asserted: module text, layout and the mesh buffer's words).
+
+**The bake-off:** `pad: 'directional'` (the opt-in under which §17 to §19 measured), edges `'hash'`. Baselines are the
+same session's `'independent'`.
+
+| # | Prediction | If it misses |
+|---|---|---|
+| H1 | `'independent'` is the default's text, layout and buffer (asserted); the gate unchanged | A bug in the gating |
+| H2 | **Crossings at 2 s on the 3-layer scene: 30 or fewer** (§15's G3; from 49). `'defer'` 5 to 25, `'align'` 10 to 30 | Over 30: recorded, no tuning |
+| H3 | V1 events to 2 s (the diagnose trace; 42 events, 8 vertices): `'defer'` 2 vertices or fewer, `'align'` 4 or fewer | The edge–edge rows were not what held the vertex |
+| H4 | GPU ms a step: 10K hanging cloth within +0.5 ms of `'independent'` (`'directional'`) for both; 3-layer within +10%; none dropped | — |
+| H5 | Twist (`examples/nedo-twist-scene.ts`, τ 4 mm): crossings at 12 s and 18 s within or below the default's spread (34 or fewer at 12 s, 121 or fewer at 18 s, §15 G6); finite | Over: the rows were holding the twist |
+| H6 | Determinism: the 3-layer scene twice to 0.5 s bitwise equal (the diagnose repeat part), and the fold trace twice to 2 s event for event, for both forms | The lookup reads something order-dependent |
+
+**Fixed before any run:**
+- Of the forms that hold H2, H5 and H6, the one with fewer crossings at 2 s is chosen.
+- Within 10% of each other, the cheaper on H4 is chosen.
+- If neither form holds H2, the miss is recorded and the change stops at a draft PR, untuned.
+
+### 20.1 Results (2026-12-09, headless Dawn on the M4 Max only)
+
+Source: branch `ste-3691-ee-defer`, the opt-in at `ea0a3fb` (predictions `3ef2f0d`). Headless Dawn on the M4 Max only
+(Apple · metal-3); nothing here is a claim for the M1 or the GTX 1080. All runs under the GPU quiet lock, but ioreg
+showed the GPU 58 to 96% busy from other work throughout, so times carry that load. `pad: 'directional'`, edges
+`'hash'`; each form's arm ran in one session after an `'independent'` arm.
+- `scripts/self-contact-measure.ts --parts cost` (10K hanging cloth),
+- `--parts layers,twist --layers-to 4` (3-layer scene, twist scene),
+- `scripts/self-contact-diagnose.ts --parts repeat` (three times a form) and `--parts fold --fold-to 2` (twice a form).
+
+| # | `'independent'` | `'defer'` | `'align'` | Verdict |
+|---|---|---|---|---|
+| H1 | text, layout and buffer asserted equal to `main`'s (CPU test); gate | — | — | held |
+| H2 | crossings 1 s 38, **2 s 49**, 4 s 64 | 63, **65**, 167 | 77, **83**, 106 | **missed by both**: both worse than 49 |
+| H3 | V1: 42 events, 9 held vertices (this count) | 19 events, 5 vertices | 38 and 48 events, 8 and 12 vertices | missed: `'defer'` ≤ 2, `'align'` ≤ 4 |
+| H4 | 10K 9.542 ms (control 9.568); 3-layer 16.33 ms | 9.267; 14.37 (−12%) | 9.817 (+0.28); 17.11 (+4.7%) | held for both; none dropped |
+| H5 | twist 36 at 12 s, 78 at 18 s | 453, 856 | 24, 174 | missed by both (`'align'` at 18 s); the default itself was 36 > 34 at 12 s here |
+| H6 | repeat: 0 of 3 equal; fold ×2 identical (46 events) | repeat 3 of 3 equal (`22e3e09a…`); fold ×2 identical (107 events) | repeat 0 of 3; fold ×2 **differ** (103, 140 events) | `'defer'` held; `'align'` missed |
+
+Other layers numbers, `'independent'` / `'defer'` / `'align'`:
+- first crossing 0.533 / 0.283 / 0.35 s;
+- rows at 2 s, vertex–triangle and edge–edge: 884 and 1,469 / 1,238 and 364 / 861 and 1,550;
+- mean kinetic energy 1.5 to 2 s: 1.80e-4 / 1.96e-4 / 1.26e-3;
+- fastest particle 1 to 2 s: 1.42 / 1.21 / 2.87 m/s;
+- none dropped;
+- pairs changed (`edgeHeld`, summed to 4 s): `'defer'` 2.68 M, `'align'` 2.22 M.
+
+**Choice rule:** no form holds H2, so none is chosen. Per §20's rule the miss is recorded and nothing was tuned.
+
+What it means:
+- **`'defer'` drops real edge–edge contacts.** The lookup's "v holds an interior row against T" is true far more
+  often than in the V1 events: 2.68 M pairs deferred, and the edge–edge rows at 2 s fall from 1,469 to 364. Its fold
+  trace has 74 events "no row, within pad (not closing at detection)": edges crossing where the deferred row would
+  have been. The vertex–triangle row on the edge's endpoint does not hold the edge's interior. The twist, which an
+  edge–edge sliding motion drives, explodes (453 at 12 s). V1 events fall (42 to 19), as the squeeze reading said,
+  but the losses elsewhere are larger.
+- **`'align'` keeps the rows but adds crossings.** The fold trace's "F5 row right, crossed anyway" (34 and 47
+  events) is new: the forced side is the vertex–triangle row's, and the edge pair crosses on the other. Energy is
+  7× higher, and runs differ even with reads every step: the forced side depends on which of last step's rows the
+  table holds, and that depends on order.
+- **The squeeze is real but not separable this way.** Both forms change V1 (19 and 38 to 48 events), so the rows are
+  coupled as §19.1 read. Removing or turning the edge–edge rows per pair costs more than it saves. A form that only
+  touches the rows that squeeze (the vertex's own fan edges against the same face's edges) was not built: that would
+  be tuning past the miss.
+
+**Not caused by this change: `'directional'` repeats are not bitwise on `main` either.** The 150-step no-read
+repeat (`--parts repeat`) differed every time under `'directional'`:
+- `'independent'` here 3 of 3, by 0.98 to 3.83 mm;
+- `main` at `6c185cc` 2 of 2, by 1.74 and 12.9 mm.
+
+Under `'relative'` (the default, which §16.1 measured), 4 of 5 runs gave §16.1's `1285c236…` on both halves:
+- this branch: 2 of 2 equal in one session; 1 of 1 differing earlier (0.44 mm, `f038a7a3…` against `1285c236…`);
+- `main`: 2 of 2 equal.
+
+The fold trace, which reads back every step, repeated event for event for `'independent'`. §16.1's "bitwise" is
+therefore a 'relative' result that holds most but not all of the time. **Open question**, not measured: what
+order dependence `'directional'` adds, and why reads every step hide it (adaptive storage growing at a different step
+is one reading). `'defer'`'s 3 of 3 suggests it lives in edge–edge rows that coexist with a vertex–triangle row.
+
+**Open question (unchanged, out of scope):** the 1013 handoff, why the vertex–triangle row that should take over an
+edge–edge row at an end holds λ 0.
 ## 21. Why runs with no reads mid-run do not repeat (hypotheses committed 2026-12-09, before measuring)
 
 (§20, the edge-row bake-off, is on #444's branch; this section is numbered past it.) §20.1 found that
