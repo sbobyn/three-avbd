@@ -1,6 +1,6 @@
 # Cloth self-contact between triangles and edges — design proposal, 2026-12-08, STE-3691
 
-Status: proposal for review. Nothing here is built. The owner approved the slice's direction on 2026-12-08: contact
+Status: proposal for review; S1 built 2026-12-08 (§10). The owner approved the slice's direction on 2026-12-08: contact
 between a cloth's triangles and edges, as the next step after vertex spheres. The first implementation slice waits
 for the lead's review of this document.
 
@@ -445,3 +445,19 @@ The §3 design held, with these departures:
   mesh passes run after it.
 
 The predictions of §7, each held or missed, are in the table below (2026-12-08).
+
+| # | Prediction (§7) | 2026-12-08 | Measured |
+|---|---|---|---|
+| P1 | 3-layer, VT only: 0 crossings to 2 s; 1 to 50 by 4 s | **Missed** | First at 0.30 s, 365 at most to 2 s, 366 at 4 s. 329 of the 363 at 2 s are two edges through each other; every crossing's endpoints are 3 mm or more from its triangle. Not the side or the pad (the miss clause), as far as found: EE, which S1 does not hold |
+| P2 | Twist: 0 to 6 s; 10 to 150 at 12 s | **Missed** | 4 at 1.5 s, 523 at 6 s, 1,817 at 12 s (τ 4 mm; the 12.5 mm spheres: 0, then 375) |
+| P3 | S2, 3-layer: 0 through 4 s | — | S2 |
+| P4 | S2, twist: 0 to 12 s | — | S2 |
+| P5 | 10K cloth, VT: +0.10 to +0.25 ms over spheres | **Not measured** | No quiet GPU window in 2 hours of waiting |
+| P6 | 3-layer at rest: VT 3K to 6K rows | **Missed** (fewer) | 1,407 candidates a step at 2 s (rows are a subset); 1,909 manifolds in all, rigid contacts included |
+| P7 | Colours at or under 16, never near 64 | **Missed** for the twist (24); held for the 3-layer (15) and for "never near 64" | |
+| P8 | 100K cloth, VT detection: +1 to +3 ms | **Not measured** | As P5 |
+| P9 | Every pinned hash, fingerprint and fixture unchanged | **Held** on the CPU tests (1,555 pass; `tests/mesh-contact.test.ts` reproduces main's cloth pins with the code present); the GPU gate is pending | |
+
+D4 asked for P1's settle phase to be asserted. It missed, so it is recorded here and not asserted. With edges nine
+times τ, edge–edge rows are the main part of a stack's acceptance, not an addition for wrung cloth; this goes to the
+lead before S2.
