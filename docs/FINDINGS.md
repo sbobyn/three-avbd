@@ -2,6 +2,39 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-09 — The flag-pole page steps at dt 1/240 (four steps a frame), and its test runs it there with the step pin retaken from two steps a frame to four. Every other bound is unchanged and holds, with the ball aimed at the flag's free half. The page stays on `'serial'` (STE-3771, an example and test change approved by Steven; no library default)
+
+Source: branch `ste-3771-flag-test-dt240`, stacked on `ste-3771-flag-aim-free-half` (63945ee, main at `6c185cc`
+merged in). Headless Dawn on the M4 Max only. Nothing here is a claim for the M1 or the GTX 1080.
+
+**Why.** At dt 1/120 with 10 iterations, the flag's solve is short of convergence. Its swing can grow with no ball
+thrown. dt 1/240 settled it in 8 of 8 runs, parallel or serial; more iterations and softer bend rows did not (2026-12-08
+"The flag pole's growing swing"). The test's ball used to reach the pole at 1/240, because it was aimed at the flag's
+centroid, which lies on the pole. The free-half aim (2026-12-08 entry below) removes that.
+
+**What changed.**
+- `examples/flag-pole-scene.ts` `WORLD.dt` is 1/240 (it was 1/120), and the page's caption says so.
+- The test's pin is `world.stepCount === 4 * (SETTLE + AFTER)`, 1,200 steps. It was `2 * (SETTLE + AFTER)`, 600 steps; the
+  old pin is in a dated comment.
+- `clashFallback: 'serial'` stays. Under `'parallel'`, two Worlds built alike are not in the same state at the throw,
+  in 3 of 3 runs, and the test compares them (`scripts/flag-pole-dt.ts` `parallel`, its Q1 missed on that check alone).
+- Revert the page commit (17816d2) to return the page to dt 1/120.
+
+**The test at 1/240** (the gate on 9d1c513, `env -u COLLAPSE_BUILDING pnpm check` exit 0; CPU 1559 of 1559, GPU 1022
+of 1022, 0 skipped):
+
+| Run | attachment error | deepest past resting on the pole | largest stretch (top attachment) |
+| --- | --- | --- | --- |
+| still, ball at the pole, ball wide (at 1/120, in A's gate) | 7.54e-3 m (1.19e-2) | −0.08 cm (0.38) | 4.6% (6.6%); at 1/120 6.3% (10.5%) |
+| ball at the flag (at 1/120, in A's gate) | 7.54e-3 m (1.19e-2) | 0.38 cm (0.72) | 11.1% (9.6%); at 1/120 10.9% (13.6%) |
+| swaying base (at 1/120, in A's gate) | 8.30e-3 m (1.22e-2) | 0.15 cm (0.07) | 7.8% (6.3%); at 1/120 15.8% (18.4%) |
+
+The strain-limit scene test runs the same `WORLD` and passes at 1/240: structural stretch without → with the 2% limit is
+8.7% → 2.9% for the ball and 7.6% → 2.7% for the sway, with no overflow.
+
+**Not measured.** The page's frame time at 1/240 (`scripts/flag-pole-dt.ts` `cost`). Its first run was under a load
+of 34–274, so no row counted. Indicative only: 1.93–2.24 times dt 1/120's. The page was not viewed in a browser.
+
 ## 2026-12-09 — The fold's vertices sit in the face's plane because their own edge–edge rows push them in: against every V1 vertex's vertex–triangle row, the edge–edge rows between its fan edges and that face's edges press back at 0.38 to 2.19 times its force. The two rows disagree on the side. 1013's lost row is detection at an end (D1) (STE-3691, measurement only, the fold's last diagnosis round)
 
 Source: branch `ste-3691-fold-last` from `main` at `d725593`. The predictions were committed first
