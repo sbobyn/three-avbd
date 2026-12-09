@@ -1117,3 +1117,61 @@ against T. The vertex–triangle row already holds that contact.
 Measured against the same fixed metrics as §15: crossings at 2 s (G3, 30 or fewer), the 10K cloth's cost, the twist,
 and determinism. The alternative is to turn such an edge–edge row's side to R's, which keeps the row but needs the
 same lookup. Neither addresses the D1 handoff in part 2.
+
+## 20. Edge–edge rows that defer to, or align with, a vertex–triangle row (design and predictions committed 2026-12-09, before any code)
+
+The lead approved §19.1's proposal (2026-12-09) as an opt-in with byte-identical defaults, run as a bake-off of two
+forms:
+- **`'defer'`**: no edge–edge row between an edge of v and an edge of T while v holds an interior vertex–triangle row
+  against T.
+- **`'align'`**: keep that row, but turn its side to the vertex–triangle row's: the side that pushes v along that
+  row's normal.
+
+The 1013 handoff (§19.1 part 2) is out of scope. **Open question:** why the vertex–triangle row that should take over
+an edge–edge row at an end holds λ 0.
+
+**The lookup.** "v holds an interior vertex–triangle row against T" is read from last step's rows, the ones a step
+starts from: `findMesh(v, t₀, MESH_BIT | T, t₂)` in the warm-start hash table, with the row's weights all above 0.
+The table is filled (`hashInsert`) before the mesh passes run. The triangles T are the (up to two) beside the other
+edge.
+
+Three places were considered for the lookup:
+- **L1 (chosen): in the candidate test, considerEdges.** That pass binds the mesh buffer and four storage buffers.
+  The opt-in adds last step's contacts, last step's manifolds and the hash table: **7 storage buffers**, within 8.
+  - The bind groups follow the contact parity, as meshContacts' do.
+  - The edge→triangles adjacency is a static region of the mesh buffer, two triangle indices an edge (`0xffffffff`
+    for none), appended after the hash region and named by a header word. The triangle records already in the buffer
+    give t₀ and t₂.
+  - considerEdges knows both edges' indices. For each pair past the pad test, it probes up to 8 times: two vertices
+    against two triangles, on each side.
+  - `'defer'`: the pair is not listed.
+  - `'align'`: the pair is listed with a forced side in two spare bits of its candidate word (bit 27 the side, bit
+    28 "forced"), which meshEdgeContact takes over its kept or geometric side.
+  - The side: `sign(cn · n_vt)` when v is on the first edge, its negation when on the second, where cn is the pair's
+    cross normal and n_vt the vertex–triangle row's normal (last step's manifold normal).
+  - A header counter counts the pairs it changed.
+- **L2: in meshContacts**, where findMesh already is. It binds 8 storage buffers and not the mesh buffer, so the
+  adjacency would make 9. Refused.
+- **L3: geometry only** (v's closest point on T interior and within τ, no rows). It needs no new binding, but it
+  cannot give `'align'` the vertex–triangle row's *kept* side; it would give the geometry's, the one that is wrong in
+  §19.1. Refused, so both forms share one lookup.
+
+Defaults: `setMeshContact({ edgeRows })` and `GpuSolver3D.meshEdgeRows`, `'independent'` by default. That compiles,
+binds, writes and dispatches exactly what `main` does (asserted: module text, layout and the mesh buffer's words).
+
+**The bake-off:** `pad: 'directional'` (the opt-in under which §17 to §19 measured), edges `'hash'`. Baselines are the
+same session's `'independent'`.
+
+| # | Prediction | If it misses |
+|---|---|---|
+| H1 | `'independent'` is the default's text, layout and buffer (asserted); the gate unchanged | A bug in the gating |
+| H2 | **Crossings at 2 s on the 3-layer scene: 30 or fewer** (§15's G3; from 49). `'defer'` 5 to 25, `'align'` 10 to 30 | Over 30: recorded, no tuning |
+| H3 | V1 events to 2 s (the diagnose trace; 42 events, 8 vertices): `'defer'` 2 vertices or fewer, `'align'` 4 or fewer | The edge–edge rows were not what held the vertex |
+| H4 | GPU ms a step: 10K hanging cloth within +0.5 ms of `'independent'` (`'directional'`) for both; 3-layer within +10%; none dropped | — |
+| H5 | Twist (`examples/nedo-twist-scene.ts`, τ 4 mm): crossings at 12 s and 18 s within or below the default's spread (34 or fewer at 12 s, 121 or fewer at 18 s, §15 G6); finite | Over: the rows were holding the twist |
+| H6 | Determinism: the 3-layer scene twice to 0.5 s bitwise equal (the diagnose repeat part), and the fold trace twice to 2 s event for event, for both forms | The lookup reads something order-dependent |
+
+**Fixed before any run:**
+- Of the forms that hold H2, H5 and H6, the one with fewer crossings at 2 s is chosen.
+- Within 10% of each other, the cheaper on H4 is chosen.
+- If neither form holds H2, the miss is recorded and the change stops at a draft PR, untuned.
