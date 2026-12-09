@@ -805,3 +805,29 @@ twice, a hash of each run's positions) and `scripts/self-contact-measure.ts --pa
 What it means: the cause was the sort key, as read. In this scene to 0.5 s nothing else in the mesh contact path
 showed a dependence on the order the atomics leave; other scenes and longer runs are not checked. Earlier measurements of edge–edge runs (§12 to §15) each came from one run of a scene that did not
 repeat; their run-to-run spreads stand as measured.
+
+## 17. Why a vertex goes through a face whose row it held (hypotheses committed 2026-12-09, before measuring)
+
+With `pad: 'directional'` (§15) every crossing of the 3-layer scene to 2 s happened through a row held at the step
+it crossed (51: 49 an edge through a face, its vertex–triangle row held; 2 an endpoint pair). The lead asked why:
+strength, side or normal. Diagnosis only: no default, pin or library change.
+
+**What "held" counted.** §13's classifier calls an edge-through-face event held when *either* endpoint of the edge
+had a vertex–triangle row against that face at the crossing step k. So the first question is which endpoint went
+through. Signatures, each event once, read in order (the first that matches):
+
+| # | Hypothesis | Signature (positions at the end of k − 1 and k; the rows step k used) |
+|---|---|---|
+| V4 | **The other endpoint.** The endpoint with the row stayed on its side; the edge's other endpoint, with no row against the face, went through | The endpoint whose side of the face's plane changed in step k (by the unoriented face normal; inside the face's extent) has no row against the face at k |
+| V2 | **Side.** The row of the endpoint that went through pointed through already | That endpoint's row at k has `n · (p − q) < 0` at the end of k − 1 (q its closest point on the face), with \|p − q\| over τ / 2 |
+| V3 | **Normal.** The row is a boundary row: its normal `d / |d|` lies off the face normal, so it holds the vertex off the edge while the vertex passes the face's plane | That endpoint's row at k has a barycentric weight ≤ 1e-6 (its closest point on the face's boundary) |
+| V1 | **Strength.** A right-side face row held, and the vertex went through it anyway | Otherwise: the row interior and pointing right. Recorded: its λ and penalty at k, the depth at k (`n · (p − q) − τ`), the vertex's approach in step k |
+
+Also recorded for each: the face's mesh against the vertex's (the same sheet or another), the step, the row's
+side bit. If V1 dominates, the next question is the penalty ramp against the approach speed (`pen` against `PENALTY_MAX`,
+the iterations); if V4, the edge's other endpoint is a detection miss the "held" count hid; if V2 or V3, the row's
+geometry.
+
+Predicted (stated before measuring, from the fold's shape — sheets piled at a hem, vertices near faces' edges):
+V4 and V3 together are most of the 49; V2 a few; V1 the rest. Measured: `scripts/self-contact-diagnose.ts --parts
+fold --fold-to 2 --pad directional`, its new vertex–face breakdown; and the same with `'relative'` for its 12.
