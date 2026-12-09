@@ -30,7 +30,7 @@
 // - Start at rest: WORLD.startAtRest 'rigid' (a cloth falls the same either way; docs/API.md "Start at rest").
 
 import * as THREE from 'three/webgpu';
-import type { Body, Cloth, World } from '../src/lib/index.ts';
+import type { Body, Cloth, World } from 'three-avbd';
 import { BENCH_MESHES, clothGrid } from './nedo-web-sim-meshes.ts';
 
 type Vec3 = [number, number, number];

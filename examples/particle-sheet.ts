@@ -5,7 +5,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ParticleMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, ParticleMesh, recommendedLimits, World } from 'three-avbd';
 import { buildParticleSheet, SHEET, WORLD } from './particle-sheet-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

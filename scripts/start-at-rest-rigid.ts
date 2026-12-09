@@ -113,7 +113,8 @@ type ArmName = 'on' | 'support' | 'off';
 const ARMS: ArmName[] = ['on', 'support', 'off'];
 
 async function world(arm: ArmName, extra: Partial<WorldOptions> = {}): Promise<World> {
-  const w = await World.create({ device: gpu, maxBodies: 128, sleep: false, dt: DT, iterations: 10, gravity: [0, -G, 0], clashFallback: 'serial', ...(arm === 'support' ? { startAtRestMovingSupport: true } : {}), ...extra });
+  // 2026-12-08 (STE-3773, moving support default): the arms without the option pass false, as their recorded figures had it
+  const w = await World.create({ device: gpu, maxBodies: 128, sleep: false, dt: DT, iterations: 10, gravity: [0, -G, 0], clashFallback: 'serial', startAtRestMovingSupport: arm === 'support', ...extra });
   if (arm === 'off') w.solver.params.startAtRest = false;
   return w;
 }
@@ -236,7 +237,8 @@ if (part === 'wrong') {
 if (part === 'riders') {
   const RDT = 1 / 30;
   const drives: [string, (k: number) => number][] = [['sine (reverses at step 47)', (k) => -4 + Math.sin(k / 30)], ['gentle (from rest)', (k) => -3 - Math.cos(k / 30)]];
-  const RARMS: [string, Partial<WorldOptions>][] = [['on', {}], ['rigid', { startAtRest: 'rigid' }], ['support', { startAtRestMovingSupport: true }], ['rigid + support', { startAtRest: 'rigid', startAtRestMovingSupport: true }], ['off', { startAtRest: false }]];
+  // 2026-12-08 (STE-3773, moving support default): the arms without the option pass false, as their recorded figures had it
+  const RARMS: [string, Partial<WorldOptions>][] = [['on', { startAtRestMovingSupport: false }], ['rigid', { startAtRest: 'rigid', startAtRestMovingSupport: false }], ['support', { startAtRestMovingSupport: true }], ['rigid + support', { startAtRest: 'rigid', startAtRestMovingSupport: true }], ['off', { startAtRest: false }]];
   for (const [dname, traj] of drives) for (const iterations of [10, 40]) {
     const cells: string[] = [];
     let first: Uint8Array | null = null;

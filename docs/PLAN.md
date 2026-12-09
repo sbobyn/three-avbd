@@ -10,6 +10,9 @@ World colliders (static triangle meshes, heightfields, compounds, continuous col
 STE-3342, STE-3341, STE-3331): design proposal of 2026-12-03, awaiting approval, in
 [WORLD_COLLIDERS_DESIGN](WORLD_COLLIDERS_DESIGN.md).
 
+Physics materials (a `PhysicsMaterial` contract, presets with calibration tests, material-driven cooking; part of
+STE-3770): design proposal of 2026-12-08, awaiting decisions, in [MATERIALS_DESIGN](MATERIALS_DESIGN.md).
+
 | Stage | State |
 |---|---|
 | 0 Scaffold | done 2026-09-23 |

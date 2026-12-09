@@ -5,7 +5,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ParticleMesh, recommendedLimits, type Vec3, World } from '../src/lib/index.ts';
+import { BodyMesh, ParticleMesh, recommendedLimits, type Vec3, World } from 'three-avbd';
 import { buildFlagPole, WORLD } from './flag-pole-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

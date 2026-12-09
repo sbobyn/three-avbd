@@ -1,5 +1,6 @@
-// Run: node --experimental-transform-types examples/static-projectile.ts
-import { StaticQueryScene, boxMesh, type Vec3 } from '../src/lib/queries.ts';
+// Run in this repository: node --experimental-transform-types --import ./scripts/use-source.ts examples/static-projectile.ts
+// (--import resolves 'three-avbd/queries' to src/lib; a project with three-avbd installed needs only the first flag.)
+import { StaticQueryScene, boxMesh, type Vec3 } from 'three-avbd/queries';
 const scene = new StaticQueryScene();
 scene.addMesh({ ...boxMesh([.02, 4, 4]), position: [5, 1, 0] });
 scene.addMesh({ ...boxMesh([.02, 4, 3]), position: [5, 1, 2], rotation: [0, Math.sin(Math.PI / 8), 0, Math.cos(Math.PI / 8)] });

@@ -14,7 +14,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ClothMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, ClothMesh, recommendedLimits, World } from 'three-avbd';
 import { buildNedoSheets, COUNTS, DURATION, type NedoSheets, SPACING, sphereAngleAt, START, TIMELINE, turnSpheres, worldOptions } from './nedo-sheets-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

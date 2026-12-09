@@ -13,7 +13,7 @@
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ClothMesh, recommendedLimits, TetMesh, World, type WorldOptions } from '../src/lib/index.ts';
+import { BodyMesh, ClothMesh, recommendedLimits, TetMesh, World, type WorldOptions } from 'three-avbd';
 import * as ball from './nedo-web-sim-ball-scene.ts';
 import * as cloth from './nedo-web-sim-cloth-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';

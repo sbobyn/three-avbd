@@ -7,7 +7,7 @@
 // three-avbd/advanced).
 
 import * as THREE from 'three/webgpu';
-import type { Cloth, Vec3, World } from '../src/lib/index.ts';
+import type { Cloth, Vec3, World } from 'three-avbd';
 
 /** One flag: nx × ny particles over width × height (m), the hoist (i = 0) against its pole. */
 export const FLAG = { nx: 16, ny: 11, width: 0.9, height: 0.6 } as const;

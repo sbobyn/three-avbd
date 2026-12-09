@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Scene file · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Scene file</h1>
+      <p>Load a scene file (a scene spec as JSON) with <code>World.load</code> and run it. Start from a sample, edit
+      its JSON, paste it back or open your own file; <strong>Save</strong> writes the running World back out with
+      <code>world.describe()</code>. Boxes, spheres, capsules, hulls, compounds and particles are drawn; meshes and
+      heightfields need asset files this page does not take. <strong>Not yet checked in a browser.</strong></p>
+      <div class="row"><label for="sample">Sample</label>
+        <select id="sample" disabled><option value="pyramid">Pyramid and ball</option><option value="joints">Chain and hinged door</option></select></div>
+      <div class="row"><label for="file">Open a file</label><input type="file" id="file" accept=".json,application/json" disabled /></div>
+      <div class="row"><textarea id="json" rows="6" spellcheck="false" aria-label="Scene file JSON" style="width:100%;font:12px/1.35 ui-monospace,monospace"></textarea></div>
+      <div class="row"><button type="button" id="load" disabled>Load the JSON above</button>
+        <button type="button" id="pause" disabled>Pause</button>
+        <button type="button" id="save" disabled>Save</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/scene-file.ts">Source</a>
+        · <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/USER_GUIDE.md#make-your-own-scene-file">Make your own</a></p>
+    </aside>
+    <script type="module" src="./scene-file.ts"></script>
+  </body>
+</html>

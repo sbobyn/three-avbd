@@ -85,12 +85,12 @@ async function scenario(options: object, worldOptions: object = {}, storage = 8)
   return { log, pipelines, cloth, state };
 }
 
-// tests/self-collision.test.ts's pins (the default World's, and its opt-outs'), copied unchanged
-const MAIN = '0f72eeea71c9c5a452473de1578fe34bc16f664e5c886b78201191138377cdad';
+// tests/self-collision.test.ts's pins (the default World's, and its opt-outs'), copied unchanged from main at e67df48
+const MAIN = '94967ccad8f06baca23b3930b783070ae127e4aadadbdb770e943411c69f7b68';
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
-const DEFAULT = '9fb0f00cc91a2e6b4f42b33764a0ec05656e6f1efe33d68d51edc47f7db820ca';
+const DEFAULT = '0a1af8aa919ba95f151b92ba76e05b25505594fce881a6605a68afcc88dbaf54';
 const HOLD = { contactOverflowGuard: 'hold' } as const;
-const REWIND = '88828f93f64f2bc0376121b2443a33c6aca0d91840aaafc1640ba5cc2decb468';
+const REWIND = '2eb1356bc209470d3a97331280483db3218c1b4b3106b9ac93b2771d51593669';
 
 const MESH_MARKS = ['addMeshContact', 'dualMesh', 'meshCandidates', 'meshContacts', 'MESH_BIT'];
 
