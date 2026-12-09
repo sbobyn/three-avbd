@@ -3696,6 +3696,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.sleepStage) throw new Error('GpuSolver3D: mesh contact is refused with sleep (its kernels read two endpoints a manifold)');
     if (this.collisionBackend) throw new Error('GpuSolver3D: mesh contact needs the built-in collision (no backend)');
     if (this.sensorProof || this.nativeSensors) throw new Error('GpuSolver3D: mesh contact is refused with sensors');
+    if (this.collision.ccd || (this.params.ccdMinSpeed ?? 0) > 0) throw new Error('GpuSolver3D: mesh contact is refused with CCD (ccdMinSpeed): an impact and a mesh contact share key bit 30');
     if (this.solve.custom || this.collision.customContacts) throw new Error('GpuSolver3D: mesh contact needs the built-in solve and contacts modules');
     if (this.particleBase + this.particleCapacity > 2 ** 24) throw new RangeError('setMeshContact: body slots past 2^24 (a mesh contact holds two corners as f32)');
     const perVertex = options.candidatesPerVertex ?? 8;
@@ -4303,6 +4304,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (!(typeof v === 'number' && v >= 0 && Number.isFinite(Math.fround(v)))) throw new RangeError(`ccdMinSpeed is a finite speed of at least 0 (m/s), not ${v}`);
     if (v === 0) return 0;
     if (this.collisionBackend) throw new Error('ccdMinSpeed: CCD is for the built-in collision shaders, not a collision backend (SDF)');
+    // An impact's key bit (CCD_IMPACT_BIT) is a mesh contact's (MESH_BIT): the solve would take a one-point impact for a mesh row
+    if (this.meshContact) throw new Error('ccdMinSpeed: CCD is refused with mesh contact (setMeshContact): an impact and a mesh contact share key bit 30');
     // c0 = (gap + margin) / (1 − α) for an open contact (wgsl-ccd.ts)
     if (!(this.params.alpha <= 0.999)) throw new RangeError(`ccdMinSpeed needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     this.collision.useCcd();
@@ -5484,7 +5487,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         out.push({
           a: mu[o],
           b: mu[o + 1],
-          feature: (key & ~(STICK_BIT | SDF_ROLLING_BIT | ((this.sensorProof || this.nativeSensors) && !this.collisionBackend ? STANDARD_SENSOR_BIT : 0) | (this.collisionBackend ? 0 : CCD_IMPACT_BIT))) >>> 0,
+          feature: (key & ~(STICK_BIT | SDF_ROLLING_BIT | ((this.sensorProof || this.nativeSensors) && !this.collisionBackend ? STANDARD_SENSOR_BIT : 0) | (this.collisionBackend || this.meshContact ? 0 : CCD_IMPACT_BIT))) >>> 0,
           stick: (key & STICK_BIT) !== 0,
           rolling: (key & SDF_ROLLING_BIT) !== 0,
           rA: [...cf.subarray(k + K_RA, k + K_RA + 3)],

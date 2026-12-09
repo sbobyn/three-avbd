@@ -203,3 +203,19 @@ test('refusals: spheres and triangles on one set, either way; a set without tria
   assert.throws(() => asleep.addCloth(g, { selfContact: 'triangles' }), /sleep/);
   asleep.destroy();
 });
+
+test('refusals: CCD and mesh contact, either way (an impact and a mesh contact share key bit 30)', async () => {
+  const g = new THREE.PlaneGeometry(1, 1, 3, 3);
+  const world = await World.create({ device: loggingDevice().device, maxBodies: 4, maxParticles: 128 });
+  world.addCloth(g, { selfContact: 'triangles' });
+  world.ccd = true;
+  assert.throws(() => world.step(), /CCD is refused with mesh contact/);
+  world.ccd = null;
+  world.step();
+  world.destroy();
+  const fast = await World.create({ device: loggingDevice().device, maxBodies: 4, maxParticles: 128, ccd: true });
+  assert.throws(() => fast.addCloth(g, { selfContact: 'triangles' }), /mesh contact is refused with CCD/);
+  fast.step();
+  assert.throws(() => fast.addCloth(g, { selfContact: 'triangles' }), /mesh contact is refused with CCD/);
+  fast.destroy();
+});
