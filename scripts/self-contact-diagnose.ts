@@ -8,7 +8,7 @@
 //            timestamps (meshTravel, meshCandidates and the six edge–edge passes), `--repeats` times, p50 each. With
 //            the longest edge, the hash cell and, on the CPU from the same positions, the edges each edge tests.
 //   repeat   the 3-layer scene (scripts/self-contact-measure.ts's) twice to 0.5 s: whether two runs of one mode give
-//            bitwise equal positions.
+//            bitwise equal positions, and a hash of each run's positions to compare builds.
 //   fold     the 3-layer scene stepped one step at a time to `--fold-to` s (default 0.5), reading every position and
 //            mesh contact row after each step. For each edge through a triangle new at step k: the edge pair (the
 //            edge and an edge of that triangle sharing no particle) that crosses mutually, taken at the end of k − 1
@@ -19,6 +19,7 @@
 //
 // Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--json <file>]
 
+import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import * as THREE from 'three/webgpu';
@@ -429,7 +430,9 @@ try {
         diff = Math.max(diff, d);
         if (d > 0) differing++;
       }
-      result[config] = { steps: 150, maxDiffM: diff, differingCoords: differing, of: runs[0].length };
+      // A hash of each run's positions, to compare builds (§16 H2)
+      const sha = runs.map((p) => createHash('sha256').update(new Uint8Array(p.buffer, p.byteOffset, p.byteLength)).digest('hex').slice(0, 16));
+      result[config] = { steps: 150, maxDiffM: diff, differingCoords: differing, of: runs[0].length, sha };
       console.log(`repeat ${config}: ${JSON.stringify(result[config])}`);
     }
     out.repeat = result;
