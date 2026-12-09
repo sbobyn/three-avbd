@@ -23,26 +23,30 @@
 //           face).
 //   twist   examples/nedo-twist-scene.ts in mesh mode (no spheres; τ 4 mm), for each `--edges`: crossings every 0.5 s
 //           to 18 s, the waist at 6 and 12 s, finite, overflow, colours, GPU ms a step.
+// `--pad` (default 'relative'): the candidate tests' pad for every mesh arm (§15).
 // The GPU quiet lock: `--lock <file>` takes it here (scripts/nedo-web-sim-timing.ts takeQuietLock, which also waits for
 // every other GPU process); or run the script under a wrapper that holds it, without `--lock`.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts [--lock <file>] [--parts cost,big,layers,classify,twist] [--edges off,hash] [--runs 3] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-measure.ts [--lock <file>] [--parts cost,big,layers,classify,twist] [--edges off,hash] [--pad relative|directional] [--runs 3] [--json <file>]
 
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import * as THREE from 'three/webgpu';
 import { create, globals } from 'webgpu';
 import type { MeshEdgeMode } from '../src/avbd3d/gpu/mesh-contact-stage.ts';
-import { MESH_BIT, MESH_EDGE_BIT } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
+import { MESH_BIT, MESH_EDGE_BIT, type MeshPad } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
 import type { Cloth, World } from '../src/lib/index.ts';
 import { quantile, takeQuietLock } from './nedo-web-sim-timing.ts';
 
 Object.assign(globalThis, globals);
-const { values } = parseArgs({ options: { lock: { type: 'string' }, parts: { type: 'string', default: 'cost,big,layers,classify,twist' }, edges: { type: 'string', default: 'off,hash' }, runs: { type: 'string', default: '3' }, json: { type: 'string' } } });
+const { values } = parseArgs({ options: { lock: { type: 'string' }, parts: { type: 'string', default: 'cost,big,layers,classify,twist' }, edges: { type: 'string', default: 'off,hash' }, pad: { type: 'string', default: 'relative' }, runs: { type: 'string', default: '3' }, json: { type: 'string' } } });
 const parts = new Set(values.parts!.split(','));
 const modes = values.edges!.split(',') as MeshEdgeMode[];
 for (const m of modes) if (!['hash', 'off'].includes(m)) throw new Error(`--edges: hash or off, not ${m}`);
 const runs = Number(values.runs);
+/** The candidate tests' pad for every mesh arm (docs/SELF_CONTACT_DESIGN.md §15). */
+const pad = values.pad as MeshPad;
+if (!['relative', 'directional'].includes(pad)) throw new Error(`--pad: relative or directional, not ${pad}`);
 const release = values.lock ? await takeQuietLock(values.lock, 'self-contact-measure.ts') : () => {};
 
 const gpu = create([]);
@@ -129,6 +133,7 @@ function crossingsOf(cloths: Cloth[]): number {
 async function layerScene(selfThickness: number | null, mode: MeshEdgeMode = 'off') {
   const world = await Worlds.create({ device, maxBodies: 3, maxParticles: 3 * 31 * 31, dt: sheets.WORLD.dt, iterations: sheets.WORLD.iterations, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1, storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 8, contacts: 16 } } });
   world.solver.meshEdgeMode = mode;
+  world.solver.meshPad = pad;
   world.addBox({ size: [4, sheets.GROUND.thickness, 4], position: [0, -sheets.GROUND.thickness / 2, 0], fixed: true, friction: sheets.GROUND.friction });
   const sphere = world.addSphere({ radius: sheets.SPHERE.radius, position: [0, sheets.SPHERE.radius, 0], fixed: true, friction: sheets.SPHERE.friction })!;
   const g = new THREE.PlaneGeometry(1.1, 1.1, 30, 30);
@@ -207,6 +212,7 @@ try {
       for (let r = 0; r <= runs; r++) {
         const world = await Worlds.create({ device, ...nws.worldOptions() });
         world.solver.meshEdgeMode = mode;
+        world.solver.meshPad = pad;
         world.addBox({ size: nws.GROUND.size, position: [0, -nws.GROUND.size[1] / 2, 0], fixed: true, friction: nws.GROUND.friction });
         const cloth = world.addCloth(nws.geometry(), { weld: 0, density: nws.THEIRS.density, stretch: nws.CALIBRATED.stretch, bending: nws.CALIBRATED.bending, friction: nws.THEIRS.friction, pins: nws.THEIRS.pins, ...arm })!;
         cloth.set.damping = nws.THEIRS.dampingRate;
@@ -234,6 +240,7 @@ try {
         // 102 MB) leaves no room under the 128 MiB binding for the mesh pool
         const world = await Worlds.create({ device, maxBodies: 2, maxParticles: n * n, dt: 1 / 300, iterations: 5, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1, storage: { growth: 'adaptive', perBody: { pairs: 4, manifolds: 4, contacts: 4 } } });
         world.solver.meshEdgeMode = mode;
+        world.solver.meshPad = pad;
         const g = new THREE.PlaneGeometry(2, 2, n - 1, n - 1);
         const cloth = world.addCloth(g, { matrix: new THREE.Matrix4().makeTranslation(0, 1.5, 0), weld: 0, density: 0.2, stretch: 50, bending: 1e-5, thickness: 0.002, pins: [0, n - 1], ...(name !== 'off' ? { selfContact: 'triangles' as const, selfThickness: 0.004 } : {}) })!;
         const ms = await gpuFrames(world, 10, 300, 5);
@@ -323,6 +330,7 @@ try {
     for (const mode of modes) {
       const world = await Worlds.create({ device, ...twist.worldOptions(1) });
       world.solver.meshEdgeMode = mode;
+      world.solver.meshPad = pad;
       const scene = twist.buildNedoTwist(world, 1, { selfCollision: false });
       const cloth = scene.sheets[0];
       world.setSelfContact(cloth.set, { thickness: 0.004 });

@@ -16,8 +16,10 @@
 //            steps k − 1 to k + 2, classified by §13's signatures F1 to F5.
 //   twist    the same classification for examples/nedo-twist-scene.ts (self-contact τ 4 mm), stepped to 6 s and then
 //            traced from 6 s to `--twist-to` s (default 12.5).
+// `--pad` (default 'relative'): the candidate tests' pad (§15). The fold and twist tallies also split the events into
+// those no row held at the step they crossed and those a row held (found, crossed anyway: §15 G8).
 //
-// Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--pad relative|directional] [--json <file>]
 
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -25,13 +27,16 @@ import { parseArgs } from 'node:util';
 import * as THREE from 'three/webgpu';
 import { create, globals } from 'webgpu';
 import { WORKGROUP_SIZE } from '../src/core/gpu-layout.ts';
-import { H_EDGE_MAX, H_TAU_MAX, H_TRAVEL, MESH_BIT, MESH_EDGE_BIT, MESH_HEADER_WORDS, MESH_SIDE_BIT } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
+import { type MeshPad, H_EDGE_MAX, H_TAU_MAX, H_TRAVEL, MESH_BIT, MESH_EDGE_BIT, MESH_HEADER_WORDS, MESH_SIDE_BIT } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
 import type { Cloth, World } from '../src/lib/index.ts';
 import { quantile } from './nedo-web-sim-timing.ts';
 
 Object.assign(globalThis, globals);
-const { values } = parseArgs({ options: { parts: { type: 'string', default: 'passes,repeat,fold,twist' }, repeats: { type: 'string', default: '200' }, 'fold-to': { type: 'string', default: '0.5' }, 'twist-to': { type: 'string', default: '12.5' }, json: { type: 'string' } } });
+const { values } = parseArgs({ options: { parts: { type: 'string', default: 'passes,repeat,fold,twist' }, repeats: { type: 'string', default: '200' }, 'fold-to': { type: 'string', default: '0.5' }, 'twist-to': { type: 'string', default: '12.5' }, pad: { type: 'string', default: 'relative' }, json: { type: 'string' } } });
 const parts = new Set(values.parts!.split(','));
+/** The candidate tests' pad (docs/SELF_CONTACT_DESIGN.md §15). */
+const pad = values.pad as MeshPad;
+if (!['relative', 'directional'].includes(pad)) throw new Error(`--pad: relative or directional, not ${pad}`);
 
 const gpu = create([]);
 const adapter = (await gpu.requestAdapter())!;
@@ -136,6 +141,7 @@ function crossingList(p: Float64Array, edges: number[], tris: number[]): [number
 async function layerScene(config: 'hash' | 'off' | 'none' = 'hash') {
   const world = await Worlds.create({ device, maxBodies: 3, maxParticles: 3 * 31 * 31, dt: sheets.WORLD.dt, iterations: sheets.WORLD.iterations, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1, storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 8, contacts: 16 } } });
   world.solver.meshEdgeMode = config === 'off' ? 'off' : 'hash';
+  world.solver.meshPad = pad;
   world.addBox({ size: [4, sheets.GROUND.thickness, 4], position: [0, -sheets.GROUND.thickness / 2, 0], fixed: true, friction: sheets.GROUND.friction });
   world.addSphere({ radius: sheets.SPHERE.radius, position: [0, sheets.SPHERE.radius, 0], fixed: true, friction: sheets.SPHERE.friction });
   const g = new THREE.PlaneGeometry(1.1, 1.1, 30, 30);
@@ -216,6 +222,8 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
   const frames = new Map<number, Frame>();
   const events: Record<string, unknown>[] = [];
   const tally: Record<string, number> = {};
+  // §15 G8: no row held at the crossing step, against a row held
+  const split = { missed: 0, held: 0 };
   // Each edge pair (or vertex–face) once: a mutual pair is up to four edge-through-triangle events
   const seen = new Set<string>();
   const record = async () => {
@@ -260,11 +268,13 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
       if (beside.some((b) => f1.crossings.has(`${ekey(...f)}#${[...b].sort((x, y) => x - y).join(',')}`))) { partner = f; break; }
     }
     let sig: string;
+    let found = false;
     const detail: Record<string, unknown> = { step: k, t: r3(k * dt), edge: e, tri };
     if (!partner) {
       // A vertex through a face (a fan), not two edges through each other: VT's case
       const vtHeld = e.some((v) => f1.vt.has(`${v}|${[...tri].sort((x, y) => x - y).join(',')}`));
       sig = vtHeld ? 'VT row held, crossed' : 'VT no row';
+      found = vtHeld;
       detail.kind = 'vertex-face';
     } else {
       const f = partner;
@@ -308,19 +318,22 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
           const held = [A0, A1].some((v) => (topo.trisOfEdge.get(ekey(B0, B1)) ?? []).some((b) => f1.vt.has(`${v}|${[...b].sort((x, y) => x - y).join(',')}`)))
             || [B0, B1].some((v) => (topo.trisOfEdge.get(ekey(A0, A1)) ?? []).some((b) => f1.vt.has(`${v}|${[...b].sort((x, y) => x - y).join(',')}`)));
           sig = held ? 'F2 endpoint, VT held' : 'F2 endpoint, no VT';
+          found = held;
         } else if (g0.dist - tau > g0.pad) sig = 'F1 pad miss';
         else sig = 'no row, within pad (not closing at detection)';
         if (later) sig += later && dot(later.n, g1.d) > 0 ? ' + F4 found crossed' : ' + found later';
       } else if (dot(row.n, g0.d) < 0 && g0.dist > 0.5 * tau) sig = g0.dist > tau ? 'F3 side flipped (row points through)' : 'F3? row points through, within τ';
       else sig = 'F5 row right, crossed anyway';
+      if (row) found = true;
     }
     const once = partner ? pkey(ekey(...e), ekey(...partner)) : `${ekey(...e)}#${tri.join(',')}`;
     if (seen.has(once)) return;
     seen.add(once);
     tally[sig] = (tally[sig] ?? 0) + 1;
+    split[found ? 'held' : 'missed']++;
     if (events.length < 400) events.push({ sig, ...detail });
   }
-  return { tally, events };
+  return { tally, split, events };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -329,6 +342,7 @@ try {
   if (parts.has('passes')) {
     const world = await Worlds.create({ device, ...nws.worldOptions() });
     world.solver.meshEdgeMode = 'hash';
+    world.solver.meshPad = pad;
     world.addBox({ size: nws.GROUND.size, position: [0, -nws.GROUND.size[1] / 2, 0], fixed: true, friction: nws.GROUND.friction });
     const cloth = world.addCloth(nws.geometry(), { weld: 0, density: nws.THEIRS.density, stretch: nws.CALIBRATED.stretch, bending: nws.CALIBRATED.bending, friction: nws.THEIRS.friction, pins: nws.THEIRS.pins, ...nws.ARMS.off, selfContact: 'triangles', selfThickness: 0.004 })!;
     cloth.set.damping = nws.THEIRS.dampingRate;
@@ -443,7 +457,7 @@ try {
     const to = Math.round(Number(values['fold-to']) / dt);
     const result = await trace(world, cloths, dt, tau, 1, to);
     out.fold = result;
-    console.log(`fold tally to ${values['fold-to']} s: ${JSON.stringify(result.tally)}`);
+    console.log(`fold tally to ${values['fold-to']} s: ${JSON.stringify(result.tally)}; ${JSON.stringify(result.split)}`);
     for (const ev of result.events.slice(0, 12)) console.log(`  ${JSON.stringify(ev)}`);
     world.destroy();
   }
@@ -451,13 +465,14 @@ try {
   if (parts.has('twist')) {
     const world = await Worlds.create({ device, ...twist.worldOptions(1) });
     world.solver.meshEdgeMode = 'hash';
+    world.solver.meshPad = pad;
     const scene = twist.buildNedoTwist(world, 1, { selfCollision: false });
     const cloth = scene.sheets[0];
     world.setSelfContact(cloth.set, { thickness: 0.004 });
     const dt = twist.WORLD.dt;
     const result = await trace(world, [cloth], dt, 0.004, Math.round(6 / dt), Math.round(Number(values['twist-to']) / dt), (k) => scene.frame(k * dt));
     out.twist = result;
-    console.log(`twist tally 6 to ${values['twist-to']} s: ${JSON.stringify(result.tally)}`);
+    console.log(`twist tally 6 to ${values['twist-to']} s: ${JSON.stringify(result.tally)}; ${JSON.stringify(result.split)}`);
     for (const ev of result.events.slice(0, 12)) console.log(`  ${JSON.stringify(ev)}`);
     world.destroy();
   }
