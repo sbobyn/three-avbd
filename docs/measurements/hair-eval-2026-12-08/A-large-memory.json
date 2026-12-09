@@ -1,0 +1,27 @@
+{
+  "arm": "A",
+  "size": "large",
+  "mode": "memory",
+  "tune": {
+    "bend": 1,
+    "shear": 1,
+    "lateral": 1,
+    "volume": 1
+  },
+  "restStart": "rigid",
+  "margin": "0.25",
+  "damping": 0,
+  "date": "2026-12-09",
+  "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "params": {
+    "curves": 5000,
+    "particles": 125000,
+    "bendScale": 1,
+    "shearScale": 1
+  },
+  "M2": {
+    "gpuBytes": 492930228,
+    "drawBytes": 720000,
+    "totalBytes": 493650228
+  }
+}

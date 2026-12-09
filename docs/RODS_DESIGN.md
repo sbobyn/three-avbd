@@ -492,3 +492,137 @@ depth:
 - The patent notice (§8.1) is for the owner. Until then arm B is a measurement script only.
 - Drawing (children or bundle strands in a vertex shader) is not built or timed. Only the data each needs is
   counted.
+
+### 8.8 Results (2026-12-08)
+
+Source: branch `ste-3657-hair-eval`, stacked on the rod element (`ste-3657-rod-element`, PR #417) with this plan
+(PR #412) merged in. Script `scripts/hair-eval.ts`; every run's JSON in `docs/measurements/hair-eval-2026-12-08/`.
+Headless Dawn on the **M4 Max only**. Nothing here is a claim for the M1 or the GTX 1080. Arm B is a measurement
+script only (§8.7). H was not measured: the rule did not reach it (below).
+
+**Outcome under §8.6: neither arm passes the gates, so nothing is recommended (rule 4).** Both fail G1 (M3) on
+every try. They stay finite with unit quaternions, but no try keeps stretch within 2% or settles below 0.05 m/s
+after the final hold. What failed, and why, is below; so are the quality numbers, which do not score here.
+
+#### Deviations from §8.3, held equal between the arms
+
+Two World settings that §8.3 left unset turned out to decide metrics, whatever the arm. Both were found on the
+first tries and then held fixed for both arms. Of the runs that show them, A at shear ×1e-5 is kept as JSON
+(`…-default-margin.json`); the others are quoted from the script's printed output.
+- **Rest start: `startAtRest: 'rigid'`.** The World default starts any particle slower than 0.1 m/s from where it
+  was. That holds released hair up: arm B's first try sagged 0.006 mm in 3 s; with `'rigid'`, 0.23 mm.
+- **Particle contact margin: `particleMarginFraction: 0.25`.** At the default, a particle–body contact rests the
+  method's 1 cm `COLLISION_MARGIN` deep. Every resting vertex then reads about 10 mm against G3's 3 mm in both arms.
+  This was confirmed with plain strands, no rods, at 100 and 2,000 guides: 9.9 mm in each. With 0.25 a contact rests
+  at most 0.75 mm deep.
+
+#### Results at the frozen parameters (every scale 1: the §8.3 starting material; JSON dates are UTC)
+
+| Metric | A, 2,000 guides | B, 8 × 24 columns | Better by the rule |
+|---|---|---|---|
+| G1 / M3 (36,000 steps): finite, ‖q‖ error | yes, 1.5e-7 | yes, 1.5e-7 | |
+| M3 largest stretch (≤ 2%) | 6.2% **fail** | 9.9% **fail** | |
+| M3 fastest after the last 4 s hold (< 0.05 m/s) | 0.44 m/s **fail** | 0.39 m/s **fail** | |
+| G2 / M1 ms a step, V = 20,000 (≤ 4.0 median, ≤ 8.3 p95) | 2.97 median, 3.30 p95: pass | not measured (below) | |
+| G3 / M6 sim-vertex p99 depth (≤ 3 mm) | 0.72 mm: pass | 2.82 mm: pass | |
+| M2 GPU bytes + drawing data | 207.7 MB + 0.72 MB = 208.4 MB | 40.2 MB + 644 B = 40.2 MB | **B** (5.2× less) |
+| M4 naive sag at 3 s: mean (max), tip drop | 0.00005 mm (0.006), 0 | 0.23 mm (0.40), 0.16 mm | tie (< 1 mm apart) |
+| M4 settled start: creep in 3 s, mean (max) | 0.00004 mm (0.006) | 0.23 mm (0.40) | |
+| M5 drift at 10 s against 3 s, drawn RMS (max) | 98.7 mm (296), 32.9% of L | 35.0 mm (79), 11.7% of L | **B** |
+| M5 sim-vertex RMS (max) | 97.0 mm (306) | 39.8 mm (85) | |
+| M6 drawn p99 (max) | 0 (23.1 mm) | 0 (3.6 mm) | tie |
+| M7 layer inversions at 5 s, at 10 s | 19.3%, 26.8% | 0.15%, 0.01% | **B** |
+| M7 inverted tets at 5 s, at 10 s (of 30,912) | – | 3,130, 3,195 | |
+| M8 tries (cap 10) | 3, none passing | 3, none passing | |
+
+Large sizes, M2 only:
+- A at 5,000 guides (125,000 particles): 493.7 MB.
+- B at 16 × 48 columns (19,200 particles, 69,168 lateral rows, 135,360 tets): 158.3 MB.
+
+A's one M1 run at 5,000 guides was disturbed by another worker's bench. Its run medians spread from 11 to 66 ms, so it
+is set aside. M1 at the large sizes was not measured.
+
+#### Why the gates failed
+
+- **At the physical shear stiffness the frames lock the positions.** k̃_ss = n·3.8 N gives each particle a
+  stretch-shear stiffness k_ss/l² of about 3,000 N/m. Its inertia m/h² is about 0.09 N/m. Each iteration therefore
+  moves a particle only a tiny fraction of the way gravity asks. The hair neither sags (M4 ≈ 0 in A) nor returns
+  after the shake: A's style drift is 99 mm RMS, and it is not the hair recovering slowly. This is §FINDINGS'
+  10-iteration convergence finding at its extreme. With shear ×1e-3 the hair moves (A sags 29 mm, B 10 mm), but
+  M3's stretch gets worse (A 19%, B 9.3%).
+- **Stretch runs along the whole strand, not only at the pinned root.** B's largest stretch is at segments 4 to 9
+  (9.6 to 9.9%) and falls to 1.2% at the tip. The hard distance rows are not converged at 10 iterations under the
+  shake's loads, in either arm.
+- **Nothing in the scene dissipates.** §8.3 has no damping. Neither arm's tunable parameters (§8.5) can add any.
+  So the tips are still swinging at about 0.4 m/s 4 s after the head stops, on every try. A damping sensitivity
+  (2 /s on the particles, held equal; it changes §8.3, so it does not score) is below.
+
+#### Tuning log (M8, §8.5; on the small size)
+
+Each try is a full gate check (quality run for G3, M3 for G1). Tries made before the two World settings were fixed
+are listed but not counted.
+- **Not counted** (default margin and rest start):
+  - A: scales 1, shear ×1e-3 and shear ×1e-5 all read about 9 mm at G3. The diagnosis then found the margin.
+  - B: scales 1 read 3.05 mm at G3 at the default rest start, 3.48 mm at `'rigid'`.
+- **A** (bend, shear):
+  1. ×1, ×1: G3 pass (0.72 mm); G1 fail (6.2%, 0.44 m/s).
+  2. ×1, ×1e-3: G1 fail (19%, 0.35 m/s). Its quality run: G3 1.08 mm.
+  3. ×10, ×1: G1 fail (6.1%, 0.43 m/s).
+- **B** (bend, shear, lateral, volume):
+  1. all ×1: G3 pass (2.82 mm); G1 fail (9.9%, 0.39 m/s).
+  2. shear ×1e-3: G1 fail (9.3%, 1.09 m/s). Its quality run: G3 0.54 mm.
+  3. lateral ×10, volume ×10: G1 fail (11.3%, 0.44 m/s).
+
+Tuning stopped at 3 tries an arm, short of the cap. The failure is shared and comes from outside the tunable
+parameters (no dissipation; stretch rows not converged at 10 iterations), so more tries of the same parameters
+would not test anything new. The parameters were frozen at scale 1 for the table.
+
+#### Non-scoring: what the quality metrics say
+
+The rule does not score these, because no arm passed. They are reported because they point the same way under
+both shear settings:
+- **At scale 1:** B is better on M5 (35 against 99 mm drawn RMS) and M7 (0.15% against 19.3% inversions). M4 and
+  M6 tie.
+- **At shear ×1e-3**, where the hair moves:
+
+  | Metric | A | B | Better |
+  |---|---|---|---|
+  | M4 sag (mean) | 28.6 mm | 10.3 mm | B |
+  | M5 drawn RMS | 13.6 mm | 25.5 mm | A |
+  | M6 drawn p99 | 3.7 mm | 0 | B |
+  | M7 inversions at 5 s | 39.6% | 0.73% | B |
+
+  B also keeps 636 of its 30,912 tets inverted at 5 s and 192 at 10 s.
+- **Cost:** A at 2,000 guides (50,000 particles) takes 2.97 ms a step (median). B at 8 × 24 has 4,800 particles but
+  16,176 lateral rows and 30,912 four-particle tets; its time was not measured. Memory is measured: B holds 5.2×
+  less GPU memory than A at the small sizes and 3.1× less at the large ones.
+- **Damping sensitivity** (2 /s on every particle, both arms, scale 1; this changes §8.3, so it does not score):
+  - A: M3 nearly passes, with stretch 2.20% (limit 2%) and 0.009 m/s at the end.
+  - B: still fails M3, with stretch 4.55% and 0.24 m/s.
+  - Quality with damping:
+
+    | Metric | A | B |
+    |---|---|---|
+    | M5 drawn RMS | 39.1 mm | 11.5 mm |
+    | M7 inversions at 5 s | 5.2% | 0 |
+    | M6 sim p99 | 0.62 mm | 1.76 mm |
+    | M4 naive sag | 0 | 0.14 mm |
+
+    B's inverted tets: 1,684 at 5 s, 157 at 10 s.
+
+  With damping, then, A is closer to G1 and B keeps the better style and layer order.
+
+#### What could not be determined
+
+- Whether either arm passes G1 with the scene's damping and iteration count changed. Both are §8.3 settings, so a
+  change belongs to the owner and lead, not to arm tuning. The damping sensitivity above is a first look only.
+- M1 for arm B at both sizes, and for A at 5,000 guides. The timing runs waited about 6 hours (19:40 to 01:40 UTC)
+  for the quiet lock and a GPU with no other node process. Other workers' runs held one or the other almost
+  throughout. G2 for B is therefore undetermined. It cannot change the outcome above, which G1 decides.
+- H, the M1 and GTX 1080 numbers, and anything about drawing cost.
+- How far arm B departs from the paper's system. These are substitutions, as §8.2 said:
+  - Stable Neo-Hookean tets in place of Wu and Yuksel's volume force;
+  - no deformation minimisation after collisions;
+  - a hair mesh made from this scene's groom, not from their modelling tool.
+
+  Its tet inversions may come from the first of these.
