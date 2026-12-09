@@ -543,3 +543,101 @@ of three pairs. Both list the same pairs from the same state. B is chosen on cos
 predicted: A's box passes the cell cap on a 2 mm grid and scans every later edge); the lead confirms the gate reading.
 
 Open: the 3-layer's fold crossings (Q1), and which of the hash's six passes costs Q6's 4.5 ms.
+
+## 13. S2 follow-up: the fold crossings and edge–edge cost (hypotheses committed 2026-12-09, before measuring)
+
+The lead's direction after #434 (merged as `ae329b4`, B chosen): find why edge–edge rows still let the 3-layer stack
+cross at its first fold, and which of the six edge–edge passes costs §12's +4.5 ms on the 10K flat cloth. Measure
+each hypothesis before changing anything; defaults stay byte-identical; a default or pin change goes to the lead
+first. Written before any of the measurements below exist.
+
+**Method, fold.** The 3-layer scene of §11 (τ 4 mm, `hash`), stepped one step at a time to 0.5 s, reading after each
+step every position and every edge–edge row (its two edges, `s`, `t`, normal, side bit, λ). For each crossing new at
+step k (an edge through a triangle at the end of k, not at the end of k − 1), each pair of the edge with an edge of
+that triangle (sharing no particle) is taken at the end of k − 1 and k − 2: closest points `s`, `t` (inside or not),
+`|d|`, `cn = eₐ × e_b / |eₐ × e_b|`, `dot(cn, d)`, the angle between the edges, the pad the candidate test used (last
+step's relative endpoint speed × dt) against the approach in step k, and the row the GPU held in step k, if any.
+
+| # | Hypothesis | Signature (in the crossing step k, for the crossing pair) |
+|---|---|---|
+| F1 | **Detection miss: the pad.** The candidate test pads by last step's relative speed; at the fold the closing speed jumps within one step | No EE row in step k; `s`, `t` inside at k − 1; `|d|` − τ at k − 1 above the pad used, and below the approach in step k |
+| F2 | **Detection miss: an endpoint.** The pair is skipped while a closest point is at an endpoint (D3: a VT row holds that), and no VT row holds it either (the vertex is outside the triangles' prisms, at a crease) | No EE row in step k; `s` or `t` at 0 or 1 at k − 1; no VT row of those endpoints against the other edge's triangles |
+| F3 | **The side flips with the cross product.** σ is kept from the step a pair was found, but `eₐ × e_b` reverses when the edges turn past parallel; the kept σ then points the row the wrong way and it pushes the edges through | A row in step k whose normal `n` gives `n · d` < 0 at k − 1 while `|d|` > τ (the row's gap about −(`|d|` + τ)); the edges' angle passing through 0 or 180° between the step found and k |
+| F4 | **Found already crossed.** The pair is first listed after it has crossed, and its side is taken from the crossed state | No row in step k; the first row for it at k + 1 or later, with `n · d` > 0 in the crossed state |
+| F5 | **Rows present, too weak.** The row is right but its penalty does not stop the closing within the step's iterations | A row in step k with `n · d` ≈ `|d|` > 0 at k − 1, and `n · d` < 0 at the end of k; λ at or near its ramp's cap |
+
+Prior, before measuring: F3 and F1 the likeliest (the fold turns edges fast; the sheets fall together, then one
+stops on the sphere), F5 the least (S1 found no vertex within 3 mm of a triangle it crosses: deep, not shallow,
+crossings). The count at 12 mm (6) fits F1 and F4 (a larger τ lists pairs earlier) and does not tell F3 apart.
+
+**Twist, B above A at 12 s.** If it shares a cause, the twist's crossings to 12 s show the same signatures as the
+fold's. Otherwise: two runs of B alone differ (run-to-run divergence; the GPU's atomics order its candidates), which
+is measured first as whether two runs of one mode give bitwise equal positions after 0.5 s.
+
+**Method, cost.** The 10K hanging cloth of §11 (`mesh-hash`, τ 4 mm), stepped to 1 s; then each mesh pass replayed in
+its own compute pass with timestamps (meshTravel, meshCandidates, then the six: meshEdgeLength, meshHashClear,
+meshHashCount, meshHashScan, meshHashScatter, meshEdgeHash), 200 times, p50 each, under the GPU quiet lock. The
+replay's six summed is checked against the in-step difference (§12: 8.39 − 3.92 = 4.47 ms).
+
+| # | Prediction | If it misses |
+|---|---|---|
+| C1 | meshEdgeHash is 70% or more of the six | Another pass dominates: the next row |
+| C2 | The hash cell is set by a few stretched edges: the longest edge at 1 s is 40 mm or more (the edges are 12 mm at rest; the pinned corners stretch about 5×), so each edge tests hundreds of others | Under 20 mm: the cost is not the cell size |
+| C3 | meshHashScan (one workgroup over 32,768 cells: 30,200 edges) is under 0.3 ms | Over: the scan is the cost |
+| C4 | The six in the replay sum to 3.5 to 5 ms | Outside: the replay does not stand for the step |
+
+A fix is proposed only once one pass dominates, with its own prediction, and built only after the lead agrees.
+
+### 13.1 Measured (2026-12-09)
+
+`scripts/self-contact-diagnose.ts` on `ae329b4`'s library (no library change), headless Dawn on the M4 Max only:
+`--parts passes,repeat,fold,twist` at 08:30 UTC, then `--parts repeat,fold,twist` at 08:34 with the heights,
+speed pads and the repeat's three arms added. [FINDINGS](FINDINGS.md) 2026-12-09 "Why edge–edge rows let the fold
+cross" holds the numbers.
+
+| # | 2026-12-09 | Measured |
+|---|---|---|
+| F1 | **Held: the main cause, with F2.** | 64 and 65 of the fold's 117 and 115 crossing edge pairs (runs 1 and 2). Every fold crossing is in steps 95 to 99 (0.317 to 0.33 s), with an endpoint at the ground (median 0.4 mm above it): the lower sheet's hem lands and stops in the step, the sheets above close 8.5 mm (p50; 10.8 at most) in it, against a pad of 1.4 mm (p50) from last step's relative speed, which was near 0 (the sheets fell together) |
+| F2 | **Held.** | 49 of each run's pairs: a closest point at an endpoint at k − 1, so not listed (D3), and no VT row of the endpoint either in 45 to 46 |
+| F3 | **Refuted.** | No pair's cross normal changed sign between k − 2 and k − 1; no row pointed through |
+| F4 | **Held, as a consequence.** | 78 of the pairs missed, in each run, are listed a step or two later already crossed, and kept crossed |
+| F5 | **Rare.** | 3 and 1 pairs |
+| C1 | **Held.** | meshEdgeHash 3.87 ms of the six's 4.00 (97%) |
+| C2 | **Missed by 0.4 mm; its point held.** | The longest edge 39.6 mm (16 edges over 24 mm; p50 12.3, p99 18.3): a 55.6 mm cell (with τ 4 and twice the 6.0 mm travel), and 318 edges tested per edge |
+| C3 | **Held.** | meshHashScan 0.13 ms |
+| C4 | **Held.** | The six sum to 4.00 ms (the in-step difference: 4.47) |
+
+The other four edge–edge passes read 0 at p50: under the timestamps' 65.5 µs step here. meshCandidates (S1's
+vertex–triangle pass) takes 1.84 ms in the same replay.
+
+**The twist.** The same signatures, in bursts (steps 1554, 1782, 2942): F1 6 and 9, F2 4 to 6, vertex through face
+12 to 20, F3 none. But its pairs close 8.5 mm (p50) in a step whose speeds give a pad of 0.15 to 0.3 mm and whose
+speed changed 0.008 m/s (p50) over the step before: no pad from velocities lists them. What moves them is not
+found. Two runs of B alone are not bitwise equal (below), so the 12 s gap between B and A is within B's own
+run-to-run spread and is not attributed to B.
+
+**Not deterministic with edge–edge rows.** Two runs of the 3-layer scene to 0.5 s: bitwise equal with no
+self-contact and with vertex–triangle rows only; 5.5 and 6.5 cm apart with edge–edge rows. The cause is not found
+(a guess, not measured: edge–edge manifolds share their `(a₀, b₀)` ids far more often than vertex–triangle ones,
+so an order fixed by ids may tie).
+
+### 13.2 Proposals (for the lead; nothing built)
+
+**Fold: list by speed, and list vertex–edge pairs.** Both parts are needed: F1 is a pad that assumes the pair keeps
+its relative velocity, F2 a pair skipped at an endpoint. As an opt-in first (`setMeshContact({ pad: 'speed' })`, the
+default byte-identical):
+1. Pad the candidate tests (VT and EE) by the larger of the relative pad and the fastest endpoint's own travel,
+   `max |v| · dt`: the closing if one side stops dead in the step. Rows stay as now (made when within τ or closing).
+2. List EE pairs whose closest point is at an endpoint too, as vertex–edge rows (normal `d / |d|`, kept side as now).
+Predicted, from the measured events (each pair's gap at k − 1 against the pad it would have had): the speed pad lists
+107 of the 114 pairs missed at the fold (twice it, 113). So: **3-layer at τ 4 mm, 2 s: 30 crossings or fewer** (from
+184 to 214); the twist unchanged within its spread (its misses are not in any velocity); candidates a step in the
+3-layer at 2 s 2× to 4× (the layers within τ + 10 mm of each other while falling); the 10K flat cloth +0.2 to +0.6 ms.
+If the 3-layer misses: the remaining crossings' signature says which part.
+
+**Cost: cap the hash cell, list the few long edges.** The cell is the longest edge plus the reach, so 16 stretched
+edges set it for all 30,200. Cap the edge term at twice the mean edge (an atomic sum beside meshEdgeLength's max) and
+put edges over the cap on a short list that one pass tests against every edge; fall back to today's cell if the
+list passes 1% of the edges. Every pair is still found by one path or the other. Predicted on the 10K cloth: the cell
+55.6 → about 41 mm, tests per edge 318 → 160 to 190, **meshEdgeHash 3.87 → 1.8 to 2.4 ms**, the long pass under
+0.1 ms. The travel term (12 of the 55.6 mm) and S1's 1.84 ms vertex–triangle pass are the next costs, not in this.

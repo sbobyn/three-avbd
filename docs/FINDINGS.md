@@ -2,6 +2,59 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-09 — Why edge–edge rows let the fold cross: the stack's hem lands on the ground and stops inside one step while the sheets above close 8.5 mm in it, against a 1.4 mm pad taken from a relative speed of about 0; pairs at an endpoint are skipped as well. The side flip is refuted. Of the edge–edge cost, 97% is meshEdgeHash, whose cell 16 stretched edges set. Edge–edge rows also make runs differ (STE-3691, measurement only, no library change)
+
+Source: branch `ste-3691-fold-diagnosis` from `main` at `ae329b4`; `scripts/self-contact-diagnose.ts` (new). Headless
+Dawn on the M4 Max only (Apple · metal-3, macOS 26.6.2); nothing here is a claim for the M1 or the GTX 1080.
+Hypotheses F1 to F5 and C1 to C4 were committed first ([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §13, `84c9f43`);
+§13.1 holds each held or missed, §13.2 the proposals.
+
+How it was measured:
+- **Fold.** The 3-layer scene of FINDINGS 2026-12-09 (τ 4 mm, edge–edge 'hash'), stepped one step at a time to 0.5 s,
+  reading every position, velocity and mesh contact row after each step. For each edge through a triangle new at step
+  k, its mutual partner (an edge of the triangle, sharing no particle, through a triangle beside the first edge) is
+  taken at the end of k − 1: the closest points, the distance, the cross normal, the pad the candidate test used, the
+  fastest endpoint's own travel, the lowest endpoint's height; and the rows held for the pair in steps k − 1 to k + 2.
+  Each pair is counted once. Two runs (08:30 and 08:34 UTC).
+- **Twist.** `examples/nedo-twist-scene.ts`, τ 4 mm, the same trace from 6 to 12.5 s.
+- **Repeat.** The 3-layer scene twice to 0.5 s each with no self-contact, vertex–triangle rows only, and both.
+- **Passes.** The 10K hanging cloth (τ 4 mm, edge–edge), stepped 1 s; then meshTravel, meshCandidates and the six
+  edge–edge passes replayed from that state, each in its own compute pass with timestamps, 200 times (p50); the
+  longest edge, the hash cell and the edges each edge tests (on the CPU, from the same positions).
+
+Results:
+- **Fold, run 2** (run 1 within a few of each): 115 crossing edge pairs and 23 vertices through faces, all in steps 95
+  to 99 (0.317 to 0.33 s). F1, gap over the pad, no row: 65. F2, a closest point at an endpoint, no row: 49 (no
+  vertex–triangle row of the endpoint either in 46). F5, a right row crossed anyway: 1. F3, a row pointing through:
+  0, and no cross normal changed sign. 78 of the missed pairs (78 in run 1 too) are listed one or two steps later, already crossed, and
+  kept crossed (F4).
+- **Where and how fast.** The pairs' lowest endpoint is 0.4 mm above the ground (median; 10th to 90th percentile −1.7
+  to +1.4 mm, the particles' radius 2 mm). In the crossing step the closest points close 8.5 mm (p50; 10.8 most),
+  about the fall's 3 m/s × dt; the pad was 1.4 mm (p50, 3.6 most); the endpoints' speed had changed 0.15 m/s (p50)
+  over the step before. The lower sheet's hem stops on the ground inside the step; the sheets above it fell with it,
+  so their relative speed, and the pad, was near 0.
+- **What would have listed them.** Against each missed pair's gap at k − 1: the relative pad 5 of 114; the fastest
+  endpoint's own travel (`max |v| · dt`, p50 11.7 mm) 107; twice it 113 (counting the endpoint pairs as listed).
+- **Twist** (6 to 12.5 s, run 2): F1 6, F2 6, F5 0, F3 0, vertices through faces 20, in bursts. Its pairs close
+  8.5 mm (p50) in a step whose speeds give 0.15 to 0.3 mm of pad and changed 0.008 m/s over the step before: what
+  moves them in that step is not in the velocities, and not found.
+- **Repeat.** No self-contact and vertex–triangle only: bitwise equal. With edge–edge rows: 5.5 cm (run 1) and 6.5 cm
+  (run 2) apart at 0.5 s, every coordinate different.
+- **Passes** (10K cloth at 1 s): meshEdgeHash 3.87 ms p50 (p95 5.11), meshHashScan 0.13, the other four under the
+  timestamps' 65.5 µs step: 4.00 ms for the six (the in-step difference was 4.47). meshCandidates, S1's
+  vertex–triangle pass, 1.84 ms. The longest edge 39.6 mm (16 over 24 mm; p50 12.3, p99 18.3), the cell 55.6 mm
+  (+4 mm τ, +2 × 6.0 mm travel), 651 cells occupied, 318 edges tested per edge.
+
+What it means:
+- **The fold is a detection miss at an impact, not a weak or wrong row.** The candidate pad assumes the pair keeps
+  last step's relative velocity; a sheet stopped by the ground breaks that for the sheets falling onto it. The
+  endpoint rule (D3: a vertex–triangle row holds an endpoint) fails at the hem, where the vertex is outside the
+  triangles beside the edge. A miss is then permanent: the pair is found crossed and its side kept.
+- **The twist's B-above-A gap is not attributed to B.** B differs from itself run to run, and the twist's misses
+  have the fold's signatures, from motion no velocity shows.
+- **Edge–edge rows break bitwise repeatability**, which no self-contact and vertex–triangle rows keep. Not found why.
+- **The edge–edge cost is one pass and one number:** the cell, set by the longest of 30,200 edges.
+
 ## 2026-12-09 — Edge–edge self-contact (S2): the wrung sheet has no crossing to 6 s and 48 to 121 at 18 s, against 3,946 with vertex–triangle rows alone; the 3-layer stack still ends with 184 to 214 at 2 s (326 without edges), most of them two edges through each other. D2 goes to the edge hash: 8.39 ms a step on the 10K cloth against the grid's 39.68. Q1, Q2, Q4, Q6 and Q7 missed (STE-3691 S2, opt-in, default unchanged)
 
 Source: branch `ste-3691-ee-contact` (from `main` at `62623ae`, S1 squash-merged). Headless Dawn on the M4 Max only
