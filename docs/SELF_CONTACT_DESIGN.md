@@ -641,3 +641,25 @@ put edges over the cap on a short list that one pass tests against every edge; f
 list passes 1% of the edges. Every pair is still found by one path or the other. Predicted on the 10K cloth: the cell
 55.6 → about 41 mm, tests per edge 318 → 160 to 190, **meshEdgeHash 3.87 → 1.8 to 2.4 ms**, the long pass under
 0.1 ms. The travel term (12 of the 55.6 mm) and S1's 1.84 ms vertex–triangle pass are the next costs, not in this.
+
+## 14. The capped edge hash cell (predictions committed 2026-12-09, before any code)
+
+The lead approved §13.2's cost fix as an opt-in, first and on its own (the fold fix follows separately). As built:
+`setMeshContact({ edgeCell: 'capped' })` (and `GpuSolver3D.meshEdgeCell`), default `'longest'`, which compiles,
+binds and dispatches exactly what it does now. With `'capped'`:
+- meshEdgeLength also sums the edges' lengths (µm, with a carry word) and counts them; meshEdgeLong lists each edge
+  longer than twice the mean (`L`) in a region of the mesh buffer, room for `ceil(edges / 100)`.
+- The hash cell is `min(longest edge, L)` plus the reach (as now: the most thickness and twice the travel), or the
+  longest edge as now when more edges are long than the room.
+- meshEdgeHash skips a long edge and a long partner; meshEdgeLongPairs (one workgroup a listed long edge) tests it
+  against every edge, each pair once, the lower edge index first, through the same test. Every pair within reach is
+  found by one path or the other: two short edges' midpoints are within `L` plus the reach of each other.
+
+| # | Prediction | If it misses |
+|---|---|---|
+| E1 | From the same state, `'capped'` lists exactly the edge–edge and vertex–triangle candidates `'longest'` does: with no long edge, with a few, and with more than the room (the fallback). Asserted (`tests-gpu/mesh-contact.gpu.test.ts`) | A pair lost or doubled: a defect, not shipped |
+| E2 | The default compiles the text it does now (`meshCandidatesWGSL(false)` is `MESH_CANDIDATES_WGSL`), with the same pipelines, buffer and dispatches; every pin unchanged (the gate) | A bug in the opt-in gating |
+| E3 | 10K hanging cloth at 1 s (§13's replay): the cell 55.6 → 38 to 44 mm; edges tested per edge 318 → 150 to 200; meshEdgeHash 3.87 → **1.8 to 2.4 ms**; meshEdgeLong and meshEdgeLongPairs together under 0.15 ms; 5 to 60 long edges, no fallback | Under 1.8: better than the cell's square; over 2.4: the travel term or the long pass is the cost |
+| E4 | 10K hanging cloth, GPU p50 a step (`cost`, 3 runs): 8.39 → **6.3 to 7.0 ms** | — |
+| E5 | 100K flat cloth, GPU p50 a step: 23.15 → 19 to 22 ms (recorded, not decisive) | — |
+| E6 | 3-layer and twist: crossings within B's run-to-run spread (§12: 184 to 214 at 2 s; 28 to 34 at 12 s), their GPU ms a step no more than 5% higher | More crossings: E1 missed a case |
