@@ -461,3 +461,47 @@ The predictions of §7, each held or missed, are in the table below (2026-12-08)
 D4 asked for P1's settle phase to be asserted. It missed, so it is recorded here and not asserted. With edges nine
 times τ, edge–edge rows are the main part of a stack's acceptance, not an addition for wrung cloth; this goes to the
 lead before S2.
+
+## 11. S2 predictions and bake-off metrics (committed 2026-12-08, before any S2 code)
+
+The lead's decision on S1's P1 miss (2026-12-08): proceed to S2, stacked on S1, with P1 kept as missed for S1.
+Everything below is written before any edge–edge code exists. The scenes and reads are S1's
+(`scripts/self-contact-measure.ts`: `layers`, `classify`, `twist`, `cost`, `big`), with edge–edge rows on.
+
+**EE rows as built in S2** (§3.3 with D3): a pair of edges of mesh-mode sets that share no particle, with both
+closest points inside their segments (a pair whose closest point is an endpoint is a vertex against an edge, which a
+VT row of that edge's triangle holds), within the pair's `τ` or closing in the step. Normal `σ (eₐ × e_b)/|eₐ × e_b|`,
+`σ` the side taken when the pair is first found; the row holds `n · (pₐ − p_b) ≥ τ` less the margin.
+
+| # | Prediction | If it misses |
+|---|---|---|
+| Q1 | 3-layer (VT + EE), still sphere, read at 2 s: **τ 4 mm: at most 10 crossings; τ 8 mm and 12 mm: 0** | Mostly mutual pairs: the EE rows or their detection are wrong. Mostly fans: VT, which S1 held |
+| Q2 | 3-layer, the sphere turning, by 4 s: τ 4 mm at most 30; τ 8 and 12 mm at most 10 | A count that grows through the turn points to S4 (the displacement bound) |
+| Q3 | Twist at τ 4 mm: **0 crossings to 6 s**; at most 20 at 12 s; at most 200 at 18 s (edges past 2× their length by then) | Crossings before 6 s: rows not holding at low strain, a defect, not S4 |
+| Q4 | EE rows at rest, 3-layer at τ 4 mm, 2 s: 3,000 to 12,000; none dropped at the default capacity | — |
+| Q5 | Colours: 3-layer at most 24, twist at most 32, never at the cap of 64 | More: the EE cliques need a cheaper colouring rule |
+| Q6 | 10K flat hanging cloth (`cost`), VT + EE with the chosen broadphase: +0.2 to +0.5 ms GPU a step over the sphere arm (§7 P5's second half) | Over 1 ms: detection on a flat cloth is the cost, before any row |
+| Q7 | 100K flat cloth (`big`), VT + EE detection: +2 to +6 ms GPU a step | — |
+| Q8 | Every pinned hash, fingerprint and fixture unchanged by S2 | A bug in the opt-in gating |
+
+**D2 bake-off: A against B for EE.** Both are built behind one switch and run on one head, under the GPU quiet lock.
+- **A (grid):** one thread an edge. Each edge is listed under its first particle. The edge's box grows by the pair's
+  thickness, the travel pad and the longest edge (a reduction each step), and the grid's particles in it give their
+  listed edges. Past the cell cap, it scans every edge.
+- **B (hash):** one thread an edge. Edges are hashed by their midpoint into cells as large as the longest edge plus
+  the thickness and pad; count, scan, scatter, then 27 cells a query. Its buffers are regions of the mesh buffer, so
+  no pipeline gains a binding.
+
+Metrics, fixed now:
+1. **Correctness, a gate:** Q1 and Q3's crossings at 2 s (3-layer, τ 4 mm) and at 12 s (twist). Both options make the
+   same pair list by construction; if one's crossings exceed the other's by more than 10% plus 5, it has a defect and
+   loses until fixed.
+2. **Cost, the decision:** GPU p50 a step, `--runs 3`, on the 10K flat hanging cloth (VT + EE). B is chosen if its
+   p50 is at least 5% lower and its 3-layer and twist GPU ms a step are not more than 10% higher than A's; otherwise
+   A, which adds less code.
+3. Recorded, not decisive: the 100K flat cloth, the 3-layer and twist ms a step, the candidates a step.
+
+Predicted: B wins. A's box grows by the longest edge on every side, so on the 10K cloth each edge scans hundreds of
+cells: +1 to +4 ms for A, +0.2 to +0.6 ms for B.
+
+The loser is committed once, so the bake-off can be rerun, and then removed. FINDINGS records the commit.
