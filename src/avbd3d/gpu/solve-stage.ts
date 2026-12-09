@@ -42,7 +42,7 @@ import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
 import { SPLIT_DUAL_WGSL } from './wgsl-split-iterations.ts';
 import { movingSupportWGSL } from './wgsl-moving-support.ts';
 import { restStartRigidWGSL } from './wgsl-rest-start.ts';
-import { meshParticlesWGSL } from './wgsl-mesh-contact.ts';
+import { type MeshAlpha, meshParticlesWGSL } from './wgsl-mesh-contact.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -298,6 +298,8 @@ export class SolveStage3D {
   private tetDamping: boolean;
   /** primalParticles holds the vertex–triangle contact rows (GpuSolver3D.setMeshContact; recompile's `mesh`). */
   private mesh = false;
+  /** @internal Measurement only (GpuSolver3D.meshAlpha, §18): the mesh rows' α in primalParticles, set before `mesh` is. */
+  meshAlpha: MeshAlpha = null;
   private damping: boolean;
   private readonly bodyFrameInertia: boolean;
   private readonly exactSpin: boolean;
@@ -428,7 +430,7 @@ export class SolveStage3D {
     const damped = this.damping ? dampParticlesWGSL(bent, this.bending) : bent;
     const aired = this.aero ? aeroParticlesWGSL(damped) : damped;
     const all = clashParallelWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashParallel);
-    return this.mesh ? meshParticlesWGSL(all) : all;
+    return this.mesh ? meshParticlesWGSL(all, this.meshAlpha) : all;
   }
 
   /** The world-anchor preparation's pipeline (null until prepareWorldAnchors). */

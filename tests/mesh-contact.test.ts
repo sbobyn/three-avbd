@@ -227,6 +227,42 @@ test('refusals: CCD and mesh contact, either way (an impact and a mesh contact s
   fast.destroy();
 });
 
+test('meshAlpha (§18, measurement only): null is the default\'s text; a value reads each mesh row and speculative gap at MESH_ALPHA once', async () => {
+  const particle = 'fn addParticleContacts(acc: ptr<function, PAcc>, m: u32, i: u32) {\n  let mf = manifolds[m];\n';
+  const dual = 'fn dualManifold(m: u32) {\n  let mf = manifolds[m];\n';
+  assert.equal(meshParticlesWGSL(particle, null), meshParticlesWGSL(particle));
+  assert.equal(meshSolveWGSL(dual, null), meshSolveWGSL(dual));
+  for (const pad of ['relative', 'directional'] as const) assert.equal(meshContactsWGSL(0.1, pad, null), meshContactsWGSL(0.1, pad));
+  assert.ok(!meshContactsWGSL(0.1).includes('MESH_ALPHA') && !meshParticlesWGSL(particle).includes('MESH_ALPHA') && !meshSolveWGSL(dual).includes('MESH_ALPHA'));
+  for (const [alpha, lit] of [[0, '0.0'], [0.5, '0.5']] as const) {
+    const p = meshParticlesWGSL(particle, alpha);
+    const d = meshSolveWGSL(dual, alpha);
+    const c = meshContactsWGSL(0.1, 'directional', alpha);
+    for (const m of [p, d, c]) assert.equal(m.split(`const MESH_ALPHA: f32 = ${lit};`).length - 1, 1);
+    assert.equal(p.split('meshB(mf.ids.y, k), MESH_ALPHA);').length - 1, 1, 'addMeshContact');
+    assert.equal(d.split('meshB(mf.ids.y, k), MESH_ALPHA);').length - 1, 1, 'dualMesh');
+    assert.ok(!p.includes('meshB(mf.ids.y, k), pc.alpha)') && !d.includes('meshB(mf.ids.y, k), pc.alpha)'));
+    assert.equal(c.split('k.c0x / (1.0 - MESH_ALPHA)').length - 1, 2, 'both speculative gaps');
+    assert.ok(!c.includes('k.c0x / (1.0 - params.alpha)'));
+    assert.ok(c.includes('k.lam = prev.lam * params.alpha * params.gamma;'), "the warm start keeps the step's alpha");
+  }
+  const { device, log } = loggingDevice();
+  const world = await World.create({ clashFallback: 'serial', device, maxBodies: 4, maxParticles: 128 });
+  (world.solver as Any).meshAlpha = 0.5;
+  world.addCloth(new THREE.PlaneGeometry(1, 1, 5, 5), { selfContact: 'triangles' });
+  world.step();
+  assert.ok(modules(log).some((m) => m.includes('fn meshContact(') && m.includes('const MESH_ALPHA: f32 = 0.5;')), 'the contacts module');
+  assert.ok(modules(log).some((m) => m.includes('fn dualMesh(') && m.includes('const MESH_ALPHA: f32 = 0.5;')), 'the solve module');
+  assert.ok(modules(log).some((m) => m.includes('fn addMeshContact(') && m.includes('const MESH_ALPHA: f32 = 0.5;')), 'the particle module');
+  (world.solver as Any).meshAlpha = 0.9;
+  assert.throws(() => world.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { selfContact: 'triangles' }), /meshAlpha is compiled in/);
+  world.destroy();
+  const bad = await World.create({ device: loggingDevice().device, maxBodies: 4, maxParticles: 128 });
+  (bad.solver as Any).meshAlpha = 1;
+  assert.throws(() => bad.addCloth(new THREE.PlaneGeometry(1, 1, 3, 3), { selfContact: 'triangles' }), /meshAlpha is null or a number in \[0, 0.999\]/);
+  bad.destroy();
+});
+
 test('pad (§15): relative is the default\'s text; speed and directional rewrite each candidate test and row filter once', async () => {
   assert.equal(meshCandidatesWGSL(), MESH_CANDIDATES_WGSL);
   assert.equal(meshCandidatesWGSL('relative'), MESH_CANDIDATES_WGSL);

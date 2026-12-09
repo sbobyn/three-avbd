@@ -57,7 +57,7 @@ import { pullSolveWGSL } from './wgsl-joint-pull.ts';
 import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { tetTopologyWGSL } from './wgsl-tet.ts';
 import { bendSolveWGSL, bendTopologyWGSL } from './wgsl-bending.ts';
-import { MESH_BIT, MESH_EDGE_BIT, MESH_INDEX_MASK, MESH_SIDE_BIT, type MeshPad, meshSolveWGSL, meshTopologyWGSL } from './wgsl-mesh-contact.ts';
+import { checkMeshAlpha, MESH_BIT, MESH_EDGE_BIT, MESH_INDEX_MASK, MESH_SIDE_BIT, type MeshAlpha, type MeshPad, meshSolveWGSL, meshTopologyWGSL } from './wgsl-mesh-contact.ts';
 import { meshEdges, MeshContactStage3D, type MeshContactCounters, type MeshContactMesh, type MeshEdgeMode } from './mesh-contact-stage.ts';
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
@@ -1372,6 +1372,14 @@ export class GpuSolver3D {
    * 'relative' (the default), or opt-in 'directional' (the closing if one side stops dead).
    */
   meshPad: MeshPad = 'relative';
+  /**
+   * @internal Measurement only (STE-3691, docs/SELF_CONTACT_DESIGN.md §18): the mesh rows' stabilization α for the
+   * first setMeshContact, which compiles it in (a later call with another value throws). null (the default): the
+   * step's α, and the modules' text unchanged.
+   */
+  meshAlpha: MeshAlpha = null;
+  /** The mesh rows' α compiled in (meshAlpha at the first setMeshContact). */
+  private meshAlphaCode: MeshAlpha = null;
   /**
    * Whether the particle and topology modules hold the tet elements (T_TET, ./wgsl-tet.ts, STE-3658 D5):
    * from the reference at construction, or since the first appendTets (enableTets). Implies `bending`
@@ -3364,7 +3372,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const limited = strainLimit ? limitSolveWGSL(code) : code;
     const all = ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashFallback === 'parallel'), this.ccdInertOpenRows);
     // Mesh contact's dual last (setMeshContact)
-    return this.meshCode ? meshSolveWGSL(all) : all;
+    return this.meshCode ? meshSolveWGSL(all, this.meshAlphaCode) : all;
   }
 
   /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */
@@ -3715,6 +3723,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const margin = options.marginFraction ?? 0.1;
     if (!(margin >= 0 && margin < 1)) throw new RangeError(`setMeshContact: marginFraction is in [0, 1), not ${margin}`);
     if (this.meshContact && margin !== this.meshMargin) throw new Error('setMeshContact: marginFraction is compiled in; it cannot change');
+    const meshAlpha = checkMeshAlpha(this.meshAlpha);
+    if (this.meshCode && meshAlpha !== this.meshAlphaCode) throw new Error('setMeshContact: meshAlpha is compiled in; it cannot change');
     const sorted = [...meshes].sort((x, y) => x.first - y.first);
     const slots: MeshContactMesh[] = [];
     let vertices = 0;
@@ -3747,6 +3757,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (!this.meshCode) {
       this.enableBending();
       this.meshCode = true;
+      this.meshAlphaCode = meshAlpha;
+      this.solve.meshAlpha = meshAlpha;
       try {
         const topology = this.topologyCode(true, this.aero, this.tet);
         const solve = this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true);
@@ -3754,11 +3766,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         this.topology.recompile(topology);
       } catch (error) {
         this.meshCode = false;
+        this.meshAlphaCode = null;
+        this.solve.meshAlpha = null;
         throw error;
       }
     }
     const capacity = Math.max(1, perVertex * vertices + perEdge * edges);
-    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin, edgeMode, pad);
+    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin, edgeMode, pad, this.meshAlphaCode);
     const old = this.meshContact;
     this.meshContact = stage;
     this.meshMargin = margin;

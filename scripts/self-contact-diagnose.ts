@@ -18,8 +18,12 @@
 //            traced from 6 s to `--twist-to` s (default 12.5).
 // `--pad` (default 'relative'): the candidate tests' pad (§15). The fold and twist tallies also split the events into
 // those no row held at the step they crossed and those a row held (found, crossed anyway: §15 G8).
+// `--mesh-alpha` (default none: the step's α): the 3-layer scene's mesh rows' stabilization α (GpuSolver3D.meshAlpha,
+// measurement only, §18). The fold trace also classifies a vertex that passes a face with neither end changing side
+// (§18 B: E1 to E4 over the fan edge's pairs with the face's edges) and, for an event no row held, each particle's
+// travel in the step against the scene's (§18 C).
 //
-// Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--pad relative|directional] [--json <file>]
+// Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--pad relative|directional] [--mesh-alpha <0..0.999>] [--json <file>]
 
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -32,11 +36,13 @@ import type { Cloth, World } from '../src/lib/index.ts';
 import { quantile } from './nedo-web-sim-timing.ts';
 
 Object.assign(globalThis, globals);
-const { values } = parseArgs({ options: { parts: { type: 'string', default: 'passes,repeat,fold,twist' }, repeats: { type: 'string', default: '200' }, 'fold-to': { type: 'string', default: '0.5' }, 'twist-to': { type: 'string', default: '12.5' }, pad: { type: 'string', default: 'relative' }, json: { type: 'string' } } });
+const { values } = parseArgs({ options: { parts: { type: 'string', default: 'passes,repeat,fold,twist' }, repeats: { type: 'string', default: '200' }, 'fold-to': { type: 'string', default: '0.5' }, 'twist-to': { type: 'string', default: '12.5' }, pad: { type: 'string', default: 'relative' }, 'mesh-alpha': { type: 'string' }, json: { type: 'string' } } });
 const parts = new Set(values.parts!.split(','));
 /** The candidate tests' pad (docs/SELF_CONTACT_DESIGN.md §15). */
 const pad = values.pad as MeshPad;
 if (!['relative', 'directional'].includes(pad)) throw new Error(`--pad: relative or directional, not ${pad}`);
+/** The 3-layer scene's mesh rows' α (§18; null: the step's). */
+const meshAlpha = values['mesh-alpha'] === undefined ? null : Number(values['mesh-alpha']);
 
 const gpu = create([]);
 const adapter = (await gpu.requestAdapter())!;
@@ -142,6 +148,7 @@ async function layerScene(config: 'hash' | 'off' | 'none' = 'hash') {
   const world = await Worlds.create({ device, maxBodies: 3, maxParticles: 3 * 31 * 31, dt: sheets.WORLD.dt, iterations: sheets.WORLD.iterations, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1, storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 8, contacts: 16 } } });
   world.solver.meshEdgeMode = config === 'off' ? 'off' : 'hash';
   world.solver.meshPad = pad;
+  world.solver.meshAlpha = meshAlpha;
   world.addBox({ size: [4, sheets.GROUND.thickness, 4], position: [0, -sheets.GROUND.thickness / 2, 0], fixed: true, friction: sheets.GROUND.friction });
   world.addSphere({ radius: sheets.SPHERE.radius, position: [0, sheets.SPHERE.radius, 0], fixed: true, friction: sheets.SPHERE.friction });
   const g = new THREE.PlaneGeometry(1.1, 1.1, 30, 30);
@@ -250,6 +257,8 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
   const split = { missed: 0, held: 0 };
   // §17: the vertex-through-face events by V4, V2, V3, V1 (the first that matches)
   const vertexFace: Record<string, number> = {};
+  // §18 B: the fan edge's pairs with the face's edges that passed each other, for each vertex that passed a face with neither end changing side
+  const slideOver: Record<string, number> = {};
   // Each edge pair (or vertex–face) once: a mutual pair is up to four edge-through-triangle events
   const seen = new Set<string>();
   const record = async () => {
@@ -305,7 +314,15 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
       if (vtHeld) {
         const why = whyThrough(e, tri, f0, f1);
         Object.assign(detail, why.detail);
-        if (!seen.has(`${ekey(...e)}#${tri.join(',')}`)) vertexFace[why.sig] = (vertexFace[why.sig] ?? 0) + 1;
+        if (!seen.has(`${ekey(...e)}#${tri.join(',')}`)) {
+          vertexFace[why.sig] = (vertexFace[why.sig] ?? 0) + 1;
+          if (why.sig.startsWith('no endpoint')) {
+            const pairs = slidePairs(e, tri, f0, f1);
+            detail.slideOver = pairs;
+            for (const x of pairs) slideOver[x.sig] = (slideOver[x.sig] ?? 0) + 1;
+            if (!pairs.length) slideOver['no pair passed'] = (slideOver['no pair passed'] ?? 0) + 1;
+          }
+        }
       }
     } else {
       const f = partner;
@@ -362,9 +379,52 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
     seen.add(once);
     tally[sig] = (tally[sig] ?? 0) + 1;
     split[found ? 'held' : 'missed']++;
+    // §18 C: an event no row held: its particles' travel in step k against every particle's
+    if (!found) detail.jump = jumpOf([...e, ...tri], f0, f1);
     if (events.length < 400) events.push({ sig, ...detail });
   }
-  return { tally, split, vertexFace, events };
+  return { tally, split, vertexFace, slideOver, events };
+
+  /** §18 C: the travel in step k (mm) of `ids` and of the scene's particles (largest, p99, median). */
+  function jumpOf(ids: number[], f0: Frame, f1: Frame) {
+    const all: number[] = [];
+    for (let i = 0; i < topo.count; i++) all.push(len(sub(at(f1.p, i), at(f0.p, i))) * 1e3);
+    const sorted = [...all].sort((x, y) => x - y);
+    const q = (f: number) => r3(sorted[Math.min(sorted.length - 1, Math.floor(f * sorted.length))]);
+    return { particlesMm: Object.fromEntries(ids.map((i) => [i, r3(all[i])])), sceneMaxMm: r3(sorted[sorted.length - 1]), sceneP99Mm: q(0.99), sceneMedianMm: q(0.5) };
+  }
+
+  /**
+   * §18 B: for the fan edge e of a vertex that passed face `tri` with neither end changing side, each edge of the face
+   * sharing no particle with e whose four points' signed volume changed sign in step k with both closest points inside
+   * (at k − 1 or k): E1 an edge–edge row held it in step k; no row and, at k − 1, E2 an end closest, E3 within τ plus
+   * the pad (the larger of the relative and own-travel pads), E4 past it.
+   */
+  function slidePairs(e: [number, number], tri: number[], f0: Frame, f1: Frame) {
+    const vol = (fr: Frame, a0: number, a1: number, b0: number, b1: number) => dot(cross(sub(at(fr.p, a1), at(fr.p, a0)), sub(at(fr.p, b1), at(fr.p, b0))), sub(at(fr.p, b0), at(fr.p, a0)));
+    const out: ({ sig: string } & Record<string, unknown>)[] = [];
+    for (const f of [[tri[0], tri[1]], [tri[1], tri[2]], [tri[0], tri[2]]] as [number, number][]) {
+      if (f.includes(e[0]) || f.includes(e[1])) continue;
+      const v0 = vol(f0, e[0], e[1], f[0], f[1]), v1 = vol(f1, e[0], e[1], f[0], f[1]);
+      const geo = (fr: Frame) => {
+        const pa0 = at(fr.p, e[0]), pa1 = at(fr.p, e[1]), pb0 = at(fr.p, f[0]), pb1 = at(fr.p, f[1]);
+        const [s, t] = closest(pa0, pa1, pb0, pb1);
+        const d = sub(add(pa0, mul(sub(pa1, pa0), s)), add(pb0, mul(sub(pb1, pb0), t)));
+        return { s, t, d, dist: len(d), inside: s > 0 && s < 1 && t > 0 && t < 1 };
+      };
+      const g0 = geo(f0), g1 = geo(f1);
+      if (Math.sign(v0) === Math.sign(v1) || !(g0.inside || g1.inside)) continue;
+      const va = [at(f0.v, e[0]), at(f0.v, e[1])], vb = [at(f0.v, f[0]), at(f0.v, f[1])];
+      const rel = Math.max(...va.flatMap((x) => vb.map((y) => len(sub(x, y))))) * dt;
+      const dir = mul(g0.d, 1 / (g0.dist || 1));
+      const own = Math.max(0, ...va.map((x) => -dot(x, dir)), ...vb.map((y) => dot(y, dir))) * dt;
+      const key = pkey(ekey(...e), ekey(...f));
+      const row = f1.ee.get(key);
+      const sig = row ? 'E1 row held, crossed' : !g0.inside ? 'E2 no row, an end closest at k − 1' : g0.dist - tau <= Math.max(rel, pad === 'directional' ? own : 0) ? 'E3 no row, within τ + pad' : 'E4 no row, past τ + pad';
+      out.push({ sig, faceEdge: f, atKm1: { s: r3(g0.s), t: r3(g0.t), distMm: r3(g0.dist * 1e3), relPadMm: r3(rel * 1e3), ownPadMm: r3(own * 1e3) }, atK: { s: r3(g1.s), t: r3(g1.t), distMm: r3(g1.dist * 1e3) }, rowKm1: f0.ee.has(key), row: row ? { lam: row.lam.map(r3), pen: row.pen.map(r3) } : null });
+    }
+    return out;
+  }
 
   /** §17: which endpoint went through the face in step k, and why its row (if any) did not hold it. */
   function whyThrough(e: [number, number], tri: number[], f0: Frame, f1: Frame): { sig: string; detail: Record<string, unknown> } {
@@ -521,7 +581,7 @@ try {
     const to = Math.round(Number(values['fold-to']) / dt);
     const result = await trace(world, cloths, dt, tau, 1, to);
     out.fold = result;
-    console.log(`fold tally to ${values['fold-to']} s: ${JSON.stringify(result.tally)}; ${JSON.stringify(result.split)}; vertex-face ${JSON.stringify(result.vertexFace)}`);
+    console.log(`fold tally to ${values['fold-to']} s: ${JSON.stringify(result.tally)}; ${JSON.stringify(result.split)}; vertex-face ${JSON.stringify(result.vertexFace)}; slide-over pairs ${JSON.stringify(result.slideOver)}${meshAlpha === null ? '' : `; meshAlpha ${meshAlpha}`}`);
     for (const ev of result.events.slice(0, 12)) console.log(`  ${JSON.stringify(ev)}`);
     world.destroy();
   }
