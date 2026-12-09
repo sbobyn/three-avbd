@@ -831,3 +831,48 @@ geometry.
 Predicted (stated before measuring, from the fold's shape — sheets piled at a hem, vertices near faces' edges):
 V4 and V3 together are most of the 49; V2 a few; V1 the rest. Measured: `scripts/self-contact-diagnose.ts --parts
 fold --fold-to 2 --pad directional`, its new vertex–face breakdown; and the same with `'relative'` for its 12.
+
+### 17.1 Measured (2026-12-09, headless Dawn on the M4 Max only)
+
+Source: branch `ste-3691-vt-row-diagnosis` from `main` at `6bb5be6` (with `pad: 'directional'` and §16's sort key).
+`scripts/self-contact-diagnose.ts --parts fold --fold-to 2 --pad directional` twice (10:38 and 10:41 UTC, the second
+also recording each row a step before), and once with `'relative'`. The two `'directional'` runs gave the same tally,
+event for event (§16 at work).
+
+**The run itself.** 46 crossing events to 2 s: 43 through a row held, 3 with none (2 an edge pair the pad missed and
+found crossed, 1 a vertex through a face with no row). §15.1's run at `f3d398f`, before §16's sort key changed the
+trajectory, had 51 and 0: detection is closed in that run, nearly in this one.
+
+**The 42 vertex-through-face events with a row held** (each an edge of a fan through one face; distinct pairs in
+brackets):
+
+| # | Events | |
+|---|---|---|
+| V4 the other endpoint | 0 | refuted |
+| V2 side | 0 | refuted |
+| V3 normal (a boundary row) | 0 | refuted |
+| V1 strength | **30 (6 vertex–face pairs, 6 vertices)** | the case |
+| — none of the four: no endpoint changed side | 12 (2 vertices, 6 fan edges each) | not predicted, below |
+
+Predicted "V4 and V3 most, V2 a few, V1 the rest": **missed**; V1 is all of the four.
+
+**What V1 looks like** (the 6 pairs): the vertex is **in the face's plane**, 0.0006 to 0.048 mm on the far side of
+its row's normal at the end of k − 1 (under τ / 2, so not V2), and the same at k: depth `n · (p − q) − τ` = −3.985 to
+−3.999 mm, about −τ. Each row is interior (smallest weight 0.012 to 0.16), on its kept side, and **was there a step
+before** on the same side. Its penalty is 241 to 552 (PENALTY_MAX 1e10) and grew 0.1 to 4 over the step; λ −0.76
+to −9.9. 3 of the 6 are a sheet against itself.
+
+**Not measured, the reading:** a penalty that hardly ramps while the vertex sits τ deep says the dual sees an error of
+about 0.03 mm, not 4: β·|C| over 12 iterations is the 0.1 to 4 it grew (β 10⁴; γ 0.999 takes off 0.25 a step).
+That is AVBD's stabilization: a row aims to remove (1 − α) = 1% of a standing depth a step (α 0.99), 0.04 mm here. A
+vertex pressed into a face (the fold's layers under the stack) is then held in the plane, not pushed out to τ:
+strength, by α, not by the penalty's cap. The test: the same trace with a lower α for mesh rows (a measurement
+variant, no default change).
+
+**The 12 not predicted:** two vertices (1079 and 1803, each against another sheet's face) whose fan edges came to pass
+through a face without either end changing side: the vertex was already past the face's plane but beside the face,
+and the face moved over it. A vertex the face's boundary passes over: an edge of the face and an edge of the fan
+cross; the edge–edge rows did not hold that pair. Not classified further here.
+
+**With `'relative'`** (to 2 s): 8 such events, V1 1, the not-predicted kind 7; its 123 crossings with no row held are
+§13.1's detection misses.

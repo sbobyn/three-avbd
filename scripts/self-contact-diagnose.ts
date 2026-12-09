@@ -175,7 +175,7 @@ function topologyOf(world: World, cloths: Cloth[]) {
       trisOfEdge.get(k)!.push(tri);
     }
   }
-  return { edges, tris, slot, count: n, trisOfEdge };
+  return { edges, tris, slot, count: n, trisOfEdge, start };
 }
 const ekey = (a: number, b: number) => `${Math.min(a, b)}-${Math.max(a, b)}`;
 const pkey = (e: string, f: string) => (e < f ? `${e}|${f}` : `${f}|${e}`);
@@ -193,12 +193,33 @@ function snapshot(cloths: Cloth[], n: number): { p: Float64Array; v: Float64Arra
 const at = (a: Float64Array, i: number): V3 => [a[3 * i], a[3 * i + 1], a[3 * i + 2]];
 
 interface EERow { s: number; t: number; n: V3; side: number; lam: number[]; pen: number[] }
+/** A vertex–triangle row: its closest point's barycentric weights, normal (face to vertex), side bit, λ and penalty. */
+interface VTRow { b: V3; n: V3; side: number; lam: number[]; pen: number[] }
 
-/** The mesh contact rows of the last step: edge–edge by edge pair, and vertex–triangle as "v|t0,t1,t2" (global). */
+/** Barycentric weights of the closest point on triangle (a, b, c) to p (Ericson, Real-Time Collision Detection 5.1.5). */
+function closestOnTri(p: V3, a: V3, b: V3, c: V3): V3 {
+  const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
+  const d1 = dot(ab, ap), d2 = dot(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return [1, 0, 0];
+  const bp = sub(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return [0, 1, 0];
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); return [1 - v, v, 0]; }
+  const cp = sub(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return [0, 0, 1];
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return [1 - w, 0, w]; }
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return [0, 1 - w, w]; }
+  const den = 1 / (va + vb + vc);
+  return [1 - (vb + vc) * den, vb * den, vc * den];
+}
+
+/** The mesh contact rows of the last step: edge–edge by edge pair, and vertex–triangle by "v|t0,t1,t2" (global, sorted). */
 async function rowsOf(world: World, slot: Map<number, number>) {
   const list = await world.solver.readContactList();
   const ee = new Map<string, EERow>();
-  const vt = new Set<string>();
+  const vt = new Map<string, VTRow>();
   for (const c of list) {
     if ((c.feature & MESH_BIT) === 0) continue;
     if ((c.feature & MESH_EDGE_BIT) !== 0) {
@@ -206,7 +227,10 @@ async function rowsOf(world: World, slot: Map<number, number>) {
       ee.set(pkey(ekey(a0, a1), ekey(b0, b1)), { s: c.rA[0], t: c.rA[1], n: c.normal as V3, side: (c.feature & MESH_SIDE_BIT) !== 0 ? -1 : 1, lam: c.lam, pen: c.pen });
     } else {
       const v = slot.get(c.a)!, t0 = slot.get(c.b)!, t1 = slot.get(Math.round(c.rB[0]))!, t2 = slot.get(Math.round(c.rB[1]))!;
-      vt.add(`${v}|${[t0, t1, t2].sort((x, y) => x - y).join(',')}`);
+      // The weights in the row's corner order (t₀, t₁, t₂), keyed by corner
+      const w = new Map([[t0, c.rA[0]], [t1, c.rA[1]], [t2, c.rA[2]]]);
+      const sorted = [t0, t1, t2].sort((x, y) => x - y);
+      vt.set(`${v}|${sorted.join(',')}`, { b: sorted.map((t) => w.get(t)!) as V3, n: c.normal as V3, side: (c.feature & MESH_SIDE_BIT) !== 0 ? -1 : 1, lam: c.lam, pen: c.pen });
     }
   }
   return { ee, vt, eeCount: ee.size, vtCount: vt.size };
@@ -215,7 +239,7 @@ async function rowsOf(world: World, slot: Map<number, number>) {
 // ---------------------------------------------------------------------------------------------------------------
 // The fold trace and classification (§13 F1 to F5)
 
-interface Frame { p: Float64Array; v: Float64Array; ee: Map<string, EERow>; vt: Set<string>; crossings: Set<string> }
+interface Frame { p: Float64Array; v: Float64Array; ee: Map<string, EERow>; vt: Map<string, VTRow>; crossings: Set<string> }
 
 async function trace(world: World, cloths: Cloth[], dt: number, tau: number, from: number, to: number, before?: (step: number) => void) {
   const topo = topologyOf(world, cloths);
@@ -224,6 +248,8 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
   const tally: Record<string, number> = {};
   // §15 G8: no row held at the crossing step, against a row held
   const split = { missed: 0, held: 0 };
+  // §17: the vertex-through-face events by V4, V2, V3, V1 (the first that matches)
+  const vertexFace: Record<string, number> = {};
   // Each edge pair (or vertex–face) once: a mutual pair is up to four edge-through-triangle events
   const seen = new Set<string>();
   const record = async () => {
@@ -276,6 +302,11 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
       sig = vtHeld ? 'VT row held, crossed' : 'VT no row';
       found = vtHeld;
       detail.kind = 'vertex-face';
+      if (vtHeld) {
+        const why = whyThrough(e, tri, f0, f1);
+        Object.assign(detail, why.detail);
+        if (!seen.has(`${ekey(...e)}#${tri.join(',')}`)) vertexFace[why.sig] = (vertexFace[why.sig] ?? 0) + 1;
+      }
     } else {
       const f = partner;
       const key = pkey(ekey(...e), ekey(...f));
@@ -333,7 +364,40 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
     split[found ? 'held' : 'missed']++;
     if (events.length < 400) events.push({ sig, ...detail });
   }
-  return { tally, split, events };
+  return { tally, split, vertexFace, events };
+
+  /** §17: which endpoint went through the face in step k, and why its row (if any) did not hold it. */
+  function whyThrough(e: [number, number], tri: number[], f0: Frame, f1: Frame): { sig: string; detail: Record<string, unknown> } {
+    const key = (v: number) => `${v}|${[...tri].sort((x, y) => x - y).join(',')}`;
+    const T0 = tri.map((t) => at(f0.p, t)), T1 = tri.map((t) => at(f1.p, t));
+    const nt = (() => { const c = cross(sub(T0[1], T0[0]), sub(T0[2], T0[0])); return mul(c, 1 / (len(c) || 1)); })();
+    // Each endpoint's side of the face's plane (k − 1's unoriented normal) at the end of k − 1 and of k
+    const sides = e.map((v) => [Math.sign(dot(nt, sub(at(f0.p, v), T0[0]))), Math.sign(dot(nt, sub(at(f1.p, v), T1[0])))]);
+    const flipped = e.filter((_, i) => sides[i][0] !== sides[i][1] && sides[i][0] !== 0);
+    const sheet = (v: number) => topo.start.filter((s0) => s0 <= v).length - 1;
+    const base = { held: e.filter((v) => f1.vt.has(key(v))), sameSheet: sheet(e[0]) === sheet(tri[0]) };
+    if (flipped.length !== 1) return { sig: flipped.length === 0 ? 'no endpoint changed side (moved in from the side)' : 'both endpoints changed side', detail: { why: base } };
+    const v = flipped[0];
+    const row = f1.vt.get(key(v));
+    if (!row) return { sig: 'V4 the other endpoint, no row', detail: { why: { ...base, through: v } } };
+    const q = (T: V3[], b: V3) => add(add(mul(T[0], b[0]), mul(T[1], b[1])), mul(T[2], b[2]));
+    const sorted = [...tri].sort((x, y) => x - y).map((t) => tri.indexOf(t));
+    const Ts0 = sorted.map((i) => T0[i]), Ts1 = sorted.map((i) => T1[i]);
+    const q0 = q(Ts0, closestOnTri(at(f0.p, v), Ts0[0], Ts0[1], Ts0[2]));
+    const d0 = sub(at(f0.p, v), q0);
+    const nd0 = dot(row.n, d0);
+    const qk = q(Ts1, row.b);
+    const detailRow = {
+      ...base, through: v, ndKm1Mm: r3(nd0 * 1e3), distKm1Mm: r3(len(d0) * 1e3), b: row.b.map(r3), side: row.side,
+      depthAtKMm: r3((dot(row.n, sub(at(f1.p, v), qk)) - tau) * 1e3), approachMm: r3((dot(row.n, sub(at(f1.p, v), at(f0.p, v))) - dot(row.n, sub(qk, q(Ts0, row.b)))) * 1e3),
+      lam: row.lam.map(r3), pen: row.pen.map(r3),
+      // The same row a step before (warm-started from it), or none: whether the row persists and its penalty ramps
+      rowKm1: (() => { const r = f0.vt.get(key(v)); return r ? { pen: r.pen.map(r3), lam: r.lam.map(r3), side: r.side } : null; })(),
+    };
+    if (nd0 < 0 && len(d0) > 0.5 * tau) return { sig: 'V2 side: the row pointed through', detail: { why: detailRow } };
+    if (Math.min(...row.b) <= 1e-6) return { sig: 'V3 normal: a boundary row', detail: { why: detailRow } };
+    return { sig: 'V1 strength: a right-side face row', detail: { why: detailRow } };
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -457,7 +521,7 @@ try {
     const to = Math.round(Number(values['fold-to']) / dt);
     const result = await trace(world, cloths, dt, tau, 1, to);
     out.fold = result;
-    console.log(`fold tally to ${values['fold-to']} s: ${JSON.stringify(result.tally)}; ${JSON.stringify(result.split)}`);
+    console.log(`fold tally to ${values['fold-to']} s: ${JSON.stringify(result.tally)}; ${JSON.stringify(result.split)}; vertex-face ${JSON.stringify(result.vertexFace)}`);
     for (const ev of result.events.slice(0, 12)) console.log(`  ${JSON.stringify(ev)}`);
     world.destroy();
   }
