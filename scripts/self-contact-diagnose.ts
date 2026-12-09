@@ -21,7 +21,9 @@
 // The §18 α arms ran with `--mesh-alpha` and a library hook, both removed (recoverable from 251ea9b). The fold
 // trace also classifies a vertex that passes a face with neither end changing side
 // (§18 B: E1 to E4 over the fan edge's pairs with the face's edges) and, for an event no row held, each particle's
-// travel in the step against the scene's (§18 C).
+// travel in the step against the scene's (§18 C). §19: each V1 vertex's other rows (the squeeze along its row's normal),
+// the side test against each step's own plane, and, for an event no row held, the replay of the candidate test and
+// row filter for each loaded edge–edge row its fastest particle lost.
 //
 // Run: node --experimental-transform-types --no-warnings scripts/self-contact-diagnose.ts [--parts passes,repeat,fold,twist] [--repeats 200] [--fold-to 0.5] [--twist-to 12.5] [--pad relative|directional] [--json <file>]
 
@@ -224,26 +226,36 @@ async function rowsOf(world: World, slot: Map<number, number>) {
   const list = await world.solver.readContactList();
   const ee = new Map<string, EERow>();
   const vt = new Map<string, VTRow>();
+  const all: AnyRow[] = [];
   for (const c of list) {
-    if ((c.feature & MESH_BIT) === 0) continue;
+    if ((c.feature & MESH_BIT) === 0) {
+      // A particle's row against a body (the sphere, the ground): A pushed along +n, B along −n
+      const pa = slot.get(c.a), pb = slot.get(c.b);
+      if (pa !== undefined || pb !== undefined) all.push({ kind: 'body', key: `${c.a}-${c.b}`, n: c.normal as V3, lam: c.lam[0], pen: c.pen[0], w: new Map([...(pa !== undefined ? [[pa, 1]] : []), ...(pb !== undefined ? [[pb, -1]] : [])] as [number, number][]) });
+      continue;
+    }
     if ((c.feature & MESH_EDGE_BIT) !== 0) {
       const a0 = slot.get(c.a)!, b0 = slot.get(c.b)!, a1 = slot.get(Math.round(c.rB[0]))!, b1 = slot.get(Math.round(c.rB[1]))!;
       ee.set(pkey(ekey(a0, a1), ekey(b0, b1)), { s: c.rA[0], t: c.rA[1], n: c.normal as V3, side: (c.feature & MESH_SIDE_BIT) !== 0 ? -1 : 1, lam: c.lam, pen: c.pen });
+      all.push({ kind: 'ee', key: pkey(ekey(a0, a1), ekey(b0, b1)), n: c.normal as V3, lam: c.lam[0], pen: c.pen[0], w: new Map([[a0, 1 - c.rA[0]], [a1, c.rA[0]], [b0, -(1 - c.rA[1])], [b1, -c.rA[1]]]) });
     } else {
       const v = slot.get(c.a)!, t0 = slot.get(c.b)!, t1 = slot.get(Math.round(c.rB[0]))!, t2 = slot.get(Math.round(c.rB[1]))!;
       // The weights in the row's corner order (t₀, t₁, t₂), keyed by corner
       const w = new Map([[t0, c.rA[0]], [t1, c.rA[1]], [t2, c.rA[2]]]);
       const sorted = [t0, t1, t2].sort((x, y) => x - y);
       vt.set(`${v}|${sorted.join(',')}`, { b: sorted.map((t) => w.get(t)!) as V3, n: c.normal as V3, side: (c.feature & MESH_SIDE_BIT) !== 0 ? -1 : 1, lam: c.lam, pen: c.pen });
+      all.push({ kind: 'vt', key: `${v}|${sorted.join(',')}`, n: c.normal as V3, lam: c.lam[0], pen: c.pen[0], w: new Map([[v, 1], [t0, -c.rA[0]], [t1, -c.rA[1]], [t2, -c.rA[2]]]) });
     }
   }
-  return { ee, vt, eeCount: ee.size, vtCount: vt.size };
+  return { ee, vt, all, eeCount: ee.size, vtCount: vt.size };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // The fold trace and classification (§13 F1 to F5)
 
-interface Frame { p: Float64Array; v: Float64Array; ee: Map<string, EERow>; vt: Map<string, VTRow>; crossings: Set<string> }
+/** §19: any row on particles: its kind, key, normal, λ and penalty (x), and each particle's weight (push on it = w · (−λ) · n). */
+interface AnyRow { kind: 'vt' | 'ee' | 'body'; key: string; n: V3; lam: number; pen: number; w: Map<number, number> }
+interface Frame { p: Float64Array; v: Float64Array; ee: Map<string, EERow>; vt: Map<string, VTRow>; all: AnyRow[]; dropped: number; crossings: Set<string> }
 
 async function trace(world: World, cloths: Cloth[], dt: number, tau: number, from: number, to: number, before?: (step: number) => void) {
   const topo = topologyOf(world, cloths);
@@ -261,9 +273,10 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
   const record = async () => {
     await world.read();
     const { p, v } = snapshot(cloths, topo.count);
-    const { ee, vt } = await rowsOf(world, topo.slot);
+    const { ee, vt, all } = await rowsOf(world, topo.slot);
+    const dropped = (await world.solver.readMeshContactCounters())!.dropped;
     const crossings = new Set(crossingList(p, topo.edges, topo.tris).map(([i, j, a, b, c]) => `${ekey(i, j)}#${[a, b, c].sort((x, y) => x - y).join(',')}`));
-    frames.set(world.stepCount, { p, v, ee, vt, crossings });
+    frames.set(world.stepCount, { p, v, ee, vt, all, dropped, crossings });
     for (const k of [...frames.keys()]) if (k < world.stepCount - 4) frames.delete(k);
   };
   while (world.stepCount < from) { before?.(world.stepCount); world.step(); }
@@ -394,7 +407,9 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
       ...[...fr.vt].filter(([k]) => { const [v, t] = k.split('|'); return Number(v) === top || t.split(',').map(Number).includes(top); }).map(([k, r]) => ({ vt: k, lam0: r3(r.lam[0]), pen0: r3(r.pen[0]) })),
       ...[...fr.ee].filter(([k]) => k.split(/[|-]/).map(Number).includes(top)).map(([k, r]) => ({ ee: k, lam0: r3(r.lam[0]), pen0: r3(r.pen[0]) })),
     ];
-    return { particlesMm: Object.fromEntries(ids.map((i) => [i, r3(all[i])])), sceneMaxMm: r3(sorted[sorted.length - 1]), sceneP99Mm: q(0.99), sceneMedianMm: q(0.5), fastest: { particle: top, travelKm1Mm: r3(len(sub(at(f0.p, top), at(f2.p, top))) * 1e3), rowsKm1: rowsOfParticle(f0), rowsK: rowsOfParticle(f1) } };
+    return { particlesMm: Object.fromEntries(ids.map((i) => [i, r3(all[i])])), sceneMaxMm: r3(sorted[sorted.length - 1]), sceneP99Mm: q(0.99), sceneMedianMm: q(0.5), fastest: { particle: top, travelKm1Mm: r3(len(sub(at(f0.p, top), at(f2.p, top))) * 1e3), rowsKm1: rowsOfParticle(f0), rowsK: rowsOfParticle(f1),
+      // §19: each loaded edge–edge row of it held at k − 1 and not at k, replayed
+      lostEdgeRows: [...f0.ee].filter(([k, r]) => k.split(/[|-]/).map(Number).includes(top) && !f1.ee.has(k) && r.lam[0] < 0).map(([k, r]) => replayEdgeRow(k, r, f2, f0, f1)) } };
   }
 
   /**
@@ -429,13 +444,82 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
     return out;
   }
 
+  /**
+   * §19: the other rows read after step k along R's normal n: their push on v (negative: into the face) and, weighted
+   * by R's b, on its corners (positive: into v); squeeze = the second − the first, against R's own push −λ_R.
+   */
+  function squeezeOf(v: number, rKey: string, R: VTRow, corners: number[], fr: Frame) {
+    const n = R.n;
+    let onV = 0, onFace = 0;
+    const rows: Record<string, unknown>[] = [];
+    for (const r of fr.all) {
+      if (r.kind === 'vt' && r.key === rKey) continue;
+      const along = -r.lam * dot(r.n, n);
+      const pv = (r.w.get(v) ?? 0) * along;
+      const pf = corners.reduce((acc, c, i) => acc + R.b[i] * (r.w.get(c) ?? 0) * along, 0);
+      if (pv === 0 && pf === 0) continue;
+      onV += pv;
+      onFace += pf;
+      rows.push({ kind: r.kind, key: r.key, nDot: r3(dot(r.n, n)), lam: r3(r.lam), pen: r3(r.pen), onV: r3(pv), onFace: r3(pf) });
+    }
+    const own = -R.lam[0];
+    return { own: r3(own), onV: r3(onV), onFace: r3(onFace), squeeze: r3(onFace - onV), ratio: r3((onFace - onV) / (own || 1e-12)), rows };
+  }
+
+  /**
+   * §19: the replay, from the end of k − 1 (what step k read), of the candidate test and meshEdgeContact's filter for
+   * edge–edge row `k` (a "lo-hi|lo-hi" key) held at k − 1: D1 an end closest, D2 past the pad, D3 the row filter, D4
+   * the pool dropped candidates in step k; none: listed and kept, yet not held at k.
+   */
+  function replayEdgeRow(rowKey: string, prevRow: EERow, f2: Frame, f0: Frame, f1: Frame) {
+    const [e1, e2] = rowKey.split('|').map((x) => x.split('-').map(Number) as [number, number]);
+    // The GPU's first edge: the lower (lo, hi)
+    const first = e1[0] < e2[0] || (e1[0] === e2[0] && e1[1] < e2[1]);
+    const [A0, A1] = first ? e1 : e2, [B0, B1] = first ? e2 : e1;
+    const geo = (fr: Frame) => {
+      const pa0 = at(fr.p, A0), pa1 = at(fr.p, A1), pb0 = at(fr.p, B0), pb1 = at(fr.p, B1);
+      const [s, t] = closest(pa0, pa1, pb0, pb1);
+      const d = sub(add(pa0, mul(sub(pa1, pa0), s)), add(pb0, mul(sub(pb1, pb0), t)));
+      const cr = cross(sub(pa1, pa0), sub(pb1, pb0));
+      return { s, t, d, dist: len(d), cn: mul(cr, 1 / (len(cr) || 1)), lc: len(cr) };
+    };
+    const g = geo(f0);
+    const va0 = at(f0.v, A0), va1 = at(f0.v, A1), vb0 = at(f0.v, B0), vb1 = at(f0.v, B1);
+    const ownAlong = (dir: V3) => Math.max(0, -dot(va0, dir), -dot(va1, dir), dot(vb0, dir), dot(vb1, dir)) * dt;
+    const rel = Math.max(len(sub(va0, vb0)), len(sub(va0, vb1)), len(sub(va1, vb0)), len(sub(va1, vb1))) * dt;
+    const detectPad = Math.max(rel, pad === 'directional' ? ownAlong(mul(g.d, 1 / (g.dist || 1))) : 0);
+    const n = mul(g.cn, prevRow.side);
+    const gap = dot(n, g.d) - tau;
+    const vel = sub(add(mul(va0, 1 - g.s), mul(va1, g.s)), add(mul(vb0, 1 - g.t), mul(vb1, g.t)));
+    const closing = dot(n, vel) < 0;
+    const own = pad === 'directional' ? ownAlong(n) : 0;
+    const droppedInK = f1.dropped - f0.dropped;
+    const inside = g.s > 0 && g.s < 1 && g.t > 0 && g.t < 1;
+    const sig = !inside ? 'D1 detection: an end closest'
+      : !(g.dist - tau <= detectPad) ? 'D2 detection: past the pad'
+      : !(g.lc > 1e-14) ? 'degenerate (near parallel)'
+      : gap > 0 && !closing && !(gap <= own) ? 'D3 the row filter'
+      : droppedInK > 0 ? 'D4 the cap (pool dropped)'
+      : 'listed and kept, yet not held (key?)';
+    // Any row at k over the same four particles (another key)
+    const four = new Set([A0, A1, B0, B1]);
+    const sameFour = f1.all.filter((r) => r.kind === 'ee' && [...r.w.keys()].every((x) => four.has(x))).map((r) => r.key);
+    const st = (fr: Frame) => { const x = geo(fr); return { s: r3(x.s), t: r3(x.t), distMm: r3(x.dist * 1e3) }; };
+    return {
+      sig, row: rowKey, lamKm1: r3(prevRow.lam[0]), penKm1: r3(prevRow.pen[0]),
+      atKm2: st(f2), atKm1: { ...st(f0), gapMm: r3(gap * 1e3), detectPadMm: r3(detectPad * 1e3), ownPadMm: r3(own * 1e3), closing, nDotPrevNormal: r3(dot(n, prevRow.n)) }, atK: st(f1),
+      droppedInK, sameFourAtK: sameFour,
+    };
+  }
+
   /** §17: which endpoint went through the face in step k, and why its row (if any) did not hold it. */
   function whyThrough(e: [number, number], tri: number[], f0: Frame, f1: Frame): { sig: string; detail: Record<string, unknown> } {
     const key = (v: number) => `${v}|${[...tri].sort((x, y) => x - y).join(',')}`;
     const T0 = tri.map((t) => at(f0.p, t)), T1 = tri.map((t) => at(f1.p, t));
     const nt = (() => { const c = cross(sub(T0[1], T0[0]), sub(T0[2], T0[0])); return mul(c, 1 / (len(c) || 1)); })();
-    // Each endpoint's side of the face's plane (k − 1's unoriented normal) at the end of k − 1 and of k
-    const sides = e.map((v) => [Math.sign(dot(nt, sub(at(f0.p, v), T0[0]))), Math.sign(dot(nt, sub(at(f1.p, v), T1[0])))]);
+    // Each endpoint's side of the face's own plane at the end of k − 1 and of k, k's normal turned to agree with k − 1's (§19)
+    const n1o = (() => { const c = cross(sub(T1[1], T1[0]), sub(T1[2], T1[0])); const u = mul(c, 1 / (len(c) || 1)); return dot(u, nt) < 0 ? mul(u, -1) : u; })();
+    const sides = e.map((v) => [Math.sign(dot(nt, sub(at(f0.p, v), T0[0]))), Math.sign(dot(n1o, sub(at(f1.p, v), T1[0])))]);
     const flipped = e.filter((_, i) => sides[i][0] !== sides[i][1] && sides[i][0] !== 0);
     const sheet = (v: number) => topo.start.filter((s0) => s0 <= v).length - 1;
     const base = { held: e.filter((v) => f1.vt.has(key(v))), sameSheet: sheet(e[0]) === sheet(tri[0]) };
@@ -461,6 +545,7 @@ async function trace(world: World, cloths: Cloth[], dt: number, tau: number, fro
       lam: row.lam.map(r3), pen: row.pen.map(r3),
       // The same row a step before (warm-started from it), or none: whether the row persists and its penalty ramps
       rowKm1: (() => { const r = f0.vt.get(key(v)); return r ? { pen: r.pen.map(r3), lam: r.lam.map(r3), side: r.side } : null; })(),
+      squeeze: squeezeOf(v, key(v), row, [...tri].sort((x, y) => x - y), f1),
     };
     if (nd0 < 0 && len(d0) > 0.5 * tau) return { sig: 'V2 side: the row pointed through', detail: { why: detailRow } };
     if (Math.min(...row.b) <= 1e-6) return { sig: 'V3 normal: a boundary row', detail: { why: detailRow } };

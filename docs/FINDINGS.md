@@ -2,6 +2,42 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-09 — The fold's vertices sit in the face's plane because their own edge–edge rows push them in: against every V1 vertex's vertex–triangle row, the edge–edge rows between its fan edges and that face's edges press back at 0.38 to 2.19 times its force. The two rows disagree on the side. 1013's lost row is detection at an end (D1) (STE-3691, measurement only, the fold's last diagnosis round)
+
+Source: branch `ste-3691-fold-last` from `main` at `d725593`. The predictions were committed first
+([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §19, `a2ad3e3`), and the results are in §19.1. Headless Dawn on the
+M4 Max only (Apple · metal-3, macOS 26.6.2). Nothing here is a claim for the M1 or the GTX 1080.
+
+How it was measured. `scripts/self-contact-diagnose.ts --parts fold --fold-to 2 --pad directional` (3-layer scene,
+τ 4 mm) now does three more things:
+- It tests sides against each step's own plane.
+- For each V1 vertex, it sums every other row's push along its row's normal (mesh rows, and the particles' rows
+  against the sphere and the ground). The weights are the primal's.
+- For an event with no row held, it replays the candidate test and the row filter for each loaded edge–edge row
+  that the fastest particle lost, with the pool's dropped count.
+
+Results:
+- The same 46 events as §17.1. All 42 vertex-through-face events are V1, from 8 vertices.
+- **The squeeze:** 6 of the 8 vertices are at 0.5 or more of their row's push (P1, as written).
+  - The rows that squeeze are the vertex's own edge–edge rows against the same face's edges, at 0.38 to 2.19 times
+    the row's push (0.87 to 2.19 at 7 of 8).
+  - Other faces, the sphere and the ground add almost nothing.
+  - The predicted mechanism (a face above and below in the stack) missed.
+- **1013:** its edge–edge row's closest point reached an end (t = 0) at k − 1, so detection skipped the pair (D1, as
+  predicted). Not the pad (0.30 mm apart), the filter, the cap or a key.
+  - The vertex–triangle row meant to take over held λ 0, and the particle moved 9.03 mm.
+
+What it means:
+- **The fold's crossings are rows that disagree on the side.** The vertex–triangle row keeps the side the vertex came
+  from, while the edge–edge rows of the same contact take the side the geometry shows once the vertex is a few
+  hundredths of a mm through. Their pushes cancel, so the vertex stays in the plane and then passes.
+  - This also accounts for §17.1's penalty that hardly ramps (the rows cancel) and §18.1's α result (α changes
+    neither row's side).
+- **Proposed, not built:** an opt-in where an edge–edge row defers to a vertex–triangle row (none between v's edges
+  and T's while v holds an interior row against T). It would be measured on §15's fixed metrics.
+  - It covers 38 of 42 V1 events.
+  - It does not cover 1013's handoff at an end (3 of 46 events).
+
 ## 2026-12-09 — A lower α for mesh rows does not keep a vertex off a face: every lower α crosses more (0.9: 441 at 2 s, 0.5 blows up, 0: 124, against 49), and at α 0 the vertex still sits in the plane. The 3 crossings with no row held are one rare snap of one trajectory, not §16's order (STE-3691, measurement only, no default changed)
 
 Source: branch `ste-3691-alpha-mesh` from `main` at `57a52ad`. Predictions were committed first
