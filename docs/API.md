@@ -516,7 +516,9 @@ flowchart TD
   source: branch `ste-3691-adj-key` from `main` at `7a6b717`; [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §16)
   the topology rewrite also widens the adjacency sort key (`adjKey`, `keyLess`) to four words: a mesh contact's
   `b₀` and `b₁` (`t₀` and `t₂`) after the other body and the contact key, so no two of a particle's rows tie and
-  edge–edge runs repeat bit for bit. Manifold reuse is off with
+  edge–edge runs repeat bit for bit. (Qualified 2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §21.1:
+  only while the colouring leaves no clash. Edge–edge rows can need more colours than the cap, and the default
+  `clashFallback: 'parallel'` does not repeat a clashing colour. Use `'serial'` where a run must repeat.) Manifold reuse is off with
   it. Refused with fixed storage, islands, sleep, sensors, a backend, a custom solve or contacts module and
   self-collision ranges on the same particles; every buffer the passes bind is asserted within 128 MiB.
   Without it every module, buffer and dispatch is byte-identical (`tests/mesh-contact.test.ts`, the cloth
