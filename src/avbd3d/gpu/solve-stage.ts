@@ -42,6 +42,7 @@ import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
 import { SPLIT_DUAL_WGSL } from './wgsl-split-iterations.ts';
 import { movingSupportWGSL } from './wgsl-moving-support.ts';
 import { restStartRigidWGSL } from './wgsl-rest-start.ts';
+import { meshParticlesWGSL } from './wgsl-mesh-contact.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -295,6 +296,8 @@ export class SolveStage3D {
   private aero: boolean;
   private tet: boolean;
   private tetDamping: boolean;
+  /** primalParticles holds the vertex–triangle contact rows (GpuSolver3D.setMeshContact; recompile's `mesh`). */
+  private mesh = false;
   private damping: boolean;
   private readonly bodyFrameInertia: boolean;
   private readonly exactSpin: boolean;
@@ -417,14 +420,15 @@ export class SolveStage3D {
     ];
   }
 
-  /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit, bending, damping, aero and tet rows and the update guard when the stage has them. */
+  /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit, bending, damping, aero and tet rows, the update guard and the mesh contact rows (last) when the stage has them. */
   private particleCode(sensors: boolean): string {
     const code = makeParticleSolveWGSL(sensors);
     const limited = this.strainLimit ? limitParticlesWGSL(code) : code;
     const bent = this.bending ? bendParticlesWGSL(limited) : limited;
     const damped = this.damping ? dampParticlesWGSL(bent, this.bending) : bent;
     const aired = this.aero ? aeroParticlesWGSL(damped) : damped;
-    return clashParallelWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashParallel);
+    const all = clashParallelWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashParallel);
+    return this.mesh ? meshParticlesWGSL(all) : all;
   }
 
   /** The world-anchor preparation's pipeline (null until prepareWorldAnchors). */
@@ -483,11 +487,12 @@ export class SolveStage3D {
    * the aero elements' (GpuSolver3D.enableAero; particle rows only), `damping` for the damping
    * rows (GpuSolver3D.enableDamping; particle rows only), `positionPrecision` for the
    * precision variant (GpuSolver3D: bending turns it on by default), `tet` for the tet rows and
-   * `tetDamping` for their damping rows (GpuSolver3D.enableTetDamping). Every
+   * `tetDamping` for their damping rows (GpuSolver3D.enableTetDamping), `mesh` for the vertex–triangle contact
+   * rows (GpuSolver3D.setMeshContact; `code` then holds their dual update). Every
    * pipeline is made before any is adopted, so a failure leaves the stage as it was. Not for a
    * custom solve module.
    */
-  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision, tet = this.tet, tetDamping = this.tetDamping): void {
+  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision, tet = this.tet, tetDamping = this.tetDamping, mesh = this.mesh): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
     const module = d.createShaderModule({ code });
@@ -505,8 +510,8 @@ export class SolveStage3D {
       : make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
     const dualDirect = this.directDual ? d.createComputePipeline({ label: 'dualDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_DUAL_WGSL }), entryPoint: 'dualDirect' } }) : null;
-    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision, tet: this.tet, tetDamping: this.tetDamping };
-    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping || positionPrecision !== this.positionPrecision || tet !== this.tet || tetDamping !== this.tetDamping);
+    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision, tet: this.tet, tetDamping: this.tetDamping, mesh: this.mesh };
+    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping || positionPrecision !== this.positionPrecision || tet !== this.tet || tetDamping !== this.tetDamping || mesh !== this.mesh);
     this.hinge = hinge;
     this.swingTwist = swingTwist;
     this.strainLimit = strainLimit;
@@ -516,6 +521,7 @@ export class SolveStage3D {
     this.positionPrecision = positionPrecision;
     this.tet = tet;
     this.tetDamping = tetDamping;
+    this.mesh = mesh;
     let pipes: NativeSensorSolve | null = null;
     let particles: PrimalPass | null = null;
     try {
@@ -539,6 +545,7 @@ export class SolveStage3D {
         this.positionPrecision = was.positionPrecision;
         this.tet = was.tet;
         this.tetDamping = was.tetDamping;
+        this.mesh = was.mesh;
       }
     }
     this.prePasses.find((p) => p.label === 'warmStartJoints')!.pipeline = warmStartJoints;

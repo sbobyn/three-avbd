@@ -416,3 +416,32 @@ Each slice is a draft PR that says "Part of STE-3691".
   - assert P1's settle phase, parity and defaults;
   - record P2 and the costs, without asserting them;
   - assert the twist through six turns only in S2.
+
+## 10. Progress: S1 built (2026-12-08)
+
+Source: branch `ste-3691-vt-contact` from `main` at `ab63c49`. Measured on the M4 Max under headless Dawn only;
+[FINDINGS](FINDINGS.md) 2026-12-08 "Vertex–triangle self-contact" holds the runs, and `scripts/self-contact-measure.ts`
+makes them. The lead's decisions D1, D3 and D4 were approved as recommended; D2 waits for S2's bake-off.
+
+What S1 holds: VT rows on the CPU reference (`src/avbd3d/ref/self-contact.ts`, `Solver.selfContact`, opt-in) and the
+GPU (`GpuSolver3D.setMeshContact`, `wgsl-mesh-contact.ts`, `mesh-contact-stage.ts`), the World switch
+`world.setSelfContact(set, { thickness, triangles? })` and `addCloth({ selfContact: 'triangles', selfThickness })`.
+The §3 design held, with these departures:
+
+- **Friction is `sqrt(μ_v · μ_t₀)`, not "the larger".** §3.3 said today's pairs take the larger of the two; they take
+  the geometric mean (`wgsl-collision.ts`, `wgsl-geometry.ts`), and the VT row does as they do.
+- **A triangle whose search box covers more grid cells than the mesh has particles scans the mesh's particles
+  instead** (and always past 4,096 cells). Option A as written skipped such a triangle, so a large triangle under a
+  small vertex was never seen (§5's "vertex dropped onto one large triangle" is the case). The scan is counted in the
+  mesh buffer's header (`readMeshContactCounters().slotScans`).
+- **`meshContacts` has its own layout:** the contacts layout less the hull buffer, 8 storage buffers. On the contacts
+  layout itself it would have bound 9.
+- **`selfThickness` defaults to a fifth of the particle radius**, so the rows' pad sits inside the spheres a cloth
+  collides with rigid bodies by, and the default cloth's spacing (12 mm at 'auto') is not filled by the pad.
+- `setMeshContact` turns on the bending variants first (`enableBending`): the mesh branch rewrites their
+  four-endpoint topology kernels. A set in self-contact therefore steps with the compensated positions a cloth with
+  bending rows already has.
+- Manifold reuse (`reuseManifolds`) is off while mesh contact is on: a reused step skips the narrowphase, and the
+  mesh passes run after it.
+
+The predictions of §7, each held or missed, are in the table below (2026-12-08).

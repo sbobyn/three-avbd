@@ -263,6 +263,11 @@ export class Solver implements SolverParams {
 
   /** Optional CPU collision backend; null retains the original box oracle. */
   collisionDetection: ((solver: Solver) => void) | null = null;
+  /**
+   * Vertex–triangle self-contact on particle meshes (STE-3691 S1, ./self-contact.ts), not in the demo: null (the
+   * default) runs the ported code. Its contacts are found each step after the broadphase.
+   */
+  selfContact: { detect(solver: Solver): void } | null = null;
 
   constructor() {
     this.defaultParams();
@@ -387,6 +392,8 @@ export class Solver implements SolverParams {
         else if (!bodyA.constrainedTo(bodyB)) new Manifold(this, bodyA, bodyB);
       }
     }
+
+    this.selfContact?.detect(this);
 
     // Initialize and warm-start forces; drop the inactive ones
     const kept: Force[] = [];
