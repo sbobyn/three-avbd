@@ -73,7 +73,7 @@ function freeHalf(p: ArrayLike<number>): Vec3 {
 }
 
 const SETTLE = 120; // frames (2 s) before the throw
-const AFTER = 180; // frames (3 s) after it: 600 steps in all
+const AFTER = 180; // frames (3 s) after it: 1,200 steps in all (600 at dt 1/120, until 2026-12-08)
 
 type Aim = 'none' | 'flag' | 'pole' | 'miss';
 interface Run { worst: Worst; tops: Vec3[]; flags: Float32Array[]; nearFlag: number; nearPole: number; ballSpeed: [number, number] }
@@ -117,7 +117,9 @@ async function run(device: GPUDevice, aim: Aim, sway = false): Promise<Run> {
       scene.pole.forEach((s, k) => (nearPole = Math.min(nearPole, boxGap(s, [POLE.width, SEGMENTS[k], POLE.width], ball!.position) - BALL.radius)));
     }
   }
-  assert.equal(world.stepCount, 2 * (SETTLE + AFTER));
+  // Four steps a frame: the scene's dt 1/240 (STE-3771, 2026-12-08). Until then dt 1/120 and the pin read
+  // `world.stepCount === 2 * (SETTLE + AFTER)` (600 steps)
+  assert.equal(world.stepCount, 4 * (SETTLE + AFTER));
   const result: Run = { worst, tops, flags, nearFlag, nearPole, ballSpeed: [speedBefore, ball ? Math.hypot(...ball.velocity) : 0] };
   world.destroy();
   return result;
@@ -179,7 +181,7 @@ gpuTest('flag-pole example: its scene runs through World, finite, attached, out 
   assert.ok(flagMove(poleHit) > 1e-2, `the pole moves the flag: ${flagMove(poleHit)}`);
 });
 
-gpuTest('flag-pole example: with the base swaying on its target, 600 steps stay finite, attached and out of the pole and the ground', async (device) => {
+gpuTest('flag-pole example: with the base swaying on its target, 1,200 steps stay finite, attached and out of the pole and the ground', async (device) => {
   const sway = await run(device, 'none', true);
   console.log(report('flag-pole, swaying', sway.worst));
   invariants(sway.worst);

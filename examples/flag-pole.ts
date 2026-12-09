@@ -35,7 +35,7 @@ try {
   sun.shadow.camera.right = sun.shadow.camera.top = 4;
   scene.add(sun);
 
-  // A particle region (maxParticles) and a target record for the base; two steps per 60 Hz frame
+  // A particle region (maxParticles) and a target record for the base; four steps per 60 Hz frame (dt 1/240)
   const world = startup.own(await World.create({ renderer, ...WORLD }), w => w.destroy());
   const flagPole = buildFlagPole(world);
 

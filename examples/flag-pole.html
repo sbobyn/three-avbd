@@ -14,9 +14,9 @@
       rigid segments joined by ball joints with springs across them, after the AVBD paper's Fig. 5. There is no
       wind, so the flag hangs: throw a ball at it or at the pole, or sway the pole's base on its kinematic target,
       and watch each move the other. Particles touch rigid bodies at their centres only, not each other.</p>
-      <p>This page runs with <code>clashFallback: 'serial'</code>, as it always has: the flag and pole can start a
-      swing that grows by itself (open, under investigation), and the library's default, <code>'parallel'</code>, sets
-      it off more often here.</p>
+      <p>This page steps at 240 Hz (four steps a frame): at 120 Hz the flag's swing could grow by itself, its solve
+      short of convergence. It runs with <code>clashFallback: 'serial'</code>, as it always has; the library's default,
+      <code>'parallel'</code>, does not repeat a run exactly here.</p>
       <p><button type="button" id="throw" disabled>Throw a ball</button>
       <button type="button" id="sway" aria-pressed="false" disabled>Sway the base (S)</button></p>
       <div class="status" id="status">Starting…</div>

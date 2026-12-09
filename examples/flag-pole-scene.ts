@@ -27,13 +27,16 @@ export const SWAY = { amplitude: 0.15, rate: 0.5 } as const;
 /** Thrown balls: radius (m), density (kg/m³), speed (m/s); the oldest goes beyond `keep`. */
 export const BALL = { radius: 0.15, density: 150, speed: 9, keep: 6 } as const;
 /**
- * The World options the scene needs: two steps per 60 Hz frame, 10 iterations.
- * `clashFallback: 'serial'` (STE-3768, 2026-12-06) is what this scene ran before 'parallel' became the default: the flag
- * and pole have an instability of their own (a swing that grows with no ball thrown, in 2 of 12 serial runs nudged by
- * 1 µm), and 'parallel', which changes steps 1-10 here, lands on it more often. Open; docs/FINDINGS.md 2026-12-06 "Is
- * `clashFallback: 'parallel'` safe as the default?". Remove it once that is traced and fixed.
+ * The World options the scene needs: four steps per 60 Hz frame (dt 1/240), 10 iterations.
+ * dt 1/240 (STE-3771, 2026-12-08; it was 1/120, two steps a frame): at 1/120 the flag's own solve is short of
+ * convergence and its swing can grow with no ball thrown; 1/240 settled it in 8 of 8 runs, parallel or serial, where
+ * more iterations and softer bend rows did not (docs/FINDINGS.md 2026-12-08 "The flag pole's growing swing").
+ * `clashFallback: 'serial'` (STE-3768, 2026-12-06) is what this scene ran before 'parallel' became the default; it was
+ * kept for that swing ('parallel' set it off more often: FINDINGS 2026-12-06 "Is `clashFallback: 'parallel'` safe as
+ * the default?"). Still kept at 1/240: under 'parallel' two Worlds built alike do not reach the same state before a
+ * throw, which the scene's test compares (scripts/flag-pole-dt.ts `parallel`, 2026-12-08).
  */
-export const WORLD = { maxBodies: 16, maxParticles: FLAG.nx * FLAG.ny, maxTargets: 1, dt: 1 / 120, iterations: 10, clashFallback: 'serial' } as const;
+export const WORLD = { maxBodies: 16, maxParticles: FLAG.nx * FLAG.ny, maxTargets: 1, dt: 1 / 240, iterations: 10, clashFallback: 'serial' } as const;
 
 /** The top segment's length (m). */
 export const TOP_SEGMENT = FLAG.ny * FLAG.spacing + 0.1;
