@@ -1011,3 +1011,52 @@ What the snap is, measured (the rerun with rows recorded):
 **Decision (the lead, 2026-12-09):** the record is kept and the hook is not. `GpuSolver3D.meshAlpha`, its test and
 the scripts' `--mesh-alpha` are removed; the code is recoverable from `251ea9b`. The scripts' energy, fastest-particle,
 `--layers-to`, plane and jump records stay (they need no library option).
+
+## 19. The fold's last round: conflicting rows, and the edge–edge row 1013 lost (predictions committed 2026-12-09, before any code)
+
+This round was approved by the lead on 2026-12-09 as measurement only, and as the fold's last diagnosis before the
+report. Both parts use the same trace as §17 and §18: the 3-layer scene, τ 4 mm, `pad: 'directional'`, to 2 s, on
+`main` at `d725593` (deterministic, §16).
+
+The first change fixes §18.1's correction in the classifier. The side test now reads each endpoint at k against k's
+own plane, oriented to agree with k − 1's. With that fix, §17.1's 42 events should all be V1, from 8 vertices
+(checked first).
+
+**1. Conflicting rows.** For each V1 vertex v at its step k, take its row R: normal n, λ_R ≤ 0, and its push on v,
+−λ_R. From every other row read after step k (mesh rows and the particle's rows against the sphere and the ground),
+take each row's push on v and on R's corners along n:
+- A row pushes its side A along +n by −λ and its side B by +λ.
+- The weights are as in the primal: 1 on the vertex and b_i on corner i; 1 − s, s, 1 − t, t on an edge pair.
+
+Two sums:
+- `others on v`: the other rows' push on v along n. Negative means v is pushed into the face.
+- `others on the face`: Σ b_i times the other rows' push on corner i along n. Positive means the face is pushed
+  into v.
+
+**Squeeze** = others on the face − others on v. Each row is recorded with its kind, n · n_R, λ and penalty.
+
+- **P1 conflicting rows:** a squeeze of at least half of R's push (−λ_R) for **6 or more of the 8 vertices**.
+- **P2 no conflict:** a squeeze under a tenth of R's push for 6 or more. Then what holds the vertex in the plane is
+  not a contact row (stretch, bending, the step's inertia), which these rows cannot show.
+- **Otherwise mixed:** recorded per vertex.
+
+Predicted: **P1**. The fold presses three sheets on a sphere, so a vertex in the middle sheet has a face above and a
+face below.
+
+**2. The edge–edge row 1013 lost** (step 479: the row 1013–1043 against 979–980, λ −26.6 at k − 1, absent at k).
+The candidate test and meshEdgeContact are replayed on the CPU from the positions and velocities at the end of
+k − 1 (what step k's detection read), with the pool's dropped count over step k. The first signature that matches:
+- **D1 detection, an end closest:** s or t not in (0, 1). considerEdges skips the pair; a vertex–triangle row is
+  meant to hold it.
+- **D2 detection, the pad:** interior, but the distance minus the pair's thickness is past the pad (the larger of
+  the relative and the own-travel pad).
+- **D3 the row filter:** listed, but gap > 0, not closing, and past the own-travel pad.
+- **D4 the cap:** listed and kept by the filter, but the pool dropped candidates in step k.
+- **Key:** if none of D1 to D4 match, any row at k over the same four particles under another key. (The contact list
+  at k has none with those four, §18.1, so this is a check, not an expected cause.)
+
+Predicted: **D1**. 1013 slid along 979–980 until the closest point reached an end, and the vertex–triangle row
+against (979, 980, 1010) that was meant to take over held λ 0 instead.
+
+A fix is proposed only if one cause clearly explains most events (the lead), and nothing is built before the lead
+replies.
