@@ -3,11 +3,15 @@
 // the floor. The scene is ragdoll-pile-scene.ts; this file draws it and handles the controls.
 // Bodies are drawn straight from the GPU by BodyMesh (capsule limbs, sphere heads): nothing is read
 // back to draw. The count control rebuilds the World; the old one and its meshes are destroyed first.
+// On a dev server with the local-only SMPL files (examples/smpl-bodies.ts), each ragdoll can be drawn as a body mesh
+// skinned from the same bodies instead ("Body: mesh | capsules"); without them the page is as before.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, recommendedLimits, World } from 'three-avbd';
 import { buildRagdollPile, COUNTS, countAt, pileLayout, positionOf, PRESETS, type RagdollPile, SLIDER_STEPS, WORLD, worldOptions } from './ragdoll-pile-scene.ts';
+import { addBodyToggle, HumanoidMeshes, loadBodyModels } from './smpl-bodies.ts';
+import { capsuleRagdollRig } from './smpl-retarget.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -33,6 +37,9 @@ interface Run {
   pile: RagdollPile;
   meshes: THREE.Mesh[];
   materials: THREE.Material[];
+  /** The ragdolls as capsules and spheres, and as body meshes (null without the local files). */
+  capsules: THREE.Mesh[];
+  bodies: HumanoidMeshes | null;
   /** Seconds the arm has swept (simulated). */
   armTime: number;
   window: { start: number; frames: number; steps: number; cpu: number };
@@ -58,6 +65,15 @@ try {
   sun.position.set(-8, 16, 6);
   sun.shadow.mapSize.set(2048, 2048);
   scene.add(sun, sun.target);
+  // Body meshes where the local files are served (null elsewhere: capsules only, no toggle)
+  const models = await loadBodyModels();
+  const rig = capsuleRagdollRig();
+  let drawMeshes = models !== null;
+  const showBodies = (run: Run | null) => {
+    if (!run?.bodies) return;
+    run.bodies.visible = drawMeshes;
+    for (const m of run.capsules) m.visible = !drawMeshes;
+  };
 
   /** The one world on show (null while rebuilding); released before the renderer at shutdown. */
   const holder = startup.own({ run: null as Run | null }, h => { if (h.run) teardown(h.run); h.run = null; });
@@ -105,6 +121,12 @@ try {
     sun.castShadow = shadows;
     for (const m of [limbs, heads, arm]) m.castShadow = shadows;
     for (const m of [limbs, heads, floor]) m.receiveShadow = shadows;
+    const bodies = models ? new HumanoidMeshes(world, models, rig, pile.ragdolls.map(d => d.bodies)) : null;
+    if (bodies) {
+      bodies.castShadow = bodies.receiveShadow = shadows;
+      meshes.push(...bodies.meshes);
+      materials.push(...bodies.materials);
+    }
     scene.add(...meshes);
 
     // Frame the arena, keeping the direction the visitor has orbited to
@@ -125,8 +147,9 @@ try {
     sun.target.position.set(0, 0, end / 2);
     sun.position.set(-8, 16, end / 2 + 6);
 
-    holder.run = { world, pile, meshes, materials, armTime: 0,
+    holder.run = { world, pile, meshes, materials, capsules: [limbs, heads], bodies, armTime: 0,
       window: { start: performance.now(), frames: 0, steps: 0, cpu: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0, cpuMs: 0 } };
+    showBodies(holder.run);
   }
 
   // One rebuild at a time: a request made while one runs replaces the waiting one
@@ -198,6 +221,7 @@ try {
   };
   addEventListener('keydown', onKey);
   startup.own(onKey, callback => removeEventListener('keydown', callback));
+  if (models) addBodyToggle(status, drawMeshes, (on) => { drawMeshes = on; showBodies(holder.run); });
   slider.disabled = dropButton.disabled = armButton.disabled = pauseButton.disabled = false;
   choose(COUNTS.start);
   caption.textContent = 'Steps of 1/60 s at 10 iterations (the World defaults), at most ' + MAX_STEPS + ' a frame: a slower frame plays in slow motion. ' +
@@ -217,9 +241,12 @@ try {
       `Frame time:   ${s.frameMs.toFixed(1)} ms (${(s.frameMs > 0 ? 1000 / s.frameMs : 0).toFixed(0)} fps), drawing included`,
       `Steps/s:      ${s.stepsPerSecond.toFixed(0)} of ${(1 / WORLD.dt).toFixed(0)}: simulation at ×${s.speed.toFixed(2)} real time`,
       `update() CPU: ${s.cpuMs.toFixed(2)} ms (encode and submit)`,
+      ...(run.bodies ? [`Drawn as:     ${drawMeshes ? `body meshes (${run.bodies.detail}, ${run.bodies.trianglesPerFigure.map(fmt).join(' / ')} triangles)` : 'capsules'}, ${fmt(lastDraws)} draws last frame`] : []),
     ].join('\n');
   };
 
+  /** Draw calls of the last frame (the renderer's count resets at each frame's start). */
+  let lastDraws = 0;
   let shownText = '';
   let previous: number | null = null;
   await startup.animate(renderer, (now) => {
@@ -254,6 +281,7 @@ try {
     }
     controls.update();
     renderer.render(scene, camera);
+    lastDraws = renderer.info.render.drawCalls;
   });
 
   const resize = () => {

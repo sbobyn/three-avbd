@@ -337,8 +337,9 @@ flowchart TD
   direct variant of each primal pass (`primalDirect`, `primalParticlesDirect`, in their own
   modules) and `GpuSolver3D.readCounters` also read the colours' dispatch arguments, from which
   later steps dispatch those variants directly; `skipRigidPrimal` leaves the rigid primal out of a
-  particle solver none of whose rigid bodies has mass. Both are off by default, and off, nothing is
-  compiled, written, read or encoded differently ([Dispatch options](#dispatch-options-opt-in--2026-12-03-ste-3690)).
+  particle solver none of whose rigid bodies has mass. Both are off by default on a `GpuSolver3D`, and off, nothing is
+  compiled, written, read or encoded differently; a World turns both on by default since 2026-12-11
+  ([Dispatch options](#dispatch-options-opt-in--2026-12-03-ste-3690)).
   Since STE-3336 (2026-12-03) hinges are `T_HINGE` records in
   the joint table, solved by a variant of the solve module (`solveWGSLFor(distance, true)`, the
   hinge text inserted only when enabled: `warmStartJoints`, the joint rows and the dual branch to
@@ -1860,8 +1861,14 @@ const world = await World.create({ device, maxBodies, dispatch: { directPrimal: 
 // or on the solver: new GpuSolver3D(device, ref, { directPrimal: true, skipRigidPrimal: true })
 ```
 
-Both default to `false`; absent or false, a World or solver compiles, writes, reads and encodes
-exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Results with them are
+Both default to `false` on a `GpuSolver3D`; false, a World or solver compiles, writes, reads and encodes
+exactly what it did (fake-device logs in `tests/world-particles.test.ts`). **Default change, 2026-12-11 (STE-3690,
+owner's approval; source `main` at `e89d1455` plus branch `ste-3690-default-direct-primal`): every World defaults to
+`directPrimal: true`**, as a World with `sleep` has since 2026-12-04. The way back: `dispatch: { directPrimal: false }`
+keeps the indirect encoding exactly (host-log tests that pin it request it so, `tests/helpers/dispatch.ts`); a
+`GpuSolver3D` stays opt-in. Measured only on the M4 Max ([FINDINGS](FINDINGS.md) 2026-12-11). **Since 2026-12-11 every
+World also defaults to `skipRigidPrimal: true`** (branch `ste-3690-default-skip-rigid-primal`, stacked on the two
+above); the way back is `dispatch: { skipRigidPrimal: false }`. Results with them are
 **bit-identical** to results without (`tests-gpu/direct-primal.gpu.test.ts`, and every case of
 `scripts/direct-primal-bench.ts`). They save host and Dawn work per step, not GPU work.
 
@@ -1881,7 +1888,8 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
 - **`skipRigidPrimal`** (D2): a particle solver whose rigid bodies all have no mass (any
   lifecycle state counts, so a disabled dynamic body keeps the rigid primal) encodes no rigid
   `primal` per colour and no sparse tail: those dispatches launch nothing. Known on the host
-  exactly; no readback. No effect in a rigid-only solver or once any rigid body has mass.
+  exactly; no readback. No effect in a rigid-only solver or once any rigid body has mass. On by default in a World
+  since 2026-12-11 (`false` turns it off); opt-in on a `GpuSolver3D`.
 - **`staticColors`, `greedyColors`, `blockPrimal`** (2026-12-10, STE-3288, source: branch `ste-3288-encode-cost` from
   `main` at `d93848bb`; all default `false`, with `directPrimal` and a particle region, refused with `sleep`): for a
   solver whose constraint graph cannot change from step to step. That holds while no rigid body has mass and there is
@@ -1898,7 +1906,7 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
   compaction has finished; the other two solve in another valid order, so results differ from the default's. Numbers:
   [FINDINGS](FINDINGS.md) 2026-12-10; tests `tests-gpu/static-colors.gpu.test.ts`, `tests/block-plan.test.ts`.
 - **With sleep** (2026-12-04, STE-3332, branch `ste-3332-sleep-direct`; lead decision): a World made
-  with `sleep` defaults to `directPrimal: true`; `dispatch: { directPrimal: false }` keeps the indirect
+  with `sleep` defaults to `directPrimal: true` (since 2026-12-11 every World does); `dispatch: { directPrimal: false }` keeps the indirect
   encoding (its host trace is the World without sleep plus the sleep stage's lines, as before). A
   solver with both `directPrimal` and `sleep` also encodes directly, once a readback has sized them:
   - the dual (`dualDirect`, workgroups from the last readback's joints and manifolds);
@@ -1930,12 +1938,15 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
 - **`directDual`** (2026-12-04, STE-3690, branch `ste-3332-wake-direct`; opt-in without sleep): with
   `directPrimal`, the dual is a direct dispatch too (`dualDirect`, DIRECT_DUAL_WGSL in a module of its own,
   workgroups from the last readback's joints and manifolds; its loop covers every constraint whatever it
-  launches, so it is bit-identical). Default: on with `sleep`, as before; `dispatch: { directPrimal: true,
-  directDual: true }` turns it on in a World without sleep, `directDual: false` turns it off in one with sleep
-  (and with it the sleep stage's direct passes). Without directPrimal it is ignored. Without sleep there is no
+  launches, so it is bit-identical). Default: on with `sleep`, as before, and **since 2026-12-11 (STE-3690, owner's
+  approval; branch `ste-3690-default-direct-dual`, stacked on `ste-3690-default-direct-primal`) on in every World**
+  (`WorldOptions.dispatch.directDual`; a `GpuSolver3D` without sleep stays opt-in). The way back: `directDual: false`
+  keeps the indirect dual (in a World with sleep also the sleep stage's indirect passes), exactly as the World encoded
+  it before. Without directPrimal it is ignored. Without sleep there is no
   floor: a direct pass launches what the last readback sized. Measured through the World on the example scenes
   (3 runs; docs/FINDINGS.md 2026-12-04 "Direct dispatch for Worlds without sleep"): 0.90-0.95× of the indirect
-  step up to 34,000 bodies, 1.007× for the 100,000-body showcase pile. Not the default: the lead decides the flip.
+  step up to 34,000 bodies, 1.007× for the 100,000-body showcase pile. (Not the default until 2026-12-11; numbers for
+  the flip: [FINDINGS](FINDINGS.md) 2026-12-11.)
 
 Measured only on the M4 Max (Dawn, Node):
 [`measurements/direct-primal-2026-12-03.md`](measurements/direct-primal-2026-12-03.md). **Not
