@@ -838,3 +838,373 @@ as lines and 2.9–4.3 ms as ribbons. Nothing was changed here.
 **Not done here** (the library, and larger changes): fewer colours for the hair mesh (8 would do for a regular grid,
 against 12 in use plus 3 spare), and fewer dispatches an iteration. The GPU now spends about 17 µs on each of arm B's
 150 primal dispatches a step, whatever its size.
+
+### 8.12 A per-strand solver, as Stable Cosserat Rods runs hair: bake-off against arm A (2026-12-11)
+
+Status: **prototype and measurement only.** Nothing in `World`, the AVBD solver, a default, a pin or a fixture changes,
+and the oracles are untouched. Hair is v0.6 work: no gallery page, nothing in a release.
+
+**Why.** Arm A's guide strands are built from the library's generic rows and rod elements, and solved by colour-ordered
+Gauss–Seidel over the whole world. By vertex-steps a second, that is about 400× below the throughput Hsu et al. 2025
+report for their GPU hair. They solve each strand inside one workgroup in shared memory, with many substeps a dispatch
+and no global synchronisation between constraint colours. We pay a dispatch for every colour and kind instead. The owner
+asked why we do not do what they do. This section measures it.
+
+**Source.** Branch `ste-3657-strand-solver`. It is stacked on `ste-3657-hair-viewer` (PR #452), because the scene
+(`examples/hair-eval-scene.ts`), arm A and §8 exist only in that stack, not on `main`. §8.10 is on `ste-3657-hair-look`
+(PR #455), not on this branch; this section is numbered after it. Code:
+- `src/hair/strand-wgsl.ts`: the kernel;
+- `src/hair/strand-solver.ts`: its host;
+- `src/hair/strand-ref.ts`: an f64 CPU mirror for the test;
+- `scripts/strand-eval.ts`: the probe;
+- `tests-gpu/strand-solver.gpu.test.ts`: the test.
+
+Each run's JSON is in `docs/measurements/strand-eval-2026-12-11/`. All runs were on headless Dawn on the **M4 Max
+only**, each under the GPU quiet lock. Nothing here is a claim for the M1 or the GTX 1080.
+
+**Conclusion first.**
+- **Cost.** A per-strand kernel (one workgroup a strand, K substeps × N iterations in one dispatch) runs this scene 23×
+  faster than arm A at the scored setting, and 33× faster at the paper's setting (1/960 s, 8 iterations). It spends 70
+  to 440× less CPU encoding a frame and holds 51× less GPU memory.
+- **Quality.** At the paper setting the kernel passes M3 (5 minutes, undamped: stretch 0.31%, settle 0.001 m/s). It
+  costs 0.72 ms a frame, a quarter of arm A's scored step, which fails M3. No configuration in §8.8 passed M3.
+- **Throughput.** It reaches 8e8 vertex-substeps a second at 32 vertices, about 9× below SCR's published RTX 3090
+  figure. Arm A is about 455× below it.
+- **Arm A's lock** (no sag, no return; §8.8) is explained by the initial guess. AVBD's adaptive warm start (the ã that the
+  paper's Algorithm 2 writes, citing VBD) starts resting hair from x_t, and the stiff stretch-shear element then holds every
+  vertex in place. The kernel with that guess reproduces arm A; from the full inertial prediction it sags to its
+  converged shape and comes back.
+- **Substeps.** The kernel needs them: at one 1/120 s substep of 10 iterations it stretches 28%. Arm A's warm-started
+  λ is what holds stretch there.
+- **Integration** as an opt-in strand mode is designed below, not built.
+
+#### The paper's per-strand algorithm, as written
+
+**Source.** Hsu, Wang, Wu and Yuksel, *Stable Cosserat Rods*, SIGGRAPH 2025 Conference Papers,
+[doi:10.1145/3721238.3730618](https://doi.org/10.1145/3721238.3730618). Licence: CC BY 4.0, as the paper itself states.
+It was read in full again on 2026-12-11, from the text of the public PDF on the
+[project page](https://graphics.cs.utah.edu/research/projects/stable-cosserat-rods/). Figures were not seen.
+
+**Code.** The paper says its source is available; the project page links YarnBall
+([github.com/jerry060599/YarnBall](https://github.com/jerry060599/YarnBall)). Its licence is **GPL-3.0** (the GitHub
+API's licence field, 2026-12-11), which is not permissive. It was not read, and nothing here comes from it. No author was
+contacted.
+
+**Discretisation (§2.2).** Positions x_i sit on vertices and a unit quaternion q_i on each segment, d₃ = q e₃ q̄.
+- Stretch-shear (Eq. 1): C_ss = (x_{i+1} − x_i)/l_i − d_{i,3}.
+- Bend-twist (Eqs. 3, 4): C_bt = q̄_i q_{i+1} − φ q⁰_i, where φ = ±1 picks the nearer pole.
+- Energies (Eq. 5): ½ k_ss |C_ss|² and ½ k_bt |C_bt|², with k_ss = k̃_ss l and k_bt = 4 k̃_bt / l.
+
+**The step (Algorithm 2, §4).**
+1. x ← x_t + h v_t + h² ã.
+2. Repeat N times:
+   - **Position pass, by vertex block descent (VBD):** minimise ½h⁻²‖x − y‖²_M + E with the orientations fixed (Eq. 6).
+     The stretch-shear force on a vertex is Eq. 28 and its Hessian is (k_ss/l²) I (Eq. 29), so each vertex's block is
+     a multiple of I.
+   - **Orientation pass, for each segment:**
+     - v = −2 k_ss l⁻¹ (x_{i+1} − x_i) (Eq. 15);
+     - b = k_{i−1} φ q_{i−1} q⁰_{i−1} + k_i φ q_{i+1} q̄⁰_i, summed over every joint the segment has (Eqs. 16, 17);
+     - λ = |v| + |b| (Eq. 22), or the exact fixed point (Algorithm 1);
+     - q ← normalize(v b e₃ + λ b) (Eq. 18).
+3. v ← (x − x_t)/h.
+
+**Orientations.** Rotational inertia is dropped (J = 0, §3), so each orientation is quasi-static: a closed-form
+Gauss–Seidel relaxation, given its two vertices and its neighbours. The authors found the approximate λ enough for
+every test case; the exact variant differs by MSE 5e-12 against 8e-14 on |q| = 1.
+
+**Substeps and iterations (Table 1, §5.4).**
+- Most examples use 4 iterations a step.
+- **Hair ("Afro", Fig. 13):** 1,464,704 vertices and 1,418,932 segments, so 45,772 strands of 32 vertices. 8 iterations,
+  h = 1.0 ms, 34 steps a 30 fps frame. **7.0 ms a frame on an RTX 3090, excluding collisions.** Table 1 gives
+  k_ss 9.7 / 0.31, k_bt 1.5e3 / 62 and vertex mass 1.0 / 1.0 (max / min), with no units, so the material cannot be
+  set against §8.3's.
+
+**On the GPU (§5.6, §5.7).** "each strand consists of just 32 vertices, which fits efficiently into shared memory,
+enabling efficient inter-thread communication in Jacobi style solves". The method "work[s] well on the GPU with simple
+Jacobi updates provided that position and orientation updates are handled in separate passes".
+
+**Collisions.**
+- For hair: "a background Eulerian grid", excluded from the 7.0 ms.
+- Elsewhere: an IPC-style barrier (Eq. 30), a conservative vertex bound, and spring friction (Eqs. 31–33).
+
+**Roots and damping.** The paper does not say how hair roots follow a head, and it does not mention damping.
+
+#### The kernel built here, and how it departs from the paper
+
+`StrandSolver` (`src/hair/`). Each strand's frames and rest quaternions are made by the library rod element's own
+`chainRest`, so a strand starts exactly as `World.addRods` builds arm A's.
+
+**Layout.**
+- One workgroup a strand. Workgroups are 32 threads for strands of up to 32 vertices and 64 for up to 64; 25-vertex
+  strands use 32.
+- Thread t owns vertex t and segment t. The strand's positions and orientations stay in workgroup memory (2 KB at 64)
+  through **K substeps × N iterations in one dispatch a frame**.
+- Each iteration is four half-passes separated by `workgroupBarrier`: even vertices, odd vertices, even segments, odd
+  segments. Nothing synchronises across workgroups.
+
+**Buffers.** 6 storage and 1 uniform, all finite: positions with mass, velocities, orientations, rest quaternions,
+segment records and roots.
+
+**Optional features.** No subgroups. Timestamp queries time the pass when the device has them; otherwise only the
+wall-clock fallback below is reported.
+
+**Departures from the paper:**
+- **Gauss–Seidel by two colours inside the strand,** not Jacobi. It is free within a workgroup, and it is the order the
+  library rod element uses.
+- **Root.** The root vertex is kinematic, placed by the head pose. The pose is interpolated across the frame's substeps:
+  position linearly, rotation by nlerp. Segment 0 has a bend-twist joint to the head's rotation, as `World.addRods` with
+  a `parent`. This is arm A's root, applied per substep.
+- **Collisions, one-way.** The head sphere, neck capsule and shoulder capsule are analytic SDFs, plus the 3 mm contact
+  radius. Each vertex's local VBD problem has a Hessian that is a multiple of I, so its exact solution under one
+  linearised contact is the projection out of the collider. That projection is applied after each vertex update.
+- **Friction.** Position-based Coulomb against the collider surface's motion over the substep, with μ = 0.5 (the World
+  default arm A uses).
+- **Damping.** As `ParticleOptions.damping`: v ← v·exp(−c h), applied each substep.
+- **No hard stretch row.** Stretch is held by k_ss alone, as in the paper. Arm A has a hard AVBD distance row beside each
+  rod element (§6 decision 4).
+- **Initial guess, the one departure that matters (below).** Algorithm 2 starts the iterations from
+  x_t + h v_t + h² ã, citing VBD (Chen et al. 2024) for ã, the adaptive guess that AVBD's `warmStartBodies` also uses.
+  The kernel has both:
+  - `initialGuess: 'inertial'` (the default): ã = g;
+  - `'adaptive'`: g times last substep's acceleration along g over |g|, clamped to [0, 1]. A vertex at rest then starts
+    from x_t + h v.
+  The inertia term always uses the full prediction y = x_t + h v + h² g. Runs whose JSON has no `initialGuess` field
+  used `'inertial'`.
+
+**Verified.**
+- One frame (4 × 4, collisions and friction active) matches the f64 mirror within 7.2e-7 m and 2.5e-5 on the
+  quaternions with the inertial guess, and within 1.3e-6 m and 1.3e-5 with the adaptive one.
+- Two runs of 4 s of head shake on 256 strands are bit-identical. | |q| − 1 | is 1.1e-7 and roots stay on the head
+  (3e-9 m).
+- 32- and 64-vertex strands run finite with their roots attached.
+- A 2% stretch bound for the 32- and 64-vertex strands was written before measuring, and it failed at 64 vertices:
+  9.1% at 4 × 8, 2.4% at 8 × 8. Gauss–Seidel along a chain carries load a few vertices an iteration, so the test now
+  prints that stretch and does not bound it.
+
+#### Results: the kernel against arm A on §8.3's scene
+
+**Settings.**
+- Both use 2,000 guides of 25 vertices (V = 20,000 drawn strands) with §8.3's groom, roots, timeline, proxies and
+  material at scale 1, and §8.8's World settings for arm A (rigid rest start, margin 0.25).
+- **Scored setting:** dt 1/120 and 10 iterations. The kernel runs 1 substep of 10 iterations a frame.
+- **Paper setting:** h = 1/960 s (≈ the paper's 1.0 ms) and 8 iterations. The kernel runs 8 substeps a 1/120 s frame
+  in one dispatch; arm A steps its World 8 times a frame at dt 1/960.
+
+**How each run reads.**
+- One 10 s run, read every 1/24 s.
+- *Peak stretch* is the largest over the run; *hold stretch* is the largest over 7–10 s.
+- *Settle* is the fastest vertex at 10 s.
+- M4, M5, M6 and M7 are as §8.4, through the same `draw()` weights.
+- M3 is §8.4's 5-minute run.
+
+**No damping (§8.3 as scored):**
+
+| | A, scored | Kernel, scored | A, paper | Kernel, paper |
+|---|---|---|---|---|
+| Peak stretch (hold) | 8.31% (2.98%) | 28.1% (13.5%) | 0.28% (0.13%) | 0.85% (0.27%) |
+| Settle at 10 s (< 0.05 m/s) | 0.40 m/s | 0.084 m/s | 0.050 m/s | **0.0011 m/s** |
+| M3, 5 min: stretch, settle, \| \|q\| − 1 \| | fail: 6.2%, 0.44 m/s (§8.8) | fail: 19.7%, 0.084 m/s | fail: 0.19%, **0.051 m/s** | **pass: 0.31%, 0.0010 m/s, 1.4e-7** |
+| M4 naive sag at 3 s, mean (tip drop) | 0.00005 mm (0) | 40.7 mm (46.6) | 0.00004 mm (0) | 29.7 mm (28.7) |
+| M5 drawn drift at 10 s, RMS (max) | 98.7 mm (296) | 7.9 mm (38) | 40.1 mm (95) | 10.2 mm (38) |
+| M6 sim-vertex p99 depth | 0.72 mm | 0.00001 mm | 0.75 mm | 0.00002 mm |
+| M7 inversions at 5 s, at 10 s | 19.3%, 26.8% | 0.04%, 0.11% | 0, 0.15% | 0, 0 |
+
+Arm A at the scored setting reproduces §8.8 to the digit: M5 98.7 (295.5) mm, M6 0.7152 mm, M7 19.26%. So the probe
+reads arm A as `scripts/hair-eval.ts` does.
+
+**Other runs** (JSON beside the rest):
+- **Damped,** with the approved 2 /s on every vertex in both (§8.9):
+  - kernel, paper: M3 passes (0.30%, 0.0013 m/s); drift 8.6 mm; sag 29.6 mm;
+  - A, paper: peak 0.35%, settle 0.049 m/s, drift 37.8 mm, sag 0;
+  - A, scored: peak 6.8%, settle 0.027 m/s, drift 39.1 mm;
+  - kernel, scored: M3 fails (17.9%).
+- **Convergence reference:** the kernel at 32 substeps × 8 iterations gives sag 29.5 mm, drift 8.2 mm and peak stretch
+  0.04%. The paper setting's sag is therefore converged; the scored setting's is not.
+- **The kernel with AVBD's adaptive guess:**
+  - paper: sag 0.0013 mm, drift 39.4 mm, settle 0.056 m/s; M3 fails at 0.055 m/s, with stretch 0.17%;
+  - scored: sag 0.0003 mm, drift 63.6 mm, stretch 12.7%, inversions 10.1%.
+
+**What the rows say:**
+1. **The kernel at the paper setting is the first configuration of this scene to pass M3,** and it passes undamped. It
+   would also clear G2 (below) and G3. It still does not score under §8.6: the paper setting changes §8.3's dt and
+   iterations, which is a decision for the owner and lead.
+   - Arm A at the same setting fails M3 only narrowly: stretch 0.19% is within the limit, but it still moves at
+     0.051 m/s against 0.05 m/s after the last hold. It also costs 33× more a frame (below).
+2. **Arm A's "no sag, no return" (§8.8) comes from the initial guess, not from the strands' structure.**
+   - Hair hanging at rest has no acceleration, so the adaptive guess starts every iteration from x_t.
+   - With k̃_ss = n·GA, a vertex's stretch-shear Hessian (≈ 3,000 N/m) is about 3 × 10⁵ times its inertia (≈ 0.009 N/m,
+     at 1/120 s). Each iteration then moves the vertex that fraction of the way gravity asks, and the strand locks.
+   - The kernel with the same adaptive guess reproduces arm A: sag 0, drift 39 against A's 40 mm, settle 0.056 against
+     0.050 m/s.
+   - From the full inertial prediction, interior vertices start consistent with their neighbours. Only the root's
+     constraint has to travel, so the hair sags to its converged 29.5 mm and comes back after the shake.
+   - Whether arm A unlocks if rod particles start from the inertial prediction is **not tested here**: it is a library
+     change. It is a follow-up for the lead.
+3. **Without substeps, the kernel cannot hold stretch.** At 1 × 10 the stretch reaches 28%. Primal-only Gauss–Seidel
+   carries load a few vertices an iteration, and nothing remembers the tension between steps. Arm A's hard rows do
+   remember it, through AVBD's warm-started λ, so A holds 8% there. With 8 substeps the kernel holds 0.85%, and at
+   32 substeps 0.04%.
+4. **The residual 0.001 m/s is chatter, not swing.** At the end of the kernel's hold, one vertex resting on a proxy moves
+   ±1.1 µm a substep, vertically. Damping does not change it (0.001145 m/s with and without), and the RMS speed is
+   0.0002 m/s.
+
+#### Cost
+
+**Method.** Frames 361–720 of the timeline (3–6 s, the shake), in batches of 10 with `onSubmittedWorkDone` (M1's
+method). There were 5 runs for each of the 2,000-guide rows and 3 for each scaling row, each from a new solver or World.
+- **Kernel GPU time:** the compute pass's own timestamps (`timestamp-query`). The wall-clock figure, the fallback, is
+  given beside it and agrees within 6%.
+- **Arm A:** wall clock only. The probe takes no per-pass timestamps inside `World`.
+- **CPU encode:** the time of each frame's `step` calls (encoding and submitting).
+
+**Conditions.** Every run was under the GPU quiet lock, with no other node GPU process running. Load averages were 4
+to 13; each JSON records its own.
+
+A first timing batch was discarded. Its query set asked for 8,192 queries against WebGPU's 4,096, so every timestamped
+pass failed validation and the kernel never ran, and the probe did not then check for validation errors. It does now.
+
+**2,000 guides (V = 20,000), 25 vertices:**
+
+| | ms a frame (1/120 s), median (p95) | ms per simulated second | CPU encode, ms a frame | Vertex-substeps/s | GPU memory |
+|---|---|---|---|---|---|
+| A, scored | 3.20 (5.73) wall | 384 | 1.52 (5.51) | 1.56e7 | 207.7 MB (§8.8) |
+| A, paper (8 steps a frame) | 24.7 (50.2) wall; run medians 19.7–37.2 | 2,967 | 9.99 (11.4) | 1.62e7 | 207.7 MB |
+| Kernel, scored (1 × 10) | 0.131 (0.197) GPU; 0.140 wall | 15.7 | 0.022 (0.034) | 3.82e8 | 4.1 MB |
+| Kernel, paper (8 × 8) | 0.721 (0.852) GPU; 0.758 wall | 86.5 | 0.023 (0.046) | 5.55e8 | 4.1 MB |
+
+What the table gives, frame for frame on wall clock:
+- **The kernel is 23× faster than arm A at the scored setting, and 33× at the paper setting.**
+- **The kernel at the paper setting,** which passes M3, costs **4.2× less than arm A at the scored setting**, which
+  fails it.
+- **CPU encode is 70× and 440× less.** The kernel is one dispatch and one 256-byte uniform write a frame. Arm A at the
+  paper setting spends 10 ms of CPU a frame.
+- **G2** asks for at most 4.0 ms median and 8.3 ms p95 for a 1/120 s step. The kernel at the paper setting takes
+  0.76 ms (p95 0.81).
+- With the adaptive guess the kernel costs 9% less (0.655 ms at the paper setting).
+
+**Scaling, kernel only** (GPU timestamps, 25 vertices; above 2,000 strands the 2,000-strand groom is repeated, so the
+work is identical):
+
+| Strands | Scored: ms a frame | Scored: vertex-substeps/s | Paper: ms a frame | Paper: vertex-substeps/s | Memory |
+|---|---|---|---|---|---|
+| 2,000 | 0.131 | 3.8e8 | 0.721 | 5.5e8 | 4.1 MB |
+| 5,000 | 0.262 | 4.8e8 | 1.64 | 6.1e8 | 10.1 MB |
+| 20,000 | 0.983 | 5.1e8 | 6.82 | 5.9e8 | 40.4 MB |
+| 100,000 | 5.31 | 4.7e8 | 32.5 | 6.2e8 | 202 MB |
+| 500,000 | 27.9 | 4.5e8 | 158 | 6.3e8 | 1,008 MB |
+
+- **Cost is linear in strands from 5,000 up.** The GPU is full at about 5e9 vertex-iterations a second whatever the
+  substeps; 2,000 strands do not quite fill it.
+- **At 120 Hz on this machine:** about 20,000 strands fit a frame at the paper setting (6.8 ms), and 100,000 at the
+  scored setting (5.3 ms).
+- **Arm A** was measured only at 2,000 guides: 50,000 particles, 207.7 MB. §8.8 gives its memory at 5,000 guides
+  (493.7 MB); at 20,000 guides it would hold about 2 GB.
+- **CPU encode stays at 0.020–0.025 ms a frame at every size.**
+- **32 and 64 vertices** (20,000 strands, paper setting): 6.29 and 12.6 ms a frame, both 8.1e8 vertex-substeps/s.
+  Full 32-wide workgroups reach the rate that 25 of 32 threads cannot.
+
+#### Throughput against Stable Cosserat Rods
+
+| | Vertex-substeps/s | Iterations a substep | GPU |
+|---|---|---|---|
+| SCR, Afro (Table 1: 1,464,704 vertices × 34 steps / 7.0 ms) | 7.1e9 | 8 | RTX 3090, excluding collisions |
+| Kernel, 45,772 strands × 32 vertices (the Afro's count and strand length), paper setting | 8.0e8 (14.6 ms a 1/120 s frame) | 8 | M4 Max, with 3 analytic colliders |
+| Arm A, scored | 1.56e7 | 10 | M4 Max |
+
+**Different GPUs.** This is an M4 Max, not an RTX 3090. Nothing above is extrapolated to the M1 or the GTX 1080; those
+measurements are still owed.
+
+**On this machine:**
+- The kernel closes arm A's gap to SCR from about 455× to about 9× in raw vertex-substeps a second.
+- Part of what is left is the hardware. Part is the kernel's two-colour Gauss–Seidel: each half-pass leaves half the
+  threads idle, which is four barriers an iteration where a Jacobi pass, as the paper uses, needs two. The Jacobi variant
+  was not built or measured.
+
+#### Integration design: a per-strand rod mode in the library (not built)
+
+This is how the kernel would become an opt-in library mode coupled to the AVBD world. It is a design for the owner and
+lead to rule on. Nothing in it is built.
+
+**Shape.**
+- A `World.addStrands(...)` beside `addRods`, returning a `StrandSet`. Inputs: polylines, material, mass, a root
+  binding, and substeps and iterations a step.
+- Strands are not World particles. They never enter the adjacency, colouring, contact broadphase or AVBD rows, and they
+  have their own buffers, as the prototype's.
+- A `StrandStage` encodes **one dispatch a World step**, after the solve stage, so it reads the bodies' end-of-step
+  poses.
+- It is compiled only when a set exists (as rods are), so without strands every module, buffer and encoding stays
+  byte-identical.
+- At dt 1/120 the stage runs K substeps a step inside the dispatch. The library's own iteration count does not apply
+  to it.
+
+**Roots on bodies.**
+- Each strand gets a root record: a body slot, the root's position and rest frame in that body's frame, or a skinned
+  target slot.
+- The kernel binds the World's body buffer read-only. It interpolates each root body between its step-start pose
+  (`initialPos`, `initialRot`, which `warmStartBodies` already stores) and its end pose across the substeps. That is
+  what the prototype's uniform head pose does, but per strand and with no CPU upload.
+- On a skinned scalp, the targets pre-pass that blends bones for skinned pins would also write the blended rotation
+  for each strand root. This is the gap §4 already names: the root frame must follow the scalp, or a curl spins.
+
+**Two-way coupling.**
+- Default one-way: the hair moves with the head, and the head does not feel the hair. Here the hair is 0.03 kg against
+  a kinematic head.
+- Optional, lagged: the kernel adds each root's reaction into a per-body accumulator in fixed point (atomics), then
+  applies it to the body as an external force and torque at the next step's warm start. The reaction is the force
+  segment 0 puts on the root and the root joint's bend-twist torque.
+  - That coupling is explicit, one step late. It needs the strands' mass to be small against the body's, and the
+    stability bound would need measuring.
+- Implicit two-way coupling means putting the strands in the AVBD solve, which is arm A. This bake-off prices arm A at
+  more than 100× the kernel.
+
+**Collisions against world colliders.**
+- A broadphase pass over strand groups: each group's bounding sphere, from last step's positions, against the World's
+  body bounds. It writes a short collider list per group, up to 8 bodies.
+- The kernel evaluates spheres, capsules and boxes analytically. SDF bodies would use the SDF bridge's grid sampling;
+  mesh and hull bodies would go through their SDFs, or through the capsule proxies `bindSkeleton` makes.
+- Contact stays the exact projection used here (each vertex's Hessian is a multiple of I), with position-based
+  friction, against each body's pose interpolated across the substeps. One-way: bodies do not feel the hair.
+- **Binding budget.** Positions, velocities, orientations, one merged rest record (rest quaternion plus segment, two
+  vec4 a segment), roots, the World's bodies, collider lists, and an SDF grid if used: 8 at most, inside the cap.
+- **Strand against strand.** None, as in arm A (§6 decision 6). The density grid of §4 would be one more read: an
+  acceleration added at the prediction, refreshed each step, not each substep.
+
+**Stretch at a 1/120 s step.** The kernel holds stretch only with substeps: it reached 28% at 1 × 10 and stayed under
+1% at 8 × 8. Two ways to keep a one-substep option, neither measured:
+- an in-kernel hard distance row per segment, with a warm-started λ per segment in a buffer (AVBD's dual, which is why
+  arm A holds stretch at 1 × 10);
+- or simply keep substeps, which still costs about 100× less than arm A (below).
+
+**Arm B and a hybrid.**
+- B's columns are strands, and the kernel can run their rod part as it is. B's lateral rows and tets couple columns,
+  though, which ends per-strand independence.
+- Three ways to keep most of the speed:
+  1. **Lagged lateral coupling:** one dispatch a substep (K a frame, not K × colours × kinds). Lateral and volume forces
+     are read from neighbours' positions as they stood at the substep's start, in global memory.
+  2. **A patch per workgroup:** for example 4 × 4 columns × 25 layers = 400 vertices in one workgroup. Inside the
+     patch, laterals and tets are coloured Gauss–Seidel in workgroup memory; patches couple to each other as in (1).
+  3. **H on the kernel:** guides in the per-strand kernel, plus lagged soft rows to each guide's three nearest guides,
+     as in (1).
+- Each needs its own measurement of the convergence the lag costs.
+- The patent notice on arm B (§8.1, §8.7) still gates anything taken from B into `src/lib`. H is a connected-guides
+  model.
+
+**Rendering.** The §8.10 strand shaders read particle slots. A strand mode would bind its own position buffer instead:
+a small adapter, with no readback.
+
+#### What this section does not decide, and what could not be determined
+
+**Not decided here.**
+- §6 and §8.6 are unchanged. The paper setting departs from §8.3, so the kernel's M3 pass does not score; whether a
+  per-strand mode is built is for the owner and lead.
+- The patent notice on arm B still stands (§8.1).
+
+**Not determined.**
+- **The M1 and GTX 1080 numbers.** Nothing here comes from or is projected to either.
+- **Arm A with an inertial start for rod particles.** This is the likely cure for its lock (row 2 above). It is a
+  library change, and not tested.
+- **The Jacobi variant's speed and convergence.** Also unmeasured: an in-kernel hard stretch row with a warm-started λ.
+- **Collisions at SCR's scale.** Their 7.0 ms excludes collisions; ours includes three analytic colliders and no
+  hair-against-hair contact.
+- **SCR's hair material.** Table 1 gives no units, so their k_ss, k_bt and mass cannot be set against §8.3's.
+- **Drawing cost, a page, or a browser check.** None was made. Hair is v0.6, and this is a script and a test only.

@@ -1,0 +1,29 @@
+{
+  "mode": "stability",
+  "solver": "kernel",
+  "setting": "paper",
+  "substeps": 8,
+  "iterations": 8,
+  "h": 0.00104167,
+  "damping": 2,
+  "date": "2026-12-11",
+  "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "loadBefore": [
+    94.5,
+    35.3,
+    20.1
+  ],
+  "M3": {
+    "pass": true,
+    "finite": true,
+    "farthestM": 0.3018,
+    "stretchPct": 0.3031,
+    "qNormErr": 1.356e-7,
+    "fastestEndMs": 0.001259
+  },
+  "loadAfter": [
+    56.5,
+    32.3,
+    19.7
+  ]
+}
