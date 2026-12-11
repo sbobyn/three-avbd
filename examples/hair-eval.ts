@@ -40,7 +40,7 @@ const startup = startExample(status);
 type View = Arm | 'AB';
 /** Most steps one frame runs (two make a 60 Hz frame). */
 const MAX_STEPS = 2;
-/** Side by side, each arm's head is this far from the middle (m): A at +x, which is on the left seen from behind, as the camera first looks. */
+/** Side by side, each arm's head is this far from the middle (m): A at −x, which is on the left seen from the front, as the camera first looks. */
 const APART = 0.42;
 const LIMITS = { stretch: 0.02, speed: 0.05 } as const; // M3's gates (§8.6)
 /** Drawn strands' weights are made this many at a time, the page drawing in between. */
@@ -285,7 +285,7 @@ try {
     failure = null;
     for (const run of holder.runs) teardown(run);
     holder.runs = [];
-    const arms: [Arm, number][] = settings.view === 'AB' ? [['A', APART], ['B', -APART]] : [[settings.view, 0]];
+    const arms: [Arm, number][] = settings.view === 'AB' ? [['A', -APART], ['B', APART]] : [[settings.view, 0]];
     const runs: Run[] = [];
     try {
       for (const [arm, x] of arms) {
@@ -303,10 +303,11 @@ try {
     window_ = { start: performance.now(), frames: 0, steps: 0, cpu: 0 };
     lastRead = lastTimed = performance.now();
     owed = 0;
-    // Frame the head(s) from behind and to one side, where the hair is
+    // Frame the head(s) and the hair from the front (the face looks along +z; the groom covers the back), a little to
+    // one side and at about head height
     const wide = settings.view === 'AB';
-    controls.target.set(0, 1.42, 0);
-    camera.position.set(wide ? 1.1 : 0.75, 1.62, wide ? -1.6 : -0.95);
+    controls.target.set(0, 1.48, 0);
+    camera.position.set(wide ? 0.45 : 0.3, 1.6, wide ? 2.0 : 1.1);
     camera.updateProjectionMatrix();
   }
 
