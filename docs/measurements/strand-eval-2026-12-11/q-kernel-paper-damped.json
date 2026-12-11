@@ -1,0 +1,59 @@
+{
+  "mode": "quality",
+  "solver": "kernel",
+  "setting": "paper",
+  "substeps": 8,
+  "iterations": 8,
+  "h": 0.00104167,
+  "damping": 2,
+  "date": "2026-12-11",
+  "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "loadBefore": [
+    42.3,
+    30.6,
+    19.4
+  ],
+  "M4_naive": {
+    "meanMm": 29.64,
+    "maxMm": 95.9,
+    "tipDropMeanMm": 28.66
+  },
+  "M7_inversions5s": 0,
+  "M7_inversions10s": 0,
+  "M5": {
+    "drawnRmsMm": 8.558,
+    "drawnMaxMm": 29.41,
+    "drawnRmsPctL": 2.853,
+    "simRmsMm": 8.298,
+    "simMaxMm": 30.43
+  },
+  "settleEndMs": 0.001145,
+  "speedsEnd": {
+    "fastestMs": 0.001145,
+    "fastestVertex": 19,
+    "fastestV": [
+      0.00002861,
+      0.001144,
+      0
+    ],
+    "rmsMs": 0.0002256
+  },
+  "stretch": {
+    "peakPct": 0.71,
+    "holdPct": 0.2667
+  },
+  "M6": {
+    "simP99Mm": 0.00001861,
+    "simMaxMm": 0.0001326,
+    "drawnP99Mm": 0,
+    "drawnMaxMm": 0.3682
+  },
+  "finite": true,
+  "qNormErr": 1.392e-7,
+  "wallS": 6.259,
+  "loadAfter": [
+    39.7,
+    30.3,
+    19.3
+  ]
+}
