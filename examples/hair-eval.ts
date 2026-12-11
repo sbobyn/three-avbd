@@ -11,9 +11,9 @@
 // every particle back once a second without holding stepping: a read is taken at the step boundary it is asked at. The
 // step timer (opt-in) drains the queue and holds drawing for its 10-step block, at most TIMER_HOLD.
 //
-// Rebuilds (2026-12-10, scripts/hair-viewer-probe.ts): a build is seconds of main-thread work (A at 5,000 guides about
-// 20 s, most of it inside the library's addRods and addDistanceConstraints), so the build yields to the page between
-// stages and says which one is running. The old worlds are destroyed before the new ones are made (A and B large
+// Rebuilds (2026-12-10, scripts/hair-viewer-probe.ts, M4 Max): a build was 1–29 s of main-thread work, most of it the
+// library measuring rest lengths (World.endPosition copies the whole set per end); the scene now passes them, and a build
+// is 0.3–1.5 s (A at 5,000 guides the longest). It still yields to the page between stages and says which one is running. The old worlds are destroyed before the new ones are made (A and B large
 // together hold 651 MB), and readings in flight on them are dropped, never awaited. Not yet checked in a browser.
 
 import { attribute, color, cross, mix, storage, uint } from 'three/tsl';
