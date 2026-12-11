@@ -728,7 +728,8 @@ export interface GpuSolverOptions {
    * back to the default indirect encoding while no valid counts are known: before the first
    * readback, after bodies, particles, joints or a lifecycle change, storage growth, a colour-cap
    * or primalLanes change since that readback, or when it reported pending (clashing) bodies.
-   * Unmeasured on the M1 and GTX 1080, hence opt-in. Not with a custom solve module. With `sleep`
+   * Unmeasured on the M1 and GTX 1080, hence opt-in here; a World turns it on by default (2026-12-11, STE-3690;
+   * `WorldOptions.dispatch.directPrimal: false` keeps the indirect encoding). Not with a custom solve module. With `sleep`
    * (STE-3332) the dual and the sleep stage's sleepEdges, park and unpark passes are encoded directly
    * too, once a readback has sized them; their kernels loop over every item whatever they launch, so
    * the results stay bit-identical. With sleep, the primal colours and the dual launch at least
@@ -746,7 +747,8 @@ export interface GpuSolverOptions {
   /**
    * Opt-in, default false (STE-3690 D2): a particle solver encodes no rigid primal (and no sparse
    * tail) while none of its rigid bodies has mass, as the host knows exactly (a body counts
-   * whatever its lifecycle): those dispatches can launch nothing. No effect without particles.
+   * whatever its lifecycle): those dispatches can launch nothing. No effect without particles. A World turns it on
+   * by default (2026-12-11; `WorldOptions.dispatch.skipRigidPrimal: false` turns it off).
    */
   skipRigidPrimal?: boolean;
   /**

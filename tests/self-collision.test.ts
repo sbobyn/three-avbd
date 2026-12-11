@@ -17,6 +17,7 @@ import { makeBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { selfCollisionBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-self-collision.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -124,12 +125,12 @@ test('self-collision is a broadphase variant: the defaults hold none of it; the 
 });
 
 test('addCloth without selfCollision (absent or false) makes, writes, compiles and dispatches what origin/main did', async () => {
-  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({ selfCollision: false }, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({}, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({ selfCollision: false }, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({})).log), REWIND);
-  assert.equal(sha((await scenario({ selfCollision: false })).log), REWIND);
+  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD, ...INDIRECT })).log), MAIN);
+  assert.equal(sha((await scenario({ selfCollision: false }, { ...OPT_OUT, ...HOLD, ...INDIRECT })).log), MAIN);
+  assert.equal(sha((await scenario({}, { ...HOLD, ...INDIRECT })).log), DEFAULT);
+  assert.equal(sha((await scenario({ selfCollision: false }, { ...HOLD, ...INDIRECT })).log), DEFAULT);
+  assert.equal(sha((await scenario({}, INDIRECT)).log), REWIND);
+  assert.equal(sha((await scenario({ selfCollision: false }, INDIRECT)).log), REWIND);
 });
 
 test('addCloth with selfCollision: the broadphase variant, its range after the no-collide list, each hinge\'s opposite vertices excluded', async () => {

@@ -22,6 +22,7 @@ import { FRICTION_COMBINE_RULES, type FrictionCombine } from '../src/avbd3d/ref/
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 /** sha256 of each scene's modules joined by NUL, a default World on origin/main at 630c33d (14 and 23 modules). */
 const MAIN = { boxScene: '69680ba82e35288c0816bf2f3a827ef5a513c6ff115c2e65b0da645d38ba4560', geometryScene: '5e3d6421140910b8db9e933faf0847cfda27b7732260cac804ee2a07b009e2d0' };
@@ -101,13 +102,13 @@ async function geometryScene(extra: Partial<WorldOptions>) {
 
 test("a World without the option or with 'geometric' compiles the same modules; with a rule, only the combines differ", async () => {
   for (const scene of [boxScene, geometryScene]) {
-    const off = await scene({});
+    const off = await scene(INDIRECT);
     assert.equal(createHash('sha256').update(off.modules.join('\0')).digest('hex'), MAIN[scene.name as keyof typeof MAIN], `${scene.name}: the default compiles main's modules`);
-    assert.deepEqual((await scene({ frictionCombine: 'geometric' })).modules, off.modules, `${scene.name}: 'geometric' is the default, byte for byte`);
+    assert.deepEqual((await scene({ ...INDIRECT, frictionCombine: 'geometric' })).modules, off.modules, `${scene.name}: 'geometric' is the default, byte for byte`);
     assert.ok(off.modules.some((code) => FRICTION_SQRT.test(code)), `${scene.name}: the default combines by the geometric mean`);
     FRICTION_SQRT.lastIndex = 0;
     for (const rule of RULES) {
-      const on = await scene({ frictionCombine: rule });
+      const on = await scene({ ...INDIRECT, frictionCombine: rule });
       assert.equal(on.modules.length, off.modules.length, `${scene.name} ${rule}: as many modules`);
       assert.ok(on.modules.every((code) => [...code.matchAll(FRICTION_SQRT)].length === 0), `${scene.name} ${rule}: every combine rewritten`);
       assert.ok(on.modules.some((code) => code.includes(OPENINGS[rule])), `${scene.name} ${rule}: the rule's expression is compiled`);
