@@ -77,6 +77,7 @@ flowchart TD
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
+  World -. "2026-12-10 STE-3288: DebugColliders reads each body's last observed pose and shape on the CPU (no GPU buffer, no readback) and writes one LineSegments position buffer" .-> DebugDraw[DebugColliders: collider outlines]
   Read --> Snapshot[QuerySnapshot: CPU copy of poses and shapes at a stated step]
   Snapshot --> Queries2[Synchronous ray, overlap, sweep and closest-point queries]
   Queries2 --> App
@@ -699,7 +700,9 @@ flowchart TD
   ([Drawing between steps](#drawing-between-steps-opt-in--2026-12-05-ste-3757)). Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
   [`raycast.ts`](../src/avbd3d/gpu/raycast.ts). Caller-owned renderer/materials remain separate
-  from World-owned storage; see the destruction contract below.
+  from World-owned storage; see the destruction contract below. (2026-12-10, STE-3288)
+  [`DebugColliders`](../src/lib/debug-colliders.ts) is the one CPU-side drawer: collider outlines from each body's
+  last observation, its own geometry and material, no World-owned storage ([Debug render](#debug-render--2026-12-10-ste-3288)).
 - **SDF extension:** [`src/lib/sdf.ts`](../src/lib/sdf.ts) exports analytic/voxel fields,
   baking, mass preparation and `bakeVoxelSdfInWorker`. `World.enableSdfCollisions` attaches
   [`sdf-bridge.ts`](../src/avbd3d/gpu/sdf-bridge.ts), with spatial candidate generation,
@@ -1375,7 +1378,7 @@ preparation API also include the reference utilities they depend on.
 - `three-avbd` on npm. ESM only, with type declarations. Peer dependency `three >= 0.186` (it
   uses `three/webgpu` and `three/tsl`). No other runtime dependencies.
 - **`three-avbd`**: the stable surface described below (`World`, body and joint handles,
-  `BodyMesh`). Since STE-3346 (2026-12-04, additive) it also exports `World.load` and the scene
+  `BodyMesh`; `DebugColliders` since 2026-12-10, STE-3288, additive). Since STE-3346 (2026-12-04, additive) it also exports `World.load` and the scene
   spec API: `validateSceneSpec`, `sceneSpecToJSON`, `sceneSpecFromJSON`, `sceneHash`,
   `sceneSpecVersion`, `SCENE_SPEC_VERSION*` and the spec and loader types (see "Loading a scene"); slice 2
   adds `world.describe()`, `World.DescribeError` and the `DescribeOptions` and `DescribeGap` types.
@@ -3328,6 +3331,42 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
 capture of subsequent commands). In-flight reads coalesce only at the same submitted step
 and when their bodies/writes cover the request. Newer per-field assignments survive late reads.
 All World methods accepting body handles reject handles from another World.
+
+### Debug render — 2026-12-10, STE-3288
+
+`new DebugColliders(world, options?)` ([`src/lib/debug-colliders.ts`](../src/lib/debug-colliders.ts)) is a
+`THREE.LineSegments` of every collider's outline in world coordinates, as Rapier's debug render. Add it to a scene and
+call `update()` once a frame (or after each `world.read()`):
+
+```ts
+import { DebugColliders } from 'three-avbd';
+
+const debug = new DebugColliders(world, { color: 0x35e0c0, include: ['box', 'hull', 'compound'] });
+scene.add(debug);
+// in the loop, after world.update(dt):
+debug.update();
+// when done:
+debug.dispose(); // frees its geometry and material and leaves the scene
+```
+
+- **What it draws**, per body, in the body's own frame (made once per shape and cached; bodies sharing a hull,
+  compound shape, mesh or heightfield share it): a box's 12 edges (24 vertices); a sphere's three great circles
+  (6 × `segments`); a capsule's end rings, four sides and two half circles over each end (8 + 8 × `segments`); a
+  hull's edges (2 each); a compound's parts placed in the body's frame; a static mesh's cooked triangle edges, each
+  once; a heightfield's triangle edges over its solid cells (holes leave their own edges out). A hull is drawn as a
+  hull on a device where it collides as its bounding box (`world.hullsEnabled` false).
+- **Poses** are `body.position` and `body.rotation`: the last readback, or as set since. `update()` reads no GPU
+  buffer and starts no readback, so without `world.read()` or `readbackEvery` the lines stay where the bodies were
+  last observed (BodyMesh draws from the GPU buffer and does not lag). Not drawn between steps (`interpolate`).
+- **Lifecycle**: each `update()` walks `world.bodies`, so bodies added since appear and removed ones go; disabled
+  bodies are left out unless `includeDisabled: true`; a destroyed World draws nothing. The position buffer grows by
+  doubling (a new geometry; the old one is disposed). `dispose()` is idempotent and makes `update()` a no-op.
+- **Options**: `color` (default `0x35e0c0`; later through `debug.material.color`), `include` (a list of `body.shape`
+  values or a test, read at every update; default every body), `includeDisabled` (default false), `segments` (an even
+  integer, 4 to 256, per full circle; default 16). `vertexCount` and `bodyCount` report the last update.
+- **Cost**: CPU work and an upload proportional to the vertices each update; a heightfield draws about 6 vertices a
+  sample (a 1025 × 1025 grid is about 6.3 million). Debug only. It touches nothing in the solver: no shader, buffer
+  or default changes (`tests/debug-colliders.test.ts`, CPU, on a fake device).
 
 ### Queries (0.2)
 

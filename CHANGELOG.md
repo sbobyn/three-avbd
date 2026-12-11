@@ -4,6 +4,15 @@
 
 Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
 
+### Added
+
+- **`DebugColliders`, a debug render** (STE-3288): `new DebugColliders(world, { color?, include?, includeDisabled?,
+  segments? })` is a `THREE.LineSegments` of every collider's outline (box, sphere, capsule, hull, compound parts,
+  static mesh and heightfield triangle edges), placed by `update()` from each body's last observed pose. It starts no
+  readback and changes nothing in the solver or any default; `dispose()` frees its geometry and material. Additive
+  export from `three-avbd`. docs/API.md "Debug render"; `tests/debug-colliders.test.ts` (CPU). Not checked in a
+  browser.
+
 ## 0.5.0 (unreleased draft)
 
 **Draft, not released.** `package.json` still reads `0.4.0-rc.1`; nothing is tagged or published. 0.4.0-rc.2 was
