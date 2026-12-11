@@ -4,7 +4,8 @@
 // is for the owner's review, §8.7).
 //
 // Stepping follows the script: each step sets the head's target to the timeline's pose for that step's time, then
-// World.step(); at most two steps a frame, so a slow frame runs the scene in slow motion, never with bigger steps.
+// World.step(); at most two steps a frame and two frames of steps on the GPU (hair-eval-pacing.ts), so a slow GPU runs
+// the scene in slow motion, never with bigger steps.
 // The simulated curves and the drawn strands are line meshes whose vertices read their particles (and, for a drawn
 // strand, the head's rotation) from the solver's body buffer in the vertex shader. The drawn strands are all V = 20,000
 // of them, or the 1,000 that M5 and M6 sample, weighted as the script's draw() weights them. Live metrics (opt-in) read
@@ -25,6 +26,7 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
 import { B_POS, B_ROT, BODY_FLOATS } from '../src/lib/advanced.ts';
+import { StepPacer } from './hair-eval-pacing.ts';
 import { APPROVED_DAMPING, type Arm, type BuildStage, type Built, buildHairEval, type DrawWeights, DT, GRIDS, GUIDE_COUNTS, HZ, phaseAt, scoredSpec, SEGMENTS, segmentLengths, type Size, stepTo, V, VERTS } from './hair-eval-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 import { mountLookControls } from './hair-look-controls.ts';
@@ -50,6 +52,8 @@ const MAX_STEPS = 2;
 /** Side by side, each arm's head is this far from the middle (m): A at −x, which is on the left seen from the front, as the camera first looks. */
 const APART = 0.42;
 const LIMITS = { stretch: 0.02, speed: 0.05 } as const; // M3's gates (§8.6)
+/** Most frames of steps submitted and not yet finished by the GPU (hair-eval-pacing.ts). */
+const MAX_IN_FLIGHT = 2;
 /** Drawn strands' weights are made this many at a time, the page drawing in between. */
 const WEIGHT_CHUNK = 2000;
 /** The step timer holds drawing at most this long (ms); past it the page draws again and the reading is dropped. */
@@ -221,8 +225,8 @@ try {
   let generation = 0;
   let busy = false;
   let timing = false;
-  /** The last frame's steps are still on the GPU. */
-  let stepsInFlight = false;
+  /** How many steps a frame runs, and how many frames of steps the GPU still holds. */
+  const pacer = new StepPacer({ dt: DT, maxSteps: MAX_STEPS, maxInFlight: MAX_IN_FLIGHT });
   let probeStarted = 0;
   /** The runs on show (empty while rebuilding); released before the renderer at shutdown. */
   const holder = startup.own({ runs: [] as Run[] }, (h) => { for (const run of h.runs) teardown(run); h.runs = []; });
@@ -235,7 +239,8 @@ try {
   /** Drop every run (a World error, or a failed build): say why, and wait for the next setting or Restart. */
   function dropRuns(reason: string) {
     generation++;
-    busy = timing = stepsInFlight = false;
+    busy = timing = false;
+    pacer.reset();
     for (const run of holder.runs) teardown(run);
     holder.runs = [];
     failure = reason;
@@ -295,7 +300,8 @@ try {
   async function build() {
     // The old worlds go first, so two sets are never held at once; readings in flight on them are dropped
     generation++;
-    busy = timing = stepsInFlight = false;
+    busy = timing = false;
+    pacer.reset();
     failure = null;
     for (const run of holder.runs) teardown(run);
     holder.runs = [];
@@ -316,7 +322,6 @@ try {
     applyShow();
     window_ = { start: performance.now(), frames: 0, steps: 0, cpu: 0 };
     lastRead = lastTimed = performance.now();
-    owed = 0;
     // Frame the head(s) and the hair from the front (the face looks along +z; the groom covers the back), a little to
     // one side and at about head height
     const wide = settings.view === 'AB';
@@ -484,7 +489,6 @@ try {
   };
   let window_ = { start: performance.now(), frames: 0, steps: 0, cpu: 0 };
   let rate = { frameMs: 0, speed: 0, cpuMs: 0 };
-  let owed = 0;
   let shownText = '';
   let previous: number | null = null; // seconds between frames, capped, from the timestamp the loop passes
   request(settings);
@@ -497,27 +501,30 @@ try {
       if (broken) dropRuns(`Stopped the run: ${LABEL[broken.arm]}: ${message(broken.built.world.error)}`);
     }
     if (holder.runs.length && !rebuilding) {
-      // Stepping waits only for the step timer (a reading lands while it goes on) and for the GPU to finish the last
-      // frame's steps: one frame of steps in flight at most, so a GPU slower than real time gives slow motion, not a queue
-      if (!paused && !timing && !stepsInFlight) {
-        owed = Math.min(owed + dt, MAX_STEPS * DT);
-        let steps = Math.min(MAX_STEPS, Math.floor(owed / DT + 1e-9));
-        owed -= steps * DT;
+      // Stepping waits only for the step timer (a reading lands while it goes on) and while the GPU holds MAX_IN_FLIGHT
+      // frames of steps; the time of a frame that waits is made up on the next (hair-eval-pacing.ts), so a GPU slower than
+      // real time gives slow motion, not a queue, and a faster one is never held to half speed
+      let mark = false;
+      if (!paused) {
+        const steps = pacer.frame(dt, timing);
         const t = performance.now();
-        const stepsBefore = window_.steps;
-        let mark = false;
-        for (; steps > 0; steps--) {
+        let ran = 0;
+        while (ran < steps) {
           for (const run of runs) stepTo(run.built, ++run.n);
+          ran++;
           window_.steps++;
           // The end of a final hold (every 10 s): read there before the next step, as M3 reads its end
           if (runs[0].n % (10 * HZ) === 0) { mark = true; break; }
         }
+        pacer.refund(steps - ran);
         window_.cpu += performance.now() - t;
-        if (window_.steps > stepsBefore) {
-          stepsInFlight = true;
+        if (ran > 0) {
+          pacer.submitted();
           const gen = generation;
-          runs[0].built.world.device.queue.onSubmittedWorkDone().then(() => { if (gen === generation) stepsInFlight = false; }, () => undefined);
+          runs[0].built.world.device.queue.onSubmittedWorkDone().then(() => { if (gen === generation) pacer.landed(); }, () => undefined);
         }
+      }
+      if (!paused && !timing) {
         // One reading or timer out at a time (a 10 s mark that comes while one is out is not read)
         if (busy) lastRead = Math.max(lastRead, now - 1000);
         else if (mark && metricsBox.checked) { probe((gen) => readMetrics(runs, true, gen), false); lastRead = now; }
