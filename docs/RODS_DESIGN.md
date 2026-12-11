@@ -626,3 +626,32 @@ both shear settings:
   - a hair mesh made from this scene's groom, not from their modelling tool.
 
   Its tet inversions may come from the first of these.
+
+### 8.9 Scene damping approved; viewer page (2026-12-10)
+
+**Damping is approved for the scene.** The owner approved it on 2026-12-10: 2 /s of particle damping
+(`ParticleOptions.damping`) on every particle, in both arms. This is the value of §8.8's unscored sensitivity.
+
+**The rerun is pending.** No metric has been rerun with damping. The owner first reviews the hair as it is, on the
+viewer page below. Until a rerun is made and reported:
+- §8.8's results stand as measured, with no damping;
+- the outcome under §8.6 is unchanged.
+
+**The defaults still reproduce §8.8.** The scene is now `examples/hair-eval-scene.ts`, moved unchanged out of
+`scripts/hair-eval.ts`. It holds the proxies, the groom, the timeline and the arms' builders. Its damping setting:
+- `HairEvalSpec.damping`, default 0, so the committed JSON reproduces;
+- the approved value is `APPROVED_DAMPING` (2 /s);
+- the script takes `--damped` for the approved value, or `--damping <rate>` for any other.
+
+The library is not changed. The rod element stays opt-in.
+
+**Viewer page.** `examples/hair-eval.html` shows this scene live through the same builder, under `pnpm dev`. It is
+reached by URL only (`/examples/hair-eval.html`): it is not in the gallery or the Vite build, because hair is v0.6
+work and arm B is for the owner's review (§8.7). Its controls:
+- arm A, arm B, or both side by side;
+- small or large size;
+- damping off (the scored scene) or on;
+- pause and restart.
+
+It shows M3's stretch and settle speed live, and a step time taken by M1's method. These are browser readings, not
+measurements. The page has not yet been checked in a browser.

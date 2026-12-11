@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hair evaluation viewer · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Hair evaluation viewer</h1>
+      <p>The hair evaluation's scene (STE-3657, <code>docs/RODS_DESIGN.md</code> §8.3), live: a head that holds still
+      for 3 s, yaws ±45° for 2 s, pitches ±20° for 1 s and holds for 4 s, over and over. Arm A is guide strands,
+      arm B a hair mesh's columns. Both are built by <code>examples/hair-eval-scene.ts</code>, the builder that
+      <code>scripts/hair-eval.ts</code> measured with, so this is the scene the §8.8 numbers came from.</p>
+      <p><strong>Review page, not a demo.</strong> It is reached by URL only and is not in the gallery: hair is
+      v0.6 work. Arm B is shown for the owner's review only (§8.7: the hair-mesh method carries a patent notice).
+      <strong>Not yet checked in a browser:</strong> only built and type-checked.</p>
+      <div class="row" id="arms" role="group" aria-label="Arm">
+        <label>Arm</label>
+        <button type="button" data-arm="A" aria-pressed="false" disabled>A: guides</button>
+        <button type="button" data-arm="B" aria-pressed="false" disabled>B: hair mesh</button>
+        <button type="button" data-arm="AB" aria-pressed="false" disabled>Side by side</button>
+      </div>
+      <div class="row" id="sizes" role="group" aria-label="Size">
+        <label>Size</label>
+        <button type="button" data-size="small" aria-pressed="false" disabled>Small (scored)</button>
+        <button type="button" data-size="large" aria-pressed="false" disabled>Large</button>
+      </div>
+      <div class="row"><label for="damping">Damping</label><input type="checkbox" id="damping" disabled />
+        <input type="number" id="dampingRate" min="0" max="50" step="0.5" style="width:4.5em" disabled /> /s
+        <output id="dampingText" for="damping"></output></div>
+      <div class="row"><label for="show">Draw</label>
+        <select id="show" disabled>
+          <option value="both">Simulated curves and drawn strands</option>
+          <option value="curves">Simulated curves only</option>
+          <option value="drawn">Drawn strands only (the 1,000 M5 and M6 sample)</option>
+        </select></div>
+      <div class="row"><button type="button" id="pause" aria-pressed="false" disabled>Pause (P)</button>
+        <button type="button" id="restart" disabled>Restart (R)</button>
+        <label for="metrics">Live metrics</label><input type="checkbox" id="metrics" checked disabled />
+        <label for="timing">Step timer</label><input type="checkbox" id="timing" checked disabled /></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption">Live metrics read every particle back once a second (stepping waits for the read), and also at
+      each 10 s mark, the end of a final hold. Stretch is M3's: the longest segment against its authored length, gate
+      ≤ 2% over the whole run. Speed is M3's settle speed: the fastest particle, gate &lt; 0.05 m/s at the end of the
+      last hold. The step timer is M1's method for one block of 10 steps every 3 s, with the queue drained before and
+      after and drawing held: a browser reading, not a measurement. Damping off is the scored scene; on is the
+      setting approved on 2026-12-10, whose rerun is pending review. Settings in the URL: <code>?arm=AB&amp;size=small&amp;damping=2</code>.</p>
+      <p><a href="https://github.com/sbobyn/three-avbd/blob/main/examples/hair-eval.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./hair-eval.ts"></script>
+  </body>
+</html>
