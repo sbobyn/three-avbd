@@ -134,7 +134,7 @@ export interface WorldOptions {
    * `directDual`: with directPrimal, the dual as a direct dispatch too; default: with `sleep`
    * (GpuSolverOptions.directDual).
    */
-  dispatch?: { directPrimal?: boolean; directDual?: boolean; skipRigidPrimal?: boolean };
+  dispatch?: { directPrimal?: boolean; directDual?: boolean; skipRigidPrimal?: boolean; staticColors?: boolean; blockPrimal?: boolean };
   /**
    * The contact overflow guard (default true, STE-3695): every step whose collision finds more than
    * contact storage holds is counted on the GPU, and on adaptive storage held (bodies and joints
@@ -2016,6 +2016,8 @@ export class World {
       ...((options.dispatch?.directPrimal ?? sleep !== null) ? { directPrimal: true } : {}),
       ...(options.dispatch?.directDual !== undefined ? { directDual: options.dispatch.directDual } : {}),
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
+      ...(options.dispatch?.staticColors ? { staticColors: true } : {}),
+      ...(options.dispatch?.blockPrimal ? { blockPrimal: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.exactSpin ? { exactSpin: true } : {}),
@@ -2168,7 +2170,7 @@ export class World {
     storagePerBody(options);
     if (options.dispatch !== undefined) {
       if (options.dispatch === null || typeof options.dispatch !== 'object') throw new Error('World.create: dispatch must be an object');
-      for (const key of ['directPrimal', 'directDual', 'skipRigidPrimal'] as const) {
+      for (const key of ['directPrimal', 'directDual', 'skipRigidPrimal', 'staticColors', 'blockPrimal'] as const) {
         const v = options.dispatch[key];
         if (v !== undefined && typeof v !== 'boolean') throw new Error(`World.create: dispatch.${key} must be boolean`);
       }
