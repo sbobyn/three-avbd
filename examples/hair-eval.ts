@@ -15,6 +15,10 @@
 // library measuring rest lengths (World.endPosition copies the whole set per end); the scene now passes them, and a build
 // is 0.3–1.5 s (A at 5,000 guides the longest). It still yields to the page between stages and says which one is running. The old worlds are destroyed before the new ones are made (A and B large
 // together hold 651 MB), and readings in flight on them are dropped, never awaited. Not yet checked in a browser.
+//
+// The hair look (2026-12-10, RODS_DESIGN §8.10): render-time strands, shading, light maps, the cage and the sculpted
+// head come from examples/hair-look-*.ts. Their controls write shared uniforms (no rebuild) except the coarse hair mesh,
+// which rebuilds arm B through the same builder with HairEvalSpec.grid and its own groom.
 
 import { attribute, color, cross, mix, storage, uint } from 'three/tsl';
 import * as THREE from 'three/webgpu';
@@ -23,6 +27,9 @@ import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
 import { B_POS, B_ROT, BODY_FLOATS } from '../src/lib/advanced.ts';
 import { APPROVED_DAMPING, type Arm, type BuildStage, type Built, buildHairEval, type DrawWeights, DT, GRIDS, GUIDE_COUNTS, HZ, phaseAt, scoredSpec, SEGMENTS, segmentLengths, type Size, stepTo, V, VERTS } from './hair-eval-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
+import { mountLookControls } from './hair-look-controls.ts';
+import { COARSE_GRIDS, coarseGroom } from './hair-look-mesh.ts';
+import { createHairLook, createLookShared, type HairLook, vertexBudget } from './hair-look-strands.ts';
 
 const status = document.getElementById('status')!;
 const armButtons = [...document.querySelectorAll<HTMLButtonElement>('#arms button')];
@@ -56,8 +63,8 @@ const STAGES: Record<BuildStage | 'weights' | 'drawing', string> = {
   weights: 'weighting all drawn strands', drawing: 'making the line meshes',
 };
 
-/** The settings a build is made from. */
-interface Settings { view: View; size: Size; damping: number | null }
+/** The settings a build is made from (coarse: arm B on the coarse scalp-extruded hair mesh, hair-look-mesh.ts). */
+interface Settings { view: View; size: Size; damping: number | null; coarse: boolean }
 
 /** One arm's world, what draws it, and its live readings. */
 interface Run {
@@ -67,6 +74,9 @@ interface Run {
   curves: THREE.LineSegments;
   samples: THREE.LineSegments;
   all: THREE.LineSegments;
+  /** The render-time hair, cage and sculpted head (hair-look-strands.ts), and the collision sphere's mesh. */
+  look: HairLook;
+  sphere: THREE.Object3D;
   disposables: { dispose(): void }[];
   rest: number[];
   /** How long the build took (s), and its slowest stage. */
@@ -173,7 +183,7 @@ function fromUrl(): Settings {
   const view = (['A', 'B', 'AB'] as const).find((v) => v === q.get('arm')) ?? 'AB';
   const size = q.get('size') === 'large' ? 'large' : 'small';
   const rate = Number(q.get('damping'));
-  return { view, size, damping: Number.isFinite(rate) && rate > 0 ? rate : null };
+  return { view, size, damping: Number.isFinite(rate) && rate > 0 ? rate : null, coarse: q.get('mesh') === 'coarse' };
 }
 
 /** Resolves after the page has drawn a frame (a timeout after the next animation frame runs after its paint). */
@@ -200,6 +210,8 @@ try {
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
   sun.position.set(1, 3, -2);
   scene.add(sun);
+  // The render-time hair's shared uniforms, light maps and noise; its controls rebuild only for the coarse mesh
+  const lookShared = startup.own(createLookShared(), (s) => s.dispose());
 
   let settings = fromUrl();
   let paused = false;
@@ -231,7 +243,8 @@ try {
   }
 
   async function buildRun(arm: Arm, x: number): Promise<Run | null> {
-    const spec = { ...scoredSpec(arm, settings.size), damping: settings.damping ?? 0 };
+    const coarse = arm === 'B' && settings.coarse;
+    const spec = { ...scoredSpec(arm, settings.size), damping: settings.damping ?? 0, ...(coarse ? { grid: COARSE_GRIDS[settings.size] } : {}) };
     const label = `Building ${LABEL[arm]} (${settings.size})`;
     const started = performance.now();
     const times = new Map<string, number>();
@@ -246,7 +259,7 @@ try {
     };
     let built: Built | null = null;
     try {
-      built = await buildHairEval((options) => World.create({ renderer, ...options }), spec, null, stage);
+      built = await buildHairEval((options) => World.create({ renderer, ...options }), spec, coarse ? coarseGroom(COARSE_GRIDS[settings.size]) : null, stage);
       if (startup.stopped) { built.world.destroy(); return null; }
       const all: DrawWeights[] = [];
       for (let first = 0; first < V; first += WEIGHT_CHUNK) {
@@ -262,16 +275,17 @@ try {
       const curves = arm === 'B' ? curveLines(built, 0x6b4a2b, 0xd8b98a) : curveLines(built, 0x4a3420, 0xb08a5c);
       const samples = drawnLines(built, built.weights, 0x2c1d12, 0xe9cf9f);
       const everything = drawnLines(built, all, 0x2c1d12, 0xd9bd8c);
+      const look = createHairLook(built, arm === 'B' ? { kind: 'mesh', grid: spec.grid ?? GRIDS[settings.size] } : { kind: 'guides' }, lookShared.look, lookShared.rig, lookShared.noise);
       const group = new THREE.Group();
       group.position.x = x;
-      group.add(head, capsules, curves, samples, everything);
+      group.add(head, capsules, curves, samples, everything, ...look.objects);
       scene.add(group);
       const rest = segmentLengths(built, built.set.positions.slice());
-      const disposables = [skin, shoulderMaterial, head.geometry, capsules.geometry, ...[curves, samples, everything].flatMap((l) => [l.geometry, l.material as THREE.Material])];
+      const disposables = [skin, shoulderMaterial, head.geometry, capsules.geometry, ...[curves, samples, everything].flatMap((l) => [l.geometry, l.material as THREE.Material]), look];
       times.set(current, (times.get(current) ?? 0) + performance.now() - at);
       const [slowest, slowestMs] = [...times].reduce((a, b) => (b[1] > a[1] ? b : a));
       const buildNote = `built in ${((performance.now() - started) / 1000).toFixed(1)} s (slowest: ${STAGES[slowest as BuildStage]}, ${(slowestMs / 1000).toFixed(1)} s)`;
-      return { arm, built, group, curves, samples, all: everything, disposables, rest, buildNote, n: 0, shown: { stretch: 0, peak: 0, speed: 0, atMark: null, markCycle: 0, stepMs: null } };
+      return { arm, built, group, curves, samples, all: everything, look, sphere: head, disposables, rest, buildNote, n: 0, shown: { stretch: 0, peak: 0, speed: 0, atMark: null, markCycle: 0, stepMs: null } };
     } catch (error) {
       built?.world.destroy();
       throw new Error(`${label} failed while ${STAGES[current as BuildStage] ?? 'starting'}: ${message(error)}`);
@@ -342,18 +356,27 @@ try {
     const url = new URL(location.href);
     url.searchParams.set('arm', settings.view);
     url.searchParams.set('size', settings.size);
+    if (settings.coarse) url.searchParams.set('mesh', 'coarse');
+    else url.searchParams.delete('mesh');
     if (settings.damping === null) url.searchParams.delete('damping');
     else url.searchParams.set('damping', String(settings.damping));
     history.replaceState(null, '', url);
   };
   const applyShow = () => {
     const show = showSelect.value;
+    const old = lookState.mode === 'off';
     for (const run of holder.runs) {
-      run.all.visible = show === 'all';
-      run.samples.visible = show === 'samples' || show === 'curves-samples';
-      run.curves.visible = show === 'curves' || show === 'curves-samples';
+      run.all.visible = old && show === 'all';
+      run.samples.visible = old && (show === 'samples' || show === 'curves-samples');
+      run.curves.visible = old && (show === 'curves' || show === 'curves-samples');
+      run.look.setStrands(old ? 0 : lookState.strands, lookState.mode === 'ribbons');
+      run.look.setCage(lookState.cage);
+      run.look.setHead(lookState.head);
+      run.sphere.visible = !lookState.head;
     }
+    sun.position.copy(lookShared.look.toLight.value);
   };
+  const lookState = mountLookControls(document.getElementById('look')!, lookShared, { coarse: settings.coarse }, () => applyShow(), () => request({ ...settings, coarse: lookState.coarse }));
   const setPaused = (on: boolean) => {
     paused = on;
     pauseButton.setAttribute('aria-pressed', String(on));
@@ -436,8 +459,8 @@ try {
   const lines = (run: Run): string[] => {
     const { built, shown } = run;
     const time = run.n * DT;
-    const grid = GRIDS[settings.size];
-    const what = run.arm === 'B' ? `${grid[0]} × ${grid[1]} columns` : `${fmt(GUIDE_COUNTS[settings.size])} guides`;
+    const grid = settings.coarse ? COARSE_GRIDS[settings.size] : GRIDS[settings.size];
+    const what = run.arm === 'B' ? `${grid[0]} × ${grid[1]} columns${settings.coarse ? ' (coarse hair mesh, unscored)' : ''}` : `${fmt(GUIDE_COUNTS[settings.size])} guides`;
     const pass = (ok: boolean) => (ok ? 'within' : 'over');
     return [
       `${LABEL[run.arm]}: ${what}, ${fmt(built.curves * VERTS)} particles${built.tets ? `, ${fmt(built.tetList.length / 4)} tets` : ''}; ${run.buildNote}`,
@@ -452,6 +475,13 @@ try {
     ];
   };
 
+  /** The render-time hair's vertex work a frame (every arm on show). */
+  const lookLine = () => {
+    if (lookState.mode === 'off') return 'Hair: the old line meshes';
+    const b = vertexBudget(lookState.strands, lookState.mode === 'ribbons');
+    const arms = holder.runs.length;
+    return `Hair: ${fmt(lookState.strands)} strands × 32 points an arm as ${lookState.mode}; ${fmt(arms * b.drawn)} drawn + ${fmt(arms * b.shadow)} light-map vertices a frame, ${b.readsPerVertex} particle reads each`;
+  };
   let window_ = { start: performance.now(), frames: 0, steps: 0, cpu: 0 };
   let rate = { frameMs: 0, speed: 0, cpuMs: 0 };
   let owed = 0;
@@ -508,14 +538,19 @@ try {
       const text = [
         `${paused ? 'Paused' : 'Running'} · damping ${damping} · frame ${rate.frameMs.toFixed(1)} ms · ×${rate.speed.toFixed(2)} real time · update CPU ${rate.cpuMs.toFixed(2)} ms${waiting}`,
         ...holder.runs.flatMap(lines),
+        lookLine(),
       ].join('\n');
       if (text !== shownText) status.textContent = shownText = text;
     } else if (failure && !rebuilding) {
       shownText = '';
     }
     controls.update();
-    // The step timer holds drawing so its block has the queue to itself
-    if (!timing) renderer.render(scene, camera);
+    // The step timer holds drawing so its block has the queue to itself. The render-time hair first draws the light's
+    // hair depth and head maps (two small passes), around both heads when side by side
+    if (!timing) {
+      if (holder.runs.length && (lookState.mode !== 'off' || lookState.head)) lookShared.rig.render(renderer, scene, new THREE.Vector3(0, 1.45, 0), holder.runs.length > 1 ? 0.5 + APART : 0.5);
+      renderer.render(scene, camera);
+    }
   });
 
   const resize = () => {

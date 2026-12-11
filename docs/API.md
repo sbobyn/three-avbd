@@ -4205,7 +4205,9 @@ const rods = world.addRods(strands, chains, { stretchShear: 38, bendTwist: 3.5e-
 ```
 
 Opt-in, absent everywhere by default. Design: [RODS_DESIGN](RODS_DESIGN.md) §3 c and §8 (the hair evaluation);
-measurements: [FINDINGS](FINDINGS.md) (M4 Max only). No hair builder, renderer or page yet.
+measurements: [FINDINGS](FINDINGS.md) (M4 Max only). No hair builder or renderer in the library. A viewer page,
+`examples/hair-eval.html`, draws render-time strands from the particle buffer: v0.6 review work, reached by URL only
+(2026-12-10, RODS_DESIGN §8.9–8.10).
 
 - `world.addRods(set, chains, { stretchShear, bendTwist, parent? }) → RodElements`: one Stable Cosserat Rods element
   per segment of each chain (two or more particle indices of `set`, in order, none repeated). `stretchShear` k̃_ss (N)

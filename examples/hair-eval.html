@@ -39,6 +39,7 @@
           <option value="curves">Simulated curves only</option>
           <option value="samples">The 1,000 sampled strands only (M5, M6)</option>
         </select></div>
+      <div id="look" aria-label="Hair look"></div>
       <div class="row"><button type="button" id="pause" aria-pressed="false" disabled>Pause (P)</button>
         <button type="button" id="restart" disabled>Restart (R)</button>
         <label for="metrics">Live metrics</label><input type="checkbox" id="metrics" disabled />
@@ -53,6 +54,13 @@
       status line's ×real time). Switching arm or size rebuilds: the status line names each stage; a build takes
       0.3–1.5 s on an M4 Max (A at 5,000 guides the longest), more on older machines. Damping off is the scored scene; on is the
       setting approved on 2026-12-10, whose rerun is pending review. Settings in the URL: <code>?arm=AB&amp;size=small&amp;damping=2</code>.</p>
+      <p class="caption">Hair: by default, 20,000 strands an arm made at draw time from the simulated particles (no
+      readback). For B, inside the hair mesh's faces; for A, between neighbouring guides. They are styled (clump, curl,
+      frizz, length) and shaded with Marschner lobes and dual scattering, lit through light-space hair and head maps.
+      Cage draws the simulated hair mesh in cyan. Coarse hair mesh rebuilds B on a 5 × 12 scalp-extruded mesh with
+      aligned layers: unscored. The head mesh is drawing only: the head that collides is still the sphere. Written
+      from the papers (RODS_DESIGN §8.10), <strong>not yet looked at in a browser</strong>. Settings in the URL also
+      take <code>mesh=coarse</code>.</p>
       <p><a href="https://github.com/sbobyn/three-avbd/blob/main/examples/hair-eval.ts">Source</a></p>
     </aside>
     <script type="module" src="./hair-eval.ts"></script>

@@ -655,3 +655,130 @@ work and arm B is for the owner's review (§8.7). Its controls:
 
 It shows M3's stretch and settle speed live, and a step time taken by M1's method. These are browser readings, not
 measurements. The page has not yet been checked in a browser.
+
+### 8.10 The viewer's hair look: render-time strands, shading, cage, head (2026-12-10)
+
+Viewer-only work on branch `ste-3657-hair-look`, stacked on the viewer (§8.9). Nothing here changes the library,
+the scored builder or a default. `scripts/hair-eval.ts` measures exactly what §8.8 measured. The owner's bar is the
+look of Cem Yuksel's public hair-mesh rendering demo. That demo was described to us, not copied. Everything below is
+written from the published papers:
+- Yuksel et al. 2009 (Hair Meshes), Yuksel and Youksell 2026, Wu and Yuksel 2016;
+- Marschner et al. 2003, Zinke et al. 2008 (dual scattering), Yuksel and Keyser 2008 (deep opacity maps).
+
+**Not checked in a browser or by eye.** No screenshot was taken on the dev machine. The shaders compile and run with
+no GPU error on headless Dawn (M4 Max, Metal), through three's WebGPURenderer drawing to offscreen targets.
+
+**What was added** (`examples/hair-look-*.ts`, wired into `examples/hair-eval.ts`):
+- **Render-time strands, both arms.** 1,000–50,000 strands an arm (default 20,000), 32 points each, drawn as 1-px lines
+  (default) or camera-facing ribbons. Each is made in the vertex shader from the particle buffer, with no readback and
+  no CPU work per strand. Its instance number is hashed:
+  - **B:** a root even by area on the scalp patch. That picks a face of the column grid and (u, v) in it; the points
+    blend the face's four columns bilinearly (Yuksel et al. 2009). Nothing is stored per strand.
+  - **A:** a triangle of neighbouring guides (built once from the scene's neighbour pairs) with random barycentric
+    weights. The root's offset onto the scalp turns with the head, as the scored `draw()` turns it. That is one list of
+    triangles, not weights per strand.
+  - Along a strand, the blend is a Catmull–Rom curve through the 25 layers: 16 particle reads a point.
+- **Styling,** each with a root→tip profile (amount · t^exponent):
+  - clumping: towards a cell centre in the face (B), or towards the strongest guide (A);
+  - curl: a helix about the strand;
+  - frizz: a 32³ value-noise texture made at startup;
+  - length variation.
+- **Shading:** Marschner R, TT and TRT longitudinal Gaussians with this page's own analytic azimuthal terms. Multiple
+  scattering follows Zinke 2008's Figure 6: F_direct plus F_scatter, with f_back built from A_b, Δ_b and σ_b (their
+  Eqs. 11–17). It uses ā_f and ā_b integrated numerically at startup from the same azimuthal terms, and N^G (Eq. 25).
+  - Simplification: each of these is one number per channel, averaged over θ, not Zinke's tables.
+  - Four colour presets: black, brown, auburn, blonde. Each is a fibre's transmittance per channel.
+  - A root-to-tip pigment gradient, and ACES tone mapping in the material.
+- **Shadows:** two 1024² maps drawn from the light each frame.
+  - The first hair the light meets: 6,000 strands as 2.4 mm ribbons, so a 1 mm texel sees few gaps.
+  - The head.
+  - A fragment's n (the hairs between it and the light) is its depth behind the first hair × density. The direct
+    fraction is (1 − coverage)^n. T_f = d_f ā_f^n. All are filtered over 4 texels.
+  - The head is lit through the hair the same way, and self-shadowed by its own map.
+- **Cage:** the simulated hair mesh's edges as a cyan wireframe, read from the particle buffer: every column, and each
+  layer's edges between neighbouring columns. For arm A, the guide curves.
+- **Head:** a procedural, sculpted head (a displaced sphere: brow, closed eyes, nose, lips, chin and jaw) on the head
+  body's pose. The collision shapes are unchanged: the sphere and the capsules. Where the scored groom has roots, the
+  drawn scalp stays within 0.0984 m, and where hair falls, within 0.099 m horizontally, so hair never passes into it.
+- **Controls:**
+  - hair: lines, ribbons, or the old line meshes;
+  - strand count; shading on/off (flat colour, to compare); cage; head mesh;
+  - colour preset; light azimuth;
+  - the coarse hair mesh (B);
+  - a folded panel of styling and shadow sliders: ribbon width, clump, clump exponent, clumps across a bundle, strands
+    in clumps, curl radius, curl exponent, curl frequency, frizz, frizz exponent, length variation, shadow density.
+
+**Is scored arm B a hair mesh?** Topologically, yes. Its root layer is the scalp patch's θ × ψ quads, extruded in 24
+layers along the normal and then down. But every column is sampled at equal arc length. So layer k of a crown column is
+still over the head while layer k of a nape column hangs below the ear. The layer quads shear along the hair, and each
+"bundle" is a sliver whose layers run along the hair, not across it as in Yuksel and Youksell 2026 Figure 2a.
+
+**The coarse hair mesh** (`examples/hair-look-mesh.ts`, the "Coarse hair mesh" control; URL `mesh=coarse`; unscored)
+lays the columns out with aligned layers:
+- layers 0–2: out along the normal, 38 mm at the crown to 8 mm at the nape (the outer bundles are the crown's);
+- layers 2–8: over the head, every column reaching the equator at layer 8;
+- layers 8–24: down 0.21 m, the same drop a layer for every column, flaring by 25 mm, so the falling layers are level
+  cross-sections.
+
+It goes through the scene's own builder: one optional field, `HairEvalSpec.grid` (default `GRIDS[size]`), plus its
+groom passed as `start`. So rods, lateral rows and tets are made exactly as for arm B. Sizes:
+- small: 5 × 12 columns, 1,500 particles, 8,448 tets;
+- large: 6 × 16 columns, 2,400 particles.
+
+**Measured** on headless Dawn, M4 Max, with an uncommitted harness (not in the repository). 1920 × 1080, 4× MSAA,
+three r187. The step is M1's method, 10 steps with the queue drained.
+
+| | A small | B scored small | B coarse small |
+|---|---|---|---|
+| Particles, tets | 50,000, 0 | 4,800, 30,912 | 1,500, 8,448 |
+| Step, median | 3.20 ms | 6.82 ms | 5.03 ms |
+| 10,000 strands, lines: GPU render passes | 1.19 ms | 1.00 ms | 1.04 ms |
+| 30,000 strands, lines | 1.73 ms | 1.66 ms | 1.66 ms |
+| 50,000 strands, lines | 2.31 ms | 2.20 ms | 2.36 ms |
+| 30,000 strands, ribbons | 3.19 ms | 3.44 ms | 3.57 ms |
+
+Notes on the table:
+- **Render times** are three's render timestamp queries, summed over the frame's three passes: the light's two maps
+  plus the view.
+- **Vertices a frame:** 30,000 strands as lines are 960,000 drawn vertices plus 384,000 in the light pass. As ribbons
+  they are 1,920,000 plus 384,000. With no strands, the passes cost 0.1 ms.
+- **Against the browser's step times** (3.11 ms for A small, 6.31 ms for B small; §8.9's page): the default (20,000
+  strands as lines: about 1.4 ms, between the measured 10,000 and 30,000) costs less than half of one A step and about a fifth of one B step. A 60 Hz frame
+  runs two steps.
+- **Display size:** fragment cost grows with the display. Ribbons on a 2× display cost more than this table shows.
+- **Stability:** the coarse mesh ran two full 10 s timelines with no non-finite value. Its peak stretch was 10.3% at
+  10 s and 12.9% at 20 s, against 9.85% for the scored small mesh. Both are over M3's 2%, as §8.8 found.
+
+**What the coarse cage means for simulation cost.** The demo's cage has about 190 vertices. The coarse mesh has 1,500,
+and scored B small has 4,800. The coarse mesh has 3.2× fewer particles and 3.7× fewer tets than scored B small, but
+its step is only 26% shorter (5.03 against 6.82 ms). At these sizes, fixed per-step work dominates: ten iterations of
+dispatches, the rods, and contacts. Two things keep it far above 190 vertices:
+- every column has 25 vertices, because the scene's rods and metrics assume 1.25 cm segments;
+- the scalp patch is a full θ × ψ grid.
+
+A cage nearer 200 vertices needs fewer layers a column. That would change the rod material and the metrics' segment
+count: a scene change for the owner, not made here.
+
+**Still unlike the papers and the demo:**
+- an authored, styled hair mesh (theirs is modelled under physics); ours is the scored scalp patch with a bald wedge
+  at the front;
+- the cage is resampled only by the strand's Catmull–Rom curve, with no smoothed cage texture;
+- Marschner's tabulated azimuthal terms (ours are analytic), and Zinke's per-θ tables (ours are θ-averaged
+  constants);
+- one-layer opacity shadows, not four-layer deep opacity maps;
+- no kink or fuzz, and the clump pattern is a regular grid in each face;
+- a sculpted head, not a scan;
+- no ambient occlusion from the head, no environment lighting, and no hair on the face's side of the patch.
+
+**CC0 heads the owner could choose** (none downloaded or committed):
+- Blender Studio's **Human Base Meshes** bundle: stylized and planar head base meshes, CC0
+  (<https://www.blender.org/download/demo-files/>; bundle notes at
+  <https://wiki.blender.org/features/asset_system/asset_bundles/human_base_meshes/>). Clean topology, not a scan.
+- Smithsonian 3D Open Access **life masks**: Lincoln's (Volk 1860, Mills 1865), Helen Keller's. They are real casts
+  scanned, CC0 per each record's rights field, e.g. <https://3d.si.edu/object/3d/helen-adams-keller:d8c64ccc-4ebc-11ea-b77f-2e728ce88125>.
+  Faces only, not full heads.
+- A **MakeHuman** export: a full head, CC0 for exports from official, unmodified builds (MakeHuman's licence FAQ,
+  <https://static.makehumancommunity.org/about/license.html>). Parametric, not a scan.
+
+Cem Yuksel's `.hair` models were not fetched. If wanted, they would come by a script into a git-ignored folder, for
+local viewing only and with credit.
