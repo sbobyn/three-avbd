@@ -345,6 +345,45 @@ export interface RawContactEvent {
   impulse: number;
 }
 
+/** What a begin's threshold needs of a body (Body.reportContacts, Body.minContactImpulse). */
+export interface ImpactReporter { readonly reportContacts: boolean; readonly minContactImpulse: number }
+
+/**
+ * BodyOptions.minContactImpulse, applied by the host as events are delivered (no GPU work, no
+ * readback): a begin below its pair's threshold is held back, and so is that pair's next end. The
+ * threshold is the lower one of the bodies that report (either one's lets it through), 0 if
+ * neither reports any more. Pairs are keyed by the events' lifetime IDs, in their order.
+ */
+export class ImpactFilter {
+  private readonly quiet = new Set<string>();
+
+  static threshold(a: ImpactReporter, b: ImpactReporter): number {
+    if (a.reportContacts && b.reportContacts) return Math.min(a.minContactImpulse, b.minContactImpulse);
+    return a.reportContacts ? a.minContactImpulse : b.reportContacts ? b.minContactImpulse : 0;
+  }
+
+  /** An end whose begin was held back: held back too (and the pair forgotten). */
+  holdsEnd(a: number, b: number): boolean {
+    return this.quiet.delete(`${a} ${b}`);
+  }
+
+  /** A begin below the threshold: held back, and its pair remembered for its end. */
+  holdsBegin(a: number, b: number, impulse: number, threshold: number): boolean {
+    if (!(impulse < threshold)) return false;
+    this.quiet.add(`${a} ${b}`);
+    return true;
+  }
+
+  /** Pairs held back, awaiting their end. */
+  get held(): number {
+    return this.quiet.size;
+  }
+
+  clear(): void {
+    this.quiet.clear();
+  }
+}
+
 export class ContactWatch {
   private readonly device: GPUDevice;
   private readonly pipelines: Record<'touching' | 'ended', GPUComputePipeline>;

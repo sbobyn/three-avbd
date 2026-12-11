@@ -87,6 +87,7 @@ import { CcdTurnStage3D } from './ccd-turn.ts';
 import { checkSleepParams, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type SleepDirect, type GpuSleepParams } from './sleeping.ts';
 export type { GpuSleep3D, GpuSleepParams } from './sleeping.ts';
 import type { SleepParams } from '../ref/sleep.ts';
+import { checkFrictionCombine, type FrictionCombine } from '../ref/friction-combine.ts';
 
 export { PHASES, type StepProfile };
 
@@ -896,6 +897,16 @@ export interface GpuSolverOptions {
    */
   releaseSlidingAnchors?: boolean;
   /**
+   * Opt-in, default 'geometric' (STE-3288, 2026-12-10; ./wgsl-friction-combine.ts; the reference's
+   * Solver.frictionCombine): how a contact's friction comes from its two bodies' (a compound part's own for a part).
+   * 'geometric' is the demo's sqrt(μa · μb); 'min', 'max', 'average' ((μa + μb) / 2) and 'multiply' (μa · μb) are
+   * Rapier's CoefficientCombineRule. Every built-in module that combines friction is rewritten: the narrowphase, the
+   * geometry path (capsules, spheres, polytopes, compounds against meshes and heightfields), the mesh contact stage and
+   * the SDF bridge. A world-wide rule, fixed at creation (Rapier picks per collider pair). 'geometric' or absent:
+   * every module is exactly the default's. Not with a custom contacts module.
+   */
+  frictionCombine?: FrictionCombine;
+  /**
    * Opt-in, default false (STE-3767, 2026-12-05; ./wgsl-stick-by-force.ts, docs/FINDINGS.md 2026-12-05 "`stickByForce`
    * on the GPU"; the reference's Solver.stickByForce, same rule): the contact dual sets a contact's stick bit from its
    * force alone, when λ_n pushes and |λ_t| is under STICK_FORCE_FRACTION (0.99) of μ|λ_n|, whatever its tangential
@@ -1420,6 +1431,8 @@ export class GpuSolver3D {
   readonly releaseSlidingAnchors: boolean;
   /** GpuSolverOptions.stickByForce. */
   readonly stickByForce: boolean;
+  /** GpuSolverOptions.frictionCombine. */
+  readonly frictionCombine: FrictionCombine;
   /** GpuSolverOptions.stickSlipLimit. */
   readonly stickSlipLimit: number | undefined;
   /** GpuSolverOptions.startAtRestMovingSupport. */
@@ -1802,6 +1815,8 @@ export class GpuSolver3D {
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new Error('GpuSolver3D: releaseSlidingAnchors must be boolean');
     if (options.releaseSlidingAnchors && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: releaseSlidingAnchors needs the built-in contact shaders');
     this.releaseSlidingAnchors = options.releaseSlidingAnchors ?? false;
+    this.frictionCombine = options.frictionCombine === undefined ? 'geometric' : checkFrictionCombine(options.frictionCombine, 'GpuSolver3D');
+    if (this.frictionCombine !== 'geometric' && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: frictionCombine needs the built-in contact shaders');
     if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new Error('GpuSolver3D: stickByForce must be boolean');
     if (options.stickByForce && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stickByForce needs the built-in solve shaders');
     if (options.stickByForce && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: stickByForce needs the built-in contact shaders');
@@ -2078,6 +2093,7 @@ export class GpuSolver3D {
       ...(this.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
       ...(this.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(this.stickByForce ? { stickByForce: true } : {}),
+      ...(this.frictionCombine !== 'geometric' ? { frictionCombine: this.frictionCombine } : {}),
       ...(this.solidHeightfields ? { solidHeightfields: this.solidHeightfields } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       ...(this.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: this.particlePairMarginFraction } : {}),
@@ -3758,7 +3774,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       }
     }
     const capacity = Math.max(1, perVertex * vertices + perEdge * edges);
-    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin, edgeMode, pad);
+    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin, edgeMode, pad, this.frictionCombine);
     const old = this.meshContact;
     this.meshContact = stage;
     this.meshMargin = margin;

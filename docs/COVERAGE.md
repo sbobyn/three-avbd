@@ -27,8 +27,8 @@ How it was checked:
 | Ball ([colliders][r-col-create]) | **yes** | `World.addSphere`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("raycasts find the nearest body … sphere"), `tests-gpu/static-mesh.gpu.test.ts` | |
 | Cuboid ([colliders][r-col-create]) | **yes** | `World.addBox`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("a box dropped on fixed ground comes to rest") | |
 | Capsule ([colliders][r-col-create]) | **partial** | `World.addCapsule`, `src/lib/world.ts`; `tests-gpu/capsules.gpu.test.ts` | Capsule–hull pairs are not collided: `addHull` throws while capsules (or capsule parts) are live, and `addCompound` refuses the mix |
-| Cylinder ([colliders][r-col-overview]) | **no** | — | Approximate with a hull (`convexHull`) |
-| Cone ([colliders][r-col-overview]) | **no** | — | Approximate with a hull |
+| Cylinder ([colliders][r-col-overview]) | **partial** | `World.addCylinder`, `src/lib/world.ts`; `cylinderHull`, `src/avbd3d/hull.ts`; `tests/round-hulls.test.ts`, `tests-gpu/round-hulls.gpu.test.ts` ("a faceted cylinder across a 20° slope rolls down it") | Added 2026-12-10 (STE-3288). Faceted: a hull of two rings of 3–16 sides (default 16), with the prism's own mass and inertia (2.6 % under the round cylinder's at 16). Inherits the hull limits: device buffer, no capsule pairs. Rapier's cylinder is round |
+| Cone ([colliders][r-col-overview]) | **partial** | `World.addCone`, `src/lib/world.ts`; `coneHull`, `src/avbd3d/hull.ts`; `tests/round-hulls.test.ts`, `tests-gpu/round-hulls.gpu.test.ts` ("a faceted cone stands at rest on its base") | Added 2026-12-10 (STE-3288). Faceted: a hull of a 3–31-sided base (default 16) and an apex, with the pyramid's own mass and inertia; the body sits at the centre of mass. Inherits the hull limits, as cylinders. Rapier's cone is round |
 | Convex hull ([colliders][r-col-convex]) | **partial** | `World.addHull`, `src/lib/world.ts`; `MAX_HULL_VERTICES`, `src/avbd3d/hull.ts`; `tests-gpu/hulls.gpu.test.ts` | At most 32 vertices. Native hull collision needs a ninth storage buffer per shader stage; without it a hull collides as its bounding box. No capsule pairs (above) |
 | Triangle mesh ([colliders][r-col-trimesh]) | **partial** | `World.addStaticMesh`, `src/lib/world.ts`, `src/lib/static-mesh.ts`; `tests-gpu/static-mesh.gpu.test.ts`, `tests-gpu/kinematic-mesh.gpu.test.ts` | Fixed only: it can be moved as a fixed body (`moveTo`, a held velocity), never dynamic |
 | Heightfield ([colliders][r-col-height]) | **partial** | `World.addHeightfield`, `src/lib/world.ts`, `src/lib/heightfield.ts`; `tests-gpu/heightfield.gpu.test.ts` | Immovable: it refuses `moveTo`, velocities and `Target.drive` (`kinematic-mesh.gpu.test.ts`, "a heightfield refuses Target.drive"). Holes are supported |
@@ -60,9 +60,9 @@ How it was checked:
 | Collision groups ([colliders][r-col-groups]) | **yes** | Body options `group`, `collidesWith`, `Body.setCollisionGroups`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("collision groups: a body only meets the groups it collides with (and so do rays)") | 32-bit membership and 32-bit mask per body (Rapier packs 16 + 16 into 32 bits). Jointed bodies never collide with each other; Rapier can choose |
 | Solver groups ([colliders][r-col-groups]) | **no** | — | A sensor is the nearest thing: detected, no response |
 | Contact and intersection filter hooks ([physics hooks][r-hooks]) | **no** | — | |
-| Collision (start/stop) events ([events][r-events]) | **partial** | `World.onContact`, body option `reportContacts`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("contact events: a reporting box landing begins once …"), `tests-gpu/contact-event-order.gpu.test.ts` | Begin/end with point, normal and the begin step's impulse, filtered on the GPU and delivered with the next readback, a frame or two late; bounded, with loss counters (`droppedContactEvents`). Rapier drains them after each step |
+| Collision (start/stop) events ([events][r-events]) | **partial** | `World.onContact`, body options `reportContacts` and `minContactImpulse`, `src/lib/world.ts`, `ImpactFilter` in `src/lib/contacts.ts`; `tests-gpu/lib.gpu.test.ts` ("contact events: a reporting box landing begins once …"), `tests-gpu/contact-event-order.gpu.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` | Begin/end with point, normal and the begin step's impulse, filtered on the GPU and delivered with the next readback, a frame or two late; bounded, with loss counters (`droppedContactEvents`). Rapier drains them after each step. Opt-in since STE-3288 (2026-12-10): `minContactImpulse` holds back begins below a threshold (N·s), with their ends, on the host |
 | Intersection (sensor) events ([colliders][r-col-type]) | **partial** | Same path as contact events; `tests-gpu/world-sensors.gpu.test.ts` | Asynchronous, as above |
-| Contact force events ([events][r-events]) | **no** | — | Begin events carry the impulse of the step two bodies met in; there is no per-step force report above a threshold |
+| Contact force events ([events][r-events]) | **no** | — | Begin events carry the impulse of the step two bodies met in, and `minContactImpulse` (opt-in, STE-3288) drops begins below a threshold; there is no per-step force report above a threshold |
 
 ### Bodies and simulation
 
@@ -71,12 +71,12 @@ How it was checked:
 | Sleeping ([rigid bodies][r-rb-sleep]) | **opt-in** | `World.create({ sleep: true })`, `Body.sleeping`, `Body.wake`, `Body.allowSleep`, `src/lib/world.ts`, `src/avbd3d/ref/sleep.ts`; `tests-gpu/world-sleeping.gpu.test.ts` | Whole islands; a World with every island asleep encodes no step. Refused with fixed storage and with SDF collisions |
 | Kinematic bodies, position- and velocity-based ([rigid bodies][r-rb-type]) | **partial** | `Body.moveTo` and `Body.set({ velocity, angularVelocity })` on a fixed body, `Target.drive`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("a fixed body moved each step (moveTo) carries what rests on it"), `tests-gpu/kinematic-mesh.gpu.test.ts` | No separate kinematic type: a fixed body you move. Heightfields cannot move; `ccd` treats a moving fixed mesh as still |
 | Axis locks ([rigid bodies][r-rb-lock]) | **no** | — | |
-| Restitution and combine rules ([colliders][r-col-rest]) | **no** | — | Contacts are inelastic. Friction is one coefficient per body, combined by geometric mean, not configurable. Known issue STE-3744: impacts rebound about 3 % with no restitution |
+| Restitution and combine rules ([colliders][r-col-rest]) | **partial** | World option `frictionCombine`, `src/lib/world.ts`, `src/avbd3d/gpu/wgsl-friction-combine.ts`, `src/avbd3d/ref/friction-combine.ts`; `tests-gpu/friction-combine.gpu.test.ts`, `tests/friction-combine-variant.test.ts`, `tests/friction-combine-ref.test.ts` | Friction: opt-in since STE-3288 (2026-12-10), one rule per World (geometric mean by default; min, max, average, multiply), not per pair as in Rapier. No restitution: contacts are inelastic. Known issue STE-3744: impacts rebound about 3 % with no restitution |
 | Damping ([rigid bodies][r-rb-damp]) | **yes** | Body option `damping`, `Body.setDamping`, `src/lib/world.ts`; `tests-gpu/damping.gpu.test.ts` | Standard and SDF built-in integrators |
 | Gravity scale ([rigid bodies][r-rb-grav]) | **yes** | Body option `gravityScale`, `Body.setGravityScale`, `src/lib/world.ts`; `tests-gpu/gravity-scale.gpu.test.ts` | |
 | Kinematic character controller ([controllers][r-cc]) | **no** | — | |
 | Vehicle and PID controllers ([controllers][r-cc]) | **no** | — | Rapier: `createVehicleController`, `createPidController` in `dist/pipeline/world.d.ts` |
-| Debug render ([debug render][r-debug]) | **no** | — | The demo pages draw colliders themselves (`examples/cooked-props.ts`); there is no library helper |
+| Debug render ([debug render][r-debug]) | **yes** | `DebugColliders`, `src/lib/debug-colliders.ts`; `tests/debug-colliders.test.ts` (vertices per shape, a body moved, added and removed, dispose) | Since 2026-12-10 (STE-3288). A `THREE.LineSegments` you add to the scene, not vertex and colour arrays: every shape, one colour, posed from the last readback (no readback of its own), so it lags by what the reads lag; Rapier's is the current state. Not checked in a browser |
 
 ### Scene queries
 
@@ -122,10 +122,10 @@ here.
 
 | Status | Rows |
 |---|---|
-| yes | 12 |
-| partial | 19 |
+| yes | 13 |
+| partial | 22 |
 | opt-in | 3 |
-| no | 18 |
+| no | 14 |
 | **total** | **52** |
 
 Without the extra rows (round and other shapes, generic and multibody joints, axis locks, restitution,
@@ -220,21 +220,22 @@ iterations on both sides.
 ## 4. Cheap gaps
 
 Rapier features three-avbd lacks that look like a day or less each. Estimates from reading the code,
-not commitments; none is implemented here. Anything that changes a default needs its own revertable PR,
-and `src/avbd2d/ref/` and the 3D reference stay faithful (new behaviour opt-in).
+not commitments; those marked done have since been implemented. Anything that changes a default needs its own
+revertable PR, and `src/avbd2d/ref/` and the 3D reference stay faithful (new behaviour opt-in).
 
-1. **Cylinder and cone colliders as hulls**: an `addCylinder`/`addCone` that builds a ring of up to 32
-   points and calls `addHull`; `convexHull` and `three-avbd/cook` already do the work. Approximate (a
-   faceted hull), and it inherits the hull limits (device buffer, no capsule pairs).
-2. **Debug render helper**: line segments for each body's collider from the last read; the gallery's
-   cooked-props page already draws colliders, and `COMPARISON.md` lists it as a small 0.5 helper.
-3. **A begin-impulse threshold on contact events**: a per-body `minImpulse` filter, since a begin event
-   already carries its impulse. It answers "how hard did it land", not Rapier's per-step contact force
-   events, which would need a new per-step report.
-4. **Friction combine rule**: an opt-in World setting (min, max, average, product) in place of the
-   geometric mean. The mean is computed in a few places (`src/avbd3d/gpu/wgsl-geometry.ts`,
-   `wgsl-geometry-poly.ts`, `wgsl-compound.ts`, and `src/avbd3d/ref/manifold.ts`); about a day with
-   tests, as a shader variant so the default dispatches unchanged.
+1. **Cylinder and cone colliders as hulls**: done 2026-12-10 (STE-3288): `World.addCylinder` and
+   `World.addCone`, faceted hulls through `addHull`'s path; the Shapes rows above are now **partial**.
+   Approximate (a faceted hull), and they inherit the hull limits (device buffer, no capsule pairs).
+2. **Debug render helper**: done 2026-12-10 (STE-3288), `DebugColliders` (`src/lib/debug-colliders.ts`, docs/API.md
+   "Debug render"). The cooked-props page keeps its own preview: it draws the colliders as surfaces from the GPU
+   buffer with no readback, which the helper does not replace.
+3. **A begin-impulse threshold on contact events**: done (2026-12-10, STE-3288) as the opt-in body option
+   `minContactImpulse`, filtered on the host as events are delivered (no GPU change, no new readback). It answers
+   "how hard did it land", not Rapier's per-step contact force events, which would need a new per-step report.
+4. **Friction combine rule**: done (2026-12-10, STE-3288) as the opt-in World option `frictionCombine` ('geometric'
+   by default; 'min', 'max', 'average', 'multiply'). The mean turned out to be computed at twelve GPU sites
+   (narrowphase, geometry path, compounds, mesh contact, SDF bridge, release-sliding-anchors) and three reference
+   ones (manifold, self-contact, SDF), all rewritten by the rule; the default compiles main's modules unchanged.
 
 Not cheap, for the record: prismatic, rope and generic joints, motors on ball joints, a character
 controller, restitution (an experiment exists, `tests/restitution-experiment.test.ts`), axis locks,

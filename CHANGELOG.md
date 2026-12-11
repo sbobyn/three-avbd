@@ -6,6 +6,36 @@ Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
 
 ### Added
 
+- **`DebugColliders`, a debug render** (STE-3288): `new DebugColliders(world, { color?, include?, includeDisabled?,
+  segments? })` is a `THREE.LineSegments` of every collider's outline (box, sphere, capsule, hull, compound parts,
+  static mesh and heightfield triangle edges), placed by `update()` from each body's last observed pose. It starts no
+  readback and changes nothing in the solver or any default; `dispose()` frees its geometry and material. Additive
+  export from `three-avbd`. docs/API.md "Debug render"; `tests/debug-colliders.test.ts` (CPU). Not checked in a
+  browser.
+- **Cylinders and cones** (STE-3288): `world.addCylinder({ radius, halfHeight, segments? })` and
+  `world.addCone({ radius, halfHeight, segments? })`, with the shape builders `cylinderHull` and `coneHull`. They are
+  **faceted** convex hulls (default 16 segments; at most 16 for a cylinder and 31 for a cone, the 32-vertex hull
+  limit) added through `addHull`, so they are hull bodies: mass and inertia are the faceted solid's own, and they
+  inherit the hull limits (native collision needs the ninth storage buffer, capsule–hull pairs are refused). Local y is
+  the axis, as three.js `CylinderGeometry` and `ConeGeometry`; the body keeps the rotation given, and a cone's sits at
+  its centre of mass. Nothing changes for existing scenes ([API](docs/API.md#bodies)).
+- **`minContactImpulse`: a begin-impulse threshold on contact events** (opt-in, STE-3288). A body option (also on
+  pool templates, `addStaticMesh` and `addHeightfield`) and `body.minContactImpulse`, in N·s, default 0. A begin
+  below its pair's threshold (the lower one of its reporting bodies) is not delivered, and neither is that pair's
+  end. Filtered on the host as events are delivered: no GPU change and no new readback, so held-back events still
+  take room in `maxContactEvents`. Not kept by `World.save`: after a restore, a pair held back earlier reports its
+  end. Tests: `tests/contact-min-impulse.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` (headless Dawn, M4
+  Max). Default 0 delivers every event as before.
+- **`frictionCombine`: a friction combine rule** (opt-in World option, STE-3288). It sets how a contact's friction
+  comes from its two bodies': `'geometric'` (default, sqrt(μa · μb) as before), `'min'`, `'max'`, `'average'` or
+  `'multiply'`. The rule is one per World, fixed at creation. It applies on the GPU at every site that combines
+  friction (the narrowphase, the geometry path, compounds, cloth self-contact, the SDF bridge) and in the reference
+  (`Solver.frictionCombine`). With a 30° ramp (μ 0.4) and a box (μ 0.1), every rule slides within 1.9 % of the
+  analytic distance in 1 s (M4 Max, headless Dawn).
+  - **The default is unchanged:** without the option, or with `'geometric'`, every module compiles byte for byte as
+    before, pinned to hashes from main. The way back is to omit the option.
+  - **Not with** a custom contacts module.
+
 Examples (repository only, not in the package; not checked in a browser)
 - `examples/self-contact.html`, "Triangle self-contact" (STE-3288): stacks of three cloth sheets fold over turning
   spheres, 1 to 4 stacks, with cloth self-contact off, on (`addCloth({ selfContact: 'triangles' })`), or on with the

@@ -77,6 +77,7 @@ flowchart TD
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
+  World -. "2026-12-10 STE-3288: DebugColliders reads each body's last observed pose and shape on the CPU (no GPU buffer, no readback) and writes one LineSegments position buffer" .-> DebugDraw[DebugColliders: collider outlines]
   Read --> Snapshot[QuerySnapshot: CPU copy of poses and shapes at a stated step]
   Snapshot --> Queries2[Synchronous ray, overlap, sweep and closest-point queries]
   Queries2 --> App
@@ -699,7 +700,9 @@ flowchart TD
   ([Drawing between steps](#drawing-between-steps-opt-in--2026-12-05-ste-3757)). Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
   [`raycast.ts`](../src/avbd3d/gpu/raycast.ts). Caller-owned renderer/materials remain separate
-  from World-owned storage; see the destruction contract below.
+  from World-owned storage; see the destruction contract below. (2026-12-10, STE-3288)
+  [`DebugColliders`](../src/lib/debug-colliders.ts) is the one CPU-side drawer: collider outlines from each body's
+  last observation, its own geometry and material, no World-owned storage ([Debug render](#debug-render--2026-12-10-ste-3288)).
 - **SDF extension:** [`src/lib/sdf.ts`](../src/lib/sdf.ts) exports analytic/voxel fields,
   baking, mass preparation and `bakeVoxelSdfInWorker`. `World.enableSdfCollisions` attaches
   [`sdf-bridge.ts`](../src/avbd3d/gpu/sdf-bridge.ts), with spatial candidate generation,
@@ -1375,7 +1378,7 @@ preparation API also include the reference utilities they depend on.
 - `three-avbd` on npm. ESM only, with type declarations. Peer dependency `three >= 0.186` (it
   uses `three/webgpu` and `three/tsl`). No other runtime dependencies.
 - **`three-avbd`**: the stable surface described below (`World`, body and joint handles,
-  `BodyMesh`). Since STE-3346 (2026-12-04, additive) it also exports `World.load` and the scene
+  `BodyMesh`; `DebugColliders` since 2026-12-10, STE-3288, additive). Since STE-3346 (2026-12-04, additive) it also exports `World.load` and the scene
   spec API: `validateSceneSpec`, `sceneSpecToJSON`, `sceneSpecFromJSON`, `sceneHash`,
   `sceneSpecVersion`, `SCENE_SPEC_VERSION*` and the spec and loader types (see "Loading a scene"); slice 2
   adds `world.describe()`, `World.DescribeError` and the `DescribeOptions` and `DescribeGap` types.
@@ -2862,6 +2865,49 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
     serial's hangs still; a serial run nudged by 1 µm does the same in 2 runs of 12. FINDINGS 2026-12-06 "Is
     `clashFallback: 'parallel'` safe as the default?".
 
+### Friction combine rule (opt-in) — 2026-12-10, STE-3288
+
+`World.create({ frictionCombine })`: how a contact's friction coefficient comes from its two bodies' `friction` (a
+compound part's own for a part). The options are:
+
+- `'geometric'` (default): sqrt(μa · μb), as before.
+- `'min'`, `'max'`, `'average'` ((μa + μb) / 2) and `'multiply'` (μa · μb): Rapier's combine rules.
+
+The rule is world-wide and fixed at creation; Rapier picks one per collider pair. The reference's counterpart is
+`Solver.frictionCombine` (`src/avbd3d/ref/friction-combine.ts`): manifold, self-contact and SDF contacts, with
+`'geometric'` running the ported `Math.sqrt(a * b)`. `FrictionCombine` is exported from `three-avbd`.
+
+```mermaid
+flowchart LR
+  World["WorldOptions.frictionCombine"] --> Solver["GpuSolverOptions.frictionCombine"]
+  Solver --> Collision["CollisionStage3D: every module it compiles"]
+  Solver --> Mesh["MeshContactStage3D: meshContacts"]
+  Solver --> Sdf["SDF bridge: its manifold module"]
+  Collision & Mesh & Sdf --> Rewrite["frictionCombineWGSL: sqrt(μa * μb) → the rule's expression; 'geometric' returns the code itself"]
+  Rewrite --> Geo["Manifold.geo.w (unchanged layout)"]
+```
+
+- **Where (`src/avbd3d/gpu/wgsl-friction-combine.ts`):** a text rewrite of each module that combines friction. Each
+  `sqrt(X * Y)` whose operands are a body's friction (`bodies[i].pos.w`) or a part's (`C.friction`) becomes the
+  rule's expression. The sites are:
+  - the narrowphase (boxes, spheres, hulls, capsules, particles);
+  - the geometry path's capsule, sphere, polytope and compound contacts against meshes and heightfields;
+  - compound SAT;
+  - the mesh contact stage (cloth self-contact, two sites);
+  - the SDF bridge;
+  - release-sliding-anchors' cone test.
+  A CPU test scans every GPU source file and fails if a friction combine is one the rewrite does not find.
+- **Default:** a World without the option, or with `'geometric'`, compiles every module byte for byte as before.
+  `tests/friction-combine-variant.test.ts` pins two scenes' module text to sha256 hashes taken from `origin/main` at
+  `630c33d`, and the snapshot fingerprint changes only for a non-default rule. No storage binding, layout or pipeline
+  is added. A custom contacts module (`shaders.contacts`) is refused with a non-default rule.
+- **Measured** (2026-12-10, M4 Max, headless Dawn, `tests-gpu/friction-combine.gpu.test.ts`; World defaults, 60 Hz):
+  - Setup: a 0.3 m box (μ 0.1) set at rest on a 30° ramp (μ 0.4).
+  - Result: for every rule it slides in 1 s within 1.6–1.9 % of ½ g (sin θ − μ cos θ) t², on a box ramp and on a
+    static mesh ramp. The bound, stated before the run, was 5 %.
+  - The reference (`tests/friction-combine-ref.test.ts`, 20 iterations) is 1.7–2.0 % over the same analytic
+    distances. The +1/60 bias is the discrete step's.
+
 ### Release sliding anchors (opt-in) — 2026-12-05, STE-3764
 
 ```ts
@@ -3251,6 +3297,27 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   `halfLength` (≥ 0, the half segment) plus `radius` at each end; fixed, kinematic or dynamic, with
   analytic mass and inertia. `body.size` is its bounding box `[2r, 2(halfLength + r), 2r]`. See
   [Capsules](#capsules) for what it collides with and what refuses it.
+- `addCylinder({ radius, halfHeight, segments?, ... })` and `addCone({ radius, halfHeight, segments?, ... })`
+  (2026-12-10, STE-3288, source `main` at `630c33d`): **faceted** cylinders and cones, built as hulls and added
+  through `addHull`'s path, so they are hull bodies (`body.shape === 'hull'`) in every way. Local y is the axis, as
+  three.js `CylinderGeometry` and `ConeGeometry`: a cylinder is a prism on a regular `segments`-gon inscribed in
+  `radius`, from `-halfHeight` to `+halfHeight`; a cone is a pyramid with that base at `-halfHeight` and its apex at
+  `+halfHeight`. `segments` defaults to 16 and runs from 3 to the 32-vertex hull limit (`MAX_HULL_VERTICES`): 16 for
+  a cylinder (two rings), 31 for a cone (a ring and the apex); outside that, or a radius or half height that is not
+  positive and finite as f32, throws a `RangeError` naming the call before anything changes. **Mass and inertia are
+  the hull's own**, the faceted prism's or pyramid's (exact for that solid, checked against closed forms in
+  `tests/round-hulls.test.ts`), not the round solid's: a 16-sided cylinder has 2.6 % less volume, and so mass, than
+  the round one. `position` places the middle of the height and `rotation` stays the caller's (the shapes are
+  re-expressed in their axis frame: a regular polygon's in-plane moments are equal, so any frame about the axis is
+  principal); a cylinder's body sits there, a cone's at its centre of mass, `halfHeight / 2` lower along its axis.
+  **They inherit the hull limits**: native hull collision needs the ninth storage buffer (else bounding-box fallback,
+  with the same one-time warning, and `requireHulls` refuses it); capsule–hull pairs are refused in either order
+  where hulls are native, the error naming `addCylinder` or `addCone`; no hull-against-fixed-hull CCD. Each call
+  makes its own shape and GPU record; for many alike, `addHull({ shape: cylinderHull(r, h, n) })` (or `coneHull`,
+  both exported from the package) shares one, and either shape can be a compound's hull part or a pool's shape.
+  `World.describe` writes them as hulls (the spec has no cylinder or cone), and `BodyMesh` draws them as hulls
+  (`bodies: shape` with a shared shape; `hullGeometry(body.hull)` for one). GPU cases in `tests-gpu/round-hulls.gpu.test.ts` (a cylinder rolling down a 20° slope, a cone at
+  rest on its base, with the loose bounds stated in the file). No shader, binding or default changed.
 - A handle's `index` is its slot in the GPU buffer, for custom shaders. It's stable for the
   body's life (bodies are added at runtime, into a world that starts empty, so the solver's
   spatial reordering of an initial scene never applies).
@@ -3328,6 +3395,42 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
 capture of subsequent commands). In-flight reads coalesce only at the same submitted step
 and when their bodies/writes cover the request. Newer per-field assignments survive late reads.
 All World methods accepting body handles reject handles from another World.
+
+### Debug render — 2026-12-10, STE-3288
+
+`new DebugColliders(world, options?)` ([`src/lib/debug-colliders.ts`](../src/lib/debug-colliders.ts)) is a
+`THREE.LineSegments` of every collider's outline in world coordinates, as Rapier's debug render. Add it to a scene and
+call `update()` once a frame (or after each `world.read()`):
+
+```ts
+import { DebugColliders } from 'three-avbd';
+
+const debug = new DebugColliders(world, { color: 0x35e0c0, include: ['box', 'hull', 'compound'] });
+scene.add(debug);
+// in the loop, after world.update(dt):
+debug.update();
+// when done:
+debug.dispose(); // frees its geometry and material and leaves the scene
+```
+
+- **What it draws**, per body, in the body's own frame (made once per shape and cached; bodies sharing a hull,
+  compound shape, mesh or heightfield share it): a box's 12 edges (24 vertices); a sphere's three great circles
+  (6 × `segments`); a capsule's end rings, four sides and two half circles over each end (8 + 8 × `segments`); a
+  hull's edges (2 each); a compound's parts placed in the body's frame; a static mesh's cooked triangle edges, each
+  once; a heightfield's triangle edges over its solid cells (holes leave their own edges out). A hull is drawn as a
+  hull on a device where it collides as its bounding box (`world.hullsEnabled` false).
+- **Poses** are `body.position` and `body.rotation`: the last readback, or as set since. `update()` reads no GPU
+  buffer and starts no readback, so without `world.read()` or `readbackEvery` the lines stay where the bodies were
+  last observed (BodyMesh draws from the GPU buffer and does not lag). Not drawn between steps (`interpolate`).
+- **Lifecycle**: each `update()` walks `world.bodies`, so bodies added since appear and removed ones go; disabled
+  bodies are left out unless `includeDisabled: true`; a destroyed World draws nothing. The position buffer grows by
+  doubling (a new geometry; the old one is disposed). `dispose()` is idempotent and makes `update()` a no-op.
+- **Options**: `color` (default `0x35e0c0`; later through `debug.material.color`), `include` (a list of `body.shape`
+  values or a test, read at every update; default every body), `includeDisabled` (default false), `segments` (an even
+  integer, 4 to 256, per full circle; default 16). `vertexCount` and `bodyCount` report the last update.
+- **Cost**: CPU work and an upload proportional to the vertices each update; a heightfield draws about 6 vertices a
+  sample (a 1025 × 1025 grid is about 6.3 million). Debug only. It touches nothing in the solver: no shader, buffer
+  or default changes (`tests/debug-colliders.test.ts`, CPU, on a fake device).
 
 ### Queries (0.2)
 
@@ -3599,6 +3702,18 @@ flowchart LR
   The resize is not lossless: the new sets start empty, so pairs already touching begin again
   and a pair that stops touching at that step reports no end. Unread events of the replaced
   sets are delivered with the next readback, before the new ones.
+- Begin-impulse threshold (opt-in, 2026-12-10, STE-3288): `minContactImpulse` (N·s, default 0) on a
+  body's options, a pool template, `addStaticMesh` or `addHeightfield`, or `body.minContactImpulse` later. A begin
+  whose impulse is below its pair's threshold is not delivered, and neither is that pair's next end; the threshold is
+  the lower one of the pair's reporting bodies (either one's lets it through). It answers "how hard did it land", not
+  Rapier's per-step contact force events. Data flow: GPU event pass → readback → `orderedEvents` →
+  `ImpactFilter` (`src/lib/contacts.ts`, host only) → listeners. Nothing on the GPU changes and nothing more is read
+  back, so held-back events still take room in `maxContactEvents`. A begin at the threshold exactly is delivered; a
+  sensor's begin carries no impulse (0 N·s), so a threshold above 0 holds all of a sensor's back. Limits: the held
+  pairs are host state that `World.save` does not hold, so after `World.restore` a pair held back before the snapshot
+  reports its end; a watch that grows starts its sets afresh, and a pair held back then re-begins with a resting
+  impulse. Tests: `tests/contact-min-impulse.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` (a 2 cm tap
+  held back with its end under 2 N·s, a 1.25 m drop at about 5 N·s reported; headless Dawn, M4 Max).
 - Particle contacts are never reported (2026-12-03, D1-7): `onContact` events are between bodies
   only, and a reporting body touched by particles reports its contacts with bodies as before. In
   a World with `maxParticles` the watch covers the whole body buffer (`solver.bodyCapacity`, the
