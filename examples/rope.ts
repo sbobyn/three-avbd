@@ -108,11 +108,12 @@ try {
     const ropeMaterial = new THREE.MeshStandardNodeMaterial({ roughness: 0.85 });
     const crateMaterial = new THREE.MeshStandardNodeMaterial({ color: 0x8a5a2b, roughness: 0.8 });
     const woodMaterial = new THREE.MeshStandardNodeMaterial({ color: 0x6b7480, roughness: 0.6, metalness: 0.2 });
-    const materials: THREE.Material[] = [ropeMaterial, crateMaterial, woodMaterial];
+    const postMaterial = new THREE.MeshStandardNodeMaterial({ color: 0x6b7480, roughness: 0.6, metalness: 0.2 });
+    const materials: THREE.Material[] = [ropeMaterial, crateMaterial, woodMaterial, postMaterial];
     const meshes: THREE.Mesh[] = [
       new BodyMesh(world, { bodies: [rope.crate], material: crateMaterial }),
       new BodyMesh(world, { bodies: rope.legs, material: woodMaterial }),
-      new BodyMesh(world, { bodies: [rope.beam, rope.post], parts: 'capsule', material: woodMaterial }),
+      new BodyMesh(world, { bodies: [rope.beam, rope.post], parts: 'capsule', material: postMaterial }),
       ropeTube(world, rope, ropeMaterial),
     ];
     scene.add(...meshes);
