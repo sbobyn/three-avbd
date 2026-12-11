@@ -524,3 +524,86 @@ export function quatFromBasis(m: number[][]): [number, number, number, number] {
   const l = Math.hypot(x, y, z, w);
   return [x / l, y / l, z / l, w / l];
 }
+
+/** Most sides a cylinder hull's ring can have: two rings of 16 are MAX_HULL_VERTICES. */
+export const MAX_CYLINDER_SEGMENTS = MAX_HULL_VERTICES / 2;
+/** Most sides a cone hull's base can have: the base ring and the apex are MAX_HULL_VERTICES. */
+export const MAX_CONE_SEGMENTS = MAX_HULL_VERTICES - 1;
+/** Sides of a cylinder's or cone's ring when none are given. */
+export const DEFAULT_ROUND_SEGMENTS = 16;
+
+/**
+ * A faceted cylinder (STE-3288): a prism on a regular `segments`-gon (3 to MAX_CYLINDER_SEGMENTS, default 16)
+ * inscribed in a circle of `radius`, along its local y from -halfHeight to +halfHeight. The ring's vertices are at
+ * (radius sin θ, y, radius cos θ), θ = 2πk/segments, as three.js CylinderGeometry places them. Mass properties are
+ * the prism's own (its volume is (segments/2π) sin(2π/segments) of the round cylinder's: 2.6 % less at 16). Its frame
+ * is the axis frame (`rotation` identity, `center` the origin up to round-off), so a body made from it keeps the
+ * rotation it was given.
+ */
+export function cylinderHull(radius: number, halfHeight: number, segments = DEFAULT_ROUND_SEGMENTS): HullShape {
+  return roundShape('cylinder', radius, halfHeight, segments, 'cylinderHull');
+}
+
+/**
+ * A faceted cone (STE-3288): a pyramid on a regular `segments`-gon (3 to MAX_CONE_SEGMENTS, default 16) inscribed
+ * in a circle of `radius` at y = -halfHeight, its apex at y = +halfHeight, as three.js ConeGeometry. The ring is
+ * placed as `cylinderHull`'s. Mass properties are the pyramid's own; its centre of mass is a quarter of the height
+ * above the base (`center` = [0, -halfHeight / 2, 0]), where a body made from it sits, with the rotation it was given.
+ */
+export function coneHull(radius: number, halfHeight: number, segments = DEFAULT_ROUND_SEGMENTS): HullShape {
+  return roundShape('cone', radius, halfHeight, segments, 'coneHull');
+}
+
+/** @internal cylinderHull or coneHull, its errors naming `what` (World.addCylinder, say). Inputs checked first. */
+export function roundShape(kind: 'cylinder' | 'cone', radius: number, halfHeight: number, segments: number, what: string): HullShape {
+  const max = kind === 'cylinder' ? MAX_CYLINDER_SEGMENTS : MAX_CONE_SEGMENTS;
+  for (const [name, v] of [['radius', radius], ['halfHeight', halfHeight]] as const) {
+    if (typeof v !== 'number' || !(Math.fround(v) > 0) || !Number.isFinite(Math.fround(2 * v))) throw new RangeError(`${what}: ${name} must be finite and positive (as f32), not ${String(v)}`);
+  }
+  if (!Number.isInteger(segments) || segments < 3 || segments > max) throw new RangeError(`${what}: segments must be a whole number from 3 to ${max} (hulls keep at most ${MAX_HULL_VERTICES} vertices), not ${String(segments)}`);
+  const points = kind === 'cylinder' ? [...ring(radius, -halfHeight, segments), ...ring(radius, halfHeight, segments)] : [...ring(radius, -halfHeight, segments), 0, halfHeight, 0];
+  return roundHull(points, what);
+}
+
+function ring(radius: number, y: number, segments: number): number[] {
+  const out: number[] = [];
+  for (let k = 0; k < segments; k++) {
+    const t = (2 * Math.PI * k) / segments;
+    out.push(radius * Math.sin(t), y, radius * Math.cos(t));
+  }
+  return out;
+}
+
+/**
+ * The hull of a round shape's points, re-expressed in their own axes. A regular polygon's in-plane moments are equal,
+ * so the principal frame `buildHull` finds is turned about the axis by round-off (or anywhere, when all three moments
+ * are equal); the axis frame is principal too, and keeps a body's rotation the caller's.
+ */
+function roundHull(points: number[], what: string): HullShape {
+  const h = buildHull(points);
+  if (!h) throw new RangeError(`${what}: the points span no volume (radius and halfHeight too small to resolve)`);
+  const [x, y, z, w] = h.rotation;
+  const turn = (v: V3): V3 => {
+    const t: V3 = [2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])];
+    return [v[0] + w * t[0] + (y * t[2] - z * t[1]), v[1] + w * t[1] + (z * t[0] - x * t[2]), v[2] + w * t[2] + (x * t[1] - y * t[0])];
+  };
+  const local: V3[] = [];
+  for (let i = 0; i < h.vertices.length; i += 3) local.push(turn([h.vertices[i], h.vertices[i + 1], h.vertices[i + 2]]));
+  const faces: HullFace[] = h.faces.map((f) => {
+    const normal = turn(f.normal);
+    let d = -Infinity;
+    for (const v of f.verts) d = Math.max(d, dot(normal, local[v]));
+    return { normal, d, verts: f.verts };
+  });
+  // Moments about the axis frame's axes: column k of the turn is the principal axis k
+  const axes = [turn([1, 0, 0]), turn([0, 1, 0]), turn([0, 0, 1])];
+  const about = (j: number) => axes.reduce((s, a, k) => s + a[j] * a[j] * h.moments[k], 0);
+  const across = (about(0) + about(2)) / 2;
+  const size: V3 = [0, 0, 0];
+  let radius = 0;
+  for (const v of local) {
+    for (let j = 0; j < 3; j++) size[j] = Math.max(size[j], 2 * Math.abs(v[j]));
+    radius = Math.max(radius, len(v));
+  }
+  return { vertices: new Float32Array(local.flat()), faces, edges: h.edges, volume: h.volume, moments: [across, about(1), across], size, radius, center: h.center, rotation: [0, 0, 0, 1] };
+}

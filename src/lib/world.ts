@@ -11,7 +11,7 @@ import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
 import { composeCompound, compoundGiven, placeCompound, type CompoundGiven, type CompoundPart } from './compound.ts';
-import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkMinContactImpulse, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -34,6 +34,7 @@ import { QuadraticBending } from '../avbd3d/ref/bending.ts';
 import { snhParameters, TetElement } from '../avbd3d/ref/tet.ts';
 import { swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
 import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
+import { DEFAULT_ROUND_SEGMENTS, roundShape } from '../avbd3d/hull.ts';
 import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
 import { heightfieldRecordVec4s, meshRecordVec4s, packHeightfieldRecord, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
 import { HEIGHTFIELD_U16_QUANTUM, prepareHeightfield } from '../queries/heightfield.ts';
@@ -41,7 +42,7 @@ import { checkHeightfieldOptions, heightfieldColumnsDepth, heightfieldInfo, type
 import { sceneAssetHash } from '../scene/asset-hash.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
-import { BEGIN, ContactWatch } from './contacts.ts';
+import { BEGIN, ContactWatch, END, ImpactFilter } from './contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from './push.ts';
 import { makeRaycastWGSL, type Ray, Raycaster } from '../avbd3d/gpu/raycast.ts';
 import { QuerySnapshot, checkSnapshotOptions, type QuerySnapshotOptions } from './query-snapshot.ts';
@@ -564,6 +565,12 @@ export interface BodyOptions extends BodyState {
   collidesWith?: number;
   /** Report when it starts and stops touching other bodies (World.onContact). */
   reportContacts?: boolean;
+  /**
+   * With reportContacts, the smallest begin impulse (N·s) delivered: a pair that begins touching
+   * more softly is not reported, nor is its end. Default 0 (every begin). Filtered by the host as
+   * events are delivered, so lost events still use room in maxContactEvents. Finite, at least 0.
+   */
+  minContactImpulse?: number;
   /** Suppress collision response, retaining discrete contacts. Default false; reporting is independent. */
   sensor?: boolean;
   /**
@@ -601,6 +608,30 @@ export interface SphereOptions extends BodyOptions {
 export interface CapsuleOptions extends BodyOptions {
   radius: number;
   halfLength: number;
+}
+
+/**
+ * A faceted cylinder (STE-3288): a convex hull of two regular `segments`-gons (3 to 16, default 16: two rings are
+ * the 32-vertex hull limit) of circumradius `radius`, along the body's local y from -halfHeight to +halfHeight, as
+ * three.js CylinderGeometry. It is a hull in every way (World.addCylinder): mass and inertia are the prism's own,
+ * and it inherits the hull limits. `position` is its centre (its centre of mass) and `rotation` stays its own.
+ */
+export interface CylinderOptions extends BodyOptions {
+  radius: number;
+  halfHeight: number;
+  segments?: number;
+}
+
+/**
+ * A faceted cone (STE-3288): a convex hull of a regular `segments`-gon base (3 to 31, default 16) of circumradius
+ * `radius` at local y = -halfHeight and its apex at +halfHeight, as three.js ConeGeometry. A hull in every way
+ * (World.addCone): mass and inertia are the pyramid's own. `position` places the middle of its height, as for the
+ * three.js geometry; the body then sits at its centre of mass, halfHeight / 2 lower along its axis, with `rotation`.
+ */
+export interface ConeOptions extends BodyOptions {
+  radius: number;
+  halfHeight: number;
+  segments?: number;
 }
 
 /**
@@ -1055,6 +1086,7 @@ export class Body {
   /** @internal The first step it's in. */
   addedAt = 0;
   private reports: boolean;
+  private quietBelow: number;
   private senses: boolean;
   private scale: number;
   private dampingPair: BodyDamping;
@@ -1093,6 +1125,7 @@ export class Body {
     this.groups = options.group ?? 1;
     this.mask = options.collidesWith ?? 0xffffffff;
     this.reports = options.reportContacts ?? false;
+    this.quietBelow = options.minContactImpulse ?? 0;
     this.senses = options.sensor ?? false;
     this.scale = options.gravityScale ?? 1;
     // A fresh frozen copy (World and BodyPool pass their own checked copies; nothing aliases it)
@@ -1188,6 +1221,17 @@ export class Body {
     this.world.assertLive('Body.reportContacts');
     this.reports = on;
     this.world.rewatch(this);
+  }
+  /**
+   * The smallest begin impulse (N·s) its contact events deliver (BodyOptions.minContactImpulse),
+   * from the next delivery. Throws RangeError, changing nothing, unless finite and at least 0.
+   */
+  get minContactImpulse(): number {
+    return this.quietBelow;
+  }
+  set minContactImpulse(impulse: number) {
+    this.world.assertLive('Body.minContactImpulse');
+    this.quietBelow = checkMinContactImpulse(impulse, 'Body.minContactImpulse');
   }
   get alive(): boolean {
     return this.isAlive;
@@ -1813,6 +1857,8 @@ export class World {
   /** The pass ran last step (so it runs once more when the last reporting body goes, for the ends). */
   private contactsLive = false;
   private droppedEvents = 0;
+  /** Begins under minContactImpulse held back, and their pairs' ends. */
+  private readonly impacts = new ImpactFilter();
   private readonly bodyIds = new BodyIds();
   private readonly retiredBodies = new RetiredBodies<Body>();
   private readonly contactOptions: { pairs: number; events: number };
@@ -2524,8 +2570,35 @@ export class World {
     this.assertLive('addHull');
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
-    if (this.solver.hulls && this.liveCapsules()) throw new Error('addHull: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
-    if (this.solver.hulls && this.liveParts('capsule')) throw new Error('addHull: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
+    return this.addHullShape(shape, options, 'addHull');
+  }
+
+  /**
+   * Add a faceted cylinder (CylinderOptions, STE-3288): `addHull` of `cylinderHull(radius, halfHeight, segments)`, so
+   * it collides as a hull where the device allows (else as its bounding box), its mass and inertia are the prism's,
+   * and it is refused where a hull is (capsule-hull pairs). Each call makes its own shape (one GPU record); for many
+   * alike, `addHull({ shape: cylinderHull(...) })` shares one. Null when the world is full.
+   */
+  addCylinder(options: CylinderOptions): Body | null {
+    this.assertLive('addCylinder');
+    const { radius, halfHeight, segments, ...rest } = options;
+    return this.addHullShape(roundShape('cylinder', radius, halfHeight, segments ?? DEFAULT_ROUND_SEGMENTS, 'addCylinder'), rest, 'addCylinder');
+  }
+
+  /**
+   * Add a faceted cone (ConeOptions, STE-3288): `addHull` of `coneHull(radius, halfHeight, segments)`, as
+   * `addCylinder`. The body sits at the cone's centre of mass, halfHeight / 2 below the middle of its height.
+   */
+  addCone(options: ConeOptions): Body | null {
+    this.assertLive('addCone');
+    const { radius, halfHeight, segments, ...rest } = options;
+    return this.addHullShape(roundShape('cone', radius, halfHeight, segments ?? DEFAULT_ROUND_SEGMENTS, 'addCone'), rest, 'addCone');
+  }
+
+  /** addHull, addCylinder and addCone once the shape is made; `what` names the caller in refusals. */
+  private addHullShape(shape: HullShape, options: BodyOptions, what: string): Body | null {
+    if (this.solver.hulls && this.liveCapsules()) throw new Error(`${what}: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")`);
+    if (this.solver.hulls && this.liveParts('capsule')) throw new Error(`${what}: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")`);
     // Native hulls beside compounds (2026-12-04, STE-3343 WC-10): the compound variant that collides hulls as hulls,
     // compiled before a slot is taken
     if (this.solver.hulls && this.liveCompounds()) this.solver.prepareCompounds(true);
@@ -2537,7 +2610,7 @@ export class World {
     const position: Vec3 = [p[0] + c[0], p[1] + c[1], p[2] + c[2]];
     const rotation = multiply(q, shape.rotation);
     const body = this.add('hull', shape.size, { ...options, position, rotation }, shape);
-    if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', 'addHull: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create');
+    if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', `${what}: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create`);
     return body;
   }
 
@@ -2593,6 +2666,7 @@ export class World {
         ...(options.group !== undefined ? { group: options.group } : {}),
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
+        ...(options.minContactImpulse !== undefined ? { minContactImpulse: options.minContactImpulse } : {}),
       }, null, info);
       if (body) body.assetRef = assetRef;
     } finally {
@@ -2649,6 +2723,7 @@ export class World {
         ...(options.group !== undefined ? { group: options.group } : {}),
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
+        ...(options.minContactImpulse !== undefined ? { minContactImpulse: options.minContactImpulse } : {}),
       }, null, null, heightfieldInfo(hf, offset, vec4s));
       if (body) body.assetRef = assetRef;
     } finally {
@@ -4897,6 +4972,8 @@ export class World {
         this.contactOverflows = c.overflows;
         this.droppedEvents = c.dropped;
         this.contactGrowTo = c.growTo;
+        // Host state the snapshot does not hold: a pair held back before it may report its end
+        this.impacts.clear();
       }
       // Standing forces, this step's impulses and moveTo, as the saved World held them
       for (const b of [...this.moves, ...this.sliding.keys()]) b.target = null;
@@ -5803,8 +5880,10 @@ export class World {
             if (begun.has(key)) continue;
             begun.add(key);
           }
+          if (e.kind === END && this.impacts.holdsEnd(e.a, e.b)) continue;
           const a = identities?.get(e.a), b = identities?.get(e.b);
           if (!a || !b) { this.droppedEvents++; continue; }
+          if (e.kind === BEGIN && this.impacts.holdsBegin(e.a, e.b, e.impulse, ImpactFilter.threshold(a, b))) continue;
           events.push({ type: e.kind === BEGIN ? 'begin' : 'end', a, b, point: e.point, normal: e.normal, impulse: e.impulse, step: e.step });
         }
         // Identities (and listeners, above) were captured before callbacks can mutate the world.

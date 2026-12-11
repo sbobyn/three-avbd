@@ -8,7 +8,7 @@ import { Rigid } from './ref/body.ts';
 import type { Solver } from './ref/solver.ts';
 import { MAX_HULL_VERTICES, type HullShape } from './hull.ts';
 
-export { convexHull, hullFromTriangles, MAX_HULL_VERTICES, type HullShape } from './hull.ts';
+export { convexHull, coneHull, cylinderHull, hullFromTriangles, MAX_CONE_SEGMENTS, MAX_CYLINDER_SEGMENTS, MAX_HULL_VERTICES, type HullShape } from './hull.ts';
 
 const spheres = new WeakSet<Rigid>();
 

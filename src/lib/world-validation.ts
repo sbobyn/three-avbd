@@ -46,7 +46,13 @@ export function checkHalfLength(halfLength: unknown, what: string): number {
   return halfLength;
 }
 
-export interface BodyMaterialInput { density?: unknown; friction?: unknown; group?: unknown; collidesWith?: unknown }
+export interface BodyMaterialInput { density?: unknown; friction?: unknown; group?: unknown; collidesWith?: unknown; minContactImpulse?: unknown }
+
+/** BodyOptions.minContactImpulse (N·s): finite and at least 0. Only the host reads it, so no f32 rule. */
+export function checkMinContactImpulse(value: unknown, what: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !(value >= 0)) throw new RangeError(`${what}: minContactImpulse must be finite and at least 0 (N·s), not ${String(value)}`);
+  return value;
+}
 
 /** Density and friction finite and at least 0; masks include signed JavaScript bitwise results. */
 export function checkBodyMaterial(options: BodyMaterialInput, what: string): void {
@@ -56,6 +62,7 @@ export function checkBodyMaterial(options: BodyMaterialInput, what: string): voi
     const value = options[key];
     if (value !== undefined && !(Number.isInteger(value) && (value as number) >= -0x80000000 && (value as number) <= 0xffffffff)) throw new RangeError(`${what}: ${key} must be a 32-bit mask`);
   }
+  if (options.minContactImpulse !== undefined) checkMinContactImpulse(options.minContactImpulse, what);
 }
 
 /** Seconds per step: positive and f32-finite. */
