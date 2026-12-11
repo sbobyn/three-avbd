@@ -7,7 +7,7 @@
 import { Body, World, type BodyOptions, type BodyState, type BoxOptions, type Quat, type Reservation, type SphereOptions, type Vec3 } from './world.ts';
 import { BodyLifecycleError } from './lifecycle.ts';
 import { MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
-import { checkDamping, checkGravityScale, checkSensor } from './world-validation.ts';
+import { checkDamping, checkGravityScale, checkMinContactImpulse, checkSensor } from './world-validation.ts';
 
 type TemplateOptions<T> = Omit<T, keyof BodyState | 'enabled'>;
 
@@ -63,6 +63,7 @@ function checkOptions(options: Record<string, unknown>): BodyOptions {
   if (options.density !== undefined && !positive(options.density)) throw new RangeError('BodyPool template: density must be finite and positive');
   if (options.friction !== undefined && !(f32Finite(options.friction) && (options.friction as number) >= 0)) throw new RangeError('BodyPool template: friction must be finite and at least 0');
   for (const key of ['fixed', 'reportContacts'] as const) if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new TypeError(`BodyPool template: ${key} must be boolean`);
+  if (options.minContactImpulse !== undefined) checkMinContactImpulse(options.minContactImpulse, 'BodyPool template');
   mask(options.group, 'BodyPool template: group');
   mask(options.collidesWith, 'BodyPool template: collidesWith');
   if (options.gravityScale !== undefined) checkGravityScale(options.gravityScale, 'BodyPool template');

@@ -27,6 +27,8 @@ export interface StaticMeshOptions {
   group?: number;
   collidesWith?: number;
   reportContacts?: boolean;
+  /** As BodyOptions.minContactImpulse: begins below this impulse (N·s) are not delivered. Default 0. */
+  minContactImpulse?: number;
   /** Every triangle collides from both sides (§1.5). Default false: from the side its winding faces (counter-clockwise seen from the front). */
   doubleSided?: boolean;
   /** Degrees: a convex crease sharper than this is an active edge (§1.4). Default 5. */

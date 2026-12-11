@@ -60,9 +60,9 @@ How it was checked:
 | Collision groups ([colliders][r-col-groups]) | **yes** | Body options `group`, `collidesWith`, `Body.setCollisionGroups`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("collision groups: a body only meets the groups it collides with (and so do rays)") | 32-bit membership and 32-bit mask per body (Rapier packs 16 + 16 into 32 bits). Jointed bodies never collide with each other; Rapier can choose |
 | Solver groups ([colliders][r-col-groups]) | **no** | — | A sensor is the nearest thing: detected, no response |
 | Contact and intersection filter hooks ([physics hooks][r-hooks]) | **no** | — | |
-| Collision (start/stop) events ([events][r-events]) | **partial** | `World.onContact`, body option `reportContacts`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("contact events: a reporting box landing begins once …"), `tests-gpu/contact-event-order.gpu.test.ts` | Begin/end with point, normal and the begin step's impulse, filtered on the GPU and delivered with the next readback, a frame or two late; bounded, with loss counters (`droppedContactEvents`). Rapier drains them after each step |
+| Collision (start/stop) events ([events][r-events]) | **partial** | `World.onContact`, body options `reportContacts` and `minContactImpulse`, `src/lib/world.ts`, `ImpactFilter` in `src/lib/contacts.ts`; `tests-gpu/lib.gpu.test.ts` ("contact events: a reporting box landing begins once …"), `tests-gpu/contact-event-order.gpu.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` | Begin/end with point, normal and the begin step's impulse, filtered on the GPU and delivered with the next readback, a frame or two late; bounded, with loss counters (`droppedContactEvents`). Rapier drains them after each step. Opt-in since STE-3288 (2026-12-10): `minContactImpulse` holds back begins below a threshold (N·s), with their ends, on the host |
 | Intersection (sensor) events ([colliders][r-col-type]) | **partial** | Same path as contact events; `tests-gpu/world-sensors.gpu.test.ts` | Asynchronous, as above |
-| Contact force events ([events][r-events]) | **no** | — | Begin events carry the impulse of the step two bodies met in; there is no per-step force report above a threshold |
+| Contact force events ([events][r-events]) | **no** | — | Begin events carry the impulse of the step two bodies met in, and `minContactImpulse` (opt-in, STE-3288) drops begins below a threshold; there is no per-step force report above a threshold |
 
 ### Bodies and simulation
 
@@ -220,7 +220,7 @@ iterations on both sides.
 ## 4. Cheap gaps
 
 Rapier features three-avbd lacks that look like a day or less each. Estimates from reading the code,
-not commitments; none is implemented here. Anything that changes a default needs its own revertable PR,
+not commitments; those marked done have since been implemented. Anything that changes a default needs its own revertable PR,
 and `src/avbd2d/ref/` and the 3D reference stay faithful (new behaviour opt-in).
 
 1. **Cylinder and cone colliders as hulls**: an `addCylinder`/`addCone` that builds a ring of up to 32
@@ -228,9 +228,9 @@ and `src/avbd2d/ref/` and the 3D reference stay faithful (new behaviour opt-in).
    faceted hull), and it inherits the hull limits (device buffer, no capsule pairs).
 2. **Debug render helper**: line segments for each body's collider from the last read; the gallery's
    cooked-props page already draws colliders, and `COMPARISON.md` lists it as a small 0.5 helper.
-3. **A begin-impulse threshold on contact events**: a per-body `minImpulse` filter, since a begin event
-   already carries its impulse. It answers "how hard did it land", not Rapier's per-step contact force
-   events, which would need a new per-step report.
+3. **A begin-impulse threshold on contact events**: done (2026-12-10, STE-3288) as the opt-in body option
+   `minContactImpulse`, filtered on the host as events are delivered (no GPU change, no new readback). It answers
+   "how hard did it land", not Rapier's per-step contact force events, which would need a new per-step report.
 4. **Friction combine rule**: an opt-in World setting (min, max, average, product) in place of the
    geometric mean. The mean is computed in a few places (`src/avbd3d/gpu/wgsl-geometry.ts`,
    `wgsl-geometry-poly.ts`, `wgsl-compound.ts`, and `src/avbd3d/ref/manifold.ts`); about a day with

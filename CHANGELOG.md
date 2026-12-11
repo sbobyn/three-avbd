@@ -4,6 +4,16 @@
 
 Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
 
+### Added
+
+- **`minContactImpulse`: a begin-impulse threshold on contact events** (opt-in, STE-3288). A body option (also on
+  pool templates, `addStaticMesh` and `addHeightfield`) and `body.minContactImpulse`, in N·s, default 0. A begin
+  below its pair's threshold (the lower one of its reporting bodies) is not delivered, and neither is that pair's
+  end. Filtered on the host as events are delivered: no GPU change and no new readback, so held-back events still
+  take room in `maxContactEvents`. Not kept by `World.save`: after a restore, a pair held back earlier reports its
+  end. Tests: `tests/contact-min-impulse.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` (headless Dawn, M4
+  Max). Default 0 delivers every event as before.
+
 ## 0.5.0 (unreleased draft)
 
 **Draft, not released.** `package.json` still reads `0.4.0-rc.1`; nothing is tagged or published. 0.4.0-rc.2 was
