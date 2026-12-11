@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import { gitProvenance } from './scripts/git-provenance.ts';
+import { localAssets } from './scripts/local-assets.ts';
 import { sourceEntries } from './scripts/source-entries.ts';
 
 export default defineConfig({
@@ -21,6 +22,8 @@ export default defineConfig({
         for (const fileName of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) this.emitFile({ type: 'asset', fileName, source: readFileSync(fileName, 'utf8') });
       },
     },
+    // Local-only files (the SMPL body meshes) from outside the repository, dev server only (scripts/local-assets.ts)
+    localAssets(),
   ],
   build: {
     target: 'es2022',
