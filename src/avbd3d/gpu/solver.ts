@@ -5206,7 +5206,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     this.writeParams(reuseManifolds, witnessChanged);
     const frozen = this.frozenColors();
     const blocks = frozen?.exact ? frozen.blocks : null;
-    this.solve.writePassConstants(p.alpha, this.colorCap, blocks ? { starts: blocks.starts, colors: frozen!.colors, key: blocks.key } : null);
+    this.solve.writePassConstants(p.alpha, this.colorCap, blocks ? { starts: blocks.starts, colors: blocks.colors, key: blocks.key } : null);
 
     const cur = this.storage.parity;
     const cap = this.bodyCapacity;
@@ -5735,11 +5735,17 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   /**
-   * The block primal's plan over the particles in use (./block-plan.ts), its block words written where the block
-   * kernel reads them (stateB, which no kernel touches while the colouring is frozen).
+   * The block primal's plan over the particles in use (./block-plan.ts) for the frozen colouring `frozen`, read back
+   * for it; its words written where the block kernel reads them (stateB, which no kernel touches while the colouring
+   * is frozen). null: no block primal, the colouring thawed meanwhile, or the plan does not fit stateB.
    */
-  private planBlocks(): (BlockPlan & { key: number }) | null {
-    if (!this.blockPrimal || this.particleCount === 0) return null;
+  private async planBlocks(frozen: NonNullable<GpuSolver3D['frozen']>): Promise<(BlockPlan & { key: number }) | null> {
+    if (!this.blockPrimal || this.particleCount === 0 || frozen.colors === 0) return null;
+    const base = this.particleBase;
+    const count = this.particleCount;
+    const state = new Uint32Array(await this.read(this.storage.colorBuffer, count * 4, base * 4));
+    if (this.destroyed || this.frozen !== frozen || frozen.epoch !== this.directEpoch) return null;
+    const colorOf = Uint8Array.from(state, (s) => s & 0xff);
     const ends = new Int32Array(this.jointCount * 4);
     for (let j = 0; j < this.jointCount; j++) {
       const none = this.info[4 * j] === T_NONE;
@@ -5748,8 +5754,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       ends[4 * j + 2] = none ? -1 : this.moreEnds[2 * j];
       ends[4 * j + 3] = none ? -1 : this.moreEnds[2 * j + 1];
     }
-    const base = this.particleBase;
-    const plan = planBlocks(base, this.particleCount, ends, (slot) => this.particleInfo[slot - base]?.dynamic === true && !(this.lifecycle[slot] & BODY_DISABLED));
+    const plan = planBlocks(base, count, ends, colorOf, frozen.colors);
+    if (plan.words.length > this.bodyCapacity) return null;
     this.device.queue.writeBuffer(this.storage.colorBuffer, this.bodyCapacity * 4, plan.words);
     this.solve.prepareBlockPrimal();
     return { ...plan, key: ++this.blockPlans };
@@ -5811,8 +5817,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
             for (let col = 0; col < frozen.cap; col++) exact[k * MAX_COLORS + col] = words[base + 3 * col];
           }
-          frozen.blocks = this.planBlocks();
-          frozen.exact = exact;
+          const blocks = await this.planBlocks(frozen);
+          if (this.frozen === frozen && frozen.epoch === this.directEpoch) {
+            frozen.blocks = blocks;
+            frozen.exact = exact;
+          }
         }
         if (!frozen) this.directSizes = null;
         return c;

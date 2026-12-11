@@ -256,24 +256,25 @@ fn primalParticlesDirect(@builtin(local_invocation_id) lid: vec3u, @builtin(work
 
 /**
  * @internal Opt-in block primal (GpuSolverOptions.blockPrimal, STE-3288; ./block-plan.ts), appended to the particle
- * module only when the option is on. One workgroup solves one block: a run of consecutive particle slots, whose word
- * (first slot, count less one) is at stateB + pc.color + its workgroup id while the colouring is frozen (the
- * colouring kernels, stateB's only other users, do not run then). It sweeps the block's particles colour by colour,
- * pc.pad0 colours, behind a storage barrier per colour, so particles that share a constraint never move at once; the
- * host launches together only blocks that share none. One thread a particle (no lanes): its sums are in adjacency
- * order.
+ * module only when the option is on. One workgroup solves one block, a run of consecutive particle slots: it sweeps
+ * the block's particles colour by colour, pc.pad0 colours, behind a storage barrier per colour, so particles that
+ * share a constraint never move at once; the host launches together only blocks that share none. A block's particles
+ * of one colour are a run of that colour's bucket (buckets keep slot order): its start in the bucket and its length
+ * are the block's pair for the colour, at stateB + pc.color + 2 × pc.pad0 × the workgroup's id while the colouring is
+ * frozen (the colouring kernels, stateB's only other users, do not run then). One thread a particle (no lanes): its
+ * sums are in adjacency order.
  */
 export const BLOCK_PRIMAL_PARTICLES_WGSL = /* wgsl */ `
 @compute @workgroup_size(64)
 fn primalParticlesBlocks(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) wid: vec3u) {
-  let word = color[params.stateBOffset + pc.color + wid.x];
-  let i = (word & 0xffffffu) + lid.x;
-  var mine = 0xffu;
-  if (lid.x <= (word >> 24u)) {
-    if (bodyEnabled(i)) { mine = color[i] & 0xffu; }
-  }
+  let block = params.stateBOffset + pc.color + 2u * pc.pad0 * wid.x;
   for (var c = 0u; c < pc.pad0; c++) {
-    if (mine == c) { finishParticle(i, accumulateParticle(i, 0u, 1u)); }
+    let run = params.colorBodiesOffset + particleBucket(c).x + color[block + 2u * c];
+    let count = color[block + 2u * c + 1u];
+    for (var k = lid.x; k < count; k += 64u) {
+      let i = color[run + k];
+      if (bodyEnabled(i)) { finishParticle(i, accumulateParticle(i, 0u, 1u)); }
+    }
     storageBarrier();
   }
 }
