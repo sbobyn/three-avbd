@@ -99,13 +99,38 @@ function strand(theta0: number, psi: number): V3[] {
   const pts: V3[] = [at(0)];
   let s = 0;
   let last = pts[0];
+  // The path has unit speed, so a chord is never longer than the path between its ends: points less than SEG along
+  // from the last vertex (with a 0.1% margin for rounding) cannot be the next one, and are stepped over unevaluated
+  // (the same sum of 1e-5 steps, so the same vertices as evaluating every one; 2026-12-10, 50× faster)
+  let lastS = 0;
   while (pts.length < VERTS) {
     s += 1e-5;
+    if (s - lastS < 0.999 * SEG) continue;
     const p = at(s);
-    if (norm(sub(p, last)) >= SEG) { pts.push(p); last = p; }
+    if (norm(sub(p, last)) >= SEG) { pts.push(p); last = p; lastS = s; }
   }
   return pts;
 }
+/**
+ * The `count` smallest of `n` distances, as indices, nearest first; equal distances keep index order. The same list as
+ * sorting all n stably by distance and taking the first `count`, without the sort (A at 5,000 guides sorted 5,000 lists of
+ * 5,000 for its neighbours, seconds of CPU).
+ */
+function nearest(n: number, count: number, distance: (o: number) => number, skip = -1): [number, number][] {
+  const best: [number, number][] = [];
+  for (let o = 0; o < n; o++) {
+    if (o === skip) continue;
+    const d = distance(o);
+    if (best.length === count && !(d < best[count - 1][1])) continue;
+    // After every entry no farther than d, so ties stay in index order
+    let at = best.length;
+    while (at > 0 && best[at - 1][1] > d) at--;
+    best.splice(at, 0, [o, d]);
+    if (best.length > count) best.pop();
+  }
+  return best;
+}
+
 /** Roots evenly by area on the scalp patch (a spherical Fibonacci set over the patch): n of them, the i-th. */
 const PHI = (Math.sqrt(5) - 1) / 2;
 export function rootAt(i: number, n: number): [number, number] {
@@ -136,6 +161,11 @@ export interface Built {
   pairs: [number, number][];
   /** The drawn sample strands' weights (SAMPLES of them), which `draw` applies. */
   weights: DrawWeights[];
+  /**
+   * Weights for `count` drawn strands spread evenly over the V roots, as the samples are (weightsFor(SAMPLES) is
+   * `weights`; weightsFor(V) is every drawn strand), those from `first` to before `end` (to spread the work).
+   */
+  weightsFor: (count: number, first?: number, end?: number) => DrawWeights[];
   /** Each drawn sample strand's vertices, a weighted sum of simulated vertices plus a head-frame offset: `draw(x, q)`. */
   draw: (x: Float32Array, q: ArrayLike<number>) => Float32Array;
   params: Record<string, number | string>;
@@ -147,12 +177,18 @@ export function hairWorldOptions(spec: HairEvalSpec, curves: number): WorldOptio
   return { maxBodies: 4, maxParticles: curves * VERTS, maxTargets: 1, dt: DT, iterations: ITERATIONS, ...(spec.restStart === 'rigid' ? { startAtRest: 'rigid' as const } : {}), ...(spec.margin !== null ? { particleMarginFraction: spec.margin } : {}), storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 8, contacts: 16 } } };
 }
 
+/** The stages of a build, in order, as `stage` is told them (each is the work about to start). */
+export type BuildStage = 'groom' | 'world' | 'bodies' | 'particles' | 'pins' | 'rows' | 'rods' | 'neighbours' | 'mesh' | 'lateral' | 'tets' | 'addTets' | 'samples';
+
 /**
  * Build `spec` in a new World made by `create` (given hairWorldOptions; the caller adds its device or renderer);
- * `start` (positions of every vertex, flat) replaces the authored groom (the settled start).
+ * `start` (positions of every vertex, flat) replaces the authored groom (the settled start). `stage`, if given, is
+ * awaited before each stage: a page yields there to draw its progress (A at 5,000 guides spends seconds in the CPU
+ * stages). It changes nothing built.
  */
-export async function buildHairEval(create: (options: WorldOptions) => Promise<World>, spec: HairEvalSpec, start: Float32Array | null = null): Promise<Built> {
+export async function buildHairEval(create: (options: WorldOptions) => Promise<World>, spec: HairEvalSpec, start: Float32Array | null = null, stage?: (name: BuildStage) => unknown): Promise<Built> {
   const which = spec.arm, tune = spec.tune, damping = spec.damping;
+  await stage?.('groom');
   const GUIDES = spec.guides ?? GUIDE_COUNTS[spec.size];
   const roots: [number, number][] = [];
   const nCurve: number[] = [];
@@ -179,22 +215,28 @@ export async function buildHairEval(create: (options: WorldOptions) => Promise<W
   else roots.forEach(([t, p], c) => strand(t, p).forEach((x, k) => positions.set(x, 3 * (c * VERTS + k))));
   const masses = new Float32Array(curves * VERTS);
   for (let c = 0; c < curves; c++) for (let k = 1; k < VERTS; k++) masses[c * VERTS + k] = (MASS * (nCurve[c] / V)) / SEGMENTS;
+  await stage?.('world');
   const world = await create(hairWorldOptions(spec, curves));
+  await stage?.('bodies');
   const head = world.addSphere({ radius: R, position: HEAD, fixed: true })!;
   const neck = world.addCapsule({ radius: NECK.r, halfLength: (NECK.b[1] - NECK.a[1]) / 2, position: [0, (NECK.a[1] + NECK.b[1]) / 2, 0], fixed: true })!;
   const shoulders = world.addCapsule({ radius: SHOULDER.r, halfLength: SHOULDER.b[0], position: [0, SHOULDER.a[1], 0], rotation: qaxis([0, 0, 1], Math.PI / 2), fixed: true })!;
   const target = world.addTarget({ position: PIVOT })!;
   target.drive(head, { position: sub(HEAD, PIVOT) });
   target.drive(neck, { position: [0, (NECK.a[1] + NECK.b[1]) / 2 - PIVOT[1], 0] });
+  await stage?.('particles');
   const set = world.addParticles({ positions, masses, radius: CONTACT, ...(damping > 0 ? { damping } : {}) })!;
   const chains = Array.from({ length: curves }, (_, c) => Array.from({ length: VERTS }, (_, k) => c * VERTS + k));
+  await stage?.('pins');
   world.attach(set, chains.map((ch) => ch[0]), target, { stiffness: 'pin' });
+  await stage?.('rows');
   const along: [number, number][] = [];
   for (const ch of chains) for (let k = 0; k < SEGMENTS; k++) along.push([ch[k], ch[k + 1]]);
   world.addDistanceConstraints(set, along, { stiffness: 'hard' });
   // Rods: one material per curve (n drawn hairs a curve), so one addRods call a distinct n
   const byN = new Map<number, number[][]>();
-  chains.forEach((ch, c) => { const n = round(nCurve[c], 6); byN.set(n, [...(byN.get(n) ?? []), ch]); });
+  chains.forEach((ch, c) => { const n = round(nCurve[c], 6); const list = byN.get(n); if (list) list.push(ch); else byN.set(n, [ch]); });
+  await stage?.('rods');
   const rodSets: RodElements[] = [];
   if (spec.rods !== false) for (const [n, list] of byN) rodSets.push(world.addRods(set, list, { stretchShear: tune.shear * n * GA, bendTwist: tune.bend * n * EI, parent: head }));
   const params: Record<string, number | string> = { curves, particles: curves * VERTS, bendScale: tune.bend, shearScale: tune.shear };
@@ -204,6 +246,7 @@ export async function buildHairEval(create: (options: WorldOptions) => Promise<W
   const nCurveMean = nCurve.reduce((a, b) => a + b, 0) / curves;
   // Hessian scale of the bending element at a vertex (k̃_bt / l³), B's and H's starting lateral stiffness (§8.3)
   const bendHessian = (nCurveMean * EI * tune.bend) / SEG ** 3;
+  await stage?.(which === 'B' ? 'mesh' : 'neighbours');
   if (which === 'B') {
     const [nt, np] = grid!;
     const id = (i: number, j: number) => i * np + j;
@@ -217,7 +260,9 @@ export async function buildHairEval(create: (options: WorldOptions) => Promise<W
       link(v(i, j), v(i + 1, j + 1)); link(v(i + 1, j), v(i, j + 1));
     }
     const kLat = bendHessian * tune.lateral;
+    await stage?.('lateral');
     world.addDistanceConstraints(set, [...lateral.values()], { stiffness: kLat });
+    await stage?.('tets');
     // Volume: eight overlapping corner tets a prism (Wu and Yuksel 2016), as Stable Neo-Hookean tets with a small μ
     let edgeSum = 0, volSum = 0, skipped = 0;
     for (let k = 0; k < SEGMENTS; k++) for (let i = 0; i + 1 < nt; i++) for (let j = 0; j + 1 < np; j++) {
@@ -239,12 +284,13 @@ export async function buildHairEval(create: (options: WorldOptions) => Promise<W
     const edge = edgeSum / tetCount, vol = volSum / tetCount;
     // Young's modulus so a tet's per-vertex Hessian scale E·V₀/edge² matches the bending element's, ν 0.45 (λ ≈ 6.4 μ)
     const youngs = ((bendHessian * edge * edge) / vol) * tune.volume;
+    await stage?.('addTets');
     tets = world.addTets(set, tetList, { youngs, poisson: 0.45 });
     Object.assign(params, { lateralScale: tune.lateral, volumeScale: tune.volume, lateralRows: lateral.size, lateralStiffness: round(kLat), tets: tetCount, tetsSkipped: skipped, youngs: round(youngs), poisson: 0.45 });
   } else {
     // A's and H's neighbours: each guide's 6 nearest by root (chord distance on the unit sphere)
     const rootDir = roots.map(([t, p]) => normalAt(t, p));
-    const near = (c: number, count: number) => rootDir.map((d, o) => [o, norm(sub(d, rootDir[c]))] as [number, number]).filter(([o]) => o !== c).sort((a, b) => a[1] - b[1]).slice(0, count).map(([o]) => o);
+    const near = (c: number, count: number) => nearest(curves, count, (o) => norm(sub(rootDir[o], rootDir[c])), c).map(([o]) => o);
     const seen = new Set<string>();
     const nearest6 = rootDir.map((_, c) => near(c, 6));
     nearest6.forEach((list, c) => list.forEach((o) => { const key = c < o ? `${c},${o}` : `${o},${c}`; if (!seen.has(key)) { seen.add(key); pairs.push([Math.min(c, o), Math.max(c, o)]); } }));
@@ -258,34 +304,41 @@ export async function buildHairEval(create: (options: WorldOptions) => Promise<W
     }
   }
   // Drawn sample strands: SAMPLES of the V roots, evenly (every V/SAMPLES-th of the V sequence)
-  const weights: DrawWeights[] = [];
+  await stage?.('samples');
   const rest = positions.slice();
   const restRoot = (c: number): V3 => [rest[3 * c * VERTS], rest[3 * c * VERTS + 1], rest[3 * c * VERTS + 2]];
-  for (let s = 0; s < SAMPLES; s++) {
-    const [theta, psi] = rootAt(Math.floor((s + 0.5) * (V / SAMPLES)), V);
-    const root = add(HEAD, scale(normalAt(theta, psi), R));
-    let idx: number[], w: number[];
-    if (which === 'B') {
-      // Bilinear over the face's four columns, at (u, v) in the face
-      const [nt, np] = grid!;
-      const ft = ((theta - THETA[0]) / (THETA[1] - THETA[0])) * (nt - 1), fp = ((psi - PSI[0]) / (PSI[1] - PSI[0])) * (np - 1);
-      const i = Math.min(nt - 2, Math.floor(ft)), j = Math.min(np - 2, Math.floor(fp)), u = ft - i, v = fp - j;
-      idx = [i * np + j, (i + 1) * np + j, (i + 1) * np + j + 1, i * np + j + 1];
-      w = [(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v];
-      weights.push({ idx, w, offset: [0, 0, 0] });
-    } else {
-      // A child: its three nearest guides by root, inverse-distance weights, plus its root's offset in the head frame
-      const d = normalAt(theta, psi);
-      const near3 = roots.map(([t, p], c) => [c, norm(sub(normalAt(t, p), d))] as [number, number]).sort((a, b) => a[1] - b[1]).slice(0, 3);
-      idx = near3.map(([c]) => c);
-      const inv = near3.map(([, dist]) => 1 / Math.max(dist, 1e-9));
-      const sum = inv.reduce((a, b) => a + b, 0);
-      w = inv.map((x) => x / sum);
-      let blend: V3 = [0, 0, 0];
-      idx.forEach((c, k) => { blend = add(blend, scale(restRoot(c), w[k])); });
-      weights.push({ idx, w, offset: sub(root, blend) });
+  const rootNormal = roots.map(([t, p]) => normalAt(t, p));
+  // `count` strands evenly over the V roots (every V/count-th of the V sequence), those from `first` to before `end`
+  const weightsFor = (count: number, first = 0, end = count): DrawWeights[] => {
+    const weights: DrawWeights[] = [];
+    for (let s = first; s < end; s++) {
+      const [theta, psi] = rootAt(Math.floor((s + 0.5) * (V / count)), V);
+      const root = add(HEAD, scale(normalAt(theta, psi), R));
+      let idx: number[], w: number[];
+      if (which === 'B') {
+        // Bilinear over the face's four columns, at (u, v) in the face
+        const [nt, np] = grid!;
+        const ft = ((theta - THETA[0]) / (THETA[1] - THETA[0])) * (nt - 1), fp = ((psi - PSI[0]) / (PSI[1] - PSI[0])) * (np - 1);
+        const i = Math.min(nt - 2, Math.floor(ft)), j = Math.min(np - 2, Math.floor(fp)), u = ft - i, v = fp - j;
+        idx = [i * np + j, (i + 1) * np + j, (i + 1) * np + j + 1, i * np + j + 1];
+        w = [(1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v];
+        weights.push({ idx, w, offset: [0, 0, 0] });
+      } else {
+        // A child: its three nearest guides by root, inverse-distance weights, plus its root's offset in the head frame
+        const d = normalAt(theta, psi);
+        const near3 = nearest(curves, 3, (c) => norm(sub(rootNormal[c], d)));
+        idx = near3.map(([c]) => c);
+        const inv = near3.map(([, dist]) => 1 / Math.max(dist, 1e-9));
+        const sum = inv.reduce((a, b) => a + b, 0);
+        w = inv.map((x) => x / sum);
+        let blend: V3 = [0, 0, 0];
+        idx.forEach((c, k) => { blend = add(blend, scale(restRoot(c), w[k])); });
+        weights.push({ idx, w, offset: sub(root, blend) });
+      }
     }
-  }
+    return weights;
+  };
+  const weights = weightsFor(SAMPLES);
   const out = new Float32Array(SAMPLES * VERTS * 3);
   const draw = (x: Float32Array, q: ArrayLike<number>) => {
     weights.forEach(({ idx, w, offset }, s) => {
@@ -299,7 +352,7 @@ export async function buildHairEval(create: (options: WorldOptions) => Promise<W
     return out;
   };
   const drawBytes = which === 'B' ? 4 * (grid![0] - 1) * (grid![1] - 1) : 36 * V;
-  return { world, set, head, neck, shoulders, target, rodSlots: () => rodSets.flatMap((r) => r.slots), tets, curves, tetList, pairs, weights, draw, params, drawBytes };
+  return { world, set, head, neck, shoulders, target, rodSlots: () => rodSets.flatMap((r) => r.slots), tets, curves, tetList, pairs, weights, weightsFor, draw, params, drawBytes };
 }
 
 /** Set the head's pose for step `n` (its time) and step. */

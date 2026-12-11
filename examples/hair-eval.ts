@@ -6,16 +6,22 @@
 // Stepping follows the script: each step sets the head's target to the timeline's pose for that step's time, then
 // World.step(); at most two steps a frame, so a slow frame runs the scene in slow motion, never with bigger steps.
 // The simulated curves and the drawn strands are line meshes whose vertices read their particles (and, for a drawn
-// strand, the head's rotation) from the solver's body buffer in the vertex shader. The drawn strands are the 1,000 that
-// M5 and M6 sample, weighted as the script's draw() weights them. Live metrics read every particle back; stepping
-// waits for each read, so a reading belongs to a known step. Not yet checked in a browser.
+// strand, the head's rotation) from the solver's body buffer in the vertex shader. The drawn strands are all V = 20,000
+// of them, or the 1,000 that M5 and M6 sample, weighted as the script's draw() weights them. Live metrics (opt-in) read
+// every particle back once a second without holding stepping: a read is taken at the step boundary it is asked at. The
+// step timer (opt-in) drains the queue and holds drawing for its 10-step block, at most TIMER_HOLD.
+//
+// Rebuilds (2026-12-10, scripts/hair-viewer-probe.ts): a build is seconds of main-thread work (A at 5,000 guides about
+// 20 s, most of it inside the library's addRods and addDistanceConstraints), so the build yields to the page between
+// stages and says which one is running. The old worlds are destroyed before the new ones are made (A and B large
+// together hold 651 MB), and readings in flight on them are dropped, never awaited. Not yet checked in a browser.
 
 import { attribute, color, cross, mix, storage, uint } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
 import { B_POS, B_ROT, BODY_FLOATS } from '../src/lib/advanced.ts';
-import { APPROVED_DAMPING, type Arm, type Built, buildHairEval, DT, GRIDS, GUIDE_COUNTS, HZ, phaseAt, SAMPLES, scoredSpec, SEGMENTS, segmentLengths, type Size, stepTo, VERTS } from './hair-eval-scene.ts';
+import { APPROVED_DAMPING, type Arm, type BuildStage, type Built, buildHairEval, type DrawWeights, DT, GRIDS, GUIDE_COUNTS, HZ, phaseAt, scoredSpec, SEGMENTS, segmentLengths, type Size, stepTo, V, VERTS } from './hair-eval-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -37,8 +43,18 @@ const MAX_STEPS = 2;
 /** Side by side, each arm's head is this far from the middle (m): A at +x, which is on the left seen from behind, as the camera first looks. */
 const APART = 0.42;
 const LIMITS = { stretch: 0.02, speed: 0.05 } as const; // M3's gates (§8.6)
+/** Drawn strands' weights are made this many at a time, the page drawing in between. */
+const WEIGHT_CHUNK = 2000;
+/** The step timer holds drawing at most this long (ms); past it the page draws again and the reading is dropped. */
+const TIMER_HOLD = 1000;
 const fmt = (n: number) => n.toLocaleString('en-US');
 const LABEL: Record<Arm, string> = { A: 'A, guide strands', B: 'B, hair mesh', H: 'H, guides with soft rows' };
+const STAGES: Record<BuildStage | 'weights' | 'drawing', string> = {
+  groom: 'laying out the groom', world: 'creating the World (shaders and buffers)', bodies: 'adding the head', particles: 'adding particles (library)',
+  pins: 'pinning the roots (library)', rows: 'adding stretch rows (library)', rods: 'adding rod elements (library)', neighbours: 'finding neighbours',
+  mesh: 'making the hair mesh', lateral: 'adding lateral rows (library)', tets: 'making tets', addTets: 'adding tets (library)', samples: 'weighting sample strands',
+  weights: 'weighting all drawn strands', drawing: 'making the line meshes',
+};
 
 /** The settings a build is made from. */
 interface Settings { view: View; size: Size; damping: number | null }
@@ -49,12 +65,15 @@ interface Run {
   built: Built;
   group: THREE.Group;
   curves: THREE.LineSegments;
-  drawn: THREE.LineSegments;
+  samples: THREE.LineSegments;
+  all: THREE.LineSegments;
   disposables: { dispose(): void }[];
   rest: number[];
+  /** How long the build took (s), and its slowest stage. */
+  buildNote: string;
   /** Steps taken (the next step is n + 1). */
   n: number;
-  shown: { stretch: number; peak: number; speed: number; atMark: number | null; markCycle: number; read: number; stepMs: number | null };
+  shown: { stretch: number; peak: number; speed: number; atMark: number | null; markCycle: number; stepMs: number | null };
 }
 
 /** The body buffer as a storage node, and a slot's position or rotation in it. */
@@ -96,18 +115,21 @@ function curveLines(built: Built, root: number, tip: number): THREE.LineSegments
 }
 
 /**
- * The drawn sample strands as line segments: each vertex the weighted sum of up to four simulated curves' vertices at
- * the same place along them, plus its strand's offset turned by the head's rotation, as the script's draw(x, q) makes it.
+ * Drawn strands as line segments: each vertex the weighted sum of up to four simulated curves' vertices at the same
+ * place along them, plus its strand's offset turned by the head's rotation, as the script's draw(x, q) makes it. Each
+ * strand's colour is scaled a little (a fixed hash of its number), so neighbouring strands can be told apart.
  */
-function drawnLines(built: Built, root: number, tip: number): THREE.LineSegments {
-  const n = SAMPLES * VERTS;
+function drawnLines(built: Built, strands: DrawWeights[], root: number, tip: number): THREE.LineSegments {
+  const n = strands.length * VERTS;
   const slots = new Float32Array(4 * n);
   const weights = new Float32Array(4 * n);
   const offsets = new Float32Array(3 * n);
   const along = new Float32Array(n);
-  const index = new Uint32Array(2 * SAMPLES * SEGMENTS);
+  const tint = new Float32Array(n);
+  const index = new Uint32Array(2 * strands.length * SEGMENTS);
   let t = 0;
-  built.weights.forEach(({ idx, w, offset }, s) => {
+  strands.forEach(({ idx, w, offset }, s) => {
+    const shade = 0.7 + 0.5 * (((s * 2654435761) >>> 0) / 2 ** 32);
     for (let k = 0; k < VERTS; k++) {
       const v = s * VERTS + k;
       for (let m = 0; m < 4; m++) {
@@ -117,6 +139,7 @@ function drawnLines(built: Built, root: number, tip: number): THREE.LineSegments
       }
       offsets.set(offset, 3 * v);
       along[v] = k / SEGMENTS;
+      tint[v] = shade;
       if (k < SEGMENTS) { index[t++] = v; index[t++] = v + 1; }
     }
   });
@@ -126,6 +149,7 @@ function drawnLines(built: Built, root: number, tip: number): THREE.LineSegments
   geometry.setAttribute('hairWeights', new THREE.Float32BufferAttribute(weights, 4));
   geometry.setAttribute('hairOffset', new THREE.Float32BufferAttribute(offsets, 3));
   geometry.setAttribute('hairAlong', new THREE.Float32BufferAttribute(along, 1));
+  geometry.setAttribute('hairTint', new THREE.Float32BufferAttribute(tint, 1));
   geometry.setIndex(new THREE.BufferAttribute(index, 1));
   const material = new THREE.LineBasicNodeMaterial();
   const body = bodyBuffer(built.world);
@@ -137,7 +161,7 @@ function drawnLines(built: Built, root: number, tip: number): THREE.LineSegments
   const v = attribute('hairOffset', 'vec3');
   const turn = cross(q.xyz, v).mul(2);
   material.positionNode = blend.add(v.add(turn.mul(q.w)).add(cross(q.xyz, turn)));
-  material.colorNode = mix(color(root), color(tip), attribute('hairAlong', 'float'));
+  material.colorNode = mix(color(root), color(tip), attribute('hairAlong', 'float')).mul(attribute('hairTint', 'float'));
   const lines = new THREE.LineSegments(geometry, material);
   lines.frustumCulled = false;
   return lines;
@@ -152,6 +176,10 @@ function fromUrl(): Settings {
   return { view, size, damping: Number.isFinite(rate) && rate > 0 ? rate : null };
 }
 
+/** Resolves after the page has drawn a frame (a timeout after the next animation frame runs after its paint). */
+const nextPaint = () => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 try {
   requireWebGpu();
   const renderer = startup.own(new THREE.WebGPURenderer({ antialias: true, requiredLimits: await recommendedLimits() }), releaseRenderer);
@@ -159,6 +187,9 @@ try {
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
   document.body.append(renderer.domElement);
+  // A lost device ends the page with its reason (not a freeze); at shutdown the scope has already stopped
+  const gpuDevice = (renderer.backend as unknown as { device?: GPUDevice }).device;
+  if (gpuDevice) startup.guard(gpuDevice.lost.then((info) => { if (!startup.stopped) throw new Error(`the GPU device was lost (${info.reason}${info.message ? `: ${info.message}` : ''})`); }));
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x15181d);
@@ -172,6 +203,15 @@ try {
 
   let settings = fromUrl();
   let paused = false;
+  /** Why the last build or run stopped, shown until the next build. */
+  let failure: string | null = null;
+  /** Counts builds and failures: a reading or timer started under an older one is dropped when it lands. */
+  let generation = 0;
+  let busy = false;
+  let timing = false;
+  /** The last frame's steps are still on the GPU. */
+  let stepsInFlight = false;
+  let probeStarted = 0;
   /** The runs on show (empty while rebuilding); released before the renderer at shutdown. */
   const holder = startup.own({ runs: [] as Run[] }, (h) => { for (const run of h.runs) teardown(run); h.runs = []; });
 
@@ -180,39 +220,83 @@ try {
     for (const d of run.disposables) d.dispose();
     run.built.world.destroy();
   }
+  /** Drop every run (a World error, or a failed build): say why, and wait for the next setting or Restart. */
+  function dropRuns(reason: string) {
+    generation++;
+    busy = timing = stepsInFlight = false;
+    for (const run of holder.runs) teardown(run);
+    holder.runs = [];
+    failure = reason;
+    status.textContent = `${reason}\nPick a setting or Restart (R) to build again.`;
+  }
 
   async function buildRun(arm: Arm, x: number): Promise<Run | null> {
     const spec = { ...scoredSpec(arm, settings.size), damping: settings.damping ?? 0 };
-    const built = await buildHairEval((options) => World.create({ renderer, ...options }), spec);
-    if (startup.stopped) { built.world.destroy(); return null; }
-    const skin = new THREE.MeshStandardNodeMaterial({ color: 0xc9a58c, roughness: 0.8 });
-    const shoulderMaterial = new THREE.MeshStandardNodeMaterial({ color: 0x55606d, roughness: 0.9 });
-    const head = new BodyMesh(built.world, { bodies: 'sphere', material: skin });
-    const capsules = new BodyMesh(built.world, { bodies: 'capsule', material: shoulderMaterial });
-    capsules.setColor(built.neck, 0xc9a58c);
-    const curves = arm === 'B' ? curveLines(built, 0x6b4a2b, 0xd8b98a) : curveLines(built, 0x4a3420, 0xb08a5c);
-    const drawn = drawnLines(built, 0x2c1d12, 0xe9cf9f);
-    const group = new THREE.Group();
-    group.position.x = x;
-    group.add(head, capsules, curves, drawn);
-    scene.add(group);
-    const rest = segmentLengths(built, built.set.positions.slice());
-    const disposables = [skin, shoulderMaterial, head.geometry, capsules.geometry, curves.geometry, curves.material as THREE.Material, drawn.geometry, drawn.material as THREE.Material];
-    return { arm, built, group, curves, drawn, disposables, rest, n: 0, shown: { stretch: 0, peak: 0, speed: 0, atMark: null, markCycle: 0, read: 0, stepMs: null } };
+    const label = `Building ${LABEL[arm]} (${settings.size})`;
+    const started = performance.now();
+    const times = new Map<string, number>();
+    let current = '', at = started;
+    const stage = async (name: BuildStage | 'weights' | 'drawing', detail = '') => {
+      const now = performance.now();
+      if (current) times.set(current, (times.get(current) ?? 0) + now - at);
+      current = name;
+      at = now;
+      status.textContent = `${label}: ${STAGES[name]}${detail}… ${((now - started) / 1000).toFixed(1)} s`;
+      await nextPaint();
+    };
+    let built: Built | null = null;
+    try {
+      built = await buildHairEval((options) => World.create({ renderer, ...options }), spec, null, stage);
+      if (startup.stopped) { built.world.destroy(); return null; }
+      const all: DrawWeights[] = [];
+      for (let first = 0; first < V; first += WEIGHT_CHUNK) {
+        await stage('weights', ` (${fmt(first)} of ${fmt(V)})`);
+        all.push(...built.weightsFor(V, first, Math.min(V, first + WEIGHT_CHUNK)));
+      }
+      await stage('drawing');
+      const skin = new THREE.MeshStandardNodeMaterial({ color: 0xc9a58c, roughness: 0.8 });
+      const shoulderMaterial = new THREE.MeshStandardNodeMaterial({ color: 0x55606d, roughness: 0.9 });
+      const head = new BodyMesh(built.world, { bodies: 'sphere', material: skin });
+      const capsules = new BodyMesh(built.world, { bodies: 'capsule', material: shoulderMaterial });
+      capsules.setColor(built.neck, 0xc9a58c);
+      const curves = arm === 'B' ? curveLines(built, 0x6b4a2b, 0xd8b98a) : curveLines(built, 0x4a3420, 0xb08a5c);
+      const samples = drawnLines(built, built.weights, 0x2c1d12, 0xe9cf9f);
+      const everything = drawnLines(built, all, 0x2c1d12, 0xd9bd8c);
+      const group = new THREE.Group();
+      group.position.x = x;
+      group.add(head, capsules, curves, samples, everything);
+      scene.add(group);
+      const rest = segmentLengths(built, built.set.positions.slice());
+      const disposables = [skin, shoulderMaterial, head.geometry, capsules.geometry, ...[curves, samples, everything].flatMap((l) => [l.geometry, l.material as THREE.Material])];
+      times.set(current, (times.get(current) ?? 0) + performance.now() - at);
+      const [slowest, slowestMs] = [...times].reduce((a, b) => (b[1] > a[1] ? b : a));
+      const buildNote = `built in ${((performance.now() - started) / 1000).toFixed(1)} s (slowest: ${STAGES[slowest as BuildStage]}, ${(slowestMs / 1000).toFixed(1)} s)`;
+      return { arm, built, group, curves, samples, all: everything, disposables, rest, buildNote, n: 0, shown: { stretch: 0, peak: 0, speed: 0, atMark: null, markCycle: 0, stepMs: null } };
+    } catch (error) {
+      built?.world.destroy();
+      throw new Error(`${label} failed while ${STAGES[current as BuildStage] ?? 'starting'}: ${message(error)}`);
+    }
   }
 
   async function build() {
-    // A readback or the step timer in flight finishes on the old worlds first
-    await pending;
+    // The old worlds go first, so two sets are never held at once; readings in flight on them are dropped
+    generation++;
+    busy = timing = stepsInFlight = false;
+    failure = null;
     for (const run of holder.runs) teardown(run);
     holder.runs = [];
     const arms: [Arm, number][] = settings.view === 'AB' ? [['A', APART], ['B', -APART]] : [[settings.view, 0]];
     const runs: Run[] = [];
-    for (const [arm, x] of arms) {
-      status.textContent = `Building arm ${LABEL[arm]} (${settings.size})…`;
-      const run = await buildRun(arm, x);
-      if (!run) { for (const r of runs) teardown(r); return; }
-      runs.push(run);
+    try {
+      for (const [arm, x] of arms) {
+        const run = await buildRun(arm, x);
+        if (!run) { for (const r of runs) teardown(r); return; }
+        runs.push(run);
+      }
+    } catch (error) {
+      for (const r of runs) teardown(r);
+      dropRuns(message(error));
+      return;
     }
     holder.runs = runs;
     applyShow();
@@ -263,7 +347,11 @@ try {
   };
   const applyShow = () => {
     const show = showSelect.value;
-    for (const run of holder.runs) { run.curves.visible = show !== 'drawn'; run.drawn.visible = show !== 'curves'; }
+    for (const run of holder.runs) {
+      run.all.visible = show === 'all';
+      run.samples.visible = show === 'samples' || show === 'curves-samples';
+      run.curves.visible = show === 'curves' || show === 'curves-samples';
+    }
   };
   const setPaused = (on: boolean) => {
     paused = on;
@@ -292,15 +380,15 @@ try {
   for (const el of [...armButtons, ...sizeButtons, dampingBox, dampingRate, showSelect, pauseButton, restartButton, metricsBox, timingBox]) el.disabled = false;
 
   // ---- live metrics and the step timer: stepping (and, for the timer, drawing) waits while either runs ----
-  let busy = false;
-  let timing = false;
-  let pending: Promise<void> = Promise.resolve();
   let lastRead = 0, lastTimed = 0;
   /** Read every run back and update its stretch and speed (M3's two failing gates). */
-  async function readMetrics(runs: Run[], mark: boolean) {
-    for (const run of runs) {
+  async function readMetrics(runs: Run[], mark: boolean, gen: number) {
+    // Every read is asked for now, at this step's boundary, and lands later while stepping goes on
+    const asked = runs.map((run) => ({ run, n: run.n, read: run.built.world.read() }));
+    for (const { run, n, read } of asked) {
       const { built } = run;
-      await built.world.read();
+      await read;
+      if (gen !== generation) return;
       if (built.world.error) throw built.world.error;
       const x = built.set.positions, v = built.set.velocities;
       let stretch = 0;
@@ -315,27 +403,33 @@ try {
       shown.stretch = stretch;
       shown.peak = Math.max(shown.peak, stretch);
       shown.speed = speed;
-      shown.read = run.n;
-      if (mark) { shown.atMark = speed; shown.markCycle = run.n / (10 * HZ); }
+      if (mark) { shown.atMark = speed; shown.markCycle = n / (10 * HZ); }
     }
   }
   /** M1's method once: drain the queue, run 10 steps of every run, drain again; ms a step for each run. */
-  async function timeSteps(runs: Run[]) {
+  async function timeSteps(runs: Run[], gen: number) {
     for (const run of runs) {
       const queue = run.built.world.device.queue;
       await queue.onSubmittedWorkDone();
+      if (gen !== generation) return;
       const t0 = performance.now();
       for (let s = 0; s < 10; s++) stepTo(run.built, ++run.n);
       await queue.onSubmittedWorkDone();
-      run.shown.stepMs = (performance.now() - t0) / 10;
+      if (gen !== generation) return;
+      // Drawing came back before the block ended: the reading included a frame, so it is not shown
+      run.shown.stepMs = timing ? (performance.now() - t0) / 10 : run.shown.stepMs;
     }
   }
-  const probe = (work: () => Promise<void>, holdDrawing: boolean) => {
+  /** Run a reading or the timer; a failure under the current build drops the runs with its reason, a stale one is ignored. */
+  const probe = (work: (gen: number) => Promise<void>, holdDrawing: boolean) => {
+    const gen = generation;
     busy = true;
     timing = holdDrawing;
-    const done = work().finally(() => { busy = false; timing = false; });
-    pending = done.catch(() => undefined);
-    startup.guard(done);
+    probeStarted = performance.now();
+    work(gen).then(
+      () => { if (gen === generation) busy = timing = false; },
+      (error) => { if (gen === generation) dropRuns(`Stopped the run: ${message(error)}`); },
+    );
   };
 
   const lines = (run: Run): string[] => {
@@ -345,7 +439,7 @@ try {
     const what = run.arm === 'B' ? `${grid[0]} × ${grid[1]} columns` : `${fmt(GUIDE_COUNTS[settings.size])} guides`;
     const pass = (ok: boolean) => (ok ? 'within' : 'over');
     return [
-      `${LABEL[run.arm]}: ${what}, ${fmt(built.curves * VERTS)} particles${built.tets ? `, ${fmt(built.tetList.length / 4)} tets` : ''}`,
+      `${LABEL[run.arm]}: ${what}, ${fmt(built.curves * VERTS)} particles${built.tets ? `, ${fmt(built.tetList.length / 4)} tets` : ''}; ${run.buildNote}`,
       `  t ${(time % 10).toFixed(2)} s of 10, cycle ${Math.floor(time / 10) + 1}: ${phaseAt(time)}`,
       metricsBox.checked
         ? `  stretch ${(100 * shown.stretch).toFixed(2)}% now, peak ${(100 * shown.peak).toFixed(2)}% (${pass(shown.peak <= LIMITS.stretch)} 2%)`
@@ -368,12 +462,18 @@ try {
     previous = Number.isFinite(now) ? now : null;
     const runs = holder.runs;
     if (runs.length && !rebuilding) {
-      for (const run of runs) if (run.built.world.error) throw run.built.world.error;
-      if (!paused && !busy) {
+      const broken = runs.find((run) => run.built.world.error);
+      if (broken) dropRuns(`Stopped the run: ${LABEL[broken.arm]}: ${message(broken.built.world.error)}`);
+    }
+    if (holder.runs.length && !rebuilding) {
+      // Stepping waits only for the step timer (a reading lands while it goes on) and for the GPU to finish the last
+      // frame's steps: one frame of steps in flight at most, so a GPU slower than real time gives slow motion, not a queue
+      if (!paused && !timing && !stepsInFlight) {
         owed = Math.min(owed + dt, MAX_STEPS * DT);
         let steps = Math.min(MAX_STEPS, Math.floor(owed / DT + 1e-9));
         owed -= steps * DT;
         const t = performance.now();
+        const stepsBefore = window_.steps;
         let mark = false;
         for (; steps > 0; steps--) {
           for (const run of runs) stepTo(run.built, ++run.n);
@@ -382,11 +482,20 @@ try {
           if (runs[0].n % (10 * HZ) === 0) { mark = true; break; }
         }
         window_.cpu += performance.now() - t;
-        if (mark && metricsBox.checked) { probe(() => readMetrics(runs, true), false); lastRead = now; }
-        else if (metricsBox.checked && now - lastRead >= 1000) { probe(() => readMetrics(runs, false), false); lastRead = now; }
+        if (window_.steps > stepsBefore) {
+          stepsInFlight = true;
+          const gen = generation;
+          runs[0].built.world.device.queue.onSubmittedWorkDone().then(() => { if (gen === generation) stepsInFlight = false; }, () => undefined);
+        }
+        // One reading or timer out at a time (a 10 s mark that comes while one is out is not read)
+        if (busy) lastRead = Math.max(lastRead, now - 1000);
+        else if (mark && metricsBox.checked) { probe((gen) => readMetrics(runs, true, gen), false); lastRead = now; }
+        else if (metricsBox.checked && now - lastRead >= 1000) { probe((gen) => readMetrics(runs, false, gen), false); lastRead = now; }
         // The timer's 10 steps must not pass a 10 s mark, which is read on its own step
-        else if (timingBox.checked && now - lastTimed >= 3000 && runs[0].n % (10 * HZ) < 10 * HZ - 10) { probe(() => timeSteps(runs), true); lastTimed = now; }
+        else if (timingBox.checked && now - lastTimed >= 3000 && runs[0].n % (10 * HZ) < 10 * HZ - 10) { probe((gen) => timeSteps(runs, gen), true); lastTimed = now; }
       }
+      // Never hold drawing for long: past TIMER_HOLD the page draws again (that timer reading is then not shown)
+      if (timing && performance.now() - probeStarted > TIMER_HOLD) timing = false;
       window_.frames++;
       const elapsed = now - window_.start;
       if (elapsed >= 500) {
@@ -394,11 +503,14 @@ try {
         window_ = { start: now, frames: 0, steps: 0, cpu: 0 };
       }
       const damping = settings.damping === null ? 'off (scored)' : `${settings.damping} /s`;
+      const waiting = busy && performance.now() - probeStarted > 2000 ? ` · waiting ${((performance.now() - probeStarted) / 1000).toFixed(0)} s for the GPU` : '';
       const text = [
-        `${paused ? 'Paused' : 'Running'} · damping ${damping} · frame ${rate.frameMs.toFixed(1)} ms · ×${rate.speed.toFixed(2)} real time · update CPU ${rate.cpuMs.toFixed(2)} ms`,
-        ...runs.flatMap(lines),
+        `${paused ? 'Paused' : 'Running'} · damping ${damping} · frame ${rate.frameMs.toFixed(1)} ms · ×${rate.speed.toFixed(2)} real time · update CPU ${rate.cpuMs.toFixed(2)} ms${waiting}`,
+        ...holder.runs.flatMap(lines),
       ].join('\n');
       if (text !== shownText) status.textContent = shownText = text;
+    } else if (failure && !rebuilding) {
+      shownText = '';
     }
     controls.update();
     // The step timer holds drawing so its block has the queue to itself

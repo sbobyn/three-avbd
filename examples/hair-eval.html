@@ -34,20 +34,24 @@
         <output id="dampingText" for="damping"></output></div>
       <div class="row"><label for="show">Draw</label>
         <select id="show" disabled>
-          <option value="both">Simulated curves and drawn strands</option>
+          <option value="all">All 20,000 drawn strands</option>
+          <option value="curves-samples">Simulated curves and the 1,000 sampled strands</option>
           <option value="curves">Simulated curves only</option>
-          <option value="drawn">Drawn strands only (the 1,000 M5 and M6 sample)</option>
+          <option value="samples">The 1,000 sampled strands only (M5, M6)</option>
         </select></div>
       <div class="row"><button type="button" id="pause" aria-pressed="false" disabled>Pause (P)</button>
         <button type="button" id="restart" disabled>Restart (R)</button>
-        <label for="metrics">Live metrics</label><input type="checkbox" id="metrics" checked disabled />
-        <label for="timing">Step timer</label><input type="checkbox" id="timing" checked disabled /></div>
+        <label for="metrics">Live metrics</label><input type="checkbox" id="metrics" disabled />
+        <label for="timing">Step timer</label><input type="checkbox" id="timing" disabled /></div>
       <div class="status" id="status" aria-live="off">Starting…</div>
-      <p class="caption">Live metrics read every particle back once a second (stepping waits for the read), and also at
-      each 10 s mark, the end of a final hold. Stretch is M3's: the longest segment against its authored length, gate
-      ≤ 2% over the whole run. Speed is M3's settle speed: the fastest particle, gate &lt; 0.05 m/s at the end of the
-      last hold. The step timer is M1's method for one block of 10 steps every 3 s, with the queue drained before and
-      after and drawing held: a browser reading, not a measurement. Damping off is the scored scene; on is the
+      <p class="caption">Both readings are off by default. Live metrics read every particle back once a second, and at
+      each 10 s mark (the end of a final hold), while stepping goes on. Stretch is M3's: the longest segment against its
+      authored length, gate ≤ 2% over the whole run. Speed is M3's settle speed: the fastest particle, gate &lt; 0.05 m/s
+      at the end of the last hold. The step timer is M1's method for one block of 10 steps every 3 s, with the queue
+      drained before and after and drawing held: a browser reading, not a measurement, and a visible hitch. At most one
+      frame of steps is on the GPU at a time: when the steps cost more than a frame the scene runs in slow motion (the
+      status line's ×real time). Switching arm or size rebuilds: the status line names each stage, and A at 5,000
+      guides takes about 20 s, mostly in the library's rod and row setup. Damping off is the scored scene; on is the
       setting approved on 2026-12-10, whose rerun is pending review. Settings in the URL: <code>?arm=AB&amp;size=small&amp;damping=2</code>.</p>
       <p><a href="https://github.com/sbobyn/three-avbd/blob/main/examples/hair-eval.ts">Source</a></p>
     </aside>
