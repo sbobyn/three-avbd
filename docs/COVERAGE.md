@@ -155,6 +155,7 @@ in the catalogue say so on the page.
 | Fixed-storage body pools | `three-avbd/pool`: acquire and release with no new GPU buffers or pipelines (`tests-gpu/pool.gpu.test.ts`) | Handles; no equivalent | `body-pool` → `/examples/body-pool.html` |
 | Human-readable scene files | `World.load`, `World.describe` (JSON scene spec, [SCENE_SPEC.md](SCENE_SPEC.md)) | Binary snapshots only | `scene-file` → `/examples/scene-file.html` |
 | Colliders cooked from a mesh | `three-avbd/cook`: a box, sphere, capsule or hull from a triangle mesh, with a report | `convexHull` from points | `cooked-props` → `/examples/cooked-props.html` |
+| Pre-cut destruction (example code, no library fracture) | Thousands of hull bodies from a Voronoi cut written in the example, loose or glued by breakable fixed joints (`breakForce`) | Not in the guide | `marble-collapse` → `/examples/marble-collapse.html` (1,000 to 10,000 cells, beside the same number of boxes) |
 
 Where Rapier is ahead within these rows: its soft bodies have more cell models, an FEM solver, shape
 matching, tearing and render-mesh embedding; three-avbd's tet bodies collide by particle spheres.

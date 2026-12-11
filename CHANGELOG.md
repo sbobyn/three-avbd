@@ -37,6 +37,13 @@ Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
   - **Not with** a custom contacts module.
 
 Examples (repository only, not in the package; not checked in a browser)
+- `examples/marble-collapse.html`, "Marble collapse" (STE-3785): a marble block cut as the page loads into 1,000 to
+  10,000 convex Voronoi cells (a seeded generator in the example: each cell the block clipped by bisector half-spaces),
+  one `addHull` body each, knocked down by thrown balls. Break-up: loose cells, cells glued by fixed joints with
+  `breakForce` and `breakOnPull`, or the same number of boxes for the cost of the simplest shape. One merged mesh draws
+  every piece from the body buffer; the marble's veins run on across the cuts. The page shows ms a step, timed alone.
+  `scripts/marble-collapse-page.ts` measures it (M4 Max only; docs/measurements/marble-collapse-page-2026-12-11.json).
+  No library change.
 - `examples/self-contact.html`, "Triangle self-contact" (STE-3288): stacks of three cloth sheets fold over turning
   spheres, 1 to 4 stacks, with cloth self-contact off, on (`addCloth({ selfContact: 'triangles' })`), or on with the
   `'directional'` pad (`world.solver.meshPad`), at 120 Hz or the measured 300 Hz. Once a second it counts the first

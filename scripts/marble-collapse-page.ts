@@ -5,7 +5,8 @@
 //   rest     2 s from rest: the farthest any piece moved and the fastest piece at the end (a block that stands still
 //            stays under a few cm and a few cm/s)
 //   timing   ms a step at rest and while collapsing: blocks of 10 steps encoded without waiting, timed to the queue's
-//            completion (GPU time plus encoding; nothing drawn)
+//            completion (GPU time plus encoding; nothing drawn); the median and the least of the blocks (the least is
+//            the nearest to an unshared GPU when other work shares it)
 //   impact   one ball thrown at the block's front, a third of the way up, then 6 s: pieces that moved more than 0.25 m,
 //            the fastest piece at the end, pieces lost (non-finite, or their centre under the floor's top) and, glued,
 //            the joints broken
@@ -105,7 +106,7 @@ for (const count of counts) {
       cutMs: mode === 'bricks' ? 0 : round(cut!.ms, 0), buildMs: round(buildMs, 0),
       corners: mode === 'bricks' ? null : { mean: round(cut!.corners.reduce((a, b) => a + b, 0) / cut!.corners.length, 1), max: Math.max(...cut!.corners), simplified: cut!.simplified },
       rest,
-      msPerStep: { rest: round(median(atRest)), collapse: round(median(collapse)), collapseMax: round(Math.max(...collapse)) },
+      msPerStep: { rest: round(median(atRest)), restMin: round(Math.min(...atRest)), collapse: round(median(collapse)), collapseMin: round(Math.min(...collapse)), collapseMax: round(Math.max(...collapse)) },
       impact: {
         moved: after.filter(d => d > 0.25).length,
         fastest: round(Math.max(...scene.pieces.map(b => Math.hypot(...b.velocity))), 2),

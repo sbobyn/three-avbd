@@ -164,13 +164,20 @@ function dedupeSet(points: V3[], eps: number): V3[] {
   return out;
 }
 
-/** The seeds: one per grid cell, jittered inside it (deterministic in `seed`). */
+/**
+ * The seeds: one per grid cell, jittered inside it (deterministic in `seed`), except along an axis on which the cell
+ * is at the block's surface: there it stays centred, so the outer cells' inner faces stand square to the surface
+ * (loose at 10,000, the pieces sliding off the edges in 3 s went from 78 to 41).
+ */
 export function seedsFor(grid: Grid, seed = SEED): V3[] {
   const rand = random(seed * 7919 + grid.count);
   const out: V3[] = [];
   const [nx, ny, nz] = grid.n;
   for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    const at = [i, j, k].map((c, a) => (c + 0.5 + (rand() - 0.5) * JITTER) * grid.pitch[a]);
+    const at = [i, j, k].map((c, a) => {
+      const r = (rand() - 0.5) * JITTER;
+      return (c + 0.5 + (c === 0 || c === grid.n[a] - 1 ? 0 : r)) * grid.pitch[a];
+    });
     out.push([at[0] - BLOCK[0] / 2, at[1], at[2] - BLOCK[2] / 2]);
   }
   return out;
@@ -244,7 +251,6 @@ export function cellMesh(cell: Cell, eps = 1e-6): { positions: number[]; indices
 
 /** A polygon's area and centre. */
 export function polygonArea(points: V3[]): { area: number; centre: V3 } {
-  const s: V3 = [0, 0, 0];
   let area = 0;
   const c: V3 = [0, 0, 0];
   for (let i = 1; i + 1 < points.length; i++) {
@@ -252,7 +258,6 @@ export function polygonArea(points: V3[]): { area: number; centre: V3 } {
     const a = Math.hypot(...t) / 2;
     area += a;
     for (let e = 0; e < 3; e++) c[e] += (a * (points[0][e] + points[i][e] + points[i + 1][e])) / 3;
-    s[0] += t[0]; s[1] += t[1]; s[2] += t[2];
   }
   return { area, centre: area > 0 ? [c[0] / area, c[1] / area, c[2] / area] : points[0] };
 }

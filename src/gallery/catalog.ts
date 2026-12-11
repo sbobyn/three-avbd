@@ -417,6 +417,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at one stack, 120 Hz, the directional pad. Folds still cross: one stack ends its fall with 18 edges through triangles at 300 Hz and 36 at 120 Hz with the pad, 194 and 571 without, about 4,600 with self-contact off, and the turn adds more. Runs repeat exactly only with clashFallback \'serial\'. On an M4 Max with other work on the GPU a frame of one stack took 20 to 26 ms at 120 Hz and 50 to 60 ms at 300 Hz; not measured on older GPUs. Not yet checked in a browser.',
   },
   {
+    id: 'marble-collapse', title: 'Marble collapse', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A marble block cut as the page loads into 1,000 to 10,000 convex Voronoi cells, one hull body each, knocked down by thrown balls: loose, glued by breakable joints, or as the same number of boxes to compare the cost.',
+    href: './marble-collapse.html', source: 'examples/marble-collapse.ts', thumb: 'marble-collapse.svg', thumbKind: 'illustration',
+    thumbAlt: 'A white veined marble block broken into angular pieces, a steel ball knocking shards from its side onto a dark floor',
+    limits: 'Starts at 4,000 loose cells. The pieces have density 1, as the other piles: at marble\'s 2,700 kg/m³ the loose block slumped and the glued one sagged. Loose at 10,000, about 0.4% of the pieces slide off the block\'s edges in the first 3 s. About 6% of the cells have more than the 32 corners a hull keeps and are simplified, a little smaller than their cell. The cut runs on the main thread at load: about 0.2 s at 1,000, 0.6 to 0.9 s at 4,000 and 1.6 to 3.1 s at 10,000 on a shared M4 Max. Headless on a shared M4 Max a step took 3.5 to 13 ms; not measured on older GPUs. Not yet checked in a browser.',
+  },
+  {
     id: 'nedo-web-sim', title: 'NeDO-Web-Sim scenes', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'The benchmark scenes of NeDO-Web-Sim (github.com/scottstts/NeDO-Web-Sim) built from their mesh generators and parameters and run by this solver: the squishy ball (6,000 tets) and the 10K hanging cloth.',
     href: './nedo-web-sim.html', source: 'examples/nedo-web-sim.ts', thumb: 'nedo-web-sim.svg', thumbKind: 'illustration',
