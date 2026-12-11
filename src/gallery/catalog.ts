@@ -361,6 +361,14 @@ export const ENTRIES: Entry[] = [
     limits: 'Starts at 256 ropes. Thin ropes pass through each other; the thick-ropes switch makes them collide. No bending stiffness or twist. Over a whole crossing of the bar at 4,096 ropes a step took 3.6 to 4.8 ms with thin ropes and 5.2 to 6.2 ms with thick colliding ones (worst stretches 9 to 12 ms), measured headless on an M4 Max only, not on older GPUs. Not yet checked in a browser.',
   },
   {
+    id: 'rope', title: 'Rope and crate', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Grab one rope with the pointer: drag it, throw it over a beam, wrap it round a post to haul a crate up to 1,000 times its mass, or heap it with self-contact.',
+    href: './rope.html', source: 'examples/rope.ts', thumb: 'rope.svg', thumbKind: 'illustration',
+    thumbAlt: 'A pale rope tied to a wooden crate, running over a grey beam on two legs and round a post',
+    links: [{ label: 'AVBD paper', href: 'https://graphics.cs.utah.edu/research/projects/avbd/' }],
+    limits: 'Particles and strain-limited distance constraints: no bending stiffness or twist. Pulled hard round the post with a 1,000× crate the rope sinks most of its radius into it, and a 240-segment heap lets some particles come within a radius of each other. A step took 1.6 to 1.8 ms of GPU time at best at 60 to 240 segments (more with other work on the GPU), measured headless on an M4 Max only, not on older GPUs. Not yet checked in a browser.',
+  },
+  {
     id: 'tablecloth', title: 'Tablecloth pull', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', unlisted: true, dimension: '3D',
     description: 'Tables laid with plates, cups, bowls and boxes, the cloth pulled off by a target, 1 to 64 tables: one 64 × 64 cloth a table with a 2% strain limit, hull and box props.',
     href: './tablecloth.html', source: 'examples/tablecloth.ts', thumb: 'tablecloth.svg', thumbKind: 'illustration',

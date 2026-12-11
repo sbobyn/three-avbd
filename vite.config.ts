@@ -62,6 +62,7 @@ export default defineConfig({
         exampleCookedProps: 'examples/cooked-props.html',
         exampleFlagField: 'examples/flag-field.html',
         exampleRopeField: 'examples/rope-field.html',
+        exampleRope: 'examples/rope.html',
         exampleTablecloth: 'examples/tablecloth.html',
         exampleClothPile: 'examples/cloth-pile.html',
         exampleRagdollCloth: 'examples/ragdoll-cloth.html',

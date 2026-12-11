@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="A pale rope tied to a wooden crate, running over a grey beam on two legs and round a post">
+<title>A pale rope tied to a wooden crate, running over a grey beam on two legs and round a post</title>
+<rect width="320" height="180" fill="#1b1f26"/>
+<path d="M0,180 L0,140 C80,136 240,136 320,140 L320,180 Z" fill="#2a2f36" stroke="#0e1014" stroke-width="0.8"/>
+<rect x="128" y="62" width="6" height="80" fill="#6b7480" stroke="#0e1014" stroke-width="0.6"/>
+<rect x="190" y="56" width="6" height="84" fill="#5c646f" stroke="#0e1014" stroke-width="0.6"/>
+<path d="M122,60 L202,54" stroke="#0e1014" stroke-width="9" stroke-linecap="round"/>
+<path d="M122,60 L202,54" stroke="#8b939e" stroke-width="7" stroke-linecap="round"/>
+<rect x="252" y="92" width="14" height="56" rx="7" fill="#6b7480" stroke="#0e1014" stroke-width="0.6"/>
+<rect x="34" y="104" width="44" height="40" fill="#8a5a2b" stroke="#2b1a0b" stroke-width="1"/>
+<path d="M34,117 L78,117 M34,131 L78,131" stroke="#6d4520" stroke-width="1.2"/>
+<path d="M34,104 L78,144 M78,104 L34,144" stroke="#6d4520" stroke-width="1" opacity="0.6"/>
+<path d="M80,122 C100,100 140,70 158,55 C162,52 168,52 170,57 C178,80 196,110 222,124 C238,132 250,130 256,124 C262,118 270,122 268,130 C264,138 246,146 226,150 C212,153 200,150 196,154" fill="none" stroke="#0e1014" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M80,122 C100,100 140,70 158,55 C162,52 168,52 170,57 C178,80 196,110 222,124 C238,132 250,130 256,124 C262,118 270,122 268,130 C264,138 246,146 226,150 C212,153 200,150 196,154" fill="none" stroke="#c9a46a" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M210,152 C204,151 199,151 196,154" fill="none" stroke="#c8553d" stroke-width="3.4" stroke-linecap="round"/>
+<circle cx="196" cy="154" r="6" fill="#ffd38a" opacity="0.45"/>
+</svg>

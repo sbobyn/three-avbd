@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rope and crate · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Rope and crate</h1>
+      <p>One rope of particles and strain-limited distance constraints, tied to a crate up to 1,000 times its own
+      mass: grab it anywhere with the pointer to drag it, throw it over the beam, wrap it round the post and haul the
+      crate, or drop it in a heap. AVBD's stiff constraints let the light rope carry the heavy load without
+      stretching out like a spring.</p>
+      <p>Paper: <a href="https://graphics.cs.utah.edu/research/projects/avbd/">Augmented Vertex Block Descent</a>
+      (SIGGRAPH 2025).</p>
+      <div class="row" id="segments" role="group" aria-label="Rope segments"><label>Segments</label></div>
+      <div class="row" id="ratios" role="group" aria-label="Crate mass over rope mass"><label>Crate mass</label></div>
+      <div class="row"><label for="self">Self-contact (the rope piles on itself)</label><input type="checkbox" id="self" disabled /></div>
+      <div class="row"><button type="button" id="reset" disabled>Reset (R)</button>
+        <button type="button" id="pause" aria-pressed="false" disabled>Pause (P)</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><strong>Not yet checked in a browser:</strong> this page has only been built and its scene run headless
+      (Dawn, M4 Max). Look first at whether the tube draws along the rope, whether grabbing picks the particle under
+      the pointer, and how dragging and throwing feel.</p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/rope.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./rope.ts"></script>
+  </body>
+</html>
