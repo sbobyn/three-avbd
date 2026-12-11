@@ -5,6 +5,7 @@ export { World, Body, Joint, WorldJoint, recommendedLimits } from './world.ts';
 export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, CylinderOptions, ConeOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, HingeVelocityMotor, HingePositionMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, SleepStats, Vec3, Quat } from './world.ts';
 export type { DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
 export type { SleepParams } from '../avbd3d/ref/sleep.ts';
+export type { FrictionCombine } from '../avbd3d/ref/friction-combine.ts';
 export type { WorldSnapshot, WorldSnapshotHeader } from './snapshot.ts';
 // Scene specs (STE-3346): World.load's input and its handles; the format is docs/SCENE_SPEC.md
 export { validateSceneSpec, sceneSpecToJSON, sceneSpecFromJSON, sceneHash, sceneSpecVersion, SCENE_SPEC_VERSION, SCENE_SPEC_VERSION_DEFORMABLES, SCENE_SPEC_VERSION_SKELETON, SCENE_SPEC_VERSION_WORLD } from '../scene/spec.ts';
