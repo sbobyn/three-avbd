@@ -289,6 +289,16 @@ export interface WorldOptions {
    */
   startAtRest?: boolean | 'rigid';
   /**
+   * Opt-in, default `'adaptive'`: what the World did (STE-3657, 2026-12-11; absent or `'adaptive'`: the World compiles
+   * exactly what it did). Where each step's solve starts a particle: `'adaptive'` is VBD's guess, x + v·dt + w·g·dt², with
+   * w the last step's acceleration along gravity as a fraction of g (0 for a particle at rest); `'inertial'` is the full
+   * prediction, w = 1 (GpuSolverOptions.inertialParticleGuess; only the warm start is compiled anew). Rigid bodies keep
+   * the adaptive guess. Held by stiff rows, a resting particle under the adaptive guess barely moves towards where
+   * gravity would carry it: hair on rods neither sags nor returns after a shake (docs/RODS_DESIGN.md §8.12, §8.13).
+   * GPU only. Measured on an M4 Max only; docs/API.md "Particle initial guess".
+   */
+  particleGuess?: 'adaptive' | 'inertial';
+  /**
    * Opt-in, default false (STE-3757, 2026-12-05; absent or false: the World draws exactly what it did). BodyMesh then
    * draws each body at a blend of where it was at the start of the last step and where it is now, at `world.alpha`,
    * the share of a step `update` has carried over, so a World stepped below the display rate moves smoothly on screen.
@@ -2028,6 +2038,7 @@ export class World {
       // On unless asked off (default since 2026-12-08, STE-3773; `false` restores what the World compiled before)
       ...(options.startAtRestMovingSupport !== false ? { startAtRestMovingSupport: true } : {}),
       ...(options.startAtRest === 'rigid' ? { startAtRestRigidOnly: true } : {}),
+      ...(options.particleGuess === 'inertial' ? { inertialParticleGuess: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
@@ -2187,6 +2198,7 @@ export class World {
     if (options.stickSlipLimit !== undefined && !options.stickByForce) throw new TypeError('World.create: stickSlipLimit needs stickByForce');
     if (options.startAtRest !== undefined && typeof options.startAtRest !== 'boolean' && options.startAtRest !== 'rigid') throw new TypeError(`World.create: startAtRest must be true, false or 'rigid', not ${String(options.startAtRest)}`);
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
+    if (options.particleGuess !== undefined && options.particleGuess !== 'adaptive' && options.particleGuess !== 'inertial') throw new TypeError(`World.create: particleGuess must be 'adaptive' or 'inertial', not ${String(options.particleGuess)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new TypeError(`World.create: gyroscopicMidpoint must be true or false, not ${String(options.gyroscopicMidpoint)}`);

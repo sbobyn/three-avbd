@@ -401,6 +401,12 @@ flowchart TD
   from a module of its own, [`wgsl-rest-start.ts`](../src/avbd3d/gpu/wgsl-rest-start.ts)'s rewrite of its slow test
   (the line before the rest test, so the two rewrites compose into one module); layout and group are the default's.
   Without it every module, layout and group is unchanged ([Start at rest](#start-at-rest-world-option--2026-12-06-ste-3773)).
+  Since STE-3657 (2026-12-11, branch `ste-3657-strand-viewer`) World `particleGuess: 'inertial'`
+  (`GpuSolverOptions.inertialParticleGuess`) likewise makes the `warmStartBodies` pipeline alone from a module of its
+  own, [`wgsl-particle-guess.ts`](../src/avbd3d/gpu/wgsl-particle-guess.ts)'s added line after its adaptive weight (the
+  line before the rest-start and moving-support rewrites, so all three compose into one module; with the World's default
+  moving support, that module gains the line); layout and group are the default's. Without it every module, layout and
+  group is unchanged ([Particle initial guess](#particle-initial-guess-world-option--2026-12-11-ste-3657)).
   Since STE-3748 (2026-12-04, source `main` at `fcccd86` plus the `ste-3748-rotating-compaction` branch) an opt-in
   `rotatingCompaction` compiles the topology module with colour compaction's priority re-hashed by the step number
   (`makeTopologyWGSL`'s eighth argument) and keeps the colour adaptation at 8 Jones-Plassmann rounds or more; without
@@ -1330,6 +1336,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05; the World default since 2026-12-08, STE-3773, opt-in on `GpuSolver3D`): the rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
+| `src/avbd3d/gpu/wgsl-particle-guess.ts` | Inertial initial guess for particles (STE-3657, 2026-12-11): the opt-in line after `warmStartBodies`' adaptive weight with World `particleGuess: 'inertial'` (`inertialParticleGuess`: a particle starts from the full prediction, w = 1; rigid bodies keep the adaptive guess), compiled into `warmStartBodies`' own module on the default's group; composes with the rest-start and moving-support rewrites; GPU only (the CPU reference keeps the adaptive guess); validated by `tests/particle-guess-variant.test.ts` and `tests-gpu/particle-guess.gpu.test.ts`, the hair scene in `scripts/strand-eval.ts` (RODS_DESIGN §8.13) |
 | `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
@@ -2204,6 +2211,36 @@ fraction of g·dt² a step, stays under 0.1 m/s, and is started at rest again.
 - `'rigid'` composes with `startAtRestMovingSupport` (one `warmStartBodies` module with both rewrites). It is GPU
   only: the CPU reference has no `startAtRest`. `'rigid'` is refused with custom solve shaders at the solver.
 - The default is unchanged. FINDINGS lists what a change of default would touch.
+
+### Particle initial guess (World option) — 2026-12-11, STE-3657
+
+```ts
+const world = await World.create({ device, maxBodies, maxParticles, particleGuess: 'inertial' }); // default 'adaptive'
+// on the solver: new GpuSolver3D(device, ref, { inertialParticleGuess: true }), fixed at construction
+```
+
+Source: branch `ste-3657-strand-viewer` (stacked on `ste-3657-hair-perf` and `ste-3657-strand-solver`); measured
+headless on an M4 Max only ([RODS_DESIGN](RODS_DESIGN.md) §8.13). Each step's solve starts a body from x + v·dt + w·g·dt²,
+VBD's adaptive guess, with w the last step's acceleration along gravity as a fraction of g, clamped to [0, 1]. A particle
+at rest has w = 0 and starts where it was. Held by stiff rows, one sweep moves it a vanishing fraction of the way to
+where gravity would carry it, so a resting particle under stiff elements barely sags: arm A's hair (rods on hard
+stretch rows) neither sagged (0.00005 mm) nor returned after a shake (RODS_DESIGN §8.12).
+
+| `particleGuess` | Rigid bodies | Particles | What is compiled |
+|---|---|---|---|
+| `'adaptive'` (default, or absent) | adaptive | adaptive | exactly what the World compiled before |
+| `'inertial'` | adaptive | the full prediction, w = 1 | `warmStartBodies` alone from its own module (one line added after a named line that fails loudly if moved); same layout and group |
+
+- **Measured** (`scripts/strand-eval.ts --guess inertial`, arm A on the hair scene; RODS_DESIGN §8.13). At 8 steps of
+  1/960 s and 8 iterations a 1/120 s frame, arm A sags 30.4 mm (the per-strand kernel 29.7), its drawn strands drift
+  12.2 mm RMS (40.1 adaptive) and it passes M3 over 5 minutes (stretch 0.24%, 0.0016 m/s at the end; adaptive fails at
+  0.051 m/s). At the scored dt 1/120 and 10 iterations it sags 27.0 mm and drifts 4.6 mm, but its stretch rows hold
+  only 25.7% (8.3% adaptive), and M3 fails (27.2%, 0.25 m/s).
+- `tests-gpu/particle-guess.gpu.test.ts`: at 0 iterations a resting particle takes v_y = −k·g·dt after step k with
+  `'inertial'` (within 1e-6), and 0 with `'adaptive'`; a box keeps 0 in both.
+- It composes with `startAtRest: 'rigid'` and the moving-support rewrite (one `warmStartBodies` module). It is GPU only:
+  the CPU reference keeps the adaptive guess. It is refused with custom solve shaders at the solver.
+- The default is unchanged. No scored hair run uses it (§8.6); a default change is not proposed here.
 
 ### Moving support (opt-in) — 2026-12-05, STE-3761
 

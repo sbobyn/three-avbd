@@ -42,6 +42,7 @@ import { dampParticlesWGSL } from './wgsl-damping.ts';
 import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
 import { SPLIT_DUAL_WGSL } from './wgsl-split-iterations.ts';
 import { movingSupportWGSL } from './wgsl-moving-support.ts';
+import { inertialParticleGuessWGSL } from './wgsl-particle-guess.ts';
 import { restStartRigidWGSL } from './wgsl-rest-start.ts';
 import { meshParticlesWGSL } from './wgsl-mesh-contact.ts';
 
@@ -244,6 +245,12 @@ export interface SolveStageOptions {
    * rewrites). Default false: the stage compiles and binds exactly what it did. Not with a custom solve module.
    */
   restStartRigid?: boolean;
+  /**
+   * warmStartBodies from its inertial particle guess variant (./wgsl-particle-guess.ts; GpuSolverOptions.inertialParticleGuess),
+   * in a module of its own, on the group it had (composed with the other warmStartBodies variants). Default false: the stage
+   * compiles and binds exactly what it did. Not with a custom solve module.
+   */
+  inertialParticles?: boolean;
 }
 
 export class SolveStage3D {
@@ -259,6 +266,8 @@ export class SolveStage3D {
   readonly movingSupport: boolean;
   /** SolveStageOptions.restStartRigid: warmStartBodies never starts a particle at rest. */
   readonly restStartRigid: boolean;
+  /** SolveStageOptions.inertialParticles: warmStartBodies starts every particle from the full prediction. */
+  readonly inertialParticles: boolean;
   /** Before the iterations, in order. A pass added at the front needs no change to the encoding. */
   readonly prePasses: PrePass[];
   /** Per colour in each iteration, in order. */
@@ -355,6 +364,8 @@ export class SolveStage3D {
     if (this.movingSupport && options.custom) throw new Error('SolveStage3D: a custom solve module has no moving-support warmStartBodies');
     this.restStartRigid = options.restStartRigid ?? false;
     if (this.restStartRigid && options.custom) throw new Error('SolveStage3D: a custom solve module has no rigid-only rest start');
+    this.inertialParticles = options.inertialParticles ?? false;
+    if (this.inertialParticles && options.custom) throw new Error('SolveStage3D: a custom solve module has no inertial particle guess');
     if (this.directPrimal && options.custom) throw new Error('SolveStage3D: a custom solve module has no direct primal');
     const R: GPUBufferBindingType = 'read-only-storage';
     const W: GPUBufferBindingType = 'storage';
@@ -394,10 +405,10 @@ export class SolveStage3D {
     make([this.solveLayout, this.passLayout], ['warmStartJoints', ...(integrate ? [] : ['warmStartBodies']), 'primal', 'dual', 'updateVelocities', ...(!options.custom ? ['primalSparse'] : [])], module);
     if (integrate && this.movingSupport) {
       // Its own module; its groups (adj and manifolds are reallocated) are made by bind
-      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], device.createShaderModule({ code: movingSupportWGSL(this.restStartRigid ? restStartRigidWGSL(options.code) : options.code) }));
+      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], device.createShaderModule({ code: movingSupportWGSL(this.warmStartVariant(options.code)) }));
     } else if (integrate) {
-      // With restStartRigid: its own module, on the group the built-in warmStartBodies has
-      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], this.restStartRigid ? device.createShaderModule({ code: restStartRigidWGSL(options.code) }) : module);
+      // With restStartRigid or inertialParticles: its own module, on the group the built-in warmStartBodies has
+      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], this.restStartRigid || this.inertialParticles ? device.createShaderModule({ code: this.warmStartVariant(options.code) }) : module);
       // params, bodies and aux are never reallocated: one group, valid for fixed storage too
       this.integrateGroup = device.createBindGroup({
         label: 'integrate 3d',
@@ -446,6 +457,12 @@ export class SolveStage3D {
   }
 
   /** The rod orientation sweeps from the built-in solve module's text `code` (./wgsl-rod.ts ROD_ORIENT_WGSL appended). */
+  /** warmStartBodies' code with the rigid-only rest start and the inertial particle guess, as asked (the moving support's rewrite is the caller's). */
+  private warmStartVariant(code: string): string {
+    const rigid = this.restStartRigid ? restStartRigidWGSL(code) : code;
+    return this.inertialParticles ? inertialParticleGuessWGSL(rigid) : rigid;
+  }
+
   private makeRodPasses(code: string): [GPUComputePipeline, GPUComputePipeline] {
     const d = this.device;
     const module = d.createShaderModule({ code: code + ROD_ORIENT_WGSL });
@@ -527,8 +544,8 @@ export class SolveStage3D {
     const dual = make(solveLayout, 'dual');
     const updateVelocities = make(solveLayout, 'updateVelocities');
     const primalSparse = make(solveLayout, 'primalSparse');
-    const warmStartCode = this.restStartRigid ? restStartRigidWGSL(code) : code;
-    const warmStartBodies = this.movingSupport || this.restStartRigid
+    const warmStartCode = this.warmStartVariant(code);
+    const warmStartBodies = this.movingSupport || this.restStartRigid || this.inertialParticles
       ? d.createComputePipeline({ label: 'warmStartBodies', layout: integrateLayout, compute: { module: d.createShaderModule({ code: this.movingSupport ? movingSupportWGSL(warmStartCode) : warmStartCode }), entryPoint: 'warmStartBodies' } })
       : make(integrateLayout, 'warmStartBodies');
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;

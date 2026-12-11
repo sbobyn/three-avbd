@@ -18,7 +18,8 @@
 //   the kernel's pass also by timestamp queries (when the device has them), and the CPU time of each frame's encode and
 //   submit. Kernel strands above 2,000 are the 2,000-strand groom repeated (identical strands: a cost measurement); 32 and
 //   64 vertices use a plain groom of the same length (out along the normal two segments, then down).
-// Options: --damped (APPROVED_DAMPING, 2 /s, on every vertex in both); --guess inertial|adaptive (the kernel's initial guess); --substeps n, --iterations n (a convergence reference:
+// Options: --damped (APPROVED_DAMPING, 2 /s, on every vertex in both); --guess inertial|adaptive (the kernel's initial guess,
+// default inertial; arm A's World particleGuess, default adaptive); --substeps n, --iterations n (a convergence reference:
 // the setting's substeps a 1/120 s frame and iterations replaced).
 //
 // Run: node --experimental-transform-types --no-warnings scripts/strand-eval.ts <mode> <kernel|A> <scored|paper> [options]
@@ -47,9 +48,11 @@ const runs = Number(take('--runs') ?? 5);
 const damping = flag('--damped') ? APPROVED_DAMPING : 0;
 // A convergence reference (kernel and arm A alike): --substeps n and --iterations n override the setting's
 const subArg = take('--substeps'), itArg = take('--iterations');
-// The kernel's initial guess (StrandSolverOptions.initialGuess): 'inertial' (default) or 'adaptive' (VBD's, as AVBD's warm start)
-const guess = (take('--guess') ?? 'inertial') as 'inertial' | 'adaptive';
+// The initial guess: the kernel's StrandSolverOptions.initialGuess, 'inertial' (default) or 'adaptive' (VBD's, as
+// AVBD's warm start); arm A's World particleGuess (2026-12-11, §8.13), 'adaptive' (default, the library's) or 'inertial'
+const guessArg = take('--guess') as 'inertial' | 'adaptive' | undefined;
 const [mode, solver, setting] = args as ['quality' | 'stability' | 'timing', 'kernel' | 'A', 'scored' | 'paper'];
+const guess = guessArg ?? (solver === 'A' ? 'adaptive' : 'inertial');
 if (!['quality', 'stability', 'timing'].includes(mode) || !['kernel', 'A'].includes(solver) || !['scored', 'paper'].includes(setting)) throw new Error('usage: strand-eval.ts <quality|stability|timing> <kernel|A> <scored|paper>');
 
 const FRAME = 1 / 120;
@@ -59,11 +62,11 @@ if (subArg) SET.substeps = Number(subArg);
 if (itArg) SET.iterations = Number(itArg);
 const H = FRAME / SET.substeps;
 const percentile = (xs: number[], p: number) => { if (!xs.length) return 0; const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
-const result: Record<string, unknown> = { mode, solver, setting, ...SET, ...(solver === 'kernel' ? { initialGuess: guess } : {}), h: round(H, 6), damping, date: new Date().toISOString().slice(0, 10), adapter: gpu.adapterInfo?.description ?? 'unknown', loadBefore: loadavg().map((l) => round(l, 3)) };
+const result: Record<string, unknown> = { mode, solver, setting, ...SET, ...(solver === 'kernel' || guess === 'inertial' ? { initialGuess: guess } : {}), h: round(H, 6), damping, date: new Date().toISOString().slice(0, 10), adapter: gpu.adapterInfo?.description ?? 'unknown', loadBefore: loadavg().map((l) => round(l, 3)) };
 
 // ---- the scene's arm A (its groom, weights and pairs serve the kernel too) ----
 const spec = { ...scoredSpec('A', 'small'), damping };
-const buildA = () => buildHairEval((options) => World.create({ device: gpu, ...options, dt: H, iterations: SET.iterations }), spec);
+const buildA = () => buildHairEval((options) => World.create({ device: gpu, ...options, dt: H, iterations: SET.iterations, ...(solver === 'A' && guess === 'inertial' ? { particleGuess: 'inertial' as const } : {}) }), spec);
 const COLLIDERS: StrandCollider[] = [
   { a: sub(HEAD, PIVOT), b: sub(HEAD, PIVOT), radius: R, attached: true },
   { a: sub(NECK.a, PIVOT), b: sub(NECK.b, PIVOT), radius: NECK.r, attached: true },
