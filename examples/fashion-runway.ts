@@ -221,7 +221,8 @@ try {
       `Steps of 1/${Math.round(1 / WORLD.dt)} s, ${WORLD.iterations} iterations (${WORLD.particleIterations} for the cloth), at most ${MAX_STEPS} a frame: a slower frame plays in slow motion. ` +
       'The mannequin is drawn as its collision proxies; every garment and accessory is made in code (no downloaded assets). ' +
       'Limits: one garment layer at a time (a coat over a shirt needs cloth-on-cloth contact between garments, not built); panels are lofted tubes, so sleeves are separate pieces with a gap at the armhole; ' +
-      'trousers stretch most (up to about 10% past rest walking: hip and knee bends lengthen the leg more than the cut allows). ' +
+      'trousers stretch most (up to 14% past rest walking, measured headless: hip and knee bends lengthen the leg more than the cut allows), and in denim dip up to 1 cm into a thigh. ' +
+      'Measured headless on an M4 Max (scripts/fashion-runway.ts): a step took 4.6 to 6.0 ms with cloth contact off and 10 to 45 ms with triangles, which then runs slower than real time; not measured on older GPUs. ' +
       'The public World API has no GPU step timer: "frame" includes drawing, and update() is encoding and submitting only. Not yet checked in a browser.';
   }
 

@@ -302,7 +302,7 @@ export const ENTRIES: Entry[] = [
     description: 'A mannequin walks a catwalk loop in a dress, cape, coat, skirt, shorts, shirt or trousers, with a purse, necklace and earrings: pick the fabric, pace, wind and cloth contact.',
     href: './fashion-runway.html', source: 'examples/fashion-runway.ts', thumb: 'fashion-runway.svg', thumbKind: 'illustration',
     thumbAlt: 'A capsule mannequin walking towards the viewer down a catwalk in a flowing red dress, a purse on a strap across its chest and earrings swinging',
-    limits: 'One garment layer at a time (no coat over a shirt: cloth-on-cloth contact between garments is not built). Everything is made in code; the mannequin is drawn as its collision proxies and sleeves are separate panels. Fabric presets are hand-tuned, not measured. Walking 10 s headless, trousers stretch up to 14% past rest and the other outfits 4 to 7%; the purse strap 6%. Not yet checked in a browser.',
+    limits: 'One garment layer at a time (no coat over a shirt: cloth-on-cloth contact between garments is not built). Everything is made in code; the mannequin is drawn as its collision proxies and sleeves are separate panels. Fabric presets are hand-tuned, not measured. Walking 10 s headless (M4 Max), trousers stretch up to 14% past rest and dip up to 1 cm into a thigh; the other outfits 4 to 7% in silk and up to 10% in denim; the purse strap 6%. A step took 4.6 to 6.0 ms headless on an M4 Max with cloth contact off, 10 to 45 ms with triangles (slower than real time); not measured on older GPUs. Not yet checked in a browser.',
   },
   {
     id: 'cape-crowd', title: 'Cape crowd', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
