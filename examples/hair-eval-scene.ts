@@ -136,6 +136,18 @@ function nearest(n: number, count: number, distance: (o: number) => number, skip
   return best;
 }
 
+/**
+ * Rest lengths for `pairs` of particles at `positions`, exactly as World.addDistanceConstraints makes them when given
+ * none (Math.hypot of the same f32 positions, stored as f32). Given explicitly because the World, measuring each end, copies
+ * every position of the set (World.endPosition → particleState, src/lib/world.ts; 2026-12-10): rows × particles of work,
+ * 4.3 s for A at 2,000 guides and 22 s at 5,000. A library cost, reported, not changed here.
+ */
+function restLengths(positions: Float32Array, pairs: readonly (readonly [number, number])[]): Float32Array {
+  const rest = new Float32Array(pairs.length);
+  pairs.forEach(([a, b], k) => { rest[k] = Math.hypot(positions[3 * a] - positions[3 * b], positions[3 * a + 1] - positions[3 * b + 1], positions[3 * a + 2] - positions[3 * b + 2]); });
+  return rest;
+}
+
 /** Roots evenly by area on the scalp patch (a spherical Fibonacci set over the patch): n of them, the i-th. */
 const PHI = (Math.sqrt(5) - 1) / 2;
 export function rootAt(i: number, n: number): [number, number] {
@@ -237,7 +249,7 @@ export async function buildHairEval(create: (options: WorldOptions) => Promise<W
   await stage?.('rows');
   const along: [number, number][] = [];
   for (const ch of chains) for (let k = 0; k < SEGMENTS; k++) along.push([ch[k], ch[k + 1]]);
-  world.addDistanceConstraints(set, along, { stiffness: 'hard' });
+  world.addDistanceConstraints(set, along, { stiffness: 'hard', rest: restLengths(positions, along) });
   // Rods: one material per curve (n drawn hairs a curve), so one addRods call a distinct n
   const byN = new Map<number, number[][]>();
   chains.forEach((ch, c) => { const n = round(nCurve[c], 6); const list = byN.get(n); if (list) list.push(ch); else byN.set(n, [ch]); });
@@ -266,7 +278,8 @@ export async function buildHairEval(create: (options: WorldOptions) => Promise<W
     }
     const kLat = bendHessian * tune.lateral;
     await stage?.('lateral');
-    world.addDistanceConstraints(set, [...lateral.values()], { stiffness: kLat });
+    const lateralRows = [...lateral.values()];
+    world.addDistanceConstraints(set, lateralRows, { stiffness: kLat, rest: restLengths(positions, lateralRows) });
     await stage?.('tets');
     // Volume: eight overlapping corner tets a prism (Wu and Yuksel 2016), as Stable Neo-Hookean tets with a small μ
     let edgeSum = 0, volSum = 0, skipped = 0;
@@ -304,7 +317,8 @@ export async function buildHairEval(create: (options: WorldOptions) => Promise<W
       const rows = new Map<string, [number, number]>();
       nearest6.forEach((list, c) => list.slice(0, 3).forEach((o) => { for (let k = 1; k < VERTS; k++) { const a = c * VERTS + k, b = o * VERTS + k; rows.set(a < b ? `${a},${b}` : `${b},${a}`, [a, b]); } }));
       const kLat = bendHessian * tune.lateral;
-      world.addDistanceConstraints(set, [...rows.values()], { stiffness: kLat });
+      const softRows = [...rows.values()];
+      world.addDistanceConstraints(set, softRows, { stiffness: kLat, rest: restLengths(positions, softRows) });
       Object.assign(params, { lateralScale: tune.lateral, lateralRows: rows.size, lateralStiffness: round(kLat) });
     }
   }

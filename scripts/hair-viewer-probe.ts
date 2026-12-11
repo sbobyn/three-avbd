@@ -110,8 +110,12 @@ if (mode === 'physics') {
     { name: '40 iterations', damping: 0, iterations: 40, hz: 120 },
     { name: '240 Hz', damping: 0, iterations: 10, hz: 240 },
     { name: 'damping 2 /s + 40 it', damping: 2, iterations: 40, hz: 120 },
+    // The Stable Cosserat Rods paper's regime (RODS_DESIGN §0, §3): 4–8 iterations at 1 ms steps
+    { name: 'paper 1 kHz, 8 it', damping: 0, iterations: 8, hz: 1000 },
+    { name: 'paper 480 Hz, 8 it', damping: 0, iterations: 8, hz: 480 },
   ];
-  const only = process.argv[3];
+  // A comma-separated list of variant name prefixes, or every variant
+  const only = process.argv[3]?.split(',');
   const rms = (a: Float32Array, b: Float32Array, skipRoots: boolean) => {
     let sum = 0, n = 0;
     for (let i = 0; i < a.length / 3; i++) { if (skipRoots && i % VERTS === 0) continue; sum += (a[3 * i] - b[3 * i]) ** 2 + (a[3 * i + 1] - b[3 * i + 1]) ** 2 + (a[3 * i + 2] - b[3 * i + 2]) ** 2; n++; }
@@ -125,7 +129,7 @@ if (mode === 'physics') {
     return { rootMeanPct: band(mean, 0, 4), midMeanPct: band(mean, 10, 14), tipMeanPct: band(mean, 20, 24), rootMaxPct: band(max, 0, 4), tipMaxPct: band(max, 20, 24), byK: mean.map((v) => +(100 * v).toFixed(3)) };
   };
   for (const arm of ['A', 'B'] as Arm[]) for (const v of variants) {
-    if (only && !v.name.startsWith(only)) continue;
+    if (only && !only.some((prefix) => v.name.startsWith(prefix))) continue;
     const dt = 1 / v.hz;
     const b: Built = await buildHairEval((options) => World.create({ device: gpu, ...options, iterations: v.iterations, dt }), { ...scoredSpec(arm, 'small'), damping: v.damping });
     const authored = b.set.positions.slice();
