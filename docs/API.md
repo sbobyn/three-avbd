@@ -3161,7 +3161,7 @@ wake, and since 2026-12-04 spinners up to 0.5 rad/s, below); `SleepParams` of yo
 compiles, writes and dispatches exactly what it did (`tests/sleeping-gpu-host.test.ts`: the World
 fingerprint pinned before S3, with `sleep` absent, undefined or false).
 
-**Resting depth (2026-12-05, STE-3759).** A body that lands deep recovers 1% of its depth past the contact margin
+**Resting depth (2026-12-05, STE-3759; `sleep: 'auto'` 2 mm since 2026-12-11, below).** A body that lands deep recovers 1% of its depth past the contact margin
 a step, and `sleep: true` lets it fall asleep up to 1 cm past the margin, where it then stays: a 0.3 m box dropped
 1 m at 30 Hz sleeps 8.5 mm past it, 18.5 mm into the floor ([FINDINGS](FINDINGS.md) 2026-12-05). A smaller `depth`
 in your own `SleepParams` lets it sleep only closer to the margin, later. `defaultSleep()` is not exported, so write
@@ -3181,6 +3181,14 @@ sleep `depth` would move"). `depth: 0` keeps a pile awake (13 of 1,981 asleep af
 **`sleep: 'auto'` (2026-12-11, STE-3332, opt-in; source: branch `ste-3332-sleep-auto` from `main` at `e89d1455`).**
 The candidate for a sleeping default: the recommended rule, and where sleeping cannot work the World goes on without
 it instead of throwing. `sleep: true` keeps every refusal, so a user who asks for sleeping learns its limits.
+
+*Its rule* (since the `ste-3332-sleep-auto-depth` branch, 2026-12-11): `defaultSleep()` with `depth: 0.002` and
+`strictDepth: true` (a `GpuSleepParams` field, compiled into a variant of the sleep stage's end module): a member with a
+contact more than 2 mm past the contact margin keeps its island awake, also under the 5% quorum, where `sleep: true`
+lets up to 5% of an island's members be deep. So no body falls asleep more than 2 mm past the margin (`sleep: true`:
+the 0.3 m box dropped 1 m at 30 Hz sleeps 8.5 mm past it; `'auto'` 1.7 mm, at step 450 against 290; the 1,000:1 mass
+ratio page sleeps 12.3 mm past it through the quorum). The CPU reference has no `strictDepth`; `sleep: true` and every
+`SleepParams` of your own compile and sleep as before (`tests-gpu/sleep-auto.gpu.test.ts`, the dropped box).
 
 | Refusal of `sleep: true` (where it throws) | With `'auto'` |
 |---|---|

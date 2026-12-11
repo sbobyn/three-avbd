@@ -517,11 +517,18 @@ export interface WorldOptions {
 /** The World's sleep counts as of its last sleep readback (World.sleepStats, World.readSleep). */
 export type SleepStats = Readonly<Omit<GpuSleep3D, 'states'>>;
 
+/**
+ * The rule of `sleep: 'auto'` (STE-3332): defaultSleep() with its resting depth at 2 mm, strict (a member deeper
+ * than that keeps its island awake rather than counting against the quorum): no body falls asleep more than 2 mm
+ * past the contact margin. `sleep: true` keeps defaultSleep()'s 1 cm and quorum (docs/API.md "Island sleeping").
+ */
+const autoSleep = (): SleepParams & { strictDepth: true } => ({ ...defaultSleep(), depth: 0.002, strictDepth: true });
+
 /** WorldOptions.sleep as the solver takes it (null: off), checked; refused with fixed storage ('auto': off with it). */
 function worldSleep(options: WorldOptions): SleepParams | null {
   const s = options.sleep;
   if (s === undefined || s === false) return null;
-  if (s === 'auto') return options.storage?.growth === 'fixed' || options.dispatch?.staticColors ? null : defaultSleep();
+  if (s === 'auto') return options.storage?.growth === 'fixed' || options.dispatch?.staticColors ? null : autoSleep();
   const params = s === true ? defaultSleep() : s;
   checkSleepParams(params, 'World.create');
   if (options.storage?.growth === 'fixed') throw new Error("World.create: sleep is refused with storage.growth 'fixed' (fixed storage budgets no sleep state)");

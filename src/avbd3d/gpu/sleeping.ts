@@ -454,8 +454,12 @@ ${UNPARK_JOINT}}
 const REWIND_HELD_EDGES = /* wgsl */ `  if (counters[C_STEP_HELD] != 0u) { return; }
 `;
 
-/** After the solve: islands of awake bodies, the sleep criterion, and what falls asleep parks. */
-export const makeSleepEndWGSL = (n: number, rewind = false): string => /* wgsl */ `
+/**
+ * After the solve: islands of awake bodies, the sleep criterion, and what falls asleep parks. `strictDepth`
+ * (GpuSleepParams.strictDepth, STE-3332): a member deeper than `depth` keeps its island awake under the quorum rule
+ * too, instead of counting against the quorum; absent, the text is what it was.
+ */
+export const makeSleepEndWGSL = (n: number, rewind = false, strictDepth = false): string => /* wgsl */ `
 ${common(n)}
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
@@ -606,7 +610,7 @@ fn sleepTally(@builtin(global_invocation_id) gid: vec3u) {
   let time = ldf(H_TIME);
   if (ldf(H_QUORUM) < 0.0) {
     if ((s & S_HELD) != 0u || t < time) { st(O_KEEP + root, 1u); }
-  } else if ((s & S_HELD) != 0u || !allow || (!slow && !spinning)) {
+  } else if ((s & S_HELD) != 0u || !allow || (!slow && !spinning)${strictDepth ? ' || (s & S_DEEP) != 0u' : ''}) {
     st(O_KEEP + root, 1u);
   } else if (t < time) {
     atomicAdd(&sleep[O_RESTLESS + root], 1u);
@@ -850,6 +854,12 @@ export interface GpuSleepParams {
   /** With `quorum`: the angular speed (rad/s) up to which a member under `linear` counts against the quorum. */
   spinners?: number;
   warm?: boolean;
+  /**
+   * With `depth` and `quorum` (STE-3332, the World's `sleep: 'auto'`; absent: false): a member with a contact deeper
+   * than `depth` past the margin keeps its island awake, as one over the speed limits does, instead of counting
+   * against the quorum. So no body falls asleep deeper than `depth`. Compiles a variant of the end module.
+   */
+  strictDepth?: boolean;
 }
 
 /** What the last step's sleep passes counted (GpuSolver3D.readSleep). */
@@ -898,8 +908,9 @@ export function checkSleepParams(p: unknown, what: string): GpuSleepParams {
   positive('spinners', true);
   if (s.quorum !== undefined && (s.quorum as number) > 1) throw new RangeError(`${what}: sleep.quorum is at most 1, not ${String(s.quorum)}`);
   if (s.warm !== undefined && typeof s.warm !== 'boolean') throw new TypeError(`${what}: sleep.warm is true or false`);
-  for (const k of Object.keys(s)) if (!['linear', 'angular', 'time', 'smooth', 'depth', 'quorum', 'spinners', 'warm'].includes(k)) throw new TypeError(`${what}: sleep has no option ${k}`);
-  return { linear: s.linear as number, angular: s.angular as number, time: s.time as number, smooth: s.smooth as number | undefined, depth: s.depth as number | undefined, quorum: s.quorum as number | undefined, ...(s.spinners !== undefined ? { spinners: s.spinners as number } : {}), warm: s.warm as boolean | undefined };
+  if (s.strictDepth !== undefined && typeof s.strictDepth !== 'boolean') throw new TypeError(`${what}: sleep.strictDepth is true or false`);
+  for (const k of Object.keys(s)) if (!['linear', 'angular', 'time', 'smooth', 'depth', 'quorum', 'spinners', 'warm', 'strictDepth'].includes(k)) throw new TypeError(`${what}: sleep has no option ${k}`);
+  return { linear: s.linear as number, angular: s.angular as number, time: s.time as number, smooth: s.smooth as number | undefined, depth: s.depth as number | undefined, quorum: s.quorum as number | undefined, ...(s.spinners !== undefined ? { spinners: s.spinners as number } : {}), warm: s.warm as boolean | undefined, ...(s.strictDepth ? { strictDepth: true } : {}) };
 }
 
 /** The most workgroups a direct gated sleep pass launches (SleepStage3D.gatedWorkgroups). */
@@ -963,12 +974,13 @@ export class SleepStage3D {
       for (const entryPoint of entries) this.pipes[entryPoint] = device.createComputePipeline({ label: entryPoint, layout: pipelineLayout, compute: { module, entryPoint } });
     };
     make('sleep start 3d', makeSleepStartWGSL(n), this.layouts.start, ['wakeRequests', 'wakeApply', 'unparkContacts', 'unparkJoints']);
-    make('sleep end 3d', makeSleepEndWGSL(n, rewind), this.layouts.end, ['sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkContacts', 'parkJoints']);
+    const strict = params.strictDepth === true;
+    make('sleep end 3d', makeSleepEndWGSL(n, rewind, strict), this.layouts.end, ['sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkContacts', 'parkJoints']);
     make('sleep probe 3d', makeSleepProbeWGSL(n), this.layouts.probe, ['probeMovers']);
     make('sleep args 3d', makeSleepArgsWGSL(n), this.layouts.args, ['sleepBegin', 'wakeArgs', 'sleepFlip', 'parkArgs']);
     if (direct) {
       make('sleep start direct 3d', makeSleepStartWGSL(n) + makeSleepDirectWGSL(true), this.layouts.start, ['unparkContactsDirect', 'unparkJointsDirect']);
-      make('sleep end direct 3d', makeSleepEndWGSL(n, rewind) + makeSleepDirectWGSL(false, rewind), this.layouts.end, ['sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect']);
+      make('sleep end direct 3d', makeSleepEndWGSL(n, rewind, strict) + makeSleepDirectWGSL(false, rewind), this.layouts.end, ['sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect']);
     }
     this.sleepBuffer = device.createBuffer({ label: 'sleep state', size: sleepArrays(n).words * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     this.argsBuffer = device.createBuffer({ label: 'sleep args', size: ARG_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC });

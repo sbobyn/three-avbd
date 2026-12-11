@@ -168,3 +168,29 @@ gpuTest("sleep 'auto' and enableSdfCollisions: every island wakes and the World 
     strict.destroy();
   }
 });
+
+// Resting depth (STE-3332; docs/FINDINGS.md 2026-12-05 "A box dropped 1 m at 30 Hz sleeps 8.5 mm past the margin"):
+// 'auto' lets no body fall asleep more than 2 mm past the contact margin. The box of that entry (0.3 m, dropped 1 m
+// onto a 40 m floor at 30 Hz, 10 iterations; its centre rests at the 1 cm margin at y 0.140). Bounds stated before the
+// first run: with 'auto' asleep within 60 s, at most 2 mm past the margin (0.1 mm for f32 and the last step's
+// recovery); with sleep: true (the control) asleep past 2 mm, as that entry found (8.5 mm).
+gpuTest("sleep 'auto': a box dropped 1 m at 30 Hz falls asleep within 2 mm of the contact margin (sleep: true: 8.5 mm)", async (device) => {
+  const drop = async (sleep: WorldOptions['sleep']) => {
+    const world = await World.create({ device, maxBodies: 4, dt: 1 / 30, iterations: 10, sleep });
+    try {
+      world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
+      const box = world.addBox({ size: [0.3, 0.3, 0.3], position: [0, 1.15, 0] })!;
+      const at = await asleep(world, [box], 1800);
+      await world.read();
+      return { at, excess: 0.14 - box.position[1] };
+    } finally {
+      world.destroy();
+    }
+  };
+  const auto = await drop('auto');
+  const strict = await drop(true);
+  console.log(`dropped box at 30 Hz: 'auto' asleep at step ${auto.at}, ${(auto.excess * 1000).toFixed(2)} mm past the margin; sleep: true at step ${strict.at}, ${(strict.excess * 1000).toFixed(2)} mm`);
+  assert.ok(auto.at > 0, `'auto' asleep within 60 s (${auto.at})`);
+  assert.ok(auto.excess <= 0.0021, `'auto' within 2 mm of the margin (${auto.excess})`);
+  assert.ok(strict.at > 0 && strict.excess > 0.002, `sleep: true asleep deeper than 2 mm, the control (${strict.at}, ${strict.excess})`);
+});

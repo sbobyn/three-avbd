@@ -2,6 +2,52 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-11 — `sleep: 'auto'` lets no body fall asleep more than 2 mm past the contact margin: every shipped page and reference scene at 2.000 mm or less (from up to 12.3 mm), no bound moved (STE-3332, opt-in, no default changed)
+
+Source: branch `ste-3332-sleep-auto-depth`, stacked on `ste-3332-sleep-auto`. Headless Dawn on the **M4 Max only**;
+nothing here is a claim for the M1 or the GTX 1080. Measured with `scripts/sleep-default.ts scenes` (1,200 steps,
+reading every 10 steps) and `tests-gpu/sleep-auto.gpu.test.ts`.
+
+**The rule.** `'auto'` is `defaultSleep()` with `depth: 0.002` and `strictDepth: true`. `strictDepth` is a new
+`GpuSleepParams` field, compiled into a variant of the sleep end module (one added test in `sleepTally`). With it, a
+member deeper than `depth` keeps its island awake under the quorum, as a member over the speed limits does. Without it,
+up to 5% of an island's members may be deep. That quorum is how the mass-ratio page slept 12.3 mm past the margin
+under the previous entry's rule. `sleep: true` and every `SleepParams` of your own compile and sleep as before. The fix
+moves nothing that sleeps shallower than 2 mm, and no test pin or bound moved.
+
+**Measured** (A no sleep, A′ again, B `'auto'`, in lockstep):
+
+| Scene | Deepest asleep past the margin, previous rule | This rule | Asleep (B) | Mean height B − A |
+|---|---|---|---|---|
+| basic | 6.09 mm | 1.997 mm | 104 | −1.7 mm |
+| compounds | 8.74 mm | 1.982 mm | 1,953 | +4.9 mm |
+| terrain | 8.11 mm | 1.576 mm | 459 | +10.8 mm (the terrain's rolling bodies; top +0.36 m against A′ = A) |
+| showcase-scale | 3.99 mm | 1.503 mm | 23 | +0.1 mm |
+| showcase-mass-ratio | 12.31 mm | 2.000 mm | 4,048 | −0.9 mm (A′ against A itself differs, up to 0.50 mm) |
+| ragdoll-pile | 7.79 mm | 1.961 mm | 1,309 | +1.6 mm |
+| reference Static Friction | 7.47 mm | 1.495 mm | 11 | −0.7 mm |
+| reference Pyramid | 7.73 mm | 1.707 mm | 136 | +0.3 mm |
+| reference Stack | 7.46 mm | 1.494 mm | 10 | +0.1 mm |
+| reference Breakable | 7.45 mm | 1.575 mm | 16 | 0.0 mm |
+
+- **The dropped box** of 2026-12-05 (0.3 m, dropped 1 m, 30 Hz) behaves as follows:
+  - with `'auto'` it falls asleep 1.65–1.7 mm past the margin, at step 450–460;
+  - with `sleep: true` (the test's control) it falls asleep 8.52 mm past the margin, at step 290.
+- **No body was asleep in mid-air or on a mover**, on any scene.
+- **The deepest live contact never got worse.** This is the largest C0 past the margin among the live contacts that
+  touch a dynamic body, over the run, read every 10 steps. It is B ≤ A on every scene: a missed wake would show here,
+  as a mover pressing into a body held fixed.
+- **Shallower is allowed and stated.** A body may fall asleep within the margin before it has sunk through it. The
+  rule tests depth, not rest height. Bodies placed exactly touching sink through the 1 cm margin slowly, at a few mm/s,
+  under the speed limits, so sleep can stop them part way:
+  - the particle-sheet crate stops 5.4 mm higher than without sleep, still 4.6 mm into the ground;
+  - the reference Ground box stops 3.2 mm higher than without sleep;
+  - `sleep: true` does the same.
+  - Rendered, this is less sunk than without sleep; physically, the body is in contact.
+- **Differences where bodies sleep.** cape-crowd and garment-crowd differ from A by up to 3.3 m and 0.5 m (median 0).
+  Each has 6 props asleep, and a figure knocks a woken prop differently; their deepest live contact is B 14.1 mm
+  against A 14.2 mm.
+
 ## 2026-12-11 — `sleep: 'auto'`, the candidate for a sleeping default: the criteria, every refusal decided, and what the first rule moves on every shipped page (STE-3332, opt-in, no default changed)
 
 Source: branch `ste-3332-sleep-auto` from `main` at `e89d1455`. Headless Dawn on the **M4 Max only** (`apple · metal-3`);
