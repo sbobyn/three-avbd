@@ -193,7 +193,7 @@ or human acceptance, and no unbounded industry feature-parity build is implied.
 
 ## Local body meshes (STE-3785) — 2026-12-11
 
-The humanoid demos (Ragdoll pile, Ragdolls on cloth, Cape crowd, Garment crowd) can draw each figure as a skinned
+The humanoid demos (Ragdoll pile, Ragdolls on cloth, Cape crowd, Garment crowd, Fashion runway) can draw each figure as a skinned
 SMPL body mesh in place of its capsules, **on a local dev server only**. SMPL is licensed for non-commercial
 research only: its files are never committed, copied into `public/`, hosted or deployed, and nothing derived from
 them (joint tables, thumbnails, screenshots) is in the repository. `.gitignore` refuses `smpl_*.glb` and
@@ -221,6 +221,9 @@ them (joint tables, thumbnails, screenshots) is in the repository. `.gitignore` 
   1,000 and 4,000 +3 %; Ragdolls on cloth 100 (default) −1 %, 450 +1 %; Cape crowd 16 (default) −2 %, 1,024 −1 %,
   4,096 0 %; Garment crowd 16 (default) −1 %, 640 0 %. Draw calls are unchanged (two meshes replace the capsule and
   sphere meshes). So every page starts with the body meshes where the files are present.
+- **Fashion runway:** one mannequin, so full detail and the female model; the hips, waist, head and limb proxies drive
+  it (the chest, shoulder and neck proxies stay undrawn in mesh mode). The outfit collides with the proxies, not the
+  mesh, so the body can show through close-fitting garments. Not measured separately (one figure).
 - **Not checked in a browser** when written: limb alignment, twisting at the shoulders, elbows and wrists, skirts and
   capes against the wider body, feet and hands (which have no collider) through the floor. An offscreen coverage
   check on Dawn (numbers only, no image kept) found the mesh covering 82–98 % of the capsules' silhouettes, standing
