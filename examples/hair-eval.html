@@ -51,8 +51,9 @@
       at the end of the last hold. The step timer is M1's method for one block of 10 steps every 3 s, with the queue
       drained before and after and drawing held: a browser reading, not a measurement, and a visible hitch. At most two
       frames of steps are on the GPU at a time: when the GPU cannot keep up the scene runs in slow motion (the status
-      line's ×real time). The page's Worlds use four library opt-ins that cut what a step encodes
-      (<code>?encode=default</code> builds them as the scored script does). Switching arm or size rebuilds: the status line names each stage; a build takes
+      line's ×real time). The page's Worlds use library opt-ins that cut what a step encodes, and solve
+      the hair in another order than the scored script (<code>?encode=viewer</code> keeps its order for all but the large
+      hair mesh; <code>?encode=default</code> builds the Worlds as the scored script does). Switching arm or size rebuilds: the status line names each stage; a build takes
       0.3–1.5 s on an M4 Max (A at 5,000 guides the longest), more on older machines. Damping off is the scored scene; on is the
       setting approved on 2026-12-10, whose rerun is pending review. Settings in the URL: <code>?arm=AB&amp;size=small&amp;damping=2</code>.</p>
       <p class="caption">Hair: by default, 20,000 strands an arm made at draw time from the simulated particles (no
