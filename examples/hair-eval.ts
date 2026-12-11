@@ -12,6 +12,12 @@
 // every particle back once a second without holding stepping: a read is taken at the step boundary it is asked at. The
 // step timer (opt-in) drains the queue and holds drawing for its 10-step block, at most TIMER_HOLD.
 //
+// Encoding (2026-12-10, scripts/hair-viewer-probe.ts cost, M4 Max, headless Dawn). The page's Worlds turn on four
+// library opt-ins, VIEWER_WORLD below: a B small step encoded 575 dispatches, 515 of them indirect (8 µs each on the
+// host) and 371 of them empty, 4.8 ms of host time a step; now 229 and 5, 0.47 ms. The three dispatch options leave the
+// positions at step 1,200 the same to the bit (both arms, both sizes); colour compaction does too except for B large,
+// which it colours differently. `?encode=default` builds the Worlds as the scored script does, to compare.
+//
 // Rebuilds (2026-12-10, scripts/hair-viewer-probe.ts, M4 Max): a build was 1–29 s of main-thread work, most of it the
 // library measuring rest lengths (World.endPosition copies the whole set per end); the scene now passes them, and a build
 // is 0.3–1.5 s (A at 5,000 guides the longest). It still yields to the page between stages and says which one is running. The old worlds are destroyed before the new ones are made (A and B large
@@ -24,7 +30,7 @@
 import { attribute, color, cross, mix, storage, uint } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, recommendedLimits, World } from '../src/lib/index.ts';
+import { BodyMesh, recommendedLimits, World, type WorldOptions } from '../src/lib/index.ts';
 import { B_POS, B_ROT, BODY_FLOATS } from '../src/lib/advanced.ts';
 import { StepPacer } from './hair-eval-pacing.ts';
 import { APPROVED_DAMPING, type Arm, type BuildStage, type Built, buildHairEval, type DrawWeights, DT, GRIDS, GUIDE_COUNTS, HZ, phaseAt, scoredSpec, SEGMENTS, segmentLengths, type Size, stepTo, V, VERTS } from './hair-eval-scene.ts';
@@ -54,6 +60,16 @@ const APART = 0.42;
 const LIMITS = { stretch: 0.02, speed: 0.05 } as const; // M3's gates (§8.6)
 /** Most frames of steps submitted and not yet finished by the GPU (hair-eval-pacing.ts). */
 const MAX_IN_FLIGHT = 2;
+/**
+ * What the page's Worlds add to the scene's options: library opt-ins that change what a step encodes, not what it
+ * computes. The scene has no rigid body with mass, so the rigid primal is skipped; the primal and dual are dispatched
+ * directly, sized from the World's counters readback (an indirect dispatch costs 8 µs of host time in Dawn, a direct one
+ * 0.4); and colour compaction keeps one stray particle from holding 10 spare colours open in arm B (cap 25 → 15).
+ * The first three are bit-identical by design, and measured so here. Compaction is not: it is another valid colouring.
+ * At step 1,200 the positions are the same to the bit for A small, A large and B small, and differ for B large.
+ * The scored script uses none of them.
+ */
+const VIEWER_WORLD: Pick<WorldOptions, 'dispatch' | 'rotatingCompaction'> = { dispatch: { directPrimal: true, directDual: true, skipRigidPrimal: true }, rotatingCompaction: true };
 /** Drawn strands' weights are made this many at a time, the page drawing in between. */
 const WEIGHT_CHUNK = 2000;
 /** The step timer holds drawing at most this long (ms); past it the page draws again and the reading is dropped. */
@@ -67,8 +83,11 @@ const STAGES: Record<BuildStage | 'weights' | 'drawing', string> = {
   weights: 'weighting all drawn strands', drawing: 'making the line meshes',
 };
 
-/** The settings a build is made from (coarse: arm B on the coarse scalp-extruded hair mesh, hair-look-mesh.ts). */
-interface Settings { view: View; size: Size; damping: number | null; coarse: boolean }
+/**
+ * The settings a build is made from (coarse: arm B on the coarse scalp-extruded hair mesh, hair-look-mesh.ts; encode:
+ * VIEWER_WORLD's opt-ins, or the scored script's Worlds with `?encode=default`).
+ */
+interface Settings { view: View; size: Size; damping: number | null; coarse: boolean; encode: 'viewer' | 'default' }
 
 /** One arm's world, what draws it, and its live readings. */
 interface Run {
@@ -181,13 +200,13 @@ function drawnLines(built: Built, strands: DrawWeights[], root: number, tip: num
   return lines;
 }
 
-/** The URL's settings (?arm=A|B|AB, ?size=small|large, ?damping=<rate>; damping=0 or absent: off). */
+/** The URL's settings (?arm=A|B|AB, ?size=small|large, ?damping=<rate>; damping=0 or absent: off; ?encode=default). */
 function fromUrl(): Settings {
   const q = new URLSearchParams(location.search);
   const view = (['A', 'B', 'AB'] as const).find((v) => v === q.get('arm')) ?? 'AB';
   const size = q.get('size') === 'large' ? 'large' : 'small';
   const rate = Number(q.get('damping'));
-  return { view, size, damping: Number.isFinite(rate) && rate > 0 ? rate : null, coarse: q.get('mesh') === 'coarse' };
+  return { view, size, damping: Number.isFinite(rate) && rate > 0 ? rate : null, coarse: q.get('mesh') === 'coarse', encode: q.get('encode') === 'default' ? 'default' : 'viewer' };
 }
 
 /** Resolves after the page has drawn a frame (a timeout after the next animation frame runs after its paint). */
@@ -264,7 +283,7 @@ try {
     };
     let built: Built | null = null;
     try {
-      built = await buildHairEval((options) => World.create({ renderer, ...options }), spec, coarse ? coarseGroom(COARSE_GRIDS[settings.size]) : null, stage);
+      built = await buildHairEval((options) => World.create({ renderer, ...options, ...(settings.encode === 'viewer' ? VIEWER_WORLD : {}) }), spec, coarse ? coarseGroom(COARSE_GRIDS[settings.size]) : null, stage);
       if (startup.stopped) { built.world.destroy(); return null; }
       const all: DrawWeights[] = [];
       for (let first = 0; first < V; first += WEIGHT_CHUNK) {
@@ -363,6 +382,8 @@ try {
     url.searchParams.set('size', settings.size);
     if (settings.coarse) url.searchParams.set('mesh', 'coarse');
     else url.searchParams.delete('mesh');
+    if (settings.encode === 'default') url.searchParams.set('encode', 'default');
+    else url.searchParams.delete('encode');
     if (settings.damping === null) url.searchParams.delete('damping');
     else url.searchParams.set('damping', String(settings.damping));
     history.replaceState(null, '', url);
@@ -543,7 +564,7 @@ try {
       const damping = settings.damping === null ? 'off (scored)' : `${settings.damping} /s`;
       const waiting = busy && performance.now() - probeStarted > 2000 ? ` · waiting ${((performance.now() - probeStarted) / 1000).toFixed(0)} s for the GPU` : '';
       const text = [
-        `${paused ? 'Paused' : 'Running'} · damping ${damping} · frame ${rate.frameMs.toFixed(1)} ms · ×${rate.speed.toFixed(2)} real time · update CPU ${rate.cpuMs.toFixed(2)} ms${waiting}`,
+        `${paused ? 'Paused' : 'Running'} · damping ${damping} · frame ${rate.frameMs.toFixed(1)} ms · ×${rate.speed.toFixed(2)} real time · update CPU ${rate.cpuMs.toFixed(2)} ms${settings.encode === 'default' ? ' · default encoding (?encode=default)' : ''}${waiting}`,
         ...holder.runs.flatMap(lines),
         lookLine(),
       ].join('\n');
