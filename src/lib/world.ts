@@ -11,7 +11,7 @@ import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
 import { composeCompound, compoundGiven, placeCompound, type CompoundGiven, type CompoundPart } from './compound.ts';
-import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkMinContactImpulse, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -42,7 +42,7 @@ import { checkHeightfieldOptions, heightfieldColumnsDepth, heightfieldInfo, type
 import { sceneAssetHash } from '../scene/asset-hash.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
-import { BEGIN, ContactWatch } from './contacts.ts';
+import { BEGIN, ContactWatch, END, ImpactFilter } from './contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from './push.ts';
 import { makeRaycastWGSL, type Ray, Raycaster } from '../avbd3d/gpu/raycast.ts';
 import { QuerySnapshot, checkSnapshotOptions, type QuerySnapshotOptions } from './query-snapshot.ts';
@@ -555,6 +555,12 @@ export interface BodyOptions extends BodyState {
   collidesWith?: number;
   /** Report when it starts and stops touching other bodies (World.onContact). */
   reportContacts?: boolean;
+  /**
+   * With reportContacts, the smallest begin impulse (N·s) delivered: a pair that begins touching
+   * more softly is not reported, nor is its end. Default 0 (every begin). Filtered by the host as
+   * events are delivered, so lost events still use room in maxContactEvents. Finite, at least 0.
+   */
+  minContactImpulse?: number;
   /** Suppress collision response, retaining discrete contacts. Default false; reporting is independent. */
   sensor?: boolean;
   /**
@@ -1070,6 +1076,7 @@ export class Body {
   /** @internal The first step it's in. */
   addedAt = 0;
   private reports: boolean;
+  private quietBelow: number;
   private senses: boolean;
   private scale: number;
   private dampingPair: BodyDamping;
@@ -1108,6 +1115,7 @@ export class Body {
     this.groups = options.group ?? 1;
     this.mask = options.collidesWith ?? 0xffffffff;
     this.reports = options.reportContacts ?? false;
+    this.quietBelow = options.minContactImpulse ?? 0;
     this.senses = options.sensor ?? false;
     this.scale = options.gravityScale ?? 1;
     // A fresh frozen copy (World and BodyPool pass their own checked copies; nothing aliases it)
@@ -1203,6 +1211,17 @@ export class Body {
     this.world.assertLive('Body.reportContacts');
     this.reports = on;
     this.world.rewatch(this);
+  }
+  /**
+   * The smallest begin impulse (N·s) its contact events deliver (BodyOptions.minContactImpulse),
+   * from the next delivery. Throws RangeError, changing nothing, unless finite and at least 0.
+   */
+  get minContactImpulse(): number {
+    return this.quietBelow;
+  }
+  set minContactImpulse(impulse: number) {
+    this.world.assertLive('Body.minContactImpulse');
+    this.quietBelow = checkMinContactImpulse(impulse, 'Body.minContactImpulse');
   }
   get alive(): boolean {
     return this.isAlive;
@@ -1828,6 +1847,8 @@ export class World {
   /** The pass ran last step (so it runs once more when the last reporting body goes, for the ends). */
   private contactsLive = false;
   private droppedEvents = 0;
+  /** Begins under minContactImpulse held back, and their pairs' ends. */
+  private readonly impacts = new ImpactFilter();
   private readonly bodyIds = new BodyIds();
   private readonly retiredBodies = new RetiredBodies<Body>();
   private readonly contactOptions: { pairs: number; events: number };
@@ -2633,6 +2654,7 @@ export class World {
         ...(options.group !== undefined ? { group: options.group } : {}),
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
+        ...(options.minContactImpulse !== undefined ? { minContactImpulse: options.minContactImpulse } : {}),
       }, null, info);
       if (body) body.assetRef = assetRef;
     } finally {
@@ -2689,6 +2711,7 @@ export class World {
         ...(options.group !== undefined ? { group: options.group } : {}),
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
+        ...(options.minContactImpulse !== undefined ? { minContactImpulse: options.minContactImpulse } : {}),
       }, null, null, heightfieldInfo(hf, offset, vec4s));
       if (body) body.assetRef = assetRef;
     } finally {
@@ -4937,6 +4960,8 @@ export class World {
         this.contactOverflows = c.overflows;
         this.droppedEvents = c.dropped;
         this.contactGrowTo = c.growTo;
+        // Host state the snapshot does not hold: a pair held back before it may report its end
+        this.impacts.clear();
       }
       // Standing forces, this step's impulses and moveTo, as the saved World held them
       for (const b of [...this.moves, ...this.sliding.keys()]) b.target = null;
@@ -5841,8 +5866,10 @@ export class World {
             if (begun.has(key)) continue;
             begun.add(key);
           }
+          if (e.kind === END && this.impacts.holdsEnd(e.a, e.b)) continue;
           const a = identities?.get(e.a), b = identities?.get(e.b);
           if (!a || !b) { this.droppedEvents++; continue; }
+          if (e.kind === BEGIN && this.impacts.holdsBegin(e.a, e.b, e.impulse, ImpactFilter.threshold(a, b))) continue;
           events.push({ type: e.kind === BEGIN ? 'begin' : 'end', a, b, point: e.point, normal: e.normal, impulse: e.impulse, step: e.step });
         }
         // Identities (and listeners, above) were captured before callbacks can mutate the world.

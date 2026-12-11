@@ -3659,6 +3659,18 @@ flowchart LR
   The resize is not lossless: the new sets start empty, so pairs already touching begin again
   and a pair that stops touching at that step reports no end. Unread events of the replaced
   sets are delivered with the next readback, before the new ones.
+- Begin-impulse threshold (opt-in, 2026-12-10, STE-3288): `minContactImpulse` (N·s, default 0) on a
+  body's options, a pool template, `addStaticMesh` or `addHeightfield`, or `body.minContactImpulse` later. A begin
+  whose impulse is below its pair's threshold is not delivered, and neither is that pair's next end; the threshold is
+  the lower one of the pair's reporting bodies (either one's lets it through). It answers "how hard did it land", not
+  Rapier's per-step contact force events. Data flow: GPU event pass → readback → `orderedEvents` →
+  `ImpactFilter` (`src/lib/contacts.ts`, host only) → listeners. Nothing on the GPU changes and nothing more is read
+  back, so held-back events still take room in `maxContactEvents`. A begin at the threshold exactly is delivered; a
+  sensor's begin carries no impulse (0 N·s), so a threshold above 0 holds all of a sensor's back. Limits: the held
+  pairs are host state that `World.save` does not hold, so after `World.restore` a pair held back before the snapshot
+  reports its end; a watch that grows starts its sets afresh, and a pair held back then re-begins with a resting
+  impulse. Tests: `tests/contact-min-impulse.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` (a 2 cm tap
+  held back with its end under 2 N·s, a 1.25 m drop at about 5 N·s reported; headless Dawn, M4 Max).
 - Particle contacts are never reported (2026-12-03, D1-7): `onContact` events are between bodies
   only, and a reporting body touched by particles reports its contacts with bodies as before. In
   a World with `maxParticles` the watch covers the whole body buffer (`solver.bodyCapacity`, the

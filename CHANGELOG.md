@@ -19,6 +19,13 @@ Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
   inherit the hull limits (native collision needs the ninth storage buffer, capsule–hull pairs are refused). Local y is
   the axis, as three.js `CylinderGeometry` and `ConeGeometry`; the body keeps the rotation given, and a cone's sits at
   its centre of mass. Nothing changes for existing scenes ([API](docs/API.md#bodies)).
+- **`minContactImpulse`: a begin-impulse threshold on contact events** (opt-in, STE-3288). A body option (also on
+  pool templates, `addStaticMesh` and `addHeightfield`) and `body.minContactImpulse`, in N·s, default 0. A begin
+  below its pair's threshold (the lower one of its reporting bodies) is not delivered, and neither is that pair's
+  end. Filtered on the host as events are delivered: no GPU change and no new readback, so held-back events still
+  take room in `maxContactEvents`. Not kept by `World.save`: after a restore, a pair held back earlier reports its
+  end. Tests: `tests/contact-min-impulse.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` (headless Dawn, M4
+  Max). Default 0 delivers every event as before.
 
 ## 0.5.0 (unreleased draft)
 
