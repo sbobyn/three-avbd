@@ -23,6 +23,7 @@
 // when the pair first appears (the side of p_b that pₐ is on) and kept while it stays a contact.
 
 import { Force, PENALTY_MAX, PENALTY_MIN, type BodySystem, type Rigid } from './body.ts';
+import { combineFriction } from './friction-combine.ts';
 import { clamp, cross, dot, length, min, mat3, orthonormal, vec3, type M3, type V3 } from './math.ts';
 import type { Solver } from './solver.ts';
 
@@ -395,7 +396,7 @@ export abstract class MeshPairContact extends Force {
     const { solver } = this;
     orthonormal(this.basis, n);
     this.side = side;
-    this.friction = Math.sqrt(this.bodyA!.friction * this.bodyB.friction);
+    this.friction = combineFriction(solver.frictionCombine, this.bodyA!.friction, this.bodyB.friction);
     const margin = owner.marginFraction * tau;
     this.C0[0] = gap > 0 ? (gap + margin) / (1 - (solver.vbd ? 0 : solver.alpha)) : gap + margin;
     this.C0[1] = 0;

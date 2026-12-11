@@ -5,6 +5,7 @@
 import { COLLISION_MARGIN, Force, PENALTY_MAX, PENALTY_MIN, SLIDING_CONE_FRACTION, STICK_FORCE_FRACTION, STICK_THRESH, type BodySystem, type Rigid } from './body.ts';
 import { isCapsule } from './capsule.ts';
 import { collide } from './collide.ts';
+import { combineFriction } from './friction-combine.ts';
 import { childCount, childFriction, childRolls, childSphere, collideChildren, isCompound } from './compound.ts';
 import {
   addm,
@@ -137,7 +138,8 @@ export class Manifold extends Force {
     const { solver } = this;
     // A compound's child pair (./compound.ts): the children's friction and shapes, and their contacts alone
     const children = this.childA >= 0 || this.childB >= 0;
-    this.friction = children ? Math.sqrt(childFriction(bodyA, this.childA) * childFriction(bodyB, this.childB)) : Math.sqrt(bodyA.friction * bodyB.friction);
+    // Opt-in (Solver.frictionCombine, STE-3288): 'geometric', the default, is the ported Math.sqrt(a * b)
+    this.friction = children ? combineFriction(solver.frictionCombine, childFriction(bodyA, this.childA), childFriction(bodyB, this.childB)) : combineFriction(solver.frictionCombine, bodyA.friction, bodyB.friction);
     this.rolling = children ? childRolls(bodyA, this.childA) || childRolls(bodyB, this.childB) : isCapsule(bodyA) || isCapsule(bodyB);
     this.sensor = bodyA.sensor || bodyB.sensor;
     const keep = !this.rolling;

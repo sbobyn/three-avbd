@@ -2862,6 +2862,49 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
     serial's hangs still; a serial run nudged by 1 µm does the same in 2 runs of 12. FINDINGS 2026-12-06 "Is
     `clashFallback: 'parallel'` safe as the default?".
 
+### Friction combine rule (opt-in) — 2026-12-10, STE-3288
+
+`World.create({ frictionCombine })`: how a contact's friction coefficient comes from its two bodies' `friction` (a
+compound part's own for a part). The options are:
+
+- `'geometric'` (default): sqrt(μa · μb), as before.
+- `'min'`, `'max'`, `'average'` ((μa + μb) / 2) and `'multiply'` (μa · μb): Rapier's combine rules.
+
+The rule is world-wide and fixed at creation; Rapier picks one per collider pair. The reference's counterpart is
+`Solver.frictionCombine` (`src/avbd3d/ref/friction-combine.ts`): manifold, self-contact and SDF contacts, with
+`'geometric'` running the ported `Math.sqrt(a * b)`. `FrictionCombine` is exported from `three-avbd`.
+
+```mermaid
+flowchart LR
+  World["WorldOptions.frictionCombine"] --> Solver["GpuSolverOptions.frictionCombine"]
+  Solver --> Collision["CollisionStage3D: every module it compiles"]
+  Solver --> Mesh["MeshContactStage3D: meshContacts"]
+  Solver --> Sdf["SDF bridge: its manifold module"]
+  Collision & Mesh & Sdf --> Rewrite["frictionCombineWGSL: sqrt(μa * μb) → the rule's expression; 'geometric' returns the code itself"]
+  Rewrite --> Geo["Manifold.geo.w (unchanged layout)"]
+```
+
+- **Where (`src/avbd3d/gpu/wgsl-friction-combine.ts`):** a text rewrite of each module that combines friction. Each
+  `sqrt(X * Y)` whose operands are a body's friction (`bodies[i].pos.w`) or a part's (`C.friction`) becomes the
+  rule's expression. The sites are:
+  - the narrowphase (boxes, spheres, hulls, capsules, particles);
+  - the geometry path's capsule, sphere, polytope and compound contacts against meshes and heightfields;
+  - compound SAT;
+  - the mesh contact stage (cloth self-contact, two sites);
+  - the SDF bridge;
+  - release-sliding-anchors' cone test.
+  A CPU test scans every GPU source file and fails if a friction combine is one the rewrite does not find.
+- **Default:** a World without the option, or with `'geometric'`, compiles every module byte for byte as before.
+  `tests/friction-combine-variant.test.ts` pins two scenes' module text to sha256 hashes taken from `origin/main` at
+  `630c33d`, and the snapshot fingerprint changes only for a non-default rule. No storage binding, layout or pipeline
+  is added. A custom contacts module (`shaders.contacts`) is refused with a non-default rule.
+- **Measured** (2026-12-10, M4 Max, headless Dawn, `tests-gpu/friction-combine.gpu.test.ts`; World defaults, 60 Hz):
+  - Setup: a 0.3 m box (μ 0.1) set at rest on a 30° ramp (μ 0.4).
+  - Result: for every rule it slides in 1 s within 1.6–1.9 % of ½ g (sin θ − μ cos θ) t², on a box ramp and on a
+    static mesh ramp. The bound, stated before the run, was 5 %.
+  - The reference (`tests/friction-combine-ref.test.ts`, 20 iterations) is 1.7–2.0 % over the same analytic
+    distances. The +1/60 bias is the discrete step's.
+
 ### Release sliding anchors (opt-in) — 2026-12-05, STE-3764
 
 ```ts

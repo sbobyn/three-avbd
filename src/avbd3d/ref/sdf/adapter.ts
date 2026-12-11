@@ -1,5 +1,6 @@
 // Opt-in SDF contacts for the AVBD CPU reference. The default box oracle is unchanged.
 import { Rigid, PENALTY_MIN, PENALTY_MAX } from '../body.ts';
+import { combineFriction } from '../friction-combine.ts';
 import { Manifold } from '../manifold.ts';
 import { vec3, mulv, transform, sub3, transpose, mat3 } from '../math.ts';
 import type { Solver } from '../solver.ts';
@@ -19,7 +20,7 @@ class PointForce extends Manifold {
   // Anchors are refreshed by the detector; initialize only warms their dual variables.
   override initialize(): boolean {
     const c = this.contacts[0];
-    this.friction = Math.sqrt(this.bodyA!.friction * this.bodyB.friction);
+    this.friction = combineFriction(this.solver.frictionCombine, this.bodyA!.friction, this.bodyB.friction);
     for (let i = 0; i < 3; i++) {
       c.lambda[i] *= this.solver.alpha * this.solver.gamma;
       c.penalty[i] = Math.max(PENALTY_MIN, Math.min(PENALTY_MAX, c.penalty[i] * this.solver.gamma));

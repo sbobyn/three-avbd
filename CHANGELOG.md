@@ -4,6 +4,18 @@
 
 Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
 
+### Added
+
+- **`frictionCombine`: a friction combine rule** (opt-in World option, STE-3288). It sets how a contact's friction
+  comes from its two bodies': `'geometric'` (default, sqrt(μa · μb) as before), `'min'`, `'max'`, `'average'` or
+  `'multiply'`. The rule is one per World, fixed at creation. It applies on the GPU at every site that combines
+  friction (the narrowphase, the geometry path, compounds, cloth self-contact, the SDF bridge) and in the reference
+  (`Solver.frictionCombine`). With a 30° ramp (μ 0.4) and a box (μ 0.1), every rule slides within 1.9 % of the
+  analytic distance in 1 s (M4 Max, headless Dawn).
+  - **The default is unchanged:** without the option, or with `'geometric'`, every module compiles byte for byte as
+    before, pinned to hashes from main. The way back is to omit the option.
+  - **Not with** a custom contacts module.
+
 ## 0.5.0 (unreleased draft)
 
 **Draft, not released.** `package.json` still reads `0.4.0-rc.1`; nothing is tagged or published. 0.4.0-rc.2 was

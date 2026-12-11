@@ -71,7 +71,7 @@ How it was checked:
 | Sleeping ([rigid bodies][r-rb-sleep]) | **opt-in** | `World.create({ sleep: true })`, `Body.sleeping`, `Body.wake`, `Body.allowSleep`, `src/lib/world.ts`, `src/avbd3d/ref/sleep.ts`; `tests-gpu/world-sleeping.gpu.test.ts` | Whole islands; a World with every island asleep encodes no step. Refused with fixed storage and with SDF collisions |
 | Kinematic bodies, position- and velocity-based ([rigid bodies][r-rb-type]) | **partial** | `Body.moveTo` and `Body.set({ velocity, angularVelocity })` on a fixed body, `Target.drive`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("a fixed body moved each step (moveTo) carries what rests on it"), `tests-gpu/kinematic-mesh.gpu.test.ts` | No separate kinematic type: a fixed body you move. Heightfields cannot move; `ccd` treats a moving fixed mesh as still |
 | Axis locks ([rigid bodies][r-rb-lock]) | **no** | — | |
-| Restitution and combine rules ([colliders][r-col-rest]) | **no** | — | Contacts are inelastic. Friction is one coefficient per body, combined by geometric mean, not configurable. Known issue STE-3744: impacts rebound about 3 % with no restitution |
+| Restitution and combine rules ([colliders][r-col-rest]) | **partial** | World option `frictionCombine`, `src/lib/world.ts`, `src/avbd3d/gpu/wgsl-friction-combine.ts`, `src/avbd3d/ref/friction-combine.ts`; `tests-gpu/friction-combine.gpu.test.ts`, `tests/friction-combine-variant.test.ts`, `tests/friction-combine-ref.test.ts` | Friction: opt-in since STE-3288 (2026-12-10), one rule per World (geometric mean by default; min, max, average, multiply), not per pair as in Rapier. No restitution: contacts are inelastic. Known issue STE-3744: impacts rebound about 3 % with no restitution |
 | Damping ([rigid bodies][r-rb-damp]) | **yes** | Body option `damping`, `Body.setDamping`, `src/lib/world.ts`; `tests-gpu/damping.gpu.test.ts` | Standard and SDF built-in integrators |
 | Gravity scale ([rigid bodies][r-rb-grav]) | **yes** | Body option `gravityScale`, `Body.setGravityScale`, `src/lib/world.ts`; `tests-gpu/gravity-scale.gpu.test.ts` | |
 | Kinematic character controller ([controllers][r-cc]) | **no** | — | |
@@ -220,7 +220,7 @@ iterations on both sides.
 ## 4. Cheap gaps
 
 Rapier features three-avbd lacks that look like a day or less each. Estimates from reading the code,
-not commitments; none is implemented here. Anything that changes a default needs its own revertable PR,
+not commitments; those marked done have since been implemented. Anything that changes a default needs its own revertable PR,
 and `src/avbd2d/ref/` and the 3D reference stay faithful (new behaviour opt-in).
 
 1. **Cylinder and cone colliders as hulls**: an `addCylinder`/`addCone` that builds a ring of up to 32
@@ -231,10 +231,10 @@ and `src/avbd2d/ref/` and the 3D reference stay faithful (new behaviour opt-in).
 3. **A begin-impulse threshold on contact events**: a per-body `minImpulse` filter, since a begin event
    already carries its impulse. It answers "how hard did it land", not Rapier's per-step contact force
    events, which would need a new per-step report.
-4. **Friction combine rule**: an opt-in World setting (min, max, average, product) in place of the
-   geometric mean. The mean is computed in a few places (`src/avbd3d/gpu/wgsl-geometry.ts`,
-   `wgsl-geometry-poly.ts`, `wgsl-compound.ts`, and `src/avbd3d/ref/manifold.ts`); about a day with
-   tests, as a shader variant so the default dispatches unchanged.
+4. **Friction combine rule**: done (2026-12-10, STE-3288) as the opt-in World option `frictionCombine` ('geometric'
+   by default; 'min', 'max', 'average', 'multiply'). The mean turned out to be computed at twelve GPU sites
+   (narrowphase, geometry path, compounds, mesh contact, SDF bridge, release-sliding-anchors) and three reference
+   ones (manifold, self-contact, SDF), all rewritten by the rule; the default compiles main's modules unchanged.
 
 Not cheap, for the record: prismatic, rope and generic joints, motors on ball joints, a character
 controller, restitution (an experiment exists, `tests/restitution-experiment.test.ts`), axis locks,

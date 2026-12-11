@@ -10,6 +10,7 @@ import { BindGroupCache } from './bind-group-cache.ts';
 
 import { Raycaster, type Ray } from './raycast.ts';
 import { sdfRaycastWGSL, sdfRayLipschitz } from './sdf-raycast.ts';
+import { frictionCombineWGSL } from './wgsl-friction-combine.ts';
 
 
 export interface SdfBridgeBody { field: Field; scale?: number; rotation?: [number,number,number,number] }
@@ -70,7 +71,8 @@ export class SdfCollisionBridge implements GpuCollisionBackend3D {
     let spatial:SdfSpatialBroadphase|null=null;
     try {
       const compile=async(code:string,entryPoint:string)=>{
-        const module=solver.device.createShaderModule({code});
+        // (GpuSolverOptions.frictionCombine: the bridge's manifold friction; 'geometric' leaves the code as it is)
+        const module=solver.device.createShaderModule({code:frictionCombineWGSL(code,solver.frictionCombine)});
         const info=await module.getCompilationInfo(); const errors=info.messages.filter(m=>m.type==='error');
         if(errors.length) throw new Error(errors.map(m=>m.message).join('\n'));
         return solver.device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint}});

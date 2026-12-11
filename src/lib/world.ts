@@ -55,6 +55,7 @@ import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding
 import { loadWorld, type SceneLoadOptions, type SceneWorld } from '../scene/world3d.ts';
 import { describeWorld, WorldDescribeError, type DescribeOptions, type DescribeParts } from './describe.ts';
 import type { SceneSpec3D } from '../scene/spec.ts';
+import { checkFrictionCombine, type FrictionCombine } from '../avbd3d/ref/friction-combine.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, TetElements, type TetOptions, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
@@ -237,6 +238,15 @@ export interface WorldOptions {
    * "Release sliding anchors".
    */
   releaseSlidingAnchors?: boolean;
+  /**
+   * Opt-in, default 'geometric' (STE-3288, 2026-12-10; absent or 'geometric': the World compiles exactly what it did):
+   * how a contact's friction comes from its two bodies' `friction` (a compound part's own for a part). 'geometric' is
+   * sqrt(μa · μb), as before; 'min', 'max', 'average' ((μa + μb) / 2) and 'multiply' (μa · μb) are Rapier's combine
+   * rules (GpuSolverOptions.frictionCombine). One rule for the whole World, fixed at creation; Rapier picks per pair.
+   * Box, sphere, hull, capsule, particle, mesh, heightfield, compound, cloth self-contact and SDF contacts.
+   * docs/API.md "Friction combine rule".
+   */
+  frictionCombine?: FrictionCombine;
   /**
    * Opt-in, default false (STE-3767, 2026-12-05; absent or false: the World compiles exactly what it did). A contact is
    * stuck while its friction force is under 0.99 of its limit, however far it moved in the step
@@ -1963,6 +1973,7 @@ export class World {
       ...(options.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}),
       ...(options.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}),
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
+      ...(options.frictionCombine !== undefined && options.frictionCombine !== 'geometric' ? { frictionCombine: options.frictionCombine } : {}),
       ...(options.stickByForce ? { stickByForce: true } : {}),
       ...(options.stickSlipLimit !== undefined ? { stickSlipLimit: options.stickSlipLimit } : {}),
       // On unless asked off (default since 2026-12-08, STE-3773; `false` restores what the World compiled before)
@@ -2120,6 +2131,7 @@ export class World {
     if (options.frictionPenaltyCap !== undefined && typeof options.frictionPenaltyCap !== 'boolean') throw new TypeError(`World.create: frictionPenaltyCap must be true or false, not ${String(options.frictionPenaltyCap)}`);
     if (options.frictionPenaltyCap && options.frictionPenaltyReset) throw new TypeError('World.create: frictionPenaltyCap and frictionPenaltyReset are one rule each for the same rows; choose one');
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new TypeError(`World.create: releaseSlidingAnchors must be true or false, not ${String(options.releaseSlidingAnchors)}`);
+    if (options.frictionCombine !== undefined) checkFrictionCombine(options.frictionCombine, 'World.create');
     if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new TypeError(`World.create: stickByForce must be true or false, not ${String(options.stickByForce)}`);
     if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
     if (options.stickSlipLimit !== undefined && !options.stickByForce) throw new TypeError('World.create: stickSlipLimit needs stickByForce');
@@ -4979,6 +4991,8 @@ export class World {
   private fingerprint(broken: ReadonlySet<number>): string {
     const f = new Fingerprint();
     f.add(`world ${this.maxBodies} ${this.maxParticles} ${this.maxTargets} ${JSON.stringify(this.fixed)} ${this.solver.positionPrecision} ${this.solver.sleeping} ${this.solver.bodyCount} ${this.solver.jointCount}`);
+    // A snapshot restores only into a World whose friction combines by the same rule (STE-3288; not added for the default, so its fingerprints are as they were)
+    if (this.solver.frictionCombine !== 'geometric') f.add(`frictionCombine ${this.solver.frictionCombine}`);
     // Every slot as 20 numbers (its body's shape, size, mass, material and flags; NaN: empty), hashed as bits
     const SHAPES = ['box', 'sphere', 'hull', 'capsule', 'mesh', 'heightfield', 'compound'];
     const hulls = new Map<HullShape, number>();
