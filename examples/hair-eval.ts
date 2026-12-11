@@ -6,11 +6,15 @@
 // Stepping follows the script: each step sets the head's target to the timeline's pose for that step's time, then
 // World.step(); at most two steps a frame and two frames of steps on the GPU (hair-eval-pacing.ts), so a slow GPU runs
 // the scene in slow motion, never with bigger steps.
-// The simulated curves and the drawn strands are line meshes whose vertices read their particles (and, for a drawn
-// strand, the head's rotation) from the solver's body buffer in the vertex shader. The drawn strands are all V = 20,000
-// of them, or the 1,000 that M5 and M6 sample, weighted as the script's draw() weights them. Live metrics (opt-in) read
-// every particle back once a second without holding stepping: a read is taken at the step boundary it is asked at. The
-// step timer (opt-in) drains the queue and holds drawing for its 10-step block, at most TIMER_HOLD.
+// Live metrics (opt-in) read every particle back once a second without holding stepping: a read is taken at the step
+// boundary it is asked at. The step timer (opt-in) drains the queue and holds drawing for its 10-step block, at most
+// TIMER_HOLD.
+//
+// The old line meshes (the Hair control's last entry, with the Draw control) are the simulated curves and the drawn
+// strands as line meshes whose vertices read their particles (and, for a drawn strand, the head's rotation) from the
+// solver's body buffer in the vertex shader. The drawn strands are all V = 20,000 of them, or the 1,000 that M5 and M6
+// sample, weighted as the script's draw() weights them. Each mesh is made the first time it is shown (2026-12-10: every
+// build made all three, 0.4–1.0 s of weighting and 32 MB of attributes an arm for A, for a view that is off by default).
 //
 // Encoding (2026-12-10, scripts/hair-viewer-probe.ts cost, M4 Max, headless Dawn). The page's Worlds turn on four
 // library opt-ins, VIEWER_WORLD below: a B small step encoded 575 dispatches, 515 of them indirect (8 µs each on the
@@ -53,6 +57,7 @@ const timingBox = document.getElementById('timing') as HTMLInputElement;
 const startup = startExample(status);
 
 type View = Arm | 'AB';
+type OldLines = 'curves' | 'samples' | 'all';
 /** Most steps one frame runs (two make a 60 Hz frame). */
 const MAX_STEPS = 2;
 /** Side by side, each arm's head is this far from the middle (m): A at −x, which is on the left seen from the front, as the camera first looks. */
@@ -70,17 +75,15 @@ const MAX_IN_FLIGHT = 2;
  * The scored script uses none of them.
  */
 const VIEWER_WORLD: Pick<WorldOptions, 'dispatch' | 'rotatingCompaction'> = { dispatch: { directPrimal: true, directDual: true, skipRigidPrimal: true }, rotatingCompaction: true };
-/** Drawn strands' weights are made this many at a time, the page drawing in between. */
-const WEIGHT_CHUNK = 2000;
 /** The step timer holds drawing at most this long (ms); past it the page draws again and the reading is dropped. */
 const TIMER_HOLD = 1000;
 const fmt = (n: number) => n.toLocaleString('en-US');
 const LABEL: Record<Arm, string> = { A: 'A, guide strands', B: 'B, hair mesh', H: 'H, guides with soft rows' };
-const STAGES: Record<BuildStage | 'weights' | 'drawing', string> = {
+const STAGES: Record<BuildStage | 'drawing', string> = {
   groom: 'laying out the groom', world: 'creating the World (shaders and buffers)', bodies: 'adding the head', particles: 'adding particles (library)',
   pins: 'pinning the roots (library)', rows: 'adding stretch rows (library)', rods: 'adding rod elements (library)', neighbours: 'finding neighbours',
   mesh: 'making the hair mesh', lateral: 'adding lateral rows (library)', tets: 'making tets', addTets: 'adding tets (library)', samples: 'weighting sample strands',
-  weights: 'weighting all drawn strands', drawing: 'making the line meshes',
+  drawing: 'making the hair',
 };
 
 /**
@@ -94,9 +97,8 @@ interface Run {
   arm: Arm;
   built: Built;
   group: THREE.Group;
-  curves: THREE.LineSegments;
-  samples: THREE.LineSegments;
-  all: THREE.LineSegments;
+  /** The old line meshes, each made the first time it is shown. */
+  old: Record<OldLines, THREE.LineSegments | null>;
   /** The render-time hair, cage and sculpted head (hair-look-strands.ts), and the collision sphere's mesh. */
   look: HairLook;
   sphere: THREE.Object3D;
@@ -273,7 +275,7 @@ try {
     const started = performance.now();
     const times = new Map<string, number>();
     let current = '', at = started;
-    const stage = async (name: BuildStage | 'weights' | 'drawing', detail = '') => {
+    const stage = async (name: BuildStage | 'drawing', detail = '') => {
       const now = performance.now();
       if (current) times.set(current, (times.get(current) ?? 0) + now - at);
       current = name;
@@ -285,31 +287,23 @@ try {
     try {
       built = await buildHairEval((options) => World.create({ renderer, ...options, ...(settings.encode === 'viewer' ? VIEWER_WORLD : {}) }), spec, coarse ? coarseGroom(COARSE_GRIDS[settings.size]) : null, stage);
       if (startup.stopped) { built.world.destroy(); return null; }
-      const all: DrawWeights[] = [];
-      for (let first = 0; first < V; first += WEIGHT_CHUNK) {
-        await stage('weights', ` (${fmt(first)} of ${fmt(V)})`);
-        all.push(...built.weightsFor(V, first, Math.min(V, first + WEIGHT_CHUNK)));
-      }
       await stage('drawing');
       const skin = new THREE.MeshStandardNodeMaterial({ color: 0xc9a58c, roughness: 0.8 });
       const shoulderMaterial = new THREE.MeshStandardNodeMaterial({ color: 0x55606d, roughness: 0.9 });
       const head = new BodyMesh(built.world, { bodies: 'sphere', material: skin });
       const capsules = new BodyMesh(built.world, { bodies: 'capsule', material: shoulderMaterial });
       capsules.setColor(built.neck, 0xc9a58c);
-      const curves = arm === 'B' ? curveLines(built, 0x6b4a2b, 0xd8b98a) : curveLines(built, 0x4a3420, 0xb08a5c);
-      const samples = drawnLines(built, built.weights, 0x2c1d12, 0xe9cf9f);
-      const everything = drawnLines(built, all, 0x2c1d12, 0xd9bd8c);
       const look = createHairLook(built, arm === 'B' ? { kind: 'mesh', grid: spec.grid ?? GRIDS[settings.size] } : { kind: 'guides' }, lookShared.look, lookShared.rig, lookShared.noise);
       const group = new THREE.Group();
       group.position.x = x;
-      group.add(head, capsules, curves, samples, everything, ...look.objects);
+      group.add(head, capsules, ...look.objects);
       scene.add(group);
       const rest = segmentLengths(built, built.set.positions.slice());
-      const disposables = [skin, shoulderMaterial, head.geometry, capsules.geometry, ...[curves, samples, everything].flatMap((l) => [l.geometry, l.material as THREE.Material]), look];
+      const disposables = [skin, shoulderMaterial, head.geometry, capsules.geometry, look];
       times.set(current, (times.get(current) ?? 0) + performance.now() - at);
       const [slowest, slowestMs] = [...times].reduce((a, b) => (b[1] > a[1] ? b : a));
       const buildNote = `built in ${((performance.now() - started) / 1000).toFixed(1)} s (slowest: ${STAGES[slowest as BuildStage]}, ${(slowestMs / 1000).toFixed(1)} s)`;
-      return { arm, built, group, curves, samples, all: everything, look, sphere: head, disposables, rest, buildNote, n: 0, shown: { stretch: 0, peak: 0, speed: 0, atMark: null, markCycle: 0, stepMs: null } };
+      return { arm, built, group, old: { curves: null, samples: null, all: null }, look, sphere: head, disposables, rest, buildNote, n: 0, shown: { stretch: 0, peak: 0, speed: 0, atMark: null, markCycle: 0, stepMs: null } };
     } catch (error) {
       built?.world.destroy();
       throw new Error(`${label} failed while ${STAGES[current as BuildStage] ?? 'starting'}: ${message(error)}`);
@@ -388,13 +382,26 @@ try {
     else url.searchParams.set('damping', String(settings.damping));
     history.replaceState(null, '', url);
   };
+  /** One of a run's old line meshes, made when it is first shown (all 20,000 strands: 0.4–1.0 s of weighting for arm A). */
+  const oldLines = (run: Run, which: OldLines): THREE.LineSegments => {
+    const { built } = run;
+    const lines = which === 'curves' ? (run.arm === 'B' ? curveLines(built, 0x6b4a2b, 0xd8b98a) : curveLines(built, 0x4a3420, 0xb08a5c))
+      : which === 'samples' ? drawnLines(built, built.weights, 0x2c1d12, 0xe9cf9f)
+      : drawnLines(built, built.weightsFor(V), 0x2c1d12, 0xd9bd8c);
+    run.group.add(lines);
+    run.disposables.push(lines.geometry, lines.material as THREE.Material);
+    return lines;
+  };
   const applyShow = () => {
     const show = showSelect.value;
     const old = lookState.mode === 'off';
     for (const run of holder.runs) {
-      run.all.visible = old && show === 'all';
-      run.samples.visible = old && (show === 'samples' || show === 'curves-samples');
-      run.curves.visible = old && (show === 'curves' || show === 'curves-samples');
+      const shown: Record<OldLines, boolean> = { all: old && show === 'all', samples: old && (show === 'samples' || show === 'curves-samples'), curves: old && (show === 'curves' || show === 'curves-samples') };
+      for (const which of ['curves', 'samples', 'all'] as const) {
+        if (shown[which]) run.old[which] ??= oldLines(run, which);
+        const lines = run.old[which];
+        if (lines) lines.visible = shown[which];
+      }
       run.look.setStrands(old ? 0 : lookState.strands, lookState.mode === 'ribbons');
       run.look.setCage(lookState.cage);
       run.look.setHead(lookState.head);
