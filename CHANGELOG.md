@@ -12,6 +12,13 @@ Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
   readback and changes nothing in the solver or any default; `dispose()` frees its geometry and material. Additive
   export from `three-avbd`. docs/API.md "Debug render"; `tests/debug-colliders.test.ts` (CPU). Not checked in a
   browser.
+- **Cylinders and cones** (STE-3288): `world.addCylinder({ radius, halfHeight, segments? })` and
+  `world.addCone({ radius, halfHeight, segments? })`, with the shape builders `cylinderHull` and `coneHull`. They are
+  **faceted** convex hulls (default 16 segments; at most 16 for a cylinder and 31 for a cone, the 32-vertex hull
+  limit) added through `addHull`, so they are hull bodies: mass and inertia are the faceted solid's own, and they
+  inherit the hull limits (native collision needs the ninth storage buffer, capsule–hull pairs are refused). Local y is
+  the axis, as three.js `CylinderGeometry` and `ConeGeometry`; the body keeps the rotation given, and a cone's sits at
+  its centre of mass. Nothing changes for existing scenes ([API](docs/API.md#bodies)).
 
 ## 0.5.0 (unreleased draft)
 

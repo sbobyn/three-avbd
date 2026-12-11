@@ -2,7 +2,7 @@
 // (Giles, Diaz and Yuksel, SIGGRAPH 2025). See docs/API.md.
 
 export { World, Body, Joint, WorldJoint, recommendedLimits } from './world.ts';
-export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, HingeVelocityMotor, HingePositionMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, SleepStats, Vec3, Quat } from './world.ts';
+export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, CylinderOptions, ConeOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, HingeVelocityMotor, HingePositionMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, SleepStats, Vec3, Quat } from './world.ts';
 export type { DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
 export type { SleepParams } from '../avbd3d/ref/sleep.ts';
 export type { WorldSnapshot, WorldSnapshotHeader } from './snapshot.ts';
@@ -31,7 +31,7 @@ export type { SkeletonBindingOptions, SkeletonSkin, SkeletonAttachOptions, Proxy
 export type { Ray } from '../avbd3d/gpu/raycast.ts';
 export { QuerySnapshot, QuerySnapshotStaleError, QuerySnapshotDisposedError } from './query-snapshot.ts';
 export type { QuerySnapshotOptions, QueryShape, QuerySphere, QueryBox, QueryCapsule, SweepShape, QueryPose, QueryFilter, ListQueryOptions, ClosestPointOptions, SnapshotBodyRef, SnapshotRayHit, SnapshotOverlapHit, SnapshotSweepHit, SnapshotClosestHit, SnapshotList } from './query-snapshot.ts';
-export { convexHull, type HullShape } from '../avbd3d/shapes.ts';
+export { coneHull, convexHull, cylinderHull, type HullShape } from '../avbd3d/shapes.ts';
 export { latticeTets, snhParameters } from '../avbd3d/ref/tet.ts';
 export type { BodyMeshOptions, ParticleMeshOptions, ClothMeshOptions, TetMeshOptions } from './mesh.ts';
 export type { ClothOptions, ClothPaintOptions, ClothPaint, ClothSkin, ClothMatrix, ClothConstraints, ClothBending } from './cloth.ts';
