@@ -66,6 +66,7 @@ flowchart TD
   Solve -. "ccd on (unless WorldOptions.ccdTurnCompounds is false; opt-in 2026-12-05 STE-3746, part of ccd since 2026-12-06, branch ste-3746-ccd-includes-compounds): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
   Commands -. "opt-in WorldOptions.ccdCapsuleTouchingFirst with ccd, 2026-12-06 STE-3760 (branch ste-3760-capsule-touching-first): the ccd mesh and heightfield geometry module keeps a touching capsule point in its slot before an open one (text rewrite, no buffer or pass added)" .-> Collision
   Commands -. "opt-in WorldOptions.ccdInertOpenRows, 2026-12-08 STE-3760 (branch ste-3760-ccd-inert-open-rows): the solve module leaves a row ccd padded, open at the step's start and without force, out of the body's system while ccd is on (text rewrite, no buffer or pass added)" .-> Solve
+  Commands -. "opt-in WorldOptions.ccdSkipQuiet with ccd, 2026-12-11 STE-3760 (branch ste-3760-ccd-skip-quiet): gridCount marks a step with a dynamic body over the ccd speed or a moving fixed body (counter word 18); unmarked steps run plain twins of findPairs, findFixedLarge, the narrowphase and geometryContacts (same layouts and bind groups, the gated pipeline returns at once)" .-> Collision
   Commands -. "opt-in WorldOptions.frictionPenaltyCap, 2026-12-06 STE-3763 (branch ste-3763-reset-throws): the contact dual lowers a clamped friction row's penalties to mu times its normal penalty (solve module text only)" .-> Solve
   SDF --> Solve
   Commands -. "opt-in World.setSelfContact / addCloth selfContact 'triangles', 2026-12-08 STE-3691 S1 (branch ste-3691-vt-contact): GpuSolver3D.setMeshContact; after the narrowphase meshTravel, meshCandidates (mesh buffer, pairs-buffer region) and meshContacts write one-point vertex-triangle manifolds; the topology, particle primal and dual take their four particles (text rewrites). 2026-12-09 S2 (branch ste-3691-ee-contact): edge-edge manifolds too, from meshEdgeLength and the edge hash (meshHashClear, meshHashCount, meshHashScan, meshHashScatter, meshEdgeHash) before meshContacts" .-> Collision
@@ -789,6 +790,8 @@ flowchart TD
     Cs --> Sv3
     G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w;<br/>with ccdDynamic (2026-12-06, STE-3760) the broadphase and contacts<br/>also pad dynamic pairs, wgsl-ccd-dynamic.ts]
     Cd --> Sv3
+    Cd -->|"ccdSkipQuiet (2026-12-11, STE-3760)"| Cq[gated entries plus plain twins:<br/>gridCount marks a fast step in counter word 18,<br/>beginFrame counts it down; a quiet step<br/>runs the plain kernels, wgsl-ccd-gate.ts]
+    Cq --> Sv3
     G3 -->|"ccdMinSpeed > 0"| Ct[CcdTurnStage3D, ccd-turn.ts:<br/>ccdTurnCheck after the solve,<br/>makeCcdTurnWGSL in wgsl-ccd.ts]
     Sv3 -->|"after updateVelocities"| Ct
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
@@ -5784,6 +5787,41 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     most 0.031 m/s. Jointed Drop is the same as with `ccd` alone over 5 runs; on the ragdoll pile the fastest body over
     the last 100 of 600 steps is higher in 4 of 5 runs (not traced). Cost over `ccd` alone: none on the ragdoll pile,
     1–4% on terrain, 4–6% on a 10,000-box pile (trajectories differ; not isolated).
+- **CCD: quiet steps run the plain kernels: `ccdSkipQuiet`** (STE-3760, 2026-12-11; branch `ste-3760-ccd-skip-quiet`
+  from `main` at `e5ffabb`; `ccdGateWGSL(code, dynamic)` and `ccdPlainTwinWGSL(code)` in
+  [`wgsl-ccd-gate.ts`](../src/avbd3d/gpu/wgsl-ccd-gate.ts), `CollisionStage3D` option, `GpuSolverOptions` and
+  `WorldOptions` `ccdSkipQuiet`, `GpuCounters3D.ccdGate`; tests in
+  [`tests-gpu/ccd-skip-quiet.gpu.test.ts`](../tests-gpu/ccd-skip-quiet.gpu.test.ts) and
+  [`tests/ccd-skip-quiet-variant.test.ts`](../tests/ccd-skip-quiet-variant.test.ts)). Boolean, fixed at construction,
+  **opt-in, default off**. It has no effect while `ccd` is off. Measured on the M4 Max under headless Dawn only
+  ([FINDINGS](FINDINGS.md) 2026-12-11 "`ccd` as a default candidate").
+
+  ```ts
+  const world = await World.create({ renderer, maxBodies: 4096, ccd: true, ccdSkipQuiet: true });
+  ```
+
+  - **What it changes.** With `ccd` on, a step where no dynamic body's speed plus its spin times its bounding radius
+    is over the `ccd` speed (`Params.fineGrid.w`; half of it with `ccdDynamic`) and no fixed body moves at all runs
+    the plain collision kernels (findPairs, findFixedLarge, the narrowphase, geometryContacts) in place of `ccd`'s. The
+    step after a marked one still runs `ccd`'s, so that a row an impact marked (key bit 30) is read by the kernels that
+    know the bit. The GPU decides: gridCount marks the step (an atomicMax of 2 on counter word 18) before findPairs
+    reads it, beginFrame counts the word down once a step (not on a step that reuses manifolds). No readback, no
+    host decision, so a body the host sets moving fast is caught on its first step. The pads, the turn check and the
+    emit stay as `ccd` has them (on a quiet step every pad is 0 and the turn check returns for every body).
+  - **Data flow.** `WorldOptions` → `GpuSolverOptions` → `CollisionStage3D`: each `ccd` module gets a guard at the top
+    of the four entries (`if (!ccdGateOn()) { return; }`) and gridCount's mark; beside each `ccd` pipeline a plain
+    twin, the text a World without `ccd` compiles with the opposite guard, is built and dispatched right after it with
+    the same layout and bind group (the twin's indirect args are the same buffer). The counter buffer grows by 3
+    words (19; particle CCD's 18 inside it). No binding or pass is added: every twin uses its `ccd` pipeline's layout,
+    so no pipeline binds more storage buffers than before. The twins add 4 dispatches a step (2 indirect): about
+    16 µs of host encode by FINDINGS 2026-12-10's per-dispatch figures (not measured here).
+  - **Bit for bit.** A quiet step computes what a World without `ccd` computes from the same state (the twins are that
+    text); a pour that is fast then quiet ends with the same bits as `ccd` alone (Q5). A snapshot carries the gate's
+    word: a World saved on a marked step and restored continues bit for bit (Q6). A snapshot restores only into a World
+    with the same setting (the counter buffer's size is checked).
+  - **Not covered.** Off or absent, and on with `ccd` off, every module is the text it was (the fake-device test).
+    A fixed body that moves at all marks every step it moves (a kinematic scene runs `ccd`'s kernels throughout);
+    a scene with a body falling out of the world marks every step after it passes the speed.
 - **CCD capsule slot rule** (STE-3760, 2026-12-06; branch `ste-3760-capsule-touching-first` from `main` at
   `7a7c801`; `ccdCapsuleTouchingFirstWGSL(code, on)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts),
   `GpuSolverOptions` and `WorldOptions` `ccdCapsuleTouchingFirst`; tests in

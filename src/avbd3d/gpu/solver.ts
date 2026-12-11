@@ -63,6 +63,7 @@ import { meshEdges, MeshContactStage3D, type MeshContactCounters, type MeshConta
 import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
 import { ccdInertOpenRowsWGSL } from './wgsl-ccd-inert.ts';
+import { C_CCD_GATE, CCD_GATE_COUNTER_WORDS } from './wgsl-ccd-gate.ts';
 import { frictionPenaltyResetWGSL } from './wgsl-friction-reset.ts';
 import { stickByForceSolveWGSL, stickSlipLimitWGSL } from './wgsl-stick-by-force.ts';
 import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
@@ -165,6 +166,12 @@ export interface GpuCounters3D extends GpuCounters {
    */
   particleCcdReachCapped?: number;
   particleCcdCapped?: number;
+  /**
+   * With GpuSolverOptions.ccdSkipQuiet and the CCD variants compiled (STE-3760, wgsl-ccd-gate.ts): the gate's countdown
+   * after the last step: 2 when a body marked it (CCD's kernels ran), 1 when the step before did (they ran too), 0 when
+   * the plain kernels ran. Diagnostic.
+   */
+  ccdGate?: number;
 }
 
 /**
@@ -888,6 +895,16 @@ export interface GpuSolverOptions {
    */
   ccdInertOpenRows?: boolean;
   /**
+   * Opt-in, default false (STE-3760, 2026-12-11, ./wgsl-ccd-gate.ts, docs/API.md "CCD: quiet steps run the plain
+   * kernels"): while CCD is on, a step where no dynamic body is over the CCD speed (|v| + |ω|·r) and no fixed body moves
+   * runs the plain broadphase walk, narrowphase and geometryContacts, the kernels a solver without CCD runs; the step
+   * after one that was over it runs CCD's still. Decided on the GPU each step (no readback). Such a step computes what
+   * a solver without CCD computes, bit for bit (the turn check after the solve still runs; it acts only on a body whose
+   * turn this step passed the CCD speed). The counter block gains one word. False or absent: the solver compiles and
+   * computes exactly what it did. No effect while CCD is off. Measured on an M4 Max only.
+   */
+  ccdSkipQuiet?: boolean;
+  /**
    * Opt-in, default false (STE-3696, ./wgsl-body-inertia.ts, docs/API.md "Body-frame inertia"): the
    * primal's inertial block uses each body's principal moments about its own axes, R diag(I) Rᵀ at
    * the step-start rotation, and the predicted rotation takes the implicit gyroscopic term, as the
@@ -1459,6 +1476,8 @@ export class GpuSolver3D {
   readonly ccdCapsuleTouchingFirst: boolean;
   /** GpuSolverOptions.ccdInertOpenRows. */
   readonly ccdInertOpenRows: boolean;
+  /** GpuSolverOptions.ccdSkipQuiet. */
+  readonly ccdSkipQuiet: boolean;
   /** GpuSolverOptions.bodyFrameInertia. */
   readonly bodyFrameInertia: boolean;
   /** GpuSolverOptions.exactSpin. */
@@ -1850,6 +1869,8 @@ export class GpuSolver3D {
     if (options.ccdInertOpenRows !== undefined && typeof options.ccdInertOpenRows !== 'boolean') throw new Error('GpuSolver3D: ccdInertOpenRows must be boolean');
     this.ccdInertOpenRows = options.ccdInertOpenRows ?? false;
     if (this.ccdInertOpenRows && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: ccdInertOpenRows needs the built-in solve shaders');
+    if (options.ccdSkipQuiet !== undefined && typeof options.ccdSkipQuiet !== 'boolean') throw new Error('GpuSolver3D: ccdSkipQuiet must be boolean');
+    this.ccdSkipQuiet = options.ccdSkipQuiet ?? false;
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new Error('GpuSolver3D: bodyFrameInertia must be boolean');
     if (options.bodyFrameInertia && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: bodyFrameInertia needs the built-in solve shaders');
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
@@ -1994,7 +2015,7 @@ export class GpuSolver3D {
     this.sensorFlags = new Uint8Array(this.sensorProof ? this.bodyCapacity : 0);
     if (this.bodyCapacity < this.bodyCount) throw new Error('body buffer too small');
     // The body buffer and the buffers that never grow (a throw there releases what it made)
-    this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer, this.particleCapacity, this.particleCcd ? PCCD_COUNTER_WORDS : COUNTER_WORDS);
+    this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer, this.particleCapacity, this.ccdSkipQuiet ? CCD_GATE_COUNTER_WORDS : this.particleCcd ? PCCD_COUNTER_WORDS : COUNTER_WORDS);
     if (this.bending) this.storage.jointArity = 4;
     this.bodyBuffer = this.storage.bodyBuffer;
     // From here on a throw releases what this solver made (never a caller's body buffer or device)
@@ -2169,6 +2190,7 @@ export class GpuSolver3D {
       ...(this.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: this.particlePairMarginFraction } : {}),
       ...(this.particleCcd ? { particleCcd: this.particleCcd } : {}),
       ...(this.ccdDynamic ? { ccdDynamic: true } : {}),
+      ...(this.ccdSkipQuiet ? { ccdSkipQuiet: true } : {}),
       argsCode: makeArgsWGSL(PRELUDE_3D, { ...ARGS_ITEMS_3D, colorThreads: ARGS_ITEMS_3D.colorThreads + (particles ? PARTICLE_BUCKET_WGSL : ''), colors: `
       let sparse = (params.flags & FLAG_SPARSE_COLORS) != 0u;
       let n = colorThreads(color[params.colorStartOffset + c + 1u] - color[params.colorStartOffset + c]);
@@ -5563,6 +5585,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       counters.geometryTruncated = (c[C_STAGED] >>> 24) & 7;
     }
     if (this.collision.ccd) counters.ccdReachCapped = c[C_STAGED] >>> 31;
+    if (this.ccdSkipQuiet && this.collision.ccd) counters.ccdGate = new Uint32Array(await this.read(this.storage.counterBuffer, 4, C_CCD_GATE * 4))[0];
     if (this.particleCcd) {
       const p = new Uint32Array(await this.read(this.storage.counterBuffer, 8, C_PCCD_REACH * 4));
       counters.particleCcdReachCapped = p[0];
