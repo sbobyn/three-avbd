@@ -25,6 +25,7 @@ import { contactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { gridMesh } from './helpers/meshes.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -173,16 +174,16 @@ const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
 test('a World with no geometry body makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {
   const got: Record<string, [string, number]> = {};
   for (const [name, [storage, extra, capsule]] of Object.entries(SCENARIOS)) {
-    const { log } = await noMeshWorld(storage, { ...extra, ...OPT_OUT, ...HOLD }, capsule);
-    assert.deepEqual((await noMeshWorld(storage, { ...extra, ...OPT_OUT, ...HOLD }, capsule)).log, log, `${name}: deterministic`);
+    const { log } = await noMeshWorld(storage, { ...INDIRECT, ...extra, ...OPT_OUT, ...HOLD }, capsule);
+    assert.deepEqual((await noMeshWorld(storage, { ...INDIRECT, ...extra, ...OPT_OUT, ...HOLD }, capsule)).log, log, `${name}: deterministic`);
     got[name] = [sha(log.join('\n')), log.length];
   }
   assert.deepEqual(got, MAIN_FINGERPRINTS);
   for (const [name, [storage, extra, capsule]] of Object.entries(SCENARIOS)) {
-    const { log: held } = await noMeshWorld(storage, { ...extra, ...HOLD }, capsule);
+    const { log: held } = await noMeshWorld(storage, { ...INDIRECT, ...extra, ...HOLD }, capsule);
     assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS[name], `${name}, hold`);
-    const { log } = await noMeshWorld(storage, extra, capsule);
-    assert.deepEqual((await noMeshWorld(storage, extra, capsule)).log, log, `${name}, default: deterministic`);
+    const { log } = await noMeshWorld(storage, { ...INDIRECT, ...extra }, capsule);
+    assert.deepEqual((await noMeshWorld(storage, { ...INDIRECT, ...extra }, capsule)).log, log, `${name}, default: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], REWIND_FINGERPRINTS[name], `${name}, default`);
   }
 });

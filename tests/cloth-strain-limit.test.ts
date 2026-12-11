@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -90,14 +91,14 @@ const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND = '2eb1356bc209470d3a97331280483db3218c1b4b3106b9ac93b2771d51593669'; // until 2026-12-08 (STE-3773, moving support default): 88828f93f64f2bc0376121b2443a33c6aca0d91840aaafc1640ba5cc2decb468 // until 2026-12-08 (STE-3768, pending colour search): 55821fa5757de78594cac42203c51cccf55ed4ccd5b3ae945de0d77a33415559 // until 2026-12-06 (STE-3768, adjacency sort): ce8fda391986b504c089112614ad15cbb93a54d8f1232327cf25ea9c88885d80
 
 test('addCloth without a strain limit (absent, 0, null) makes, writes, compiles and dispatches what origin/main did', async () => {
-  const got = sha((await scenario({})).log);
+  const got = sha((await scenario({}, INDIRECT)).log);
   if (process.env.PRINT_FINGERPRINTS) console.log(got);
   assert.equal(got, REWIND);
-  assert.equal(sha((await scenario({ strainLimit: 0 })).log), REWIND);
-  assert.equal(sha((await scenario({ strainLimit: null })).log), REWIND);
-  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, HOLD)).log), DEFAULT);
-  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.ok(modules((await scenario({})).log).every((m) => !m.includes('limitForce')), 'no strain-limit code compiled');
+  assert.equal(sha((await scenario({ strainLimit: 0 }, INDIRECT)).log), REWIND);
+  assert.equal(sha((await scenario({ strainLimit: null }, INDIRECT)).log), REWIND);
+  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, { ...HOLD, ...INDIRECT })).log), DEFAULT);
+  for (const strainLimit of [undefined, 0, null]) assert.equal(sha((await scenario(strainLimit === undefined ? {} : { strainLimit }, { ...OPT_OUT, ...HOLD, ...INDIRECT })).log), MAIN);
+  assert.ok(modules((await scenario({}, INDIRECT)).log).every((m) => !m.includes('limitForce')), 'no strain-limit code compiled');
 });
 
 test('addCloth with a strain limit: the limit modules appear, the stretch handles carry it (through repaint), the bend handles do not', async () => {

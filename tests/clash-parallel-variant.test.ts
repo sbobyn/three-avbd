@@ -18,6 +18,7 @@ import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 const count = (code: string, s: string) => code.split(s).length - 1;
 const { from: CLASHING, to: NEVER_SERIAL } = CLASH_PARALLEL_REWRITE;
@@ -60,11 +61,12 @@ async function scene(extra: Partial<WorldOptions>) {
   return { modules: f.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7)), layouts: f.layouts };
 }
 
+// INDIRECT and directDual: false keep the encodings these pins were taken on (defaults changed 2026-12-11, STE-3690)
 const SCENES: Record<string, Partial<WorldOptions>> = {
-  rigid: {},
-  'rigid, direct primal': { dispatch: { directPrimal: true } },
-  particles: { maxParticles: 16 },
-  'particles, direct primal': { maxParticles: 16, dispatch: { directPrimal: true } },
+  rigid: INDIRECT,
+  'rigid, direct primal': { dispatch: { directPrimal: true, directDual: false } },
+  particles: { maxParticles: 16, ...INDIRECT },
+  'particles, direct primal': { maxParticles: 16, dispatch: { directPrimal: true, directDual: false } },
 };
 
 // sha256 over the modules each scene compiles, in order (JSON of the array), taken on main at 3ba2acc (2026-12-05,
