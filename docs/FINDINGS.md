@@ -2,6 +2,158 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-11 — `ccd` as a default candidate: criteria, where its cost goes when nothing is fast, and `ccdSkipQuiet` (opt-in) (STE-3760; criteria not met)
+
+Source: measured on branch `ste-3760-ccd-quiet` from `main` at `e89d1455` (before STE-3690's `directPrimal`,
+`directDual` and `skipRigidPrimal` defaults, #461/#462/#465: both arms of every ratio had them off); the option is
+delivered on `ste-3760-ccd-skip-quiet` from `main` at `e5ffabbd`, where its tests were rerun. Headless Dawn on the
+**M4 Max only**, timings under the workers' GPU quiet lock; nothing here is a claim for the M1 or the GTX 1080. No
+browser. Scripts: `scripts/ccd-default-sweep.ts` (`census`, `scenes`, `cost`) and `scripts/ccd-quiet-cost.ts`
+(`phases`, `fast`).
+
+**Criteria, fixed 2026-12-11 before any timing run of this work.** "The candidate" is `ccd: true` with whichever opt-ins
+are proposed for the default; "no `ccd`" is the default as it is. Scenes: every example page World that
+`scripts/stick-default-gpu.ts` builds (16 pages at their start counts, their per-frame work kept) plus the cooked-props
+page; the 3D playground's scenes (`allScenes3D`, with `ccdMinSpeed` = CCD_SWEEP / dt, what `ccd: true` means); and the
+reference scenes of the findings this work answers (terrain 4,000, ragdoll pile 200, box pile 10,000, showcase-scale,
+kinematic meshes, compounds 2,000, cloth pile, mass ratio; the heavy-on-light drop; the capsule pour; the Bridge; the
+Pyramid; the flag pole).
+- **(a) Cost.** GPU time a step (timestamp queries: the step's first pass's start to its last's end), the candidate
+  over no `ccd`, built alike and stepped in lockstep, profiled interleaved in rounds of 10 steps, in an active window
+  (from step 31) and a settled one (from step 601): the median and the worst step each within the A/A band of that
+  session (no `ccd` again over no `ccd`, same windows), and at most 2% where the A/A is within 1%. Each session ends
+  with a control rerun. A ratio is not read where its window's A/A is off by more than the band claimed.
+- **(b) Behaviour.** No check worse than with `ccd` alone or than without it where `ccd` alone was no worse: `ccd`'s
+  own landing, bullet and floor checks (`tests-gpu/ccd*.gpu.test.ts`); the heavy brick on a light one (exit speed at 20
+  and 30 m/s at most no `ccd`'s + 0.3 m/s, the `ccdInertOpenRows` U1 bound); the capsule pour's 99th percentile depth
+  (no deeper than `ccd` alone's); the Bridge, the Pyramid, the ragdoll pile and the flag pole by
+  `scripts/stick-default-gpu.ts`' verdict rule (not WORSE against no `ccd`) and their own tests.
+- **(c) Nothing fast, nothing changed.** In a scene where no body ever passes the `ccd` speed, the candidate computes
+  what no `ccd` computes, bit for bit (body records compared after the run, `clashFallback: 'serial'`).
+
+**Verdict: the criteria are not met; no default-flip PR.** The candidate measured is `ccd: true` with
+`ccdSkipQuiet` and `ccdCapsuleTouchingFirst` (`ccdInertOpenRows` fails `ccd`'s own checks, below; `ccdDynamic`
+stays out). It fails (a) on every large scene with something fast in it, and (b) on the heavy-on-light drop (and, one
+run, the ragdoll pile). (c) holds.
+
+**(a) Cost, per scene.** `ccd-default-sweep.ts cost arm=skip,capsule`, 5 runs interleaved (run outer, scenes inner),
+60 profiled steps a runner a window; three sessions under the lock (16:19-16:26, 16:26-16:36, 16:36-16:48 UTC), each
+closed by a control rerun (default three times: Pyramid A/A/A median 1.000, mean 1.001; Box Pile (4k) 1.000 / 1.002;
+basic page 1.056 / 1.004). Each cell is the median over the 5 runs of the run's ratio: median step, worst step, mean
+step, and the A/A's mean in brackets. The timestamps tick in ~0.066 ms steps on this device, so on scenes under ~1 ms
+a step the median and worst ratios move in whole ticks; the mean resolves better. Session A/A bands (largest |median
+over runs of A'/A - 1| over the session's scene-windows; median / worst / mean): small playground scenes 0.22 / 0.57
+/ 0.11 (a median of 15 other agents' node jobs running, not under the lock), large playground scenes 0.29 / 0.44 /
+0.14 (two small scenes, Plastic Beam and Starry Night; the large ones' A/A within 0.01), pages and the reference
+0.06 / 0.17 / 0.09 (jelly-pour). The last column reads each row against its own A/A (a fail where a ratio is over
+`max(2%, |A'/A - 1|)`); read against the session band instead, the large scenes still fail (Box Pile 32k, Ragdolls on
+Cloth, Brick Walls, Box Pile 4k, the 10,000-box pile, terrain, showcase-scale, compounds, ragdoll pile settled).
+
+| scene | active C/A: median, worst, mean (A/A mean) | settled C/A: median, worst, mean (A/A mean) | (a) |
+|---|---|---|---|
+| playground: Empty | 0.97, 1.08, 0.96 (0.95) | 0.67, 1.00, 0.96 (0.95) | FAIL |
+| playground: Ground | 1.06, 1.17, 1.05 (1.02) | 1.00, 0.97, 1.03 (1.03) | FAIL |
+| playground: Dynamic Friction | 1.17, 1.00, 1.12 (1.06) | 1.05, 1.17, 1.09 (1.04) | pass |
+| playground: Static Friction | 1.05, 1.00, 1.07 (1.04) | 1.00, 1.00, 1.03 (0.96) | FAIL |
+| playground: Pyramid | 1.00, 1.00, 1.01 (0.97) | 1.00, 1.12, 1.01 (1.08) | pass |
+| playground: Rope | 1.00, 1.20, 1.08 (1.01) | 1.00, 0.82, 0.97 (0.97) | FAIL |
+| playground: Heavy Rope | 1.09, 1.05, 1.04 (0.98) | 1.00, 1.00, 0.95 (0.95) | FAIL |
+| playground: Spring | 1.00, 1.00, 1.03 (1.03) | 1.00, 1.00, 1.03 (0.99) | FAIL |
+| playground: Spring Ratio | 1.00, 1.17, 1.06 (1.00) | 1.05, 1.00, 1.05 (1.05) | FAIL |
+| playground: Stack | 1.10, 1.05, 1.07 (1.08) | 1.00, 1.00, 1.07 (1.11) | FAIL |
+| playground: Stack Ratio | 0.96, 1.03, 1.00 (0.98) | 1.00, 0.96, 1.02 (1.02) | FAIL |
+| playground: Soft Body | 1.12, 0.98, 1.12 (1.00) | 0.92, 1.00, 0.92 (1.00) | FAIL |
+| playground: Bridge | 1.06, 0.98, 1.08 (1.01) | 1.07, 1.49, 1.05 (1.01) | FAIL |
+| playground: Breakable | 0.91, 1.03, 0.95 (0.93) | 0.94, 1.06, 0.98 (1.03) | pass |
+| playground: Breakable Wall (600) | 1.05, 0.97, 1.02 (0.99) | 1.00, 1.00, 1.03 (0.98) | FAIL |
+| playground: Brick Ring (28k) | 1.02, 1.08, 1.04 (0.99) | 1.03, 1.06, 1.05 (1.01) | FAIL |
+| playground: Brick Ring (110k) | 1.05, 1.07, 1.04 (1.00) | 1.07, 0.57, 1.05 (0.99) | FAIL |
+| playground: Brick Walls (27k) | 1.19, 1.17, 1.17 (1.00) | 1.06, 1.09, 1.08 (1.00) | FAIL |
+| playground: Ragdolls on Cloth (24k) | 1.26, 1.27, 1.27 (1.00) | 1.38, 1.36, 1.26 (1.00) | FAIL |
+| playground: Flag in the Wind (1.5k) | 1.00, 1.00, 1.01 (1.00) | 1.00, 1.00, 1.03 (1.00) | FAIL |
+| playground: Wall Smash (2k) | 1.00, 1.02, 1.01 (1.01) | 1.03, 1.03, 1.03 (1.00) | FAIL |
+| playground: Chain Mail (1.6k) | 1.10, 1.12, 1.11 (1.01) | 1.00, 1.00, 1.03 (1.00) | FAIL |
+| playground: Heavy Pendulum | 1.00, 1.00, 1.07 (1.01) | 1.12, 1.09, 1.11 (1.01) | FAIL |
+| playground: Box Pile (4k) | 1.24, 1.23, 1.23 (1.00) | 1.13, 1.17, 1.14 (1.01) | FAIL |
+| playground: Box Pile (32k) | 1.29, 1.22, 1.23 (1.00) | 1.00, 0.98, 0.99 (1.00) | FAIL |
+| playground: Jointed Drop (34k) | 1.09, 0.69, 1.04 (0.99) | 1.01, 0.90, 1.01 (1.02) | FAIL |
+| playground: Box Columns (100k) | 1.01, 1.01, 1.01 (1.01) | 1.01, 2.34, 1.02 (1.00) | FAIL |
+| playground: Plastic Beam | 1.00, 1.00, 1.02 (1.00) | 1.15, 1.04, 1.09 (1.14) | FAIL |
+| playground: Starry Night (20k) | 1.12, 1.00, 1.09 (1.11) | 1.00, 1.12, 1.07 (1.00) | FAIL |
+| playground: Mona Lisa Tower (50k) | 1.15, 1.14, 1.12 (1.00) | 1.06, 1.06, 1.06 (1.00) | FAIL |
+| pages: basic | 1.06, 1.00, 1.03 (1.00) | 1.00, 1.00, 0.98 (1.00) | FAIL |
+| pages: compounds | 1.09, 1.25, 1.12 (1.00) | 0.97, 0.95, 0.96 (1.00) | FAIL |
+| pages: terrain | 1.09, 1.14, 1.10 (1.00) | 1.16, 1.24, 1.18 (1.00) | FAIL |
+| pages: kinematic-meshes | 1.00, 1.00, 1.02 (1.00) | 1.00, 1.00, 1.01 (1.00) | pass |
+| pages: showcase-scale | 1.27, 1.23, 1.26 (1.00) | 1.00, 1.00, 0.99 (1.00) | FAIL |
+| pages: showcase-mass-ratio | 1.01, 1.03, 1.00 (1.00) | 1.00, 1.00, 1.00 (1.00) | FAIL |
+| pages: ragdoll-pile | 1.05, 1.00, 1.02 (1.00) | 1.10, 1.10, 1.10 (1.00) | FAIL |
+| pages: ragdoll-cloth | 1.02, 0.99, 1.01 (1.03) | 0.99, 1.00, 0.99 (1.00) | pass |
+| pages: cloth-pile | 1.04, 0.98, 1.06 (1.00) | 1.00, 1.02, 1.05 (1.05) | FAIL |
+| pages: jelly-pour | 0.96, 1.15, 0.85 (0.92) | 1.00, 1.02, 1.00 (1.00) | FAIL |
+| pages: cape-crowd | 1.04, 1.04, 1.02 (1.00) | 1.00, 1.02, 1.01 (0.93) | FAIL |
+| pages: garment-crowd | 1.03, 1.02, 1.04 (1.08) | 1.00, 1.00, 1.01 (1.00) | pass |
+| pages: flag-field | 1.00, 1.03, 1.01 (1.00) | 1.00, 1.00, 1.01 (1.00) | FAIL |
+| pages: tablecloth | 1.00, 1.01, 1.00 (1.00) | 1.00, 1.00, 1.00 (1.00) | pass |
+| pages: flag-pole | 1.00, 1.04, 1.01 (1.00) | 1.01, 1.01, 0.98 (0.97) | FAIL |
+| pages: particle-sheet | 1.04, 1.04, 1.01 (1.00) | 1.00, 1.00, 1.02 (1.00) | FAIL |
+| pages: cooked-props | 1.02, 1.10, 1.04 (1.00) | 0.84, 0.97, 0.88 (0.98) | FAIL |
+| reference: box pile 10,000 | 1.19, 1.15, 1.13 (1.00) | 1.16, 1.11, 1.14 (1.00) | FAIL |
+
+The clear fails (A/A within 1%): Ragdolls on Cloth +26% active and settled; Box Pile (32k) and (4k), showcase-scale
++23-27% active; Brick Walls +17%; the 10,000-box pile and terrain +10-18% in both windows; Mona Lisa Tower +12%;
+compounds +12% active; Chain Mail +11% active; Heavy Pendulum +11% settled; the ragdoll pile +10% settled.
+
+**Where the cost goes when nothing is fast: nowhere measurable.** `ccd-quiet-cost.ts phases` (one run, box pile,
+terrain, ragdoll pile; indicative only, its own A/A moved 1.00-1.33): in the collision phase A0 (the variants
+compiled, the threshold 0) and B0 (`ccd` at the same state, its threshold set to 0 at the window) are within one
+timestamp tick of no `ccd` in all 6 scene-windows, `ccd` itself 0-4 ticks over; the cost is the work `ccd` does while a body is
+fast (the swept cell walk, pads against fixed bodies, more manifolds, the turn check). What a step without a fast body
+pays is the gate itself, and it shows nowhere: with `ccdSkipQuiet` the quiet windows are within their A/A
+(showcase-scale settled 0.99 mean, compounds settled 0.96, kinematic-meshes page 1.02/1.01, the cloth and flag pages
+1.00-1.02). The ragdoll pile's settled +10% has the gate off throughout (census to 660: last CCD step 147); it is the
+state the fast phase left: at 600-660 the candidate's pile colours into 6 colours against 5 (2,470 manifolds against
+2,429), one more solve dispatch an iteration.
+
+**Why the gate does not reach the large scenes.** `census` (600 steps, the candidate): the steps that ran CCD's
+kernels. Nothing fast ever (bit for bit, (c)): Empty, Spring, Stack Ratio, Box Columns (100k), Plastic Beam, the
+kinematic-meshes, mass-ratio, cloth-pile, jelly-pour, flag-field, tablecloth, flag-pole and particle-sheet pages. Fast
+only while falling (first CCD step ~30, when free fall passes 4.8 m/s at 1/60): Ground 19, Pyramid 40, Stack 32,
+Breakable 61, basic 133, compounds 125, showcase-scale 132, ragdoll pile 105, cooked-props 182. Fast throughout: Brick
+Ring, Brick Walls, Wall Smash, Breakable Wall and Dynamic Friction (600 of 600, from step 1), Box Pile (4k) 411, (32k)
+509, terrain 574, the 10,000-box pile 573, Ragdolls on Cloth 572, cape- and garment-crowd 599. `ccd-quiet-cost.ts fast`
+names who marks: in the box piles a box tumbling off the pile (10.5 m/s at step 901), on terrain a body that fell off
+the edge and keeps falling (y -2.5, 4.7 m/s), in the kinematic meshes the moving fixed body itself (a fixed body that
+moves at all marks: its surface speed at a body is unbounded by the body's own speed). A per-step gate cannot help
+there; what would is per-body: not padding or walking for bodies that are slow, which `ccd` already does
+(`ccdMoverTo` is false for a slow body, its pad 0), so the remaining cost is the fast bodies' own work.
+
+**(b) Behaviour.** `tests-gpu/ccd*.gpu.test.ts` with the candidate's options added to every World (a scratch preload,
+the test's own options winning): 51 of 53 pass; the two failures are ccdCapsuleTouchingFirst T1's control arm (`ccd`
+alone, now with the rule too: 1.74 and 1.77 cm against its own floor of 1.9), the candidate's own 1.74 / 1.77 cm
+within the 1.85 cm bound. Heavy brick on a light one (ccd-inert-open-rows U1, same preload): **5.38 m/s at 30 m/s,
+against a bound of 2.00: fails** (`ccd` alone's figure; the gate is on throughout the drop). `scenes` (one run each):
+Pyramid SAME, flag-pole BETTER, Bridge DIFFERENT, Jointed Drop DIFFERENT, **ragdoll pile WORSE** (fastest body over
+the last step 0.196 m/s against 0.074, KE 0.27 J against 0.05).
+
+**`ccdInertOpenRows` does not hold `ccd`'s checks.** With it added (the same preload, `ccdSkipQuiet` and
+`ccdCapsuleTouchingFirst` beside it): 12 of 53 fail, 10 of them `ccd`'s own: bullets at 50-200 m/s through a
+hilly heightfield (every box and hull, centre 78-310 m under the ground), a 200 m/s sphere leaving a static mesh
+wall at 1.24 m/s, boxes at 10 m/s crossing a fixed box wall, a compound at 100 m/s never stopped by one, the compounds page's legs 0.16 m into its terrain, the 2 cm wall's 200 m/s sphere leaving
+at 1.65 m/s, tilted bullets, the head-on box at 40 m/s, ccd events. With it alone (no other option) the head-on and
+the compounds checks fail as well, so it is the option, not the combination. It stays out of the candidate; the
+heavy-on-light fix needs a rule that keeps a padded open row's stiffness when the row can close this step.
+
+**`ccdDynamic`: stays out.** Not timed under the lock (FINDINGS 2026-12-06: +30-47% on the ragdoll pile). `scenes`
+with it added: Pyramid DIFFERENT (SAME without it: at half the speed the gate marks the settling pyramid), Bridge
+DIFFERENT (KE 73 J against 95), ragdoll pile DIFFERENT, flag-pole BETTER. The Bridge regression is not traced.
+
+**What would be needed.** For (a): cheaper work per fast body (an exact plane-distance early-out in `ccdTriPad`
+before `ccdTriReach`; no swept cell walk when the grid holds no small fixed body; a per-thread split between plain and
+CCD work), each opt-in and measured as here, and the steady fast bodies of the large scenes (tumbling boxes, bodies
+falling out of the world) would still pay for their sweeps. For (b): a heavy-on-light fix that holds `ccd`'s bullet
+checks, and the ragdoll pile's verdict over 5 runs.
+
 ## 2026-12-11 — Every World defaults to skipRigidPrimal: same results to the bit; a particle World whose rigid bodies have no mass encodes 120 dispatches fewer a step (STE-3690)
 
 Source: branch `ste-3690-default-skip-rigid-primal`, stacked on `ste-3690-default-direct-dual` (`main` at `e89d1455`).
