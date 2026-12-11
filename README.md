@@ -111,7 +111,8 @@ Those studies are proposals; the gallery lists implemented demos only.
 - [API and editable architecture/map](docs/API.md), [static queries](docs/QUERIES.md),
  [experimental SDF API](docs/SDF_WORLD.md), [SDF baking](docs/SDF_BAKING.md).
 - [0.4 release/migration notes](docs/RELEASE_0.4.md), [measured findings](docs/FINDINGS.md),
- [plan/status](docs/PLAN.md), [Rapier comparison](docs/COMPARISON.md).
+ [plan/status](docs/PLAN.md), [Rapier comparison](docs/COMPARISON.md),
+ [feature coverage against Rapier](docs/COVERAGE.md).
 - [Setup troubleshooting](docs/USER_GUIDE.md#troubleshooting-and-updates) and
  [onboarding acceptance/tasks](docs/ONBOARDING.md).
 
