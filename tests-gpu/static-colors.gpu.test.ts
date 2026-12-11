@@ -27,7 +27,10 @@ function build(device: GPUDevice, c: BenchCase, options: GpuSolverOptions = {}):
   ref.iterations = c.iterations;
   const particles = ref.bodies.filter((b) => b.particle).length;
   const n = ref.bodies.length;
-  return new GpuSolver3D(device, ref, { maxParticles: particles, capacity: { pairs: 16 * n, manifolds: 8 * n, contacts: 32 * n, colors: 24 }, ...options });
+  // clashFallback: 'serial': these are exact-equality tests, and with the default 'parallel' two DEFAULT solvers on the
+  // draped sheet differ in 4 of 18 runs on a busy GPU, from the steps its contacts arrive (frozen against frozen the
+  // same; 'serial' 0 of 54. M4 Max, 2026-12-11; docs/FINDINGS.md 2026-12-09). tests-gpu/direct-primal.gpu.test.ts pins it too
+  return new GpuSolver3D(device, ref, { clashFallback: 'serial', maxParticles: particles, capacity: { pairs: 16 * n, manifolds: 8 * n, contacts: 32 * n, colors: 24 }, ...options });
 }
 
 /** Step every solver `steps` times; every 10 steps each reads its counters and adapts (the World's pattern). */
