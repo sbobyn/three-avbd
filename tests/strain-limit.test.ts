@@ -209,7 +209,7 @@ test('without a strain limit, Worlds and solvers with distance elements make, wr
   const fingerprints = async (o: object, guard: object = {}) => ({
     worldAdaptive: sha((await worldScenario({ ...INDIRECT, ...o, ...guard })).join('\n')),
     worldHinge: sha((await worldScenario({ joints: { alpha: 0.95 }, ...INDIRECT, ...o, ...guard }, {}, true)).join('\n')),
-    worldDirect: sha((await worldScenario({ dispatch: { directPrimal: true, skipRigidPrimal: true }, ...o, ...guard })).join('\n')),
+    worldDirect: sha((await worldScenario({ dispatch: { directPrimal: true, directDual: false, skipRigidPrimal: true }, ...o, ...guard })).join('\n')),
     solverParticles: sha(solverScenario(false, o).join('\n')),
     solverRigid: sha(solverScenario(true, o).join('\n')),
   });
@@ -285,7 +285,7 @@ async function firstUse(extra: Partial<WorldOptions>) {
 
 test('a World compiles the strain-limit modules only at its first limited element, and keeps them through a hinge', async () => {
   // With OPT_OUT the module texts this test asserted before 2026-12-04 (STE-3702, above); by default their guarded variants
-  for (const optOut of [true, false]) for (const extra of [{}, { dispatch: { directPrimal: true } }, { joints: { alpha: 0.95 } }] as Partial<WorldOptions>[]) {
+  for (const optOut of [true, false]) for (const extra of [{}, { dispatch: { directPrimal: true, directDual: false } }, { joints: { alpha: 0.95 } }] as Partial<WorldOptions>[]) {
     const guard = (code: string) => (optOut ? code : stabilityWGSL(code, { updateGuard: true }));
     const { before, first, after, limited } = await firstUse(optOut ? { ...extra, ...OPT_OUT } : extra);
     assert.equal(limited.strainLimit, 0.02);

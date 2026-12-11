@@ -674,26 +674,26 @@ test('STE-3690: dispatch options off are their absence; directPrimal before a re
     for (const dispatch of [{ directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await rigidWorld({ ...storage, dispatch }), log);
     // A rigid World: skipRigidPrimal changes nothing
     assert.deepEqual(await rigidWorld({ ...storage, dispatch: { directPrimal: false, skipRigidPrimal: true } }), log);
-    const on = await rigidWorld({ ...storage, dispatch: { directPrimal: true } });
+    const on = await rigidWorld({ ...storage, dispatch: { directPrimal: true, directDual: false } });
     assert.equal(on.filter(direct).length, 2, 'one direct module and pipeline');
     assert.deepEqual(counters(on.filter((l) => !direct(l)), 204 - 12), log);
-    assert.deepEqual(await rigidWorld(storage), on, 'directPrimal is the default (2026-12-11)');
+    assert.deepEqual(await rigidWorld({ ...storage, dispatch: { directDual: false } }), on, 'directPrimal is the default (2026-12-11)');
   }
   const log = await particleWorld(undefined, INDIRECT);
   for (const dispatch of [{ directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await particleWorld(undefined, { dispatch }), log);
-  const on = await particleWorld(undefined, { dispatch: { directPrimal: true } });
+  const on = await particleWorld(undefined, { dispatch: { directPrimal: true, directDual: false } });
   assert.equal(on.filter(direct).length, 4, 'direct modules and pipelines for the rigid and particle primal');
   assert.deepEqual(counters(on.filter((l) => !direct(l)), 399 - 12), log);
-  assert.deepEqual(await particleWorld(), on, 'directPrimal is the default (2026-12-11)');
+  assert.deepEqual(await particleWorld(undefined, { dispatch: { directDual: false } }), on, 'directPrimal is the default (2026-12-11)');
 });
 
-test('STE-3690: dispatch.directDual (2026-12-04, opt-in without sleep): false is its absence, ignored without directPrimal, and on adds only the direct dual module and pipeline before a readback', async () => {
+test('STE-3690: dispatch.directDual (2026-12-04; default since 2026-12-11): ignored without directPrimal, on by default, and on adds only the direct dual module and pipeline before a readback', async () => {
   const dual = (l: string) => (l.startsWith('module ') && /fn dualDirect\(/.test(l)) || /^pipeline dualDirect /.test(l);
   const log = await rigidWorld(INDIRECT);
   assert.deepEqual(await rigidWorld({ dispatch: { directPrimal: false, directDual: true } }), log);
-  const direct = await rigidWorld({ dispatch: { directPrimal: true } });
-  assert.deepEqual(await rigidWorld({ dispatch: { directPrimal: true, directDual: false } }), direct);
+  const direct = await rigidWorld({ dispatch: { directPrimal: true, directDual: false } });
   const on = await rigidWorld({ dispatch: { directPrimal: true, directDual: true } });
+  for (const dispatch of [undefined, { directPrimal: true }]) assert.deepEqual(await rigidWorld(dispatch ? { dispatch } : {}), on, 'the direct dual is the default (2026-12-11)');
   assert.equal(on.filter(dual).length, 2, 'one direct dual module and pipeline');
   assert.deepEqual(on.filter((l) => !dual(l)), direct);
   await assert.rejects(World.create({ device: fakeDevice().device, maxBodies: 8, dispatch: { directDual: 1 } as Any }), /World.create: dispatch.directDual must be boolean/);

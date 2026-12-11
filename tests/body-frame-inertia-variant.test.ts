@@ -125,7 +125,7 @@ async function world(storage: number, extra: Partial<WorldOptions>) {
 const WORLDS: Record<string, [number, Partial<WorldOptions>]> = {
   'joints and capsule, 8 storage buffers': [8, {}],
   'joint tuning and native hull, fixed storage, 9 storage buffers': [9, { storage: FIXED, joints: { alpha: 0.9, loadPenalty: 1 } }],
-  'particles and direct primal, 8 storage buffers': [8, { maxParticles: 16, dispatch: { directPrimal: true } }],
+  'particles and direct primal, 8 storage buffers': [8, { maxParticles: 16, dispatch: { directPrimal: true, directDual: false } }], // directDual: false since 2026-12-11 (STE-3690: the pin is the indirect dual's)
 };
 
 /** A GpuSolver3D over a reference scene with a rigid distance element and a joint, stepped twice. */

@@ -210,7 +210,8 @@ test('a World with sleep: everything it did without is still done, in order; the
 
 test('a World with sleep (directPrimal by default since 2026-12-04): what the World without sleep and with directPrimal did, plus the sleep stage', async () => {
   for (const [guard, g] of GUARDS) {
-    const plain = await rigidWorld({ dispatch: { directPrimal: true }, ...g });
+    // directDual: false: the World without sleep's dual is indirect (its default until 2026-12-11, STE-3690)
+    const plain = await rigidWorld({ dispatch: { directPrimal: true, directDual: false }, ...g });
     const split = withoutSleep(await rigidWorld({ sleep: true, ...g }));
     // (With sleep, the direct primal brings the direct dual: its own module and pipeline, compiled only there;
     // 2026-12-04, the primal tail's pipeline, counted here as a third line, is removed: STE-3332)

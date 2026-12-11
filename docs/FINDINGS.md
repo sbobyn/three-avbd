@@ -2,6 +2,29 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-11 — Every World defaults to the direct dual too: same results to the bit, 49 to 53 indirect dispatches fewer where the primal alone left 4 to 30 (STE-3690)
+
+Source: branch `ste-3690-default-direct-dual`, stacked on `ste-3690-default-direct-primal` (`main` at `e89d1455`).
+Headless Dawn on the **M4 Max only**, under the GPU quiet lock, no other GPU process seen, but the desktop kept the GPU
+busy (device utilization samples 0 to 94% before, 60 to 83% after): absolute times read up to 10% above the entry below
+(control rerun of the first scene: host 0.579 against 0.529 ms at the start of this run); the variants are interleaved,
+so the ratios hold. Nothing here is a claim for the M1 or the GTX 1080.
+
+`WorldOptions.dispatch.directDual` now defaults to true (with `sleep` it already did); it is ignored without
+directPrimal, so `dispatch: { directPrimal: false }` still encodes the old default exactly. The way back for the dual
+alone: `dispatch: { directDual: false }`. Nothing refuses it, so no World combination throws because of it.
+
+Same script and method as the entry below (`--serial`, at least 451 steps a World, records compared word for word):
+
+| Scene | indirect: host ms/step | direct primal only: host | default (with the dual): host, step ms of indirect | indirect dispatches a frame | differing words |
+|---|---|---|---|---|---|
+| Showcase pile 1k | 0.529 | 0.244 | 0.215, 0.920 | 49 → 9 → 5 | 0 |
+| Showcase pile 10k | 0.587 | 0.263 | 0.229, 0.916 | 53 → 9 → 5 | 0 |
+| Ragdoll pile 1,000 | 1.275 | 0.427 | 0.343, 0.899 | 115 → 15 → 5 | 0 |
+| Cape crowd 256 | 3.704 | 1.485 | 1.404, 0.952 | 550 → 30 → 10 | 0 |
+| Cloth pile 8 sheets | 2.686 | 0.640 | 0.566, 0.586 | 255 → 15 → 5 | 0 |
+| Ragdolls on cloth 50 | 7.326 | 1.568 | 1.300, 0.832 | 695 → 35 → 5 | 0 |
+
 ## 2026-12-11 — Every World defaults to the direct primal: same results to the bit, host encode 0.23 to 0.59 ms a step where the indirect encoding took 0.52 to 6.7 (STE-3690)
 
 Source: branch `ste-3690-default-direct-primal` from `main` at `e89d1455`. Headless Dawn on the **M4 Max only**, under the
