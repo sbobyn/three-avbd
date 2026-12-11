@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Triangle self-contact · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Triangle self-contact</h1>
+      <p>Stacks of three square cloth sheets, 8 mm apart and each turned 18° from the one below, fall onto spheres on
+      the ground and fold over them for 2 s. The spheres then turn once over 2 s and hold for 2 s. Choose how the
+      cloth meets itself: <b>off</b> (a cloth's default: the sheets pass through each other), <b>triangles and
+      edges</b> (<code>addCloth({ selfContact: 'triangles' })</code>: contact rows that hold each vertex off the
+      triangles near it and each edge off the edges near it, 4 mm apart), or the same with the <b>'directional'
+      pad</b>, which also finds pairs that close because one side stops dead, such as a hem landing on the
+      ground.</p>
+      <div class="row" id="presets" role="group" aria-label="Stacks"></div>
+      <div class="row" id="modes" role="group" aria-label="Self-contact"></div>
+      <div class="row" id="rates" role="group" aria-label="Step rate"></div>
+      <div class="row"><button type="button" id="again" disabled>Run again</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption"><b>Known limits:</b> folds still cross, and runs repeat exactly only with
+      <code>clashFallback: 'serial'</code>.</p>
+      <p class="caption">Each sheet is a 1.1 m, 31 × 31 particle <code>World.addCloth</code> (2 mm particles);
+      the spheres are fixed bodies turned by <code>Body.moveTo</code>. One stack at 300 Hz is the scene the
+      self-contact work was measured on (docs/SELF_CONTACT_DESIGN.md). The 'directional' pad is a solver setting,
+      <code>world.solver.meshPad</code> from <code>three-avbd/advanced</code>, set before the first cloth turns
+      self-contact on. Once a second the page reads the cloth back and counts the first stack's edges that pass
+      through a triangle, on the CPU. Measured headless on an M4 Max with other work on the GPU
+      (scripts/self-contact-page.ts), one stack at 2 s: off about 4,600 edges through triangles; triangles and edges
+      194 at 300 Hz, 571 at 120 Hz; with the pad 18 at 300 Hz and 36 at 120 Hz, 48 and 75 by 6 s, after the
+      turn. A frame of one stack with self-contact took 50 to 60 ms there at 300 Hz and 20 to
+      26 ms at 120 Hz (8 to 18 ms with it off), so the page starts on one stack at 120 Hz and may run slower than
+      real time: the status line shows the speed. Not measured on an M1 or GTX 1080. Four stacks is the most: with
+      self-contact, nine are refused (a contact buffer over 128 MiB).</p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/self-contact.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./self-contact.ts"></script>
+  </body>
+</html>

@@ -7,11 +7,11 @@
 // the GPU's utilisation before each row is recorded (ioreg, macOS). Nothing here is a claim for the M1 or GTX 1080.
 //
 // Run: node --experimental-transform-types --import ./scripts/use-source.ts --no-warnings scripts/self-contact-page.ts
-//      [1,4,9,16] [--modes off,triangles,directional] [--seconds 6] [--serial] [--json <file>]
+//      [1,4,9,16] [--modes off,triangles,directional] [--seconds 6] [--rate hz300|hz120] [--serial] [--json <file>]
 import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { World } from 'three-avbd';
-import { buildSelfContact, crossings, DURATION, type Mode, MODES, turnSpheres, worldOptions } from '../examples/self-contact-scene.ts';
+import { buildSelfContact, crossings, DURATION, type Mode, MODES, type Rate, RATES, turnSpheres, worldOptions } from '../examples/self-contact-scene.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
 if (!device) {
@@ -33,6 +33,9 @@ const SECONDS = Number(take('--seconds') ?? DURATION);
 const modes = (take('--modes') ?? MODES.join(',')).split(',') as Mode[];
 for (const m of modes) if (!MODES.includes(m)) throw new Error(`--modes: ${MODES.join(', ')}, not ${m}`);
 const SERIAL = flag('--serial');
+const rate = (take('--rate') ?? 'hz300') as Rate;
+if (!(rate in RATES)) throw new Error(`--rate: ${Object.keys(RATES).join(', ')}, not ${rate}`);
+const vary = SERIAL ? { clashFallback: 'serial' as const } : {};
 const counts = (args[0] ?? '1,4').split(',').map(Number);
 const info = gpu.adapterInfo;
 const adapter = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown';
@@ -54,7 +57,7 @@ const rows = [];
 for (const N of counts) {
   for (const mode of modes) {
     const busyBefore = gpuBusy();
-    const world = await World.create({ device: gpu, ...worldOptions(N, SERIAL ? { clashFallback: 'serial' } : {}) });
+    const world = await World.create({ device: gpu, ...worldOptions(N, rate, vary) });
     const scene = buildSelfContact(world, N, mode);
     world.maxSubsteps = Math.round(1 / 60 / world.dt);
     const frameMs: number[] = [], countMs: number[] = [];

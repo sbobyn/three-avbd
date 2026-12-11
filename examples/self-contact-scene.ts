@@ -23,6 +23,13 @@
 // for bit only with clashFallback 'serial' (the World's default 'parallel' solves a colour clash in a race; the rows
 // need more colours than the cap leaves).
 //
+// This page's own runs (scripts/self-contact-page.ts, 2026-12-10, M4 Max with other work keeping the GPU 70 to 97%
+// busy; docs/measurements/self-contact-page-2026-12-10.json), one stack, edges through triangles at 2 s and 6 s and
+// the median frame: 300 Hz off 4,593 and 6,281 (18 ms), on 194 and 194 (51 to 53 ms), 'directional' 18 and 48 (57 to
+// 58 ms); 120 Hz with 10 iterations off 4,711 and 5,193 (8 ms), on 571 and 577 (20 ms), 'directional' 36 and 75
+// (26 ms). Four stacks at 300 Hz: the worst stack 210 (on) and 52 ('directional') at 2 s, 88 to 89 ms a frame. Nine
+// stacks with self-contact are refused at setSelfContact: a contacts buffer of 141 MB over the 128 MiB binding.
+//
 // `crossings` counts the edges through triangles of a stack's three sheets, each against itself and the others, from
 // the last readback: the measurements' count (examples/nedo-twist-scene.ts countCrossings on the stack), found through
 // a spatial hash so a page can take it every second.
@@ -41,8 +48,18 @@ export const LAYER = { count: 3, turn: (18 * Math.PI) / 180, gap: 0.008, drop: 0
 export const PARTICLES_PER_STACK = LAYER.count * SHEET_PARTICLES;
 /** The self-contact thickness τ (m): a vertex keeps half of each set's, τ in all, from a triangle. */
 export const SELF_THICKNESS = 0.004;
-/** The World's step and iterations, and the margins (a particle rests this fraction of its radius into what it touches). */
+/** The measured scene's step and iterations, and the margins (a particle rests this fraction of its radius into what it touches). */
 export const WORLD = { dt: NEDO_WORLD.dt, iterations: NEDO_WORLD.iterations, particleMarginFraction: 0.1, particlePairMarginFraction: 0.1 } as const;
+/**
+ * The step rates the page offers: 'hz300' is the measured scene (WORLD); 'hz120' takes 2 steps a 60 Hz frame against
+ * 5, with 10 iterations, for older GPUs. At 120 Hz the rows without the pad let about three times as many edges
+ * through (scripts/self-contact-page.ts; the page's caption has the counts).
+ */
+export const RATES = {
+  hz120: { label: '120 Hz', dt: 1 / 120, iterations: 10 },
+  hz300: { label: '300 Hz (as measured)', dt: WORLD.dt, iterations: WORLD.iterations },
+} as const;
+export type Rate = keyof typeof RATES;
 /** Stacks stand this far apart (m): a sheet's half diagonal is 0.78 m. */
 export const SPACING = 1.8;
 
@@ -54,12 +71,14 @@ export const MODE_LABELS: Record<Mode, string> = {
   directional: "Triangles and edges, pad 'directional'",
 };
 /**
- * The stack counts the page offers, and where it starts. Not measured on the M1 or GTX 1080: on the M4 Max see
- * scripts/self-contact-page.ts and the page's caption.
+ * The stack counts the page offers, and where it starts. Four is the most: with self-contact on, nine stacks (26K
+ * particles at this storage) are refused, a contact buffer over the 128 MiB binding that mesh contact asserts. Not
+ * measured on the M1 or GTX 1080: on the M4 Max see scripts/self-contact-page.ts and the page's caption.
  */
-export const COUNTS = [1, 4, 9, 16] as const;
-export const START = 4;
+export const COUNTS = [1, 2, 4] as const;
+export const START = 1;
 export const START_MODE: Mode = 'directional';
+export const START_RATE: Rate = 'hz120';
 
 export interface StackLayout { count: number; columns: number; rows: number }
 /** A near-square grid for `count` stacks, centred on the origin. */
@@ -82,15 +101,17 @@ export function sheetMatrix(centre: Vec3, j: number): THREE.Matrix4 {
     .multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
 }
 
-/** Options a test or script may add (the page passes none): `clashFallback: 'serial'` for runs that repeat bit for bit. */
-export interface Variation { clashFallback?: 'serial' | 'parallel' }
+/** Options a test or script may add (the page passes none): `clashFallback: 'serial'` for runs that repeat bit for bit; the step and iterations. */
+export interface Variation { clashFallback?: 'serial' | 'parallel'; dt?: number; iterations?: number }
 
-/** World options for `count` stacks. */
-export function worldOptions(count: number, vary: Variation = {}) {
+/** World options for `count` stacks at `rate` (default 'hz300', the measured scene). */
+export function worldOptions(count: number, rate: Rate = 'hz300', vary: Variation = {}) {
   return {
     maxBodies: count + 1,
     maxParticles: count * PARTICLES_PER_STACK,
     ...WORLD,
+    dt: RATES[rate].dt,
+    iterations: RATES[rate].iterations,
     ...vary,
     // Stacked layers: a particle touches several of the layer above and below, more than adaptive storage's start
     storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 8, contacts: 16 } },
@@ -157,24 +178,28 @@ export const phaseAt = (t: number): 'settling' | 'turning' | 'holding' | 'done' 
  */
 export function crossings(scene: SelfContactScene, k: number): number {
   const sheets = scene.stacks[k];
-  const p: number[] = [], edges: number[] = [], triangles: number[] = [];
-  let n = 0;
+  const sum = (f: (c: Cloth) => number) => sheets.reduce((a, c) => a + f(c), 0);
+  const p = new Float64Array(sum((c) => c.set.positions.length));
+  const edges = new Uint32Array(sum((c) => c.topology.edges.length));
+  const triangles = new Uint32Array(sum((c) => c.topology.triangles.length));
+  let n = 0, pe = 0, ee = 0, te = 0;
   for (const c of sheets) {
-    for (const x of c.set.positions) p.push(x);
-    for (const e of c.topology.edges) edges.push(n + e);
-    for (const t of c.topology.triangles) triangles.push(n + t);
+    p.set(c.set.positions, pe);
+    pe += c.set.positions.length;
+    for (const e of c.topology.edges) edges[ee++] = n + e;
+    for (const t of c.topology.triangles) triangles[te++] = n + t;
     n += c.set.count;
   }
   return countCrossingsHashed(p, edges, triangles);
 }
 
-/** Past this many cells a triangle's box is not hashed: it is tested against every edge. */
+/** Past this many cells a box is not hashed: its triangle is tested against every edge, or its edge against every triangle. */
 const CELL_CAP = 512;
 
 /**
  * examples/nedo-twist-scene.ts countCrossings (the same pairs, the same test, the same count), with the triangles
- * hashed into cells of twice the mean edge so each edge tests only the triangles near it. -1 if a coordinate is not
- * finite. Positions x, y, z each; edges two particles each; triangles three each.
+ * hashed into cells of the mean edge's length so each edge tests only the triangles near it. -1 if a coordinate is
+ * not finite. Positions x, y, z each; edges two particles each; triangles three each.
  */
 export function countCrossingsHashed(p: ArrayLike<number>, edges: ArrayLike<number>, triangles: ArrayLike<number>): number {
   for (let i = 0; i < p.length; i++) if (!Number.isFinite(p[i])) return -1;
@@ -185,50 +210,62 @@ export function countCrossingsHashed(p: ArrayLike<number>, edges: ArrayLike<numb
     const a = 3 * edges[e], b = 3 * edges[e + 1];
     length += Math.hypot(p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2]);
   }
-  const h = Math.max((2 * length) / (edges.length / 2), 1e-6);
+  const inv = 1 / Math.max(length / (edges.length / 2), 1e-6);
   const box = new Float64Array(6 * T);
+  const range = new Int32Array(6 * T);
   for (let t = 0; t < T; t++) {
     for (let c = 0; c < 3; c++) {
-      const [a, b, d] = [p[3 * triangles[3 * t] + c], p[3 * triangles[3 * t + 1] + c], p[3 * triangles[3 * t + 2] + c]];
+      const a = p[3 * triangles[3 * t] + c], b = p[3 * triangles[3 * t + 1] + c], d = p[3 * triangles[3 * t + 2] + c];
       box[6 * t + c] = Math.min(a, b, d);
       box[6 * t + 3 + c] = Math.max(a, b, d);
+      range[6 * t + c] = Math.floor(box[6 * t + c] * inv);
+      range[6 * t + 3 + c] = Math.floor(box[6 * t + 3 + c] * inv);
     }
   }
-  const cell = (x: number) => Math.floor(x / h);
-  const key = (x: number, y: number, z: number) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) | 0;
-  const grid = new Map<number, number[]>();
+  const cells = (r: Int32Array, o: number) => (r[o + 3] - r[o] + 1) * (r[o + 4] - r[o + 1] + 1) * (r[o + 5] - r[o + 2] + 1);
+  // A hash table of buckets (collisions only add candidates: the test is exact), filled by a counting sort
+  let entries = 0;
+  for (let t = 0; t < T; t++) { const n = cells(range, 6 * t); if (n <= CELL_CAP) entries += n; }
+  let size = 1;
+  while (size < 2 * entries) size *= 2;
+  const mask = size - 1;
+  const bucket = (x: number, y: number, z: number) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & mask;
+  const start = new Int32Array(size + 1);
   const big: number[] = [];
-  for (let t = 0; t < T; t++) {
-    const o = 6 * t;
-    const [x0, y0, z0, x1, y1, z1] = [cell(box[o]), cell(box[o + 1]), cell(box[o + 2]), cell(box[o + 3]), cell(box[o + 4]), cell(box[o + 5])];
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > CELL_CAP) { big.push(t); continue; }
-    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) {
-      const k = key(x, y, z);
-      const list = grid.get(k);
-      if (list) list.push(t);
-      else grid.set(k, [t]);
-    }
+  for (let t = 0, o = 0; t < T; t++, o += 6) {
+    if (cells(range, o) > CELL_CAP) { big.push(t); continue; }
+    for (let x = range[o]; x <= range[o + 3]; x++) for (let y = range[o + 1]; y <= range[o + 4]; y++) for (let z = range[o + 2]; z <= range[o + 5]; z++) start[bucket(x, y, z) + 1]++;
+  }
+  for (let b = 0; b < size; b++) start[b + 1] += start[b];
+  const fill = start.slice(0, size);
+  const list = new Int32Array(entries);
+  for (let t = 0, o = 0; t < T; t++, o += 6) {
+    if (cells(range, o) > CELL_CAP) continue;
+    for (let x = range[o]; x <= range[o + 3]; x++) for (let y = range[o + 1]; y <= range[o + 4]; y++) for (let z = range[o + 2]; z <= range[o + 5]; z++) list[fill[bucket(x, y, z)]++] = t;
   }
   const seen = new Int32Array(T).fill(-1);
+  const edge = new Int32Array(6);
   let count = 0;
   for (let e = 0; e < edges.length; e += 2) {
     const i = edges[e], j = edges[e + 1];
-    const test = (t: number) => {
-      if (seen[t] === e) return;
-      seen[t] = e;
-      if (segmentCrossesTriangle(p, i, j, box, t, triangles)) count++;
-    };
-    const lo = [0, 1, 2].map((c) => cell(Math.min(p[3 * i + c], p[3 * j + c])));
-    const hi = [0, 1, 2].map((c) => cell(Math.max(p[3 * i + c], p[3 * j + c])));
-    if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > CELL_CAP) {
-      for (let t = 0; t < T; t++) test(t);
+    for (let c = 0; c < 3; c++) {
+      edge[c] = Math.floor(Math.min(p[3 * i + c], p[3 * j + c]) * inv);
+      edge[c + 3] = Math.floor(Math.max(p[3 * i + c], p[3 * j + c]) * inv);
+    }
+    if (cells(edge, 0) > CELL_CAP) {
+      for (let t = 0; t < T; t++) if (segmentCrossesTriangle(p, i, j, box, t, triangles)) count++;
       continue;
     }
-    for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) {
-      const list = grid.get(key(x, y, z));
-      if (list) for (const t of list) test(t);
+    for (let x = edge[0]; x <= edge[3]; x++) for (let y = edge[1]; y <= edge[4]; y++) for (let z = edge[2]; z <= edge[5]; z++) {
+      const b = bucket(x, y, z);
+      for (let k = start[b]; k < start[b + 1]; k++) {
+        const t = list[k];
+        if (seen[t] === e) continue;
+        seen[t] = e;
+        if (segmentCrossesTriangle(p, i, j, box, t, triangles)) count++;
+      }
     }
-    for (const t of big) test(t);
+    for (const t of big) if (seen[t] !== e && segmentCrossesTriangle(p, i, j, box, t, triangles)) count++;
   }
   return count;
 }

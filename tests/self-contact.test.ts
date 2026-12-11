@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
 import { countCrossings } from '../examples/nedo-twist-scene.ts';
-import { COUNTS, countCrossingsHashed, LAYER, layerHeight, MODES, PARTICLES_PER_STACK, phaseAt, SELF_THICKNESS, SHEET, sheetMatrix, SPACING, SPHERE, stackAt, stackLayout, START, START_MODE, WORLD, worldOptions } from '../examples/self-contact-scene.ts';
+import { COUNTS, countCrossingsHashed, LAYER, layerHeight, MODES, PARTICLES_PER_STACK, phaseAt, RATES, SELF_THICKNESS, SHEET, sheetMatrix, SPACING, SPHERE, stackAt, stackLayout, START, START_MODE, START_RATE, WORLD, worldOptions } from '../examples/self-contact-scene.ts';
 
 test('self-contact page: the counts and modes it offers, and the room each count gets', () => {
   assert.ok(COUNTS.includes(START));
@@ -19,7 +19,10 @@ test('self-contact page: the counts and modes it offers, and the room each count
     const layout = stackLayout(count);
     assert.ok(layout.columns * layout.rows >= count);
   }
-  assert.equal(worldOptions(1, { clashFallback: 'serial' }).clashFallback, 'serial');
+  assert.equal(worldOptions(1, 'hz300', { clashFallback: 'serial' }).clashFallback, 'serial');
+  assert.ok(START_RATE in RATES);
+  assert.deepEqual([worldOptions(1).dt, worldOptions(1).iterations], [1 / 300, 12]);
+  assert.deepEqual([worldOptions(1, 'hz120').dt, worldOptions(1, 'hz120').iterations], [1 / 120, 10]);
   // Neighbouring stacks never start over each other
   assert.ok(SPACING > SHEET.size * Math.SQRT2);
 });

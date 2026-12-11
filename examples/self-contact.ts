@@ -3,8 +3,8 @@
 // 'directional' pad. The scene is self-contact-scene.ts (its header has the measured limits); this file draws it and
 // handles the controls. Each sheet is a ClothMesh and the spheres and ground are BodyMeshes, drawn from the solver's
 // buffers. A count or mode button and Run again rebuild the World (the old one and its meshes are destroyed first).
-// Every second of wall time the cloth is read back and each stack's edges through triangles are counted on the CPU
-// (a spatial hash: a few milliseconds a stack); nothing else is read back.
+// Every second of wall time the cloth is read back and the first stack's edges through triangles are counted on the
+// CPU (a spatial hash: 10 to 30 ms on an M4 Max; every stack is the same scene); nothing else is read back.
 //
 // Not yet checked in a browser: no browser, screenshot or dev server may run on the development machine, so this page
 // is checked by typecheck, the build and headless Dawn only (its scene in tests-gpu/self-contact.gpu.test.ts and
@@ -16,12 +16,13 @@
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, ClothMesh, recommendedLimits, World } from 'three-avbd';
-import { buildSelfContact, COUNTS, crossings, DURATION, type Mode, MODE_LABELS, MODES, phaseAt, SELF_THICKNESS, type SelfContactScene, SHEET, SPACING, sphereAngleAt, START, START_MODE, turnSpheres, worldOptions } from './self-contact-scene.ts';
+import { buildSelfContact, COUNTS, crossings, DURATION, type Mode, MODE_LABELS, MODES, phaseAt, type Rate, RATES, SELF_THICKNESS, type SelfContactScene, SHEET, SPACING, sphereAngleAt, START, START_MODE, START_RATE, turnSpheres, worldOptions } from './self-contact-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
 const presetBox = document.getElementById('presets')!;
 const modeBox = document.getElementById('modes')!;
+const rateBox = document.getElementById('rates')!;
 const againButton = document.getElementById('again') as HTMLButtonElement;
 const startup = startExample(status);
 
@@ -33,12 +34,12 @@ const fmt = (n: number) => n.toLocaleString('en-US');
 interface Run {
   world: World;
   scene: SelfContactScene;
-  /** Steps a 60 Hz frame (five at dt 1/300): slower frames run the scene in slow motion. */
+  /** Steps a 60 Hz frame (five at 300 Hz, two at 120): slower frames run the scene in slow motion. */
   stepsPerFrame: number;
   meshes: THREE.Mesh[];
   materials: THREE.Material[];
-  /** The last count: simulated time it was read at, the sum over the stacks, the most in one stack, CPU ms. */
-  read: { t: number; total: number; most: number; ms: number } | null;
+  /** The last count of the first stack: simulated time it was read at, the edges through triangles (-1: not finite), CPU ms. */
+  read: { t: number; count: number; ms: number } | null;
   reading: boolean;
   lastRead: number;
   window: { start: number; frames: number; steps: number; cpu: number };
@@ -87,10 +88,10 @@ try {
     for (const material of run.materials) material.dispose();
   }
 
-  async function build(count: number, mode: Mode) {
+  async function build(count: number, mode: Mode, rate: Rate) {
     if (holder.run) teardown(holder.run);
     holder.run = null;
-    const world = await World.create({ renderer, ...worldOptions(count) });
+    const world = await World.create({ renderer, ...worldOptions(count, rate) });
     if (startup.stopped) { world.destroy(); return; }
     const stepsPerFrame = Math.round(1 / 60 / world.dt);
     world.maxSubsteps = stepsPerFrame;
@@ -113,9 +114,10 @@ try {
   }
 
   // One rebuild at a time: a request made while one runs replaces the waiting one
-  let wanted: { count: number; mode: Mode } | null = null;
+  let wanted: { count: number; mode: Mode; rate: Rate } | null = null;
   let current: number = START;
   let mode: Mode = START_MODE;
+  let rate: Rate = START_RATE;
   let rebuilding = false;
   async function drain() {
     rebuilding = true;
@@ -123,7 +125,7 @@ try {
       while (wanted !== null && !startup.stopped) {
         const next = wanted;
         wanted = null;
-        await build(next.count, next.mode);
+        await build(next.count, next.mode, next.rate);
       }
     } finally {
       rebuilding = false;
@@ -147,10 +149,20 @@ try {
     modeBox.append(button);
     return { mode: m, button };
   });
+  const rateButtons = (Object.keys(RATES) as Rate[]).map((r) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = RATES[r].label;
+    button.setAttribute('aria-pressed', 'false');
+    button.addEventListener('click', () => { rate = r; request(); });
+    rateBox.append(button);
+    return { rate: r, button };
+  });
   const request = () => {
-    wanted = { count: current, mode };
+    wanted = { count: current, mode, rate };
     for (const p of presetButtons) p.button.setAttribute('aria-pressed', String(p.count === current));
     for (const p of modeButtons) p.button.setAttribute('aria-pressed', String(p.mode === mode));
+    for (const p of rateButtons) p.button.setAttribute('aria-pressed', String(p.rate === rate));
     if (!rebuilding) startup.guard(drain());
   };
   againButton.addEventListener('click', request);
@@ -167,7 +179,7 @@ try {
       `Self-contact: ${run.scene.mode === 'off' ? 'off' : `${MODE_LABELS[run.scene.mode].toLowerCase()}, τ ${(1e3 * SELF_THICKNESS).toFixed(0)} mm`}; clashFallback '${world.solver.clashFallback}'`,
       `World:        ${(1 / world.dt).toFixed(0)} Hz, ${world.iterations} iterations`,
       `Time:         ${Math.min(t, DURATION).toFixed(1)} of ${DURATION} s, ${PHASE[phaseAt(t)]}; spheres at ${((sphereAngleAt(t) * 180) / Math.PI).toFixed(0)}°`,
-      `Crossings:    ${read ? read.total < 0 ? 'a position is not finite' : `${fmt(read.total)} edges through triangles at ${read.t.toFixed(1)} s (most in one stack ${fmt(read.most)}; counted in ${read.ms.toFixed(0)} ms)` : '…'}`,
+      `First stack:  ${read ? read.count < 0 ? 'a position is not finite' : `${fmt(read.count)} edges through triangles at ${read.t.toFixed(1)} s (counted in ${read.ms.toFixed(0)} ms)` : '…'}`,
       `Frame time:   ${shown.frameMs.toFixed(1)} ms (${(shown.frameMs > 0 ? 1000 / shown.frameMs : 0).toFixed(0)} fps), drawing included`,
       `Steps/s:      ${shown.stepsPerSecond.toFixed(0)} of ${(1 / world.dt).toFixed(0)}: simulation at ×${shown.speed.toFixed(2)} real time`,
       `update() CPU: ${shown.cpuMs.toFixed(2)} ms (encode and submit)`,
@@ -191,7 +203,7 @@ try {
       run.window.cpu += performance.now() - t;
       run.window.steps += run.world.stepCount - before;
       run.window.frames++;
-      // Every second: one readback, then each stack's crossings counted on the CPU
+      // Every second: one readback, then the first stack's crossings counted on the CPU
       if (!run.reading && now - run.lastRead >= 1000) {
         run.reading = true;
         run.lastRead = now;
@@ -200,9 +212,8 @@ try {
           run.reading = false;
           if (holder.run !== run) return;
           const c0 = performance.now();
-          const each = run.scene.stacks.map((_, k) => crossings(run.scene, k));
-          const ms = performance.now() - c0;
-          run.read = { t: at, total: each.some((c) => c < 0) ? -1 : each.reduce((a, b) => a + b, 0), most: Math.max(...each), ms };
+          const count = crossings(run.scene, 0);
+          run.read = { t: at, count, ms: performance.now() - c0 };
         }));
       }
       const elapsed = now - run.window.start;
