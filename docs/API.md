@@ -528,6 +528,14 @@ flowchart TD
   sleep and custom solve shaders. Without a rod every module, buffer and the encoding are as before (the rod code is
   added only by text rewrite and a separate module; the existing pins are unedited and pass). World side:
   `World.addRods` ([Cosserat rods](#cosserat-rods-2026-12-08-ste-3657)).
+  Beside it, not part of `World` or the package (2026-12-11, STE-3657, source: branch `ste-3657-strand-solver`, stacked on
+  `ste-3657-hair-viewer`): a standalone **per-strand Stable Cosserat Rods kernel** in [`src/hair/`](../src/hair/strand-solver.ts),
+  a bake-off prototype ([RODS_DESIGN §8.11](RODS_DESIGN.md)). `StrandSolver` owns its own six storage buffers and one
+  uniform (positions, velocities, orientations, rest quaternions, segment records, roots) and one pipeline
+  ([`strand-wgsl.ts`](../src/hair/strand-wgsl.ts)): one workgroup a strand, the strand in workgroup memory, K substeps × N
+  iterations in one dispatch a frame, the root driven by a head pose and collisions against analytic spheres and capsules.
+  Its frames and rests come from `chainRest` ([`ref/rod.ts`](../src/avbd3d/ref/rod.ts)); nothing in `src/lib` imports it,
+  and no existing module, buffer or encoding changes.
   The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
