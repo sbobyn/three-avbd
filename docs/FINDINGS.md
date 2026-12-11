@@ -2,6 +2,34 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-11 — Every World defaults to skipRigidPrimal: same results to the bit; a particle World whose rigid bodies have no mass encodes 120 dispatches fewer a step (STE-3690)
+
+Source: branch `ste-3690-default-skip-rigid-primal`, stacked on `ste-3690-default-direct-dual` (`main` at `e89d1455`).
+Headless Dawn on the **M4 Max only**, under the GPU quiet lock, in two runs. Both had the GPU loaded by work the lock
+does not see (another checkout's GPU test suite and the desktop; device utilization samples 41 to 99%), so GPU step
+times here are not comparable and are not used. Host encode times repeated between the runs within 4% and the first
+scene's control matched the entries below within 4% (0.514 and 0.533 ms against 0.518 and 0.529). Nothing here is a
+claim for the M1 or the GTX 1080.
+
+`WorldOptions.dispatch.skipRigidPrimal` now defaults to true: a World with particles whose rigid bodies all have no
+mass (any lifecycle state counts) encodes no rigid primal and no sparse tail, dispatches that launch nothing. The way
+back: `dispatch: { skipRigidPrimal: false }`. Nothing refuses it, so no World combination throws because of it.
+`tests/helpers/dispatch.ts` `INDIRECT` now also sets it false.
+
+Same script and method (`--serial`, at least 451 steps a World, records compared word for word): **0 differing words**
+in every variant on all six scenes. It applies only where no rigid body has mass:
+
+| Scene | direct primal and dual: host ms/step, dispatches a frame | default (with skipRigidPrimal) | differing words |
+|---|---|---|---|
+| Cloth pile 8 sheets (fixed bodies only) | 0.578 / 0.562, 293 | 0.405 / 0.388, 173 | 0 |
+| Ragdolls on cloth 50 (dynamic bodies) | 2.001 / 1.255, 734 | 2.294 / 1.255, 734 (no change) | 0 |
+| Cape crowd 256 (skeleton links have mass) | 1.486, 630 | 1.554, 630 (no change) | 0 |
+| Showcase piles, ragdoll pile (rigid only) | no change | no change | 0 |
+
+(Two runs where two numbers are given; the first run's last scene overlapped another GPU process, so its 2.001 and
+2.294 are not compared.) Against the indirect encoding the cloth pile's host time per step is now 0.39 to 0.41 ms
+where it was 2.51 to 2.89.
+
 ## 2026-12-11 — Every World defaults to the direct dual too: same results to the bit, 49 to 53 indirect dispatches fewer where the primal alone left 4 to 30 (STE-3690)
 
 Source: branch `ste-3690-default-direct-dual`, stacked on `ste-3690-default-direct-primal` (`main` at `e89d1455`).

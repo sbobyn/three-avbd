@@ -127,7 +127,7 @@ export interface WorldOptions {
    * Dispatch reductions (STE-3690). `directPrimal`: per-colour primal passes as direct dispatches sized from the
    * World's periodic counters readback, bit-identical to the indirect encoding; true by default (with `sleep` since
    * 2026-12-04, in every World since 2026-12-11), and `false` keeps the indirect encoding exactly; `skipRigidPrimal`
-   * (default false; absent, the World encodes exactly what it did): with
+   * (default true since 2026-12-11, `false` encodes what the World did before): with
    * particles, no rigid primal while no rigid body has mass. Measured only on an M4 Max (Dawn);
    * unmeasured on the M1 and GTX 1080. See GpuSolverOptions.directPrimal / skipRigidPrimal.
    * `directDual`: with directPrimal, the dual as a direct dispatch too; default true (with `sleep` since 2026-12-04,
@@ -2020,7 +2020,8 @@ export class World {
       // With the direct primal, the dual is direct too by default (with sleep since 2026-12-04, in every World since
       // 2026-12-11, STE-3690; bit-identical). `false` keeps the indirect dual; ignored without directPrimal
       directDual: options.dispatch?.directDual !== false,
-      ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
+      // On unless asked off (default since 2026-12-11, STE-3690; bit-identical: those dispatches launch nothing)
+      ...(options.dispatch?.skipRigidPrimal !== false ? { skipRigidPrimal: true } : {}),
       ...(options.dispatch?.staticColors ? { staticColors: true } : {}),
       ...(options.dispatch?.blockPrimal ? { blockPrimal: true } : {}),
       ...(options.dispatch?.greedyColors ? { greedyColors: true } : {}),

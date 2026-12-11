@@ -338,7 +338,7 @@ flowchart TD
   modules) and `GpuSolver3D.readCounters` also read the colours' dispatch arguments, from which
   later steps dispatch those variants directly; `skipRigidPrimal` leaves the rigid primal out of a
   particle solver none of whose rigid bodies has mass. Both are off by default on a `GpuSolver3D`, and off, nothing is
-  compiled, written, read or encoded differently; a World turns `directPrimal` on by default since 2026-12-11
+  compiled, written, read or encoded differently; a World turns both on by default since 2026-12-11
   ([Dispatch options](#dispatch-options-opt-in--2026-12-03-ste-3690)).
   Since STE-3336 (2026-12-03) hinges are `T_HINGE` records in
   the joint table, solved by a variant of the solve module (`solveWGSLFor(distance, true)`, the
@@ -1866,7 +1866,9 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). **Def
 owner's approval; source `main` at `e89d1455` plus branch `ste-3690-default-direct-primal`): every World defaults to
 `directPrimal: true`**, as a World with `sleep` has since 2026-12-04. The way back: `dispatch: { directPrimal: false }`
 keeps the indirect encoding exactly (host-log tests that pin it request it so, `tests/helpers/dispatch.ts`); a
-`GpuSolver3D` stays opt-in. Measured only on the M4 Max ([FINDINGS](FINDINGS.md) 2026-12-11). Results with them are
+`GpuSolver3D` stays opt-in. Measured only on the M4 Max ([FINDINGS](FINDINGS.md) 2026-12-11). **Since 2026-12-11 every
+World also defaults to `skipRigidPrimal: true`** (branch `ste-3690-default-skip-rigid-primal`, stacked on the two
+above); the way back is `dispatch: { skipRigidPrimal: false }`. Results with them are
 **bit-identical** to results without (`tests-gpu/direct-primal.gpu.test.ts`, and every case of
 `scripts/direct-primal-bench.ts`). They save host and Dawn work per step, not GPU work.
 
@@ -1886,7 +1888,8 @@ keeps the indirect encoding exactly (host-log tests that pin it request it so, `
 - **`skipRigidPrimal`** (D2): a particle solver whose rigid bodies all have no mass (any
   lifecycle state counts, so a disabled dynamic body keeps the rigid primal) encodes no rigid
   `primal` per colour and no sparse tail: those dispatches launch nothing. Known on the host
-  exactly; no readback. No effect in a rigid-only solver or once any rigid body has mass.
+  exactly; no readback. No effect in a rigid-only solver or once any rigid body has mass. On by default in a World
+  since 2026-12-11 (`false` turns it off); opt-in on a `GpuSolver3D`.
 - **`staticColors`, `greedyColors`, `blockPrimal`** (2026-12-10, STE-3288, source: branch `ste-3288-encode-cost` from
   `main` at `d93848bb`; all default `false`, with `directPrimal` and a particle region, refused with `sleep`): for a
   solver whose constraint graph cannot change from step to step. That holds while no rigid body has mass and there is

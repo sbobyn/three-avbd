@@ -681,10 +681,10 @@ test('STE-3690: dispatch options off are their absence; directPrimal before a re
   }
   const log = await particleWorld(undefined, INDIRECT);
   for (const dispatch of [{ directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await particleWorld(undefined, { dispatch }), log);
-  const on = await particleWorld(undefined, { dispatch: { directPrimal: true, directDual: false } });
+  const on = await particleWorld(undefined, { dispatch: { directPrimal: true, directDual: false, skipRigidPrimal: false } });
   assert.equal(on.filter(direct).length, 4, 'direct modules and pipelines for the rigid and particle primal');
   assert.deepEqual(counters(on.filter((l) => !direct(l)), 399 - 12), log);
-  assert.deepEqual(await particleWorld(undefined, { dispatch: { directDual: false } }), on, 'directPrimal is the default (2026-12-11)');
+  assert.deepEqual(await particleWorld(undefined, { dispatch: { directDual: false, skipRigidPrimal: false } }), on, 'directPrimal is the default (2026-12-11)');
 });
 
 test('STE-3690: dispatch.directDual (2026-12-04; default since 2026-12-11): ignored without directPrimal, on by default, and on adds only the direct dual module and pipeline before a readback', async () => {
@@ -700,8 +700,10 @@ test('STE-3690: dispatch.directDual (2026-12-04; default since 2026-12-11): igno
 });
 
 test('STE-3690: skipRigidPrimal in a World whose rigid bodies are all fixed encodes no rigid primal, and nothing else changes', async () => {
-  const log = await particleWorld();
-  const skip = await particleWorld(undefined, { dispatch: { skipRigidPrimal: true } });
+  const log = await particleWorld(undefined, INDIRECT);
+  const skip = await particleWorld(undefined, { dispatch: { directPrimal: false, skipRigidPrimal: true } });
+  // The default since 2026-12-11
+  assert.ok(!(await particleWorld()).includes('pipe primal'), 'the default World encodes no rigid primal here');
   assert.ok(log.includes('pipe primal'), 'the default encodes the rigid primal');
   assert.ok(!skip.includes('pipe primal') && skip.includes('pipe primalParticles'));
   // Buffers, writes, modules, pipelines and groups made are the same; only the pass commands differ
