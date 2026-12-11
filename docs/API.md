@@ -3251,6 +3251,27 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   `halfLength` (≥ 0, the half segment) plus `radius` at each end; fixed, kinematic or dynamic, with
   analytic mass and inertia. `body.size` is its bounding box `[2r, 2(halfLength + r), 2r]`. See
   [Capsules](#capsules) for what it collides with and what refuses it.
+- `addCylinder({ radius, halfHeight, segments?, ... })` and `addCone({ radius, halfHeight, segments?, ... })`
+  (2026-12-10, STE-3288, source `main` at `630c33d`): **faceted** cylinders and cones, built as hulls and added
+  through `addHull`'s path, so they are hull bodies (`body.shape === 'hull'`) in every way. Local y is the axis, as
+  three.js `CylinderGeometry` and `ConeGeometry`: a cylinder is a prism on a regular `segments`-gon inscribed in
+  `radius`, from `-halfHeight` to `+halfHeight`; a cone is a pyramid with that base at `-halfHeight` and its apex at
+  `+halfHeight`. `segments` defaults to 16 and runs from 3 to the 32-vertex hull limit (`MAX_HULL_VERTICES`): 16 for
+  a cylinder (two rings), 31 for a cone (a ring and the apex); outside that, or a radius or half height that is not
+  positive and finite as f32, throws a `RangeError` naming the call before anything changes. **Mass and inertia are
+  the hull's own**, the faceted prism's or pyramid's (exact for that solid, checked against closed forms in
+  `tests/round-hulls.test.ts`), not the round solid's: a 16-sided cylinder has 2.6 % less volume, and so mass, than
+  the round one. `position` places the middle of the height and `rotation` stays the caller's (the shapes are
+  re-expressed in their axis frame: a regular polygon's in-plane moments are equal, so any frame about the axis is
+  principal); a cylinder's body sits there, a cone's at its centre of mass, `halfHeight / 2` lower along its axis.
+  **They inherit the hull limits**: native hull collision needs the ninth storage buffer (else bounding-box fallback,
+  with the same one-time warning, and `requireHulls` refuses it); capsule–hull pairs are refused in either order
+  where hulls are native, the error naming `addCylinder` or `addCone`; no hull-against-fixed-hull CCD. Each call
+  makes its own shape and GPU record; for many alike, `addHull({ shape: cylinderHull(r, h, n) })` (or `coneHull`,
+  both exported from the package) shares one, and either shape can be a compound's hull part or a pool's shape.
+  `World.describe` writes them as hulls (the spec has no cylinder or cone), and `BodyMesh` draws them as hulls
+  (`bodies: shape` with a shared shape; `hullGeometry(body.hull)` for one). GPU cases in `tests-gpu/round-hulls.gpu.test.ts` (a cylinder rolling down a 20° slope, a cone at
+  rest on its base, with the loose bounds stated in the file). No shader, binding or default changed.
 - A handle's `index` is its slot in the GPU buffer, for custom shaders. It's stable for the
   body's life (bodies are added at runtime, into a world that starts empty, so the solver's
   spatial reordering of an initial scene never applies).

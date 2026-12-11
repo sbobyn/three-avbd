@@ -118,7 +118,8 @@ renderer.setAnimationLoop((now) => {
 await world.read();
 ```
 
-- **Bodies**: `addBox`, `addSphere`, `addHull({ points })` (convex hulls; pass the renderer
+- **Bodies**: `addBox`, `addSphere`, `addHull({ points })`, and the faceted hulls `addCylinder` and `addCone`
+ (convex hulls; pass the renderer
  `requiredLimits: await recommendedLimits()` so they collide as hulls;
  use `World.create({ ..., requireHulls: true })` to reject unsupported devices and
  `world.capabilities` to inspect the installed collision backend), with position, rotation,

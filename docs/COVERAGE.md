@@ -27,8 +27,8 @@ How it was checked:
 | Ball ([colliders][r-col-create]) | **yes** | `World.addSphere`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("raycasts find the nearest body … sphere"), `tests-gpu/static-mesh.gpu.test.ts` | |
 | Cuboid ([colliders][r-col-create]) | **yes** | `World.addBox`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("a box dropped on fixed ground comes to rest") | |
 | Capsule ([colliders][r-col-create]) | **partial** | `World.addCapsule`, `src/lib/world.ts`; `tests-gpu/capsules.gpu.test.ts` | Capsule–hull pairs are not collided: `addHull` throws while capsules (or capsule parts) are live, and `addCompound` refuses the mix |
-| Cylinder ([colliders][r-col-overview]) | **no** | — | Approximate with a hull (`convexHull`) |
-| Cone ([colliders][r-col-overview]) | **no** | — | Approximate with a hull |
+| Cylinder ([colliders][r-col-overview]) | **partial** | `World.addCylinder`, `src/lib/world.ts`; `cylinderHull`, `src/avbd3d/hull.ts`; `tests/round-hulls.test.ts`, `tests-gpu/round-hulls.gpu.test.ts` ("a faceted cylinder across a 20° slope rolls down it") | Added 2026-12-10 (STE-3288). Faceted: a hull of two rings of 3–16 sides (default 16), with the prism's own mass and inertia (2.6 % under the round cylinder's at 16). Inherits the hull limits: device buffer, no capsule pairs. Rapier's cylinder is round |
+| Cone ([colliders][r-col-overview]) | **partial** | `World.addCone`, `src/lib/world.ts`; `coneHull`, `src/avbd3d/hull.ts`; `tests/round-hulls.test.ts`, `tests-gpu/round-hulls.gpu.test.ts` ("a faceted cone stands at rest on its base") | Added 2026-12-10 (STE-3288). Faceted: a hull of a 3–31-sided base (default 16) and an apex, with the pyramid's own mass and inertia; the body sits at the centre of mass. Inherits the hull limits, as cylinders. Rapier's cone is round |
 | Convex hull ([colliders][r-col-convex]) | **partial** | `World.addHull`, `src/lib/world.ts`; `MAX_HULL_VERTICES`, `src/avbd3d/hull.ts`; `tests-gpu/hulls.gpu.test.ts` | At most 32 vertices. Native hull collision needs a ninth storage buffer per shader stage; without it a hull collides as its bounding box. No capsule pairs (above) |
 | Triangle mesh ([colliders][r-col-trimesh]) | **partial** | `World.addStaticMesh`, `src/lib/world.ts`, `src/lib/static-mesh.ts`; `tests-gpu/static-mesh.gpu.test.ts`, `tests-gpu/kinematic-mesh.gpu.test.ts` | Fixed only: it can be moved as a fixed body (`moveTo`, a held velocity), never dynamic |
 | Heightfield ([colliders][r-col-height]) | **partial** | `World.addHeightfield`, `src/lib/world.ts`, `src/lib/heightfield.ts`; `tests-gpu/heightfield.gpu.test.ts` | Immovable: it refuses `moveTo`, velocities and `Target.drive` (`kinematic-mesh.gpu.test.ts`, "a heightfield refuses Target.drive"). Holes are supported |
@@ -220,12 +220,13 @@ iterations on both sides.
 ## 4. Cheap gaps
 
 Rapier features three-avbd lacks that look like a day or less each. Estimates from reading the code,
-not commitments; none is implemented here. Anything that changes a default needs its own revertable PR,
-and `src/avbd2d/ref/` and the 3D reference stay faithful (new behaviour opt-in).
+not commitments; none was implemented when this page was written (item 1 has been since). Anything that
+changes a default needs its own revertable PR, and `src/avbd2d/ref/` and the 3D reference stay faithful
+(new behaviour opt-in).
 
-1. **Cylinder and cone colliders as hulls**: an `addCylinder`/`addCone` that builds a ring of up to 32
-   points and calls `addHull`; `convexHull` and `three-avbd/cook` already do the work. Approximate (a
-   faceted hull), and it inherits the hull limits (device buffer, no capsule pairs).
+1. **Cylinder and cone colliders as hulls**: done 2026-12-10 (STE-3288): `World.addCylinder` and
+   `World.addCone`, faceted hulls through `addHull`'s path; the Shapes rows above are now **partial**.
+   Approximate (a faceted hull), and they inherit the hull limits (device buffer, no capsule pairs).
 2. **Debug render helper**: line segments for each body's collider from the last read; the gallery's
    cooked-props page already draws colliders, and `COMPARISON.md` lists it as a small 0.5 helper.
 3. **A begin-impulse threshold on contact events**: a per-body `minImpulse` filter, since a begin event
