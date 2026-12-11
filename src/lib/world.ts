@@ -130,8 +130,8 @@ export interface WorldOptions {
    * (default false; absent, the World encodes exactly what it did): with
    * particles, no rigid primal while no rigid body has mass. Measured only on an M4 Max (Dawn);
    * unmeasured on the M1 and GTX 1080. See GpuSolverOptions.directPrimal / skipRigidPrimal.
-   * `directDual`: with directPrimal, the dual as a direct dispatch too; default: with `sleep`
-   * (GpuSolverOptions.directDual).
+   * `directDual`: with directPrimal, the dual as a direct dispatch too; default true (with `sleep` since 2026-12-04,
+   * in every World since 2026-12-11), and `false` keeps the indirect dual (GpuSolverOptions.directDual).
    * `staticColors`, `blockPrimal`, `greedyColors` (2026-12-10, STE-3288; default false, with directPrimal and
    * particles, not with sleep): for a World whose particles touch only bodies without mass. `staticColors` freezes
    * the colouring while nothing changes it, so a step encodes no colouring pass and no empty colour; `greedyColors`
@@ -2017,7 +2017,9 @@ export class World {
       // Every World defaults to the direct primal (with sleep since 2026-12-04, without since 2026-12-11, STE-3690;
       // bit-identical, and indirect dispatches cost the host about 8 µs each: docs/FINDINGS.md). `false` keeps the indirect encoding
       ...(options.dispatch?.directPrimal !== false ? { directPrimal: true } : {}),
-      ...(options.dispatch?.directDual !== undefined ? { directDual: options.dispatch.directDual } : {}),
+      // With the direct primal, the dual is direct too by default (with sleep since 2026-12-04, in every World since
+      // 2026-12-11, STE-3690; bit-identical). `false` keeps the indirect dual; ignored without directPrimal
+      directDual: options.dispatch?.directDual !== false,
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(options.dispatch?.staticColors ? { staticColors: true } : {}),
       ...(options.dispatch?.blockPrimal ? { blockPrimal: true } : {}),

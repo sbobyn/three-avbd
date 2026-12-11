@@ -61,11 +61,12 @@ async function scene(extra: Partial<WorldOptions>) {
   return { modules: f.log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7)), layouts: f.layouts };
 }
 
+// INDIRECT and directDual: false keep the encodings these pins were taken on (defaults changed 2026-12-11, STE-3690)
 const SCENES: Record<string, Partial<WorldOptions>> = {
   rigid: INDIRECT,
-  'rigid, direct primal': { dispatch: { directPrimal: true } },
+  'rigid, direct primal': { dispatch: { directPrimal: true, directDual: false } },
   particles: { maxParticles: 16, ...INDIRECT },
-  'particles, direct primal': { maxParticles: 16, dispatch: { directPrimal: true } },
+  'particles, direct primal': { maxParticles: 16, dispatch: { directPrimal: true, directDual: false } },
 };
 
 // sha256 over the modules each scene compiles, in order (JSON of the array), taken on main at 3ba2acc (2026-12-05,
