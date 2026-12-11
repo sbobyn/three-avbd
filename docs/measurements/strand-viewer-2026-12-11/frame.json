@@ -1,0 +1,133 @@
+{
+  "date": "2026-12-11",
+  "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "strands": 20000,
+  "width": 1920,
+  "height": 1080,
+  "msaa": 4,
+  "dt": 0.008333333333333333,
+  "timestamps": true,
+  "results": [
+    {
+      "case": "A small (2,000 guides, scored 1 × 10)",
+      "particles": 50000,
+      "buildS": 0.365,
+      "stepGpuMs": 2.785,
+      "lines": {
+        "stepEncodeMs": 0.297,
+        "drawHostMs": 0.168,
+        "frameWallMs": 4.01,
+        "frameWallP95": 4.4,
+        "drawGpuMs": 1.181
+      },
+      "ribbons": {
+        "stepEncodeMs": 0.304,
+        "drawHostMs": 0.192,
+        "frameWallMs": 5.502,
+        "frameWallP95": 6.358,
+        "drawGpuMs": 2.488
+      }
+    },
+    {
+      "case": "B small (8 × 24 columns, scored 1 × 10)",
+      "particles": 4800,
+      "buildS": 0.186,
+      "stepGpuMs": 3.414,
+      "lines": {
+        "stepEncodeMs": 0.416,
+        "drawHostMs": 0.155,
+        "frameWallMs": 4.67,
+        "frameWallP95": 4.89,
+        "drawGpuMs": 1.116
+      },
+      "ribbons": {
+        "stepEncodeMs": 0.428,
+        "drawHostMs": 0.165,
+        "frameWallMs": 5.9,
+        "frameWallP95": 6.799,
+        "drawGpuMs": 2.462
+      }
+    },
+    {
+      "case": "S paper (2,000 guides, 8 × 8)",
+      "particles": 50000,
+      "buildS": 0.164,
+      "stepGpuMs": 0.705,
+      "lines": {
+        "stepEncodeMs": 0.027,
+        "drawHostMs": 0.195,
+        "frameWallMs": 1.688,
+        "frameWallP95": 1.826,
+        "drawGpuMs": 1.122
+      },
+      "ribbons": {
+        "stepEncodeMs": 0.024,
+        "drawHostMs": 0.191,
+        "frameWallMs": 2.761,
+        "frameWallP95": 3.166,
+        "drawGpuMs": 2.236
+      }
+    },
+    {
+      "case": "S scored (2,000 guides, 1 × 10)",
+      "particles": 50000,
+      "buildS": 0.17,
+      "stepGpuMs": 0.117,
+      "lines": {
+        "stepEncodeMs": 0.021,
+        "drawHostMs": 0.177,
+        "frameWallMs": 1.126,
+        "frameWallP95": 1.272,
+        "drawGpuMs": 1.078
+      },
+      "ribbons": {
+        "stepEncodeMs": 0.022,
+        "drawHostMs": 0.188,
+        "frameWallMs": 2.148,
+        "frameWallP95": 2.576,
+        "drawGpuMs": 2.174
+      }
+    },
+    {
+      "case": "S paper (20,000 guides, 8 × 8)",
+      "particles": 500000,
+      "buildS": 1.598,
+      "stepGpuMs": 6.498,
+      "lines": {
+        "stepEncodeMs": 0.023,
+        "drawHostMs": 0.187,
+        "frameWallMs": 8.005,
+        "frameWallP95": 8.353,
+        "drawGpuMs": 4.399
+      },
+      "ribbons": {
+        "stepEncodeMs": 0.026,
+        "drawHostMs": 0.198,
+        "frameWallMs": 9.559,
+        "frameWallP95": 11.151,
+        "drawGpuMs": 5.98
+      }
+    },
+    {
+      "case": "S paper (100,000 guides, 8 × 8)",
+      "particles": 2500000,
+      "buildS": 7.583,
+      "stepGpuMs": 31.979,
+      "lines": {
+        "stepEncodeMs": 0.035,
+        "drawHostMs": 0.243,
+        "frameWallMs": 36.616,
+        "frameWallP95": 39.07,
+        "drawGpuMs": 7.282
+      },
+      "ribbons": {
+        "stepEncodeMs": 0.044,
+        "drawHostMs": 0.297,
+        "frameWallMs": 40.893,
+        "frameWallP95": 44.126,
+        "drawGpuMs": 11.262
+      }
+    }
+  ],
+  "errors": 0
+}

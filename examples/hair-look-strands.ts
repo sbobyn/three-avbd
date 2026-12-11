@@ -15,6 +15,9 @@
 // Along the strand, the blended columns are a Catmull–Rom curve through the VERTS layers (16 particle reads a point).
 // Styling (each with a root-to-tip profile, amount · t^exponent): clumping (towards a clump centre in the face, or the
 // strongest guide), curl (a helix about the strand), frizz (a 3D noise texture made at startup) and length variation.
+// What it reads is a HairInput (2026-12-11): a World arm's particles in the body buffer and its head body
+// (worldHairInput), or the per-strand kernel's own positions buffer and the head's pose as uniforms (arm S,
+// hair-strand-arm.ts).
 
 import { abs, acesFilmicToneMapping, acos, attribute, clamp, cos, cross, dot, float, floor, Fn, fract, hash, instanceIndex, max, min, mix, modelWorldMatrix, modelWorldMatrixInverse, cameraPosition, normalize, pow, select, sin, smoothstep, sqrt, storage, texture, texture3D, uint, uniform, varyingProperty, vec2, vec3, vec4 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
@@ -58,6 +61,32 @@ export function lookUniforms() {
   };
 }
 export type LookUniforms = ReturnType<typeof lookUniforms>;
+
+/**
+ * What the render-time hair reads: the simulated curves' vertices and the head's pose, as nodes, and the rest layout the
+ * guide triangles and the cage are made from.
+ */
+export interface HairInput {
+  curves: number;
+  /** Every simulated vertex's rest position, 3 a vertex, curve by curve (VERTS a curve). */
+  rest: Float32Array;
+  /** Neighbouring curve pairs: arm A's and S's guide triangles, arm B's cage edges. */
+  pairs: readonly (readonly [number, number])[];
+  /** Simulated vertex `index` (curve × VERTS + layer). */
+  point(index: F): V;
+  headPos(): V;
+  headRot(): V4;
+}
+
+/** A World arm's input: its particles in the body buffer (their slots in one run), and the head body's pose. */
+export function worldHairInput(built: Built): HairInput {
+  const body = bodyBuffer(built.world);
+  const n = built.curves * VERTS, base = built.set.slot(0);
+  for (let i = 0; i < n; i++) if (built.set.slot(i) !== base + i) throw new Error('hair-look: the particles do not hold one run of slots');
+  if (!(base + n - 1 < 2 ** 24)) throw new RangeError('hair-look: a particle slot does not fit a float exactly');
+  const head = built.head.index;
+  return { curves: built.curves, rest: built.set.initial.positions, pairs: built.pairs, point: (index) => body.pos(float(base).add(index)), headPos: () => body.pos(float(head)), headRot: () => body.rot(head) };
+}
 
 /** The body buffer as a storage node: a slot's position or rotation (the hair-eval page's bodyBuffer). */
 function bodyBuffer(world: World) {
@@ -187,10 +216,10 @@ export class LightRig {
 export type StrandSource = { kind: 'mesh'; grid: [number, number] } | { kind: 'guides' };
 
 /** Triangles of neighbouring guides from the scene's neighbour pairs: each guide's angular fan, kept where both ends are neighbours too. */
-function guideTriangles(built: Built): Float32Array {
-  const rest = built.set.initial.positions;
+function guideTriangles(input: HairInput): Float32Array {
+  const rest = input.rest;
   const near = new Map<number, Set<number>>();
-  for (const [a, b] of built.pairs) {
+  for (const [a, b] of input.pairs) {
     if (!near.has(a)) near.set(a, new Set());
     if (!near.has(b)) near.set(b, new Set());
     near.get(a)!.add(b); near.get(b)!.add(a);
@@ -230,18 +259,15 @@ interface StrandVaryings { tangent: V; local: V; world: V; t: F; depth: F; shade
  * The strand generator for one arm: `position(ribbon)` is a vertex node for the 32-point template (attributes hairT,
  * and hairSide for ribbons), writing the varyings the hair material reads.
  */
-function strandGenerator(built: Built, source: StrandSource, look: LookUniforms, noise: THREE.Data3DTexture) {
-  const body = bodyBuffer(built.world);
-  const base = built.set.slot(0);
-  if (!(built.set.slot(built.curves * VERTS - 1) < 2 ** 24)) throw new RangeError('hair-look: a particle slot does not fit a float exactly');
-  const headSlot = built.head.index;
-  const point = (column: F, layer: F): V => body.pos(float(base).add(column.mul(VERTS)).add(layer));
+function strandGenerator(input: HairInput, source: StrandSource, look: LookUniforms, noise: THREE.Data3DTexture) {
+  if (!(input.curves * VERTS - 1 < 2 ** 24)) throw new RangeError('hair-look: a vertex index does not fit a float exactly');
+  const point = (column: F, layer: F): V => input.point(column.mul(VERTS).add(layer));
   let triangles: { tris: ReturnType<typeof vec4Buffer>; roots: ReturnType<typeof vec4Buffer>; count: number } | null = null;
   if (source.kind === 'guides') {
-    const tris = guideTriangles(built);
-    const rest = built.set.initial.positions;
-    const roots = new Float32Array(4 * built.curves);
-    for (let c = 0; c < built.curves; c++) roots.set([rest[3 * c * VERTS], rest[3 * c * VERTS + 1], rest[3 * c * VERTS + 2], 0], 4 * c);
+    const tris = guideTriangles(input);
+    const rest = input.rest;
+    const roots = new Float32Array(4 * input.curves);
+    for (let c = 0; c < input.curves; c++) roots.set([rest[3 * c * VERTS], rest[3 * c * VERTS + 1], rest[3 * c * VERTS + 2], 0], 4 * c);
     triangles = {
       tris: vec4Buffer(tris),
       roots: vec4Buffer(roots),
@@ -294,7 +320,7 @@ function strandGenerator(built: Built, source: StrandSource, look: LookUniforms,
       const rest = (m: number) => (g.roots.element(uint(corners[m])) as unknown as V4).xyz;
       const blend = rest(0).mul(b0).add(rest(1).mul(b1)).add(rest(2).mul(b2));
       const dir = normalize(blend.sub(vec3(...HEAD)));
-      offset = turn(body.rot(headSlot), vec3(...HEAD).add(dir.mul(R)).sub(blend));
+      offset = turn(input.headRot(), vec3(...HEAD).add(dir.mul(R)).sub(blend));
       depth = clamp(acos(dir.y).sub(THETA[0]).div(THETA[1] - THETA[0]), 0, 1);
     }
     const clumped = select(r(4).lessThan(look.clumpShare), profile(t, look.clump, look.clumpExp), float(0));
@@ -313,7 +339,7 @@ function strandGenerator(built: Built, source: StrandSource, look: LookUniforms,
     const centre = p1.mul(2).add(a1.mul(f)).add(a2.mul(f.mul(f))).add(a3.mul(f.mul(f).mul(f))).mul(0.5).add(offset).toVar();
     const tangent = normalize(a1.add(a2.mul(f.mul(2))).add(a3.mul(f.mul(f).mul(3))).add(vec3(0, -1e-6, 0))).toVar();
     // A frame about the strand: N towards the outside of the head, B = T × N
-    const out = normalize(centre.sub(body.pos(float(headSlot))));
+    const out = normalize(centre.sub(input.headPos()));
     const nrm = normalize(out.sub(tangent.mul(dot(out, tangent))).add(vec3(1e-6, 0, 0)));
     const bin = cross(tangent, nrm);
     // Curl: a helix of radius curl · profile, at curlFreq turns a metre (about 0.3 m a strand), its phase per strand
@@ -342,7 +368,7 @@ function strandGenerator(built: Built, source: StrandSource, look: LookUniforms,
     v.world.assign(modelWorldMatrix.mul(vec4(final, 1)).xyz);
     return final;
   })();
-  return { position, varyings: v, headSlot, body };
+  return { position, varyings: v };
 }
 
 /** The 32-point template: lines (point pairs) or ribbons (two vertices a point, two triangles a segment). */
@@ -375,10 +401,10 @@ export interface HairLook {
 }
 
 /** The hair look for one arm (`source` says how its strands are made), drawn with `look` and lit by `rig`. */
-export function createHairLook(built: Built, source: StrandSource, look: LookUniforms, rig: LightRig, noise: THREE.Data3DTexture): HairLook {
+export function createHairLook(input: HairInput, source: StrandSource, look: LookUniforms, rig: LightRig, noise: THREE.Data3DTexture): HairLook {
   const disposables: { dispose(): void }[] = [];
   const own = <T extends { dispose(): void }>(x: T) => { disposables.push(x); return x; };
-  const gen = strandGenerator(built, source, look, noise);
+  const gen = strandGenerator(input, source, look, noise);
   const v = gen.varyings;
   // ---- the hair material: shaded with the light's maps, or flat ----
   const hairColour = () => {
@@ -413,24 +439,24 @@ export function createHairLook(built: Built, source: StrandSource, look: LookUni
   // ---- the cage: every column's edges and each layer's edges between neighbouring columns (B); the guides (A) ----
   const cageGeometry = own(new THREE.BufferGeometry());
   {
-    const n = built.curves * VERTS;
-    const slots = new Float32Array(n);
-    for (let i = 0; i < n; i++) slots[i] = built.set.slot(i);
+    const n = input.curves * VERTS;
+    const vertex = new Float32Array(n);
+    for (let i = 0; i < n; i++) vertex[i] = i;
     const index: number[] = [];
-    for (let c = 0; c < built.curves; c++) for (let k = 0; k < SEGMENTS; k++) index.push(c * VERTS + k, c * VERTS + k + 1);
-    if (source.kind === 'mesh') for (const [a, b] of built.pairs) for (let k = 0; k < VERTS; k++) index.push(a * VERTS + k, b * VERTS + k);
+    for (let c = 0; c < input.curves; c++) for (let k = 0; k < SEGMENTS; k++) index.push(c * VERTS + k, c * VERTS + k + 1);
+    if (source.kind === 'mesh') for (const [a, b] of input.pairs) for (let k = 0; k < VERTS; k++) index.push(a * VERTS + k, b * VERTS + k);
     cageGeometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(3 * n), 3));
-    cageGeometry.setAttribute('hairSlot', new THREE.Float32BufferAttribute(slots, 1));
+    cageGeometry.setAttribute('hairVertex', new THREE.Float32BufferAttribute(vertex, 1));
     cageGeometry.setIndex(index);
   }
   const cageMaterial = own(new THREE.LineBasicNodeMaterial({ transparent: true, opacity: 0.85, depthWrite: false }));
-  cageMaterial.positionNode = gen.body.pos(attribute('hairSlot', 'float'));
+  cageMaterial.positionNode = input.point(attribute('hairVertex', 'float'));
   cageMaterial.colorNode = vec3(0.15, 0.95, 1.0);
   const cage = new THREE.LineSegments(cageGeometry, cageMaterial);
   cage.renderOrder = 2;
   // ---- the head: the sculpted mesh on the sphere body's pose, shaded with the same light; and its caster ----
   const headGeom = own(headGeometry());
-  const q = gen.body.rot(gen.headSlot), centre = gen.body.pos(float(gen.headSlot));
+  const q = input.headRot(), centre = input.headPos();
   const headNormal = varyingProperty('vec3', 'vHeadNormal') as unknown as V;
   const headWorld = varyingProperty('vec3', 'vHeadWorld') as unknown as V;
   const headPosition = () => Fn(() => {

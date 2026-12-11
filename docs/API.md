@@ -600,7 +600,13 @@ flowchart TD
   ([`strand-wgsl.ts`](../src/hair/strand-wgsl.ts)): one workgroup a strand, the strand in workgroup memory, K substeps × N
   iterations in one dispatch a frame, the root driven by a head pose and collisions against analytic spheres and capsules.
   Its frames and rests come from `chainRest` ([`ref/rod.ts`](../src/avbd3d/ref/rod.ts)); nothing in `src/lib` imports it,
-  and no existing module, buffer or encoding changes.
+  and no existing module, buffer or encoding changes. Since 2026-12-11 (branch `ste-3657-strand-viewer`, stacked on
+  `ste-3657-hair-perf` and `ste-3657-strand-solver`) it takes an optional caller-made positions buffer
+  (`StrandSolverOptions.positions`: the hair viewer passes a three.js storage attribute's buffer, which its render-time
+  hair reads directly, with no copy or readback) and `configure()` changes substeps, iterations, damping and the
+  initial guess between frames. The viewer's arm S ([`examples/hair-strand-arm.ts`](../examples/hair-strand-arm.ts),
+  RODS_DESIGN §8.13) is its only other user; the render-time hair reads either arm through a `HairInput`
+  ([`examples/hair-look-strands.ts`](../examples/hair-look-strands.ts)).
   The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
@@ -2237,7 +2243,7 @@ stretch rows) neither sagged (0.00005 mm) nor returned after a shake (RODS_DESIG
   0.051 m/s). At the scored dt 1/120 and 10 iterations it sags 27.0 mm and drifts 4.6 mm, but its stretch rows hold
   only 25.7% (8.3% adaptive), and M3 fails (27.2%, 0.25 m/s).
 - `tests-gpu/particle-guess.gpu.test.ts`: at 0 iterations a resting particle takes v_y = −k·g·dt after step k with
-  `'inertial'` (within 1e-6), and 0 with `'adaptive'`; a box keeps 0 in both.
+  `'inertial'` (bound 1e-4, measured within 1e-6), and 0 with `'adaptive'`; a box keeps 0 in both.
 - It composes with `startAtRest: 'rigid'` and the moving-support rewrite (one `warmStartBodies` module). It is GPU only:
   the CPU reference keeps the adaptive guess. It is refused with custom solve shaders at the solver.
 - The default is unchanged. No scored hair run uses it (§8.6); a default change is not proposed here.

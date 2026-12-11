@@ -1202,9 +1202,98 @@ a small adapter, with no readback.
 **Not determined.**
 - **The M1 and GTX 1080 numbers.** Nothing here comes from or is projected to either.
 - **Arm A with an inertial start for rod particles.** This is the likely cure for its lock (row 2 above). It is a
-  library change, and not tested.
+  library change, and not tested. (2026-12-11: since built as an opt-in and measured, §8.13. It is the cure at the paper
+  setting.)
 - **The Jacobi variant's speed and convergence.** Also unmeasured: an in-kernel hard stretch row with a warm-started λ.
 - **Collisions at SCR's scale.** Their 7.0 ms excludes collisions; ours includes three analytic colliders and no
   hair-against-hair contact.
 - **SCR's hair material.** Table 1 gives no units, so their k_ss, k_bt and mass cannot be set against §8.3's.
 - **Drawing cost, a page, or a browser check.** None was made. Hair is v0.6, and this is a script and a test only.
+
+### 8.13 Arm S in the viewer, and arm A with the inertial guess (2026-12-11)
+
+Branch `ste-3657-strand-viewer`: a merge of `ste-3657-hair-perf` (§8.11) and `ste-3657-strand-solver` (§8.12). Hair is
+v0.6 work: no gallery page, nothing in a release. Headless Dawn on the **M4 Max only**, under the GPU quiet lock; nothing
+here is a claim for the M1 or the GTX 1080. The page has not been checked in a browser by this work (the lead checks it).
+
+**What was built.**
+- **Arm S in the viewer** (`examples/hair-eval.html`). It is the per-strand kernel of §8.12 on arm A's guides: the same
+  roots, groom, material, head timeline and proxies (`examples/hair-strand-arm.ts`).
+  - The views are A, B, S, A | B, A | S and B | S.
+  - It has no World. The kernel writes a three.js storage attribute's buffer (`StrandSolverOptions.positions`). The
+    render-time hair (§8.10) reads that buffer directly through a `HairInput`, with no copy or readback, and the head's
+    pose reaches it as two uniforms. The head and proxies are plain meshes posed from the same timeline.
+  - The default is the paper's setting, 8 substeps × 8 iterations a 1/120 s step. A selector offers 1 × 10 (scored),
+    2 × 8, 4 × 8, 16 × 8 and 32 × 8.
+  - Settings that change the running kernel without a rebuild (`StrandSolver.configure`): steps and the initial guess
+    (inertial or adaptive).
+  - Settings that rebuild it: damping (the page's toggle) and the guide count. A slider sets 2,000 to 100,000 guides on
+    the same scalp, each standing for V / n hairs, so the total mass and stiffness stay the same.
+  - Its guides' 6 nearest neighbours are found through a grid. They equal the scene's brute-force list at 2,000 and 300
+    guides (`tests/hair-strand-arm.test.ts`), so S's guide triangles are A's.
+- **Each arm's cost line.** It shows the arm's GPU time a step and the host time of its encode and submit, averaged over
+  0.5 s.
+  - GPU time comes from timestamps: the kernel's pass, or the World's step by phase (`profileNextStep`).
+  - Without `timestamp-query` it says so.
+- **Arm A with the inertial guess.** This is the library's new opt-in World `particleGuess: 'inertial'`, its own commit
+  (docs/API.md "Particle initial guess"). The page offers it as a checkbox, unscored.
+
+**A frame of the page, each arm** (`scripts/hair-viewer-frame.ts`).
+- Setup: three's WebGPURenderer on headless Dawn, the page's light maps and view drawn offscreen at 1920 × 1080 with 4×
+  MSAA, and 20,000 render-time strands as lines (the page's default).
+- A frame is one 1/120 s step and the draw. Values are medians of frames 361–480, with the queue drained after each
+  frame. Draw GPU covers the three render passes.
+- A and B use the page's World opt-ins at the scored dt 1/120 and 10 iterations. GPU errors: 0. Measurements are in
+  `docs/measurements/strand-viewer-2026-12-11/frame.json`.
+
+| Arm | Step GPU (ms) | Step encode, host (ms) | Draw GPU, lines / ribbons (ms) | Frame wall, lines (ms) | Build (s) |
+|---|---|---|---|---|---|
+| A small, 2,000 guides, 1 × 10 | 2.79 | 0.297 | 1.18 / 2.49 | 4.01 | 0.37 |
+| B small, 8 × 24 columns, 1 × 10 | 3.41 | 0.416 | 1.12 / 2.46 | 4.67 | 0.19 |
+| **S, 2,000 guides, 8 × 8 (paper; the page's default)** | **0.705** | **0.027** | 1.12 / 2.24 | **1.69** | 0.16 |
+| S, 2,000 guides, 1 × 10 | 0.117 | 0.021 | 1.08 / 2.17 | 1.13 | 0.17 |
+| S, 20,000 guides, 8 × 8 | 6.50 | 0.023 | 4.40 / 5.98 | 8.01 | 1.6 |
+| S, 100,000 guides, 8 × 8 | 32.0 | 0.035 | 7.28 / 11.26 | 36.6 | 7.6 |
+
+- **What the table says.**
+  - At its paper setting, S's step costs a quarter of A's scored step on the GPU and an eleventh of its host encode, so
+    a frame of S is 2.4× cheaper than a frame of A.
+  - The draw is the same for every arm at 2,000 guides.
+  - With more guides the draw grows (4.4 ms at 20,000, 7.3 at 100,000), though it draws the same 20,000 strands.
+    - Likely cause: the guide triangles spread each strand's 12 reads over a larger buffer. This is not measured
+      further.
+  - At 100,000 guides the page runs at about ×0.23 real time. Its build takes 7.6 s, about 6.6 s of it the groom's path walk
+    (66 µs a guide, timed in Node); the status line names each stage.
+- **Not measured:** the page in a browser, and the cost of the old line meshes for S.
+
+**Arm A with the inertial guess** (`scripts/strand-eval.ts --guess inertial`).
+- Same scene, metrics and settings as §8.12. The adaptive columns and the kernel are §8.12's.
+- Measurements are in `docs/measurements/strand-viewer-2026-12-11/`.
+
+| | A adaptive, scored | A inertial, scored | A adaptive, paper | **A inertial, paper** | Kernel, paper |
+|---|---|---|---|---|---|
+| Peak stretch (hold) | 8.31% (2.98%) | 25.7% (25.7%) | 0.28% (0.13%) | 0.84% (0.21%) | 0.85% (0.27%) |
+| Settle at 10 s | 0.40 m/s | 0.24 m/s | 0.050 m/s | 0.0042 m/s | 0.0011 m/s |
+| M3, 5 min | fail: 6.2%, 0.44 m/s | fail: 27.2%, 0.25 m/s | fail: 0.19%, 0.051 m/s | **pass: 0.24%, 0.0016 m/s** | pass: 0.31%, 0.0010 m/s |
+| Sag | 0.00005 mm | 27.0 mm | 0.00004 mm | 30.4 mm | 29.7 mm |
+| Drawn drift at 10 s, RMS (max) | 98.7 (296) mm | 4.6 (22) mm | 40.1 (95) mm | 12.2 (40) mm | 10.2 (38) mm |
+| M6 simulated p99 | 0.72 mm | 1.89 mm | 0.75 mm | 0.78 mm | about 0 |
+| M7 inversions, 5 s / 10 s | 19.3% / 26.8% | 1.0% / 0.28% | 0 / 0.15% | 0 / 0 | 0 / 0 |
+
+**What the rows say.**
+1. **The adaptive guess is what locks arm A, as §8.12 predicted.** With the full prediction, A sags and returns:
+   - at the paper setting, its sag, drift and settle are the kernel's, within a few millimetres;
+   - it passes M3;
+   - |q| − 1 stays at 1.3e-7.
+2. **The inertial guess does not rescue the scored setting.** At dt 1/120 and 10 iterations, the hard stretch rows hold
+   only 25.7%, even at rest: every step starts each vertex g·dt² (0.68 mm) low, and 10 iterations do not pull the
+   chain back. Why it settles there is not investigated. A scored run would need the paper's substeps, or a step between
+   the two settings, which are not measured.
+3. **Cost.** The option changes one line of the warm start, so A at the paper setting still costs what §8.12 measured:
+   24.7 ms of wall time a frame, against the kernel's 0.72 ms of GPU time.
+   - That means A can match the kernel's quality, but not its cost.
+   - A with the inertial guess was not timed separately.
+
+**Not decided here.** Whether the inertial guess should become arm A's setting for any scored run (§8.6). It changes
+§8.3's held-equal settings and is for the owner and lead. The library default stays adaptive, with no default-change
+proposal.

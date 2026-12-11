@@ -14,7 +14,9 @@
       <p>The hair evaluation's scene (STE-3657, <code>docs/RODS_DESIGN.md</code> §8.3), live: a head that holds still
       for 3 s, yaws ±45° for 2 s, pitches ±20° for 1 s and holds for 4 s, over and over. Arm A is guide strands,
       arm B a hair mesh's columns. Both are built by <code>examples/hair-eval-scene.ts</code>, the builder that
-      <code>scripts/hair-eval.ts</code> measured with, so this is the scene the §8.8 numbers came from.</p>
+      <code>scripts/hair-eval.ts</code> measured with, so this is the scene the §8.8 numbers came from. Arm S is
+      arm A's guides run by the per-strand Stable Cosserat Rods kernel (§8.12, §8.13): no World, one dispatch a
+      step.</p>
       <p><strong>Review page, not a demo.</strong> It is reached by URL only and is not in the gallery: hair is
       v0.6 work. Arm B is shown for the owner's review only (§8.7: the hair-mesh method carries a patent notice).
       Checked in a browser on 2026-12-10 (Apple metal-3, 120 Hz).</p>
@@ -22,7 +24,10 @@
         <label>Arm</label>
         <button type="button" data-arm="A" aria-pressed="false" disabled>A: guides</button>
         <button type="button" data-arm="B" aria-pressed="false" disabled>B: hair mesh</button>
-        <button type="button" data-arm="AB" aria-pressed="false" disabled>Side by side</button>
+        <button type="button" data-arm="S" aria-pressed="false" disabled>S: strand kernel</button>
+        <button type="button" data-arm="AB" aria-pressed="false" disabled>A | B</button>
+        <button type="button" data-arm="AS" aria-pressed="false" disabled>A | S</button>
+        <button type="button" data-arm="BS" aria-pressed="false" disabled>B | S</button>
       </div>
       <div class="row" id="sizes" role="group" aria-label="Size">
         <label>Size</label>
@@ -32,6 +37,14 @@
       <div class="row"><label for="damping">Damping</label><input type="checkbox" id="damping" disabled />
         <input type="number" id="dampingRate" min="0" max="50" step="0.5" style="width:4.5em" disabled /> /s
         <output id="dampingText" for="damping"></output></div>
+      <div class="row"><label for="strandSetting">S steps</label>
+        <select id="strandSetting" disabled></select>
+        <label for="strandGuess">guess</label>
+        <select id="strandGuess" disabled><option value="inertial">inertial (the paper's)</option><option value="adaptive">adaptive (AVBD's)</option></select></div>
+      <div class="row"><label for="strandGuides">S guides</label>
+        <input type="range" id="strandGuides" disabled /><output id="strandGuidesText" for="strandGuides"></output></div>
+      <div class="row"><label for="aGuess">A: inertial particle guess</label><input type="checkbox" id="aGuess" disabled />
+        <span class="caption">opt-in World <code>particleGuess</code>, unscored</span></div>
       <div class="row"><label for="show">Draw</label>
         <select id="show" disabled>
           <option value="all">All 20,000 drawn strands</option>
@@ -63,6 +76,16 @@
       from the papers (RODS_DESIGN §8.10). The old line meshes (the Hair control's last entry) are made the first
       time they are shown: all 20,000 strands take up to a second for arm A. Settings in the URL also take
       <code>mesh=coarse</code>.</p>
+      <p class="caption">Arm S (RODS_DESIGN §8.13): the kernel drives arm A's guides (same roots, groom, material,
+      head timeline and proxies) and the render-time hair reads its positions buffer directly. Its steps and guess
+      change on the running kernel; its guide count (2,000 to 100,000: the same scalp, each guide standing for fewer
+      hairs) and damping rebuild it, and 100,000 guides take several seconds to build. Its default is the paper's
+      setting, 8 substeps × 8 iterations a 1/120 s step (h = 1/960 s); 1 × 10 is the scored setting, where it
+      stretches. Each arm's cost line is its GPU time a step (timestamps) and the host time of its encode. Arm S has been measured headless (<code>scripts/hair-viewer-frame.ts</code>) and has not yet been
+      checked in a browser. The old
+      line meshes draw S's simulated curves for every Draw setting. Settings in the URL also take
+      <code>arm=AS</code>, <code>guides=20000</code>, <code>steps=1x10</code>, <code>guess=adaptive</code> and
+      <code>aguess=inertial</code>.</p>
       <p><a href="https://github.com/sbobyn/three-avbd/blob/main/examples/hair-eval.ts">Source</a></p>
     </aside>
     <script type="module" src="./hair-eval.ts"></script>

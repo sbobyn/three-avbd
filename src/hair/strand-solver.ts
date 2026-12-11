@@ -92,7 +92,16 @@ export interface StrandSolverOptions {
   colliders: StrandCollider[];
   /** Take GPU timestamps of each frame's pass when the device has 'timestamp-query' (default true). */
   timestamps?: boolean;
+  /**
+   * The positions buffer, made by the caller (2026-12-11, the hair viewer: a three.js storage attribute's buffer, so the
+   * renderer draws from what the kernel writes, with no copy and no readback). At least strands × verts × 16 bytes, with
+   * STORAGE, COPY_DST and COPY_SRC usage. The solver writes the groom into it and never destroys it. Default: its own.
+   */
+  positions?: GPUBuffer;
 }
+
+/** The settings `StrandSolver.configure` may change between frames. */
+export type StrandSettings = Partial<Pick<StrandSolverOptions, 'substeps' | 'iterations' | 'damping' | 'initialGuess'>>;
 
 /** The host records for `groom`: every strand's frames and rests made as the library's rod element makes them. */
 export function strandBuffers(groom: StrandGroom): StrandBuffers {
@@ -143,6 +152,12 @@ export function tileStrandBuffers(base: StrandBuffers, verts: number, strands: n
   return { pos: tile(base.pos, per), vel: tile(base.vel, per), quat: tile(base.quat, per), restQ: tile(base.restQ, per), seg: tile(base.seg, per), roots: tile(base.roots, 4) };
 }
 
+function checkSettings(o: StrandSettings): void {
+  if (!(Number.isInteger(o.substeps) && o.substeps! >= 1 && Number.isInteger(o.iterations) && o.iterations! >= 1)) throw new RangeError('StrandSolver: substeps and iterations are whole numbers, at least 1');
+  if (o.damping !== undefined && !(o.damping >= 0 && Number.isFinite(o.damping))) throw new RangeError('StrandSolver: damping is finite and at least 0');
+  if (o.initialGuess !== undefined && o.initialGuess !== 'inertial' && o.initialGuess !== 'adaptive') throw new RangeError("StrandSolver: initialGuess is 'inertial' or 'adaptive'");
+}
+
 function rotateV(q: ArrayLike<number>, v: ArrayLike<number>): V3 {
   const t: V3 = [2 * (q[1] * v[2] - q[2] * v[1]), 2 * (q[2] * v[0] - q[0] * v[2]), 2 * (q[0] * v[1] - q[1] * v[0])];
   return [v[0] + q[3] * t[0] + (q[1] * t[2] - q[2] * t[1]), v[1] + q[3] * t[1] + (q[2] * t[0] - q[0] * t[2]), v[2] + q[3] * t[2] + (q[0] * t[1] - q[1] * t[0])];
@@ -153,6 +168,7 @@ export class StrandSolver {
   readonly strands: number;
   readonly verts: number;
   readonly workgroup: number;
+  /** The options it was made with, as `configure` has changed them since. */
   readonly options: StrandSolverOptions;
   /** Whether frames are timestamped on the GPU (the device has 'timestamp-query' and it was asked for). */
   readonly timestamped: boolean;
@@ -176,10 +192,11 @@ export class StrandSolver {
   constructor(options: StrandSolverOptions, groom: StrandGroom | { verts: number; buffers: StrandBuffers; head: { position: V3; rotation: Q } }) {
     const { device } = options;
     if (options.colliders.length > MAX_STRAND_COLLIDERS) throw new RangeError(`StrandSolver: at most ${MAX_STRAND_COLLIDERS} colliders`);
-    if (!(options.substeps >= 1 && options.iterations >= 1 && options.frameDt > 0)) throw new RangeError('StrandSolver: substeps and iterations at least 1, frameDt above 0');
+    if (!(options.frameDt > 0)) throw new RangeError('StrandSolver: frameDt above 0');
+    checkSettings(options);
     const data = 'buffers' in groom ? groom.buffers : strandBuffers(groom);
     this.device = device;
-    this.options = options;
+    this.options = { ...options };
     this.verts = groom.verts;
     this.strands = data.roots.length / 4;
     this.workgroup = this.verts <= 32 ? 32 : 64;
@@ -192,7 +209,12 @@ export class StrandSolver {
       b.unmap();
       return b;
     };
-    this.buffers = { pos: make('strand pos', data.pos), vel: make('strand vel', data.vel), quat: make('strand quat', data.quat), restQ: make('strand restQ', data.restQ), seg: make('strand seg', data.seg), roots: make('strand roots', data.roots) };
+    const given = options.positions;
+    if (given) {
+      if (given.size < data.pos.byteLength) throw new RangeError(`StrandSolver: the positions buffer holds ${given.size} bytes, not ${data.pos.byteLength}`);
+      device.queue.writeBuffer(given, 0, data.pos as Float32Array<ArrayBuffer>);
+    }
+    this.buffers = { pos: given ?? make('strand pos', data.pos), vel: make('strand vel', data.vel), quat: make('strand quat', data.quat), restQ: make('strand restQ', data.restQ), seg: make('strand seg', data.seg), roots: make('strand roots', data.roots) };
     this.uniform = device.createBuffer({ label: 'strand params', size: this.params.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const module = device.createShaderModule({ label: `strand solver ${this.workgroup}`, code: strandWGSL(this.workgroup) });
     this.pipeline = device.createComputePipeline({ label: 'strand solver', layout: 'auto', compute: { module, entryPoint: 'solveStrands' } });
@@ -208,6 +230,13 @@ export class StrandSolver {
       this.queryResolve = device.createBuffer({ size: 16 * this.queryCapacity, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
       this.queryRead = device.createBuffer({ size: 16 * this.queryCapacity, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     }
+  }
+
+  /** Change substeps, iterations, damping or the initial guess from the next frame on (the state carries over). */
+  configure(change: StrandSettings): void {
+    const next = { ...this.options, ...change };
+    checkSettings(next);
+    Object.assign(this.options, change);
   }
 
   /** The uniform block for a frame from the current head pose to `head`. */
@@ -287,7 +316,7 @@ export class StrandSolver {
   }
 
   destroy(): void {
-    for (const b of Object.values(this.buffers)) b.destroy();
+    for (const b of Object.values(this.buffers)) if (b !== this.options.positions) b.destroy();
     this.uniform.destroy();
     this.query?.destroy();
     this.queryResolve?.destroy();

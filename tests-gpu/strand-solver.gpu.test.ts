@@ -138,3 +138,41 @@ gpuTest('strand kernel: 32- and 64-vertex strands (both workgroup sizes) swing f
     assert.ok(root <= 1e-6, `${verts} vertices: roots on the head`);
   }
 });
+
+gpuTest('strand kernel: a caller-made positions buffer and configure() (the hair viewer, 2026-12-11)', async (device) => {
+  // Bounds stated before running: a solver writing a caller-made positions buffer gives the same records as one with its
+  // own, bit for bit, and leaves the buffer alive on destroy; configure() to the same settings changes nothing, to
+  // others (2 × 3, adaptive) changes the result and stays finite; settings it refuses throw and change nothing.
+  const g = groom(64, 25, 0.0125);
+  const b = strandBuffers(g);
+  const shake = (f: number) => ({ position: PIVOT, rotation: qaxis([0, 1, 0], 0.6 * Math.sin(f / 15)) });
+  const own = new StrandSolver(options(device, 4, 4), { verts: 25, buffers: copy(b), head: g.head });
+  const positions = device.createBuffer({ size: b.pos.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  const given = new StrandSolver({ ...options(device, 4, 4), positions }, { verts: 25, buffers: copy(b), head: g.head });
+  const same = new StrandSolver(options(device, 4, 4), { verts: 25, buffers: copy(b), head: g.head });
+  const changed = new StrandSolver(options(device, 4, 4), { verts: 25, buffers: copy(b), head: g.head });
+  assert.throws(() => changed.configure({ substeps: 0 }), RangeError);
+  assert.throws(() => changed.configure({ iterations: 2.5 }), RangeError);
+  assert.equal(changed.options.substeps, 4, 'a refused change changes nothing');
+  for (let f = 1; f <= 60; f++) {
+    if (f === 30) { same.configure({ substeps: 4, iterations: 4, initialGuess: 'inertial' }); changed.configure({ substeps: 2, iterations: 3, initialGuess: 'adaptive' }); }
+    for (const s of [own, given, same, changed]) s.step(shake(f));
+  }
+  const [a, c, d, e] = await Promise.all([own, given, same, changed].map((s) => s.read()));
+  assert.deepEqual(c.pos, a.pos, 'caller-made buffer: positions bit for bit');
+  assert.deepEqual(c.quat, a.quat);
+  assert.deepEqual(d.pos, a.pos, 'configure to the same settings: nothing changes');
+  assert.ok(e.pos.every(Number.isFinite) && e.pos.some((x, i) => x !== a.pos[i]), 'configure to others: finite, and different');
+  given.destroy();
+  // The caller's buffer outlives the solver: still mappable through a copy
+  const staging = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const encoder = device.createCommandEncoder();
+  encoder.copyBufferToBuffer(positions, 0, staging, 0, 16);
+  device.queue.submit([encoder.finish()]);
+  await staging.mapAsync(GPUMapMode.READ);
+  assert.deepEqual(Array.from(new Float32Array(staging.getMappedRange())), Array.from(a.pos.subarray(0, 4)));
+  staging.unmap();
+  for (const s of [own, same, changed]) s.destroy();
+  positions.destroy();
+  staging.destroy();
+});

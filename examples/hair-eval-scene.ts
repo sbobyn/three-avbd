@@ -90,7 +90,7 @@ export function phaseAt(time: number): string {
 
 // ---- the groom (§8.3): a root's path, sampled at SEG ----
 export const normalAt = (theta: number, psi: number): V3 => [Math.sin(theta) * Math.sin(psi), Math.cos(theta), -Math.sin(theta) * Math.cos(psi)];
-function strand(theta0: number, psi: number): V3[] {
+export function strand(theta0: number, psi: number): V3[] {
   const h = 0.004 + (0.036 * (THETA[1] - theta0)) / (THETA[1] - THETA[0]);
   const at = (s: number): V3 => {
     // Along the normal to R + h, along the meridian at R + h to the equator, then straight down
