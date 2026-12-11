@@ -105,8 +105,11 @@ response. No moving GPU body is included. The CPU projectile example stops at a
 static hit and creates no physics body:
 
 ```sh
-node --experimental-transform-types examples/static-projectile.ts
+node --experimental-transform-types --import ./scripts/use-source.ts examples/static-projectile.ts
 ```
+
+The example imports `three-avbd/queries` as an installed project does; `--import ./scripts/use-source.ts`
+resolves that to this repository's source (2026-12-08, STE-3288).
 
 ## Capsule queries
 

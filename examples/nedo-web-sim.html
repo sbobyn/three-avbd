@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>NeDO-Web-Sim scenes · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">NeDO-Web-Sim scenes</h1>
+      <p>The benchmark scenes of NeDO-Web-Sim
+      (<a href="https://github.com/scottstts/NeDO-Web-Sim">github.com/scottstts/NeDO-Web-Sim</a>, v0.3.0, Apache-2.0),
+      built from their mesh generators (ported) and their parameters, and run by this library's solver. Their solver is
+      not on this page: this is our half of a same-scene benchmark.</p>
+      <div class="row"><label for="scene">Scene</label> <select id="scene" disabled></select>
+      <button type="button" id="again" disabled>Restart</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/nedo-web-sim.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./nedo-web-sim.ts"></script>
+  </body>
+</html>

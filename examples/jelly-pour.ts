@@ -35,8 +35,8 @@
 import { attribute, clamp, color, cross, dot, float, max, mix, normalize, normalView, positionLocal, positionViewDirection, positionWorld, pow, smoothstep, storage, uint, uniform, varying } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ParticleMesh, recommendedLimits, TET_ATTRIBUTES, TetMesh, World } from '../src/lib/index.ts';
-import { B_POS, BODY_FLOATS } from '../src/lib/advanced.ts';
+import { BodyMesh, ParticleMesh, recommendedLimits, TET_ATTRIBUTES, TetMesh, World } from 'three-avbd';
+import { B_POS, BODY_FLOATS } from 'three-avbd/advanced';
 import { CELL, DEFAULTS, facesHold, FLAVOURS, formatParam, PARAMS, type ParamKey, type ParamSpec, type ParamValues, paramValue, parseParams, parseView, pendingParams, sceneOptions, tetEdges, vertexTets, type View, VIEW_LABELS, VIEWS, writeParams, writeView } from './jelly-pour-params.ts';
 import { COUNTS, JellyPour, LATTICE, PARTICLES_PER_CUBE, POUR, START, worldOptions } from './jelly-pour-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';

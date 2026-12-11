@@ -13,6 +13,7 @@ import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-l
 import type { PrefixScan } from '../../core/scan.ts';
 import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
 import { ccdBroadphaseWGSL, ccdCapsuleTouchingFirstWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from './wgsl-ccd.ts';
+import { ccdDynamicBroadphaseWGSL, ccdDynamicContactsWGSL } from './wgsl-ccd-dynamic.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
@@ -24,6 +25,7 @@ import { heightfieldColumnsWGSL } from './wgsl-heightfield-columns.ts';
 import { particleMarginWGSL } from './wgsl-particle-margin.ts';
 import { particleCcdBroadphaseWGSL, particleCcdContactsWGSL, type ParticleCcdScope } from './wgsl-particle-ccd.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
+import { frictionCombineWGSL, type FrictionCombine } from './wgsl-friction-combine.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -72,6 +74,8 @@ export interface CollisionStageOptions {
   releaseSlidingAnchors?: boolean;
   /** Every built-in contacts module's copyContacts and emitStaged's compound reuse branch honour the stick bit (GpuSolverOptions.stickByForce, ./wgsl-stick-by-force.ts). Not with `contacts`. */
   stickByForce?: boolean;
+  /** Every module this stage compiles combines friction by this rule (GpuSolverOptions.frictionCombine, ./wgsl-friction-combine.ts); 'geometric' (the default) leaves them as they are. Not with `contacts`. */
+  frictionCombine?: FrictionCombine;
   /** Every geometry module with heightfields is its solid heightfields variant (GpuSolverOptions.solidHeightfields, ./wgsl-solid-heightfields.ts); 'columns': and its heightfield columns variant (./wgsl-heightfield-columns.ts). */
   solidHeightfields?: boolean | 'columns';
   /** Every contacts module and emitStaged cap a particle pair's margin at this fraction of its radius (GpuSolverOptions.particleMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
@@ -84,6 +88,12 @@ export interface CollisionStageOptions {
    * With `particles` only; the counter buffer must hold PCCD_COUNTER_WORDS. 'particles': pads for particle pairs only.
    */
   particleCcd?: boolean | 'particles';
+  /**
+   * CCD between two dynamic bodies (GpuSolverOptions.ccdDynamic, ./wgsl-ccd-dynamic.ts): once the CCD variants are
+   * on (useCcd), the broadphase and every contacts module also pad a pair of dynamic bodies of a built-in shape.
+   * Off or absent: the CCD variants are the text they were; no effect without CCD.
+   */
+  ccdDynamic?: boolean;
   /** The args kernels (makeArgsWGSL over the solver's prelude and items). */
   argsCode: string;
 }
@@ -124,6 +134,11 @@ export class CollisionStage3D {
   sensorLayout: GPUBindGroupLayout | null = null;
   /** One sensor group per contact parity. */
   sensorGroups: GPUBindGroup[] = [];
+  /**
+   * Vertex–triangle self-contact (GpuSolver3D.setMeshContact, ./mesh-contact-stage.ts): its passes run after the
+   * narrowphase of a detecting built-in step, given this step's contact parity. Null (the default): none.
+   */
+  mesh: { bind(): void; encode(pass: GPUComputePassEncoder, parity: number): void } | null = null;
   groups!: {
     broad: GPUBindGroup;
     contacts: [GPUBindGroup, GPUBindGroup];
@@ -146,6 +161,8 @@ export class CollisionStage3D {
   private readonly releaseSliding: boolean;
   /** CollisionStageOptions.stickByForce. */
   private readonly stickByForce: boolean;
+  /** CollisionStageOptions.frictionCombine. */
+  private readonly frictionCombine: FrictionCombine;
   /** CollisionStageOptions.solidHeightfields. */
   private readonly solidHeightfields: boolean | 'columns';
   /** CollisionStageOptions.particleMarginFraction. */
@@ -164,6 +181,8 @@ export class CollisionStage3D {
   private speculativeShaders = false;
   /** The broadphase and every contacts module are their CCD variants from now on (useCcd; STE-3343 WC-12). */
   private ccdShaders = false;
+  /** CollisionStageOptions.ccdDynamic. */
+  private readonly ccdDynamic: boolean;
   /** The contacts module carries the sensor preparation's contact key (the proof, or native sensors). */
   private sensorContacts: boolean;
   /** The box witness is the active narrowphase (useBoxWitness). */
@@ -204,12 +223,15 @@ export class CollisionStage3D {
     if (this.releaseSliding && this.customContacts) throw new Error('CollisionStage3D: releaseSlidingAnchors needs the built-in contacts module');
     this.stickByForce = options.stickByForce ?? false;
     if (this.stickByForce && this.customContacts) throw new Error('CollisionStage3D: stickByForce needs the built-in contacts module');
+    this.frictionCombine = options.frictionCombine ?? 'geometric';
+    if (this.frictionCombine !== 'geometric' && this.customContacts) throw new Error('CollisionStage3D: frictionCombine needs the built-in contacts module');
     this.solidHeightfields = options.solidHeightfields ?? false;
     this.particleMargin = options.particleMarginFraction;
     if (this.particleMargin !== undefined && !this.particles) throw new Error('CollisionStage3D: particleMarginFraction needs a particle region');
     this.particlePairMargin = options.particlePairMarginFraction;
     if (this.particlePairMargin !== undefined && !this.particles) throw new Error('CollisionStage3D: particlePairMarginFraction needs a particle region');
     if (this.particles && this.customContacts) throw new Error('CollisionStage3D: a caller\'s contacts module does not collide particles');
+    this.ccdDynamic = options.ccdDynamic ?? false;
     this.particleCcd = options.particleCcd ?? false;
     this.particleCcdScope = this.particleCcd === 'particles' ? 'particles' : 'all';
     if (this.particleCcd && !this.particles) throw new Error('CollisionStage3D: particleCcd needs a particle region');
@@ -250,7 +272,7 @@ export class CollisionStage3D {
     // CCD rewrites the base text first: its anchors include the margin expression particleMarginWGSL replaces
     // (particleCcd's rewrite follows CCD's: its anchors are the speculative particle lines, which CCD leaves)
     const base = this.contactsBase(hulls, sensors, witness);
-    const ccd = this.ccdShaders ? ccdContactsWGSL(base) : base;
+    const ccd = this.ccdShaders ? ccdDynamicContactsWGSL(ccdContactsWGSL(base), this.ccdDynamic) : base;
     const code = particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd, this.particleCcdScope) : ccd, hulls && this.hullVertices), this.particleMargin, 2, this.particlePairMargin);
     // Last: its anchors are lines the other rewrites leave as they are
     return stickByForceContactsWGSL(releaseSlidingAnchorsWGSL(code, this.releaseSliding), this.stickByForce);
@@ -286,9 +308,14 @@ export class CollisionStage3D {
     return sensors ? nativeSensorContactsWGSL : contactsWGSL;
   }
 
+  /** A module of `code` with its friction combined by the stage's rule (CollisionStageOptions.frictionCombine; the code itself by default). */
+  private shader(code: string): GPUShaderModule {
+    return this.device.createShaderModule({ code: frictionCombineWGSL(code, this.frictionCombine) });
+  }
+
   private make(code: string, layouts: GPUBindGroupLayout[], entries: string[]): void {
     const d = this.device;
-    const module = d.createShaderModule({ code });
+    const module = this.shader(code);
     const layout = d.createPipelineLayout({ bindGroupLayouts: layouts });
     for (const entryPoint of entries) this.pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
   }
@@ -296,7 +323,7 @@ export class CollisionStage3D {
   /** The `narrowphase` pipeline of a contacts module, made but not adopted. */
   private makeNarrowphase(code: string): GPUComputePipeline {
     const d = this.device;
-    const module = d.createShaderModule({ code });
+    const module = this.shader(code);
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] });
     return d.createComputePipeline({ label: 'narrowphase', layout, compute: { module, entryPoint: 'narrowphase' } });
   }
@@ -349,14 +376,14 @@ export class CollisionStage3D {
     this.capsuleShaders = true;
     try {
       const d = this.device;
-      const module = d.createShaderModule({ code: this.contactsCode(this.hullShaders, this.sensorContacts, false) });
+      const module = this.shader(this.contactsCode(this.hullShaders, this.sensorContacts, false));
       const layout = d.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] });
       const pipes: Record<string, GPUComputePipeline> = {};
       for (const entryPoint of this.contactEntries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
       const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
       // With static meshes, geometryContacts' capsule variant too (STE-3343 WC-5)
       if (this.geometryLayouts) {
-        const geometry = d.createShaderModule({ code: this.geometryCode(true, this.heightfieldShaders, ...this.polyShapes(), this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders) });
+        const geometry = this.shader(this.geometryCode(true, this.heightfieldShaders, ...this.polyShapes(), this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders));
         const geometryLayout = d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] });
         pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: geometryLayout, compute: { module: geometry, entryPoint: 'geometryContacts' } });
       }
@@ -380,7 +407,7 @@ export class CollisionStage3D {
   private broadphaseCode(particles: boolean, speculative: boolean, geometry: boolean): string {
     const code = makeBroadphaseWGSL(particles, speculative, geometry);
     const self = this.selfCollisionShaders ? selfCollisionBroadphaseWGSL(code) : code;
-    const ccd = this.ccdShaders ? ccdBroadphaseWGSL(self) : self;
+    const ccd = this.ccdShaders ? ccdDynamicBroadphaseWGSL(ccdBroadphaseWGSL(self), this.ccdDynamic) : self;
     return this.particleCcd ? particleCcdBroadphaseWGSL(ccd, this.particleCcdScope) : ccd;
   }
 
@@ -398,9 +425,9 @@ export class CollisionStage3D {
     if (this.selfCollisionShaders) return;
     if (!this.particles) throw new Error('CollisionStage3D: self-collision needs a particle region');
     const self = selfCollisionBroadphaseWGSL(makeBroadphaseWGSL(true, this.speculativeShaders, this.geometryShaders));
-    const ccd = this.ccdShaders ? ccdBroadphaseWGSL(self) : self;
+    const ccd = this.ccdShaders ? ccdDynamicBroadphaseWGSL(ccdBroadphaseWGSL(self), this.ccdDynamic) : self;
     const code = this.particleCcd ? particleCcdBroadphaseWGSL(ccd, this.particleCcdScope) : ccd;
-    const module = this.device.createShaderModule({ code });
+    const module = this.shader(code);
     const pipeline = this.device.createPipelineLayout({ bindGroupLayouts: [this.layouts.broad] });
     const pipes: Record<string, GPUComputePipeline> = {};
     for (const entryPoint of ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']) pipes[entryPoint] = this.device.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
@@ -423,7 +450,7 @@ export class CollisionStage3D {
       const d = this.device;
       const pipes: Record<string, GPUComputePipeline> = {};
       const make = (code: string, layout: GPUBindGroupLayout, entries: string[]) => {
-        const module = d.createShaderModule({ code });
+        const module = this.shader(code);
         const pipeline = d.createPipelineLayout({ bindGroupLayouts: [layout] });
         for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
       };
@@ -461,7 +488,7 @@ export class CollisionStage3D {
       const d = this.device;
       const pipes: Record<string, GPUComputePipeline> = {};
       const make = (code: string, layout: GPUBindGroupLayout, entries: string[]) => {
-        const module = d.createShaderModule({ code });
+        const module = this.shader(code);
         const pipeline = d.createPipelineLayout({ bindGroupLayouts: [layout] });
         for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
       };
@@ -509,7 +536,7 @@ export class CollisionStage3D {
     if (this.geometryShaders && (this.heightfieldShaders || !heightfields)) return;
     if (this.customContacts) throw new Error('Static meshes need the built-in contact shaders: a caller\'s contacts module (shaders.contacts) does not collide them');
     if (this.geometryShaders) {
-      const module = this.device.createShaderModule({ code: this.geometryCode(this.capsuleShaders, true, ...this.polyShapes(this.geometryMeshes, this.geometryBoxes, this.geometryHulls, true), this.compoundShaders, this.compoundMeshes(this.geometryMeshes, true), this.compoundHullShaders) });
+      const module = this.shader(this.geometryCode(this.capsuleShaders, true, ...this.polyShapes(this.geometryMeshes, this.geometryBoxes, this.geometryHulls, true), this.compoundShaders, this.compoundMeshes(this.geometryMeshes, true), this.compoundHullShaders));
       const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts!.geometry] });
       this.pipes.geometryContacts = this.device.createComputePipeline({ label: 'geometryContacts', layout, compute: { module, entryPoint: 'geometryContacts' } });
       this.heightfieldShaders = true;
@@ -518,7 +545,7 @@ export class CollisionStage3D {
     const d = this.device;
     const pipes: Record<string, GPUComputePipeline> = {};
     const make = (code: string, layout: GPUBindGroupLayout, entries: string[]) => {
-      const module = d.createShaderModule({ code });
+      const module = this.shader(code);
       const pipeline = d.createPipelineLayout({ bindGroupLayouts: [layout] });
       for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
     };
@@ -568,7 +595,7 @@ export class CollisionStage3D {
     const compoundMeshes = this.compoundMeshes(m);
     if (this.geometryLayouts && (before[0] !== after[0] || before[1] !== after[1] || compoundMeshes !== this.compoundMeshes())) {
       const d = this.device;
-      const module = d.createShaderModule({ code: this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...after, this.compoundShaders, compoundMeshes, this.compoundHullShaders) });
+      const module = this.shader(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...after, this.compoundShaders, compoundMeshes, this.compoundHullShaders));
       const layout = d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] });
       this.pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout, compute: { module, entryPoint: 'geometryContacts' } });
     }
@@ -597,8 +624,8 @@ export class CollisionStage3D {
     if (this.compoundShaders) return;
     if (!this.geometryLayouts) throw new Error('CollisionStage3D: compounds need the geometry path (useGeometry first)');
     const d = this.device;
-    const geometry = d.createShaderModule({ code: this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(this.geometryMeshes, this.heightfieldShaders, true), this.compoundHullShaders) });
-    const emit = d.createShaderModule({ code: this.emitCode(true) });
+    const geometry = this.shader(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(this.geometryMeshes, this.heightfieldShaders, true), this.compoundHullShaders));
+    const emit = this.shader(this.emitCode(true));
     const geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] }), compute: { module: geometry, entryPoint: 'geometryContacts' } });
     const emitStaged = d.createComputePipeline({ label: 'emitStaged', layout: d.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] }), compute: { module: emit, entryPoint: 'emitStaged' } });
     Object.assign(this.pipes, { geometryContacts, emitStaged });
@@ -615,7 +642,7 @@ export class CollisionStage3D {
     if (this.compoundHullShaders) return;
     if (this.compoundShaders && this.geometryLayouts) {
       const d = this.device;
-      const module = d.createShaderModule({ code: this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(), true) });
+      const module = this.shader(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(), true));
       this.pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] }), compute: { module, entryPoint: 'geometryContacts' } });
     }
     this.compoundHullShaders = true;
@@ -654,7 +681,7 @@ export class CollisionStage3D {
     const s = this.storage;
     const pipes: Record<string, GPUComputePipeline> = {};
     const make = (code: string, layouts: GPUBindGroupLayout[], entries: string[]) => {
-      const module = d.createShaderModule({ code });
+      const module = this.shader(code);
       const layout = d.createPipelineLayout({ bindGroupLayouts: layouts });
       for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
     };
@@ -710,6 +737,7 @@ export class CollisionStage3D {
       args: group(this.layouts.args, [P, s.counterBuffer, s.colorBuffer, s.argsBuffer]),
       refs: group(this.layouts.refs, [P, s.bodyBuffer, s.refBuffer]),
     };
+    this.mesh?.bind();
   }
 
   /**
@@ -756,6 +784,7 @@ export class CollisionStage3D {
           this.run(pass, 'stagedArgs', geometry.args, 1);
           this.runIndirect(pass, 'emitStaged', geometry.emit[cur], 3, gargs);
         }
+        this.mesh?.encode(pass, cur);
       }
     }
     this.run(pass, 'argsContacts', G.args, 1);

@@ -9,8 +9,8 @@
 import { attribute, cross, faceDirection, normalize, storage, transformNormalToView, uint, varying } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, type Body, recommendedLimits, World } from '../src/lib/index.ts';
-import { B_POS, BODY_FLOATS } from '../src/lib/advanced.ts';
+import { BodyMesh, type Body, recommendedLimits, World } from 'three-avbd';
+import { B_POS, BODY_FLOATS } from 'three-avbd/advanced';
 import { buildCrowd, CAPE, CAPE_PARTICLES, type CapeCrowd, capeAt, COUNTS, countAt, type GaitName, positionOf, PRESETS, SLIDER_STEPS, WORLD, worldOptions } from './cape-crowd-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 

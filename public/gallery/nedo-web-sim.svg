@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="A faceted tet ball just touching a flat floor, a grid of its surface triangles drawn on it">
+<title>A faceted tet ball just touching a flat floor, a grid of its surface triangles drawn on it</title>
+<rect width="320" height="180" fill="#e9e4da"/>
+<rect x="0" y="150" width="320" height="30" fill="#d8d0c2" stroke="#1f3d52" stroke-width="0.8"/>
+<g stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round">
+<circle cx="160" cy="92" r="58" fill="#e07a5f"/>
+<path d="M102,92 L218,92 M160,34 L160,150 M119,51 L201,133 M119,133 L201,51" fill="none" stroke-width="0.5"/>
+<path d="M110,64 C140,74 180,74 210,64 M110,120 C140,110 180,110 210,120 M132,40 C122,70 122,114 132,144 M188,40 C198,70 198,114 188,144" fill="none" stroke-width="0.5"/>
+</g>
+</svg>

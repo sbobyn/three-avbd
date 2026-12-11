@@ -4,8 +4,9 @@
 
 GPU rigid-body physics for Three.js, implemented in TypeScript and WebGPU using
 [Augmented Vertex Block Descent](https://graphics.cs.utah.edu/research/projects/avbd/).
-For developers building scenes with boxes, spheres, convex hulls, friction, joints and
-breakable structures; experimental non-convex SDF collisions are also available.
+For developers building scenes with boxes, spheres, capsules, convex hulls, compounds, static
+triangle meshes and heightfields, friction, joints and breakable structures, plus particles, cloth
+and soft bodies; experimental non-convex SDF collisions are also available.
 
 ![Basic example: box pyramid, falling spheres, convex rocks and a suspended chain, captured locally November 7](docs/media/basic-20261107.png)
 
@@ -30,8 +31,9 @@ compute solver. Hull collisions need additional device limits; optional subgroup
 have fallbacks. [Device limits and configuration](docs/USER_GUIDE.md#physics-concepts-and-configuration).
 
 The library is available for bounded developer review. Large-scene quality/performance,
-M1/GTX 1080 targets and release qualification remain open. No CCD, native sleeping or
-cross-device bitwise determinism is promised. SDF APIs are experimental.
+M1/GTX 1080 targets and release qualification remain open. Continuous collision (`ccd`) and
+island sleeping (`sleep`) are opt-in and measured on an M4 Max only; restitution is not supported,
+and cross-device bitwise determinism is not promised. SDF APIs are experimental.
 
 ## Get and run the demos
 
@@ -56,7 +58,8 @@ Serve through localhost/HTTPS, not `file://`.
 
 No account, API key, environment file or paid service is needed. Installing dependencies
 uses the registry; the demos fetch their assets. Some demo preferences/reports use browser
-storage. Physics state is transient: the demos do not save editable worlds.
+storage. Physics state is transient, except that the scene file page (`/examples/scene-file.html`)
+loads and saves scene files ([make your own](docs/USER_GUIDE.md#make-your-own-scene-file)).
 
 ## First useful session — about 20 minutes
 
@@ -99,6 +102,7 @@ Those studies are proposals; the gallery lists implemented demos only.
 
 - [Sensors and trigger zones](docs/USER_GUIDE.md#sensors-and-trigger-zones): nonblocking box/sphere/native-hull overlaps, async enter/exit, reset and pool behavior, and backend/device limits.
 - [Per-body gravity scale](docs/USER_GUIDE.md#per-body-gravity-scale): current candidate option and setter for floatier/reversed-gravity mechanics; ordinary stepping/rendering stays the same.
+- [Make your own scene file](docs/USER_GUIDE.md#make-your-own-scene-file): load, edit and save a scene as JSON (`World.load`, `world.describe()`), and copy a library example into your project.
 - [Core concepts, APIs, demos and configuration](docs/USER_GUIDE.md): units, fixed stepping,
  bodies, materials, forces, joints, async readback, expected behavior and limitations.
 - [Fresh project, packaging, persistence and deliberate updates](docs/SETUP.md).
@@ -107,7 +111,8 @@ Those studies are proposals; the gallery lists implemented demos only.
 - [API and editable architecture/map](docs/API.md), [static queries](docs/QUERIES.md),
  [experimental SDF API](docs/SDF_WORLD.md), [SDF baking](docs/SDF_BAKING.md).
 - [0.4 release/migration notes](docs/RELEASE_0.4.md), [measured findings](docs/FINDINGS.md),
- [plan/status](docs/PLAN.md), [Rapier comparison](docs/COMPARISON.md).
+ [plan/status](docs/PLAN.md), [Rapier comparison](docs/COMPARISON.md),
+ [feature coverage against Rapier](docs/COVERAGE.md).
 - [Setup troubleshooting](docs/USER_GUIDE.md#troubleshooting-and-updates) and
  [onboarding acceptance/tasks](docs/ONBOARDING.md).
 

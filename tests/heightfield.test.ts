@@ -276,8 +276,8 @@ const MAIN_MESH_FINGERPRINTS: Record<number, [string, number]> = {
   // Re-recorded 2026-12-04, lead-authorised (STE-3729): the geometry args buffer gained COPY_SRC, which the log
   // records; simulation results unchanged. Old values: 8: 'b91bf9bc772f84810800b8a8930fe70a202a838fe8cdcfe9ff37ffc05a6d7e4b',
   // 9: '7a65d73ec78c24ac78b63dd34643cb5db2a518f91347ba35a8ed04faecfb5fb0'.
-  8: ['5c40e8eb62977269c5815e10f90a466d1538b7245470d2611964b292e629de41', 2585], // until 2026-12-06 (STE-3768, adjacency sort): d14e4da700f1469c0ade3be0204271b289972f08d693824ad99ba2ec36883ec2
-  9: ['19c84d6b34569cd7dcad06388e616cb0d53dc6457152b43fe6c487e682cb505e', 2585], // until 2026-12-06 (STE-3768, adjacency sort): 6e34fe50157a07149c26d868d2c5374910b4f2a187de3c27269e01a54f21aac2
+  8: ['9e4533e0a17190f4f4a0af16d0f0725031601568ef072d7c4dec9ef0c58501fd', 2587], // until 2026-12-08 (STE-3773, moving support default): ab67e08aa10f1ed9b1ef1221cc58d7e4bd851f73c9c7a791d70670e7a618d945, 2585 // until 2026-12-08 (STE-3768, pending colour search): 5c40e8eb62977269c5815e10f90a466d1538b7245470d2611964b292e629de41 // until 2026-12-06 (STE-3768, adjacency sort): d14e4da700f1469c0ade3be0204271b289972f08d693824ad99ba2ec36883ec2
+  9: ['a4b01c135cbb602fc6c7a07b1033ea2e50d3dafa8ed7d8d2384896d020379372', 2587], // until 2026-12-08 (STE-3773, moving support default): f91fbe3ed8a9031624c88fb52ef84c6fac90d4e5cd4de1f39c958bf22775cf46, 2585 // until 2026-12-08 (STE-3768, pending colour search): 19c84d6b34569cd7dcad06388e616cb0d53dc6457152b43fe6c487e682cb505e // until 2026-12-06 (STE-3768, adjacency sort): 6e34fe50157a07149c26d868d2c5374910b4f2a187de3c27269e01a54f21aac2
 };
 
 /**
@@ -290,8 +290,8 @@ const DEFAULT_MESH_FINGERPRINTS: Record<number, [string, number]> = {
   // Re-recorded 2026-12-04, lead-authorised (STE-3729): the geometry args buffer gained COPY_SRC, which the log
   // records; simulation results unchanged. Old values: 8: '54833106d50a8535c02c93ad16b1ec3b4ae3974c1ff03830083d1bde81193c9f',
   // 9: '037f27940199f471e16a0224c5b135e3e3c060115568361e898945845f692c78'.
-  8: ['4df690cb7b1681ffdbe967227138fcfc5c6524a55d77f45b3847b2879417ae5c', 2585], // until 2026-12-06 (STE-3768, adjacency sort): 1f1f42f6e5194e70d1842868f4990e53c1ea4cd700f439afec118c46bbcf32b1
-  9: ['eb5bec713f3df2b757e84c8bb80e5df936b9367d295a548b8cc76b7551e523fd', 2585], // until 2026-12-06 (STE-3768, adjacency sort): 017042d733db97c2577cbf05ff864dc1a4294fa494e09e3370fcb665a303f77d
+  8: ['8f52ec089f83b004f221ed13ee8ade0ec0bd99b96253550b8240371f6750e8d2', 2587], // until 2026-12-08 (STE-3773, moving support default): 64c92fb4d8f9e34453a78644420a1c25a45b7474aa4955651cd58bcecc83610a, 2585 // until 2026-12-08 (STE-3768, pending colour search): 4df690cb7b1681ffdbe967227138fcfc5c6524a55d77f45b3847b2879417ae5c // until 2026-12-06 (STE-3768, adjacency sort): 1f1f42f6e5194e70d1842868f4990e53c1ea4cd700f439afec118c46bbcf32b1
+  9: ['e8038d7bcab2ebaf419332c3554831b3b3cd4b8241554af4c5bbb84684e57786', 2587], // until 2026-12-08 (STE-3773, moving support default): c61bafe166635744d5a4de2480456b9794cb2f3fda95d9df7ba9cc9a49f4e100, 2585 // until 2026-12-08 (STE-3768, pending colour search): eb5bec713f3df2b757e84c8bb80e5df936b9367d295a548b8cc76b7551e523fd // until 2026-12-06 (STE-3768, adjacency sort): 017042d733db97c2577cbf05ff864dc1a4294fa494e09e3370fcb665a303f77d
 };
 
 /**
@@ -304,8 +304,8 @@ const REWIND_MESH_FINGERPRINTS: Record<number, [string, number]> = {
   // Re-recorded 2026-12-04, lead-authorised (STE-3729): the geometry args buffer gained COPY_SRC, which the log
   // records; simulation results unchanged. Old values: 8: 'd60132af7175e211883c478227228c7fcc2b078a01d25f8a28b129cf8d95f3c8',
   // 9: '56d9f08c7493a7bc0288c98dead6c9fdc8f6599886333a0e5ec1e297224a30b4'.
-  8: ['22ebf5a1bef9fce19749ea2d917693931e3b7553fb06da8b5aaaaa5b7aeb9ced', 2605], // until 2026-12-06 (STE-3768, adjacency sort): c1253392fc9aaca2b0966dd858c0197adab62b1cda09fb63b973c9ce9d243327
-  9: ['82fcc1e5df11590e1abd796a687722b3283be669a197d26279ef796c2787080b', 2605], // until 2026-12-06 (STE-3768, adjacency sort): 4b3261c8ba9b5430cf2125f85561981f5ae25938e8a11a74a0a75983d3b98889
+  8: ['b8a87c2efe7555ccd5ce53c09d17bc4e9a24d031325ffe3c120897855cac22d7', 2607], // until 2026-12-08 (STE-3773, moving support default): cd9c7a261f3657b669a47d5061ff84cdd02462cc8b3bb5c7f8d4ae1c86f8b0e6, 2605 // until 2026-12-08 (STE-3768, pending colour search): 22ebf5a1bef9fce19749ea2d917693931e3b7553fb06da8b5aaaaa5b7aeb9ced // until 2026-12-06 (STE-3768, adjacency sort): c1253392fc9aaca2b0966dd858c0197adab62b1cda09fb63b973c9ce9d243327
+  9: ['9b837a048229436791b107cccd72c316e37bf5d33da0227a559a66a86c2c9352', 2607], // until 2026-12-08 (STE-3773, moving support default): a45aae4a6eb04f90d3b9f3cd46312198db105b1f91d49854a56d942cdeb35f05, 2605 // until 2026-12-08 (STE-3768, pending colour search): 82fcc1e5df11590e1abd796a687722b3283be669a197d26279ef796c2787080b // until 2026-12-06 (STE-3768, adjacency sort): 4b3261c8ba9b5430cf2125f85561981f5ae25938e8a11a74a0a75983d3b98889
 };
 
 test('a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {

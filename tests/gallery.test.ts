@@ -173,8 +173,8 @@ test('deployed-link check rejects repository-only targets and accepts built page
 });
 
 test('no built page links to a file the deployed site does not serve', () => {
-  // 43 since the NeDO twisting cloth page (STE-3691, 2026-12-06); 42 since the NeDO squishy ball page (STE-3658, 2026-12-06); 41 since the rope field page (STE-3657, 2026-12-06); 40 since the NeDO beams page (STE-3658, 2026-12-06); 39 since the NeDO sheets page (STE-3691, 2026-12-06); 38 since the cooked props page (STE-3770, 2026-12-06); 37 since the jelly pour page (STE-3658 D5 slice 3, 2026-12-05)
-  assert.equal(PAGES.length, 43);
+  // 46 since the triangle self-contact page (STE-3288, 2026-12-10); 45 since the scene file page (STE-3288, 2026-12-08); 44 since the NeDO-Web-Sim scenes page (STE-3774, 2026-12-08); 43 since the NeDO twisting cloth page (STE-3691, 2026-12-06); 42 since the NeDO squishy ball page (STE-3658, 2026-12-06); 41 since the rope field page (STE-3657, 2026-12-06); 40 since the NeDO beams page (STE-3658, 2026-12-06); 39 since the NeDO sheets page (STE-3691, 2026-12-06); 38 since the cooked props page (STE-3770, 2026-12-06); 37 since the jelly pour page (STE-3658 D5 slice 3, 2026-12-05)
+  assert.equal(PAGES.length, 46);
   assert.deepEqual(PAGES.flatMap(page => deployedLinkProblems(page, read(page))), []);
 });
 

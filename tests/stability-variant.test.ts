@@ -26,7 +26,9 @@ import { fakeDevice } from './helpers/fake-gpu-log.ts';
 /** A World with boxes, a sphere, joints and a hinge, stepped a few times; the whole recorded log. */
 async function world(extra: Partial<WorldOptions>): Promise<string[]> {
   const f = fakeDevice();
-  const w = await World.create({ device: f.device, maxBodies: 64, ...extra });
+// startAtRestMovingSupport: false pins the pre-2026-12-08 default (STE-3773, moving support default): the moving-support
+  // copy of a solve module is rewritten after every other variant, so it is not stabilityWGSL of its twin's copy
+  const w = await World.create({ device: f.device, maxBodies: 64, startAtRestMovingSupport: false, ...extra });
   w.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const boxes = [0, 1, 2].map((i) => w.addBox({ size: [0.5, 0.5, 0.5], position: [i * 0.6, 0.3, 0] })!);
   w.addSphere({ radius: 0.2, position: [0, 1, 1] });
@@ -88,7 +90,9 @@ test('updateGuard with position precision tests the update before writing it', (
 test('updateGuard in a particle World: the particle module changes too, by its guard\'s lines after finishParticle\'s update (STE-3703)', async () => {
   const run = async (stability?: object) => {
     const f = fakeDevice();
-    const w = await World.create({ device: f.device, maxBodies: 16, maxParticles: 16, ...(stability ? { stability } : {}) });
+    // startAtRestMovingSupport: false pins the pre-2026-12-08 default (STE-3773, moving support default): the moving-support
+    // copy of a solve module is rewritten after every other variant, so it is not stabilityWGSL of its twin's copy
+    const w = await World.create({ device: f.device, maxBodies: 16, maxParticles: 16, startAtRestMovingSupport: false, ...(stability ? { stability } : {}) });
     w.addBox({ size: [4, 0.2, 4], position: [0, -0.1, 0], fixed: true });
     const set = w.addParticles({ positions: [0, 1, 0, 0.2, 1, 0, 0.4, 1, 0], radius: 0.05 })!;
     w.addDistanceConstraints(set, [[0, 1], [1, 2]], { stiffness: 1e4 });

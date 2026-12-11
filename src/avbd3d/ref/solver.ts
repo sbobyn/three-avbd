@@ -5,6 +5,7 @@
 
 import { bodySystem, type Force, type Rigid } from './body.ts';
 import { isCompound } from './compound.ts';
+import type { FrictionCombine } from './friction-combine.ts';
 import { compoundManifolds, Manifold } from './manifold.ts';
 import { SleepState, type SleepCounters, type SleepParams } from './sleep.ts';
 import {
@@ -224,6 +225,14 @@ export class Solver implements SolverParams {
    */
   releaseSlidingAnchors = false;
   /**
+   * Friction combine rule (STE-3288, 2026-12-10), not in the demo: how a contact's friction comes from its two bodies'
+   * (a compound part's own for a part). 'geometric' (the default) runs the ported Math.sqrt(μa · μb); 'min', 'max',
+   * 'average' and 'multiply' are Rapier's CoefficientCombineRule. Manifold, self-contact and SDF contacts
+   * (./friction-combine.ts); the GPU's counterpart is GpuSolverOptions.frictionCombine. See docs/API.md "Friction
+   * combine rule".
+   */
+  frictionCombine: FrictionCombine = 'geometric';
+  /**
    * Stick by force (STE-3767, 2026-12-05), not in the demo: false (the default) runs the ported code, which sets a
    * contact's stick bit only while its force is inside the cone and its tangential error |C_t| is under STICK_THRESH
    * (1e-5 m), and leaves the bit as it was at the cone. A body that moves more than 10 µm in a step is then never
@@ -268,6 +277,11 @@ export class Solver implements SolverParams {
 
   /** Optional CPU collision backend; null retains the original box oracle. */
   collisionDetection: ((solver: Solver) => void) | null = null;
+  /**
+   * Vertex–triangle self-contact on particle meshes (STE-3691 S1, ./self-contact.ts), not in the demo: null (the
+   * default) runs the ported code. Its contacts are found each step after the broadphase.
+   */
+  selfContact: { detect(solver: Solver): void } | null = null;
 
   constructor() {
     this.defaultParams();
@@ -392,6 +406,8 @@ export class Solver implements SolverParams {
         else if (!bodyA.constrainedTo(bodyB)) new Manifold(this, bodyA, bodyB);
       }
     }
+
+    this.selfContact?.detect(this);
 
     // Initialize and warm-start forces; drop the inactive ones
     const kept: Force[] = [];

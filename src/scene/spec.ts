@@ -457,6 +457,11 @@ export interface ParticleSetSpec {
    * apart by its interior edge. Omitted when empty.
    */
   excludeWhileHeld?: [number, number, number][];
+  /**
+   * Version 4 (STE-3657, 2026-12-06): the set's velocity damping rate (ParticleOptions.damping), 1/s, above 0 and at
+   * most 1000. Absent: none.
+   */
+  damping?: number;
 }
 
 /**
@@ -509,7 +514,8 @@ export interface SceneSpec3D {
    * groups are runs of `targets`: how the World is asked for them, with no effect on the solver's
    * result (slots are given in order either way). Without `particleSets` the World loader makes
    * a set of each run of particles that share a radius and friction. A set's version 4 fields
-   * (`selfCollision`, `excludeWhileHeld`) do change the result: they are the set's collisions.
+   * (`selfCollision`, `excludeWhileHeld`, `damping`) do change the result: they are the set's collisions and
+   * its velocity damping.
    */
   particleSets?: ParticleSetSpec[];
   targetGroups?: TargetGroupSpec[];
@@ -601,8 +607,8 @@ export function worldFeatures(spec: SceneSpec): string[] {
     if (i >= 0) found.push(`elements[${i}].type (${type})`);
   }
   if (spec.wind !== undefined) found.push('wind');
-  // Self-collision per particle set (STE-3737)
-  for (const k of ['selfCollision', 'excludeWhileHeld'] as const) {
+  // Self-collision per particle set (STE-3737) and a set's damping rate (STE-3657)
+  for (const k of ['selfCollision', 'excludeWhileHeld', 'damping'] as const) {
     const i = Array.isArray(spec.particleSets) ? spec.particleSets.findIndex((p) => has(p, k)) : -1;
     if (i >= 0) found.push(`particleSets[${i}].${k}`);
   }
@@ -748,7 +754,7 @@ export function validateSceneSpec(value: unknown): SceneSpec {
   const world = worldFeatures(spec);
   if (!v4 && world.length) throw new Error(`scene spec: ${world.join(', ')} need version ${SCENE_SPEC_VERSION_WORLD}`);
   if (spec.dimension === '3d' && Array.isArray(spec.gravity) && !isVec3(spec.gravity)) throw new Error('scene spec: gravity must be a number or [x, y, z]');
-  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (gravity as a vector; mesh, heightfield and compound bodies; a body's group, collidesWith, gravityScale, damping, allowSleep or sensor; a joint's fractureTorque, yieldTorque, swingTwist or worldAnchorPolicy; a hinge position motor; a distance element's strainLimit or damping; bending and aero elements; wind; a particle set's selfCollision or excludeWhileHeld); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
+  if (v4 && !world.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_WORLD} is for a 3D spec that uses a version 4 feature (gravity as a vector; mesh, heightfield and compound bodies; a body's group, collidesWith, gravityScale, damping, allowSleep or sensor; a joint's fractureTorque, yieldTorque, swingTwist or worldAnchorPolicy; a hinge position motor; a distance element's strainLimit or damping; bending and aero elements; wind; a particle set's selfCollision, excludeWhileHeld or damping); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   if (v2 && !hasDeformables(spec)) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_DEFORMABLES} is for a 3D spec with particles, elements, materials or targets; write version ${SCENE_SPEC_VERSION}`);
   if (v3 && !skeleton.length) throw new Error(`scene spec: version ${SCENE_SPEC_VERSION_SKELETON} is for a 3D spec that uses a version 3 feature (capsule bodies, hinges, target tracks, particleSets, targetGroups, drives, pin or skinned attachments, particleContactDistance); write version ${spec.dimension === '3d' ? sceneSpecVersion(spec) : SCENE_SPEC_VERSION}`);
   for (const k of ['particleSets', 'targetGroups', 'drives'] as const) {
@@ -918,6 +924,8 @@ function checkSelfCollision(spec: SceneSpec3D): void {
   spec.particleSets?.forEach((s, i) => {
     const at = `scene spec: particleSets[${i}]`;
     if (s.selfCollision !== undefined && (s.selfCollision as unknown) !== true) throw new Error(`${at}.selfCollision is true or absent`);
+    const rate = s.damping as unknown;
+    if (rate !== undefined && !(typeof rate === 'number' && rate > 0 && Number.isFinite(Math.fround(rate)) && Math.fround(rate) <= 1000)) throw new Error(`${at}.damping must be a rate above 0 and at most 1000 (1/s; omit it for none)`);
     if (s.excludeWhileHeld === undefined) return;
     const list = s.excludeWhileHeld as unknown;
     if (!Array.isArray(list) || !list.length) throw new Error(`${at}.excludeWhileHeld must be a non-empty array (omit it when empty)`);

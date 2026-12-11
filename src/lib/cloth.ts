@@ -101,6 +101,15 @@ export interface ClothOptions {
    */
   selfCollision?: boolean;
   /**
+   * Opt-in vertex–triangle self-contact (STE-3691 S1, docs/SELF_CONTACT_DESIGN.md; World.setSelfContact): 'triangles'
+   * keeps each vertex `selfThickness` from every triangle of this cloth and of every other cloth or set in
+   * self-contact, on the side it came from. Not with `selfCollision` (spheres). Vertex–triangle rows only: two edges
+   * can still pass through each other (edge–edge rows are S2). Measured on the M4 Max only.
+   */
+  selfContact?: 'triangles';
+  /** m, the self-contact thickness (`selfContact`): default a fifth of the particle radius (a tenth of the median edge with 'auto' `thickness`). */
+  selfThickness?: number;
+  /**
    * Opt-in tethers (long-range attachments; 2026-12-04, STE-3653, docs/FINDINGS.md "Cloth tethers";
    * default none): one-sided distances from the cloth's anchors to the particles they hold, made by
    * World.addDistanceConstraints at a negligible stiffness (TETHER_STIFFNESS) with a strain limit, so
@@ -144,7 +153,7 @@ export const TETHER_STIFFNESS = 1e-3;
 
 /** Options named in docs/CLOTH_DESIGN.md §5.1 that a later step adds; naming one now throws. */
 const LATER = new Map<string, string>([]);
-const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'damping', 'aero', 'tethers', 'selfCollision', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
+const KNOWN = new Set(['matrix', 'weld', 'density', 'massPerVertex', 'stretch', 'strainLimit', 'bend', 'bending', 'damping', 'aero', 'tethers', 'selfCollision', 'selfContact', 'selfThickness', 'thickness', 'friction', 'paint', 'pins', 'followStiffness', 'skin', 'nonManifold', 'stiffnessLevels']);
 
 /** One DistanceConstraints the cloth made, and what its pairs are. */
 export interface ClothConstraints {
@@ -186,6 +195,10 @@ export class Cloth {
   /** Whether its particles collide with each other (`selfCollision`, D3-7). */
   get selfCollision(): boolean {
     return this.world.isSelfColliding(this.set);
+  }
+  /** Whether its particles are in vertex–triangle self-contact (`selfContact`; World.setSelfContact). */
+  get selfContact(): boolean {
+    return this.world.selfContactOf(this.set) !== null;
   }
   private madeBending: readonly ClothBending[];
   private readonly build: { stretch: number | 'hard'; strainLimit: number; bend: number; bending: number; damping: number; levels: number };
@@ -427,6 +440,11 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   }
   const selfCollision = options.selfCollision ?? false;
   if (typeof selfCollision !== 'boolean') throw new TypeError(`${what}: selfCollision is true or false`);
+  const selfContact = options.selfContact;
+  if (selfContact !== undefined && selfContact !== 'triangles') throw new TypeError(`${what}: selfContact is 'triangles'`);
+  if (selfContact && selfCollision) throw new TypeError(`${what}: selfContact or selfCollision, not both (triangles or spheres)`);
+  const selfThickness = options.selfThickness;
+  if (selfThickness !== undefined && !(selfContact && typeof selfThickness === 'number' && selfThickness > 0 && Number.isFinite(Math.fround(selfThickness)))) throw new RangeError(`${what}: selfThickness is a distance above 0 (m), with selfContact`);
   const levels = options.stiffnessLevels ?? 16;
   if (!(Number.isInteger(levels) && levels >= 1)) throw new RangeError(`${what}: stiffnessLevels is a whole number of at least 1`);
   if (options.density !== undefined && options.massPerVertex !== undefined) throw new TypeError(`${what}: density or massPerVertex, not both`);
@@ -555,6 +573,9 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
       world.setSelfCollision(set, true);
       if (bend === 0) excludeHingePairs(world, set, topology, groups);
     }
+    // Its triangles for World.setSelfContact (host side only); with selfContact, on now
+    world.registerTriangles(set, topology.triangles);
+    if (selfContact) world.setSelfContact(set, { thickness: selfThickness ?? 0.2 * radius });
   } catch (error) {
     set.remove();
     throw error;

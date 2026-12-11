@@ -18,6 +18,10 @@ export interface Settings {
   /** AVBD's contact margin (m); 0.01 is its default. */
   avbdMargin: number;
   avbdStartAtRest: boolean;
+  /** Opt-in (STE-3288; avbd-gpu-3d's settings of the same names): direct primal dispatches, island sleeping, CCD. */
+  avbdDirectPrimal?: boolean;
+  avbdSleep?: boolean;
+  avbdCcd?: boolean;
 }
 export interface Adapter {
   settings: object;
@@ -25,6 +29,8 @@ export interface Adapter {
   watchContacts?(): void;
   readContactEvents?(): Promise<number>;
   raycasts?(rays: Ray[]): Promise<(number | null)[]>;
+  /** Before the measured steps: a counters readback where an AVBD option sizes its work from one (directPrimal). */
+  prepare?(): Promise<void>;
   step(): void;
   complete(): Promise<void>;
   inspect(): Promise<object>;
@@ -47,10 +53,12 @@ export async function createAdapter(engine: Engine, scene: Scene, config: Settin
       raycasts: (rays) => c.raycast!(rays), step: () => b.step(), complete: () => b.complete(), inspect: () => c.counters!(),
       snapshot: () => b.snapshot(), destroy: () => b.dispose() };
   }
-  const b = await avbdGpu3D.create(spec, { dt: config.dt, iterations: config.avbdIterations, margin: config.avbdMargin, startAtRest: config.avbdStartAtRest }, { device, bodyBuffer });
+  const b = await avbdGpu3D.create(spec, { dt: config.dt, iterations: config.avbdIterations, margin: config.avbdMargin, startAtRest: config.avbdStartAtRest,
+    ...(config.avbdDirectPrimal ? { directPrimal: true } : {}), ...(config.avbdSleep ? { sleep: true } : {}), ...(config.avbdCcd ? { ccd: true } : {}) }, { device, bodyBuffer });
   const c = b.capabilities;
   return {
-    settings: { ...b.settings, sleeping: false }, gpuIndices: c.bodySlots,
+    settings: { ...b.settings, sleeping: config.avbdSleep === true }, gpuIndices: c.bodySlots,
+    ...(c.prime ? { prepare: c.prime } : {}),
     watchContacts: () => c.contactEvents!.watch(), readContactEvents: () => c.contactEvents!.read(), raycasts: (rays) => c.raycast!(rays),
     step: () => b.step(), complete: () => b.complete(),
     inspect: async () => {

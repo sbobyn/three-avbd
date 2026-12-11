@@ -6,7 +6,7 @@
 // moved as one body. A ground box under them catches anything that leaves. Public API only (three-avbd, not
 // three-avbd/advanced).
 
-import type { Body, Quat, Vec3, World } from '../src/lib/index.ts';
+import type { Body, Quat, Vec3, World } from 'three-avbd';
 
 /** The slider's range and where it starts (a few thousand; never the maximum): boxes in all, half in each pan. */
 export const COUNTS = { min: 250, max: 10_000, start: 2_000 } as const;

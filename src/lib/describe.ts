@@ -79,6 +79,8 @@ export interface DescribeParts {
   wind: { velocity: Vec3; gust: number; pressure: number; up: Vec3 };
   /** Self-colliding sets (setSelfCollision). */
   selfColliding: readonly ParticleSet[];
+  /** Sets in vertex–triangle self-contact (setSelfContact): a spec cannot hold them yet (STE-3691 S3). Absent: none. */
+  selfContacting?: number;
   /** excludeWhileHeld's lists, each with its set and constraint. */
   exclusions: readonly { set: ParticleSet; d: DistanceConstraints; list: Uint32Array }[];
   attachments: readonly Attachment[];
@@ -234,6 +236,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   const gravity = gx === 0 && gy === 0 ? gz + 0 : settledGravity(parts.gravity).map((g) => g + 0) as Vec3;
   if (parts.sdf) gap('world', 'SDF collisions (a spec names fields by asset; the World loader does not build them)');
   if (parts.pools) gap('world', 'body pools (reserved slots)');
+  if (parts.selfContacting) gap('world', 'vertex–triangle self-contact (setSelfContact; a spec holds it from STE-3691 S3)');
 
   // Bodies: slots 0 .. n − 1, every one live and enabled
   const last = parts.slots.reduce((at, b, i) => (b?.alive ? i : at), -1);
@@ -316,14 +319,13 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   const base = new Map<ParticleSet, number>();
   const particles: ParticleSpec[] = [];
   for (const set of sets) {
-    if (set.damping > 0) gap(`particles[${particles.length}..${particles.length + set.count - 1}]`, 'have a damping rate (ParticleOptions.damping: no scene spec field yet)');
     base.set(set, particles.length);
     const p = set.positions, v = set.velocities;
     for (let k = 0; k < set.count; k++) {
       particles.push({ position: [p[3 * k], p[3 * k + 1], p[3 * k + 2]], velocity: [v[3 * k], v[3 * k + 1], v[3 * k + 2]], mass: set.pinned[k] ? 0 : set.masses[k], radius: set.radius, friction: set.friction });
     }
   }
-  const particleSets: ParticleSetSpec[] = sets.map((s) => ({ first: base.get(s)!, count: s.count, ...(parts.selfColliding.includes(s) ? { selfCollision: true as const } : {}) }));
+  const particleSets: ParticleSetSpec[] = sets.map((s) => ({ first: base.get(s)!, count: s.count, ...(parts.selfColliding.includes(s) ? { selfCollision: true as const } : {}), ...(s.damping > 0 ? { damping: s.damping } : {}) }));
   // Without particleSets the loader makes a set of each run sharing a radius and friction: state them only when that differs
   const runs: { first: number; count: number }[] = [];
   particles.forEach((p, i) => {
@@ -519,7 +521,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
     hulls, bodies, constraints: [...constraintsMade.map((c) => c.spec), ...worldJoints],
     ...(particles.length ? { particles } : {}),
     // The sets are stated when they differ from the runs, or when one carries self-collision (version 4)
-    ...(particles.length && (!sameRuns || particleSets.some((s) => s.selfCollision || s.excludeWhileHeld)) ? { particleSets } : {}),
+    ...(particles.length && (!sameRuns || particleSets.some((s) => s.selfCollision || s.excludeWhileHeld || s.damping)) ? { particleSets } : {}),
     ...(elements.length ? { elements } : {}),
     ...(targetSpecs.length ? { targets: targetSpecs } : {}),
     ...(groupRuns.size ? { targetGroups: [...groupRuns.values()] } : {}),

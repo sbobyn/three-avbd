@@ -1,0 +1,976 @@
+{
+  "date": "2026-12-10",
+  "source": "scripts/self-contact-page.ts (examples/self-contact-scene.ts), stepped as the page: world.update(1/60) a frame, then onSubmittedWorkDone",
+  "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "machine": "M4 Max, headless Dawn; other work kept the GPU 70-97% busy (gpuBusyBefore: ioreg Device Utilization % before each row), so frame times are upper readings",
+  "runs": [
+    {
+      "label": "300 Hz, 12 iterations (the measured 3-layer scene); 1, 4, 9 stacks",
+      "note": "9 stacks with self-contact on refused at setSelfContact: mesh contact buffer 'contacts 3d 0' 141174784 bytes over the 134217728 binding (asserted); only the 'off' row ran",
+      "rows": [
+        {
+          "stacks": 1,
+          "mode": "off",
+          "particles": 2883,
+          "triangles": 5400,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 4569,
+              "most": 4569
+            },
+            {
+              "t": 2,
+              "total": 4593,
+              "most": 4593
+            },
+            {
+              "t": 3,
+              "total": 5860,
+              "most": 5860
+            },
+            {
+              "t": 4,
+              "total": 5173,
+              "most": 5173
+            },
+            {
+              "t": 5,
+              "total": 6227,
+              "most": 6227
+            },
+            {
+              "t": 6,
+              "total": 6281,
+              "most": 6281
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 10,
+          "frameMs": {
+            "median": 18.16,
+            "p95": 19.57,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 28.95,
+            "max": 32
+          },
+          "gpuBusyBefore": 28
+        },
+        {
+          "stacks": 1,
+          "mode": "triangles",
+          "particles": 2883,
+          "triangles": 5400,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 194,
+              "most": 194
+            },
+            {
+              "t": 2,
+              "total": 194,
+              "most": 194
+            },
+            {
+              "t": 3,
+              "total": 194,
+              "most": 194
+            },
+            {
+              "t": 4,
+              "total": 194,
+              "most": 194
+            },
+            {
+              "t": 5,
+              "total": 194,
+              "most": 194
+            },
+            {
+              "t": 6,
+              "total": 194,
+              "most": 194
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 17,
+          "frameMs": {
+            "median": 52.71,
+            "p95": 85.17,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 25.24,
+            "max": 27.29
+          },
+          "gpuBusyBefore": 75
+        },
+        {
+          "stacks": 1,
+          "mode": "directional",
+          "particles": 2883,
+          "triangles": 5400,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 18,
+              "most": 18
+            },
+            {
+              "t": 2,
+              "total": 18,
+              "most": 18
+            },
+            {
+              "t": 3,
+              "total": 24,
+              "most": 24
+            },
+            {
+              "t": 4,
+              "total": 36,
+              "most": 36
+            },
+            {
+              "t": 5,
+              "total": 48,
+              "most": 48
+            },
+            {
+              "t": 6,
+              "total": 48,
+              "most": 48
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 20,
+          "frameMs": {
+            "median": 58.44,
+            "p95": 93.52,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 17.67,
+            "max": 32.94
+          },
+          "gpuBusyBefore": 94
+        },
+        {
+          "stacks": 4,
+          "mode": "off",
+          "particles": 11532,
+          "triangles": 21600,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 18419,
+              "most": 4626
+            },
+            {
+              "t": 2,
+              "total": 19146,
+              "most": 4854
+            },
+            {
+              "t": 3,
+              "total": 22484,
+              "most": 5964
+            },
+            {
+              "t": 4,
+              "total": 20864,
+              "most": 5529
+            },
+            {
+              "t": 5,
+              "total": 24672,
+              "most": 6631
+            },
+            {
+              "t": 6,
+              "total": 24954,
+              "most": 6539
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 10,
+          "frameMs": {
+            "median": 20.31,
+            "p95": 21.02,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 65.94,
+            "max": 69.16
+          },
+          "gpuBusyBefore": 94
+        },
+        {
+          "stacks": 4,
+          "mode": "triangles",
+          "particles": 11532,
+          "triangles": 21600,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 807,
+              "most": 210
+            },
+            {
+              "t": 2,
+              "total": 807,
+              "most": 210
+            },
+            {
+              "t": 3,
+              "total": 807,
+              "most": 210
+            },
+            {
+              "t": 4,
+              "total": 813,
+              "most": 216
+            },
+            {
+              "t": 5,
+              "total": 813,
+              "most": 216
+            },
+            {
+              "t": 6,
+              "total": 813,
+              "most": 216
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 17,
+          "frameMs": {
+            "median": 89.16,
+            "p95": 450.55,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 62.76,
+            "max": 76.9
+          },
+          "gpuBusyBefore": 80
+        },
+        {
+          "stacks": 4,
+          "mode": "directional",
+          "particles": 11532,
+          "triangles": 21600,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 112,
+              "most": 44
+            },
+            {
+              "t": 2,
+              "total": 136,
+              "most": 52
+            },
+            {
+              "t": 3,
+              "total": 170,
+              "most": 62
+            },
+            {
+              "t": 4,
+              "total": 290,
+              "most": 88
+            },
+            {
+              "t": 5,
+              "total": 326,
+              "most": 96
+            },
+            {
+              "t": 6,
+              "total": 328,
+              "most": 98
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 19,
+          "frameMs": {
+            "median": 88.21,
+            "p95": 459.49,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 58.75,
+            "max": 64.69
+          },
+          "gpuBusyBefore": 94
+        },
+        {
+          "stacks": 9,
+          "mode": "off",
+          "particles": 25947,
+          "triangles": 48600,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 40893,
+              "most": 4643
+            },
+            {
+              "t": 2,
+              "total": 42372,
+              "most": 4823
+            },
+            {
+              "t": 3,
+              "total": 50679,
+              "most": 5814
+            },
+            {
+              "t": 4,
+              "total": 46281,
+              "most": 5748
+            },
+            {
+              "t": 5,
+              "total": 53979,
+              "most": 6636
+            },
+            {
+              "t": 6,
+              "total": 53900,
+              "most": 6655
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 10,
+          "frameMs": {
+            "median": 28.41,
+            "p95": 28.93,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 146.93,
+            "max": 156.52
+          },
+          "gpuBusyBefore": 97
+        }
+      ]
+    },
+    {
+      "label": "120 Hz, 10 iterations (--rate hz120); 1, 4 stacks",
+      "rows": [
+        {
+          "stacks": 1,
+          "mode": "off",
+          "particles": 2883,
+          "triangles": 5400,
+          "hz": 120,
+          "iterations": 10,
+          "clashFallback": "parallel",
+          "steps": 720,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 4417,
+              "most": 4417
+            },
+            {
+              "t": 2,
+              "total": 4711,
+              "most": 4711
+            },
+            {
+              "t": 3,
+              "total": 6102,
+              "most": 6102
+            },
+            {
+              "t": 4,
+              "total": 3786,
+              "most": 3786
+            },
+            {
+              "t": 5,
+              "total": 5161,
+              "most": 5161
+            },
+            {
+              "t": 6,
+              "total": 5193,
+              "most": 5193
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 10,
+          "frameMs": {
+            "median": 8.44,
+            "p95": 10.1,
+            "stepsPerFrame": 2
+          },
+          "countMs": {
+            "median": 13.63,
+            "max": 19.69
+          },
+          "gpuBusyBefore": 85
+        },
+        {
+          "stacks": 1,
+          "mode": "triangles",
+          "particles": 2883,
+          "triangles": 5400,
+          "hz": 120,
+          "iterations": 10,
+          "clashFallback": "parallel",
+          "steps": 720,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 557,
+              "most": 557
+            },
+            {
+              "t": 2,
+              "total": 571,
+              "most": 571
+            },
+            {
+              "t": 3,
+              "total": 571,
+              "most": 571
+            },
+            {
+              "t": 4,
+              "total": 577,
+              "most": 577
+            },
+            {
+              "t": 5,
+              "total": 577,
+              "most": 577
+            },
+            {
+              "t": 6,
+              "total": 577,
+              "most": 577
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 17,
+          "frameMs": {
+            "median": 20.37,
+            "p95": 33.89,
+            "stepsPerFrame": 2
+          },
+          "countMs": {
+            "median": 9.41,
+            "max": 9.93
+          },
+          "gpuBusyBefore": 70
+        },
+        {
+          "stacks": 1,
+          "mode": "directional",
+          "particles": 2883,
+          "triangles": 5400,
+          "hz": 120,
+          "iterations": 10,
+          "clashFallback": "parallel",
+          "steps": 720,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 22,
+              "most": 22
+            },
+            {
+              "t": 2,
+              "total": 36,
+              "most": 36
+            },
+            {
+              "t": 3,
+              "total": 39,
+              "most": 39
+            },
+            {
+              "t": 4,
+              "total": 53,
+              "most": 53
+            },
+            {
+              "t": 5,
+              "total": 71,
+              "most": 71
+            },
+            {
+              "t": 6,
+              "total": 75,
+              "most": 75
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 22,
+          "frameMs": {
+            "median": 26.41,
+            "p95": 39.77,
+            "stepsPerFrame": 2
+          },
+          "countMs": {
+            "median": 10.05,
+            "max": 10.24
+          },
+          "gpuBusyBefore": 87
+        },
+        {
+          "stacks": 4,
+          "mode": "off",
+          "particles": 11532,
+          "triangles": 21600,
+          "hz": 120,
+          "iterations": 10,
+          "clashFallback": "parallel",
+          "steps": 720,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 17374,
+              "most": 4430
+            },
+            {
+              "t": 2,
+              "total": 18628,
+              "most": 4832
+            },
+            {
+              "t": 3,
+              "total": 24049,
+              "most": 6363
+            },
+            {
+              "t": 4,
+              "total": 15195,
+              "most": 4065
+            },
+            {
+              "t": 5,
+              "total": 22156,
+              "most": 5843
+            },
+            {
+              "t": 6,
+              "total": 22399,
+              "most": 5916
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 10,
+          "frameMs": {
+            "median": 8.55,
+            "p95": 9.93,
+            "stepsPerFrame": 2
+          },
+          "countMs": {
+            "median": 35.87,
+            "max": 44.56
+          },
+          "gpuBusyBefore": 88
+        },
+        {
+          "stacks": 4,
+          "mode": "triangles",
+          "particles": 11532,
+          "triangles": 21600,
+          "hz": 120,
+          "iterations": 10,
+          "clashFallback": "parallel",
+          "steps": 720,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 2274,
+              "most": 585
+            },
+            {
+              "t": 2,
+              "total": 2284,
+              "most": 586
+            },
+            {
+              "t": 3,
+              "total": 2295,
+              "most": 592
+            },
+            {
+              "t": 4,
+              "total": 2295,
+              "most": 592
+            },
+            {
+              "t": 5,
+              "total": 2295,
+              "most": 592
+            },
+            {
+              "t": 6,
+              "total": 2295,
+              "most": 592
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 18,
+          "frameMs": {
+            "median": 30.61,
+            "p95": 178.29,
+            "stepsPerFrame": 2
+          },
+          "countMs": {
+            "median": 33.37,
+            "max": 33.76
+          },
+          "gpuBusyBefore": 73
+        },
+        {
+          "stacks": 4,
+          "mode": "directional",
+          "particles": 11532,
+          "triangles": 21600,
+          "hz": 120,
+          "iterations": 10,
+          "clashFallback": "parallel",
+          "steps": 720,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 88,
+              "most": 33
+            },
+            {
+              "t": 2,
+              "total": 186,
+              "most": 63
+            },
+            {
+              "t": 3,
+              "total": 192,
+              "most": 69
+            },
+            {
+              "t": 4,
+              "total": 252,
+              "most": 79
+            },
+            {
+              "t": 5,
+              "total": 361,
+              "most": 107
+            },
+            {
+              "t": 6,
+              "total": 378,
+              "most": 113
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 23,
+          "frameMs": {
+            "median": 73.89,
+            "p95": 187.44,
+            "stepsPerFrame": 2
+          },
+          "countMs": {
+            "median": 34.47,
+            "max": 35.03
+          },
+          "gpuBusyBefore": 94
+        }
+      ]
+    },
+    {
+      "label": "control rerun at 300 Hz, 1 and 2 stacks",
+      "rows": [
+        {
+          "stacks": 1,
+          "mode": "triangles",
+          "particles": 2883,
+          "triangles": 5400,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 194,
+              "most": 194
+            },
+            {
+              "t": 2,
+              "total": 194,
+              "most": 194
+            },
+            {
+              "t": 3,
+              "total": 194,
+              "most": 194
+            },
+            {
+              "t": 4,
+              "total": 194,
+              "most": 194
+            },
+            {
+              "t": 5,
+              "total": 194,
+              "most": 194
+            },
+            {
+              "t": 6,
+              "total": 194,
+              "most": 194
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 17,
+          "frameMs": {
+            "median": 51.3,
+            "p95": 83.3,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 17.1,
+            "max": 19.79
+          },
+          "gpuBusyBefore": 97
+        },
+        {
+          "stacks": 1,
+          "mode": "directional",
+          "particles": 2883,
+          "triangles": 5400,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 18,
+              "most": 18
+            },
+            {
+              "t": 2,
+              "total": 18,
+              "most": 18
+            },
+            {
+              "t": 3,
+              "total": 24,
+              "most": 24
+            },
+            {
+              "t": 4,
+              "total": 36,
+              "most": 36
+            },
+            {
+              "t": 5,
+              "total": 48,
+              "most": 48
+            },
+            {
+              "t": 6,
+              "total": 48,
+              "most": 48
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 20,
+          "frameMs": {
+            "median": 56.67,
+            "p95": 91.91,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 9.89,
+            "max": 11.02
+          },
+          "gpuBusyBefore": 95
+        },
+        {
+          "stacks": 2,
+          "mode": "triangles",
+          "particles": 5766,
+          "triangles": 10800,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 377,
+              "most": 190
+            },
+            {
+              "t": 2,
+              "total": 377,
+              "most": 190
+            },
+            {
+              "t": 3,
+              "total": 377,
+              "most": 190
+            },
+            {
+              "t": 4,
+              "total": 377,
+              "most": 190
+            },
+            {
+              "t": 5,
+              "total": 377,
+              "most": 190
+            },
+            {
+              "t": 6,
+              "total": 377,
+              "most": 190
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 17,
+          "frameMs": {
+            "median": 60.8,
+            "p95": 180.71,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 18.18,
+            "max": 18.66
+          },
+          "gpuBusyBefore": 95
+        },
+        {
+          "stacks": 2,
+          "mode": "directional",
+          "particles": 5766,
+          "triangles": 10800,
+          "hz": 300,
+          "iterations": 12,
+          "clashFallback": "parallel",
+          "steps": 1799,
+          "finite": true,
+          "crossings": [
+            {
+              "t": 1,
+              "total": 66,
+              "most": 36
+            },
+            {
+              "t": 2,
+              "total": 70,
+              "most": 40
+            },
+            {
+              "t": 3,
+              "total": 84,
+              "most": 48
+            },
+            {
+              "t": 4,
+              "total": 114,
+              "most": 68
+            },
+            {
+              "t": 5,
+              "total": 132,
+              "most": 76
+            },
+            {
+              "t": 6,
+              "total": 130,
+              "most": 74
+            }
+          ],
+          "heldSteps": 0,
+          "overflowBits": 0,
+          "colours": 19,
+          "frameMs": {
+            "median": 67.35,
+            "p95": 183.5,
+            "stepsPerFrame": 5
+          },
+          "countMs": {
+            "median": 16.24,
+            "max": 18.7
+          },
+          "gpuBusyBefore": 96
+        }
+      ]
+    }
+  ]
+}

@@ -761,7 +761,8 @@ if (parts.includes('riders')) {
   for (const [dname, traj] of drives) for (const iterations of [10, 40]) for (const support of ['startAtRest on (the default)', 'startAtRestMovingSupport', 'startAtRest off'] as const) {
     const cells: string[] = [];
     for (const on of [false, true]) {
-      const world = await World.create({ device: gpu, maxBodies: 8, sleep: false, dt: RDT, iterations, gravity: [0, -G, 0], ...(support === 'startAtRestMovingSupport' ? { startAtRestMovingSupport: true } : {}), ...option(on) });
+      // 2026-12-08 (STE-3773, moving support default): the arms without the option pass false, as their recorded figures had it
+      const world = await World.create({ device: gpu, maxBodies: 8, sleep: false, dt: RDT, iterations, gravity: [0, -G, 0], startAtRestMovingSupport: support === 'startAtRestMovingSupport', ...option(on) });
       if (support === 'startAtRest off') world.solver.params.startAtRest = false;
       world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true, friction: MU });
       const platform = world.addBox({ size: [2, 0.2, 2], position: [traj(0), 1, -4], fixed: true, friction: MU })!;

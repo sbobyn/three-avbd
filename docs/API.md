@@ -65,7 +65,10 @@ flowchart TD
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
   Solve -. "ccd on (unless WorldOptions.ccdTurnCompounds is false; opt-in 2026-12-05 STE-3746, part of ccd since 2026-12-06, branch ste-3746-ccd-includes-compounds): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
   Commands -. "opt-in WorldOptions.ccdCapsuleTouchingFirst with ccd, 2026-12-06 STE-3760 (branch ste-3760-capsule-touching-first): the ccd mesh and heightfield geometry module keeps a touching capsule point in its slot before an open one (text rewrite, no buffer or pass added)" .-> Collision
+  Commands -. "opt-in WorldOptions.ccdInertOpenRows, 2026-12-08 STE-3760 (branch ste-3760-ccd-inert-open-rows): the solve module leaves a row ccd padded, open at the step's start and without force, out of the body's system while ccd is on (text rewrite, no buffer or pass added)" .-> Solve
+  Commands -. "opt-in WorldOptions.frictionPenaltyCap, 2026-12-06 STE-3763 (branch ste-3763-reset-throws): the contact dual lowers a clamped friction row's penalties to mu times its normal penalty (solve module text only)" .-> Solve
   SDF --> Solve
+  Commands -. "opt-in World.setSelfContact / addCloth selfContact 'triangles', 2026-12-08 STE-3691 S1 (branch ste-3691-vt-contact): GpuSolver3D.setMeshContact; after the narrowphase meshTravel, meshCandidates (mesh buffer, pairs-buffer region) and meshContacts write one-point vertex-triangle manifolds; the topology, particle primal and dual take their four particles (text rewrites). 2026-12-09 S2 (branch ste-3691-ee-contact): edge-edge manifolds too, from meshEdgeLength and the edge hash (meshHashClear, meshHashCount, meshHashScan, meshHashScatter, meshEdgeHash) before meshContacts" .-> Collision
   Solve --> Buffers[GPU body, joint and contact buffers]
   Buffers --> Draw[BodyMesh / ParticleMesh / ClothMesh / TetMesh / Three.js zero-copy drawing]
   Buffers -. "WorldOptions.interpolate, 2026-12-05 STE-3757: BodyMesh also reads each record's initialPos and initialRot (the step-start pose) and blends to pos and rot" .-> Draw
@@ -74,6 +77,7 @@ flowchart TD
   Buffers --> Read[Explicit asynchronous readback]
   Read --> World
   World --> App
+  World -. "2026-12-10 STE-3288: DebugColliders reads each body's last observed pose and shape on the CPU (no GPU buffer, no readback) and writes one LineSegments position buffer" .-> DebugDraw[DebugColliders: collider outlines]
   Read --> Snapshot[QuerySnapshot: CPU copy of poses and shapes at a stated step]
   Snapshot --> Queries2[Synchronous ray, overlap, sweep and closest-point queries]
   Queries2 --> App
@@ -281,7 +285,11 @@ flowchart TD
   rides in `Params.fineGrid.w` (written 0 before); no binding, layout, buffer, solve or reference text changes, and a
   solver or World without it compiles what it did (the module pins above pass unedited; checked again against `main`
   at `ba29914` on every module of 16 fake-device World scenarios; `tests/ccd-variant.test.ts`;
-  [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343)).
+  [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343)). Since STE-3760 (2026-12-06,
+  source `main` at `5160081` plus the `ste-3760-ccd-dynamic` branch) an opt-in `ccdDynamic` passes those two results
+  through `ccdDynamicBroadphaseWGSL` and `ccdDynamicContactsWGSL`
+  ([`wgsl-ccd-dynamic.ts`](../src/avbd3d/gpu/wgsl-ccd-dynamic.ts)), which pad a pair of dynamic bodies too; without
+  it both are the CCD text unchanged.
   Since WC-13 slice 2 (2026-12-04, source branch `ste-3343-wc13-ccd-geometry` from `main` at `578b71c`, merged with
   `e377947`) `useCcd` also remakes `geometryContacts` and `emitStaged`, when the World has them, through
   `ccdGeometryWGSL` and `ccdEmitStagedWGSL`: meshes, heightfields and compounds get the same speculative contacts,
@@ -384,7 +392,10 @@ flowchart TD
   [`wgsl-moving-support.ts`](../src/avbd3d/gpu/wgsl-moving-support.ts)'s rewrite of its rest test in the module the
   solver would use; its integrate layout gains adjacency (5) and manifolds (8), read-only (four storage buffers), and
   its group is made per contact parity in `SolveStage3D.bind`. Without it every module, layout and group is unchanged
-  ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)).
+  ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)). Since STE-3773 (2026-12-08, source `main` at
+  `ed3fa12` plus the `ste-3773-moving-support-default` branch) it is on by default in the World (every World makes
+  `warmStartBodies` from its own module, with that group); `startAtRestMovingSupport: false` compiles and binds what
+  the World did before. `GpuSolverOptions.startAtRestMovingSupport` stays off by default.
   Since STE-3773 (2026-12-06, source `main` at `6b2fbc1` plus the `ste-3773-start-at-rest` branch) World
   `startAtRest: 'rigid'` (`GpuSolverOptions.startAtRestRigidOnly`) likewise makes the `warmStartBodies` pipeline alone
   from a module of its own, [`wgsl-rest-start.ts`](../src/avbd3d/gpu/wgsl-rest-start.ts)'s rewrite of its slow test
@@ -489,6 +500,54 @@ flowchart TD
   storage, islands and sleep. With no self-colliding range the broadphase and every other module are
   byte-identical and the statics hold what they did (`tests/self-collision.test.ts`, the cloth
   fingerprint pinned on `967ed50`) ([Self-collision](#self-collision-d3-7-2026-12-04-ste-3653)).
+  Since STE-3691 S1 (2026-12-08, source: branch `ste-3691-vt-contact` from `main` at `ab63c49`;
+  [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §3) a manifold may be a **vertex–triangle mesh contact**
+  (`GpuSolver3D.setMeshContact`, [`wgsl-mesh-contact.ts`](../src/avbd3d/gpu/wgsl-mesh-contact.ts),
+  [`mesh-contact-stage.ts`](../src/avbd3d/gpu/mesh-contact-stage.ts)): ids `(v, t₀, first, 1 | step << 4)`,
+  geo the normal from the triangle to the vertex and friction; its one contact point holds the barycentric
+  weights in `rA`, `t₁` and `t₂` as f32 in `rB.xy`, and the key `0x40000000 | side << 27 | triangle`. Three
+  passes after the narrowphase of each detecting step (`CollisionStage3D.mesh`): `meshTravel` and
+  `meshCandidates` on their own layout (params, bodies, a `mesh contact 3d` buffer of ranges and triangles,
+  the grid, pairs: 4 storage buffers), the candidates in a region of the pairs buffer past its pairs
+  (`BufferCapacities3D.meshCandidates`: a header and three vec2u a candidate), and `meshContacts` on the
+  contacts layout's bindings less the hull buffer (8 storage buffers), warm-started by a keyed walk of the
+  manifold hash. The topology kernels (four-endpoint variant, `endpoints4`), particle primal
+  (`addMeshContact`) and dual (`dualMesh`) take its four particles through text rewrites applied last; the
+  adjacency holds four entries a manifold (`BufferCapacities3D.manifoldArity`). Since 2026-12-09 (STE-3691,
+  source: branch `ste-3691-adj-key` from `main` at `7a6b717`; [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §16)
+  the topology rewrite also widens the adjacency sort key (`adjKey`, `keyLess`) to four words: a mesh contact's
+  `b₀` and `b₁` (`t₀` and `t₂`) after the other body and the contact key, so no two of a particle's rows tie and
+  edge–edge runs repeat bit for bit. (Qualified 2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §21.1:
+  only while the colouring leaves no clash. Edge–edge rows can need more colours than the cap, and the default
+  `clashFallback: 'parallel'` does not repeat a clashing colour. Use `'serial'` where a run must repeat.) Manifold reuse is off with
+  it. Refused with fixed storage, islands, sleep, sensors, a backend, a custom solve or contacts module and
+  self-collision ranges on the same particles; every buffer the passes bind is asserted within 128 MiB.
+  Without it every module, buffer and dispatch is byte-identical (`tests/mesh-contact.test.ts`, the cloth
+  fingerprints pinned in `tests/self-collision.test.ts`)
+  ([Vertex–triangle self-contact](#vertextriangle-self-contact-s1-2026-12-08-ste-3691)).
+  Since STE-3691 S2 (2026-12-09, source: branch `ste-3691-ee-contact` from `main` at `62623ae`;
+  [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §11–12) a mesh contact may also be **edge–edge**: ids
+  `(a₀, b₀, first, 1 | step << 4)`, the closest points' parameters `(s, t, 0)` in `rA`, `a₁` and `b₁` as f32 in
+  `rB.xy`, the key `0x40000000 | 0x02000000 | side << 27 | edge` (the index mask now 25 bits). Between
+  `meshCandidates` and `meshContacts`, on the candidate layout (no new binding): `meshEdgeLength` (the longest edge),
+  then the edge hash (D2's choice by bake-off): `meshHashClear`, `meshHashCount`, `meshHashScan` (one workgroup),
+  `meshHashScatter` and `meshEdgeHash` (27 cells an edge), its regions after the edges in the mesh buffer. The
+  particle primal and dual take the four particles with weights `1 − s`, `s`, `−(1 − t)`, `−t`. `setMeshContact`
+  now refuses CCD (an impact's key bit is the mesh bit) and `readContactList` keeps bit 30 with mesh contact.
+  Opt-in since 2026-12-09 (STE-3691, source: branch `ste-3691-fold-fix` from `main` at `7a6b717`;
+  [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §15): `pad: 'directional'` compiles `meshCandidatesWGSL(pad)` and
+  `meshContactsWGSL(margin, pad)` (with `'relative'`, the default's text, asserted): each vertex–triangle and
+  edge–edge test pads by at least `ownPad`, the pair's fastest own travel along the separation towards the other side;
+  meshContact and meshEdgeContact keep a row within that pad whether closing or not; a boundary vertex–triangle row
+  turns `d / |d|` towards last step's normal for the pair. Same passes, bindings and buffers. **It missed its aim**
+  (§15 G3: 30 crossings or fewer at 2 s on the 3-layer scene): 192 → 52, with every crossing through a row it held
+  (detection closed), for +1.1 ms a step on the 10K cloth. The bake-off's `'speed'` (the full own speed) was worse on
+  every count and is not offered (measured at `f3d398f`).
+  A measurement-only `GpuSolver3D.meshAlpha` (2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §18)
+  measured mesh rows at a lower α and was removed (no value won); its code is recoverable from `251ea9b`.
+  An opt-in `setMeshContact({ edgeRows: 'defer' | 'align' })` (2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md)
+  §20) changed edge–edge rows beside an interior vertex–triangle row and was removed (neither form met its aim); its code
+  is recoverable from `ea0a3fb`.
   Since STE-3658 D5 slice 2 (2026-12-04, source: branch `ste-3658-gpu-tet` from `main` at `ca297b3`) a record may
   be a **Stable Neo-Hookean tetrahedron** (`T_TET`, [`layout.ts`](../src/avbd3d/gpu/layout.ts)): four particles in
   `T_BEND`'s layout (info's two, then `restStart.x/.y`), D_m⁻¹'s rows in `rA.xyz`, `rB.xyz`, `rest.xyz`, V₀, μ, λ
@@ -655,7 +714,9 @@ flowchart TD
   ([Drawing between steps](#drawing-between-steps-opt-in--2026-12-05-ste-3757)). Contact events and raycasts cross the asynchronous
   observation boundary through [`contacts.ts`](../src/lib/contacts.ts) and
   [`raycast.ts`](../src/avbd3d/gpu/raycast.ts). Caller-owned renderer/materials remain separate
-  from World-owned storage; see the destruction contract below.
+  from World-owned storage; see the destruction contract below. (2026-12-10, STE-3288)
+  [`DebugColliders`](../src/lib/debug-colliders.ts) is the one CPU-side drawer: collider outlines from each body's
+  last observation, its own geometry and material, no World-owned storage ([Debug render](#debug-render--2026-12-10-ste-3288)).
 - **SDF extension:** [`src/lib/sdf.ts`](../src/lib/sdf.ts) exports analytic/voxel fields,
   baking, mass preparation and `bakeVoxelSdfInWorker`. `World.enableSdfCollisions` attaches
   [`sdf-bridge.ts`](../src/avbd3d/gpu/sdf-bridge.ts), with spatial candidate generation,
@@ -739,12 +800,14 @@ flowchart TD
     Cc --> Sv3
     G3 -->|"particleContactDistance > 0"| Cs[broadphase and contacts:<br/>speculative particle variants;<br/>distance in Params.up.w]
     Cs --> Sv3
-    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w]
+    G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w;<br/>with ccdDynamic (2026-12-06, STE-3760) the broadphase and contacts<br/>also pad dynamic pairs, wgsl-ccd-dynamic.ts]
     Cd --> Sv3
     G3 -->|"ccdMinSpeed > 0"| Ct[CcdTurnStage3D, ccd-turn.ts:<br/>ccdTurnCheck after the solve,<br/>makeCcdTurnWGSL in wgsl-ccd.ts]
     Sv3 -->|"after updateVelocities"| Ct
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
     M3 --> Sv3
+    M3 -->|"ccdInertOpenRows (2026-12-08, STE-3760)"| Ci[solve module: padded open rows<br/>without force add no stiffness<br/>while Params.fineGrid.w > 0,<br/>wgsl-ccd-inert.ts]
+    Ci --> Sv3
     G3 -->|"maxTargets > 0"| Tg[TargetStage3D<br/>applyTargets, moveTargetAnchors]
     Tg -->|"front of prePasses; after warmStartJoints"| Sv3
     S3 -->|"targets, target links"| Tg
@@ -1145,6 +1208,20 @@ flowchart LR
   Page -->|links only| Demos[Existing demo pages]
 ```
 
+Library examples and package names (2026-12-08, STE-3288, base `ed3fa12`): the "Build with the library"
+examples import only `three-avbd`, its exported subpaths, Three.js and files beside them in `examples/`
+(`tests/library-examples.test.ts`). Nothing in the package changed: `package.json` `exports` is still
+the list, and in the repository each entry maps to its `src/lib` source.
+
+```mermaid
+flowchart LR
+  Exports[package.json exports] --> Entries[scripts/source-entries.ts]
+  Entries --> Vite[vite.config.ts alias] --> Pages[library example pages]
+  Entries --> Hook[scripts/use-source.ts: Node --import] --> Tests[pnpm test / test:gpu, scripts]
+  Paths[tsconfig.json paths] -.held equal by test.-> Entries
+  Pages --> Load[scene-file.html: World.load / describe] --> Files[examples/scenes/*.scene.json]
+```
+
 ### Demo UI consistency overlay — 2026-11-09, STE-3288
 
 Based on gallery head `da7c6197189ae69f1970b2381219e594ea50d801`, the shared
@@ -1244,9 +1321,9 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
-| `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05): the opt-in rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
+| `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05; the World default since 2026-12-08, STE-3773, opt-in on `GpuSolver3D`): the rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
 | `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
-| `src/avbd3d/gpu/wgsl-friction-reset.ts` | Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
+| `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
 | `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). Added 2026-12-06: `stickSlipLimitWGSL`, the opt-in `stickSlipLimit` beside it (the bit is also cleared when the anchors are that far apart along the plane; one line of the dual; `tests/stick-slip-limit.test.ts`, `tests-gpu/stick-slip-limit.gpu.test.ts`). |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
@@ -1262,7 +1339,7 @@ device, settings and provenance must accompany performance claims.
 | `src/app3d/`, `src/app2d/`, `src/ui/` | Interactive solver demos and shared controls/calibration. The 3D playground loads every scene from its spec and looks, made in one build (`src/avbd3d/sim.ts` `sceneData3D`), into its live sims (`RefSim3D`, `GpuSim3D`: live settings, adaptive GPU storage, HUD stats, cuts, debug geometry), and picks, drags and shoots through `src/interaction/` (2026-12-03). The 2D playground's solver menu is the reference and the WebGPU solver (`PLAYGROUND_BACKENDS`, `playgroundBackend` in `src/avbd2d/sim.ts`); without WebGPU it runs the reference; the SoA solvers are not reachable from it (2026-12-03, STE-3648) |
 | `src/sdf-showcase/`, `src/sdf-released/`, `src/sdf-gears/` | Bounded SDF demos; reference metrics and playback queue policy |
 | `src/comparison/`, `src/results/`, `scripts/` | AVBD/Rapier adapters, quality metrics, benchmark and provenance tools |
-| `examples/` | Public API consumer journeys, including lifecycle/pool/SDF and pose capture/playback; `examples/index.html` is the gallery |
+| `examples/` | Public API consumer journeys, including lifecycle/pool/SDF and pose capture/playback; `examples/index.html` is the gallery. Since 2026-12-08 (STE-3288) the library examples import `three-avbd` and its subpaths by name, resolved to `src/lib` by `scripts/source-entries.ts` (Vite alias, `tsconfig.json` `paths`, and `scripts/use-source.ts` for Node); `scene-file.html` loads scene files with `World.load` |
 | `src/gallery/`, `public/gallery/` | Static demo gallery: dependency-free catalog, filters and SVG illustrations ([design](GALLERY_DESIGN.md)) |
 | `src/avbd3d/gpu/world-anchor-policy.ts`, `wgsl-world-anchor-policy.ts` | Private opt-in admission and preparation; `WorldJoint` commands own target/lifetime, legacy rows unchanged |
 | `src/avbd3d/gpu/sensor-preparation.ts`, native activation in `solver.ts` | Lazy native setup, current slot metadata and guarded contacts; public intent is owned by World/Body/pool |
@@ -1316,7 +1393,7 @@ preparation API also include the reference utilities they depend on.
 - `three-avbd` on npm. ESM only, with type declarations. Peer dependency `three >= 0.186` (it
   uses `three/webgpu` and `three/tsl`). No other runtime dependencies.
 - **`three-avbd`**: the stable surface described below (`World`, body and joint handles,
-  `BodyMesh`). Since STE-3346 (2026-12-04, additive) it also exports `World.load` and the scene
+  `BodyMesh`; `DebugColliders` since 2026-12-10, STE-3288, additive). Since STE-3346 (2026-12-04, additive) it also exports `World.load` and the scene
   spec API: `validateSceneSpec`, `sceneSpecToJSON`, `sceneSpecFromJSON`, `sceneHash`,
   `sceneSpecVersion`, `SCENE_SPEC_VERSION*` and the spec and loader types (see "Loading a scene"); slice 2
   adds `world.describe()`, `World.DescribeError` and the `DescribeOptions` and `DescribeGap` types.
@@ -1775,8 +1852,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   dense contact needs no headroom in `maxBodies` (before STE-3695 a field of towers with
   `maxBodies` equal to its body count collapsed;
   [FINDINGS](FINDINGS.md#2026-12-03--showcase-pages-what-held-and-the-maxbodies-gap)).
-- **`dt` and `maxSubsteps`**: there is no CCD, so a fast body moves `v·dt` a step unchecked; a
-  smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`) is the remedy for thin walls and fast shots.
+- **`dt` and `maxSubsteps`**: without the opt-in `ccd` (since 0.4.0-rc.1), a fast body moves `v·dt` a step
+  unchecked; turn on `ccd`, or use a smaller `dt` (e.g. 1/240 with `maxSubsteps = 8`), for thin walls and fast shots.
 - **Fixed storage** (`storage: { growth: 'fixed', ... }`): every capacity explicit, checked
   against the device before allocation and never grown. Needed for `three-avbd/pool`; no growth
   readbacks; overflow is dropped and counted (`world.contactStorage.overflowSteps`) rather than
@@ -2122,8 +2199,17 @@ fraction of g·dt² a step, stays under 0.1 m/s, and is started at rest again.
 
 ### Moving support (opt-in) — 2026-12-05, STE-3761
 
+**The World default since 2026-12-08 (STE-3773, default change; source `main` at `ed3fa12` plus the
+`ste-3773-moving-support-default` branch).** `World.create` turns it on unless `startAtRestMovingSupport: false` is
+given, which compiles and binds exactly what the World did before. `GpuSolver3D`'s option stays off by default. Why:
+the rider below ends 0.086 m from a Coulomb block instead of 1.56 m behind; the 40-course ring still loses 0 of 9,840
+bricks; conveyors, turntables, pushers, carts, glides, slow pushes and a pendulum are within 0.5 mm and 2%
+([FINDINGS](FINDINGS.md) 2026-12-08, `startAtRest` on rigid bodies). M4 Max under headless Dawn only. The heading
+keeps its old name so links to it hold.
+
 ```ts
-const world = await World.create({ device, maxBodies, startAtRestMovingSupport: true });
+const world = await World.create({ device, maxBodies }); // on by default since 2026-12-08
+const before = await World.create({ device, maxBodies, startAtRestMovingSupport: false }); // the World as before
 // on the solver: new GpuSolver3D(device, ref, { startAtRestMovingSupport: true }); fixed at construction
 ```
 
@@ -2584,6 +2670,35 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A deep contact recovers 1% a step"
   body is 0.04 m/s. A lower `speed` does not help: `{ 0.9, 0.05, 0.5 }` still launches at 5.4 m/s, because 2 mm a step
   is under its 8.3 mm cap.
 
+### Friction penalty cap (opt-in) — 2026-12-06, STE-3763
+
+```ts
+const world = await World.create({ device, maxBodies, frictionPenaltyCap: true });
+// on the solver: new GpuSolver3D(device, ref, { frictionPenaltyCap: true }); fixed at construction
+```
+
+Source: `main` at `9272d6b` plus the `ste-3763-reset-throws` branch:
+[`wgsl-friction-reset.ts`](../src/avbd3d/gpu/wgsl-friction-reset.ts) (`frictionPenaltyResetWGSL(code, on, cap)`),
+[`solver.ts`](../src/avbd3d/gpu/solver.ts), [`solve-stage.ts`](../src/avbd3d/gpu/solve-stage.ts),
+[`world.ts`](../src/lib/world.ts) (`WorldOptions.frictionPenaltyCap`); tests
+[`friction-cap.gpu.test.ts`](../tests-gpu/friction-cap.gpu.test.ts) and
+[`friction-cap-variant.test.ts`](../tests/friction-cap-variant.test.ts). Measured on an M4 Max under headless Dawn only
+([FINDINGS](FINDINGS.md) 2026-12-06 "Why `frictionPenaltyReset` throws"); no cost claimed.
+
+- **What.** In an iteration where the friction cone clamped a contact's force, the contact dual lowers the contact's
+  two tangential penalties to μ × its normal penalty (never under `PENALTY_MIN`, never raised). It is the same branch
+  of `dualManifold` that `frictionPenaltyReset` writes, with a gentler rule; the two cannot be on together.
+- **Why not the reset.** The reset leaves a clamped row a constant force with no stiffness. A brick pinched under a
+  ball carries 1,000 N of friction on 0.25 kg; with a few iterations its rows do not balance and it steps by metres.
+  The cap keeps a squeezed row's stiffness in proportion to its load.
+- **Measured.** A settled 2 m/s slide stops at 0.962× Coulomb's distance (1.254× by default); the rider's gap is
+  3.6 mm (86 mm by default); on slopes it gives the default's figures. Brick Walls 27k and Brick Ring 110k lose no
+  body in 5 of 5 runs, where `frictionPenaltyReset` loses bodies in 5 of 5.
+- **Limits.** GPU only, no reference counterpart. After a push up a 20° slope the box slides back 222 mm (112 mm by
+  default, 78 mm with the reset). Default off; off, every shader is the default's byte for byte.
+- **Data flow.** `WorldOptions` → `GpuSolverOptions` → the solve module text (all three places a solve module is
+  assembled) → `SolveStage3D`. No buffer, binding, pipeline or pass added.
+
 ### Friction penalty reset (opt-in) — 2026-12-05, STE-3763
 
 ```ts
@@ -2764,6 +2879,49 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
     serial's). On the flag pole page parallel's flag ends swinging, and gains energy with no ball thrown, where
     serial's hangs still; a serial run nudged by 1 µm does the same in 2 runs of 12. FINDINGS 2026-12-06 "Is
     `clashFallback: 'parallel'` safe as the default?".
+
+### Friction combine rule (opt-in) — 2026-12-10, STE-3288
+
+`World.create({ frictionCombine })`: how a contact's friction coefficient comes from its two bodies' `friction` (a
+compound part's own for a part). The options are:
+
+- `'geometric'` (default): sqrt(μa · μb), as before.
+- `'min'`, `'max'`, `'average'` ((μa + μb) / 2) and `'multiply'` (μa · μb): Rapier's combine rules.
+
+The rule is world-wide and fixed at creation; Rapier picks one per collider pair. The reference's counterpart is
+`Solver.frictionCombine` (`src/avbd3d/ref/friction-combine.ts`): manifold, self-contact and SDF contacts, with
+`'geometric'` running the ported `Math.sqrt(a * b)`. `FrictionCombine` is exported from `three-avbd`.
+
+```mermaid
+flowchart LR
+  World["WorldOptions.frictionCombine"] --> Solver["GpuSolverOptions.frictionCombine"]
+  Solver --> Collision["CollisionStage3D: every module it compiles"]
+  Solver --> Mesh["MeshContactStage3D: meshContacts"]
+  Solver --> Sdf["SDF bridge: its manifold module"]
+  Collision & Mesh & Sdf --> Rewrite["frictionCombineWGSL: sqrt(μa * μb) → the rule's expression; 'geometric' returns the code itself"]
+  Rewrite --> Geo["Manifold.geo.w (unchanged layout)"]
+```
+
+- **Where (`src/avbd3d/gpu/wgsl-friction-combine.ts`):** a text rewrite of each module that combines friction. Each
+  `sqrt(X * Y)` whose operands are a body's friction (`bodies[i].pos.w`) or a part's (`C.friction`) becomes the
+  rule's expression. The sites are:
+  - the narrowphase (boxes, spheres, hulls, capsules, particles);
+  - the geometry path's capsule, sphere, polytope and compound contacts against meshes and heightfields;
+  - compound SAT;
+  - the mesh contact stage (cloth self-contact, two sites);
+  - the SDF bridge;
+  - release-sliding-anchors' cone test.
+  A CPU test scans every GPU source file and fails if a friction combine is one the rewrite does not find.
+- **Default:** a World without the option, or with `'geometric'`, compiles every module byte for byte as before.
+  `tests/friction-combine-variant.test.ts` pins two scenes' module text to sha256 hashes taken from `origin/main` at
+  `630c33d`, and the snapshot fingerprint changes only for a non-default rule. No storage binding, layout or pipeline
+  is added. A custom contacts module (`shaders.contacts`) is refused with a non-default rule.
+- **Measured** (2026-12-10, M4 Max, headless Dawn, `tests-gpu/friction-combine.gpu.test.ts`; World defaults, 60 Hz):
+  - Setup: a 0.3 m box (μ 0.1) set at rest on a 30° ramp (μ 0.4).
+  - Result: for every rule it slides in 1 s within 1.6–1.9 % of ½ g (sin θ − μ cos θ) t², on a box ramp and on a
+    static mesh ramp. The bound, stated before the run, was 5 %.
+  - The reference (`tests/friction-combine-ref.test.ts`, 20 iterations) is 1.7–2.0 % over the same analytic
+    distances. The +1/60 bias is the discrete step's.
 
 ### Release sliding anchors (opt-in) — 2026-12-05, STE-3764
 
@@ -3154,6 +3312,27 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   `halfLength` (≥ 0, the half segment) plus `radius` at each end; fixed, kinematic or dynamic, with
   analytic mass and inertia. `body.size` is its bounding box `[2r, 2(halfLength + r), 2r]`. See
   [Capsules](#capsules) for what it collides with and what refuses it.
+- `addCylinder({ radius, halfHeight, segments?, ... })` and `addCone({ radius, halfHeight, segments?, ... })`
+  (2026-12-10, STE-3288, source `main` at `630c33d`): **faceted** cylinders and cones, built as hulls and added
+  through `addHull`'s path, so they are hull bodies (`body.shape === 'hull'`) in every way. Local y is the axis, as
+  three.js `CylinderGeometry` and `ConeGeometry`: a cylinder is a prism on a regular `segments`-gon inscribed in
+  `radius`, from `-halfHeight` to `+halfHeight`; a cone is a pyramid with that base at `-halfHeight` and its apex at
+  `+halfHeight`. `segments` defaults to 16 and runs from 3 to the 32-vertex hull limit (`MAX_HULL_VERTICES`): 16 for
+  a cylinder (two rings), 31 for a cone (a ring and the apex); outside that, or a radius or half height that is not
+  positive and finite as f32, throws a `RangeError` naming the call before anything changes. **Mass and inertia are
+  the hull's own**, the faceted prism's or pyramid's (exact for that solid, checked against closed forms in
+  `tests/round-hulls.test.ts`), not the round solid's: a 16-sided cylinder has 2.6 % less volume, and so mass, than
+  the round one. `position` places the middle of the height and `rotation` stays the caller's (the shapes are
+  re-expressed in their axis frame: a regular polygon's in-plane moments are equal, so any frame about the axis is
+  principal); a cylinder's body sits there, a cone's at its centre of mass, `halfHeight / 2` lower along its axis.
+  **They inherit the hull limits**: native hull collision needs the ninth storage buffer (else bounding-box fallback,
+  with the same one-time warning, and `requireHulls` refuses it); capsule–hull pairs are refused in either order
+  where hulls are native, the error naming `addCylinder` or `addCone`; no hull-against-fixed-hull CCD. Each call
+  makes its own shape and GPU record; for many alike, `addHull({ shape: cylinderHull(r, h, n) })` (or `coneHull`,
+  both exported from the package) shares one, and either shape can be a compound's hull part or a pool's shape.
+  `World.describe` writes them as hulls (the spec has no cylinder or cone), and `BodyMesh` draws them as hulls
+  (`bodies: shape` with a shared shape; `hullGeometry(body.hull)` for one). GPU cases in `tests-gpu/round-hulls.gpu.test.ts` (a cylinder rolling down a 20° slope, a cone at
+  rest on its base, with the loose bounds stated in the file). No shader, binding or default changed.
 - A handle's `index` is its slot in the GPU buffer, for custom shaders. It's stable for the
   body's life (bodies are added at runtime, into a world that starts empty, so the solver's
   spatial reordering of an initial scene never applies).
@@ -3183,7 +3362,8 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   (STE-3761, branch `ste-3761-moving-support`) `WorldOptions.startAtRestMovingSupport: true` avoids it with
   `startAtRest` kept on: a body touching a fixed body that moves this step is not started at rest, and the same rider
   stays within 0.0856 m of a Coulomb block, as with `startAtRest` off; still scenes are byte-identical and the 110k
-  ring costs 1.004× ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)).
+  ring costs 1.004× ([Moving support](#moving-support-opt-in--2026-12-05-ste-3761)). Since 2026-12-08 (STE-3773) it is
+  on by default in the World; `startAtRestMovingSupport: false` is the way back.
 - Collision groups (0.2): `group` and `collidesWith` bitmasks (32 groups) on a body, or
   `body.setCollisionGroups(group, collidesWith)` later; two bodies collide when each is in a group
   the other collides with (default: group 1, colliding with all). The broadphase reads them from a
@@ -3230,6 +3410,42 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
 capture of subsequent commands). In-flight reads coalesce only at the same submitted step
 and when their bodies/writes cover the request. Newer per-field assignments survive late reads.
 All World methods accepting body handles reject handles from another World.
+
+### Debug render — 2026-12-10, STE-3288
+
+`new DebugColliders(world, options?)` ([`src/lib/debug-colliders.ts`](../src/lib/debug-colliders.ts)) is a
+`THREE.LineSegments` of every collider's outline in world coordinates, as Rapier's debug render. Add it to a scene and
+call `update()` once a frame (or after each `world.read()`):
+
+```ts
+import { DebugColliders } from 'three-avbd';
+
+const debug = new DebugColliders(world, { color: 0x35e0c0, include: ['box', 'hull', 'compound'] });
+scene.add(debug);
+// in the loop, after world.update(dt):
+debug.update();
+// when done:
+debug.dispose(); // frees its geometry and material and leaves the scene
+```
+
+- **What it draws**, per body, in the body's own frame (made once per shape and cached; bodies sharing a hull,
+  compound shape, mesh or heightfield share it): a box's 12 edges (24 vertices); a sphere's three great circles
+  (6 × `segments`); a capsule's end rings, four sides and two half circles over each end (8 + 8 × `segments`); a
+  hull's edges (2 each); a compound's parts placed in the body's frame; a static mesh's cooked triangle edges, each
+  once; a heightfield's triangle edges over its solid cells (holes leave their own edges out). A hull is drawn as a
+  hull on a device where it collides as its bounding box (`world.hullsEnabled` false).
+- **Poses** are `body.position` and `body.rotation`: the last readback, or as set since. `update()` reads no GPU
+  buffer and starts no readback, so without `world.read()` or `readbackEvery` the lines stay where the bodies were
+  last observed (BodyMesh draws from the GPU buffer and does not lag). Not drawn between steps (`interpolate`).
+- **Lifecycle**: each `update()` walks `world.bodies`, so bodies added since appear and removed ones go; disabled
+  bodies are left out unless `includeDisabled: true`; a destroyed World draws nothing. The position buffer grows by
+  doubling (a new geometry; the old one is disposed). `dispose()` is idempotent and makes `update()` a no-op.
+- **Options**: `color` (default `0x35e0c0`; later through `debug.material.color`), `include` (a list of `body.shape`
+  values or a test, read at every update; default every body), `includeDisabled` (default false), `segments` (an even
+  integer, 4 to 256, per full circle; default 16). `vertexCount` and `bodyCount` report the last update.
+- **Cost**: CPU work and an upload proportional to the vertices each update; a heightfield draws about 6 vertices a
+  sample (a 1025 × 1025 grid is about 6.3 million). Debug only. It touches nothing in the solver: no shader, buffer
+  or default changes (`tests/debug-colliders.test.ts`, CPU, on a fake device).
 
 ### Queries (0.2)
 
@@ -3501,6 +3717,18 @@ flowchart LR
   The resize is not lossless: the new sets start empty, so pairs already touching begin again
   and a pair that stops touching at that step reports no end. Unread events of the replaced
   sets are delivered with the next readback, before the new ones.
+- Begin-impulse threshold (opt-in, 2026-12-10, STE-3288): `minContactImpulse` (N·s, default 0) on a
+  body's options, a pool template, `addStaticMesh` or `addHeightfield`, or `body.minContactImpulse` later. A begin
+  whose impulse is below its pair's threshold is not delivered, and neither is that pair's next end; the threshold is
+  the lower one of the pair's reporting bodies (either one's lets it through). It answers "how hard did it land", not
+  Rapier's per-step contact force events. Data flow: GPU event pass → readback → `orderedEvents` →
+  `ImpactFilter` (`src/lib/contacts.ts`, host only) → listeners. Nothing on the GPU changes and nothing more is read
+  back, so held-back events still take room in `maxContactEvents`. A begin at the threshold exactly is delivered; a
+  sensor's begin carries no impulse (0 N·s), so a threshold above 0 holds all of a sensor's back. Limits: the held
+  pairs are host state that `World.save` does not hold, so after `World.restore` a pair held back before the snapshot
+  reports its end; a watch that grows starts its sets afresh, and a pair held back then re-begins with a resting
+  impulse. Tests: `tests/contact-min-impulse.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` (a 2 cm tap
+  held back with its end under 2 N·s, a 1.25 m drop at about 5 N·s reported; headless Dawn, M4 Max).
 - Particle contacts are never reported (2026-12-03, D1-7): `onContact` events are between bodies
   only, and a reporting body touched by particles reports its contacts with bodies as before. In
   a World with `maxParticles` the watch covers the whole body buffer (`solver.bodyCapacity`, the
@@ -3893,8 +4121,10 @@ world.update(frameSeconds);
   not damped. The setter follows `set.friction`: checked as `addParticles` checks it, a throw changes nothing, it
   throws on a removed set, and it applies from the next step. A removed set's slots go back to the default
   record. Throws with a custom solve module (as body damping refuses). The snapshot fingerprint holds a rate above
-  0 (an undamped set's line is unchanged, so older snapshots restore as before). Limits: `World.describe` reports
-  a damped set as a gap (no scene spec field yet); the CPU reference has no velocity damping for bodies or
+  0 (an undamped set's line is unchanged, so older snapshots restore as before). Since 2026-12-06 (branch
+  `ste-3657-rope-field-damping` from `main` at `fc6daf3`) the scene spec holds it: `World.describe` writes
+  `particleSets[i].damping` (version 4) and `World.load` restores it ([SCENE_SPEC](SCENE_SPEC.md), "A particle
+  set's damping"); before that describe reported a damped set as a gap. Limits: the CPU reference has no velocity damping for bodies or
   particles, so there is no reference comparison; one rate a set, not per particle.
   `tests-gpu/particle-damping.gpu.test.ts`, M4 Max only: a free particle's speed within 0.004% of `2·exp(-t)` at
   dt 1/60 and 1/240; a 16-segment pendulum rope's swing energy at rate 0.5/s over the same rope undamped is 0.371,
@@ -4395,6 +4625,54 @@ Opt-in, absent by default (C1 of [CLOTH_DESIGN](CLOTH_DESIGN.md) §4.3; departur
   40k particles), a crumpled one 1.44× to 1.95× (its contacts and colours). Two sheets dropped crosswise
   keep every non-excluded pair 21.7 mm apart or more (r 25 mm) at 10, 20 and 40 iterations; piles of
   16 to 64 sheets of 32 × 32 stay finite with no pair under 12 mm (r 16.1 mm).
+
+#### Vertex–triangle self-contact (S1, 2026-12-08, STE-3691)
+
+Edge–edge rows since S2 (2026-12-09); the anchor keeps S1's name.
+
+```ts
+const a = world.addCloth(sheet, { matrix: m1, thickness: 0.002, selfContact: 'triangles', selfThickness: 0.004 })!;
+const b = world.addCloth(sheet, { matrix: m2, thickness: 0.002, selfContact: 'triangles', selfThickness: 0.004 })!;
+world.setSelfContact(b.set, null);                              // off again
+world.setSelfContact(ropes, { thickness: 0.004, triangles });  // any set, with its triangles
+```
+
+Opt-in, absent by default ([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md); its S1 progress note and
+[FINDINGS](FINDINGS.md) 2026-12-08 hold the measurements, M4 Max under headless Dawn only).
+
+- `addCloth({ selfContact: 'triangles', selfThickness })`: every vertex of the cloth keeps the pair's
+  thickness (half of each set's `selfThickness`) from every triangle of this cloth and of every other set in
+  self-contact, on the side it came from, except triangles it is a corner of. `selfThickness` defaults to a
+  fifth of the particle radius (a tenth of the median edge with `thickness: 'auto'`). Not with
+  `selfCollision` (a set uses spheres or triangles). `cloth.selfContact` reads it.
+- `world.setSelfContact(set, { thickness, triangles? } | null)`: the same for any particle set, from the
+  next step; `triangles` are particle index triples of the set (default: the cloth's, for a set made by
+  `addCloth`); `null` turns it off. `world.selfContactOf(set)` reads it. Each particle stays a sphere of its
+  radius against rigid bodies, as before; sets in self-contact do not collide as spheres.
+- How: each step a vertex within the pair's thickness plus how far the pair can close in the step (at last
+  step's velocities) of a triangle gets a contact row like a rigid contact's (normal and friction, ramped
+  penalty, warm start), acting on the vertex and the triangle's three corners by their barycentric weights.
+  The side is taken when the pair is first found and kept while it stays found.
+- Edge–edge (S2, 2026-12-09): every edge of the triangles also keeps the pair's thickness from every edge it
+  shares no particle with, when both closest points are inside the segments (at an endpoint the vertex–triangle
+  row holds it), through a row on the four particles at the closest points. A wrung sheet stays uncrossed to 6 s
+  at τ 4 mm (`examples/nedo-twist-scene.ts`); a stack folding over a sphere still crosses at the fold, and edge–edge
+  detection costs GPU time even on a flat cloth (+4.5 ms a step over vertex–triangle on 10K vertices) ([FINDINGS](FINDINGS.md)
+  2026-12-09).
+- **Limits:** a pair that is found already crossed is kept crossed. No contact events for particles;
+  `readContactList` reports a mesh contact as a pair `(v, t₀)` (vertex–triangle, `rA` the barycentric weights) or
+  `(a₀, b₀)` (edge–edge, bit 25 also set, `rA` the parameters `s`, `t`) whose `feature` has bit 30 set.
+  `describe()` reports it as a gap (scene spec in S3); `save`/`restore` fingerprint it. Refused in a World made with
+  `sleep`, with CCD (`World.ccd`: an impact and a mesh contact share a key bit), and by a solver with islands or fixed
+  storage.
+- Solver level (`three-avbd/advanced`): `GpuSolver3D.setMeshContact(meshes, { candidatesPerVertex, candidatesPerEdge, marginFraction, edges, pad })`
+  (particle-region runs `{ first, count, thickness, triangles }`, replacing the previous ones; one candidate pool of
+  8 a vertex and 1 an edge by default; `edges` `'hash'` or `'off'`, default `GpuSolver3D.meshEdgeMode`, `'hash'`;
+  `pad` `'relative'` or `'directional'`, default `GpuSolver3D.meshPad`, `'relative'`, opt-in since 2026-12-09, missed its aim),
+  `readMeshContactCounters()` (`listed`, `edgeListed`, `dropped`, `slotScans`), `meshContactCode`. The CPU reference has the
+  same rows (`Solver.selfContact = new SelfContact(meshes)`, `.edges`, `src/avbd3d/ref/self-contact.ts`), which the GPU
+  matches within 2.7e-8 m (vertex–triangle) and 2.6e-7 m (edge–edge) over two steps from seeded states
+  (`tests-gpu/mesh-contact.gpu.test.ts`; bound 1e-6 m a step).
 
 #### Particle iterations (2026-12-04, STE-3653)
 
@@ -5391,13 +5669,47 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     slice 2 static meshes (one-sided, double-sided, closed), heightfields and fixed compounds.
   - Not covered:
     - hull against hull (a hull body against a fixed hull, and a compound's hull part against a fixed hull part);
-    - two dynamic bodies;
+    - two dynamic bodies, unless `ccdDynamic` is on (opt-in, 2026-12-06, STE-3760: "Two dynamic bodies" below);
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
       boxes, hulls and (since 2026-12-06; not with `ccdTurnCompounds: false`) compounds against fixed bodies they
       have contacts with, since the turn check (STE-3746, below). Since
       STE-3746 step 1 a body whose turn alone brings it over `minSpeed` gets that pad (turning movers, below).
-  - Fast bodies still collide with each other as before, discretely.
+  - Fast bodies still collide with each other as before, discretely (unless `ccdDynamic`, below).
+- **Two dynamic bodies: `ccdDynamic`** (opt-in, default false; STE-3760, 2026-12-06; source `main` at `5160081` plus
+  the `ste-3760-ccd-dynamic` branch; [`wgsl-ccd-dynamic.ts`](../src/avbd3d/gpu/wgsl-ccd-dynamic.ts):
+  `ccdDynamicBroadphaseWGSL`, `ccdDynamicContactsWGSL`; `GpuSolverOptions` and `WorldOptions` `ccdDynamic`; tests in
+  [`tests-gpu/ccd-dynamic.gpu.test.ts`](../tests-gpu/ccd-dynamic.gpu.test.ts) and
+  [`tests/ccd-dynamic-variant.test.ts`](../tests/ccd-dynamic-variant.test.ts)). Boolean, fixed at construction; no
+  effect while `ccd` is off. Not part of what a snapshot checks (as `ccdTurnCompounds`). Measured on the M4 Max only
+  ([FINDINGS](FINDINGS.md) 2026-12-06 "`ccdDynamic`").
+
+  ```ts
+  const world = await World.create({ renderer, maxBodies: 4096, ccd: { minSpeed: 1 }, ccdDynamic: true });
+  ```
+
+  - **What it does.** Without it two dynamic bodies get a contact only once they overlap, by up to their closing
+    speed × dt (a brick landing on a brick at 10 m/s: up to 159 mm at 1/60), and the contact then holds that depth
+    for hundreds of steps. With it a pair of dynamic bodies closing faster than the `ccd` speed gets `ccd`'s
+    speculative contact, padded by their relative sweep (|Δv|·dt, their turn, and 2·|g|·dt²), and stops at the
+    contact margin: 10.0–13.8 mm at 2–30 m/s for bricks of mass ratios 0.1 to 10.
+  - **Which pairs.** Both bodies dynamic and of a built-in shape: box, sail, sphere, capsule, hull (not hull against
+    hull). Not compounds, meshes or particles: those keep what `ccd` and `particleCcd` give them. A sleeping body
+    reads as fixed and was already covered by `ccd`.
+  - **The speed is `ccd`'s.** `ccd: true` (4.8 m/s at 1/60) leaves a pair closing slower than that at up to 80 mm:
+    on the playground's Pyramid, whose first rows land at 2.6–4.5 m/s, 46 landings in 1,000 still end over 50 mm
+    past rest at 4.8 m/s and none at 1 m/s.
+  - **Not covered.** A pair whose coarse-grid body is the mover (the fine body owns the pair and walks 27 coarse
+    cells); two bodies neither of whose own swept cell walks reaches the other's cell (each walk follows its own
+    sweep, at most 2 more cells); the turn check (fixed bodies only).
+  - **What it changes for a pair it pads.** As for a body sliding on the floor under `ccd`: no stick anchors and no
+    warm start carried from an impact step, for as long as the pair's relative speed (or spin at the bounding
+    radius) stays over the `ccd` speed.
+  - **Composition.** A rewrite of the CCD broadphase and contacts variants (applied after `ccdBroadphaseWGSL` and
+    `ccdContactsWGSL`, before `particleCcd`'s): `ccdPad`'s test for a fixed partner, the pair's owner in `findPairs`
+    (a lower index takes a same-level dynamic pair its swept walk found beyond the higher index's own walk), and
+    the gravity slack. No binding, layout, buffer or pass is added. Off or absent, every module is the text it was
+    (a World's module log is equal with `ccd` on and with it off); `tests/ccd-variant.test.ts`' pin is unchanged.
 - **Moving fixed bodies** (STE-3734, 2026-12-04; branch `ste-3734-ccd-moving-fixed` from `main` at `749b37a`; tests
   in [`tests-gpu/ccd-moving-fixed.gpu.test.ts`](../tests-gpu/ccd-moving-fixed.gpu.test.ts)). A fixed body moved by
   `moveTo`, `Target.drive` or `set({ velocity, angularVelocity })` is not a mover. Instead, every pad against a fixed
@@ -5455,6 +5767,41 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - Its own layout and bind groups (six storage buffers); with `ccd` off nothing is made or dispatched.
   - Measured on the M4 Max (FINDINGS 2026-12-04 "CCD turn check"): with `exactSpin`, the 24 tilted bullets no longer
     cross the wall and the pour loses 1 0 0 (20.33 a run on average without the check).
+- **CCD: open rows without stiffness: `ccdInertOpenRows`** (STE-3760, 2026-12-08; branch
+  `ste-3760-ccd-inert-open-rows` from `main` at `d2aa4a3`; `ccdInertOpenRowsWGSL(code, on)` in
+  [`wgsl-ccd-inert.ts`](../src/avbd3d/gpu/wgsl-ccd-inert.ts), `GpuSolverOptions` and `WorldOptions`
+  `ccdInertOpenRows`; tests in [`tests-gpu/ccd-inert-open-rows.gpu.test.ts`](../tests-gpu/ccd-inert-open-rows.gpu.test.ts)
+  and [`tests/ccd-inert-open-rows-variant.test.ts`](../tests/ccd-inert-open-rows-variant.test.ts)). Boolean, fixed at
+  construction, **opt-in, default off**. Not part of what a snapshot checks. Measured on the M4 Max under headless
+  Dawn only ([FINDINGS](FINDINGS.md) 2026-12-08 "`ccdInertOpenRows`").
+
+  ```ts
+  const world = await World.create({ renderer, maxBodies: 4096, ccd: true, ccdInertOpenRows: true });
+  ```
+
+  - **What it fixes.** The primal adds every contact row's penalty to the body's system whatever its force, as the
+    reference and upstream do. A row `ccd` padded can stay open for the whole step, and it then stiffens the body
+    along its normal with no force. A heavy brick falling fast onto a light one resting on the ground gets such a row
+    against the ground (its sweep reaches through the light brick), and both leave bouncing: 5.38 m/s at 30 m/s and a
+    density ratio of 10, against 1.70 without `ccd`.
+  - **What it changes.** In the rigid primal, a row that `ccd` padded and that was open at the step's start, whose
+    normal force is 0 in this iteration, adds none of its three penalties to the body's 6×6 system. Once it closes it
+    pushes and stiffens as before. "Padded and open" is C0·(1 − α) over the contact margin: `ccd` stores a padded open
+    row's C0 as (gap + margin) / (1 − α); an ordinary row apart at the step's start stores gap + margin and is left
+    as it was. Only while `ccd` is on this step (`Params.fineGrid.w` over 0). Particles' primal is untouched.
+  - **Data flow.** `WorldOptions` → `GpuSolverOptions` → a text rewrite of the built-in solve module (all three:
+    plain, body aux, sensor proof), applied after every other solve variant. No buffer, binding, pipeline or pass is
+    added. Off or absent, every module is the text it was. On with `ccd` off, the solve module is the variant's text
+    and computes what the plain one does. A caller's own solve module refuses the option.
+  - **Composition.** With `ccdDynamic` and `ccdCapsuleTouchingFirst` each module is exactly one option's own (those
+    rewrite the broadphase, contacts and geometry modules; this one the solve).
+  - **Not covered.** The reference (`src/avbd3d/ref/`) is unchanged and has no speculative rows. The light brick's press
+    into the floor at 30 m/s (up to 42 mm) is the first contact between two dynamic bodies, which `ccdDynamic` pads.
+  - **Measured** (M4 Max, headless Dawn): a density-10 brick dropped on a resting density-1 brick leaves at 0.78 and
+    1.55 m/s at 20 and 30 m/s (`ccd` alone 3.56 and 5.38; no `ccd` 0.81 and 1.70); `ccd`'s bullet shots back out at
+    most 0.031 m/s. Jointed Drop is the same as with `ccd` alone over 5 runs; on the ragdoll pile the fastest body over
+    the last 100 of 600 steps is higher in 4 of 5 runs (not traced). Cost over `ccd` alone: none on the ragdoll pile,
+    1–4% on terrain, 4–6% on a 10,000-box pile (trajectories differ; not isolated).
 - **CCD capsule slot rule** (STE-3760, 2026-12-06; branch `ste-3760-capsule-touching-first` from `main` at
   `7a7c801`; `ccdCapsuleTouchingFirstWGSL(code, on)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts),
   `GpuSolverOptions` and `WorldOptions` `ccdCapsuleTouchingFirst`; tests in

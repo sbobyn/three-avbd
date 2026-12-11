@@ -43,6 +43,7 @@ import { bendParticlesWGSL, bendSolveWGSL } from './wgsl-bending.ts';
 import { SPLIT_DUAL_WGSL } from './wgsl-split-iterations.ts';
 import { movingSupportWGSL } from './wgsl-moving-support.ts';
 import { restStartRigidWGSL } from './wgsl-rest-start.ts';
+import { meshParticlesWGSL } from './wgsl-mesh-contact.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
 
@@ -219,6 +220,8 @@ export interface SolveStageOptions {
   exactSpin?: boolean;
   /** Whether `code` was made with the friction penalty reset (./wgsl-friction-reset.ts), which the native-sensor variant gets too. Default false. */
   frictionPenaltyReset?: boolean;
+  /** Whether `code` was made with the friction penalty cap (./wgsl-friction-reset.ts), which the native-sensor variant gets too. Default false. */
+  frictionPenaltyCap?: boolean;
   /** Whether `code` was made with the stick bit set by force (./wgsl-stick-by-force.ts), which the native-sensor variant gets too. Default false. */
   stickByForce?: boolean;
   /** With stickByForce: the slip limit `code` was made with (./wgsl-stick-by-force.ts stickSlipLimitWGSL), which the native-sensor variant gets too. Default none. */
@@ -303,10 +306,13 @@ export class SolveStage3D {
   private rod: boolean;
   /** The rod orientation sweeps (even, odd), made from the solve module's text; null without rods. */
   private rodPasses: [GPUComputePipeline, GPUComputePipeline] | null = null;
+  /** primalParticles holds the vertex–triangle contact rows (GpuSolver3D.setMeshContact; recompile's `mesh`). */
+  private mesh = false;
   private damping: boolean;
   private readonly bodyFrameInertia: boolean;
   private readonly exactSpin: boolean;
   private readonly frictionPenaltyReset: boolean;
+  private readonly frictionPenaltyCap: boolean;
   private readonly stickByForce: boolean;
   private readonly stickSlipLimit: number | undefined;
   private readonly gyroscopicMidpoint: boolean;
@@ -339,6 +345,7 @@ export class SolveStage3D {
     this.bodyFrameInertia = options.bodyFrameInertia ?? false;
     this.exactSpin = options.exactSpin ?? false;
     this.frictionPenaltyReset = options.frictionPenaltyReset ?? false;
+    this.frictionPenaltyCap = options.frictionPenaltyCap ?? false;
     this.stickByForce = options.stickByForce ?? false;
     this.stickSlipLimit = options.stickSlipLimit;
     this.gyroscopicMidpoint = options.gyroscopicMidpoint ?? false;
@@ -426,7 +433,7 @@ export class SolveStage3D {
     ];
   }
 
-  /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit, bending, damping, aero and tet rows and the update guard when the stage has them. */
+  /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit, bending, damping, aero and tet rows, the update guard and the mesh contact rows (last) when the stage has them. */
   private particleCode(sensors: boolean): string {
     const code = makeParticleSolveWGSL(sensors);
     const limited = this.strainLimit ? limitParticlesWGSL(code) : code;
@@ -434,7 +441,8 @@ export class SolveStage3D {
     const damped = this.damping ? dampParticlesWGSL(bent, this.bending) : bent;
     const aired = this.aero ? aeroParticlesWGSL(damped) : damped;
     const tetted = this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired;
-    return clashParallelWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.rod ? rodParticlesWGSL(tetted) : tetted, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashParallel);
+    const all = clashParallelWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.rod ? rodParticlesWGSL(tetted) : tetted, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashParallel);
+    return this.mesh ? meshParticlesWGSL(all) : all;
   }
 
   /** The rod orientation sweeps from the built-in solve module's text `code` (./wgsl-rod.ts ROD_ORIENT_WGSL appended). */
@@ -474,7 +482,7 @@ export class SolveStage3D {
     const d = this.device;
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? nativeSensorSolveWGSL : solveWGSLFor(this.distance, this.hinge, true, this.swingTwist);
     const limited = this.strainLimit ? limitSolveWGSL(builtIn) : builtIn;
-    const code = clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashParallel);
+    const code = clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashParallel);
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });
@@ -502,11 +510,12 @@ export class SolveStage3D {
    * the aero elements' (GpuSolver3D.enableAero; particle rows only), `damping` for the damping
    * rows (GpuSolver3D.enableDamping; particle rows only), `positionPrecision` for the
    * precision variant (GpuSolver3D: bending turns it on by default), `tet` for the tet rows and
-   * `tetDamping` for their damping rows (GpuSolver3D.enableTetDamping). Every
+   * `tetDamping` for their damping rows (GpuSolver3D.enableTetDamping), `mesh` for the vertex–triangle contact
+   * rows (GpuSolver3D.setMeshContact; `code` then holds their dual update). Every
    * pipeline is made before any is adopted, so a failure leaves the stage as it was. Not for a
    * custom solve module.
    */
-  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision, tet = this.tet, tetDamping = this.tetDamping, rod = this.rod): void {
+  recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision, tet = this.tet, tetDamping = this.tetDamping, mesh = this.mesh, rod = this.rod): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
     const module = d.createShaderModule({ code });
@@ -525,8 +534,8 @@ export class SolveStage3D {
     const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
     const dualDirect = this.directDual ? d.createComputePipeline({ label: 'dualDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_DUAL_WGSL }), entryPoint: 'dualDirect' } }) : null;
     const rodPasses = rod ? this.makeRodPasses(code) : null;
-    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision, tet: this.tet, tetDamping: this.tetDamping, rod: this.rod };
-    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping || positionPrecision !== this.positionPrecision || tet !== this.tet || tetDamping !== this.tetDamping || rod !== this.rod);
+    const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision, tet: this.tet, tetDamping: this.tetDamping, mesh: this.mesh, rod: this.rod };
+    const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping || positionPrecision !== this.positionPrecision || tet !== this.tet || tetDamping !== this.tetDamping || mesh !== this.mesh || rod !== this.rod);
     this.hinge = hinge;
     this.swingTwist = swingTwist;
     this.strainLimit = strainLimit;
@@ -537,6 +546,7 @@ export class SolveStage3D {
     this.tet = tet;
     this.tetDamping = tetDamping;
     this.rod = rod;
+    this.mesh = mesh;
     let pipes: NativeSensorSolve | null = null;
     let particles: PrimalPass | null = null;
     try {
@@ -561,6 +571,7 @@ export class SolveStage3D {
         this.tet = was.tet;
         this.tetDamping = was.tetDamping;
         this.rod = was.rod;
+        this.mesh = was.mesh;
       }
     }
     this.prePasses.find((p) => p.label === 'warmStartJoints')!.pipeline = warmStartJoints;

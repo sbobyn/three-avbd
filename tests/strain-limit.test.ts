@@ -171,11 +171,11 @@ function solverScenario(rigidEnd: boolean, options: object = {}): string[] {
 // origin/main at 4815b92 (the hinge limit creep fix, STE-3697, changed the hinge module's text on main);
 // the other four are unchanged there.
 const MAIN = {
-  worldAdaptive: 'cc0731d545b7f20ad9a221eac755a70f95d8f45244369dccdacb40b6bf5fa5ae', // until 2026-12-06 (STE-3768, adjacency sort): 82cb2b2c7febaba333998bc0f793749c63e8996a43613e9fe848dd963469a5ea
-  worldHinge: 'd5248228435803e3f6e51f19d1db492627002100e0e5c22b571be46ee2affbe4', // until 2026-12-06 (STE-3768, adjacency sort): 1973e1cc9f55c8b0a693f46eb00aacc96512fc3ce33e41917260ee28094df2ca
-  worldDirect: 'b6faaf5581fb084ef36f9152b66379a2fd3474419e5f00eda0932716366d71e9', // until 2026-12-06 (STE-3768, adjacency sort): 61c1cab6ac1c9a7f38ada479250bc9235a7692c9032448f89147d13c889b0faa
-  solverParticles: '46198ff1790ca3e0aac2cfc0c6bcd82baff911c2cac3c08defb359aa6bb22780', // until 2026-12-06 (STE-3768, adjacency sort): a87ace700cf07b8c9d2c081c63c6004de54365c72a33bdfefa47650546b9e8e4
-  solverRigid: '3c65ef6f4c4353fa40091c53ed300d2075d9d196feabeb8b1e9427698e2a78c8', // until 2026-12-06 (STE-3768, adjacency sort): eb4b27fe649b764e9fffa00afd98e4f38878f5b361129c50f95ed2b6f59fae3a
+  worldAdaptive: '58c26770ef3dd741e10d3b40fd19d4b532e8c3e3510f274450f86d80e679384e', // until 2026-12-08 (STE-3773, moving support default): 33bc0d7d6aaca868b374fb2552d9b6d3a33a133f433ad05a3f97567eb42bede1 // until 2026-12-08 (STE-3768, pending colour search): cc0731d545b7f20ad9a221eac755a70f95d8f45244369dccdacb40b6bf5fa5ae // until 2026-12-06 (STE-3768, adjacency sort): 82cb2b2c7febaba333998bc0f793749c63e8996a43613e9fe848dd963469a5ea
+  worldHinge: 'b6ab59ff0a6255b3af05d438db93740ec03e190fc5d9033f9ef0ca339a0f194d', // until 2026-12-08 (STE-3773, moving support default): db7eaed61414db784215e91da8e3af538b6d37308d79df55c1106cb72740a5c4 // until 2026-12-08 (STE-3768, pending colour search): d5248228435803e3f6e51f19d1db492627002100e0e5c22b571be46ee2affbe4 // until 2026-12-06 (STE-3768, adjacency sort): 1973e1cc9f55c8b0a693f46eb00aacc96512fc3ce33e41917260ee28094df2ca
+  worldDirect: '4c76dea832ec1455c316d41d901a5df06e0f3cd975c6a3b3b32abd0faf47be49', // until 2026-12-08 (STE-3773, moving support default): 5ee17fc7db56e33d892aa4b2baee2d3457626ae02576e8a332e4ce1ddc1e2546 // until 2026-12-08 (STE-3768, pending colour search): b6faaf5581fb084ef36f9152b66379a2fd3474419e5f00eda0932716366d71e9 // until 2026-12-06 (STE-3768, adjacency sort): 61c1cab6ac1c9a7f38ada479250bc9235a7692c9032448f89147d13c889b0faa
+  solverParticles: '865446f3a56fdc5b8d0645f2e36f373a11dc3d830abbe3e81ea147887455747c', // until 2026-12-08 (STE-3768, pending colour search): 46198ff1790ca3e0aac2cfc0c6bcd82baff911c2cac3c08defb359aa6bb22780 // until 2026-12-06 (STE-3768, adjacency sort): a87ace700cf07b8c9d2c081c63c6004de54365c72a33bdfefa47650546b9e8e4
+  solverRigid: 'd18f93b0c814a254bdf8699622863e927cd5e2a71faf2e50c843196b693aa8ad', // until 2026-12-08 (STE-3768, pending colour search): 3c65ef6f4c4353fa40091c53ed300d2075d9d196feabeb8b1e9427698e2a78c8 // until 2026-12-06 (STE-3768, adjacency sort): eb4b27fe649b764e9fffa00afd98e4f38878f5b361129c50f95ed2b6f59fae3a
 };
 
 // 2026-12-04, lead-authorised: update guard and hull vertex contacts on by default, STE-3702. MAIN is now the
@@ -184,11 +184,11 @@ const MAIN = {
 // default's as their guarded variants.
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
 const DEFAULT = {
-  worldAdaptive: 'bca61ad9cdf58f1f88582466ef81afc0ac24479e8e8d30227613c8266032b9b9', // until 2026-12-06 (STE-3768, adjacency sort): 5aa708be2aa1716265b61b517ce256b597b0231a95c22abe4124321be19c8719
-  worldHinge: 'e9755af493ede9ae4aa72a2ce05692df5f5df8ebc15b4e89c88fccec2be16994', // until 2026-12-06 (STE-3768, adjacency sort): 9ea9d5c92e25770b00047a1f739041704e12ff564552589d3381dad27fc0a4c8
-  worldDirect: 'b185c365820b374ebbd56ab5ba6e512650cda3d80a6ccbba256a158ee4d93a0b', // until 2026-12-06 (STE-3768, adjacency sort): ef7796a496444cef593de50c74661a7f7769b001a175858121de62a738c95c8f
-  solverParticles: '5a4f89927b790454e86e38c57ac1d8772229ae45a7c062a140d859462eed8383', // until 2026-12-06 (STE-3768, adjacency sort): 7022a42b8a1ff44b0954cde8c44d9cbc3068348796ba511cb5ed855bbbb16e7a
-  solverRigid: 'a869ffb4a748d88435cbbf416eb80042c08e5e18fe9ffdf4efeee14c1f77e643', // until 2026-12-06 (STE-3768, adjacency sort): c33625134375abbb568162753bd9e9647a162d0f7f1eefc70a3db9ed79257807
+  worldAdaptive: 'ce0155400ef59b4ed08ac144c081b261b26c9afce723b8ca75e22838a67c5ac7', // until 2026-12-08 (STE-3773, moving support default): 7e14cc20c15e4bf28ca3f765f3861b3064d4955feb8169ed9e3732443bdeef9c // until 2026-12-08 (STE-3768, pending colour search): bca61ad9cdf58f1f88582466ef81afc0ac24479e8e8d30227613c8266032b9b9 // until 2026-12-06 (STE-3768, adjacency sort): 5aa708be2aa1716265b61b517ce256b597b0231a95c22abe4124321be19c8719
+  worldHinge: '6c2e12f6b00a0ffa5fbc529ddba21a651d63579979fabf8cea09d76961bc18e1', // until 2026-12-08 (STE-3773, moving support default): 7632c46e920587e96aa0c5330a65e0b609e3bab4b3021f4b00ac34b0d8a3d770 // until 2026-12-08 (STE-3768, pending colour search): e9755af493ede9ae4aa72a2ce05692df5f5df8ebc15b4e89c88fccec2be16994 // until 2026-12-06 (STE-3768, adjacency sort): 9ea9d5c92e25770b00047a1f739041704e12ff564552589d3381dad27fc0a4c8
+  worldDirect: '4be5c4a9dbbbd07d02c890e7d3ac07dc95f3ef186015246cc2077d7b2a55f920', // until 2026-12-08 (STE-3773, moving support default): 0e43076935bd5b3fbe5138aaa1aa6fb20f811c46ab860a63a826869e31988f3b // until 2026-12-08 (STE-3768, pending colour search): b185c365820b374ebbd56ab5ba6e512650cda3d80a6ccbba256a158ee4d93a0b // until 2026-12-06 (STE-3768, adjacency sort): ef7796a496444cef593de50c74661a7f7769b001a175858121de62a738c95c8f
+  solverParticles: '5347d1f88d43db6d8b89d0f14846775442b7600853ff87aae2f6f4a52d24f560', // until 2026-12-08 (STE-3768, pending colour search): 5a4f89927b790454e86e38c57ac1d8772229ae45a7c062a140d859462eed8383 // until 2026-12-06 (STE-3768, adjacency sort): 7022a42b8a1ff44b0954cde8c44d9cbc3068348796ba511cb5ed855bbbb16e7a
+  solverRigid: 'd7a5c45cc5596d7256520bb00f86376762083a732e93921adc2311d68aff4f4a', // until 2026-12-08 (STE-3768, pending colour search): a869ffb4a748d88435cbbf416eb80042c08e5e18fe9ffdf4efeee14c1f77e643 // until 2026-12-06 (STE-3768, adjacency sort): c33625134375abbb568162753bd9e9647a162d0f7f1eefc70a3db9ed79257807
 };
 
 // 2026-12-04, lead-authorised: overflow guard 'rewind' by default (adaptive storage without sleep), STE-3729. The
@@ -197,9 +197,9 @@ const DEFAULT = {
 // its values are DEFAULT's.
 const HOLD = { contactOverflowGuard: 'hold' } as const;
 const REWIND = {
-  worldAdaptive: '134666e085edf7915add0275b2a7d44355bc694a9321167a920c2b85d9c15f92', // until 2026-12-06 (STE-3768, adjacency sort): 981a23a102759263ed2524fd75878c0706b6fa1c2429f4ff45b728e3522ee6da
-  worldHinge: '42a659103ca6055e4a78130927dc0fd7c637fc41ac1eb7c3bf684b23ca3608b4', // until 2026-12-06 (STE-3768, adjacency sort): 0f469a124b27513c1be375abbef3530ce446e71fc98b72d227da66ccc0208782
-  worldDirect: '1c91b63b26e5f4d40776ca6ec164c51e5a5b1becf79fcca9146c8eab017f06d8', // until 2026-12-06 (STE-3768, adjacency sort): f8f84b9e2f5d667a37d23cd81bf9bd7ef9405b1ad4aa234b62bc70cf1bb03bfe
+  worldAdaptive: '49efd405fbad697468877d3b26468a6378936bc515eff9c2b05529feb3de60c9', // until 2026-12-08 (STE-3773, moving support default): 89259869b9a478cde8b1d7b2c41de5ccaadafb5e51b4707e1bfe2eb6b464e867 // until 2026-12-08 (STE-3768, pending colour search): 134666e085edf7915add0275b2a7d44355bc694a9321167a920c2b85d9c15f92 // until 2026-12-06 (STE-3768, adjacency sort): 981a23a102759263ed2524fd75878c0706b6fa1c2429f4ff45b728e3522ee6da
+  worldHinge: 'c8a6a1c33af2bac922a078142f74c749909bf4478c79000d4978d8411da633ea', // until 2026-12-08 (STE-3773, moving support default): 6155fe59a04bc10fb339604323c7b1d7a1fca4f4809562f30f66fccad958de76 // until 2026-12-08 (STE-3768, pending colour search): 42a659103ca6055e4a78130927dc0fd7c637fc41ac1eb7c3bf684b23ca3608b4 // until 2026-12-06 (STE-3768, adjacency sort): 0f469a124b27513c1be375abbef3530ce446e71fc98b72d227da66ccc0208782
+  worldDirect: 'd2c6d7f0a41de1879655da75d3a06735b456da24a9eb67dccd94fa845b6c1202', // until 2026-12-08 (STE-3773, moving support default): 47975054b987de94e354afd3e8ec33008dd53ae8de7976e18ea46bc804e7856f // until 2026-12-08 (STE-3768, pending colour search): 1c91b63b26e5f4d40776ca6ec164c51e5a5b1becf79fcca9146c8eab017f06d8 // until 2026-12-06 (STE-3768, adjacency sort): f8f84b9e2f5d667a37d23cd81bf9bd7ef9405b1ad4aa234b62bc70cf1bb03bfe
   solverParticles: DEFAULT.solverParticles,
   solverRigid: DEFAULT.solverRigid,
 };
@@ -294,7 +294,7 @@ test('a World compiles the strain-limit modules only at its first limited elemen
     const limitModules = modules(first).filter((m) => m.includes('limitForce'));
     assert.ok(limitModules.includes(solve), 'the limit solve module');
     assert.ok(limitModules.includes(particles), 'the limit particle module');
-    assert.equal(limitModules.length, extra.dispatch ? 4 : 2, 'solve and particle modules (and their direct variants)');
+    assert.equal(limitModules.length, extra.dispatch ? 5 : 3, 'solve and particle modules (and their direct variants)'); // until 2026-12-08 (STE-3773, moving support default): extra.dispatch ? 4 : 2 (the new third is the moving-support warm-start copy of the solve module)
     const pipelines = first.filter((l) => l.startsWith('pipeline ')).map((l) => l.split(' ').at(-1));
     for (const entry of ['warmStartJoints', 'warmStartBodies', 'primal', 'dual', 'updateVelocities', 'primalParticles']) assert.ok(pipelines.includes(entry), `${entry} rebuilt`);
     // The hinge recompiles the solve module with the limit kept; the particle module is not remade

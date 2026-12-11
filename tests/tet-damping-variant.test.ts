@@ -139,7 +139,7 @@ function inserted(inner: string, outer: string): string[] | null {
 }
 
 // Recorded on main at 9b440a5 (2026-12-05), before the change: each scene's module sequence, sha256 of the texts.
-const MAIN = { tets: '52844fa7c7619e49', rayleigh: '8ba7c149ab4b6424', reference: 'b7740e55956072b0' }; // until 2026-12-06 (STE-3768, adjacency sort): f526f99edeeb965c (of f526f99edeeb965ccc9fd7235de1d3e7ffa3e45cc79885bd430179f8bea89602), ed60fa5fced4bc0c (of ed60fa5fced4bc0cba8963bc26056f13c265c7b9896c3dee47498426207128d3), a8f7459a3932ae15 (of a8f7459a3932ae15b78b8df5df20588f454803320b94450ca831dbaee833f64b)
+const MAIN = { tets: '216b1fb1861fdadf', rayleigh: '566e37a06113fa06', reference: '3f6fee2e10065bf1' }; // until 2026-12-08 (STE-3773, moving support default): tets 701f53eb6bf30814, rayleigh fba3cb555f834be4 (reference, a GpuSolver3D, unchanged) // until 2026-12-08 (STE-3768, pending colour search): 52844fa7c7619e49 (of 52844fa7c7619e492230f64c55005ece24687457b458e0ff7140a0d76eede35e), 8ba7c149ab4b6424 (of 8ba7c149ab4b6424b5c7629f960c1163360d412e333b39f8bbba0269aff8a2fa), b7740e55956072b0 (of b7740e55956072b0c5938b15f5caa96938b3cceb3c50f1be97fe3504eef8e1d6) // until 2026-12-06 (STE-3768, adjacency sort): f526f99edeeb965c (of f526f99edeeb965ccc9fd7235de1d3e7ffa3e45cc79885bd430179f8bea89602), ed60fa5fced4bc0c (of ed60fa5fced4bc0cba8963bc26056f13c265c7b9896c3dee47498426207128d3), a8f7459a3932ae15 (of a8f7459a3932ae15b78b8df5df20588f454803320b94450ca831dbaee833f64b)
 
 test('(S) without damped tets every module is the text it was on main (pinned)', async () => {
   const tets = await worldModules('tets');

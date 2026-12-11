@@ -40,7 +40,8 @@ test('every solve module holding warmStartBodies rewrites its slow test once, an
 /** A floor, a box and a strip of cloth, two steps: what is compiled and bound, and the solver's parameter. */
 async function scene(extra: Partial<WorldOptions>) {
   const f = fakeDevice(8);
-  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 16, ...extra });
+  // startAtRestMovingSupport: false pins the pre-2026-12-08 default (STE-3773, moving support default); the arm with both passes true
+  const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 16, startAtRestMovingSupport: false, ...extra });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   world.addBox({ size: [0.3, 0.3, 0.3], position: [0, 1.25, 0] });
   world.addParticles({ positions: [0, 2, 0, 0.1, 2, 0], masses: [0.1, 0.1], radius: 0.02 });

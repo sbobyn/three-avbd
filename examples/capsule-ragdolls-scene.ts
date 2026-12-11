@@ -6,7 +6,7 @@
 // (every joint adds its no-collide pair); the rest of a ragdoll collides with itself.
 // Public World API only.
 
-import type { Body, Joint, Quat, Vec3, World } from '../src/lib/index.ts';
+import type { Body, Joint, Quat, Vec3, World } from 'three-avbd';
 import { buildStairs, STAIRS } from './hinges-scene.ts';
 
 /** A capsule: radius and half-length (m) of its straight part, axis local y. */

@@ -11,7 +11,7 @@ import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
 import { composeCompound, compoundGiven, placeCompound, type CompoundGiven, type CompoundPart } from './compound.ts';
-import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkMinContactImpulse, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -35,6 +35,7 @@ import { QuadraticBending } from '../avbd3d/ref/bending.ts';
 import { snhParameters, TetElement } from '../avbd3d/ref/tet.ts';
 import { swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
 import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
+import { DEFAULT_ROUND_SEGMENTS, roundShape } from '../avbd3d/hull.ts';
 import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
 import { heightfieldRecordVec4s, meshRecordVec4s, packHeightfieldRecord, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
 import { HEIGHTFIELD_U16_QUANTUM, prepareHeightfield } from '../queries/heightfield.ts';
@@ -42,7 +43,7 @@ import { checkHeightfieldOptions, heightfieldColumnsDepth, heightfieldInfo, type
 import { sceneAssetHash } from '../scene/asset-hash.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
-import { BEGIN, ContactWatch } from './contacts.ts';
+import { BEGIN, ContactWatch, END, ImpactFilter } from './contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from './push.ts';
 import { makeRaycastWGSL, type Ray, Raycaster } from '../avbd3d/gpu/raycast.ts';
 import { QuerySnapshot, checkSnapshotOptions, type QuerySnapshotOptions } from './query-snapshot.ts';
@@ -56,6 +57,7 @@ import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding
 import { loadWorld, type SceneLoadOptions, type SceneWorld } from '../scene/world3d.ts';
 import { describeWorld, WorldDescribeError, type DescribeOptions, type DescribeParts } from './describe.ts';
 import type { SceneSpec3D } from '../scene/spec.ts';
+import { checkFrictionCombine, type FrictionCombine } from '../avbd3d/ref/friction-combine.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, RodElements, Target, TargetGroup, TetElements, type RodOptions, type TetOptions, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
@@ -116,7 +118,7 @@ export interface WorldOptions {
    * (m/s) gets speculative contacts with fixed boxes, spheres and capsules (floors, walls) its step's sweep
    * could reach, which push only once the gap would close, so it cannot pass through a thin fixed body in one
    * step. Default: off, and the World compiles what it did before; once on, the variants stay compiled (also
-   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies, hull
+   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies (opt-in: `ccdDynamic`), hull
    * against a fixed hull, rotation, static meshes and heightfields. Built-in collisions only (no SDF).
    * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following
    * `dt` when it changes. A snapshot restores only into a World with CCD on or off as the saved one had it.
@@ -220,6 +222,13 @@ export interface WorldOptions {
    */
   frictionPenaltyReset?: boolean;
   /**
+   * Opt-in, default false (STE-3763, 2026-12-06; absent or false: the World compiles exactly what it did). A friction
+   * row whose force the cone clamps is made no stiffer than μ × its normal row (GpuSolverOptions.frictionPenaltyCap):
+   * the slide and rider gains of `frictionPenaltyReset` without the bricks it throws out of walls hit by a ball. Not
+   * together with `frictionPenaltyReset`. Measured on an M4 Max only; docs/API.md "Friction penalty cap".
+   */
+  frictionPenaltyCap?: boolean;
+  /**
    * Opt-in, default false (STE-3764, 2026-12-05; absent or false: the World compiles exactly what it did). A contact
    * whose friction was at its limit in the last step was sliding, so it gives up the anchors of where it rested
    * (GpuSolverOptions.releaseSlidingAnchors). Without it, a box pushed from rest that slides at the limit from its first
@@ -231,6 +240,15 @@ export interface WorldOptions {
    * "Release sliding anchors".
    */
   releaseSlidingAnchors?: boolean;
+  /**
+   * Opt-in, default 'geometric' (STE-3288, 2026-12-10; absent or 'geometric': the World compiles exactly what it did):
+   * how a contact's friction comes from its two bodies' `friction` (a compound part's own for a part). 'geometric' is
+   * sqrt(μa · μb), as before; 'min', 'max', 'average' ((μa + μb) / 2) and 'multiply' (μa · μb) are Rapier's combine
+   * rules (GpuSolverOptions.frictionCombine). One rule for the whole World, fixed at creation; Rapier picks per pair.
+   * Box, sphere, hull, capsule, particle, mesh, heightfield, compound, cloth self-contact and SDF contacts.
+   * docs/API.md "Friction combine rule".
+   */
+  frictionCombine?: FrictionCombine;
   /**
    * Opt-in, default false (STE-3767, 2026-12-05; absent or false: the World compiles exactly what it did). A contact is
    * stuck while its friction force is under 0.99 of its limit, however far it moved in the step
@@ -250,12 +268,13 @@ export interface WorldOptions {
    */
   stickSlipLimit?: number;
   /**
-   * Opt-in, default false (STE-3761, 2026-12-05; absent or false: the World compiles exactly what it did). A body
-   * touching a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a
-   * turntable) is then never started at rest (GpuSolverOptions.startAtRestMovingSupport). Without it a body riding a
-   * platform that turns back can be left behind: slower than 0.1 m/s where the platform turns, it keeps its speed while
-   * the platform turns away (docs/FINDINGS.md "A rider left behind on a reversing platform"). It changes nothing when
-   * `world.solver.params.startAtRest` is off. Measured on an M4 Max only; docs/API.md under `moveTo`.
+   * Default true since 2026-12-08 (STE-3773, default change; it was opt-in from 2026-12-05, STE-3761). A body touching
+   * a fixed body that is moving this step (moveTo, or a velocity given with `set`: a platform, a conveyor, a turntable)
+   * is never started at rest (GpuSolverOptions.startAtRestMovingSupport, whose own default stays false). Without it a
+   * body riding a platform that turns back can be left behind: slower than 0.1 m/s where the platform turns, it keeps
+   * its speed while the platform turns away (docs/FINDINGS.md "A rider left behind on a reversing platform": 1.56 m
+   * behind at 10 iterations, 0.086 m with it). `false` compiles exactly what the World did before 2026-12-08. It changes
+   * nothing when `world.solver.params.startAtRest` is off. Measured on an M4 Max only; docs/API.md under `moveTo`.
    */
   startAtRestMovingSupport?: boolean;
   /**
@@ -401,6 +420,15 @@ export interface WorldOptions {
    */
   ccdTurnCompounds?: boolean;
   /**
+   * Opt-in, default false (STE-3760): with `ccd` on, two DYNAMIC bodies closing faster than the `ccd` speed also get a
+   * speculative contact (boxes, spheres, capsules and hulls; not hull against hull, compounds, meshes or particles),
+   * so a body landing fast on another stops at the contact margin, where without it the pair is first seen up to
+   * closing speed × dt inside each other and is held there. No effect while `ccd` is off. False or absent: the World
+   * compiles and computes exactly what it did. Fixed at creation; not part of what a snapshot checks (as
+   * `ccdTurnCompounds`). Measured on an M4 Max only; docs/API.md "CCD between dynamic bodies".
+   */
+  ccdDynamic?: boolean;
+  /**
    * Opt-in, default false (STE-3760, 2026-12-06; GpuSolverOptions.ccdCapsuleTouchingFirst): with `ccd` on, capsules
    * rest less deep on meshes and heightfields. `ccd` tests each triangle with the capsule's radius grown by its pad, and
    * the open points that finds near the capsule's ends displaced a touching point between them; with this, for a
@@ -410,6 +438,15 @@ export interface WorldOptions {
    * Measured on an M4 Max only; docs/API.md "CCD capsule slot rule".
    */
   ccdCapsuleTouchingFirst?: boolean;
+  /**
+   * Opt-in, default false (STE-3760, 2026-12-08; GpuSolverOptions.ccdInertOpenRows): with `ccd` on, a contact that `ccd`
+   * makes before two bodies touch (a speculative contact, open at the step's start) adds no stiffness while it has no
+   * force. Without it a heavy body falling fast onto a light one resting on the ground can leave bouncing (5.38 m/s
+   * where it leaves at 1.70 without `ccd`). What `ccd` stops still stops. No effect while `ccd` is off (the solve
+   * module is the variant's text, and computes what it did). Not part of what a snapshot checks. Measured on an M4 Max only;
+   * docs/API.md "CCD: open rows without stiffness".
+   */
+  ccdInertOpenRows?: boolean;
   /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
@@ -529,6 +566,12 @@ export interface BodyOptions extends BodyState {
   collidesWith?: number;
   /** Report when it starts and stops touching other bodies (World.onContact). */
   reportContacts?: boolean;
+  /**
+   * With reportContacts, the smallest begin impulse (N·s) delivered: a pair that begins touching
+   * more softly is not reported, nor is its end. Default 0 (every begin). Filtered by the host as
+   * events are delivered, so lost events still use room in maxContactEvents. Finite, at least 0.
+   */
+  minContactImpulse?: number;
   /** Suppress collision response, retaining discrete contacts. Default false; reporting is independent. */
   sensor?: boolean;
   /**
@@ -566,6 +609,30 @@ export interface SphereOptions extends BodyOptions {
 export interface CapsuleOptions extends BodyOptions {
   radius: number;
   halfLength: number;
+}
+
+/**
+ * A faceted cylinder (STE-3288): a convex hull of two regular `segments`-gons (3 to 16, default 16: two rings are
+ * the 32-vertex hull limit) of circumradius `radius`, along the body's local y from -halfHeight to +halfHeight, as
+ * three.js CylinderGeometry. It is a hull in every way (World.addCylinder): mass and inertia are the prism's own,
+ * and it inherits the hull limits. `position` is its centre (its centre of mass) and `rotation` stays its own.
+ */
+export interface CylinderOptions extends BodyOptions {
+  radius: number;
+  halfHeight: number;
+  segments?: number;
+}
+
+/**
+ * A faceted cone (STE-3288): a convex hull of a regular `segments`-gon base (3 to 31, default 16) of circumradius
+ * `radius` at local y = -halfHeight and its apex at +halfHeight, as three.js ConeGeometry. A hull in every way
+ * (World.addCone): mass and inertia are the pyramid's own. `position` places the middle of its height, as for the
+ * three.js geometry; the body then sits at its centre of mass, halfHeight / 2 lower along its axis, with `rotation`.
+ */
+export interface ConeOptions extends BodyOptions {
+  radius: number;
+  halfHeight: number;
+  segments?: number;
 }
 
 /**
@@ -1020,6 +1087,7 @@ export class Body {
   /** @internal The first step it's in. */
   addedAt = 0;
   private reports: boolean;
+  private quietBelow: number;
   private senses: boolean;
   private scale: number;
   private dampingPair: BodyDamping;
@@ -1058,6 +1126,7 @@ export class Body {
     this.groups = options.group ?? 1;
     this.mask = options.collidesWith ?? 0xffffffff;
     this.reports = options.reportContacts ?? false;
+    this.quietBelow = options.minContactImpulse ?? 0;
     this.senses = options.sensor ?? false;
     this.scale = options.gravityScale ?? 1;
     // A fresh frozen copy (World and BodyPool pass their own checked copies; nothing aliases it)
@@ -1153,6 +1222,17 @@ export class Body {
     this.world.assertLive('Body.reportContacts');
     this.reports = on;
     this.world.rewatch(this);
+  }
+  /**
+   * The smallest begin impulse (N·s) its contact events deliver (BodyOptions.minContactImpulse),
+   * from the next delivery. Throws RangeError, changing nothing, unless finite and at least 0.
+   */
+  get minContactImpulse(): number {
+    return this.quietBelow;
+  }
+  set minContactImpulse(impulse: number) {
+    this.world.assertLive('Body.minContactImpulse');
+    this.quietBelow = checkMinContactImpulse(impulse, 'Body.minContactImpulse');
   }
   get alive(): boolean {
     return this.isAlive;
@@ -1778,6 +1858,8 @@ export class World {
   /** The pass ran last step (so it runs once more when the last reporting body goes, for the ends). */
   private contactsLive = false;
   private droppedEvents = 0;
+  /** Begins under minContactImpulse held back, and their pairs' ends. */
+  private readonly impacts = new ImpactFilter();
   private readonly bodyIds = new BodyIds();
   private readonly retiredBodies = new RetiredBodies<Body>();
   private readonly contactOptions: { pairs: number; events: number };
@@ -1873,6 +1955,10 @@ export class World {
   private readonly bends = new Set<BendingElements>();
   /** Particle sets whose particles collide with each other and with other such sets (setSelfCollision, D3-7). */
   private readonly selfColliding = new Set<ParticleSet>();
+  /** Sets in vertex–triangle self-contact (setSelfContact), with their thickness and triangles. */
+  private readonly selfContacting = new Map<ParticleSet, { thickness: number; triangles: Uint32Array }>();
+  /** Each cloth set's triangles (addCloth), setSelfContact's default. */
+  private readonly setTriangles = new WeakMap<ParticleSet, Uint32Array>();
   private pendingAttachments: Attachment[] = [];
   private readonly attachments = new Set<Attachment>();
   /** Pin attachments held (placed or pending). */
@@ -1934,10 +2020,13 @@ export class World {
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.exactSpin ? { exactSpin: true } : {}),
       ...(options.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}),
+      ...(options.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}),
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
+      ...(options.frictionCombine !== undefined && options.frictionCombine !== 'geometric' ? { frictionCombine: options.frictionCombine } : {}),
       ...(options.stickByForce ? { stickByForce: true } : {}),
       ...(options.stickSlipLimit !== undefined ? { stickSlipLimit: options.stickSlipLimit } : {}),
-      ...(options.startAtRestMovingSupport ? { startAtRestMovingSupport: true } : {}),
+      // On unless asked off (default since 2026-12-08, STE-3773; `false` restores what the World compiled before)
+      ...(options.startAtRestMovingSupport !== false ? { startAtRestMovingSupport: true } : {}),
       ...(options.startAtRest === 'rigid' ? { startAtRestRigidOnly: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
@@ -1950,7 +2039,9 @@ export class World {
       ...(options.stepStartArms ? { stepStartArms: true } : {}),
       ...(options.clashFallback !== undefined ? { clashFallback: options.clashFallback } : {}),
       ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
+      ...(options.ccdDynamic ? { ccdDynamic: true } : {}),
       ...(options.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
+      ...(options.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -2049,6 +2140,7 @@ export class World {
       rods: [...this.rodSets, ...this.pendingRods],
       wind: this.wind,
       selfColliding: [...this.selfColliding],
+      ...(this.selfContacting.size ? { selfContacting: this.selfContacting.size } : {}),
       exclusions: this.exclusions.map(({ set, d, list }) => ({ set, d, list })),
       attachments: [...this.attachments, ...this.pendingAttachments],
       targets: [...this.targetSet],
@@ -2086,7 +2178,10 @@ export class World {
     if (options.bodyFrameInertia !== undefined && typeof options.bodyFrameInertia !== 'boolean') throw new TypeError(`World.create: bodyFrameInertia must be true or false, not ${String(options.bodyFrameInertia)}`);
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
     if (options.frictionPenaltyReset !== undefined && typeof options.frictionPenaltyReset !== 'boolean') throw new TypeError(`World.create: frictionPenaltyReset must be true or false, not ${String(options.frictionPenaltyReset)}`);
+    if (options.frictionPenaltyCap !== undefined && typeof options.frictionPenaltyCap !== 'boolean') throw new TypeError(`World.create: frictionPenaltyCap must be true or false, not ${String(options.frictionPenaltyCap)}`);
+    if (options.frictionPenaltyCap && options.frictionPenaltyReset) throw new TypeError('World.create: frictionPenaltyCap and frictionPenaltyReset are one rule each for the same rows; choose one');
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new TypeError(`World.create: releaseSlidingAnchors must be true or false, not ${String(options.releaseSlidingAnchors)}`);
+    if (options.frictionCombine !== undefined) checkFrictionCombine(options.frictionCombine, 'World.create');
     if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new TypeError(`World.create: stickByForce must be true or false, not ${String(options.stickByForce)}`);
     if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
     if (options.stickSlipLimit !== undefined && !options.stickByForce) throw new TypeError('World.create: stickSlipLimit needs stickByForce');
@@ -2105,7 +2200,9 @@ export class World {
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new TypeError(`World.create: stepStartArms must be true or false, not ${String(options.stepStartArms)}`);
     if (options.clashFallback !== undefined && options.clashFallback !== 'serial' && options.clashFallback !== 'parallel') throw new TypeError(`World.create: clashFallback must be 'serial' or 'parallel', not ${String(options.clashFallback)}`);
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new TypeError(`World.create: ccdTurnCompounds must be true or false, not ${String(options.ccdTurnCompounds)}`);
+    if (options.ccdDynamic !== undefined && typeof options.ccdDynamic !== 'boolean') throw new TypeError(`World.create: ccdDynamic must be true or false, not ${String(options.ccdDynamic)}`);
     if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new TypeError(`World.create: ccdCapsuleTouchingFirst must be true or false, not ${String(options.ccdCapsuleTouchingFirst)}`);
+    if (options.ccdInertOpenRows !== undefined && typeof options.ccdInertOpenRows !== 'boolean') throw new TypeError(`World.create: ccdInertOpenRows must be true or false, not ${String(options.ccdInertOpenRows)}`);
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);
@@ -2477,8 +2574,35 @@ export class World {
     this.assertLive('addHull');
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
-    if (this.solver.hulls && this.liveCapsules()) throw new Error('addHull: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
-    if (this.solver.hulls && this.liveParts('capsule')) throw new Error('addHull: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
+    return this.addHullShape(shape, options, 'addHull');
+  }
+
+  /**
+   * Add a faceted cylinder (CylinderOptions, STE-3288): `addHull` of `cylinderHull(radius, halfHeight, segments)`, so
+   * it collides as a hull where the device allows (else as its bounding box), its mass and inertia are the prism's,
+   * and it is refused where a hull is (capsule-hull pairs). Each call makes its own shape (one GPU record); for many
+   * alike, `addHull({ shape: cylinderHull(...) })` shares one. Null when the world is full.
+   */
+  addCylinder(options: CylinderOptions): Body | null {
+    this.assertLive('addCylinder');
+    const { radius, halfHeight, segments, ...rest } = options;
+    return this.addHullShape(roundShape('cylinder', radius, halfHeight, segments ?? DEFAULT_ROUND_SEGMENTS, 'addCylinder'), rest, 'addCylinder');
+  }
+
+  /**
+   * Add a faceted cone (ConeOptions, STE-3288): `addHull` of `coneHull(radius, halfHeight, segments)`, as
+   * `addCylinder`. The body sits at the cone's centre of mass, halfHeight / 2 below the middle of its height.
+   */
+  addCone(options: ConeOptions): Body | null {
+    this.assertLive('addCone');
+    const { radius, halfHeight, segments, ...rest } = options;
+    return this.addHullShape(roundShape('cone', radius, halfHeight, segments ?? DEFAULT_ROUND_SEGMENTS, 'addCone'), rest, 'addCone');
+  }
+
+  /** addHull, addCylinder and addCone once the shape is made; `what` names the caller in refusals. */
+  private addHullShape(shape: HullShape, options: BodyOptions, what: string): Body | null {
+    if (this.solver.hulls && this.liveCapsules()) throw new Error(`${what}: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")`);
+    if (this.solver.hulls && this.liveParts('capsule')) throw new Error(`${what}: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")`);
     // Native hulls beside compounds (2026-12-04, STE-3343 WC-10): the compound variant that collides hulls as hulls,
     // compiled before a slot is taken
     if (this.solver.hulls && this.liveCompounds()) this.solver.prepareCompounds(true);
@@ -2490,7 +2614,7 @@ export class World {
     const position: Vec3 = [p[0] + c[0], p[1] + c[1], p[2] + c[2]];
     const rotation = multiply(q, shape.rotation);
     const body = this.add('hull', shape.size, { ...options, position, rotation }, shape);
-    if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', 'addHull: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create');
+    if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', `${what}: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create`);
     return body;
   }
 
@@ -2546,6 +2670,7 @@ export class World {
         ...(options.group !== undefined ? { group: options.group } : {}),
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
+        ...(options.minContactImpulse !== undefined ? { minContactImpulse: options.minContactImpulse } : {}),
       }, null, info);
       if (body) body.assetRef = assetRef;
     } finally {
@@ -2602,6 +2727,7 @@ export class World {
         ...(options.group !== undefined ? { group: options.group } : {}),
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
+        ...(options.minContactImpulse !== undefined ? { minContactImpulse: options.minContactImpulse } : {}),
       }, null, null, heightfieldInfo(hf, offset, vec4s));
       if (body) body.assetRef = assetRef;
     } finally {
@@ -3557,6 +3683,19 @@ export class World {
     return out;
   }
 
+  /**
+   * Particle `i` of `set`'s position as particleState(set, 'positions') holds it, read in
+   * place: the same f32 values from the same source, without copying the whole set (a per-row end
+   * would make adding rows cost rows × particles).
+   */
+  private particlePosition(set: ParticleSet, i: number): Vec3 {
+    const snapshot = this.particleSnapshot;
+    const [p, o] = set.frozen ? [set.frozen.positions, 3 * i]
+      : !snapshot || this.particleReadAt < set.written ? [set.initial.positions, 3 * i]
+      : [snapshot, (set.offset + i) * BODY_FLOATS + B_POS];
+    return [p[o], p[o + 1], p[o + 2]];
+  }
+
   /** @internal ParticleSet.pin / unpin. */
   pinParticle(set: ParticleSet, i: number, pin: boolean, mass?: number): void {
     this.assertLive(pin ? 'ParticleSet.pin' : 'ParticleSet.unpin');
@@ -3583,6 +3722,7 @@ export class World {
     for (const r of [...this.rodSets, ...this.pendingRods]) if (r.set === set) r.remove();
     for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.set === set) a.remove();
     if (this.selfColliding.delete(set)) this.updateSelfRanges();
+    if (this.selfContacting.delete(set)) this.updateSelfContacts();
     this.exclusions = this.exclusions.filter((e) => e.set !== set);
     set.markRemoved();
     this.liveSets.delete(set);
@@ -4027,6 +4167,7 @@ export class World {
     this.assertLive(what);
     if (!(set instanceof ParticleSet) || !this.liveSets.has(set)) throw new Error(`World.${what}: set is a live ParticleSet of this World`);
     if (on === this.selfColliding.has(set)) return;
+    if (on && this.selfContacting.has(set)) throw new Error(`World.${what}: set is in vertex–triangle self-contact (setSelfContact); a set uses spheres or triangles, not both`);
     if (on) this.selfColliding.add(set);
     else this.selfColliding.delete(set);
     try {
@@ -4061,6 +4202,62 @@ export class World {
 
   private updateSelfRanges(): void {
     this.solver.setSelfCollisionRanges([...this.selfColliding].map((set) => ({ first: set.offset, count: set.count })));
+  }
+
+  /**
+   * Vertex–triangle self-contact (STE-3691 S1, docs/SELF_CONTACT_DESIGN.md §3; opt-in): from the next step every
+   * particle of `set` keeps the pair's thickness (half of each set's `thickness`, m) from every triangle of `set` and
+   * of every other set in self-contact, on the side it came from, except the triangles it is a corner of.
+   * `triangles`: the set's triangles as particle index triples (default: the cloth's, for a set made by addCloth).
+   * `null` turns it off. The first set turned on compiles the mesh contact passes and rows (GpuSolver3D.setMeshContact);
+   * refused for a self-colliding set (spheres: setSelfCollision), and by the solver with sleep, islands, fixed storage,
+   * sensors or a collision backend.
+   *
+   * Limits (S1): vertex–triangle rows only, so two edges can still pass through each other (edge–edge rows are S2); a
+   * pair that is found already crossed is kept crossed; no contact events for particles.
+   */
+  setSelfContact(set: ParticleSet, options: { thickness: number; triangles?: ArrayLike<number> } | null): void {
+    const what = 'setSelfContact';
+    this.assertLive(what);
+    if (!(set instanceof ParticleSet) || !this.liveSets.has(set)) throw new Error(`World.${what}: set is a live ParticleSet of this World`);
+    const was = this.selfContacting.get(set);
+    if (options === null) {
+      if (!was) return;
+      this.selfContacting.delete(set);
+    } else {
+      if (this.selfColliding.has(set)) throw new Error(`World.${what}: set is self-colliding (setSelfCollision); a set uses spheres or triangles, not both`);
+      const { thickness } = options;
+      if (!(typeof thickness === 'number' && thickness > 0 && Number.isFinite(Math.fround(thickness)))) throw new RangeError(`World.${what}: thickness is a finite distance above 0 (m)`);
+      const given = options.triangles ?? this.setTriangles.get(set);
+      if (!given) throw new TypeError(`World.${what}: triangles are needed for a set not made by addCloth`);
+      if (!(given.length % 3 === 0 && Array.prototype.every.call(given, (x: number) => Number.isInteger(x) && x >= 0 && x < set.count))) {
+        throw new RangeError(`World.${what}: triangles are particle index triples within the set`);
+      }
+      this.selfContacting.set(set, { thickness, triangles: Uint32Array.from(given) });
+    }
+    try {
+      this.updateSelfContacts();
+    } catch (error) {
+      if (was) this.selfContacting.set(set, was);
+      else this.selfContacting.delete(set);
+      throw error;
+    }
+  }
+
+  /** `set`'s vertex–triangle self-contact (setSelfContact): its thickness and triangles, or null. */
+  selfContactOf(set: ParticleSet): { thickness: number; triangles: Uint32Array } | null {
+    return this.selfContacting.get(set) ?? null;
+  }
+
+  /** @internal addCloth: the set's triangles (particle index triples), setSelfContact's default. */
+  registerTriangles(set: ParticleSet, triangles: Uint32Array): void {
+    this.setTriangles.set(set, triangles);
+  }
+
+  private updateSelfContacts(): void {
+    // (Until the first set: nothing compiled or made)
+    if (!this.selfContacting.size && !this.solver.meshContactCode) return;
+    this.solver.setMeshContact([...this.selfContacting].map(([set, { thickness, triangles }]) => ({ first: set.offset, count: set.count, thickness, triangles: Array.from(triangles, (t) => set.offset + t) })));
   }
 
   /** @internal BendingElements.setEnabled. */
@@ -4104,8 +4301,7 @@ export class World {
       const r = rotate(end.body.rotation, end.anchor);
       return [p[0] + r[0], p[1] + r[1], p[2] + r[2]];
     }
-    const p = this.particleState(end.set, 'positions');
-    return [p[3 * end.index], p[3 * end.index + 1], p[3 * end.index + 2]];
+    return this.particlePosition(end.set, end.index);
   }
 
   /** @internal DistanceConstraints.setEnabled. */
@@ -4875,6 +5071,8 @@ export class World {
         this.contactOverflows = c.overflows;
         this.droppedEvents = c.dropped;
         this.contactGrowTo = c.growTo;
+        // Host state the snapshot does not hold: a pair held back before it may report its end
+        this.impacts.clear();
       }
       // Standing forces, this step's impulses and moveTo, as the saved World held them
       for (const b of [...this.moves, ...this.sliding.keys()]) b.target = null;
@@ -4969,6 +5167,8 @@ export class World {
   private fingerprint(broken: ReadonlySet<number>): string {
     const f = new Fingerprint();
     f.add(`world ${this.maxBodies} ${this.maxParticles} ${this.maxTargets} ${JSON.stringify(this.fixed)} ${this.solver.positionPrecision} ${this.solver.sleeping} ${this.solver.bodyCount} ${this.solver.jointCount}`);
+    // A snapshot restores only into a World whose friction combines by the same rule (STE-3288; not added for the default, so its fingerprints are as they were)
+    if (this.solver.frictionCombine !== 'geometric') f.add(`frictionCombine ${this.solver.frictionCombine}`);
     // Every slot as 20 numbers (its body's shape, size, mass, material and flags; NaN: empty), hashed as bits
     const SHAPES = ['box', 'sphere', 'hull', 'capsule', 'mesh', 'heightfield', 'compound'];
     const hulls = new Map<HullShape, number>();
@@ -5019,6 +5219,9 @@ export class World {
     for (const set of [...this.liveSets].sort((x, y) => x.offset - y.offset)) {
       // A damped set's rate is part of what a snapshot assumes; an undamped set's line is as before the option (STE-3657)
       f.add(`set ${set.offset} ${set.count} ${set.radius} ${set.friction} ${this.selfColliding.has(set)}${set.damping > 0 ? ` damping ${set.damping}` : ''}`).addWords(bits(set.masses)).addWords(bits(set.pinned)).addWords(bits(set.pinHeld));
+      // A set in self-contact: its thickness and triangles (a set without has the lines it had before; STE-3691)
+      const contact = this.selfContacting.get(set);
+      if (contact) f.add(`selfContact ${contact.thickness}`).addWords(contact.triangles);
     }
     for (const d of [...this.distances].sort((x, y) => (x.slots[0] ?? -1) - (y.slots[0] ?? -1))) {
       f.add(`distance ${String(d.stiffness)} ${d.strainLimit} ${d.damping} ${d.enabled}`).addWords(bits(d.slots)).addWords(bits(d.rest));
@@ -5776,8 +5979,10 @@ export class World {
             if (begun.has(key)) continue;
             begun.add(key);
           }
+          if (e.kind === END && this.impacts.holdsEnd(e.a, e.b)) continue;
           const a = identities?.get(e.a), b = identities?.get(e.b);
           if (!a || !b) { this.droppedEvents++; continue; }
+          if (e.kind === BEGIN && this.impacts.holdsBegin(e.a, e.b, e.impulse, ImpactFilter.threshold(a, b))) continue;
           events.push({ type: e.kind === BEGIN ? 'begin' : 'end', a, b, point: e.point, normal: e.normal, impulse: e.impulse, step: e.step });
         }
         // Identities (and listeners, above) were captured before callbacks can mutate the world.

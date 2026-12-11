@@ -6,7 +6,7 @@
 // ball joints with springs across each, so the pole bends and twists and springs back. Thrown
 // balls hit the flag or the pole: what moves one moves the other through the attachments.
 
-import type { Body, ParticleSet, Target, Vec3, World } from '../src/lib/index.ts';
+import type { Body, ParticleSet, Target, Vec3, World } from 'three-avbd';
 
 /** The flag: nx × ny particles `spacing` apart in the xy plane, `mass` kg (1 kg/m²) and `radius` m each. */
 export const FLAG = { nx: 40, ny: 25, spacing: 0.05, mass: 0.0025, radius: 0.025 } as const;

@@ -2,11 +2,16 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import { gitProvenance } from './scripts/git-provenance.ts';
+import { sourceEntries } from './scripts/source-entries.ts';
 
 export default defineConfig({
   define: {
     // Source archives have no Git metadata: the report records unknown provenance instead of failing
     __COMPARISON_BUILD__: JSON.stringify(gitProvenance(fileURLToPath(new URL('.', import.meta.url)))),
+  },
+  resolve: {
+    // The library examples import the package by name, as an installed project does; here that is src/lib
+    alias: [...sourceEntries()].map(([specifier, path]) => ({ find: new RegExp(`^${specifier}$`), replacement: path })),
   },
   plugins: [
     {
@@ -40,6 +45,7 @@ export default defineConfig({
         exampleBodyLifecycle: 'examples/body-lifecycle.html',
         exampleBodyPool: 'examples/body-pool.html',
         examplePosePlayback: 'examples/pose-playback.html',
+        exampleSceneFile: 'examples/scene-file.html',
         exampleSdfGear: 'examples/sdf-gear.html',
         exampleSdfHollow: 'examples/sdf-hollow.html',
         exampleSdfFromMesh: 'examples/sdf-from-mesh.html',
@@ -65,6 +71,8 @@ export default defineConfig({
         exampleNedoBeams: 'examples/nedo-beams.html',
         exampleNedoSquishy: 'examples/nedo-squishy.html',
         exampleNedoTwist: 'examples/nedo-twist.html',
+        exampleNedoWebSim: 'examples/nedo-web-sim.html',
+        exampleSelfContact: 'examples/self-contact.html',
       },
     },
   },
