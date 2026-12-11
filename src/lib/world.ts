@@ -124,10 +124,10 @@ export interface WorldOptions {
    */
   ccd?: true | { minSpeed: number } | null;
   /**
-   * Opt-in dispatch reductions (STE-3690; both default false, and absent the World encodes exactly
-   * what it did). `directPrimal`: per-colour primal passes as direct dispatches sized from the
-   * World's periodic counters readback, bit-identical to the default; true by default in a World made
-   * with `sleep` (2026-12-04), where `false` keeps the indirect encoding; `skipRigidPrimal`: with
+   * Dispatch reductions (STE-3690). `directPrimal`: per-colour primal passes as direct dispatches sized from the
+   * World's periodic counters readback, bit-identical to the indirect encoding; true by default (with `sleep` since
+   * 2026-12-04, in every World since 2026-12-11), and `false` keeps the indirect encoding exactly; `skipRigidPrimal`
+   * (default false; absent, the World encodes exactly what it did): with
    * particles, no rigid primal while no rigid body has mass. Measured only on an M4 Max (Dawn);
    * unmeasured on the M1 and GTX 1080. See GpuSolverOptions.directPrimal / skipRigidPrimal.
    * `directDual`: with directPrimal, the dual as a direct dispatch too; default: with `sleep`
@@ -2014,9 +2014,9 @@ export class World {
       ...(options.contactOverflowGuard === false ? {} : { overflowGuard: fixed ? 'count' as const : options.contactOverflowGuard === 'hold' ? 'hold' as const : 'rewind' as const }),
       ...(this.maxParticles > 0 ? { maxParticles: this.maxParticles, distanceElements: true } : {}),
       ...(this.maxTargets > 0 ? { maxTargets: this.maxTargets } : {}),
-      // A World made with sleep defaults to the direct primal (2026-12-04, lead decision; bit-identical, and
-      // a mostly-asleep step's indirect dispatches are most of its cost: docs/FINDINGS.md)
-      ...((options.dispatch?.directPrimal ?? sleep !== null) ? { directPrimal: true } : {}),
+      // Every World defaults to the direct primal (with sleep since 2026-12-04, without since 2026-12-11, STE-3690;
+      // bit-identical, and indirect dispatches cost the host about 8 µs each: docs/FINDINGS.md). `false` keeps the indirect encoding
+      ...(options.dispatch?.directPrimal !== false ? { directPrimal: true } : {}),
       ...(options.dispatch?.directDual !== undefined ? { directDual: options.dispatch.directDual } : {}),
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
       ...(options.dispatch?.staticColors ? { staticColors: true } : {}),

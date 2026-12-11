@@ -22,6 +22,7 @@ import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { QuadraticBending } from '../src/avbd3d/ref/bending.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -256,9 +257,10 @@ test('stability composes with the precision the first bending element turns on (
   for (const positionPrecision of [undefined, 'f32'] as const) {
     // The guard's opt-out (2026-12-04, STE-3702: was made without stability, the guard then off by default)
     // startAtRestMovingSupport: false pins the pre-2026-12-08 default (STE-3773, moving support default): the moving-support
-    // copy of a solve module is rewritten after every other variant, so it is not stabilityWGSL of its twin's copy
-    const plain = await clothWorld(2e-3, positionPrecision, {}, { stability: { updateGuard: false }, startAtRestMovingSupport: false });
-    const both = await clothWorld(2e-3, positionPrecision, {}, { stability, startAtRestMovingSupport: false });
+    // copy of a solve module is rewritten after every other variant, so it is not stabilityWGSL of its twin's copy;
+    // INDIRECT pins the pre-2026-12-11 dispatch encoding (STE-3690), whose direct primal variant is appended after them
+    const plain = await clothWorld(2e-3, positionPrecision, {}, { stability: { updateGuard: false }, startAtRestMovingSupport: false, ...INDIRECT });
+    const both = await clothWorld(2e-3, positionPrecision, {}, { stability, startAtRestMovingSupport: false, ...INDIRECT });
     assert.equal(both.modules.length, plain.modules.length);
     let changed = 0;
     both.modules.forEach((m, k) => {

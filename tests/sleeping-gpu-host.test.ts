@@ -14,6 +14,7 @@ import { makeSleepDirectWGSL, makeSleepEndWGSL } from '../src/avbd3d/gpu/sleepin
 import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 import { jointScene, rigidScene, rigidWorld, solverScenarios } from './helpers/sleep-scenarios.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 const sha = (log: string[]): string => createHash('sha256').update(log.join('\n')).digest('hex');
 
@@ -63,21 +64,21 @@ test('without sleep, a solver makes, writes, compiles, binds and dispatches exac
 });
 
 test('without sleep, a World makes, writes, compiles, binds and dispatches exactly what main did', async () => {
-  const log = await rigidWorld({ ...OPT_OUT, ...HOLD });
+  const log = await rigidWorld({ ...OPT_OUT, ...HOLD, ...INDIRECT });
   assert.deepEqual([sha(log), log.length], PINNED.world);
-  const held = await rigidWorld(HOLD);
+  const held = await rigidWorld({ ...HOLD, ...INDIRECT });
   assert.deepEqual([sha(held), held.length], DEFAULT.world);
-  const plain = await rigidWorld({});
+  const plain = await rigidWorld(INDIRECT);
   assert.deepEqual([sha(plain), plain.length], REWIND_WORLD);
 });
 
 test('a World made with sleep undefined or false is the World made without it (S3 part 2)', async () => {
   for (const extra of [{ sleep: undefined }, { sleep: false }]) {
-    const log = await rigidWorld({ ...extra, ...OPT_OUT, ...HOLD });
+    const log = await rigidWorld({ ...extra, ...OPT_OUT, ...HOLD, ...INDIRECT });
     assert.deepEqual([sha(log), log.length], PINNED.world, JSON.stringify(extra));
-    const held = await rigidWorld({ ...extra, ...HOLD });
+    const held = await rigidWorld({ ...extra, ...HOLD, ...INDIRECT });
     assert.deepEqual([sha(held), held.length], DEFAULT.world, `${JSON.stringify(extra)}, hold`);
-    const plain = await rigidWorld(extra);
+    const plain = await rigidWorld({ ...extra, ...INDIRECT });
     assert.deepEqual([sha(plain), plain.length], REWIND_WORLD, `${JSON.stringify(extra)}, default`);
   }
 });
@@ -185,7 +186,7 @@ test('with sleep, everything a solver did without it is still done, in order; wh
 // default sleep World is pinned against the no-sleep World with directPrimal in the case after it.
 test('a World with sleep: everything it did without is still done, in order; the pushes read a sleeping body\'s kept mass', async () => {
   for (const [guard, g] of GUARDS) {
-    const plain = await rigidWorld(g);
+    const plain = await rigidWorld({ ...g, ...INDIRECT });
     const asleep = await rigidWorld({ sleep: true, dispatch: { directPrimal: false }, ...g });
     if (guard !== 'hold') assert.deepEqual(await rigidWorld({ sleep: true, dispatch: { directPrimal: false }, contactOverflowGuard: 'rewind' }), asleep, 'rewind is the sleep World\'s default');
     const { rest, sleep } = withoutSleep(asleep);

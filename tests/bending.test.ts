@@ -30,6 +30,7 @@ import { DistanceConstraint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -152,12 +153,12 @@ test('bending is a variant: the default modules hold none of it; the rewrites ap
 });
 
 test('addCloth without bending (absent or 0) makes, writes, compiles and dispatches what origin/main did', async () => {
-  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({ bending: 0 }, { ...OPT_OUT, ...HOLD })).log), MAIN);
-  assert.equal(sha((await scenario({}, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({ bending: 0 }, HOLD)).log), DEFAULT);
-  assert.equal(sha((await scenario({})).log), REWIND);
-  assert.equal(sha((await scenario({ bending: 0 })).log), REWIND);
+  assert.equal(sha((await scenario({}, { ...OPT_OUT, ...HOLD, ...INDIRECT })).log), MAIN);
+  assert.equal(sha((await scenario({ bending: 0 }, { ...OPT_OUT, ...HOLD, ...INDIRECT })).log), MAIN);
+  assert.equal(sha((await scenario({}, { ...HOLD, ...INDIRECT })).log), DEFAULT);
+  assert.equal(sha((await scenario({ bending: 0 }, { ...HOLD, ...INDIRECT })).log), DEFAULT);
+  assert.equal(sha((await scenario({}, INDIRECT)).log), REWIND);
+  assert.equal(sha((await scenario({ bending: 0 }, INDIRECT)).log), REWIND);
 });
 
 test('addCloth with bending: an element on every hinge, the bending modules, a four-entry adjacency, the records', async () => {

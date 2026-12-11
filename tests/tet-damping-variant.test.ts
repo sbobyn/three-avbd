@@ -24,6 +24,7 @@ import { Particle } from '../src/avbd3d/ref/body.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { latticeTets, snhParameters, TetElement } from '../src/avbd3d/ref/tet.ts';
 import { World } from '../src/lib/world.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -91,8 +92,9 @@ function addCube(world: World, at: [number, number, number]) {
  */
 async function worldModules(scene: 'tets' | 'rayleigh', damping = 0, late = false) {
   const f = fakeDevice();
-  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
-  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, maxParticles: 64 });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768); INDIRECT the
+  // pre-2026-12-11 dispatch encoding (STE-3690: the direct variants would add modules)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, maxParticles: 64, ...INDIRECT });
   world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
   const a = addCube(world, [0, 0.5, 0]);
   world.addTets(a, LATTICE.tets, { ...TET, ...(damping > 0 && !late ? { damping } : {}) });

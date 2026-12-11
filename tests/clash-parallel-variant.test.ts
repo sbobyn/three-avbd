@@ -18,6 +18,7 @@ import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 const count = (code: string, s: string) => code.split(s).length - 1;
 const { from: CLASHING, to: NEVER_SERIAL } = CLASH_PARALLEL_REWRITE;
@@ -61,9 +62,9 @@ async function scene(extra: Partial<WorldOptions>) {
 }
 
 const SCENES: Record<string, Partial<WorldOptions>> = {
-  rigid: {},
+  rigid: INDIRECT,
   'rigid, direct primal': { dispatch: { directPrimal: true } },
-  particles: { maxParticles: 16 },
+  particles: { maxParticles: 16, ...INDIRECT },
   'particles, direct primal': { maxParticles: 16, dispatch: { directPrimal: true } },
 };
 
