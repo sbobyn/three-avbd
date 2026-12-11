@@ -453,6 +453,14 @@ export interface WorldOptions {
    */
   ccdInertOpenRows?: boolean;
   /**
+   * Opt-in, default false (STE-3760, 2026-12-11; GpuSolverOptions.ccdSkipQuiet): with `ccd` on, a step where no dynamic
+   * body is over the `ccd` speed and no fixed body moves runs the collision kernels a World without `ccd` runs, so a
+   * quiet scene costs and computes what it would without `ccd`. The GPU decides each step; the step after a fast one
+   * still runs `ccd`'s. No effect while `ccd` is off. Measured on an M4 Max only; docs/API.md "CCD: quiet steps run the
+   * plain kernels".
+   */
+  ccdSkipQuiet?: boolean;
+  /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
    * contact margin (0.01 m, half a 1 cm cloth particle): a rigid body on cloth then sits on the particles instead
@@ -2051,6 +2059,7 @@ export class World {
       ...(options.ccdDynamic ? { ccdDynamic: true } : {}),
       ...(options.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
       ...(options.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}),
+      ...(options.ccdSkipQuiet ? { ccdSkipQuiet: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
@@ -2211,6 +2220,7 @@ export class World {
     if (options.ccdDynamic !== undefined && typeof options.ccdDynamic !== 'boolean') throw new TypeError(`World.create: ccdDynamic must be true or false, not ${String(options.ccdDynamic)}`);
     if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new TypeError(`World.create: ccdCapsuleTouchingFirst must be true or false, not ${String(options.ccdCapsuleTouchingFirst)}`);
     if (options.ccdInertOpenRows !== undefined && typeof options.ccdInertOpenRows !== 'boolean') throw new TypeError(`World.create: ccdInertOpenRows must be true or false, not ${String(options.ccdInertOpenRows)}`);
+    if (options.ccdSkipQuiet !== undefined && typeof options.ccdSkipQuiet !== 'boolean') throw new TypeError(`World.create: ccdSkipQuiet must be true or false, not ${String(options.ccdSkipQuiet)}`);
     if (checkParticleMarginFraction(options.particleMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particleMarginFraction needs maxParticles');
     if (checkParticlePairMarginFraction(options.particlePairMarginFraction, 'World.create') !== undefined && !(options.maxParticles! > 0)) throw new Error('World.create: particlePairMarginFraction needs maxParticles');
     if (options.particleCcd !== undefined && typeof options.particleCcd !== 'boolean' && options.particleCcd !== 'particles') throw new TypeError(`World.create: particleCcd must be true, false or 'particles', not ${String(options.particleCcd)}`);

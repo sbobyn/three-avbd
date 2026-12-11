@@ -14,6 +14,7 @@ import type { PrefixScan } from '../../core/scan.ts';
 import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
 import { ccdBroadphaseWGSL, ccdCapsuleTouchingFirstWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from './wgsl-ccd.ts';
 import { ccdDynamicBroadphaseWGSL, ccdDynamicContactsWGSL } from './wgsl-ccd-dynamic.ts';
+import { ccdGateWGSL, ccdPlainTwinWGSL, isCcdModule } from './wgsl-ccd-gate.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
@@ -94,6 +95,12 @@ export interface CollisionStageOptions {
    * Off or absent: the CCD variants are the text they were; no effect without CCD.
    */
   ccdDynamic?: boolean;
+  /**
+   * CCD only on steps that need it (GpuSolverOptions.ccdSkipQuiet, ./wgsl-ccd-gate.ts): once the CCD variants are on
+   * (useCcd), findPairs, findFixedLarge, the narrowphase and geometryContacts run as a CCD pipeline and a plain twin,
+   * each on its own steps. The counter buffer must hold CCD_GATE_COUNTER_WORDS. Nothing while CCD's variants are off.
+   */
+  ccdSkipQuiet?: boolean;
   /** The args kernels (makeArgsWGSL over the solver's prelude and items). */
   argsCode: string;
 }
@@ -183,6 +190,10 @@ export class CollisionStage3D {
   private ccdShaders = false;
   /** CollisionStageOptions.ccdDynamic. */
   private readonly ccdDynamic: boolean;
+  /** CollisionStageOptions.ccdSkipQuiet. */
+  private readonly ccdSkipQuiet: boolean;
+  /** ccdSkipQuiet: the plain twins of the gated kernels, and the CCD pipelines they were made for (remade when those change). */
+  private twins: { of: Record<string, GPUComputePipeline | undefined>; pipes: Record<string, GPUComputePipeline> } | null = null;
   /** The contacts module carries the sensor preparation's contact key (the proof, or native sensors). */
   private sensorContacts: boolean;
   /** The box witness is the active narrowphase (useBoxWitness). */
@@ -232,6 +243,7 @@ export class CollisionStage3D {
     if (this.particlePairMargin !== undefined && !this.particles) throw new Error('CollisionStage3D: particlePairMarginFraction needs a particle region');
     if (this.particles && this.customContacts) throw new Error('CollisionStage3D: a caller\'s contacts module does not collide particles');
     this.ccdDynamic = options.ccdDynamic ?? false;
+    this.ccdSkipQuiet = options.ccdSkipQuiet ?? false;
     this.particleCcd = options.particleCcd ?? false;
     this.particleCcdScope = this.particleCcd === 'particles' ? 'particles' : 'all';
     if (this.particleCcd && !this.particles) throw new Error('CollisionStage3D: particleCcd needs a particle region');
@@ -310,7 +322,42 @@ export class CollisionStage3D {
 
   /** A module of `code` with its friction combined by the stage's rule (CollisionStageOptions.frictionCombine; the code itself by default). */
   private shader(code: string): GPUShaderModule {
-    return this.device.createShaderModule({ code: frictionCombineWGSL(code, this.frictionCombine) });
+    // ccdSkipQuiet: every CCD variant runs its gated kernels on CCD's steps only (./wgsl-ccd-gate.ts)
+    const gated = this.ccdSkipQuiet && isCcdModule(code) ? ccdGateWGSL(code, this.ccdDynamic) : code;
+    return this.device.createShaderModule({ code: frictionCombineWGSL(gated, this.frictionCombine) });
+  }
+
+  /** `make` with CCD's variants off: the text the stage compiles without CCD. */
+  private withoutCcd<T>(make: () => T): T {
+    const was = this.ccdShaders;
+    this.ccdShaders = false;
+    try {
+      return make();
+    } finally {
+      this.ccdShaders = was;
+    }
+  }
+
+  /**
+   * ccdSkipQuiet: the plain twins of the gated kernels for the current modules (./wgsl-ccd-gate.ts), each made again
+   * when its CCD pipeline was replaced (a hull, capsule, geometry, witness or sensor variant compiled since).
+   */
+  private refreshTwins(): Record<string, GPUComputePipeline> {
+    const twins = (this.twins ??= { of: {}, pipes: {} });
+    const d = this.device;
+    const make = (key: string, code: () => string, layout: GPUBindGroupLayout, entries: string[]) => {
+      if (twins.of[key] === this.pipes[key]) return;
+      const module = this.shader(ccdPlainTwinWGSL(this.withoutCcd(code)));
+      const pipeline = d.createPipelineLayout({ bindGroupLayouts: [layout] });
+      for (const entryPoint of entries) twins.pipes[entryPoint] = d.createComputePipeline({ label: `${entryPoint} (plain twin)`, layout: pipeline, compute: { module, entryPoint } });
+      twins.of[key] = this.pipes[key];
+    };
+    make('findPairs', () => this.broadphaseCode(this.particles, this.speculativeShaders, this.geometryShaders), this.layouts.broad, ['findPairs', 'findFixedLarge']);
+    make('narrowphase', () => this.contactsCode(this.hullShaders, this.sensorContacts, this.witness), this.layouts.contacts, ['narrowphase']);
+    if (this.geometryLayouts && this.pipes.geometryContacts) {
+      make('geometryContacts', () => this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders), this.geometryLayouts.geometry, ['geometryContacts']);
+    }
+    return twins.pipes;
   }
 
   private make(code: string, layouts: GPUBindGroupLayout[], entries: string[]): void {
@@ -751,6 +798,8 @@ export class CollisionStage3D {
     const cur = s.parity;
     const N = s.bodyCount;
     const store = this.storage;
+    // ccdSkipQuiet: the gated kernels' plain twins, dispatched beside CCD's (each returns on the other's steps)
+    const twins = this.ccdSkipQuiet && this.ccdShaders && !s.backend ? this.refreshTwins() : null;
     this.run(pass, 'beginFrame', G.broad, 1);
     if (s.backend) {
       s.backend.encode(pass, {
@@ -769,18 +818,18 @@ export class CollisionStage3D {
         this.run(pass, 'gridCount', G.broad, groups(N));
         store.gridScan.encode(pass);
         this.run(pass, 'gridScatter', G.broad, groups(N));
-        this.run(pass, 'findPairs', G.broad, groups(N));
-        if (s.fixedLarge) this.run(pass, 'findFixedLarge', G.broad, groups(N));
+        this.run(pass, 'findPairs', G.broad, groups(N), twins);
+        if (s.fixedLarge) this.run(pass, 'findFixedLarge', G.broad, groups(N), twins);
         const geometry = this.geometryShaders ? this.geometryGroups : null;
         if (this.geometryShaders && !geometry) throw new Error('CollisionStage3D: the geometry path is compiled but not bound (no staging buffer)');
         // Geometry pairs (the routing broadphase put them at the top): C_PAIRS kept below them, then
         // after the narrowphase their contacts, staged, then emitted as the narrowphase's are
         if (geometry) this.run(pass, 'geometryPairArgs', geometry.args, 1);
         this.run(pass, 'argsPairs', G.args, 1);
-        this.runIndirect(pass, 'narrowphase', G.contacts[cur], IA_PAIRS);
+        this.runIndirect(pass, 'narrowphase', G.contacts[cur], IA_PAIRS, undefined, twins);
         if (geometry) {
           const gargs = store.geometryArgsBuffer!;
-          this.runIndirect(pass, 'geometryContacts', geometry.geometry, 0, gargs);
+          this.runIndirect(pass, 'geometryContacts', geometry.geometry, 0, gargs, twins);
           this.run(pass, 'stagedArgs', geometry.args, 1);
           this.runIndirect(pass, 'emitStaged', geometry.emit[cur], 3, gargs);
         }
@@ -791,17 +840,28 @@ export class CollisionStage3D {
     if (s.prepareSensors) this.runIndirect(pass, 'prepareSensors', this.sensorGroups[cur], IA_CONTACTS);
   }
 
-  private run(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, x: number): void {
+  /** Dispatch `name`'s pipeline; and its plain twin, with `twins` (ccdSkipQuiet), when it has one. */
+  private run(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, x: number, twins: Record<string, GPUComputePipeline> | null = null): void {
     if (x <= 0) return;
     pass.setPipeline(this.pipes[name]);
     pass.setBindGroup(0, group);
     pass.dispatchWorkgroups(x);
+    const twin = twins?.[name];
+    if (twin) {
+      pass.setPipeline(twin);
+      pass.dispatchWorkgroups(x);
+    }
   }
 
-  private runIndirect(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, argsWord: number, args = this.storage.argsBuffer): void {
+  private runIndirect(pass: GPUComputePassEncoder, name: string, group: GPUBindGroup, argsWord: number, args = this.storage.argsBuffer, twins: Record<string, GPUComputePipeline> | null = null): void {
     pass.setPipeline(this.pipes[name]);
     pass.setBindGroup(0, group);
     pass.dispatchWorkgroupsIndirect(args, argsWord * 4);
+    const twin = twins?.[name];
+    if (twin) {
+      pass.setPipeline(twin);
+      pass.dispatchWorkgroupsIndirect(args, argsWord * 4);
+    }
   }
 }
 
