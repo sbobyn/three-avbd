@@ -2,6 +2,121 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-11 — `sleep: 'auto'` lets no body fall asleep more than 2 mm past the contact margin: every shipped page and reference scene at 2.000 mm or less (from up to 12.3 mm), no bound moved (STE-3332, opt-in, no default changed)
+
+Source: branch `ste-3332-sleep-auto-depth`, stacked on `ste-3332-sleep-auto`. Headless Dawn on the **M4 Max only**;
+nothing here is a claim for the M1 or the GTX 1080. Measured with `scripts/sleep-default.ts scenes` (1,200 steps,
+reading every 10 steps) and `tests-gpu/sleep-auto.gpu.test.ts`.
+
+**The rule.** `'auto'` is `defaultSleep()` with `depth: 0.002` and `strictDepth: true`. `strictDepth` is a new
+`GpuSleepParams` field, compiled into a variant of the sleep end module (one added test in `sleepTally`). With it, a
+member deeper than `depth` keeps its island awake under the quorum, as a member over the speed limits does. Without it,
+up to 5% of an island's members may be deep. That quorum is how the mass-ratio page slept 12.3 mm past the margin
+under the previous entry's rule. `sleep: true` and every `SleepParams` of your own compile and sleep as before. The fix
+moves nothing that sleeps shallower than 2 mm, and no test pin or bound moved.
+
+**Measured** (A no sleep, A′ again, B `'auto'`, in lockstep):
+
+| Scene | Deepest asleep past the margin, previous rule | This rule | Asleep (B) | Mean height B − A |
+|---|---|---|---|---|
+| basic | 6.09 mm | 1.997 mm | 104 | −1.7 mm |
+| compounds | 8.74 mm | 1.982 mm | 1,953 | +4.9 mm |
+| terrain | 8.11 mm | 1.576 mm | 459 | +10.8 mm (the terrain's rolling bodies; top +0.36 m against A′ = A) |
+| showcase-scale | 3.99 mm | 1.503 mm | 23 | +0.1 mm |
+| showcase-mass-ratio | 12.31 mm | 2.000 mm | 4,048 | −0.9 mm (A′ against A itself differs, up to 0.50 mm) |
+| ragdoll-pile | 7.79 mm | 1.961 mm | 1,309 | +1.6 mm |
+| reference Static Friction | 7.47 mm | 1.495 mm | 11 | −0.7 mm |
+| reference Pyramid | 7.73 mm | 1.707 mm | 136 | +0.3 mm |
+| reference Stack | 7.46 mm | 1.494 mm | 10 | +0.1 mm |
+| reference Breakable | 7.45 mm | 1.575 mm | 16 | 0.0 mm |
+
+- **The dropped box** of 2026-12-05 (0.3 m, dropped 1 m, 30 Hz) behaves as follows:
+  - with `'auto'` it falls asleep 1.65–1.7 mm past the margin, at step 450–460;
+  - with `sleep: true` (the test's control) it falls asleep 8.52 mm past the margin, at step 290.
+- **No body was asleep in mid-air or on a mover**, on any scene.
+- **The deepest live contact never got worse.** This is the largest C0 past the margin among the live contacts that
+  touch a dynamic body, over the run, read every 10 steps. It is B ≤ A on every scene: a missed wake would show here,
+  as a mover pressing into a body held fixed.
+- **Shallower is allowed and stated.** A body may fall asleep within the margin before it has sunk through it. The
+  rule tests depth, not rest height. Bodies placed exactly touching sink through the 1 cm margin slowly, at a few mm/s,
+  under the speed limits, so sleep can stop them part way:
+  - the particle-sheet crate stops 5.4 mm higher than without sleep, still 4.6 mm into the ground;
+  - the reference Ground box stops 3.2 mm higher than without sleep;
+  - `sleep: true` does the same.
+  - Rendered, this is less sunk than without sleep; physically, the body is in contact.
+- **Differences where bodies sleep.** cape-crowd and garment-crowd differ from A by up to 3.3 m and 0.5 m (median 0).
+  Each has 6 props asleep, and a figure knocks a woken prop differently; their deepest live contact is B 14.1 mm
+  against A 14.2 mm.
+
+## 2026-12-11 — `sleep: 'auto'`, the candidate for a sleeping default: the criteria, every refusal decided, and what the first rule moves on every shipped page (STE-3332, opt-in, no default changed)
+
+Source: branch `ste-3332-sleep-auto` from `main` at `e89d1455`. Headless Dawn on the **M4 Max only** (`apple · metal-3`);
+nothing here is a claim for the M1 or the GTX 1080. Measured with `scripts/sleep-default.ts` (its header repeats the
+criteria) and `tests-gpu/sleep-auto.gpu.test.ts`.
+
+**The criteria, fixed before the first measurement.** They apply to every shipped example page's World and to the
+reference scenes loaded into a World (`specFromSolver3D` and `World.load`), comparing the default candidate
+(`sleep: 'auto'`) against no `sleep`:
+
+- **(a) Nothing throws.** Every World is made, built and stepped with `'auto'` as it is without sleep.
+- **(b) Cost.** Median and worst GPU step time (each step timed alone, the queue drained) are within the A/A noise
+  band while everything is awake. The target is at most 2% where the A/A control allows it. No step in a wake is slower
+  than the worst no-sleep step of the same scene, or the measured excess is stated.
+- **(c) Behaviour is no worse:**
+  - no body asleep deeper than the stated depth past the contact margin;
+  - none asleep in mid-air (no contact or joint) or on a moving fixed body;
+  - piles settle to the same heights, within the A/A difference plus the rule's allowance;
+  - cloth and soft-body pages unchanged, bit-identical where their bodies cannot sleep.
+- **(d) Events, `World.save`/restore and pose playback** behave as documented: covered by the GPU tests, run with the
+  default flipped before any flip is proposed.
+
+**Every refusal, from the source** (`grep -n "refused with sleep\|sleep is refused\|sleepStage) throw"`), and its
+decision. The default candidate degrades quietly; `sleep: true` keeps throwing, so a user who asks for sleeping
+learns its limits. Each row is asserted in `tests-gpu/sleep-auto.gpu.test.ts`, with the `sleep: true` refusal kept.
+
+| Refusal (where it throws) | Decision for `'auto'` | Why |
+|---|---|---|
+| `storage.growth: 'fixed'` (`World.create`) | no sleep stage | fixed storage budgets no sleep state, and its colours are the host's |
+| `dispatch.staticColors` (and `blockPrimal`, `greedyColors`) | no sleep stage | frozen colours would colour sleeping bodies |
+| bending elements (`addCloth` `bending`, `addBending`) | beside the stage | their records join particles only, and particles never sleep (`sleepTally`) |
+| aero elements (`addCloth` `aero`, `addAero`) | beside the stage | as bending |
+| tet elements (`addTets`) | beside the stage | as bending |
+| triangle self-contact (`setSelfContact`) | beside the stage | as bending: a box resting on the cloth stays awake |
+| self-collision (`setSelfCollision`, cloth `selfCollision`, `addTets` `collide`) | beside the stage | as bending |
+| `enableSdfCollisions` | every island wakes, and the stage is dropped for the World's life (`GpuSolver3D.dropSleep`) | the SDF backend writes no built-in manifolds and runs no built-in grid for the stage to read |
+| custom shaders, `sensorProof`, fixed colours (`GpuSolver3D` only) | unchanged | not reachable through the World |
+
+**What the first rule (`defaultSleep()`) moves**, 1,200 steps, reading every 10 steps as a page's frame loop does.
+Three Worlds run in lockstep: A without sleep, A′ without sleep again (the control), and B with `'auto'`. A against A′
+was bit-identical on every scene but two:
+- the mass-ratio page, 0.58 mm;
+- self-contact, under 0.001 mm.
+
+- **(a) met.** Nothing threw. The reference scene Soft Body is not loadable into a World with or without sleep
+  (`World.load` takes hard joints only); that is a harness limit, not a sleep failure.
+- **(c), particle-only pages: met, bit-identical.** cloth-pile, jelly-pour, flag-field, tablecloth, rope-field,
+  ragdoll-cloth (nothing asleep), every NeDO page, kinematic-meshes, sdf, and the reference scenes Rope, Heavy Rope,
+  Spring, Spring Ratio, Stack Ratio and Bridge. The body-lifecycle and body-pool example results are identical.
+- **(c), depth: missed with this rule.**
+
+  | Scene | Deepest asleep past the margin |
+  |---|---|
+  | mass-ratio | 12.3 mm, through the 5% quorum |
+  | compounds | 8.7 mm |
+  | terrain | 8.1 mm |
+  | ragdoll-pile | 7.8 mm |
+  | Pyramid | 7.7 mm |
+  | Static Friction, Stack, Breakable | 7.5 mm |
+  | basic | 6.1 mm |
+
+  The next entry's rule fixes this.
+- **(c), no body was asleep in mid-air or on a mover.**
+- **Differences where bodies can sleep.** flag-pole, cape-crowd, garment-crowd and particle-sheet differ from A, as
+  every sleeping scene does. On flag-pole nothing falls asleep, yet B is not A. With `'auto'` and its topology variants
+  off (`uncolouredApart`, `keepColours`; STE-3738), the same World is bit-identical to A. Those variants change the
+  colouring order whenever a sleep stage exists, so the difference is the Gauss–Seidel order, not sleeping. The pole's
+  bodies can sleep, so bit-identity is not required there; this is stated, not fixed.
+
 ## 2026-12-11 — Every World defaults to skipRigidPrimal: same results to the bit; a particle World whose rigid bodies have no mass encodes 120 dispatches fewer a step (STE-3690)
 
 Source: branch `ste-3690-default-skip-rigid-primal`, stacked on `ste-3690-default-direct-dual` (`main` at `e89d1455`).

@@ -1097,6 +1097,15 @@ export interface GpuSolverOptions {
    * Manifold reuse (GpuStepOptions.reuseManifolds) is ignored: every step detects.
    */
   sleep?: SleepParams | GpuSleepParams;
+  /**
+   * With `sleep` (STE-3332, the World's `sleep: 'auto'`; absent: false, every refusal below throws): features the
+   * sleep stage does not read run beside it instead of being refused. Bending, aero and tet elements, mesh contact
+   * (setMeshContact) and self-collision ranges join particles only, and particles never sleep (sleepTally), so
+   * their records keep every island they touch awake and the other islands sleep as before. A collision backend
+   * (setCollisionBackend) has no built-in manifolds or grid for the stage to read: every island wakes and the solver
+   * goes on without the sleep stage (dropSleep). Changes no module, buffer or dispatch.
+   */
+  sleepYields?: boolean;
 }
 
 /** Per-body static data the host needs: broadphase radius and whether the body moves. */
@@ -1776,6 +1785,10 @@ export class GpuSolver3D {
   private islandSlots = 0;
   /** The sleep passes (./sleeping.ts), only with GpuSolverOptions.sleep. */
   private sleepStage: SleepStage3D | null = null;
+  /** GpuSolverOptions.sleepYields. */
+  private readonly sleepYields: boolean;
+  /** A stage dropped by dropSleep: its buffers stay bound by host passes made with it (the World's pushes and contact watch) until destroy. */
+  private droppedSleep: SleepStage3D | null = null;
   /** With sleep, the topology counts a body not yet coloured apart and keeps a sleeping body's colour (makeTopologyWGSL uncolouredApart and keepColours, STE-3738). */
   private readonly uncolouredApart: boolean;
   /** Host changes since the solver was made that sleeping must see (wakes, writes, structure, targets). */
@@ -1950,6 +1963,8 @@ export class GpuSolver3D {
     if (options.islands !== undefined && typeof options.islands !== 'boolean') throw new TypeError(`GpuSolver3D: islands is true or false, not ${String(options.islands)}`);
     if (options.islands && options.fixed) throw new Error('GpuSolver3D: fixed storage budgets no island labels: islands need adaptive storage');
     const sleep = options.sleep === undefined ? null : checkSleepParams(options.sleep, 'GpuSolver3D');
+    if (options.sleepYields !== undefined && typeof options.sleepYields !== 'boolean') throw new TypeError(`GpuSolver3D: sleepYields is true or false, not ${String(options.sleepYields)}`);
+    this.sleepYields = sleep !== null && options.sleepYields === true;
     this.uncolouredApart = sleep !== null;
     if (sleep) {
       if (options.fixed) throw new Error('GpuSolver3D: sleep is refused with fixed storage (it budgets no sleep state, and its colours are the host\'s)');
@@ -3499,7 +3514,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (options.shaders?.solve !== undefined) throw new Error(`${what}: a custom solve module (shaders.solve) has no bending rows: use the built-in solve shaders`);
     if (options.fixed) throw new Error(`${what}: fixed storage budgets no bending elements: they need adaptive storage`);
     if (options.islands) throw new Error(`${what}: bending elements are refused with islands (island labels read two endpoints a joint)`);
-    if (options.sleep !== undefined) throw new Error(`${what}: bending elements are refused with sleep (its kernels read two endpoints a joint)`);
+    if (options.sleep !== undefined && !options.sleepYields) throw new Error(`${what}: bending elements are refused with sleep (its kernels read two endpoints a joint)`);
   }
 
   /**
@@ -3515,7 +3530,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no bending rows: use the built-in solve shaders');
     if (this.fixed) throw new Error('GpuSolver3D: fixed storage budgets no bending elements: they need adaptive storage');
     if (this.islands) throw new Error('GpuSolver3D: bending elements are refused with islands (island labels read two endpoints a joint)');
-    if (this.sleepStage) throw new Error('GpuSolver3D: bending elements are refused with sleep (its kernels read two endpoints a joint)');
+    if (this.sleepStage && !this.sleepYields) throw new Error('GpuSolver3D: bending elements are refused with sleep (its kernels read two endpoints a joint)');
     // Every text first (a rewrite that misses throws before anything changes)
     const topology = this.topologyCode(true, this.aero, this.tet);
     // With the option absent the modules turn compensated here too (no other work: between steps every lo
@@ -3796,7 +3811,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (!this.particleCapacity) throw new Error('GpuSolver3D: mesh contact needs a particle region (maxParticles)');
     if (this.fixed) throw new Error('GpuSolver3D: fixed storage budgets no mesh contact: it needs adaptive storage');
     if (this.islands) throw new Error('GpuSolver3D: mesh contact is refused with islands (island labels read two endpoints a manifold)');
-    if (this.sleepStage) throw new Error('GpuSolver3D: mesh contact is refused with sleep (its kernels read two endpoints a manifold)');
+    if (this.sleepStage && !this.sleepYields) throw new Error('GpuSolver3D: mesh contact is refused with sleep (its kernels read two endpoints a manifold)');
     if (this.collisionBackend) throw new Error('GpuSolver3D: mesh contact needs the built-in collision (no backend)');
     if (this.sensorProof || this.nativeSensors) throw new Error('GpuSolver3D: mesh contact is refused with sensors');
     if (this.collision.ccd || (this.params.ccdMinSpeed ?? 0) > 0) throw new Error('GpuSolver3D: mesh contact is refused with CCD (ccdMinSpeed): an impact and a mesh contact share key bit 30');
@@ -3906,7 +3921,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (runs.length) {
       if (this.fixed) throw new Error('GpuSolver3D: fixed storage budgets no self-collision ranges: self-collision needs adaptive storage');
       if (this.islands) throw new Error('GpuSolver3D: self-collision is refused with islands (not measured with particle–particle contacts)');
-      if (this.sleepStage) throw new Error('GpuSolver3D: self-collision is refused with sleep (not measured with particle–particle contacts)');
+      if (this.sleepStage && !this.sleepYields) throw new Error('GpuSolver3D: self-collision is refused with sleep (not measured with particle–particle contacts)');
       for (const [a, b] of runs) {
         if (this.meshContact?.covers(a, b)) throw new Error('setSelfCollisionRanges: a self-collision range holds mesh contact particles (setMeshContact)');
       }
@@ -4839,6 +4854,27 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     for (let k = 0; k < slots.length; k++) this.sleepRequest(slots[k], this.wakeBits(slots[k]));
   }
 
+  /**
+   * @internal With sleepYields (the World's `sleep: 'auto'`, STE-3332): wake every island now (queued requests
+   * applied first, parked joints acting again, parked contacts dropped: the next step detects them cold) and go
+   * on without the sleep stage: `sleeping` is false from here, nothing of it is encoded again, and its buffers stay
+   * for host passes made with them until destroy. Nothing if the solver is not sleeping.
+   */
+  dropSleep(): void {
+    const stage = this.sleepStage;
+    if (!stage) return;
+    if (!this.sleepYields) throw new Error('GpuSolver3D.dropSleep: only with sleepYields');
+    const encoder = this.device.createCommandEncoder({ label: 'drop sleep 3d' });
+    stage.encodeDrop(encoder, this.storage.parity, this.blockSlots, this.jointCount);
+    this.device.queue.submit([encoder.finish()]);
+    this.sleepStage = null;
+    this.droppedSleep = stage;
+    this.sleepingAtLastRead = 0;
+    this.quietEpoch = -1;
+    this.targetBodies.clear();
+    this.directEpoch++;
+  }
+
   /** Wake every island at the next step. */
   wakeAll(): void {
     if (!this.sleepStage) throw new Error('GpuSolver3D.wakeAll: made without sleep (GpuSolverOptions.sleep)');
@@ -4999,7 +5035,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
    * backend carries them over itself (SdfCollisionBridge.grown does). */
   /** Reject before allocating/destroying a backend that cannot interpret lifecycle state. */
   assertBackendSwitchAllowed(): void {
-    if (this.sleepStage) throw new Error('GpuSolver3D: collision backends (SDF) are refused with sleep (sleeping relies on the built-in broadphase and narrowphase)');
+    if (this.sleepStage && !this.sleepYields) throw new Error('GpuSolver3D: collision backends (SDF) are refused with sleep (sleeping relies on the built-in broadphase and narrowphase)');
     // Particles collide through the built-in broadphase and narrowphase only (D1-5)
     if (this.particleCapacity > 0) throw new Error('GpuSolver3D: collision backends are refused with a particle region (particles collide through the built-in narrowphase only)');
     if (this.sensorProof) throw new Error('sensorProof refuses collision backends');
@@ -5030,6 +5066,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (backend && this.meshContact) throw new Error('GpuSolver3D: mesh contact (setMeshContact) needs the built-in collision; no backend');
     // (Fixed storage refuses here, before the backend prepares or the old one goes)
     this.assertBackendSwitchAllowed();
+    // With sleepYields, a backend's contacts are not the stage's to read: every island wakes and the stage goes
+    if (backend && this.sleepYields) this.dropSleep();
     backend?.prepare(this);
     this.collisionBackend?.destroy();
     this.collisionBackend = backend;
@@ -6012,6 +6050,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     this.solve?.release();
     this.islands?.destroy();
     this.sleepStage?.destroy();
+    this.droppedSleep?.destroy();
     this.meshContact?.destroy();
     this.collisionBackend?.destroy();
     this.collisionBackend = null;
