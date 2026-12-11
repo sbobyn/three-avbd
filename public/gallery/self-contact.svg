@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="Three coloured cloth sheets folded in layers over a blue sphere on the ground">
+<title>Three coloured cloth sheets folded in layers over a blue sphere on the ground</title>
+<rect width="320" height="180" fill="#e9e4da"/>
+<rect y="150" width="320" height="30" fill="#b9ada0"/>
+<circle cx="150" cy="112" r="40" fill="#3d6fc8"/>
+<g stroke="#1f3d52" stroke-width="0.8" stroke-linejoin="round">
+<path d="M58,150 C72,126 92,84 118,74 C136,68 164,68 182,74 C208,84 228,126 242,150 L232,152 C218,128 200,92 180,84 C164,78 136,78 120,84 C100,92 82,128 68,152 Z" fill="#c8553d"/>
+<path d="M50,146 C66,118 88,72 116,62 C136,56 164,56 184,62 C212,72 234,118 250,146 L240,149 C224,122 204,82 182,72 C164,66 136,66 118,72 C96,82 76,122 60,149 Z" fill="#f2d0a4"/>
+<path d="M42,142 C60,110 84,60 114,50 C136,44 164,44 186,50 C216,60 240,110 258,142 L248,146 C230,116 208,72 184,60 C164,54 136,54 116,60 C92,72 70,116 52,146 Z" fill="#588b8b"/>
+</g>
+</svg>

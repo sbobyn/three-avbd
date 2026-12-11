@@ -410,6 +410,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Cloth self-contact is vertex against vertex only (no vertex–triangle or edge–edge). With it on, no edge pierces the sheet for the first 2 of 6 turns; then layers pass through (4,571 crossings at the end). With it off the sheet passes through itself within half a turn. 240 Hz, 10 iterations (NeDO: 600 Hz); headless on an M4 Max under load one sheet took 7 to 21 ms a step, slower than real time. Not yet checked in a browser.',
   },
   {
+    id: 'self-contact', title: 'Triangle self-contact', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', experimental: true, dimension: '3D',
+    description: 'Stacks of three cloth sheets fold over turning spheres, 1 to 4 stacks: set self-contact off, to vertex–triangle and edge–edge rows, or to those with the directional pad, and read the crossings.',
+    href: './self-contact.html', source: 'examples/self-contact.ts', thumb: 'self-contact.svg', thumbKind: 'illustration',
+    thumbAlt: 'Three coloured cloth sheets folded in layers over a blue sphere on the ground',
+    limits: 'Starts at one stack, 120 Hz, the directional pad. Folds still cross: one stack ends its fall with 18 edges through triangles at 300 Hz and 36 at 120 Hz with the pad, 194 and 571 without, about 4,600 with self-contact off, and the turn adds more. Runs repeat exactly only with clashFallback \'serial\'. On an M4 Max with other work on the GPU a frame of one stack took 20 to 26 ms at 120 Hz and 50 to 60 ms at 300 Hz; not measured on older GPUs. Not yet checked in a browser.',
+  },
+  {
     id: 'nedo-web-sim', title: 'NeDO-Web-Sim scenes', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'The benchmark scenes of NeDO-Web-Sim (github.com/scottstts/NeDO-Web-Sim) built from their mesh generators and parameters and run by this solver: the squishy ball (6,000 tets) and the 10K hanging cloth.',
     href: './nedo-web-sim.html', source: 'examples/nedo-web-sim.ts', thumb: 'nedo-web-sim.svg', thumbKind: 'illustration',

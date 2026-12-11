@@ -36,6 +36,14 @@ Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
     before, pinned to hashes from main. The way back is to omit the option.
   - **Not with** a custom contacts module.
 
+Examples (repository only, not in the package; not checked in a browser)
+- `examples/self-contact.html`, "Triangle self-contact" (STE-3288): stacks of three cloth sheets fold over turning
+  spheres, 1 to 4 stacks, with cloth self-contact off, on (`addCloth({ selfContact: 'triangles' })`), or on with the
+  `'directional'` pad (`world.solver.meshPad`), at 120 Hz or the measured 300 Hz. Once a second it counts the first
+  stack's edges through triangles. The page states the known limits: folds still cross, and runs repeat exactly only
+  with `clashFallback: 'serial'`. `scripts/self-contact-page.ts` steps it as the page does (M4 Max only). No library
+  change.
+
 ## 0.5.0 (unreleased draft)
 
 **Draft, not released.** `package.json` still reads `0.4.0-rc.1`; nothing is tagged or published. 0.4.0-rc.2 was

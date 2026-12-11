@@ -72,6 +72,7 @@ export default defineConfig({
         exampleNedoSquishy: 'examples/nedo-squishy.html',
         exampleNedoTwist: 'examples/nedo-twist.html',
         exampleNedoWebSim: 'examples/nedo-web-sim.html',
+        exampleSelfContact: 'examples/self-contact.html',
       },
     },
   },
