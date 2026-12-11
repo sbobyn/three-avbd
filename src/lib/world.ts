@@ -503,17 +503,37 @@ export interface WorldOptions {
    * asleep whole: it is not integrated, collided or solved, and its poses do not change, until a
    * contact, a write, a joint, a push or a moving fixed body wakes it (Body.sleeping, Body.wake,
    * Body.allowSleep). Refused with fixed storage and SDF collisions. Measured on an M4 Max only.
+   *
+   * `'auto'` (STE-3332, opt-in; the candidate for a sleeping default): the recommended rule, and where sleeping
+   * cannot work the World goes on without it instead of throwing. Fixed storage and `dispatch.staticColors` make no
+   * sleep stage (the World is made as without `sleep`). Bending, aero and tet elements, triangle self-contact and
+   * self-collision run beside it: their particles never sleep, nor does a body touching or jointed to them, and
+   * other islands sleep. `enableSdfCollisions` wakes every island and drops the sleep stage for the rest of the
+   * World's life (`solver.sleeping` false from then; `readSleep` then throws as without `sleep`).
    */
-  sleep?: boolean | SleepParams;
+  sleep?: boolean | SleepParams | 'auto';
 }
 
 /** The World's sleep counts as of its last sleep readback (World.sleepStats, World.readSleep). */
 export type SleepStats = Readonly<Omit<GpuSleep3D, 'states'>>;
 
-/** WorldOptions.sleep as the solver takes it (null: off), checked; refused with fixed storage. */
+/**
+ * The rule of `sleep: 'auto'` (STE-3332): defaultSleep() with its resting depth at 2 mm, strict (a member deeper
+ * than that keeps its island awake rather than counting against the quorum): no body falls asleep more than 2 mm
+ * past the contact margin. `sleep: true` keeps defaultSleep()'s 1 cm and quorum (docs/API.md "Island sleeping").
+ */
+const autoSleep = (): SleepParams & { strictDepth: true; watch: number } => ({ ...defaultSleep(), depth: 0.002, strictDepth: true, watch: AUTO_WATCH });
+/**
+ * Every how many steps `sleep: 'auto'` runs the criterion while nothing is asleep (GpuSleepParams.watch, STE-3332):
+ * with nothing asleep, its stage costs a fifth of its dispatches every this many steps instead of all of them every step.
+ */
+const AUTO_WATCH = 8;
+
+/** WorldOptions.sleep as the solver takes it (null: off), checked; refused with fixed storage ('auto': off with it). */
 function worldSleep(options: WorldOptions): SleepParams | null {
   const s = options.sleep;
   if (s === undefined || s === false) return null;
+  if (s === 'auto') return options.storage?.growth === 'fixed' || options.dispatch?.staticColors ? null : autoSleep();
   const params = s === true ? defaultSleep() : s;
   checkSleepParams(params, 'World.create');
   if (options.storage?.growth === 'fixed') throw new Error("World.create: sleep is refused with storage.growth 'fixed' (fixed storage budgets no sleep state)");
@@ -1985,6 +2005,8 @@ export class World {
   private readonly resleeps = new Set<Body>();
   /** Slots the solver keeps awake for the World (Body.allowSleep false), so a reused slot is let go. */
   private readonly sleepless = new Set<number>();
+  /** WorldOptions.sleep 'auto' (STE-3332): what sleeping cannot work with degrades instead of throwing. */
+  private readonly sleepAuto: boolean;
   /** The last sleep readback: each slot's state word, the step it describes, its counts. */
   private sleepStates: Uint32Array | null = null;
   private sleepStep = -1;
@@ -2005,6 +2027,7 @@ export class World {
     const jointTuning = checkJointTuning(options.joints, 'World.create');
     this.initialPenalty = checkInitialPenalty(options.joints, 'World.create');
     const sleep = worldSleep(options);
+    this.sleepAuto = options.sleep === 'auto';
     const perBody = storagePerBody(options);
     this.solver = new GpuSolver3D(device, this.scratch, {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
@@ -2055,6 +2078,7 @@ export class World {
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
       ...(sleep ? { sleep } : {}),
+      ...(sleep && options.sleep === 'auto' ? { sleepYields: true } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
@@ -2420,7 +2444,7 @@ export class World {
    */
   async enableSdfCollisions(bindings: readonly SdfBodyBinding[] = [], params: Partial<CollisionParams> = {}, broadphase: SdfBroadphaseOptions = {}): Promise<void> {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
-    if (this.solver.sleeping) throw new Error('SDF collisions are refused in a World made with sleep (WorldOptions.sleep): sleeping relies on the built-in broadphase and narrowphase');
+    if (this.solver.sleeping && !this.sleepAuto) throw new Error('SDF collisions are refused in a World made with sleep (WorldOptions.sleep): sleeping relies on the built-in broadphase and narrowphase');
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.type === 'hinge')) throw new Error('Remove hinges before enabling SDF collisions: SDF collisions do not support hinges');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.swingTwist)) throw new Error('Remove ball joints with swing-twist limits before enabling SDF collisions: SDF collisions do not support them');
@@ -2481,6 +2505,8 @@ export class World {
         if(previous)bridge.inheritHistory(previous,retained);
         if(dead.length)this.solver.setFilters(dead,dead.map(()=>0),dead.map(()=>0));
         this.solver.setCollisionBackend(bridge);this.sdfBridge=bridge;
+        // sleep: 'auto': installing the backend dropped the sleep stage (GpuSolver3D.dropSleep)
+        this.sleepDropped();
         this.sdfBindings=assigned;this.sdfBroadphase=options;this.sdfDirty=false;this.sdfError=null;
       } catch(error){bridge.destroy();throw error;}
     } finally {this.sdfState=this.sdfBridge?'on':'off';}
@@ -3548,13 +3574,23 @@ export class World {
     const read = await this.solver.readSleep({ states: true });
     const { states, ...rest } = read;
     const counts: SleepStats = Object.freeze(rest);
-    // A read issued before one already landed never replaces it
-    if (!this.destroyed && issued >= this.sleepStep) {
+    // A read issued before one already landed never replaces it (nor one landing after the stage was dropped)
+    if (!this.destroyed && this.solver.sleeping && issued >= this.sleepStep) {
       this.sleepStates = states!;
       this.sleepStep = issued;
       this.sleepCounts = counts;
     }
     return counts;
+  }
+
+  /** After the solver dropped its sleep stage (sleep: 'auto' and SDF collisions): the World's sleep state goes with it. */
+  private sleepDropped(): void {
+    if (this.solver.sleeping) return;
+    this.wakes.clear();
+    this.resleeps.clear();
+    this.sleepless.clear();
+    this.sleepStates = null;
+    this.sleepCounts = null;
   }
 
   /** Queued wakes and allowSleep changes, into the solver (after the bodies are in it). */

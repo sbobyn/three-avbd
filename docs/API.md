@@ -57,6 +57,7 @@ flowchart TD
   Sleep --> Collision
   Solve --> Sleep
   Commands -. "WorldOptions.sleep, 2026-12-03 S3 part 2: wakes, allowSleep, sleeping pushes, readSleep every 10 steps" .-> Sleep
+  Commands -. "WorldOptions.sleep 'auto', 2026-12-11 STE-3332 (branch ste-3332-sleep-auto): GpuSolverOptions.sleepYields; particle features run beside the stage, enableSdfCollisions drops it (dropSleep); GpuSleepParams.watch 8 (branch ste-3332-sleep-auto-watch): criterion alone every 8 steps while nothing sleeps" .-> Sleep
   App -. "World.save / restore, 2026-12-04 STE-3347 slice 1: every carried buffer + CPU state, fingerprinted" .-> Snapshot[WorldSnapshot: JSON header + byte sections]
   Snapshot -. restore into a World rebuilt the same way .-> Buffers
   Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
@@ -3171,7 +3172,7 @@ wake, and since 2026-12-04 spinners up to 0.5 rad/s, below); `SleepParams` of yo
 compiles, writes and dispatches exactly what it did (`tests/sleeping-gpu-host.test.ts`: the World
 fingerprint pinned before S3, with `sleep` absent, undefined or false).
 
-**Resting depth (2026-12-05, STE-3759).** A body that lands deep recovers 1% of its depth past the contact margin
+**Resting depth (2026-12-05, STE-3759; `sleep: 'auto'` 2 mm since 2026-12-11, below).** A body that lands deep recovers 1% of its depth past the contact margin
 a step, and `sleep: true` lets it fall asleep up to 1 cm past the margin, where it then stays: a 0.3 m box dropped
 1 m at 30 Hz sleeps 8.5 mm past it, 18.5 mm into the floor ([FINDINGS](FINDINGS.md) 2026-12-05). A smaller `depth`
 in your own `SleepParams` lets it sleep only closer to the margin, later. `defaultSleep()` is not exported, so write
@@ -3187,6 +3188,76 @@ tapped after falling asleep toppled further than one that never slept, and a cha
 fall asleep in 1,200 steps (`tests/sleeping-warm.test.ts`; [FINDINGS](FINDINGS.md) 2026-12-05, "What a 2 mm default
 sleep `depth` would move"). `depth: 0` keeps a pile awake (13 of 1,981 asleep after 120 s). Measured on an M4 Max only
 (`scripts/rest-depth.ts`).
+
+**`sleep: 'auto'` (2026-12-11, STE-3332, opt-in; source: branch `ste-3332-sleep-auto` from `main` at `e89d1455`).**
+The candidate for a sleeping default: the recommended rule, and where sleeping cannot work the World goes on without
+it instead of throwing. `sleep: true` keeps every refusal, so a user who asks for sleeping learns its limits.
+
+*Its rule* (since the `ste-3332-sleep-auto-depth` branch, 2026-12-11): `defaultSleep()` with `depth: 0.002` and
+`strictDepth: true` (a `GpuSleepParams` field, compiled into a variant of the sleep stage's end module): a member with a
+contact more than 2 mm past the contact margin keeps its island awake, also under the 5% quorum, where `sleep: true`
+lets up to 5% of an island's members be deep. So no body falls asleep more than 2 mm past the margin (`sleep: true`:
+the 0.3 m box dropped 1 m at 30 Hz sleeps 8.5 mm past it; `'auto'` 1.7 mm, at step 450 against 290; the 1,000:1 mass
+ratio page sleeps 12.3 mm past it through the quorum). The CPU reference has no `strictDepth`; `sleep: true` and every
+`SleepParams` of your own compile and sleep as before (`tests-gpu/sleep-auto.gpu.test.ts`, the dropped box).
+
+*Its watch* (since the `ste-3332-sleep-auto-watch` branch, 2026-12-11): `'auto'` also sets `watch: 8`, a
+`GpuSleepParams` field compiled into a variant of the end module, so a World where nothing sleeps pays for little of
+the stage.
+- **While no body is asleep**, as a sleep readback showed, a step runs none of the stage's passes but the criterion's:
+  `sleepInit`, `sleepEdges`, `sleepFlatten`, `sleepTally` and `sleepDecide`. Those run every 8 steps, and on a step
+  with requests. Their timers add the steps between (`H_TALLY_DT`, with the smoothing weight for that many steps).
+  What meets the criterion is counted (`GpuSleep3D.nominees`) and not put to sleep: 5 dispatches every 8 steps,
+  where `sleep: true` runs 16 every step.
+- **What a watching step skips.** The host queues no request that only a sleeping body needs: probes, cold starts,
+  kept masses, and wakes of a fixed or kinematic body. So a paddle moved every step by `moveTo` costs nothing
+  (`kinematic-meshes` measured +4.2% a step before; `GpuSolver3D.sleepRequest`). The topology also runs without
+  sleep's two variants, `uncolouredApart` and `keepColours` (STE-3738). They change the colouring, and cost
+  `flag-pole` 6-11% a step with nothing asleep. Without them, `flag-pole` is bit-identical through 600 steps to a
+  World without `sleep` given the same dispatch. The variants run from the first step that may put a body to sleep
+  (`TopologyStage.useAlternate`). Counts read back from a watched step size the direct primal and dual without the
+  64-workgroup floor (`DIRECT_FLOOR`), as without `sleep`: nothing was asleep in that step, so a wake cannot outgrow
+  them (`tests-gpu/direct-primal.gpu.test.ts`). A watch step probes no movers, so a World that is watching is never
+  quiescent: one whose only movers are fixed bodies driven by targets keeps stepping (`SleepStage3D.probed`).
+- **Entering sleep.** A readback that counts a nominee switches to every pass every step, which puts the island to
+  sleep. The World reads sleep every 10 steps. Every switch takes effect 10 steps after its readback was issued
+  (`SLEEP_SWITCH_DELAY`), or at the step after it lands if that is later. So the switch step is fixed by the frame
+  loop's steps, not by when the read lands, and the same World stepped twice is bit-identical
+  (`tests-gpu/sleep-auto.gpu.test.ts`, "a frame loop that waits on the GPU less often"). An island therefore falls
+  asleep up to two sleep readbacks (20 steps) later than with `sleep: true`.
+- **Leaving sleep.** A readback that finds nothing asleep stops anything falling asleep (`'drain'`). One after that
+  which finds nothing asleep or meeting the criterion switches back to watching.
+- **What `World.save` keeps.** The mode, its first step, the steps since the criterion last ran, and a switch
+  waiting (`header.solver.sleep.watch`; malformed: refused). A snapshot without them restores to every pass, which is always
+  correct.
+
+This is `SleepStage3D.mode`, `observe` and `watchState`, and `tests-gpu/sleep-auto.gpu.test.ts` "watches" covers it:
+the dispatch count (with and without a paddle moved every step), the switches, a save while watching continuing
+bit-identically, and `flag-pole` bit-identical to a World without `sleep` with the same dispatch.
+
+| Refusal of `sleep: true` (where it throws) | With `'auto'` |
+|---|---|
+| `storage.growth: 'fixed'` (`World.create`) | no sleep stage: the World is made as without `sleep` |
+| `dispatch.staticColors` (and `blockPrimal`, `greedyColors`, which need it; `GpuSolver3D`) | no sleep stage |
+| bending elements: `addCloth` `bending`, `addBending` (`enableBending`; the adjacency's `jointArity` 4) | beside the stage |
+| aero elements: `addCloth` `aero`, `addAero` (`enableAero`) | beside the stage |
+| tet elements: `addTets` (`enableTets`) | beside the stage |
+| triangle self-contact: `setSelfContact` (`setMeshContact`) | beside the stage |
+| self-collision: `setSelfCollision`, cloth `selfCollision`, `addTets` `collide` (`setSelfCollisionRanges`) | beside the stage |
+| `enableSdfCollisions` (`setCollisionBackend`) | every island wakes and the stage is dropped for the World's life |
+| custom shaders, `sensorProof`, fixed colours (`GpuSolver3D` only) | not reachable through the World; unchanged |
+
+*Beside the stage:* the records these features add join particles only, and particles never sleep (`sleepTally`),
+so the stage's two-endpoint reads keep every island they touch awake: a body resting on a cloth or jointed to a
+particle stays awake, and every other island sleeps as with `sleep: true`. *Dropped:* the SDF backend writes no
+built-in manifolds and runs no built-in grid for the stage to read, so `enableSdfCollisions` wakes every sleeping body
+in a pass of its own (`GpuSolver3D.dropSleep`: queued requests applied, masses put back, parked joints acting again,
+parked contacts left cold) and the solver encodes no sleep pass again. From then `solver.sleeping`,
+`capabilities.nativeSleeping` and `Body.sleeping` are false, `sleepStats` is null and `readSleep` throws as in a World
+made without `sleep`; the stage's buffers stay bound by the World's push and contact-event passes until `destroy`.
+The solver takes this as `GpuSolverOptions.sleepYields` (with `sleep`; absent: false, every refusal throws). Without
+`'auto'` nothing changes: no module, buffer or dispatch, and `sleep: true` throws where it did
+(`tests-gpu/sleep-auto.gpu.test.ts`: each row, and the refusal kept for `sleep: true`). Measured on an M4 Max only.
 
 - **New:** `WorldOptions.sleep` (`boolean | SleepParams`), `Body.sleeping`, `Body.wake()`,
   `Body.allowSleep`, `World.readSleep()` and `World.sleepStats` (type `SleepStats`: the solver's
@@ -3270,7 +3341,8 @@ sleep `depth` would move"). `depth: 0` keeps a pile awake (13 of 1,981 asleep af
   (`tests/sleeping-spinners.test.ts`). One more header word (`H_SPINNERS`, 0 when absent: the rule
   as before); no binding change.
 - **Refused (throws):** `sleep` with `storage.growth: 'fixed'` (at `World.create`, before anything
-  is allocated), and `enableSdfCollisions` in a World made with `sleep`.
+  is allocated), and `enableSdfCollisions` in a World made with `sleep`. `sleep: 'auto'` refuses none of these
+  (below).
 - **Cost and payoff** (`scripts/sleep-world.ts`, M4 Max only, World defaults, the World's own
   readbacks every 10 steps, interleaved, median of 15 batches of 30 steps): 10,000-box pile 1.749 ms
   a step without sleep, 1.857 (1.062×) with sleep and nothing allowed to sleep, 0.006 asleep (no step
