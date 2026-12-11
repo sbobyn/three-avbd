@@ -298,6 +298,13 @@ export const ENTRIES: Entry[] = [
     limits: 'The ratio is the slab to ONE light block; each slab rests on sixteen piers, so each pier carries a sixteenth of it. A single column of blocks does not hold as much.',
   },
   {
+    id: 'fashion-runway', title: 'Fashion runway', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A mannequin walks a catwalk loop in a dress, cape, coat, skirt, shorts, shirt or trousers, with a purse, necklace and earrings: pick the fabric, pace, wind and cloth contact.',
+    href: './fashion-runway.html', source: 'examples/fashion-runway.ts', thumb: 'fashion-runway.svg', thumbKind: 'illustration',
+    thumbAlt: 'A capsule mannequin walking towards the viewer down a catwalk in a flowing red dress, a purse on a strap across its chest and earrings swinging',
+    limits: 'One garment layer at a time (no coat over a shirt: cloth-on-cloth contact between garments is not built). Everything is made in code; the mannequin is drawn as its collision proxies and sleeves are separate panels. Fabric presets are hand-tuned, not measured. Walking 10 s headless, trousers stretch up to 14% past rest and the other outfits 4 to 7%; the purse strap 6%. Not yet checked in a browser.',
+  },
+  {
     id: 'cape-crowd', title: 'Cape crowd', group: 'library', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Figures on code-built Three.js skeletons, bound with bindSkeleton, march round rings in particle capes pinned through skin weights, kicking crates and balls; 1 to 4,096 figures.',
     href: './cape-crowd.html', source: 'examples/cape-crowd.ts', thumb: 'cape-crowd.svg', thumbKind: 'illustration',
