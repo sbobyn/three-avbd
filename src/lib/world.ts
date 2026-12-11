@@ -3679,6 +3679,19 @@ export class World {
     return out;
   }
 
+  /**
+   * Particle `i` of `set`'s position as particleState(set, 'positions') holds it, read in
+   * place: the same f32 values from the same source, without copying the whole set (a per-row end
+   * would make adding rows cost rows × particles).
+   */
+  private particlePosition(set: ParticleSet, i: number): Vec3 {
+    const snapshot = this.particleSnapshot;
+    const [p, o] = set.frozen ? [set.frozen.positions, 3 * i]
+      : !snapshot || this.particleReadAt < set.written ? [set.initial.positions, 3 * i]
+      : [snapshot, (set.offset + i) * BODY_FLOATS + B_POS];
+    return [p[o], p[o + 1], p[o + 2]];
+  }
+
   /** @internal ParticleSet.pin / unpin. */
   pinParticle(set: ParticleSet, i: number, pin: boolean, mass?: number): void {
     this.assertLive(pin ? 'ParticleSet.pin' : 'ParticleSet.unpin');
@@ -4217,8 +4230,7 @@ export class World {
       const r = rotate(end.body.rotation, end.anchor);
       return [p[0] + r[0], p[1] + r[1], p[2] + r[2]];
     }
-    const p = this.particleState(end.set, 'positions');
-    return [p[3 * end.index], p[3 * end.index + 1], p[3 * end.index + 2]];
+    return this.particlePosition(end.set, end.index);
   }
 
   /** @internal DistanceConstraints.setEnabled. */
