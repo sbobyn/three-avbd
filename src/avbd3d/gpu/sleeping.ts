@@ -89,6 +89,8 @@ export const H_WAKE_ALL = 13;
 export const H_RETRIES = 14;
 export const H_RESTORE_OVERFLOW = 15;
 export const H_SKIPPED = 16;
+/** With `watch` (STE-3332): bodies a watch step's criterion would have put to sleep (sleepDecide with H_DECIDE 0). */
+export const H_NOMINEES = 17;
 // Host-written parameters (f32 unless noted)
 export const H_LINEAR = 32;
 export const H_ANGULAR = 33;
@@ -100,6 +102,10 @@ export const H_WARM = 38; // u32 0/1
 export const H_PM_CAP = 39; // u32: parked manifolds per store half
 export const H_PC_CAP = 40; // u32: parked contacts per store half
 export const H_SPINNERS = 41; // f32: SleepParams.spinners; 0: none (no member is excused)
+// With `watch` (STE-3332), written by the host for each step whose end passes run
+export const H_TALLY_DT = 42; // f32: the time the still timers add (the steps since the last end passes, times dt)
+export const H_TALLY_W = 43; // f32: the smoothing weight for that many steps, 1 - (1 - 1/smooth)^steps; 0: none
+export const H_DECIDE = 44; // u32: 1 islands fall asleep; 0 they are only counted (H_NOMINEES)
 export const HEADER_WORDS = 64;
 
 /** Offsets (words) of the per-slot arrays for a body capacity n. */
@@ -454,14 +460,24 @@ ${UNPARK_JOINT}}
 const REWIND_HELD_EDGES = /* wgsl */ `  if (counters[C_STEP_HELD] != 0u) { return; }
 `;
 
+/** The header words a `watch` end module reads (GpuSleepParams.watch), in its text only. */
+const WATCH_CONSTANTS = /* wgsl */ `const H_NOMINEES = ${H_NOMINEES}u;
+const H_TALLY_DT = ${H_TALLY_DT}u;
+const H_TALLY_W = ${H_TALLY_W}u;
+const H_DECIDE = ${H_DECIDE}u;
+`;
+
 /**
  * After the solve: islands of awake bodies, the sleep criterion, and what falls asleep parks. `strictDepth`
  * (GpuSleepParams.strictDepth, STE-3332): a member deeper than `depth` keeps its island awake under the quorum rule
- * too, instead of counting against the quorum; absent, the text is what it was.
+ * too, instead of counting against the quorum; absent, the text is what it was. `watch` (GpuSleepParams.watch,
+ * STE-3332): the still timers add H_TALLY_DT and smooth with H_TALLY_W (the host's, for the steps since the end passes
+ * last ran) in place of the step's dt and 1/smooth, and with H_DECIDE 0 an island that meets the criterion is counted in
+ * H_NOMINEES instead of falling asleep; absent, the text is what it was.
  */
-export const makeSleepEndWGSL = (n: number, rewind = false, strictDepth = false): string => /* wgsl */ `
+export const makeSleepEndWGSL = (n: number, rewind = false, strictDepth = false, watch = false): string => /* wgsl */ `
 ${common(n)}
-@group(0) @binding(0) var<uniform> params: Params;
+${watch ? WATCH_CONSTANTS : ''}@group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
 @group(0) @binding(2) var<storage, read_write> sleep: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> info: array<vec4i>;
@@ -514,7 +530,7 @@ fn sleepInit(@builtin(global_invocation_id) gid: vec3u) {
     st(H_MOVERS, 0u);
     st(H_RETRIES, 0u);
     st(H_WAKE_ALL, 0u);
-  }
+${watch ? '    st(H_NOMINEES, 0u);\n' : ''}  }
   if (i >= params.bodyCount) { return; }
   st(O_PARENT + i, select(NONE, i, awakeDynamic(i)));
   st(O_MEMBERS + i, 0u);
@@ -582,7 +598,7 @@ fn sleepTally(@builtin(global_invocation_id) gid: vec3u) {
   let w = bodies[i].angVel.xyz;
   let lin = ldf(H_LINEAR);
   let ang = ldf(H_ANGULAR);
-  let weight = ldf(H_SMOOTH);
+  let weight = ldf(${watch ? 'H_TALLY_W' : 'H_SMOOTH'});
   var ev = v;
   var ew = w;
   if (weight > 0.0) {
@@ -605,7 +621,7 @@ fn sleepTally(@builtin(global_invocation_id) gid: vec3u) {
   let allow = (s & S_NOSLEEP) == 0u && bodies[i].angVel.w != SHAPE_PARTICLE;
   let still = allow && slow && (s & S_DEEP) == 0u;
   var t = 0.0;
-  if (still) { t = ldf(O_STILL + i) + params.dt; }
+  if (still) { t = ldf(O_STILL + i) + ${watch ? 'ldf(H_TALLY_DT)' : 'params.dt'}; }
   stf(O_STILL + i, t);
   let time = ldf(H_TIME);
   if (ldf(H_QUORUM) < 0.0) {
@@ -626,7 +642,7 @@ fn sleepDecide(@builtin(global_invocation_id) gid: vec3u) {
   if (ld(O_KEEP + root) != 0u) { return; }
   let quorum = ldf(H_QUORUM);
   if (quorum >= 0.0 && f32(ld(O_RESTLESS + root)) > floor(quorum * f32(ld(O_MEMBERS + root)))) { return; }
-  stf(O_MASS + i, bodies[i].size.w);
+${watch ? '  if (ld(H_DECIDE) == 0u) {\n    atomicAdd(&sleep[H_NOMINEES], 1u);\n    return;\n  }\n' : ''}  stf(O_MASS + i, bodies[i].size.w);
   bodies[i].size.w = 0.0;
   bodies[i].vel = vec4f(0.0);
   bodies[i].angVel = vec4f(0.0, 0.0, 0.0, bodies[i].angVel.w);
@@ -860,6 +876,17 @@ export interface GpuSleepParams {
    * against the quorum. So no body falls asleep deeper than `depth`. Compiles a variant of the end module.
    */
   strictDepth?: boolean;
+  /**
+   * Every how many steps the criterion runs while nothing is asleep (STE-3332, the World's `sleep: 'auto'`; absent:
+   * every step, as before). While the host knows no body is asleep, a step runs none of the stage's passes but the
+   * criterion's, and those every `watch` steps (and on a step with requests), its timers adding the steps between;
+   * what meets it is counted (GpuSleep3D.nominees) and not put to sleep. A readback (GpuSolver3D.readSleep) that
+   * counts any switches to every pass every step, which puts it to sleep; one that finds nothing asleep stops
+   * anything falling asleep, and one after that which still finds nothing asleep or meeting it switches back. So an
+   * island falls asleep up to a readback later than with every step, and a World where nothing sleeps runs the
+   * stage's criterion alone, once every `watch` steps. Compiles a variant of the end module.
+   */
+  watch?: number;
 }
 
 /** What the last step's sleep passes counted (GpuSolver3D.readSleep). */
@@ -887,6 +914,8 @@ export interface GpuSleep3D {
   retries: number;
   /** Steps since made whose criterion was skipped (collision overflowed or the step was held), counted per island. */
   skipped: number;
+  /** With `watch`: bodies that met the criterion and were not put to sleep (watching, or stopping), at that step. */
+  nominees?: number;
   /** Per block slot (with `states`): bit 1 sleeping. */
   states?: Uint32Array;
 }
@@ -909,8 +938,9 @@ export function checkSleepParams(p: unknown, what: string): GpuSleepParams {
   if (s.quorum !== undefined && (s.quorum as number) > 1) throw new RangeError(`${what}: sleep.quorum is at most 1, not ${String(s.quorum)}`);
   if (s.warm !== undefined && typeof s.warm !== 'boolean') throw new TypeError(`${what}: sleep.warm is true or false`);
   if (s.strictDepth !== undefined && typeof s.strictDepth !== 'boolean') throw new TypeError(`${what}: sleep.strictDepth is true or false`);
-  for (const k of Object.keys(s)) if (!['linear', 'angular', 'time', 'smooth', 'depth', 'quorum', 'spinners', 'warm', 'strictDepth'].includes(k)) throw new TypeError(`${what}: sleep has no option ${k}`);
-  return { linear: s.linear as number, angular: s.angular as number, time: s.time as number, smooth: s.smooth as number | undefined, depth: s.depth as number | undefined, quorum: s.quorum as number | undefined, ...(s.spinners !== undefined ? { spinners: s.spinners as number } : {}), warm: s.warm as boolean | undefined, ...(s.strictDepth ? { strictDepth: true } : {}) };
+  if (s.watch !== undefined && !(Number.isInteger(s.watch) && (s.watch as number) >= 1 && (s.watch as number) <= 1024)) throw new RangeError(`${what}: sleep.watch is a whole number of steps from 1 to 1024, not ${String(s.watch)}`);
+  for (const k of Object.keys(s)) if (!['linear', 'angular', 'time', 'smooth', 'depth', 'quorum', 'spinners', 'warm', 'strictDepth', 'watch'].includes(k)) throw new TypeError(`${what}: sleep has no option ${k}`);
+  return { linear: s.linear as number, angular: s.angular as number, time: s.time as number, smooth: s.smooth as number | undefined, depth: s.depth as number | undefined, quorum: s.quorum as number | undefined, ...(s.spinners !== undefined ? { spinners: s.spinners as number } : {}), warm: s.warm as boolean | undefined, ...(s.strictDepth ? { strictDepth: true } : {}), ...(s.watch !== undefined ? { watch: s.watch as number } : {}) };
 }
 
 /** The most workgroups a direct gated sleep pass launches (SleepStage3D.gatedWorkgroups). */
@@ -923,6 +953,19 @@ export interface SleepDirect {
   /** The gated passes (unpark and park): a fixed count; their loops cover the rest on a wake or fall step. */
   gated: number;
 }
+
+/** GpuSleepParams.watch's modes (SleepStage3D.mode). */
+export type SleepWatchMode = 'watch' | 'full' | 'drain';
+/** What World.save keeps of a `watch` stage's host state (SleepStage3D.watchState). */
+export interface SleepWatchState { mode: SleepWatchMode; from: number; since: number; begin?: true; next?: { mode: SleepWatchMode; from: number } }
+
+/**
+ * With `watch`: steps after a sleep readback is issued that its mode switch waits (the World reads sleep every 10
+ * steps). The switch takes effect at a step fixed by the readback's, not at the step it happens to land, so two runs
+ * of the same frame loop switch at the same step (STE-3332: switching on landing, the same World stepped twice
+ * differed by a step's switch, 200 against 201). Later only if the readback lands later.
+ */
+export const SLEEP_SWITCH_DELAY = 10;
 
 /** The GPU sleep stage: its buffers, modules, layouts, pipelines and groups, and the host's request queue. */
 export class SleepStage3D {
@@ -950,8 +993,36 @@ export class SleepStage3D {
   /** Whether the end passes are the 'rewind' guard's variants (REWIND_HELD_EDGES; STE-3729). */
   readonly rewind: boolean;
 
+  /** GpuSleepParams.watch (0: absent, every pass every step). */
+  readonly watch: number;
+  /**
+   * With `watch`: 'watch' (nothing asleep, as a readback showed: the criterion alone, every `watch` steps, and nothing
+   * falls asleep), 'full' (every pass every step, as without `watch`), or 'drain' (every pass every step, and nothing
+   * falls asleep, until a readback of a step since shows whether anything still sleeps).
+   */
+  mode: SleepWatchMode = 'full';
+  /** With `watch`: the first step of the mode (a readback of an earlier step moves nothing). */
+  modeFrom = 0;
+  /** With `watch`: steps since the end passes last ran. */
+  since = 0;
+  /** Whether this step's requests were written (encodeRequests), for a watch step's end passes. */
+  private requestedNow = false;
+  /** A watch step's end passes begin with sleepBegin (the counters a wake left, cleared once on entering it). */
+  private begin = false;
+  /** The H_TALLY_DT, H_TALLY_W, H_DECIDE words last written ('': none). */
+  private tallyKey = '';
+  /** With `watch`: a switch a readback decided, taking effect from step `from` (advance). */
+  private next: { mode: SleepWatchMode; from: number } | null = null;
+  /**
+   * Whether the last step that ran end passes ran every pass, probeMovers among them (with `watch`, a watch step runs
+   * the criterion alone: its H_MOVERS counts nothing, so a readback of it cannot show the World quiescent).
+   */
+  probed = true;
+
   constructor(device: GPUDevice, storage: SolverStorage3D, bodyCapacity: number, params: GpuSleepParams, manifolds: number, contacts: number, direct = false, rewind = false) {
     this.rewind = rewind;
+    this.watch = params.watch ?? 0;
+    if (this.watch) this.mode = 'watch';
     this.device = device;
     this.direct = direct;
     this.storage = storage;
@@ -975,12 +1046,13 @@ export class SleepStage3D {
     };
     make('sleep start 3d', makeSleepStartWGSL(n), this.layouts.start, ['wakeRequests', 'wakeApply', 'unparkContacts', 'unparkJoints']);
     const strict = params.strictDepth === true;
-    make('sleep end 3d', makeSleepEndWGSL(n, rewind, strict), this.layouts.end, ['sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkContacts', 'parkJoints']);
+    const watch = this.watch > 0;
+    make('sleep end 3d', makeSleepEndWGSL(n, rewind, strict, watch), this.layouts.end, ['sleepInit', 'sleepEdges', 'sleepFlatten', 'sleepTally', 'sleepDecide', 'parkContacts', 'parkJoints']);
     make('sleep probe 3d', makeSleepProbeWGSL(n), this.layouts.probe, ['probeMovers']);
     make('sleep args 3d', makeSleepArgsWGSL(n), this.layouts.args, ['sleepBegin', 'wakeArgs', 'sleepFlip', 'parkArgs']);
     if (direct) {
       make('sleep start direct 3d', makeSleepStartWGSL(n) + makeSleepDirectWGSL(true), this.layouts.start, ['unparkContactsDirect', 'unparkJointsDirect']);
-      make('sleep end direct 3d', makeSleepEndWGSL(n, rewind, strict) + makeSleepDirectWGSL(false, rewind), this.layouts.end, ['sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect']);
+      make('sleep end direct 3d', makeSleepEndWGSL(n, rewind, strict, watch) + makeSleepDirectWGSL(false, rewind), this.layouts.end, ['sleepEdgesDirect', 'parkContactsDirect', 'parkJointsDirect']);
     }
     this.sleepBuffer = device.createBuffer({ label: 'sleep state', size: sleepArrays(n).words * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     this.argsBuffer = device.createBuffer({ label: 'sleep args', size: ARG_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC });
@@ -996,6 +1068,8 @@ export class SleepStage3D {
 
   /** Host-written header words: thresholds and the store's capacities. */
   writeParams(): void {
+    // (The words written include H_TALLY_DT, H_TALLY_W and H_DECIDE: the next end passes write them again)
+    this.tallyKey = '';
     const p = this.params;
     const words = new Uint32Array(HEADER_WORDS - H_LINEAR);
     const f = new Float32Array(words.buffer);
@@ -1163,6 +1237,12 @@ export class SleepStage3D {
       pass.setBindGroup(0, group);
       pass.dispatchWorkgroupsIndirect(this.argsBuffer, at * 4);
     };
+    if (this.watch && this.mode === 'watch') {
+      // Nothing is asleep: nothing to wake or put back
+      this.requestedNow = this.requested;
+      this.requested = false;
+      return;
+    }
     if (!this.requested) direct('sleepBegin', g.args, 1);
     this.requested = false;
     direct('wakeApply', g.start[parity], slots);
@@ -1177,8 +1257,11 @@ export class SleepStage3D {
     direct('sleepFlip', g.args, 1);
   }
 
-  /** After the solve (and a held step's restore), in the step's pass; `counts` as for encodeStart. */
-  encodeEnd(pass: GPUComputePassEncoder, parity: number, blockSlots: number, counts: SleepDirect | null = null): void {
+  /**
+   * After the solve (and a held step's restore), in the step's pass; `counts` as for encodeStart, `dt` the step's (for
+   * `watch`). Whether the end passes ran (with `watch`, not on a watch step between criteria).
+   */
+  encodeEnd(pass: GPUComputePassEncoder, parity: number, blockSlots: number, counts: SleepDirect | null = null, dt = 0): boolean {
     const g = this.groups!;
     const slots = Math.max(1, Math.ceil(blockSlots / WORKGROUP_SIZE));
     const direct = (entry: string, group: GPUBindGroup, x: number) => {
@@ -1191,6 +1274,27 @@ export class SleepStage3D {
       pass.setBindGroup(0, group);
       pass.dispatchWorkgroupsIndirect(buffer, at * 4);
     };
+    if (this.watch && this.mode === 'watch') {
+      this.since++;
+      const requested = this.requestedNow;
+      this.requestedNow = false;
+      if (this.since < this.watch && !requested) return false;
+      this.writeTally(this.since, dt, false);
+      this.since = 0;
+      if (this.begin) direct('sleepBegin', g.args, 1);
+      this.begin = false;
+      // The criterion alone: no sleeping body to wake or test movers against, and nothing falls asleep to park
+      direct('sleepInit', g.end[parity], slots);
+      if (counts && this.direct) direct('sleepEdgesDirect', g.end[parity], counts.edges);
+      else indirect('sleepEdges', g.end[parity], this.storage.argsBuffer, IA_CONSTRAINTS);
+      direct('sleepFlatten', g.end[parity], slots);
+      direct('sleepTally', g.end[parity], slots);
+      direct('sleepDecide', g.end[parity], slots);
+      this.probed = false;
+      return true;
+    }
+    this.probed = true;
+    if (this.watch) this.writeTally(1, dt, this.mode === 'full');
     direct('sleepInit', g.end[parity], slots);
     if (counts && this.direct) direct('sleepEdgesDirect', g.end[parity], counts.edges);
     else indirect('sleepEdges', g.end[parity], this.storage.argsBuffer, IA_CONSTRAINTS);
@@ -1206,6 +1310,72 @@ export class SleepStage3D {
       indirect('parkContacts', g.end[parity], this.argsBuffer, A_PARK_M);
       indirect('parkJoints', g.end[parity], this.argsBuffer, A_PARK_J);
     }
+    return true;
+  }
+
+  /** With `watch`: the timers' time and smoothing for `steps` steps of `dt`, and whether islands fall asleep. */
+  private writeTally(steps: number, dt: number, decide: boolean): void {
+    const smooth = this.params.smooth;
+    const weight = smooth === undefined ? 0 : 1 - (1 - 1 / Math.max(1, smooth)) ** steps;
+    const key = `${steps * dt},${weight},${decide}`;
+    if (key === this.tallyKey) return;
+    this.tallyKey = key;
+    const words = new Uint32Array(3);
+    const f = new Float32Array(words.buffer);
+    f[0] = steps * dt;
+    f[1] = weight;
+    words[2] = decide ? 1 : 0;
+    this.device.queue.writeBuffer(this.sleepBuffer, H_TALLY_DT * 4, words);
+  }
+
+  /**
+   * @internal GpuSolver3D.readSleep, with `watch`: a readback of the header words as of step `step` (the last whose end
+   * passes ran), `next` the step the solver encodes next. Watching, anything that met the criterion switches to every
+   * pass every step (from `next`); every pass, nothing asleep stops anything falling asleep (drain); draining, a
+   * readback of a step since that finds nothing asleep or meeting it switches back to watching, and anything else to
+   * every pass. A readback of a step before the mode's first moves nothing, nor one landing while a switch waits. The
+   * switch takes effect at the step `advance` is given `next` (SLEEP_SWITCH_DELAY).
+   */
+  observe(words: Uint32Array, step: number, next: number): void {
+    if (!this.watch || this.next || step < this.modeFrom) return;
+    const sleeping = words[H_SLEEPING], nominees = words[H_NOMINEES];
+    const to = (mode: SleepWatchMode) => {
+      this.next = { mode, from: next };
+    };
+    if (this.mode === 'watch') {
+      if (nominees > 0) to('full');
+    } else if (this.mode === 'full') {
+      if (sleeping === 0) to('drain');
+    } else if (sleeping > 0 || nominees > 0) to('full');
+    else to('watch');
+  }
+
+  /** @internal GpuSolver3D.step, with `watch`: the switch waiting, if `step` (the step about to be encoded) is its first. */
+  advance(step: number): void {
+    const next = this.next;
+    if (!next || step < next.from) return;
+    this.next = null;
+    this.mode = next.mode;
+    this.modeFrom = next.from;
+    if (next.mode === 'watch') {
+      this.since = 0;
+      this.begin = true;
+    }
+  }
+
+  /** @internal World.save and restore (with `watch`): the mode, its first step, the steps since the end passes ran, and a switch waiting. */
+  get watchState(): SleepWatchState {
+    return { mode: this.mode, from: this.modeFrom, since: this.since, ...(this.begin ? { begin: true as const } : {}), ...(this.next ? { next: { ...this.next } } : {}) };
+  }
+
+  set watchState(state: SleepWatchState) {
+    this.mode = state.mode;
+    this.modeFrom = state.from;
+    this.since = state.since;
+    this.begin = state.begin === true;
+    this.tallyKey = '';
+    this.probed = state.mode !== 'watch';
+    this.next = state.next ? { ...state.next } : null;
   }
 
   /**

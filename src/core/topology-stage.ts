@@ -47,6 +47,12 @@ type Entry = (typeof ENTRIES)[number];
 export class TopologyStage {
   readonly layout: GPUBindGroupLayout;
   private readonly pipes = {} as Record<Entry, GPUComputePipeline>;
+  /**
+   * @internal A second set of the kernels (compileAlternate), run instead while `useAlternate` (GpuSleepParams.watch,
+   * STE-3332: the topology without sleep's variants while nothing is asleep). Absent: none, as before.
+   */
+  private alternatePipes: Record<Entry, GPUComputePipeline> | null = null;
+  useAlternate = false;
   /** One group per contact parity (the items written this step are the parity's). */
   private groups!: [GPUBindGroup, GPUBindGroup];
 
@@ -69,18 +75,30 @@ export class TopologyStage {
     this.compile(options.code);
   }
 
-  private compile(code: string): void {
+  private compile(code: string, into: Record<Entry, GPUComputePipeline> = this.pipes): void {
     const module = this.device.createShaderModule({ code });
     const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
-    for (const entryPoint of ENTRIES) this.pipes[entryPoint] = this.device.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+    for (const entryPoint of ENTRIES) into[entryPoint] = this.device.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+  }
+
+  /** @internal The alternate kernels (`alternatePipes`) from `code`, over the same bindings. */
+  compileAlternate(code: string): void {
+    const pipes = {} as Record<Entry, GPUComputePipeline>;
+    this.compile(code, pipes);
+    this.alternatePipes = pipes;
+  }
+
+  private pipe(name: Entry): GPUComputePipeline {
+    return this.useAlternate && this.alternatePipes ? this.alternatePipes[name] : this.pipes[name];
   }
 
   /**
    * The pipelines again from `code`, a variant of the kernels over the same bindings (3D bending's
    * four-endpoint adjacency, avbd3d/gpu/wgsl-bending.ts): the layout and bind groups stay.
    */
-  recompile(code: string): void {
+  recompile(code: string, alternate?: string): void {
     this.compile(code);
+    if (alternate !== undefined && this.alternatePipes) this.compileAlternate(alternate);
   }
 
   /**
@@ -137,13 +155,13 @@ export class TopologyStage {
 
   private run(pass: GPUComputePassEncoder, name: Entry, group: GPUBindGroup, x: number): void {
     if (x <= 0) return;
-    pass.setPipeline(this.pipes[name]);
+    pass.setPipeline(this.pipe(name));
     pass.setBindGroup(0, group);
     pass.dispatchWorkgroups(x);
   }
 
   private runIndirect(pass: GPUComputePassEncoder, name: Entry, group: GPUBindGroup, argsWord: number): void {
-    pass.setPipeline(this.pipes[name]);
+    pass.setPipeline(this.pipe(name));
     pass.setBindGroup(0, group);
     pass.dispatchWorkgroupsIndirect(this.storage.argsBuffer, argsWord * 4);
   }

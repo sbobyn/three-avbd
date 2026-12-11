@@ -215,6 +215,34 @@ gpuTest('direct primal and dual with sleep launch at least 64 workgroups after a
   }
 });
 
+gpuTest("direct primal and dual while the sleep stage watches (GpuSleepParams.watch) launch what a solver without sleep does: no floor, nothing being asleep (STE-3332)", async (device) => {
+  const c = byName('Chain mail 1.6k');
+  const a = build(device, c, { directPrimal: true, directDual: true });
+  const b = build(device, c, { sleep: { ...defaultSleep(), watch: 8 }, directPrimal: true });
+  try {
+    for (let i = 0; i < 300; i++) {
+      a.step();
+      b.step();
+      if (i % 10 === 9) {
+        const [ca, cb] = await Promise.all([a.readCounters(), b.readCounters()]);
+        a.adapt(ca);
+        b.adapt(cb);
+        await b.readSleep();
+        if (i > 30 && ca.clashes === 0 && cb.clashes === 0) break;
+      }
+    }
+    assert.equal((b as unknown as { sleepStage: { mode: string } }).sleepStage.mode, 'watch');
+    const sizes = (d: DispatchCount) => d.records.filter((r) => r.pipeline === 'primalDirect' || r.pipeline === 'dualDirect').map((r) => `${r.pipeline} ${r.workgroups}`);
+    const [da, db] = [await countStep(device, a), await countStep(device, b)];
+    assert.ok(sizes(db).some((r) => r.startsWith('primalDirect')) && sizes(db).some((r) => r.startsWith('dualDirect')), 'the step is direct');
+    assert.ok(sizes(db).some((r) => Number(r.split(' ')[1]) < 64), `some dispatch under the floor: ${sizes(db).join(', ')}`);
+    assert.deepEqual(sizes(db), sizes(da));
+  } finally {
+    a.destroy();
+    b.destroy();
+  }
+});
+
 gpuTest('direct primal with a colour that clashes every step (65 joined bodies, cap 64)', async (device) => {
   const make = (direct: boolean) => {
     const ref = new Solver();

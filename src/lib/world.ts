@@ -522,7 +522,12 @@ export type SleepStats = Readonly<Omit<GpuSleep3D, 'states'>>;
  * than that keeps its island awake rather than counting against the quorum): no body falls asleep more than 2 mm
  * past the contact margin. `sleep: true` keeps defaultSleep()'s 1 cm and quorum (docs/API.md "Island sleeping").
  */
-const autoSleep = (): SleepParams & { strictDepth: true } => ({ ...defaultSleep(), depth: 0.002, strictDepth: true });
+const autoSleep = (): SleepParams & { strictDepth: true; watch: number } => ({ ...defaultSleep(), depth: 0.002, strictDepth: true, watch: AUTO_WATCH });
+/**
+ * Every how many steps `sleep: 'auto'` runs the criterion while nothing is asleep (GpuSleepParams.watch, STE-3332):
+ * with nothing asleep, its stage costs a fifth of its dispatches every this many steps instead of all of them every step.
+ */
+const AUTO_WATCH = 8;
 
 /** WorldOptions.sleep as the solver takes it (null: off), checked; refused with fixed storage ('auto': off with it). */
 function worldSleep(options: WorldOptions): SleepParams | null {

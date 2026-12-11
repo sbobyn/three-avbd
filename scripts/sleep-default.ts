@@ -56,6 +56,7 @@ import { H_PARK_C, H_PARK_M, H_PM_CAP, H_STORE } from '../src/avbd3d/gpu/sleepin
 import type { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { AnalyticField } from '../src/avbd3d/ref/sdf/shapes.ts';
 import { scenes as refScenes } from '../src/avbd3d/ref/scenes.ts';
+import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { specFromSolver3D } from '../src/scene/reference3d.ts';
 import { convexHull, World, type WorldOptions } from '../src/lib/index.ts';
@@ -81,8 +82,20 @@ const parts = args.filter((a) => !a.includes('='));
 const want = (p: string) => parts.length === 0 || parts.includes(p);
 const only = named('only')?.split(',');
 const STEPS = Number(named('steps') ?? 1200);
+// same=1: the Worlds without sleep take the dispatch a sleeping World defaults to (directPrimal and directDual, unless
+// the page sets them), so B against A is the sleep stage alone (bit-identical dispatch paths; docs/API.md dispatch)
+if (named('same') === '1') {
+  const create = World.create.bind(World);
+  (World as unknown as { create: typeof World.create }).create = (o) => create(o.sleep === undefined ? { ...o, dispatch: { directPrimal: true, directDual: true, ...o.dispatch } } : o);
+}
 const RUNS = Number(named('runs') ?? 5);
-const load = () => { try { return execSync('uptime').toString().trim().replace(/.*load averages?:?\s*/, 'load '); } catch { return 'load unavailable'; } };
+// The load average and the GPU's utilization (ioreg; the quiet lock does not see the desktop's or other users' GPU work)
+const load = () => {
+  let out = 'load unavailable';
+  try { out = execSync('uptime').toString().trim().replace(/.*load averages?:?\s*/, 'load '); } catch { /* unavailable */ }
+  try { out += `, GPU ${execSync('ioreg -r -d 1 -w 0 -c AGXAccelerator').toString().match(/"Device Utilization %"=(\d+)/)?.[1] ?? '?'}%`; } catch { /* unavailable */ }
+  return out;
+};
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : String(x));
 const median = (v: number[]) => (v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : NaN);
 const random = (seed: number) => {
@@ -275,7 +288,7 @@ for (const ref of refScenes) {
 const picked = (name: string) => !only || only.some((o) => name.toLowerCase().includes(o.toLowerCase()));
 
 // ---- what the scenes part reads ---------------------------------------------------------------------------------------
-type Internals = { sleepStage: { sleepBuffer: GPUBuffer; parkedBuffer: GPUBuffer; parkedManifolds: number; parkedContacts: number } | null; bodies: ({ dynamic: boolean } | undefined)[]; info: Int32Array; jointCount: number; particleCount: number; read(b: GPUBuffer, bytes: number): Promise<ArrayBuffer> };
+type Internals = { readCounters(): Promise<{ manifolds: number; contacts: number }>; storage: { parity: number; manifoldBuffers: GPUBuffer[]; contactBuffers: GPUBuffer[] }; manifoldCapacity: number; contactCapacity: number; sleepStage: { sleepBuffer: GPUBuffer; parkedBuffer: GPUBuffer; parkedManifolds: number; parkedContacts: number } | null; bodies: ({ dynamic: boolean } | undefined)[]; info: Int32Array; jointCount: number; particleCount: number; read(b: GPUBuffer, bytes: number): Promise<ArrayBuffer> };
 const inner = (s: GpuSolver3D) => s as unknown as Internals;
 
 /** Parked contacts (sleeping islands' at the step they fell asleep): each manifold's bodies, and the deepest C0. */
@@ -299,7 +312,24 @@ async function parked(solver: GpuSolver3D): Promise<{ pairs: [number, number][];
   return { pairs, deepest };
 }
 
-interface End { bodies: Float32Array; particles: Float32Array | null; sleeping: number; awake: number; deepest: number; midAir: number; onMover: number; mean: number; top: number }
+/** The deepest C0 past the margin over the last step's live contacts that touch a dynamic rigid body (asleep or not). */
+async function live(solver: GpuSolver3D): Promise<number> {
+  const s = inner(solver), counters = await s.readCounters();
+  const pairs = Math.min(counters.manifolds, s.manifoldCapacity), points = Math.min(counters.contacts, s.contactCapacity);
+  if (!pairs || !points) return -Infinity;
+  const last = 1 - s.storage.parity;
+  const [mw, cw] = await Promise.all([s.read(s.storage.manifoldBuffers[last], pairs * MANIFOLD_WORDS * 4), s.read(s.storage.contactBuffers[last], points * CONTACT_WORDS * 4)]);
+  const mu = new Uint32Array(mw), cf = new Float32Array(cw);
+  let deepest = -Infinity;
+  for (let m = 0; m < pairs; m++) {
+    const o = m * MANIFOLD_WORDS;
+    if (!s.bodies[mu[o]]?.dynamic && !s.bodies[mu[o + 1]]?.dynamic) continue;
+    for (let c = mu[o + 2]; c < mu[o + 2] + (mu[o + 3] & 15) && c < points; c++) deepest = Math.max(deepest, -cf[c * CONTACT_WORDS + 7]);
+  }
+  return deepest;
+}
+
+interface End { asleep: number[]; bodies: Float32Array; particles: Float32Array | null; sleeping: number; awake: number; deepest: number; midAir: number; onMover: number; mean: number; top: number }
 async function end(r: Runner): Promise<End> {
   const { world } = r, solver = world.solver, s = inner(solver);
   await gpu.queue.onSubmittedWorkDone();
@@ -307,6 +337,7 @@ async function end(r: Runner): Promise<End> {
   const bodies = new Float32Array(await solver.readBodies());
   const particles = s.particleCount > 0 ? new Float32Array(await solver.readParticles()) : null;
   let sleeping = 0, awake = 0, deepest = NaN, midAir = 0, onMover = 0;
+  const asleep: number[] = [];
   if (solver.sleeping) {
     const stats = await world.readSleep();
     sleeping = stats.sleeping;
@@ -323,6 +354,7 @@ async function end(r: Runner): Promise<End> {
     }
     for (let j = 0; j < s.jointCount; j++) for (const e of [s.info[4 * j + 1], s.info[4 * j + 2]]) if (e >= 0) joined.add(e);
     for (let i = 0; i < solver.bodyCount; i++) if ((states[i] & 1) && !touching.has(i) && !joined.has(i)) midAir++;
+    for (let i = 0; i < solver.bodyCount; i++) if (states[i] & 1) asleep.push(i);
   }
   // Heights along the World's up (against gravity; the reference scenes are z-up)
   const g = world.gravity, gl = Math.hypot(g[0], g[1], g[2]) || 1, up = gl ? [-g[0] / gl, -g[1] / gl, -g[2] / gl] : [0, 1, 0];
@@ -334,7 +366,7 @@ async function end(r: Runner): Promise<End> {
     if (!Number.isFinite(y)) continue;
     sum += y; n++; top = Math.max(top, y);
   }
-  return { bodies, particles, sleeping, awake, deepest, midAir, onMover, mean: n ? sum / n : NaN, top };
+  return { asleep, bodies, particles, sleeping, awake, deepest, midAir, onMover, mean: n ? sum / n : NaN, top };
 }
 function same(a: Float32Array | null, b: Float32Array | null): boolean {
   if (!a || !b) return a === b;
@@ -366,9 +398,19 @@ if (want('scenes')) {
     const made: Runner[] = [];
     try {
       for (const sleep of [undefined, undefined, 'auto'] as const) made.push(await make(sleep));
+      const deepLive = [-Infinity, -Infinity, -Infinity];
+      // drain=1: the queue drained after every step, so every readback lands at the same step in all three
+      const drain = named('drain') === '1';
       for (let n = 1; n <= STEPS; n++) {
-        for (const r of made) await r.step(n);
-        if (n % 10 === 0) await Promise.all(made.map((r) => r.world.read()));
+        for (const r of made) {
+          await r.step(n);
+          if (drain) await gpu.queue.onSubmittedWorkDone();
+        }
+        if (n % 10 === 0) {
+          await Promise.all(made.map((r) => r.world.read()));
+          const d = await Promise.all(made.map((r) => live(r.world.solver)));
+          for (let w = 0; w < 3; w++) deepLive[w] = Math.max(deepLive[w], d[w]);
+        }
       }
       const [A, A2, B] = await Promise.all(made.map(end));
       for (const r of made) if (r.world.error) throw r.world.error;
@@ -377,9 +419,26 @@ if (want('scenes')) {
       const dAA = apart(A, A2), dAB = apart(A, B);
       console.log(`${name}: ${made[2].world.solver.sleeping ? 'sleep stage' : 'NO sleep stage'}; A=A' ${aa ? 'bit-identical' : `differs (most ${f(dAA.most * 1000)} mm, median ${f(dAA.median * 1000, 4)} mm)`}; B=A ${ab ? 'bit-identical' : `differs (most ${f(dAB.most * 1000)} mm, median ${f(dAB.median * 1000, 4)} mm)`}`
         + `; asleep ${B.sleeping}, awake ${B.awake}; deepest asleep past the margin ${Number.isFinite(B.deepest) ? `${f(B.deepest * 1000)} mm` : '-'}; mid-air ${B.midAir}; on a mover ${B.onMover}`
+        + `; deepest live contact past the margin over the run A ${f(deepLive[0] * 1000)} A' ${f(deepLive[1] * 1000)} B ${f(deepLive[2] * 1000)} mm`
         + `; dynamic mean y A ${f(A.mean, 4)} A' ${f(A2.mean, 4)} B ${f(B.mean, 4)}; top A ${f(A.top, 4)} A' ${f(A2.top, 4)} B ${f(B.top, 4)} (${f((performance.now() - t0) / 1000, 1)} s)`);
+      // Asleep too soon? Every body B holds asleep is woken and all three go on 300 steps: how far those bodies move
+      // in B, against how far the same slots move in A over the same steps (a body stopped part way would go on)
+      if (B.asleep.length > 0) {
+        for (const b of made[2].world.bodies) if (!b.fixed) b.wake();
+        for (let n = STEPS + 1; n <= STEPS + 300; n++) {
+          for (const r of made) await r.step(n);
+          if (n % 10 === 0) await Promise.all(made.map((r) => r.world.read()));
+        }
+        await gpu.queue.onSubmittedWorkDone();
+        const [a3, b3] = await Promise.all([made[0].world.solver.readBodies(), made[2].world.solver.readBodies()]).then((x) => x.map((y) => new Float32Array(y)));
+        const moved = (before: Float32Array, after: Float32Array) => B.asleep.map((i) => Math.hypot(...[0, 1, 2].map((k) => after[i * BODY_FLOATS + B_POS + k] - before[i * BODY_FLOATS + B_POS + k]))).filter(Number.isFinite);
+        const mb = moved(B.bodies, b3), ma = moved(A.bodies, a3);
+        const over = (v: number[]) => v.filter((x) => x > 0.05).length;
+        console.log(`  ${name}: B's ${B.asleep.length} sleepers woken, 300 steps on: moved median ${f(median(mb) * 1000)} mm, most ${f(Math.max(...mb) * 1000)} mm, ${over(mb)} over 5 cm; the same slots in A: median ${f(median(ma) * 1000)} mm, most ${f(Math.max(...ma) * 1000)} mm, ${over(ma)} over 5 cm`);
+      }
     } catch (error) {
-      console.log(`${name}: THREW ${(error as Error).stack?.split('\n').slice(0, 3).join(' | ')}`);
+      // Thrown making the first World (no sleep): not a page the World takes at all, with or without sleep
+      console.log(made.length === 0 ? `${name}: not loadable without sleep either (${(error as Error).message})` : `${name}: THREW ${(error as Error).stack?.split('\n').slice(0, 3).join(' | ')}`);
     } finally {
       for (const r of made) r.destroy();
     }
@@ -402,33 +461,61 @@ if (want('scenes')) {
 }
 
 if (want('cost')) {
-  console.log(`\n== cost: ${RUNS} runs, lead 30 steps, ${STEPS} steps each timed alone; ${load()}`);
+  // mode=natural: B sleeps as the page lets it. mode=awake: every body of B allowSleep false (set again every 30 steps
+  // for bodies added since), so the stage runs and nothing sleeps: the always-awake cost. mode=wake: as natural, and at
+  // the window's half every body of B is woken (Body.wake); B's worst step of the 60 after against A's and A''s worst
+  // over the whole window.
+  const mode = named('mode') ?? 'natural';
+  // rule=nowatch: B is 'auto''s rule without its watch (every pass every step) and without its degradations (rigid
+  // pages only): what the watch saves
+  const B_RULE: Sleep = named('rule') === 'nowatch' ? ({ ...defaultSleep(), depth: 0.002, strictDepth: true } as unknown as Sleep) : 'auto';
+  const keepAwake = (w: World) => { for (const b of w.bodies) if (b.allowSleep) b.allowSleep = false; };
+  console.log(`\n== cost (${mode}, B ${JSON.stringify(B_RULE)}${named('same') === '1' ? ', A and A\' with the direct dispatch' : ''}): ${RUNS} runs, lead 30 steps, ${STEPS} steps each timed alone; ${load()}`);
   const pct = (x: number) => `${x >= 1 ? '+' : ''}${f(100 * (x - 1), 2)}%`;
   for (const { name, make } of lists) {
     if (!picked(name) || name.startsWith('pages: sdf')) continue;
     for (let run = 0; run < RUNS; run++) {
       const made: Runner[] = [];
       try {
-        for (const sleep of [undefined, 'auto', undefined] as const) made.push(await make(sleep));
+        for (const sleep of [undefined, B_RULE, undefined] as const) made.push(await make(sleep));
+        const B = made[1].world;
+        if (mode === 'awake') keepAwake(B);
         let n = 0;
         for (; n < 30; n++) {
           for (const r of made) await r.step(n + 1);
           if ((n + 1) % 10 === 0) await gpu.queue.onSubmittedWorkDone();
         }
         const times: number[][] = [[], [], []];
+        // B's steps whose end passes ran (every step without the watch; while watching, the criterion's steps)
+        const ran: boolean[] = [];
+        const inB = B.solver as unknown as { sleepStep: number; stepCount: number };
+        const half = STEPS >> 1;
+        let asleepBefore = -1;
         for (let k = 0; k < STEPS; k++, n++) {
+          if (mode === 'awake' && k % 30 === 0) keepAwake(B);
+          if (mode === 'wake' && k === half) {
+            if (B.solver.sleeping) { await B.read(); asleepBefore = (await B.readSleep()).sleeping; }
+            for (const b of B.bodies) if (!b.fixed) b.wake();
+          }
           for (let w = 0; w < 3; w++) {
             const order = (w + k) % 3;
             const t = performance.now();
             await made[order].step(n + 1);
             await gpu.queue.onSubmittedWorkDone();
             times[order].push(performance.now() - t);
+            if (order === 1) ran.push(inB.sleepStep === inB.stepCount);
           }
+          // A page's frame loop reads every few steps: the World's readbacks land (and its host-side sleep state)
+          if ((k + 1) % 10 === 0) await Promise.all(made.map((r) => r.world.read()));
         }
         for (const r of made) if (r.world.error) throw r.world.error;
         const [a, b, a2] = times.map((t) => ({ median: median(t), worst: Math.max(...t), p99: [...t].sort((x, y) => x - y)[Math.floor(0.99 * t.length)] }));
-        const asleep = made[1].world.sleepStats?.sleeping ?? 0;
-        console.log(`${name} run ${run + 1}: median A ${f(a.median)} B ${f(b.median)} A' ${f(a2.median)} ms (B/A ${pct(b.median / a.median)}, A'/A ${pct(a2.median / a.median)}); worst A ${f(a.worst)} B ${f(b.worst)} A' ${f(a2.worst)} (B/A ${pct(b.worst / a.worst)}, A'/A ${pct(a2.worst / a.worst)}); p99 A ${f(a.p99)} B ${f(b.p99)} A' ${f(a2.p99)}; B asleep at the end ${asleep}; ${load()}`);
+        const asleep = B.sleepStats?.sleeping ?? 0;
+        // The steps B ran its end passes in, against A's and A''s same steps: what a criterion step costs
+        const at = (t: number[], want: boolean) => median(t.filter((_, k) => ran[k] === want));
+        const split = B.solver.sleeping ? `; B's end-pass steps ${ran.filter(Boolean).length} of ${ran.length}: median B ${f(at(times[1], true))} A ${f(at(times[0], true))} A' ${f(at(times[2], true))} ms, other steps B ${f(at(times[1], false))} A ${f(at(times[0], false))} A' ${f(at(times[2], false))} ms` : '';
+        const wake = mode === 'wake' ? `; wake of ${asleepBefore} asleep: B worst of the 60 after ${f(Math.max(...times[1].slice(half, half + 60)))} ms against A worst ${f(a.worst)} A' worst ${f(a2.worst)}` : '';
+        console.log(`${name} run ${run + 1}: median A ${f(a.median)} B ${f(b.median)} A' ${f(a2.median)} ms (B/A ${pct(b.median / a.median)}, A'/A ${pct(a2.median / a.median)}); worst A ${f(a.worst)} B ${f(b.worst)} A' ${f(a2.worst)} (B/A ${pct(b.worst / a.worst)}, A'/A ${pct(a2.worst / a.worst)}); p99 A ${f(a.p99)} B ${f(b.p99)} A' ${f(a2.p99)}; B asleep at the end ${asleep}${wake}${split}; ${load()}`);
       } catch (error) {
         console.log(`${name}: THREW ${(error as Error).message}`);
         break;

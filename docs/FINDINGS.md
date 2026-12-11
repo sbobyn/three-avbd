@@ -2,6 +2,203 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-11 — `sleep: 'auto'` watches while nothing sleeps: the criterion alone every 8 steps, no request only a sleeper needs, and the topology without sleep's variants: always awake, within +1.4% of no sleep given the same dispatch on every page (from up to +8.5%), and bit-identical wherever nothing sleeps (STE-3332, opt-in, no default changed)
+
+Source: branch `ste-3332-sleep-auto-watch`, stacked on `ste-3332-sleep-auto-depth`. Headless Dawn on the **M4 Max
+only**; nothing here is a claim for the M1 or the GTX 1080. Measured with `scripts/sleep-default.ts` (`scenes`, and
+`cost` with `mode=awake`, `natural` and `wake`) and `tests-gpu/sleep-auto.gpu.test.ts`. Every timing session held the
+shared GPU lock, interleaved the three Worlds step by step, ran 5 times, and printed the load and GPU utilisation
+(`ioreg`) beside it; the last session reran the control.
+
+**Criterion (b) before this entry.** The sleep stage costs 16 dispatches a step, about 3 µs each when empty, whatever
+sleeps. As shipped, `'auto'` Worlds were 3–52% faster than Worlds without sleep, but only because a World with sleep
+defaults to the direct primal and dual (STE-3332, 2026-12-04). Given the same dispatch (`same=1`), the always-awake cost
+was over the A/A band on five pages:
+
+| Scene | B/A median, same dispatch | A′/A band |
+|---|---|---|
+| flag-pole | +8.5% | −0.3% to +0.4% |
+| kinematic-meshes | +4.2% | −0.1% to +0.2% |
+| nedo-sheets | +2.4% | −0.2% to +0.1% |
+| nedo-beams | +2.1% | −0.6% to +0.2% |
+| garment-crowd | +2.3% | −0.1% to +0.3% |
+
+**Six changes, all inside `'auto'`** (`sleep: true` and every `SleepParams` of your own compile and run as before; the
+end module without `watch` is byte-identical, `tests/sleep-auto-variants.test.ts`):
+
+1. **The watch** (`GpuSleepParams.watch`, `'auto'` sets 8). While a sleep readback shows nothing asleep, a step runs
+   only the criterion (`sleepInit`, `sleepEdges`, `sleepFlatten`, `sleepTally`, `sleepDecide`), every 8 steps and on a
+   step with requests. It puts nothing to sleep and counts the nominees. 10 dispatches in 16 steps, against 240 with
+   `sleep: true`. A readback with a nominee switches to every pass every step; see `docs/API.md` for the cycle.
+2. **No request only a sleeper needs.** While watching, the host drops probes, cold starts, kept masses and wakes of
+   fixed or kinematic bodies. The kinematic-meshes paddles queued a probe every step, which kept the criterion running
+   every step.
+3. **The topology without sleep's variants while watching.** `uncolouredApart` and `keepColours` (STE-3738) cost
+   flag-pole 6–11% a step and change its colouring, so a sleep World was never bit-identical to one without sleep.
+   While watching, the topology runs a second compile without them (`TopologyStage.useAlternate`). Measured: flag-pole
+   with `'auto'` is bit-identical to a World without sleep given the same dispatch through 600 steps; `sleep: true`
+   differs from step 4.
+4. **No workgroup floor for counts from a watched step.** A World with sleep launches at least 64 workgroups for each
+   direct primal colour and the dual (`DIRECT_FLOOR`, 2026-12-04), so a wake between readbacks is not left to a few.
+   A watched step has nothing asleep, so its counts cover any wake. While watching, counts are now used as a World
+   without sleep uses them (`stepDirect.watching`). This changes no result: `sleep: true` on flag-pole is
+   bit-identical at floors 1 and 64 over 600 steps.
+5. **Never quiescent while watching** (found by the default flip's GPU suite, after the timed sessions; it moves no
+   step that runs). A World whose readback shows nothing awake, no movers and no write since skips its steps. A
+   watch step runs no `probeMovers`, so fixed bodies driven by targets went unseen. With 4 steps a frame and a
+   readback mid-frame, their last steps were skipped and the boxes stopped short (target groups; skeleton binding,
+   1.03 m off). Quiescence is now taken only from a readback of a step that ran every pass.
+6. **A mode switch at a fixed step** (found by the default flip's GPU suite too). A switch took effect at the step
+   after its readback landed, and when a readback lands depends on GPU and host timing. So the same `'auto'` World
+   stepped twice differed: showcase-scale switched at step 200 in one run and 201 in another, and the overflow-guard
+   test's two Worlds differed under the suite's load. A switch now takes effect 10 steps after its readback was issued
+   (`SLEEP_SWITCH_DELAY`, the World's sleep-read interval), or later only if the readback lands later. Without sleep
+   nothing of the kind: the same World stepped with and without a host stall is identical.
+
+**Cost** (sessions 17:42–18:24 UTC under the lock, on changes 1–4; 5 runs of 400 steps, each step timed alone with
+the queue drained; the World reading every 10 steps; load and GPU utilisation printed per run in the logs). Changes 5
+and 6 came after: 5 changes only which Worlds skip their steps (nedo-squishy, the one page it moved, was timed again
+after it); 6 moves a switch's step, not what a step runs, and an always-awake World never switches.
+
+*Always awake, same dispatch* (`cost mode=awake same=1`: every body of B `allowSleep: false`; A and A′ without sleep
+given the direct primal and dual). This is criterion (b) itself.
+
+| Scene | A median | B/A median (5 runs) | A′/A band | Over the band by |
+|---|---|---|---|---|
+| basic | 1.503 ms | +0.7% | −0.6% to +0.3% | 0.4 points |
+| compounds | 4.435 ms | −0.1% | −0.6% to −0.1% | — |
+| terrain | 1.883 ms | +0.1% | −0.2% to +0.2% | — |
+| kinematic-meshes | 1.527 ms | +0.3% | −0.3% to −0.1% | 0.4 points |
+| showcase-scale | 1.997 ms | +0.9% | −0.2% to +0.3% | 0.6 points |
+| showcase-mass-ratio | 8.021 ms | +0.1% | −0.0% to +0.9% | — |
+| ragdoll-pile | 1.661 ms | +0.5% | −0.2% to +0.8% | — |
+| ragdoll-cloth | 8.174 ms | −0.5% | −0.1% to +0.3% | — |
+| cloth-pile | 2.892 ms | +0.7% | −0.6% to +0.6% | under 0.1 points |
+| jelly-pour | 4.462 ms | +0.5% | −2.2% to +2.3% | — |
+| cape-crowd | 2.480 ms | +0.1% | −0.8% to +0.2% | — |
+| garment-crowd | 3.025 ms | +0.4% | −0.1% to +0.3% | 0.1 points |
+| flag-field | 2.909 ms | +0.3% | −0.7% to +0.2% | under 0.1 points |
+| tablecloth | 7.942 ms | −0.0% | −0.3% to +0.4% | — |
+| flag-pole | 2.854 ms | +0.5% | −0.3% to +0.1% | 0.4 points |
+| particle-sheet | 2.214 ms | +0.4% | −0.5% to +0.8% | — |
+| rope-field | 1.140 ms | +0.8% | −0.1% to +0.9% | — |
+| self-contact | 14.546 ms | −1.5% | −23.0% to +12.4% | — |
+| nedo-sheets | 4.887 ms | +0.2% | −0.2% to +0.1% | 0.1 points |
+| nedo-twist | 2.535 ms | +0.6% | −0.4% to +0.1% | 0.5 points |
+| nedo-beams | 7.372 ms | +0.3% | −0.3% to +0.2% | 0.1 points |
+| nedo-squishy | 0.664 ms | +1.4% | −0.2% to +0.2% | 1.2 points (after change 5, a later session under load 15–31; before it B skipped its steps, −96.9%) |
+| nedo-web-sim ball | 1.651 ms | +0.0% | −0.3% to +0.2% | — |
+| nedo-web-sim cloth | 2.051 ms | +0.7% | +0.0% to +0.6% | 0.1 points |
+| reference Ground | 0.673 ms | +0.7% | −0.6% to +0.5% | 0.3 points |
+| reference Dynamic Friction | 0.701 ms | +0.9% | +0.0% to +0.9% | — |
+| reference Static Friction | 0.710 ms | +0.4% | −0.4% to +0.0% | 0.4 points |
+| reference Pyramid | 1.242 ms | +0.8% | −0.6% to +0.4% | 0.4 points |
+| reference Rope | 0.814 ms | +0.7% | −0.5% to +5.9% | — |
+| reference Heavy Rope | 0.868 ms | +0.5% | −1.1% to +2.4% | — |
+| reference Spring | 0.615 ms | +1.1% | −0.5% to +3.0% | — |
+| reference Spring Ratio | 0.693 ms | +0.9% | −1.3% to +0.8% | under 0.1 points |
+| reference Stack | 0.865 ms | +0.6% | −0.2% to +0.3% | 0.2 points |
+| reference Stack Ratio | 0.846 ms | +0.6% | −0.4% to +0.4% | 0.2 points |
+| reference Bridge | 1.429 ms | +0.6% | −0.2% to +0.4% | 0.1 points |
+| reference Breakable | 1.039 ms | +0.3% | −0.9% to +1.4% | — |
+
+- **Median: within +1.4% on every scene, so the ≤ 2% target is met.** It is inside the A/A band on 18 of
+  36 scenes. Where it is above, it is by at most 0.6 points on small steps (0.6–2 ms), and by 1.2 points on
+  nedo-squishy (a 0.66 ms step).
+- **Where the remainder comes from**, measured by timing B's criterion steps apart from its other steps (`split`, a
+  separate session):
+
+  | Scene | Criterion step: B against A, the same steps | Other steps: B against A |
+  |---|---|---|
+  | basic | +0.04 to +0.08 ms (+3–5%) | within ±0.012 ms |
+  | compounds | +0.01 to +0.06 ms (+0.2–1.4%) | within ±0.03 ms |
+  | showcase-scale | +0.09 to +0.11 ms (+5%) | within ±0.01 ms |
+  | showcase-mass-ratio | +0.06 to +0.20 ms against A′ (+1–2.5%) | +0.03 ms against A′ (A itself −0.3 to 0 ms off A′) |
+  | ragdoll-pile | +0.01 to +0.06 ms (+0.5–4%) | within ±0.012 ms |
+
+  The criterion runs one step in 8. A longer watch interval would cut this further; 8 was not tuned.
+- **p99 and worst step.** p99 is within the A′/A spread on every scene but compounds in the first session: +11.1%
+  median, against A′/A up to +4.4%. In the `split` session, compounds' p99 was B 5.06–5.15 ms against A′ 5.05–6.00
+  ms. The worst single step is host spikes on every World, A included (A′/A from −75% to +1,087%), so it decides
+  nothing either way.
+- **Control rerun** at the end of the sessions, on the six scenes that were over before this entry: basic +0.6% (band −0.6% to +0.3%); kinematic-meshes +0.7% (band −0.6% to +0.3%); garment-crowd +0.4% (band −0.8% to +0.0%); flag-pole +0.5% (band −0.4% to +0.6%); nedo-sheets +0.6% (band −0.3% to +0.9%); nedo-beams +0.3% (band −0.2% to +0.7%).
+
+*A wake, same dispatch* (`cost mode=wake same=1`, 1,000 steps: B sleeps as the page lets it, and at step 500 every body
+is woken). Worst step of the 60 after the wake, against the worst no-sleep step over the window:
+
+| Scene | asleep before the wake | B worst of the 60 after the wake, ms (runs) | A worst over the window | A' worst | B wake worst / max(A, A') worst |
+|---|---|---|---|---|---|
+| basic | 104, 104, 104, 104, 104 | 12.99, 2.24, 2.04, 11.29, 2.22 | 21.75, 12.03, 13.05, 8.10, 16.82 | 14.85, 13.99, 12.68, 14.56, 14.19 | 0.60, 0.16, 0.16, 0.77, 0.13 |
+| compounds | 1947, 1947, 1947, 1947, 1947 | 5.45, 5.25, 8.34, 5.37, 5.28 | 198.06, 19.93, 249.72, 178.40, 102.20 | 19.83, 198.75, 8.25, 135.94, 10.30 | 0.03, 0.03, 0.03, 0.03, 0.05 |
+| terrain | 97, 97, 97, 97, 97 | 2.64, 2.69, 2.53, 2.50, 2.44 | 7.55, 6.86, 6.77, 8.67, 4.66 | 7.09, 8.22, 538.37, 8.04, 7.76 | 0.35, 0.33, 0.00, 0.29, 0.32 |
+| showcase-scale | 23, 23, 23, 23, 23 | 12.93, 11.18, 4.71, 12.27, 12.75 | 250.13, 12.17, 46.14, 13.71, 68.31 | 12.08, 14.52, 129.68, 17.26, 16.34 | 0.05, 0.77, 0.04, 0.71, 0.19 |
+| showcase-mass-ratio | 4048, 4048, 4048, 4048, 4048 | 11.51, 11.65, 12.89, 11.71, 11.66 | 360.47, 328.42, 407.23, 14.05, 13.77 | 191.75, 12.18, 223.85, 13.32, 13.51 | 0.03, 0.04, 0.03, 0.83, 0.85 |
+| ragdoll-pile | 935, 935, 935, 935, 935 | 2.64, 2.67, 2.49, 2.65, 2.46 | 7.33, 7.18, 2.69, 5.45, 5.58 | 7.23, 19.25, 6.00, 6.03, 6.11 | 0.36, 0.14, 0.42, 0.44, 0.40 |
+| ref Pyramid | 136, 136, 136, 136, 136 | 2.00, 7.04, 2.12, 2.50, 2.17 | 8.57, 7.03, 8.21, 8.07, 2.14 | 2.39, 7.95, 8.57, 8.05, 8.38 | 0.23, 0.89, 0.25, 0.31, 0.26 |
+| ref Stack | 10, 10, 10, 10, 10 | 1.00, 1.08, 1.05, 1.15, 8.80 | 8.26, 8.06, 8.53, 1509.17, 21.39 | 1.51, 8.40, 8.07, 9.58, 11.24 | 0.12, 0.13, 0.12, 0.00, 0.41 |
+| ref Stack Ratio | 0, 0, 0, 0, 0 | 0.97, 8.63, 1.03, 1.19, 1.00 | 8.40, 1.47, 8.11, 9.27, 8.56 | 1.60, 1.48, 271.60, 7.54, 8.79 | 0.12, 5.82, 0.00, 0.13, 0.11 |
+
+- **The wake is never slower than the worst step without sleep.** B's worst over the 60 steps after the wake is
+  0.00–0.89 of max(A, A′) worst on every run. The one exception is a Stack Ratio run (5.8×, with nothing asleep and
+  no wake): its 8.6 ms step is the 8–9 ms host spike every World shows on that scene.
+- **Partly asleep is not free with the same dispatch** (stated, not part of (b)). With some bodies asleep, a step runs
+  every pass. Over the wake window, B/A median is +2.8% on terrain (97 asleep of about 2,000), +7.6% on
+  showcase-scale (23 asleep), and +3.4% on ragdoll-pile. Scenes mostly asleep gain: Pyramid −33%, mass-ratio −76%.
+
+*As shipped* (`cost mode=natural`, no `same`: A and A′ as a World without sleep is made today, indirect). Every scene
+is faster with `'auto'`: B/A median from −6.5% (showcase-scale) to −98.5% (reference Ground), and p99 down too. **Most
+of this is the direct dispatch that a sleep World defaults to, not sleeping.** Reference Ground's one box sleeps, and
+its World, quiescent, skips its steps. nedo-squishy measured −98.8% here, skipping while watching; after change 5 it
+measures −26.7%.
+
+**Behaviour on the final code, changes 1–6** (`scenes same=1`: 1,200 steps, reading every 10; A and A′ without sleep
+given the direct dispatch, B `'auto'`). Then every body B holds asleep is woken and all three go on 300 steps, to show
+whether any was asleep too soon.
+
+- **(a) met.** Nothing threw. Soft Body is not loadable into a World with or without sleep, as before.
+- **(c), where nothing sleeps: bit-identical, now on every such page.** This covers ragdoll-cloth, cloth-pile,
+  jelly-pour, flag-field, tablecloth, rope-field, every NeDO page, and the references Rope, Heavy Rope, Spring, Spring
+  Ratio, Stack Ratio and Bridge. It now includes **flag-pole** (different before this entry, through the topology
+  variants) and **kinematic-meshes**. self-contact differs by under 0.001 mm, as A′ does from A. The body-lifecycle
+  and body-pool example results are identical.
+- **(c), depth, mid-air, movers: met.** Deepest asleep past the margin is 2.000 mm or less on every scene. No body is
+  asleep in mid-air or on a mover. The deepest live contact over the run is B ≤ A on every scene.
+- **(c), heights where bodies sleep** (mean dynamic height B − A; A′ = A except where stated):
+
+  | Scene | Asleep | Mean B − A | Top B − A | Woken after 1,200 steps: moved over 300 more, B (A's same slots) |
+  |---|---|---|---|---|
+  | basic | 104 | −1.5 mm | +0.7 mm | median 0.15 mm, most 18 mm (0.02, 0.16 mm) |
+  | compounds | 1,951 | +4.9 mm | +7.0 mm | median 1.1 mm, 4 over 5 cm (3.6 mm, 4 over 5 cm) |
+  | terrain | 461 | +11.8 mm | +363 mm | median 0.48 mm, 10 over 5 cm (1.4 mm, 25 over 5 cm) |
+  | showcase-scale | 19 | +0.1 mm | −1.0 mm | median 2.0 mm, most 40 mm, 0 over 5 cm (8.0 mm, 6 over 5 cm) |
+  | showcase-mass-ratio | 4,048 | −0.9 mm | −0.7 mm | median 0.19 mm, most 1.8 mm (A′ against A: up to 0.55 mm) |
+  | ragdoll-pile | 1,309 | +1.6 mm | −1.5 mm | median 0.46 mm, 1 over 5 cm, 54 mm (1.5 mm, 0) |
+  | cape-crowd, garment-crowd | 6 each | +0.1 mm | +0.5, +0.4 mm | most 0.39, 0.33 mm |
+  | particle-sheet | 1 | +4.5 mm | +4.5 mm | 2.5 mm |
+  | reference Ground | 1 | +2.8 mm | +2.8 mm | 1.1 mm |
+  | reference Dynamic Friction | 10 | +2.0 mm | +2.4 mm | most 1.0 mm |
+  | reference Static Friction, Pyramid, Stack, Breakable | 11, 136, 10, 16 | −0.6 to +0.3 mm | −2.0 to −0.3 mm | most 0.5 to 1.0 mm |
+
+  - **Terrain and compounds: some sleepers move once woken.** On terrain, 10 of B's 461 sleepers move over 5 cm in
+    the 300 steps after the wake, up to 1.26 m. On compounds, 4 of 1,951 do, up to 125 mm. These bodies were asleep
+    where a wake sets them going again: on a slope, or on a pile whose neighbours wake with them. A's same slots are
+    not settled at step 1,200 and move further (25 over 5 cm, up to 12.9 m; compounds 4, up to 843 mm). So this run
+    cannot separate sleeping too soon from the wake itself. The +363 mm top and +11.8 mm mean on terrain are rolling
+    bodies taking other paths. **Stated, not resolved.**
+  - **particle-sheet, Ground and Dynamic Friction** stop up to 5 mm higher, still in contact. They sink through the
+    margin slowly, under the speed limits, and sleep stops them part way (the previous entry). Woken, they move 1.0
+    to 2.5 mm in 300 steps, going on sinking.
+
+**Retake awaiting the lead's approval.** `tests-gpu/sleep-auto.gpu.test.ts`, "`sleep 'auto'` and
+`enableSdfCollisions`": heights within 5 mm of the control → 10 mm, the old bound kept in a dated comment. With the watch
+the pile falls asleep at step 50 instead of 30, and its control is stepped as long. The controls alone, stepped 30, 40
+and 50 steps before the same SDF and push, end 4 mm apart; `'auto'` ends 5.45 mm from its control. A fallen box would
+be 0.25 m off.
+
+**Interactions.** STE-3690 (dispatch defaults): as shipped, `'auto'` is faster than no sleep through the direct
+dispatch alone; if direct dispatch becomes the default for every World, that difference goes and the same-dispatch
+numbers above are what remains. STE-3760 (`ccd` defaults): not measured together.
+
 ## 2026-12-11 — `sleep: 'auto'` lets no body fall asleep more than 2 mm past the contact margin: every shipped page and reference scene at 2.000 mm or less (from up to 12.3 mm), no bound moved (STE-3332, opt-in, no default changed)
 
 Source: branch `ste-3332-sleep-auto-depth`, stacked on `ste-3332-sleep-auto`. Headless Dawn on the **M4 Max only**;

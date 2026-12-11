@@ -85,7 +85,7 @@ import { itemName, TargetStage3D, type SkinInfluence, type TargetItem, type Targ
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 import { IslandStage3D, ISLAND_NONE } from './islands.ts';
 import { CcdTurnStage3D } from './ccd-turn.ts';
-import { checkSleepParams, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type SleepDirect, type GpuSleepParams } from './sleeping.ts';
+import { checkSleepParams, SLEEP_SWITCH_DELAY, H_AWAKE, H_DROPPED, H_FELL, H_MOVERS, H_NOMINEES, H_PARK_C, H_PARK_M, H_PARK_OVERFLOW, H_RESTORE_OVERFLOW, H_RESTORED, H_RETRIES, H_SKIPPED, H_SLEEPING, H_STORE, H_WOKE, HEADER_WORDS, R_ALLOW, R_COLD, R_FORBID, R_KEEP_MASS, R_PROBE, R_RESET, R_WAKE, S_SLEEPING, SleepStage3D, sleepArrays, type GpuSleep3D, type SleepDirect, type GpuSleepParams, type SleepWatchState } from './sleeping.ts';
 export type { GpuSleep3D, GpuSleepParams } from './sleeping.ts';
 import type { SleepParams } from '../ref/sleep.ts';
 import { checkFrictionCombine, type FrictionCombine } from '../ref/friction-combine.ts';
@@ -500,6 +500,7 @@ const COLOR_SPARE = 3;
  * (STE-3332). Their counts come from the last readback; a large island waking between readbacks would
  * otherwise run its colours on the few workgroups a mostly-asleep step needed (measured: up to twice
  * the indirect step until the next readback; docs/FINDINGS.md 2026-12-04 "A wake between readbacks").
+ * Not for counts from a step the sleep stage watched (GpuSleepParams.watch): nothing was asleep in it.
  */
 const DIRECT_FLOOR = 64;
 const MIN_START_COLORS = 8;
@@ -639,7 +640,7 @@ export interface SolverSnapshotState {
    * next step, [slot, request bits] by slot ascending, and a wake of every island; each left out when empty, so a
    * snapshot saved before them (save refused a non-empty queue then) means an empty queue.
    */
-  sleep: { epoch: number; encoded: number; quiet: number; paramsKey: string; step: number; requests?: [number, number][]; wakeAll?: true } | null;
+  sleep: { epoch: number; encoded: number; quiet: number; paramsKey: string; step: number; requests?: [number, number][]; wakeAll?: true; watch?: SleepWatchState } | null;
 }
 
 /** GpuSolverOptions.clashFallback. */
@@ -1450,6 +1451,8 @@ export class GpuSolver3D {
   private damping = false;
   /** The topology kernels without the bending variant (enableBending rewrites them). */
   private topologyBase = '';
+  /** With GpuSleepParams.watch: the topology without sleep's variants, run while watching (TopologyStage alternate). */
+  private topologyPlain = '';
   /** GpuSolverOptions.joints, checked; null: the default modules. */
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.deepContacts, checked; null: the default modules. */
@@ -1630,8 +1633,12 @@ export class GpuSolver3D {
   private readonly directDual: boolean;
   /** The fewest workgroups a direct primal colour or the direct dual launches: DIRECT_FLOOR with sleep, else 1. */
   private readonly directFloor: number;
-  /** The epoch, colour cap and lanes rule the last encoded step ran with (readCounters takes them). */
-  private stepDirect = { epoch: -1, cap: 0, lanes: '', frozen: false };
+  /**
+   * The epoch, colour cap and lanes rule the last encoded step ran with (readCounters takes them). `watching`: the
+   * step ran with the sleep stage watching (GpuSleepParams.watch), so nothing was asleep in it and its counts need no
+   * DIRECT_FLOOR (STE-3332).
+   */
+  private stepDirect = { epoch: -1, cap: 0, lanes: '', frozen: false, watching: false };
   /** The colour sizes from the last valid readback, as workgroups (k * MAX_COLORS + colour), with what they are valid for. */
   private directSizes: { epoch: number; cap: number; lanes: string; workgroups: Uint32Array; forced?: boolean } | null = null;
   /** Whether a rigid slot holds a body with mass (D2), refreshed when radiiDirty says bodies changed. */
@@ -1789,6 +1796,8 @@ export class GpuSolver3D {
   private droppedSleep: SleepStage3D | null = null;
   /** With sleep, the topology counts a body not yet coloured apart and keeps a sleeping body's colour (makeTopologyWGSL uncolouredApart and keepColours, STE-3738). */
   private readonly uncolouredApart: boolean;
+  /** GpuSleepParams.watch is set: the topology also compiles without sleep's variants, run while watching (STE-3332). */
+  private readonly watchTopology: boolean;
   /** Host changes since the solver was made that sleeping must see (wakes, writes, structure, targets). */
   private sleepEpoch = 0;
   /** The epoch and parameters of the last encoded step, and steps skipped while quiescent. */
@@ -1964,6 +1973,7 @@ export class GpuSolver3D {
     if (options.sleepYields !== undefined && typeof options.sleepYields !== 'boolean') throw new TypeError(`GpuSolver3D: sleepYields is true or false, not ${String(options.sleepYields)}`);
     this.sleepYields = sleep !== null && options.sleepYields === true;
     this.uncolouredApart = sleep !== null;
+    this.watchTopology = !!sleep?.watch;
     if (sleep) {
       if (options.fixed) throw new Error('GpuSolver3D: sleep is refused with fixed storage (it budgets no sleep state, and its colours are the host\'s)');
       if (options.shaders !== undefined) throw new Error('GpuSolver3D: sleep needs the built-in shaders (a custom module may not treat a sleeping body as fixed)');
@@ -2199,6 +2209,13 @@ ${particleArgs}    ` }),
       code: this.topologyCode(this.bending, this.aero, this.tet),
       extra: ['read-only-storage'],
     });
+    // GpuSleepParams.watch (STE-3332): while watching nothing is asleep, so the topology runs without sleep's
+    // variants, as a World without sleep's does (they cost flag-pole 6-11% a step with nothing asleep, and change
+    // its colouring); the variants run from the first step that may put a body to sleep
+    if (this.watchTopology && this.uncolouredApart) {
+      this.topologyPlain = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, false, false, this.rotatingCompaction);
+      this.topology.compileAlternate(this.topologyCode(this.bending, this.aero, this.tet, this.topologyPlain));
+    }
     // Rigid-only solvers (no distance element) compile exactly the modules they did before D1-4
     const builtIn = this.distance === 'none' && !this.hinge && !this.swingTwist ? (this.sensorProof ? sensorProofSolveWGSL : solveBodyAuxWGSL) : solveWGSLFor(this.distance, this.hinge, this.sensorProof, this.swingTwist);
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
@@ -3531,12 +3548,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.sleepStage && !this.sleepYields) throw new Error('GpuSolver3D: bending elements are refused with sleep (its kernels read two endpoints a joint)');
     // Every text first (a rewrite that misses throws before anything changes)
     const topology = this.topologyCode(true, this.aero, this.tet);
+    const plain = this.topologyPlain ? this.topologyCode(true, this.aero, this.tet, this.topologyPlain) : undefined;
     // With the option absent the modules turn compensated here too (no other work: between steps every lo
     // field still holds the f32 solver's inertial target, which the variant reads as lo = 0)
     const precision = this.precisionFor(true);
     const solve = this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true, precision);
     this.solve.recompile(solve, this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, this.aero, this.damping, precision);
-    this.topology.recompile(topology);
+    this.topology.recompile(topology, plain);
     this.precision = precision;
     this.bending = true;
     this.storage.jointArity = 4;
@@ -3549,9 +3567,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   /** The topology kernels: the default, or the four-endpoint (bending) variant, with the aero records' three endpoints, the tet records' four and a mesh contact's four. */
-  private topologyCode(bending: boolean, aero: boolean, tet: boolean): string {
-    if (!bending) return this.topologyBase;
-    const four = bendTopologyWGSL(this.topologyBase);
+  private topologyCode(bending: boolean, aero: boolean, tet: boolean, base = this.topologyBase): string {
+    if (!bending) return base;
+    const four = bendTopologyWGSL(base);
     const aired = aero ? aeroTopologyWGSL(four) : four;
     const tetted = tet ? tetTopologyWGSL(aired) : aired;
     return this.meshCode ? meshTopologyWGSL(tetted) : tetted;
@@ -3567,8 +3585,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.aero) return;
     this.enableBending();
     const topology = this.topologyCode(true, true, this.tet);
+    const plain = this.topologyPlain ? this.topologyCode(true, true, this.tet, this.topologyPlain) : undefined;
     this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true), this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, true);
-    this.topology.recompile(topology);
+    this.topology.recompile(topology, plain);
     this.aero = true;
   }
 
@@ -3585,9 +3604,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     this.enableBending();
     const topology = this.topologyCode(true, this.aero, true);
+    const plain = this.topologyPlain ? this.topologyCode(true, this.aero, true, this.topologyPlain) : undefined;
     const tetDamping = this.tetDamping || damped;
     this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true), this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, this.aero, this.damping, this.precision, true, tetDamping);
-    this.topology.recompile(topology);
+    this.topology.recompile(topology, plain);
     this.tet = true;
     this.tetDamping = tetDamping;
   }
@@ -3860,9 +3880,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       this.meshCode = true;
       try {
         const topology = this.topologyCode(true, this.aero, this.tet);
+        const plain = this.topologyPlain ? this.topologyCode(true, this.aero, this.tet, this.topologyPlain) : undefined;
         const solve = this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit, true);
         this.solve.recompile(solve, this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, true, this.aero, this.damping, this.precision, this.tet, this.tetDamping, true);
-        this.topology.recompile(topology);
+        this.topology.recompile(topology, plain);
       } catch (error) {
         this.meshCode = false;
         throw error;
@@ -4791,8 +4812,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
   private sleepRequest(slot: number, bits: number): void {
     if (!this.sleepStage) return;
-    this.sleepStage.request(slot, bits);
     this.sleepEpoch++;
+    // Watching (GpuSleepParams.watch, STE-3332: no body asleep, and none falls asleep before a step that runs every
+    // pass, whose end probes the movers itself): what only a sleeping body or a test against one needs is moot, so a
+    // fixed body moved every step queues nothing (it had made every step write requests and run the criterion)
+    if (this.sleepStage.mode === 'watch' && this.sleepStage.watch) {
+      bits &= ~(R_PROBE | R_COLD | R_KEEP_MASS);
+      if (!this.bodies[slot]?.dynamic) bits &= ~R_WAKE;
+      if (!bits) return;
+    }
+    this.sleepStage.request(slot, bits);
   }
 
   /** R_FORBID for a slot the user or a target keeps awake (a reset clears the GPU's flag; this sets it again). */
@@ -4907,7 +4936,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const stage = this.sleepStage;
     if (!stage) throw new Error('GpuSolver3D.readSleep: made without sleep (GpuSolverOptions.sleep)');
     const step = this.sleepStep;
+    const issued = this.stepCount;
     const epoch = this.encodedEpoch;
+    // (GpuSleepParams.watch: a watch step probes no movers, so a fixed body moved by a target is not seen: never quiescent)
+    const probed = stage.probed;
     const slots = this.blockSlots;
     const o = sleepArrays(this.bodyCapacity);
     const words = new Uint32Array(await this.read(stage.sleepBuffer, (options.states ? o.state + slots : HEADER_WORDS) * 4));
@@ -4929,8 +4961,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       skipped: words[H_SKIPPED],
     };
     if (options.states) out.states = words.slice(o.state, o.state + slots);
+    if (stage.watch) {
+      out.nominees = words[H_NOMINEES];
+      // (A switch from SLEEP_SWITCH_DELAY steps after the readback was issued: a step fixed by the frame loop, not by when it lands)
+      if (!this.destroyed) stage.observe(words, step, Math.max(this.stepCount + 1, issued + SLEEP_SWITCH_DELAY));
+    }
     this.sleepingAtLastRead = out.sleeping;
-    if (step > 0 && out.awake === 0 && out.movers === 0 && out.woke === 0 && epoch === this.sleepEpoch && !stage.pending) this.quietEpoch = epoch;
+    if (probed && step > 0 && out.awake === 0 && out.movers === 0 && out.woke === 0 && epoch === this.sleepEpoch && !stage.pending) this.quietEpoch = epoch;
     // The store holds what is parked plus a whole step's manifolds and contacts (all of them can
     // fall asleep at once): grow it when it does not (as adapt grows contact storage)
     const needM = out.parkedManifolds + this.manifoldCapacity;
@@ -5084,6 +5121,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     this.targetFraction = fraction;
     if (this.sleepStage) {
       if (this.fixedColors) throw new Error('GpuSolver3D.step: fixed colours are refused with sleep (they would colour sleeping bodies)');
+      // GpuSleepParams.watch: a mode switch a readback decided, from its step
+      this.sleepStage.advance(this.stepCount + 1);
       // A solver parameter changed (gravity, dt, iterations, ...): every island wakes (the thresholds are not solver parameters)
       const key = JSON.stringify(this.params);
       if (key !== this.sleepParamsKey) {
@@ -5207,6 +5246,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
     // Adjacency
     beginPhase();
+    // (GpuSleepParams.watch: the topology without sleep's variants while watching, or once the stage is dropped)
+    this.topology.useAlternate = !this.sleepStage || this.sleepStage.mode === 'watch';
     this.topology.encodeAdjacency(pass, cur, J, B);
 
     // Colouring
@@ -5228,6 +5269,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     input.liveWorldAnchors = liveWorldAnchors;
     input.direct = this.directPrimal ? this.directWorkgroups() : null;
     this.stepDirect.frozen = frozen !== null;
+    this.stepDirect.watching = !!this.sleepStage?.watch && this.sleepStage.mode === 'watch';
     input.exact = false;
     input.blocks = null;
     if (frozen?.exact) {
@@ -5249,8 +5291,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     // Sleep: the criterion over this step's constraints and velocities, then what falls asleep parks
     if (this.sleepStage) {
-      this.sleepStage.encodeEnd(pass, cur, B, sleepDirect);
-      this.sleepStep = this.stepCount;
+      // (With GpuSleepParams.watch, not every step runs them: readSleep reads the last that did)
+      if (this.sleepStage.encodeEnd(pass, cur, B, sleepDirect, p.dt)) this.sleepStep = this.stepCount;
       this.encodedEpoch = this.sleepEpoch;
     }
     pass.end();
@@ -5339,7 +5381,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         contacts: s.contactCapacity, pairs: s.pairCapacity, manifolds: s.manifoldCapacity,
         parkedManifolds: this.sleepStage?.parkedManifolds ?? 0, parkedContacts: this.sleepStage?.parkedContacts ?? 0, staging: this.storage.stagingCapacity,
       },
-      sleep: this.sleepStage ? { epoch: this.sleepEpoch, encoded: this.encodedEpoch, quiet: this.quietEpoch, paramsKey: this.sleepParamsKey, step: this.sleepStep, ...this.sleepQueueState() } : null,
+      sleep: this.sleepStage ? { epoch: this.sleepEpoch, encoded: this.encodedEpoch, quiet: this.quietEpoch, paramsKey: this.sleepParamsKey, step: this.sleepStep, ...this.sleepQueueState(), ...(this.sleepStage.watch ? { watch: this.sleepStage.watchState } : {}) } : null,
     };
   }
 
@@ -5358,6 +5400,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (!sleep) return null;
     const requests = sleep.requests, wakeAll = sleep.wakeAll;
     if (wakeAll !== undefined && wakeAll !== true) return `its sleep queue's wakeAll is ${JSON.stringify(wakeAll)}, not true or absent`;
+    // GpuSleepParams.watch (STE-3332): the mode, its first step, the steps since the end passes ran
+    const watch = sleep.watch as Record<string, unknown> | undefined;
+    const validNext = (x: unknown): boolean => typeof x === 'object' && x !== null && ['watch', 'full', 'drain'].includes((x as Record<string, unknown>).mode as string) && Number.isInteger((x as Record<string, unknown>).from) && ((x as Record<string, unknown>).from as number) >= 0;
+    if (watch !== undefined && (typeof watch !== 'object' || watch === null || !['watch', 'full', 'drain'].includes(watch.mode as string) || !Number.isInteger(watch.from) || (watch.from as number) < 0 || !Number.isInteger(watch.since) || (watch.since as number) < 0 || (watch.begin !== undefined && watch.begin !== true) || (watch.next !== undefined && !validNext(watch.next)))) return `its sleep watch state is malformed (${JSON.stringify(watch)})`;
     if (requests === undefined) return null;
     if (!Array.isArray(requests) || requests.length === 0) return 'its sleep queue\'s requests are malformed (absent when empty)';
     const known = R_WAKE | R_KEEP_MASS | R_COLD | R_PROBE | R_ALLOW | R_FORBID | R_RESET;
@@ -5535,6 +5581,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       this.sleepStep = state.sleep.step;
       // The queue the saved World's next step would have applied, in place of this one's (STE-3759)
       this.sleepStage?.restoreQueue(state.sleep.requests ?? [], state.sleep.wakeAll === true);
+      // GpuSleepParams.watch: the saved World's mode (a snapshot without one, every pass: always correct)
+      if (this.sleepStage?.watch) this.sleepStage.watchState = state.sleep.watch ?? { mode: 'full', from: 0, since: 0 };
     }
     this.directEpoch++;
     // (greedyColors: the restored colouring is the saved run's own; the host does not colour over it)
@@ -5561,11 +5609,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   async readCounters(): Promise<GpuCounters3D> {
+    const floor = this.stepDirect.watching ? 1 : this.directFloor;
     const c = this.directPrimal ? await this.readCountersAndSizes() : new Uint32Array(await this.read(this.storage.counterBuffer, COUNTER_WORDS * 4));
     if (this.directDual) {
       this.forcedGated = null;
       const constraints = this.jointCount + Math.min(c[C_MANIFOLDS], this.manifoldCapacity) * this.directHeadroom;
-      this.dualWorkgroups = Math.min(this.device.limits.maxComputeWorkgroupsPerDimension, Math.max(this.directFloor, Math.ceil(constraints / WORKGROUP_SIZE)));
+      this.dualWorkgroups = Math.min(this.device.limits.maxComputeWorkgroupsPerDimension, Math.max(floor, Math.ceil(constraints / WORKGROUP_SIZE)));
     }
     const counters: GpuCounters3D = { tailBodies: c[C_TAIL_BODIES], pairs: c[C_PAIRS], contacts: c[C_CONTACTS], manifolds: c[C_MANIFOLDS], overflow: c[C_OVERFLOW], clashes: c[C_CLASHES], colors: c[C_NUM_COLORS] };
     if (this.guard) {
@@ -5847,7 +5896,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       return c;
     }
     const limit = this.device.limits.maxComputeWorkgroupsPerDimension;
-    const floor = this.directFloor;
+    // Counts from a step with nothing asleep (watching) undercount no wake: no floor, as without sleep
+    const floor = step.watching ? 1 : this.directFloor;
     const workgroups = new Uint32Array(2 * MAX_COLORS);
     for (let k = 0; k < kinds; k++) {
       const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
