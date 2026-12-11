@@ -25,6 +25,7 @@ import { targetsWGSL } from '../src/avbd3d/gpu/wgsl-targets.ts';
 import { deviceCapabilities, worldCapabilities } from '../src/lib/capabilities.ts';
 import * as lib from '../src/lib/index.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -164,24 +165,24 @@ const REWIND_FINGERPRINTS: Record<string, [string, number]> = {
 test('a World without particles or targets makes, writes, compiles and dispatches what origin/main did', async () => {
   for (const [name, storage] of [['adaptive', {}], ['fixed', { storage: FIXED }]] as const) {
     // Without the overflow guard: origin/main's log exactly
-    const off = { ...storage, contactOverflowGuard: false, ...OPT_OUT };
+    const off = { ...storage, contactOverflowGuard: false, ...OPT_OUT, ...INDIRECT };
     const log = await rigidWorld(off);
     assert.deepEqual(await rigidWorld(off), log, `${name}: deterministic`);
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS[name], name);
     assert.deepEqual(await rigidWorld({ ...off, maxParticles: 0, maxTargets: 0 }), log, `${name}: maxParticles and maxTargets 0 are their absence`);
     // The guard holding (the default before 2026-12-04): the same, with the guard
-    const guarded = await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD });
-    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD }), guarded, `${name}, guarded: deterministic`);
+    const guarded = await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD, ...INDIRECT });
+    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD, ...INDIRECT }), guarded, `${name}, guarded: deterministic`);
     assert.deepEqual([sha(guarded.join('\n')), guarded.length], GUARDED_FINGERPRINTS[name], `${name}, guarded`);
-    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD, maxParticles: 0, maxTargets: 0 }), guarded, `${name}, guarded: maxParticles and maxTargets 0 are their absence`);
+    assert.deepEqual(await rigidWorld({ ...storage, ...OPT_OUT, ...HOLD, ...INDIRECT, maxParticles: 0, maxTargets: 0 }), guarded, `${name}, guarded: maxParticles and maxTargets 0 are their absence`);
     // The same, with the update guard too
-    const held = await rigidWorld({ ...storage, ...HOLD });
+    const held = await rigidWorld({ ...storage, ...HOLD, ...INDIRECT });
     assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS[name], `${name}, hold`);
     // The default World: the same, with the guard rewinding
-    const plain = await rigidWorld(storage);
-    assert.deepEqual(await rigidWorld(storage), plain, `${name}, default: deterministic`);
+    const plain = await rigidWorld({ ...storage, ...INDIRECT });
+    assert.deepEqual(await rigidWorld({ ...storage, ...INDIRECT }), plain, `${name}, default: deterministic`);
     assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS[name], `${name}, default`);
-    assert.deepEqual(await rigidWorld({ ...storage, maxParticles: 0, maxTargets: 0 }), plain, `${name}, default: maxParticles and maxTargets 0 are their absence`);
+    assert.deepEqual(await rigidWorld({ ...storage, maxParticles: 0, maxTargets: 0, ...INDIRECT }), plain, `${name}, default: maxParticles and maxTargets 0 are their absence`);
   }
 });
 
@@ -363,22 +364,22 @@ async function particleWorld(contactOverflowGuard?: boolean, extra: Partial<Worl
 
 test('a World with particles and targets but no pins makes, writes and dispatches what origin/main (46a00a8) did, apart from the targets module text', async () => {
   // Without the overflow guard: origin/main's log exactly
-  const log = await particleWorld(false, OPT_OUT);
-  assert.deepEqual(await particleWorld(false, OPT_OUT), log, 'deterministic');
+  const log = await particleWorld(false, { ...OPT_OUT, ...INDIRECT });
+  assert.deepEqual(await particleWorld(false, { ...OPT_OUT, ...INDIRECT }), log, 'deterministic');
   assert.equal(log.filter((l) => l === 'module <targets>').length, 1);
   // Taken on origin/main at 46a00a8 with the same scenario
   assert.deepEqual([sha(log.join('\n')), log.length], ['a851bc9aad0818fa78ba082521f8ff915645ac8e1680bee057010184f7ce2769', 7248]); // until 2026-12-08 (STE-3773, moving support default): 389fa04dd725262b06eb22bfa67c2e01fdf99f6b1322fc5b401f54cfb33c426e, 7244 // until 2026-12-08 (STE-3768, pending colour search): 01eeb592a8a9067830629bdc0bb8cf3e97eda6ccf913cfe0856070c5b4b905d3 // until 2026-12-06 (STE-3768, adjacency sort): 14ac37f6dfb17bbea795e84a867e552c85d07979cabc204fe146fbf00dc435fa
   // 2026-12-03, STE-3695: the default World's log now includes the contact overflow guard; without
   // it (above) it still equals the origin/main baseline. Recorded on the STE-3695 branch.
-  const guarded = await particleWorld(undefined, { ...OPT_OUT, ...HOLD });
-  assert.deepEqual(await particleWorld(undefined, { ...OPT_OUT, ...HOLD }), guarded, 'guarded: deterministic');
+  const guarded = await particleWorld(undefined, { ...OPT_OUT, ...HOLD, ...INDIRECT });
+  assert.deepEqual(await particleWorld(undefined, { ...OPT_OUT, ...HOLD, ...INDIRECT }), guarded, 'guarded: deterministic');
   assert.deepEqual([sha(guarded.join('\n')), guarded.length], ['59414651115f8adf886cbee5c381cad7d810f69a681c557d91f512a45f226f82', 7403]); // until 2026-12-08 (STE-3773, moving support default): 990f90eb4834a2493c5201be50292ea6cd8bc0062202a44b2f5d9218e75e9f12, 7399 // until 2026-12-08 (STE-3768, pending colour search): 7fdeda0357b92e8afa66be6e6437c81a3961ea9c05f70d66a834bed4a6a63012 // until 2026-12-06 (STE-3768, adjacency sort): e12e28d57b97a1dc0eff23f99d58280462215f0d3e49cfbbff00d6a8eb4448c9
   // With the update guard too (DEFAULT_FINGERPRINTS above), under the rewinding guard's opt-out
-  const held = await particleWorld(undefined, HOLD);
+  const held = await particleWorld(undefined, { ...HOLD, ...INDIRECT });
   assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS.particles);
   // The default World (REWIND_FINGERPRINTS above): the same, with the guard rewinding
-  const plain = await particleWorld();
-  assert.deepEqual(await particleWorld(), plain, 'default: deterministic');
+  const plain = await particleWorld(undefined, INDIRECT);
+  assert.deepEqual(await particleWorld(undefined, INDIRECT), plain, 'default: deterministic');
   assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS.particles);
 });
 
@@ -668,36 +669,41 @@ test('STE-3690: dispatch options off are their absence; directPrimal before a re
   // to IA_PCOLOR + 192 (399)
   const counters = (l: string[], words: number) => l.map((x) => (x === `buf undefined ${4 * (16 + words)} 9` ? 'buf undefined 64 9' : x));
   for (const storage of [{}, { storage: FIXED }]) {
-    const log = await rigidWorld(storage);
-    for (const dispatch of [{}, { directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await rigidWorld({ ...storage, dispatch }), log);
+    // Without directPrimal (the default until 2026-12-11; explicit since)
+    const log = await rigidWorld({ ...storage, ...INDIRECT });
+    for (const dispatch of [{ directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await rigidWorld({ ...storage, dispatch }), log);
     // A rigid World: skipRigidPrimal changes nothing
-    assert.deepEqual(await rigidWorld({ ...storage, dispatch: { skipRigidPrimal: true } }), log);
-    const on = await rigidWorld({ ...storage, dispatch: { directPrimal: true } });
+    assert.deepEqual(await rigidWorld({ ...storage, dispatch: { directPrimal: false, skipRigidPrimal: true } }), log);
+    const on = await rigidWorld({ ...storage, dispatch: { directPrimal: true, directDual: false } });
     assert.equal(on.filter(direct).length, 2, 'one direct module and pipeline');
     assert.deepEqual(counters(on.filter((l) => !direct(l)), 204 - 12), log);
+    assert.deepEqual(await rigidWorld({ ...storage, dispatch: { directDual: false } }), on, 'directPrimal is the default (2026-12-11)');
   }
-  const log = await particleWorld();
-  for (const dispatch of [{}, { directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await particleWorld(undefined, { dispatch }), log);
-  const on = await particleWorld(undefined, { dispatch: { directPrimal: true } });
+  const log = await particleWorld(undefined, INDIRECT);
+  for (const dispatch of [{ directPrimal: false, skipRigidPrimal: false }]) assert.deepEqual(await particleWorld(undefined, { dispatch }), log);
+  const on = await particleWorld(undefined, { dispatch: { directPrimal: true, directDual: false, skipRigidPrimal: false } });
   assert.equal(on.filter(direct).length, 4, 'direct modules and pipelines for the rigid and particle primal');
   assert.deepEqual(counters(on.filter((l) => !direct(l)), 399 - 12), log);
+  assert.deepEqual(await particleWorld(undefined, { dispatch: { directDual: false, skipRigidPrimal: false } }), on, 'directPrimal is the default (2026-12-11)');
 });
 
-test('STE-3690: dispatch.directDual (2026-12-04, opt-in without sleep): false is its absence, ignored without directPrimal, and on adds only the direct dual module and pipeline before a readback', async () => {
+test('STE-3690: dispatch.directDual (2026-12-04; default since 2026-12-11): ignored without directPrimal, on by default, and on adds only the direct dual module and pipeline before a readback', async () => {
   const dual = (l: string) => (l.startsWith('module ') && /fn dualDirect\(/.test(l)) || /^pipeline dualDirect /.test(l);
-  const log = await rigidWorld({});
-  assert.deepEqual(await rigidWorld({ dispatch: { directDual: true } }), log);
-  const direct = await rigidWorld({ dispatch: { directPrimal: true } });
-  assert.deepEqual(await rigidWorld({ dispatch: { directPrimal: true, directDual: false } }), direct);
+  const log = await rigidWorld(INDIRECT);
+  assert.deepEqual(await rigidWorld({ dispatch: { directPrimal: false, directDual: true } }), log);
+  const direct = await rigidWorld({ dispatch: { directPrimal: true, directDual: false } });
   const on = await rigidWorld({ dispatch: { directPrimal: true, directDual: true } });
+  for (const dispatch of [undefined, { directPrimal: true }]) assert.deepEqual(await rigidWorld(dispatch ? { dispatch } : {}), on, 'the direct dual is the default (2026-12-11)');
   assert.equal(on.filter(dual).length, 2, 'one direct dual module and pipeline');
   assert.deepEqual(on.filter((l) => !dual(l)), direct);
   await assert.rejects(World.create({ device: fakeDevice().device, maxBodies: 8, dispatch: { directDual: 1 } as Any }), /World.create: dispatch.directDual must be boolean/);
 });
 
 test('STE-3690: skipRigidPrimal in a World whose rigid bodies are all fixed encodes no rigid primal, and nothing else changes', async () => {
-  const log = await particleWorld();
-  const skip = await particleWorld(undefined, { dispatch: { skipRigidPrimal: true } });
+  const log = await particleWorld(undefined, INDIRECT);
+  const skip = await particleWorld(undefined, { dispatch: { directPrimal: false, skipRigidPrimal: true } });
+  // The default since 2026-12-11
+  assert.ok(!(await particleWorld()).includes('pipe primal'), 'the default World encodes no rigid primal here');
   assert.ok(log.includes('pipe primal'), 'the default encodes the rigid primal');
   assert.ok(!skip.includes('pipe primal') && skip.includes('pipe primalParticles'));
   // Buffers, writes, modules, pipelines and groups made are the same; only the pass commands differ

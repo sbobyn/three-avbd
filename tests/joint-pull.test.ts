@@ -23,6 +23,7 @@ import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { BIG } from '../src/core/gpu-layout.ts';
 import { type JointOptions, World } from '../src/lib/world.ts';
 import { validateSceneSpec, type JointSpec3D } from '../src/scene/spec.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -76,7 +77,8 @@ const PULL = 'let pull = k.rA.w;';
 /** Two cubes of side `side` (one fixed) joined face to face with `options`, stepped twice; the device's log and joint writes. */
 async function pair(side: number, options: JointOptions | null, later: JointOptions | null = null) {
   const f = fakeDevice();
-  const world = await World.create({ device: f.device, maxBodies: 8 });
+  // INDIRECT: the pre-2026-12-11 dispatch encoding (STE-3690: the direct primal variant would add a pulled module)
+  const world = await World.create({ device: f.device, maxBodies: 8, ...INDIRECT });
   const size: [number, number, number] = [side, side, side];
   const a = world.addBox({ size, position: [0, 0, 0], fixed: true })!;
   const b = world.addBox({ size, position: [side, 0, 0] })!;

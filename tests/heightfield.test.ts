@@ -22,6 +22,7 @@ import { GEOMETRY_KIND, HEIGHTFIELD_FLAG_F32, HEIGHTFIELD_HEADER, heightfieldRec
 import { cookTriangleMesh, meshBoxCandidates, triangleBounds } from '../src/queries/mesh-cook.ts';
 import { heightfieldQueryMesh, heightfieldTriangleFlags, heightfieldTriangles, prepareHeightfield, type Heightfield } from '../src/queries/heightfield.ts';
 import { gridMesh, random } from './helpers/meshes.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -310,13 +311,13 @@ const REWIND_MESH_FINGERPRINTS: Record<number, [string, number]> = {
 
 test('a World with static meshes and no heightfield makes, writes, compiles and dispatches what origin/main did (case 11)', async () => {
   for (const storage of [8, 9]) {
-    const { log } = await meshWorld(storage, { ...OPT_OUT, ...HOLD });
-    assert.deepEqual((await meshWorld(storage, { ...OPT_OUT, ...HOLD })).log, log, 'deterministic');
+    const { log } = await meshWorld(storage, { ...OPT_OUT, ...HOLD, ...INDIRECT });
+    assert.deepEqual((await meshWorld(storage, { ...OPT_OUT, ...HOLD, ...INDIRECT })).log, log, 'deterministic');
     assert.deepEqual([sha(log.join('\n')), log.length], MAIN_MESH_FINGERPRINTS[storage], `${storage} storage buffers`);
-    const held = (await meshWorld(storage, HOLD)).log;
+    const held = (await meshWorld(storage, { ...HOLD, ...INDIRECT })).log;
     assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_MESH_FINGERPRINTS[storage], `${storage} storage buffers, hold`);
-    const plain = (await meshWorld(storage)).log;
-    assert.deepEqual((await meshWorld(storage)).log, plain, 'default: deterministic');
+    const plain = (await meshWorld(storage, INDIRECT)).log;
+    assert.deepEqual((await meshWorld(storage, INDIRECT)).log, plain, 'default: deterministic');
     assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_MESH_FINGERPRINTS[storage], `${storage} storage buffers, default`);
   }
 });

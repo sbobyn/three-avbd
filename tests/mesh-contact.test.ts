@@ -18,6 +18,7 @@ import * as THREE from 'three/webgpu';
 import { MESH_CANDIDATES_WGSL, meshCandidatesWGSL, meshContactsWGSL, meshParticlesWGSL, meshSolveWGSL, meshTopologyWGSL } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -97,10 +98,10 @@ const REWIND = '2eb1356bc209470d3a97331280483db3218c1b4b3106b9ac93b2771d51593669
 const MESH_MARKS = ['addMeshContact', 'dualMesh', 'meshCandidates', 'meshContacts', 'MESH_BIT'];
 
 test('addCloth without selfContact makes, writes, compiles and dispatches what origin/main did, and no module holds mesh contact', async () => {
-  const opt = await scenario({}, { ...OPT_OUT, ...HOLD });
+  const opt = await scenario({}, { ...OPT_OUT, ...HOLD, ...INDIRECT });
   assert.equal(sha(opt.log), MAIN);
-  assert.equal(sha((await scenario({}, HOLD)).log), DEFAULT);
-  const plain = await scenario({});
+  assert.equal(sha((await scenario({}, { ...HOLD, ...INDIRECT })).log), DEFAULT);
+  const plain = await scenario({}, INDIRECT);
   assert.equal(sha(plain.log), REWIND);
   for (const m of [...modules(opt.log), ...modules(plain.log)]) for (const mark of MESH_MARKS) assert.ok(!m.includes(mark), `a default module holds ${mark}`);
   assert.equal(plain.state.meshCode, false);

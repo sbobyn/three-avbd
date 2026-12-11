@@ -24,6 +24,7 @@ import { makeParticleSolveWGSL } from '../src/avbd3d/gpu/wgsl-particles.ts';
 import { solveBodyAuxWGSL, solveWGSLFor } from '../src/avbd3d/gpu/wgsl-solve.ts';
 import { stabilityParticlesWGSL, stabilityWGSL } from '../src/avbd3d/gpu/wgsl-stability.ts';
 import { limitParticlesWGSL, limitSolveWGSL } from '../src/avbd3d/gpu/wgsl-strain-limit.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -206,9 +207,9 @@ const REWIND = {
 
 test('without a strain limit, Worlds and solvers with distance elements make, write, compile and dispatch what origin/main did', async () => {
   const fingerprints = async (o: object, guard: object = {}) => ({
-    worldAdaptive: sha((await worldScenario({ ...o, ...guard })).join('\n')),
-    worldHinge: sha((await worldScenario({ joints: { alpha: 0.95 }, ...o, ...guard }, {}, true)).join('\n')),
-    worldDirect: sha((await worldScenario({ dispatch: { directPrimal: true, skipRigidPrimal: true }, ...o, ...guard })).join('\n')),
+    worldAdaptive: sha((await worldScenario({ ...INDIRECT, ...o, ...guard })).join('\n')),
+    worldHinge: sha((await worldScenario({ joints: { alpha: 0.95 }, ...INDIRECT, ...o, ...guard }, {}, true)).join('\n')),
+    worldDirect: sha((await worldScenario({ dispatch: { directPrimal: true, directDual: false, skipRigidPrimal: true }, ...o, ...guard })).join('\n')),
     solverParticles: sha(solverScenario(false, o).join('\n')),
     solverRigid: sha(solverScenario(true, o).join('\n')),
   });
@@ -222,12 +223,12 @@ test('without a strain limit, Worlds and solvers with distance elements make, wr
 });
 
 test('strainLimit 0 is the option\'s absence: the same fingerprints as origin/main', async () => {
-  assert.equal(sha((await worldScenario({ ...OPT_OUT, ...HOLD }, { strainLimit: 0 })).join('\n')), MAIN.worldAdaptive);
-  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...OPT_OUT, ...HOLD }, { strainLimit: 0 }, true)).join('\n')), MAIN.worldHinge);
-  assert.equal(sha((await worldScenario(HOLD, { strainLimit: 0 })).join('\n')), DEFAULT.worldAdaptive);
-  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...HOLD }, { strainLimit: 0 }, true)).join('\n')), DEFAULT.worldHinge);
-  assert.equal(sha((await worldScenario({}, { strainLimit: 0 })).join('\n')), REWIND.worldAdaptive);
-  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 } }, { strainLimit: 0 }, true)).join('\n')), REWIND.worldHinge);
+  assert.equal(sha((await worldScenario({ ...OPT_OUT, ...HOLD, ...INDIRECT }, { strainLimit: 0 })).join('\n')), MAIN.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...OPT_OUT, ...HOLD, ...INDIRECT }, { strainLimit: 0 }, true)).join('\n')), MAIN.worldHinge);
+  assert.equal(sha((await worldScenario({ ...HOLD, ...INDIRECT }, { strainLimit: 0 })).join('\n')), DEFAULT.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...HOLD, ...INDIRECT }, { strainLimit: 0 }, true)).join('\n')), DEFAULT.worldHinge);
+  assert.equal(sha((await worldScenario(INDIRECT, { strainLimit: 0 })).join('\n')), REWIND.worldAdaptive);
+  assert.equal(sha((await worldScenario({ joints: { alpha: 0.95 }, ...INDIRECT }, { strainLimit: 0 }, true)).join('\n')), REWIND.worldHinge);
 });
 
 test('the strain limit is a variant: the default modules hold none of it; the rewrites apply once to every distance module', () => {
@@ -260,8 +261,9 @@ test('the strain limit is a variant: the default modules hold none of it; the re
 /** A World with an unlimited sheet, stepped; then a limited element added, stepped; then a hinge and another limited element, stepped. */
 async function firstUse(extra: Partial<WorldOptions>) {
   const f = fakeDevice();
-  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
-  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, maxParticles: 64, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768); INDIRECT the
+  // pre-2026-12-11 dispatch encoding (STE-3690; `extra.dispatch` asks for the direct variants)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, maxParticles: 64, ...INDIRECT, ...extra });
   const a = world.addBox({ size: [0.2, 0.2, 0.2], position: [0, 1, 0], fixed: true })!;
   const b = world.addBox({ size: [0.2, 0.2, 0.2], position: [0.3, 1, 0] })!;
   const positions: number[] = [];
@@ -283,7 +285,7 @@ async function firstUse(extra: Partial<WorldOptions>) {
 
 test('a World compiles the strain-limit modules only at its first limited element, and keeps them through a hinge', async () => {
   // With OPT_OUT the module texts this test asserted before 2026-12-04 (STE-3702, above); by default their guarded variants
-  for (const optOut of [true, false]) for (const extra of [{}, { dispatch: { directPrimal: true } }, { joints: { alpha: 0.95 } }] as Partial<WorldOptions>[]) {
+  for (const optOut of [true, false]) for (const extra of [{}, { dispatch: { directPrimal: true, directDual: false } }, { joints: { alpha: 0.95 } }] as Partial<WorldOptions>[]) {
     const guard = (code: string) => (optOut ? code : stabilityWGSL(code, { updateGuard: true }));
     const { before, first, after, limited } = await firstUse(optOut ? { ...extra, ...OPT_OUT } : extra);
     assert.equal(limited.strainLimit, 0.02);
