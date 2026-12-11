@@ -57,6 +57,7 @@ flowchart TD
   Sleep --> Collision
   Solve --> Sleep
   Commands -. "WorldOptions.sleep, 2026-12-03 S3 part 2: wakes, allowSleep, sleeping pushes, readSleep every 10 steps" .-> Sleep
+  Commands -. "WorldOptions.sleep 'auto', 2026-12-11 STE-3332 (branch ste-3332-sleep-auto): GpuSolverOptions.sleepYields; particle features run beside the stage, enableSdfCollisions drops it (dropSleep)" .-> Sleep
   App -. "World.save / restore, 2026-12-04 STE-3347 slice 1: every carried buffer + CPU state, fingerprinted" .-> Snapshot[WorldSnapshot: JSON header + byte sections]
   Snapshot -. restore into a World rebuilt the same way .-> Buffers
   Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
@@ -3177,6 +3178,34 @@ fall asleep in 1,200 steps (`tests/sleeping-warm.test.ts`; [FINDINGS](FINDINGS.m
 sleep `depth` would move"). `depth: 0` keeps a pile awake (13 of 1,981 asleep after 120 s). Measured on an M4 Max only
 (`scripts/rest-depth.ts`).
 
+**`sleep: 'auto'` (2026-12-11, STE-3332, opt-in; source: branch `ste-3332-sleep-auto` from `main` at `e89d1455`).**
+The candidate for a sleeping default: the recommended rule, and where sleeping cannot work the World goes on without
+it instead of throwing. `sleep: true` keeps every refusal, so a user who asks for sleeping learns its limits.
+
+| Refusal of `sleep: true` (where it throws) | With `'auto'` |
+|---|---|
+| `storage.growth: 'fixed'` (`World.create`) | no sleep stage: the World is made as without `sleep` |
+| `dispatch.staticColors` (and `blockPrimal`, `greedyColors`, which need it; `GpuSolver3D`) | no sleep stage |
+| bending elements: `addCloth` `bending`, `addBending` (`enableBending`; the adjacency's `jointArity` 4) | beside the stage |
+| aero elements: `addCloth` `aero`, `addAero` (`enableAero`) | beside the stage |
+| tet elements: `addTets` (`enableTets`) | beside the stage |
+| triangle self-contact: `setSelfContact` (`setMeshContact`) | beside the stage |
+| self-collision: `setSelfCollision`, cloth `selfCollision`, `addTets` `collide` (`setSelfCollisionRanges`) | beside the stage |
+| `enableSdfCollisions` (`setCollisionBackend`) | every island wakes and the stage is dropped for the World's life |
+| custom shaders, `sensorProof`, fixed colours (`GpuSolver3D` only) | not reachable through the World; unchanged |
+
+*Beside the stage:* the records these features add join particles only, and particles never sleep (`sleepTally`),
+so the stage's two-endpoint reads keep every island they touch awake: a body resting on a cloth or jointed to a
+particle stays awake, and every other island sleeps as with `sleep: true`. *Dropped:* the SDF backend writes no
+built-in manifolds and runs no built-in grid for the stage to read, so `enableSdfCollisions` wakes every sleeping body
+in a pass of its own (`GpuSolver3D.dropSleep`: queued requests applied, masses put back, parked joints acting again,
+parked contacts left cold) and the solver encodes no sleep pass again. From then `solver.sleeping`,
+`capabilities.nativeSleeping` and `Body.sleeping` are false, `sleepStats` is null and `readSleep` throws as in a World
+made without `sleep`; the stage's buffers stay bound by the World's push and contact-event passes until `destroy`.
+The solver takes this as `GpuSolverOptions.sleepYields` (with `sleep`; absent: false, every refusal throws). Without
+`'auto'` nothing changes: no module, buffer or dispatch, and `sleep: true` throws where it did
+(`tests-gpu/sleep-auto.gpu.test.ts`: each row, and the refusal kept for `sleep: true`). Measured on an M4 Max only.
+
 - **New:** `WorldOptions.sleep` (`boolean | SleepParams`), `Body.sleeping`, `Body.wake()`,
   `Body.allowSleep`, `World.readSleep()` and `World.sleepStats` (type `SleepStats`: the solver's
   `GpuSleep3D` counts), `capabilities.nativeSleeping` (now `boolean`: true for a World made with
@@ -3259,7 +3288,8 @@ sleep `depth` would move"). `depth: 0` keeps a pile awake (13 of 1,981 asleep af
   (`tests/sleeping-spinners.test.ts`). One more header word (`H_SPINNERS`, 0 when absent: the rule
   as before); no binding change.
 - **Refused (throws):** `sleep` with `storage.growth: 'fixed'` (at `World.create`, before anything
-  is allocated), and `enableSdfCollisions` in a World made with `sleep`.
+  is allocated), and `enableSdfCollisions` in a World made with `sleep`. `sleep: 'auto'` refuses none of these
+  (below).
 - **Cost and payoff** (`scripts/sleep-world.ts`, M4 Max only, World defaults, the World's own
   readbacks every 10 steps, interleaved, median of 15 batches of 30 steps): 10,000-box pile 1.749 ms
   a step without sleep, 1.857 (1.062×) with sleep and nothing allowed to sleep, 0.006 asleep (no step
