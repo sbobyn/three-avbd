@@ -148,6 +148,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Scene layouts follow the paper; its reported timings are not a claim about your device. See Results vs the paper. The "cloth" in Ragdolls on Cloth and Flag in the Wind is a grid of thin rigid plates on ball joints, not a cloth simulation.',
   },
   {
+    id: 'hair', title: 'Hair', group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu', experimental: true, dimension: '3D',
+    description: 'Drag a head with a full head of hair, shake or nod it, add wind: 500 to 20,000 guide strands, each a Cosserat rod solved in its own GPU workgroup, with 20,000 hairs drawn between them.',
+    href: './hair.html', source: 'examples/hair.ts', thumb: 'hair.svg', thumbKind: 'illustration',
+    thumbAlt: 'A head with brown shoulder-length hair swinging out to one side as the head turns, above dark shoulders',
+    limits: 'A prototype: the per-strand kernel is not in the package. Hairs do not touch each other; only guides collide with the head and bust, and drawn hairs are pushed out of them when drawn. The head is procedural and the bust is capsules. Timed headless on an M4 Max only; not yet checked in a browser.',
+  },
+  {
     id: 'paintings-3d', title: 'Paintings made of blocks', group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Knock down Starry Night built from 20,000 coloured blocks, or the 50,000-block Mona Lisa Tower.',
     href: '../index.html?scene=Starry%20Night%20(20k)', source: 'src/avbd3d/painting.ts', thumb: 'paintings-3d.svg', thumbKind: 'illustration',

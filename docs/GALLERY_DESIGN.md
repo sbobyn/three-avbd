@@ -49,7 +49,7 @@ Groups, derived from the actual content and the viewers' own menu kinds (`src/ui
 |---|---|
 | Contacts and stacks | 3D playground, 3D and 2D stack/friction collections |
 | Joints, springs and breaking | 3D ropes/bridge/breakable/plastic, 2D ropes/nets/motor/fracture |
-| Large GPU scenes | Paper scenes, paintings, 3D and 2D scale tests, Custom (3D and 2D) |
+| Large GPU scenes | Paper scenes, Hair (experimental, 2026-12-11), paintings, 3D and 2D scale tests, Custom (3D and 2D) |
 | Nonconvex SDF collisions | SDF playground, gear train, released SDF studies, three focused SDF examples |
 | Rapier comparisons | Interlocking pair, side by side (+ rendered workflow benchmark), quality runner, CLI |
 | Build with the library | Basic world, body lifecycle, body pool, static projectile (Node), fresh project |

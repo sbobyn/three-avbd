@@ -18,6 +18,7 @@ import * as THREE from 'three/webgpu';
 import { BodyMesh, World, type WorldOptions } from '../src/lib/index.ts';
 import { buildHairEval, DT, GRIDS, HEAD, scoredSpec, stepTo, VERTS } from '../examples/hair-eval-scene.ts';
 import { createHairLook, createLookShared, type HairInput, worldHairInput } from '../examples/hair-look-strands.ts';
+import { meshSource } from '../examples/hair-look-mesh.ts';
 import { buildStrandArm, proxyMeshes, STRAND_SETTINGS } from '../examples/hair-strand-arm.ts';
 import { createGpu, device, skip } from '../tests-gpu/device.ts';
 
@@ -110,7 +111,7 @@ for (const [label, make] of cases) {
   const built0 = performance.now();
   const arm = await make();
   const buildS = (performance.now() - built0) / 1000;
-  const look = createHairLook(arm.input, arm.kind === 'mesh' ? { kind: 'mesh', grid: GRIDS.small } : { kind: 'guides' }, shared.look, shared.rig, shared.noise);
+  const look = createHairLook(arm.input, arm.kind === 'mesh' ? meshSource(GRIDS.small) : { kind: 'guides' }, shared.look, shared.rig, shared.noise);
   const group = new THREE.Group();
   group.add(...arm.objects, ...look.objects);
   scene.add(group);

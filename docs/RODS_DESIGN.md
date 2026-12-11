@@ -1297,3 +1297,84 @@ here is a claim for the M1 or the GTX 1080. The page has not been checked in a b
 **Not decided here.** Whether the inertial guess should become arm A's setting for any scored run (§8.6). It changes
 §8.3's held-equal settings and is for the owner and lead. The library default stays adaptive, with no default-change
 proposal.
+
+### 8.14 The Hair gallery page (2026-12-11)
+
+Branch `ste-3657-hair-gallery`, stacked on `ste-3657-strand-viewer` (§8.13). A single-purpose gallery page,
+`examples/hair.html`, separate from the research viewer, which stays out of the gallery. It is listed under Large GPU
+scenes as experimental. Hair stays v0.6 work. Headless Dawn on the **M4 Max only**; nothing here is a claim for the M1 or
+the GTX 1080, and the page has **not been checked in a browser** by this work.
+
+**What it is.**
+- A head with a full head of hair: the sculpted head of §8.10 on a capsule bust (neck, shoulders, torso), the
+  render-time strands and shading of §8.10, and 20,000 hairs drawn between the guides.
+- Dragging the head moves the bust (a critically damped spring toward the pointer with a lean, capped at 1.6 m/s within
+  a reach box); Shake (40° yaw at 1.5 Hz for 2 s) and Nod (20° pitch at 1 Hz for 1.5 s) play scripted gestures. The scene
+  is `examples/hair-scene.ts` (no GPU) and `tests/hair-scene.test.ts`.
+- Controls: style (short 0.12 m, shoulder 0.30 m, long 0.50 m), guide count (500 to 20,000; arm A up to 2,000), wind
+  (an acceleration of up to 9 m/s² with gusts, added to gravity), Method (S or A), reset and pause.
+- **Method S** is the per-strand kernel (§8.12) at the paper's 8 substeps × 8 iterations a 1/120 s step, built through
+  `buildStrandKernel`, which the viewer's arm S now calls too. **Method A** is the library's World with rods on hard
+  distance rows, at the scored dt 1/120 and 10 iterations with the adaptive guess and the viewer's opt-ins
+  (`examples/hair-arms.ts`). Both read the same groom and neighbours. Arm B (the hair mesh) is not on the page and is not
+  in its bundle: `tests/hair-scene.test.ts` walks the page's imports, and a production build's chunks for `hair.html`
+  contain none of arm B's code (only `World.addTets`, the library's method, in the shared World chunk).
+- The groom drapes each strand down the side of the shoulder ridge it falls on, so long hair does not start balanced on
+  the ridge.
+- **Render-time push-out.** Drawn hairs are interpolated between guides, so they can cut through the head where guides
+  do not. Each drawn point is pushed out of the head sphere and the bust capsules (1.5 mm margin) in the vertex shader,
+  through `HairInput.collide`. It moves points, not strands, so a pushed hair can kink at the surface.
+- Library and shared code: `StrandSolver.configure()` also takes gravity and colliders (host side, checked; no WGSL
+  change). The viewer's WGSL for arms A, B and S dumps byte-identical before and after the refactor (docs/API.md).
+
+**A frame of the page** (`scripts/hair-gallery-probe.ts`, `docs/measurements/hair-gallery-2026-12-11/`).
+- Setup as §8.13: three's WebGPURenderer on headless Dawn, light maps and view offscreen at 1920 × 1080 with 4× MSAA,
+  20,000 hairs as lines, with the page's push-out. Each case runs the 10 s scripted motion (rest, a shake, release and a
+  nod). The frame values are medians of frames 481–600 (the shake), each one 1/120 s step and the draw, with the queue
+  drained after each. Step GPU is S's pass mean over steps 482–601, or A's profiled step every 6th frame.
+- Under the GPU quiet lock, but other work outside the lock kept the GPU at 95–99% device utilization throughout (load
+  average 11–30). A control rerun follows each value in brackets; where they differ by more than a few percent, read the
+  lower one as nearer the device's cost. GPU errors 0 in both runs.
+
+| Method, style | Guides | Step GPU (ms) | Draw GPU (ms) | Frame wall (ms) | Tips' return, RMS (max) |
+|---|---|---|---|---|---|
+| S short | 500 | 0.26 (0.28) | 0.79 (0.92) | 1.08 (1.13) | 9.5 (42) mm |
+| S short | 2,000 | 0.82 (0.84) | 0.85 (0.98) | 1.65 (1.73) | 9.5 (43) mm |
+| S short | 20,000 | 7.48 (7.74) | 1.25 (1.38) | 8.64 (9.11) | 9.5 (44) mm |
+| S shoulder | 500 | 0.26 (0.28) | 0.98 (1.18) | 1.27 (1.40) | 9.9 (38) mm |
+| **S shoulder (the default)** | **2,000** | **0.85 (0.86)** | **1.11 (1.31)** | **1.91 (2.05)** | **9.9 (38) mm** |
+| S shoulder | 5,000 | 2.12 (2.01) | 1.31 (1.25) | 3.32 (3.12) | 9.9 (39) mm |
+| S shoulder | 10,000 | 3.83 (4.22) | 1.44 (1.97) | 5.24 (5.98) | 9.9 (39) mm |
+| S shoulder | 20,000 | 7.77 (11.5) | 2.23 (4.72) | 9.77 (15.1) | 9.9 (39) mm |
+| S long | 500 | 0.26 (0.34) | 1.38 (2.82) | 1.69 (3.24) | 20.3 (129) mm |
+| S long | 2,000 | 0.84 (0.94) | 1.51 (1.84) | 2.27 (2.76) | 20.3 (126) mm |
+| S long | 20,000 | 7.55 (9.46) | 2.75 (3.60) | 10.2 (13.1) | 20.4 (131) mm |
+| A short | 500 | 0.77 (1.63) | 1.05 (1.05) | 1.87 (2.49) | 47.5 (151) mm |
+| A short | 2,000 | 1.70 (1.98) | 1.11 (1.11) | 2.92 (3.19) | 47.5 (123) mm |
+| A shoulder | 500 | 0.82 (0.95) | 1.18 (1.18) | 2.10 (2.39) | 39.9 (106) mm |
+| A shoulder | 2,000 | 2.86 (3.52) | 1.18 (1.25) | 4.29 (4.87) | 39.5 (103) mm |
+| A long | 500 | 1.27 (1.29) | 1.77 (1.64) | 3.29 (3.22) | 62.4 (170) mm |
+| A long | 2,000 | 4.24 (4.52) | 1.84 (1.97) | 6.50 (6.11) | 61.4 (160) mm |
+
+The full matrix (every style at 500, 1,000, 2,000, 5,000, 10,000 and 20,000 guides for S, and up to 2,000 for A) is in
+`probe.json` and `probe-control.json`. Host encode a step: S 0.03–0.06 ms, A 0.33–0.42 ms. Build: S 0.02–1.5 s (the
+long groom at 20,000 guides is most of it), A under 0.2 s after the first. The first frame, which compiles the render
+path and the solver, takes 0.3–0.8 s. Every case stays finite through the 10 s, and the tips' return is the same in both
+runs to the micrometre.
+
+**What the table says.**
+- S's step grows linearly with guides (about 0.38 ms a 1,000 guides) and barely changes with the style's length
+  (13 vertices short, 32 long); why is not investigated. At the default a frame costs about 2 ms of wall time headless.
+- A costs 2–5× S's step at the same guide count on this setting, and its hair returns 3–5× further from rest
+  (§8.12, §8.13: the adaptive guess at the scored setting locks the sag).
+- The draw grows with length (likely because more of the screen is hair; not measured further) and with guides (the
+  §8.13 effect).
+- **Tips' return** is the RMS (largest) distance between the tips at 10 s and at 2 s (the rest before the shake). Short
+  and shoulder hair settle back within 10 mm RMS. Long hair returns to 20 mm RMS, but a few strands that hang over the
+  shoulder ridge keep creeping by about 1–2 mm/s at 20 s; they are what the largest value measures. Hair-to-hair contact
+  would hold them; it is not in scope.
+
+**Not measured or not checked.**
+- The page in a browser: dragging against orbiting, the look, the push-out's kinks, the thumbnail and the real frame
+  rate.
+- Frame timings on an idle GPU; the values above are under other agents' load.

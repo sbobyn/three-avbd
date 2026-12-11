@@ -48,7 +48,7 @@ import { StepPacer } from './hair-eval-pacing.ts';
 import { APPROVED_DAMPING, type BuildStage, type Built, buildHairEval, type DrawWeights, DT, GRIDS, GUIDE_COUNTS, HZ, phaseAt, scoredSpec, SEGMENTS, segmentLengths, type Size, stepTo, V, VERTS } from './hair-eval-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 import { mountLookControls } from './hair-look-controls.ts';
-import { COARSE_GRIDS, coarseGroom } from './hair-look-mesh.ts';
+import { COARSE_GRIDS, coarseGroom, meshSource } from './hair-look-mesh.ts';
 import { createHairLook, createLookShared, type HairInput, type HairLook, vertexBudget, worldHairInput } from './hair-look-strands.ts';
 import { buildStrandArm, proxyMeshes, STRAND_CHOICES, STRAND_GUIDES, STRAND_SETTINGS, type StrandArm, type StrandStage } from './hair-strand-arm.ts';
 
@@ -415,7 +415,7 @@ try {
         const step = sim.step;
         sim = { ...sim, step: (n) => { step(n); proxies.update(strands!.rotation); } };
       }
-      const look = createHairLook(input, arm === 'B' ? { kind: 'mesh', grid: spec!.grid ?? GRIDS[settings.size] } : { kind: 'guides' }, lookShared.look, lookShared.rig, lookShared.noise);
+      const look = createHairLook(input, arm === 'B' ? meshSource(spec!.grid ?? GRIDS[settings.size]) : { kind: 'guides' }, lookShared.look, lookShared.rig, lookShared.noise);
       group.add(...look.objects);
       scene.add(group);
       const rest = built ? segmentLengths(built, built.set.positions.slice()) : strands!.rest;

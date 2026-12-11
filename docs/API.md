@@ -607,6 +607,17 @@ flowchart TD
   initial guess between frames. The viewer's arm S ([`examples/hair-strand-arm.ts`](../examples/hair-strand-arm.ts),
   RODS_DESIGN §8.13) is its only other user; the render-time hair reads either arm through a `HairInput`
   ([`examples/hair-look-strands.ts`](../examples/hair-look-strands.ts)).
+  Since 2026-12-11 (branch `ste-3657-hair-gallery`, stacked on `ste-3657-strand-viewer`; RODS_DESIGN §8.14) the
+  **Hair gallery page** ([`examples/hair.ts`](../examples/hair.ts)) is its second user, and three host-side changes
+  came with it; no WGSL changes, and the viewer's shaders dump byte-identical:
+  - `configure()` also takes `gravity` (the page's wind) and `colliders` (the bust moves under the hair), each checked
+    finite, with at most `MAX_STRAND_COLLIDERS` colliders.
+  - The kernel's setup moved out of the viewer's arm into `buildStrandKernel` (`examples/hair-strand-arm.ts`), which
+    both pages call. Given a bare device it lets the solver own its positions buffer and makes no `HairInput`.
+  - `HairInput` takes an optional vertex count a guide (`verts`, default the viewer's) and an optional `collide`, a TSL
+    function each drawn point passes through (the page pushes drawn hairs out of the head and bust). The hair mesh's
+    face blend (arm B) moved from `hair-look-strands.ts` to `meshSource()` in `hair-look-mesh.ts`, so a page that uses
+    only guides does not import it.
   The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a

@@ -73,6 +73,7 @@ export default defineConfig({
         exampleNedoTwist: 'examples/nedo-twist.html',
         exampleNedoWebSim: 'examples/nedo-web-sim.html',
         exampleSelfContact: 'examples/self-contact.html',
+        exampleHair: 'examples/hair.html',
       },
     },
   },

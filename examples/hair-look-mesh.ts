@@ -13,7 +13,43 @@
 // Columns keep VERTS vertices each (the viewer, the metrics and buildHairEval all assume it); their segment lengths
 // differ from column to column (crown segments over the head are longest).
 
+//
+// meshSource (moved here from hair-look-strands.ts on 2026-12-11, unchanged): how the render-time hair picks a strand
+// inside a hair mesh's face, so a page that draws guide strands only (the hair gallery page) does not bundle it.
+
+import { acos, float, floor, min, mix } from 'three/tsl';
+import type * as THREE from 'three/webgpu';
 import { HEAD, normalAt, PSI, R, SEGMENTS, THETA, type Size, type V3, VERTS } from './hair-eval-scene.ts';
+import type { MeshStrand, StrandSource } from './hair-look-strands.ts';
+
+type F = THREE.Node<'float'>;
+
+/**
+ * Arm B's strand source for a column grid on the scored scalp patch: a root evenly by area on the patch (from the
+ * strand's hashes), the face of the grid it falls in and (u, v) in it; the face's four columns blend bilinearly, as
+ * Yuksel et al. 2009 generate strands inside a bundle, and clumps gather on a cells × cells grid in the face.
+ */
+export function meshSource(grid: [number, number]): StrandSource {
+  const [nt, np] = grid;
+  const blend = (r: (k: number) => F, look: { clumpCells: F }): MeshStrand => {
+    // A root evenly by area on the patch: cos θ uniform, ψ uniform
+    const c0 = Math.cos(THETA[0]), c1 = Math.cos(THETA[1]);
+    const theta = acos(float(c0).sub(r(1).mul(c0 - c1)));
+    const ft = theta.sub(THETA[0]).div(THETA[1] - THETA[0]).mul(nt - 1), fp = r(2).mul(np - 1);
+    const i = min(floor(ft), nt - 2), j = min(floor(fp), np - 2);
+    const u = ft.sub(i), w = fp.sub(j);
+    const corners = [i.mul(np).add(j), i.add(1).mul(np).add(j), i.add(1).mul(np).add(j).add(1), i.mul(np).add(j).add(1)];
+    const bilinear = (a: F, b: F) => [float(1).sub(a).mul(float(1).sub(b)), a.mul(float(1).sub(b)), a.mul(b), float(1).sub(a).mul(b)];
+    const rootW = bilinear(u, w);
+    // Clumps: a cells × cells grid in the face; a strand in a clump moves towards its cell's centre
+    const cells = look.clumpCells;
+    const cu = floor(u.mul(cells)).add(0.5).div(cells), cw = floor(w.mul(cells)).add(0.5).div(cells);
+    const clumpedW = (a: F) => bilinear(mix(u, cu, a), mix(w, cw, a));
+    const depth = i.add(u).div(nt - 1);
+    return { corners, rootW, clumpedW, depth };
+  };
+  return { kind: 'mesh', grid, blend };
+}
 
 /** The coarse mesh's column grid (θ rows, ψ columns) a size: small 60 columns (1,500 particles), large 96 (2,400). */
 export const COARSE_GRIDS: Record<Size, [number, number]> = { small: [5, 12], large: [6, 16] };

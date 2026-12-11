@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hair · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+    <style>canvas { touch-action: none; }</style>
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Hair</h1>
+      <p>Drag the head to move it and let go, or press Shake or Nod: the hair follows, sags, swings and settles. Each
+      guide strand is a Cosserat rod solved inside one GPU workgroup, 8 substeps a frame in one dispatch, and 20,000
+      hairs are drawn between the guides in the vertex shader with a Marschner hair shading model; switch Method to the
+      library's AVBD rods to see what the same guides cost there.</p>
+      <p class="caption">Papers: <a href="https://graphics.cs.utah.edu/research/projects/stable-cosserat-rods/">Stable Cosserat Rods</a>
+      (Hsu, Wang, Wu and Yuksel, SIGGRAPH 2025) · <a href="https://graphics.cs.utah.edu/research/projects/avbd/">Augmented Vertex Block Descent</a>
+      (Giles, Diaz and Yuksel, SIGGRAPH 2025) · <a href="https://www.cs.cornell.edu/~srm/publications/SG03-hair-abstract.html">Light Scattering from Human Hair Fibers</a>
+      (Marschner, Jensen, Cammarano, Worley and Hanrahan, SIGGRAPH 2003).</p>
+      <p class="caption"><strong>Not yet checked in a browser:</strong> built and run headless only (Dawn, M4 Max). Look
+      first at whether dragging the head moves it (and not the camera), whether hair passes into the head or shoulders,
+      and how long the hair takes to settle.</p>
+      <div class="row" id="styles" role="group" aria-label="Hairstyle"><label>Style</label></div>
+      <div class="row"><label for="guides">Guide strands</label>
+        <select id="guides" disabled></select></div>
+      <div class="row"><label for="wind">Wind</label><output id="windText" for="wind"></output>
+        <input type="range" id="wind" min="0" max="100" step="5" value="0" disabled /></div>
+      <div class="row" id="methods" role="group" aria-label="Method"><label>Method</label></div>
+      <div class="row"><button type="button" id="shake" disabled>Shake (S)</button>
+        <button type="button" id="nod" disabled>Nod (N)</button>
+        <button type="button" id="reset" disabled>Reset (R)</button>
+        <button type="button" id="pause" aria-pressed="false" disabled>Pause (P)</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/hair.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./hair.ts"></script>
+  </body>
+</html>

@@ -100,8 +100,12 @@ export interface StrandSolverOptions {
   positions?: GPUBuffer;
 }
 
-/** The settings `StrandSolver.configure` may change between frames. */
-export type StrandSettings = Partial<Pick<StrandSolverOptions, 'substeps' | 'iterations' | 'damping' | 'initialGuess'>>;
+/**
+ * The settings `StrandSolver.configure` may change between frames. Gravity and the colliders since 2026-12-11 (the hair
+ * gallery page: wind as a uniform acceleration added to gravity, and shoulders that move with the bust): both are read
+ * into each frame's uniform block, so changing them changes no shader or buffer.
+ */
+export type StrandSettings = Partial<Pick<StrandSolverOptions, 'substeps' | 'iterations' | 'damping' | 'initialGuess' | 'gravity' | 'colliders'>>;
 
 /** The host records for `groom`: every strand's frames and rests made as the library's rod element makes them. */
 export function strandBuffers(groom: StrandGroom): StrandBuffers {
@@ -156,6 +160,11 @@ function checkSettings(o: StrandSettings): void {
   if (!(Number.isInteger(o.substeps) && o.substeps! >= 1 && Number.isInteger(o.iterations) && o.iterations! >= 1)) throw new RangeError('StrandSolver: substeps and iterations are whole numbers, at least 1');
   if (o.damping !== undefined && !(o.damping >= 0 && Number.isFinite(o.damping))) throw new RangeError('StrandSolver: damping is finite and at least 0');
   if (o.initialGuess !== undefined && o.initialGuess !== 'inertial' && o.initialGuess !== 'adaptive') throw new RangeError("StrandSolver: initialGuess is 'inertial' or 'adaptive'");
+  if (o.gravity !== undefined && !(o.gravity.length === 3 && o.gravity.every((g) => Number.isFinite(Math.fround(g))))) throw new RangeError('StrandSolver: gravity is three finite numbers');
+  if (o.colliders !== undefined) {
+    if (o.colliders.length > MAX_STRAND_COLLIDERS) throw new RangeError(`StrandSolver: at most ${MAX_STRAND_COLLIDERS} colliders`);
+    for (const c of o.colliders) if (![...c.a, ...c.b, c.radius].every((x) => Number.isFinite(Math.fround(x))) || !(c.radius >= 0)) throw new RangeError('StrandSolver: a collider is finite, with a radius of at least 0');
+  }
 }
 
 function rotateV(q: ArrayLike<number>, v: ArrayLike<number>): V3 {
@@ -191,7 +200,6 @@ export class StrandSolver {
 
   constructor(options: StrandSolverOptions, groom: StrandGroom | { verts: number; buffers: StrandBuffers; head: { position: V3; rotation: Q } }) {
     const { device } = options;
-    if (options.colliders.length > MAX_STRAND_COLLIDERS) throw new RangeError(`StrandSolver: at most ${MAX_STRAND_COLLIDERS} colliders`);
     if (!(options.frameDt > 0)) throw new RangeError('StrandSolver: frameDt above 0');
     checkSettings(options);
     const data = 'buffers' in groom ? groom.buffers : strandBuffers(groom);
@@ -232,7 +240,7 @@ export class StrandSolver {
     }
   }
 
-  /** Change substeps, iterations, damping or the initial guess from the next frame on (the state carries over). */
+  /** Change substeps, iterations, damping, the initial guess, gravity or the colliders from the next frame on (the state carries over). */
   configure(change: StrandSettings): void {
     const next = { ...this.options, ...change };
     checkSettings(next);
