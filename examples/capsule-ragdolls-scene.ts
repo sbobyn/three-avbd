@@ -73,8 +73,11 @@ function toLocal(body: Body, v: Vec3, point: boolean): Vec3 {
 
 type Limit = { readonly axis: Vec3; readonly swing: readonly [number, number]; readonly twist: readonly [number, number] };
 
-/** Geometry the builders share (m, relative to the pelvis's centre): shoulder, elbow, hip and knee heights, shoulder and hip offsets. */
-function layout() {
+/**
+ * Geometry the builders share (m, relative to the pelvis's centre): shoulder, elbow, hip and knee heights, shoulder
+ * and hip offsets. Exported for drawing only (examples/smpl-retarget.ts fits a body mesh to it).
+ */
+export function capsuleRagdollLayout() {
   const R = CAPSULE_RAGDOLL;
   const torsoY = R.pelvis.radius + 0.01 + R.torso.radius + R.torso.halfLength;
   const neckY = torsoY + R.torso.halfLength + R.torso.radius;
@@ -95,13 +98,13 @@ function layout() {
 /** Pelvis centre to sole (m): how far the shin's lowest point is below the pelvis's centre. */
 export function capsuleFootToPelvis(): number {
   const R = CAPSULE_RAGDOLL;
-  return -(layout().kneeY - 2 * R.shin.halfLength - R.shin.radius);
+  return -(capsuleRagdollLayout().kneeY - 2 * R.shin.halfLength - R.shin.radius);
 }
 
 /** A ragdoll standing with its pelvis's centre at `at`, facing +z. Joints are placed by their world pivots. */
 export function buildCapsuleRagdoll(world: World, at: Vec3): CapsuleRagdoll {
   const R = CAPSULE_RAGDOLL;
-  const L = layout();
+  const L = capsuleRagdollLayout();
   const { density } = R;
   const damping = { angular: R.damping };
   const p = (x: number, y: number, z: number): Vec3 => [at[0] + x, at[1] + y, at[2] + z];
