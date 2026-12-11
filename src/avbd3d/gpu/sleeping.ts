@@ -1196,6 +1196,26 @@ export class SleepStage3D {
     }
   }
 
+  /**
+   * GpuSolver3D.dropSleep (STE-3332, sleepYields): in a pass of its own between steps, the queued requests and a
+   * wake of every island: every sleeping body's mass goes back and every parked joint of `joints` acts again. Parked
+   * contacts are left in the store (dropped: the stage is not encoded again).
+   */
+  encodeDrop(encoder: GPUCommandEncoder, parity: number, blockSlots: number, joints: number): void {
+    this.wakeAllPending = true;
+    this.flush();
+    this.requested = false;
+    const g = this.groups!;
+    const slots = Math.max(1, Math.ceil(blockSlots / WORKGROUP_SIZE));
+    const pass = encoder.beginComputePass({ label: 'drop sleep 3d' });
+    for (const [entry, group, x] of [['sleepBegin', g.args, 1], ['wakeRequests', g.start[parity], slots], ['wakeApply', g.start[parity], slots], ['unparkJoints', g.start[parity], Math.max(1, Math.ceil(joints / WORKGROUP_SIZE))]] as const) {
+      pass.setPipeline(this.pipes[entry]);
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(x);
+    }
+    pass.end();
+  }
+
   destroy(): void {
     this.sleepBuffer.destroy();
     this.argsBuffer.destroy();
