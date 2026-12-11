@@ -80,6 +80,11 @@ the solve, so it adds no neighbour.
 - Two cloth sheets on main (`tests-gpu/static-colors.gpu.test.ts`, dispatches a step): Hanging sheet 2.5k 325 → 134
   with `staticColors`, bit-identical; its primal 270 → 100, → 70 with `greedyColors` (24 colours → 7), → 20 with
   `blockPrimal`, 5e-5 m from the default after 300 steps. Draped sheet 10k 325 → 144, bit-identical.
+- **The default does not repeat on the draped sheet on a busy GPU** (2026-12-11; found by the test above failing in
+  one gate run). With the default `clashFallback: 'parallel'`, two default solvers stepped side by side differ in 4 of
+  18 runs (six processes at once), first in steps 21 to 30, where its contacts arrive; two frozen ones 4 of 18, default
+  against frozen 3 of 18. The counters read no clash after step 1. With `'serial'`: 0 of 54. The cause is not
+  diagnosed and nothing was changed; the test pins `'serial'`, as `tests-gpu/direct-primal.gpu.test.ts` does.
 
 **Where B small's 0.24 ms goes now** (CPU profile of the greedy encoding, shares of `World.step`): the solve's
 commands 41% (pass constants 15%), the solver's own calls (encoder, pass, three clears, submit, params) 20%, collision

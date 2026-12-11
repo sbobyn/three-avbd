@@ -1641,6 +1641,8 @@ export class GpuSolver3D {
    */
   private frozen: { epoch: number; cap: number; lanes: string; colors: number; exact: Uint32Array | null; blocks: (BlockPlan & { key: number }) | null } | null = null;
   private blockPlans = 0;
+  /** The colours of the last frozen colouring (what a frozen step's counters report, thawed since or not). */
+  private frozenUsed = 0;
   /** The third and fourth ends of a bending, aero or tet record, two a joint slot (−1: none): what info does not hold. */
   private moreEnds = new Int32Array(0);
   private tailBodies = Infinity;
@@ -5497,6 +5499,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       this.sleepStage?.restoreQueue(state.sleep.requests ?? [], state.sleep.wakeAll === true);
     }
     this.directEpoch++;
+    // (greedyColors: the restored colouring is the saved run's own; the host does not colour over it)
+    this.seededEpoch = this.directEpoch;
     this.directSizes = null;
     this.dualWorkgroups = null;
     this.forcedGated = null;
@@ -5772,9 +5776,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       if (step.frozen) {
         // A frozen step ran no colouring: its counters hold no colours. They are the frozen colouring's, and the
         // dispatch arguments (written by the last colouring step) are its exact counts
-        c[C_CLASHES] = 0;
-        c[C_NUM_COLORS] = frozen?.colors ?? 0;
-        if (frozen && !frozen.exact && step.epoch === this.directEpoch) {
+        // (A rewound step's two words carry its manifold and contact counts instead: readCounters reads them so)
+        const rewound = this.guard?.rewinds === true && c[C_STEP_HELD] !== 0;
+        if (!rewound) {
+          c[C_CLASHES] = 0;
+          c[C_NUM_COLORS] = this.frozenUsed;
+        }
+        if (frozen && !frozen.exact && !rewound && step.epoch === this.directEpoch) {
           const exact = new Uint32Array(2 * MAX_COLORS);
           for (let k = 0; k < kinds; k++) {
             const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
@@ -5793,6 +5801,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       const held = this.guard?.rewinds && c[C_STEP_HELD] !== 0;
       if (!frozen && !held && c[C_CLASHES] === 0 && step.epoch === this.directEpoch && step.cap === this.colorCap && step.lanes === this.lanesKey() && this.staticGraph()) {
         this.frozen = { epoch: step.epoch, cap: step.cap, lanes: step.lanes, colors: c[C_NUM_COLORS], exact: null, blocks: null };
+        this.frozenUsed = c[C_NUM_COLORS];
       }
     }
     if (c[C_CLASHES] > 0 || step.epoch !== this.directEpoch) {
