@@ -4,7 +4,8 @@ An honest comparison, for choosing between them. Written 2026-11-02 against thre
 plus the scene-validity labels of #60, and Rapier `@dimforge/rapier3d-compat` **0.21.0** (the
 version the comparison harness pins; Rapier claims below are checked against that package's
 type declarations unless marked otherwise). The detailed research log is
-[RAPIER_COMPARISON.md](RAPIER_COMPARISON.md); this page is the summary. Section 2 was re-checked
+[RAPIER_COMPARISON.md](RAPIER_COMPARISON.md); this page is the summary. The feature-by-feature checklist,
+with source and test evidence for every row, is [COVERAGE.md](COVERAGE.md) (2026-12-10). Section 2 was re-checked
 against the 0.4.0-rc.1 source and section 3 rerun on 2026-12-08 (STE-3288).
 
 Rules this page keeps: every number has a machine, date and source; anything not measured is
@@ -23,6 +24,9 @@ of thousands of interacting bodies, destruction and breakable structures, where 
 out of frame budget.
 
 ## 2. Feature parity
+
+[COVERAGE.md](COVERAGE.md) re-checks this table against the source and Rapier's 0.21 guide, and adds
+Rapier 0.21's soft bodies, which this table does not list.
 
 `has` / `partial` / `missing`. Plan column: **0.4** ships now, **0.5** planned next, **later**,
 **doc** (documented difference, no fix planned). Plans are intentions, not commitments.
