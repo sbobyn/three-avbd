@@ -746,7 +746,8 @@ export interface GpuSolverOptions {
   /**
    * Opt-in, default false (STE-3690 D2): a particle solver encodes no rigid primal (and no sparse
    * tail) while none of its rigid bodies has mass, as the host knows exactly (a body counts
-   * whatever its lifecycle): those dispatches can launch nothing. No effect without particles.
+   * whatever its lifecycle): those dispatches can launch nothing. No effect without particles. A World turns it on
+   * by default (2026-12-11; `WorldOptions.dispatch.skipRigidPrimal: false` turns it off).
    */
   skipRigidPrimal?: boolean;
   /**
