@@ -34,6 +34,7 @@ import { QuadraticBending } from '../avbd3d/ref/bending.ts';
 import { snhParameters, TetElement } from '../avbd3d/ref/tet.ts';
 import { swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
 import { convexHull, geometryBody, hull, type HullShape, sphere } from '../avbd3d/shapes.ts';
+import { DEFAULT_ROUND_SEGMENTS, roundShape } from '../avbd3d/hull.ts';
 import { cookTriangleMesh, type CookReport } from '../queries/mesh-cook.ts';
 import { heightfieldRecordVec4s, meshRecordVec4s, packHeightfieldRecord, packMeshRecord } from '../avbd3d/gpu/geometry-buffer.ts';
 import { HEIGHTFIELD_U16_QUANTUM, prepareHeightfield } from '../queries/heightfield.ts';
@@ -597,6 +598,30 @@ export interface SphereOptions extends BodyOptions {
 export interface CapsuleOptions extends BodyOptions {
   radius: number;
   halfLength: number;
+}
+
+/**
+ * A faceted cylinder (STE-3288): a convex hull of two regular `segments`-gons (3 to 16, default 16: two rings are
+ * the 32-vertex hull limit) of circumradius `radius`, along the body's local y from -halfHeight to +halfHeight, as
+ * three.js CylinderGeometry. It is a hull in every way (World.addCylinder): mass and inertia are the prism's own,
+ * and it inherits the hull limits. `position` is its centre (its centre of mass) and `rotation` stays its own.
+ */
+export interface CylinderOptions extends BodyOptions {
+  radius: number;
+  halfHeight: number;
+  segments?: number;
+}
+
+/**
+ * A faceted cone (STE-3288): a convex hull of a regular `segments`-gon base (3 to 31, default 16) of circumradius
+ * `radius` at local y = -halfHeight and its apex at +halfHeight, as three.js ConeGeometry. A hull in every way
+ * (World.addCone): mass and inertia are the pyramid's own. `position` places the middle of its height, as for the
+ * three.js geometry; the body then sits at its centre of mass, halfHeight / 2 lower along its axis, with `rotation`.
+ */
+export interface ConeOptions extends BodyOptions {
+  radius: number;
+  halfHeight: number;
+  segments?: number;
 }
 
 /**
@@ -2533,8 +2558,35 @@ export class World {
     this.assertLive('addHull');
     const shape = options.shape ?? (options.points ? convexHull(options.points) : null);
     if (!shape) throw new Error('addHull: no hull (pass a shape, or points that aren\'t flat or all in one place)');
-    if (this.solver.hulls && this.liveCapsules()) throw new Error('addHull: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
-    if (this.solver.hulls && this.liveParts('capsule')) throw new Error('addHull: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
+    return this.addHullShape(shape, options, 'addHull');
+  }
+
+  /**
+   * Add a faceted cylinder (CylinderOptions, STE-3288): `addHull` of `cylinderHull(radius, halfHeight, segments)`, so
+   * it collides as a hull where the device allows (else as its bounding box), its mass and inertia are the prism's,
+   * and it is refused where a hull is (capsule-hull pairs). Each call makes its own shape (one GPU record); for many
+   * alike, `addHull({ shape: cylinderHull(...) })` shares one. Null when the world is full.
+   */
+  addCylinder(options: CylinderOptions): Body | null {
+    this.assertLive('addCylinder');
+    const { radius, halfHeight, segments, ...rest } = options;
+    return this.addHullShape(roundShape('cylinder', radius, halfHeight, segments ?? DEFAULT_ROUND_SEGMENTS, 'addCylinder'), rest, 'addCylinder');
+  }
+
+  /**
+   * Add a faceted cone (ConeOptions, STE-3288): `addHull` of `coneHull(radius, halfHeight, segments)`, as
+   * `addCylinder`. The body sits at the cone's centre of mass, halfHeight / 2 below the middle of its height.
+   */
+  addCone(options: ConeOptions): Body | null {
+    this.assertLive('addCone');
+    const { radius, halfHeight, segments, ...rest } = options;
+    return this.addHullShape(roundShape('cone', radius, halfHeight, segments ?? DEFAULT_ROUND_SEGMENTS, 'addCone'), rest, 'addCone');
+  }
+
+  /** addHull, addCylinder and addCone once the shape is made; `what` names the caller in refusals. */
+  private addHullShape(shape: HullShape, options: BodyOptions, what: string): Body | null {
+    if (this.solver.hulls && this.liveCapsules()) throw new Error(`${what}: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")`);
+    if (this.solver.hulls && this.liveParts('capsule')) throw new Error(`${what}: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")`);
     // Native hulls beside compounds (2026-12-04, STE-3343 WC-10): the compound variant that collides hulls as hulls,
     // compiled before a slot is taken
     if (this.solver.hulls && this.liveCompounds()) this.solver.prepareCompounds(true);
@@ -2546,7 +2598,7 @@ export class World {
     const position: Vec3 = [p[0] + c[0], p[1] + c[1], p[2] + c[2]];
     const rotation = multiply(q, shape.rotation);
     const body = this.add('hull', shape.size, { ...options, position, rotation }, shape);
-    if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', 'addHull: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create');
+    if (body && this.capabilities.hullCollisions === 'box-fallback') this.warnOnce('hull-fallback', `${what}: this GPUDevice supports only bounding-box hull collisions; use requireHulls: true to reject this fallback at World.create`);
     return body;
   }
 

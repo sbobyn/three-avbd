@@ -118,7 +118,8 @@ renderer.setAnimationLoop((now) => {
 await world.read();
 ```
 
-- **Bodies**: `addBox`, `addSphere`, `addHull({ points })` (convex hulls; pass the renderer
+- **Bodies**: `addBox`, `addSphere`, `addHull({ points })`, and the faceted hulls `addCylinder` and `addCone`
+ (convex hulls; pass the renderer
  `requiredLimits: await recommendedLimits()` so they collide as hulls;
  use `World.create({ ..., requireHulls: true })` to reject unsupported devices and
  `world.capabilities` to inspect the installed collision backend), with position, rotation,
@@ -222,6 +223,28 @@ and dispose/recreate remains the normal way to start a new World. Standard and e
 SDF integrators have focused M4 Max checks; custom solve shaders do not support damping.
 See [API/units/limits](API.md#per-body-velocity-damping). Rebuild/repack current source using
 [setup](SETUP.md#fresh-threejs-consumer); registry0.3.0 does not contain this API.
+
+## See every collider (debug render)
+
+`DebugColliders` draws every body's collider as lines, as Rapier's debug render does: boxes, spheres, capsules,
+hulls, compound parts, and the triangle edges of static meshes and heightfields. It places them from each body's
+last read pose and never reads from the GPU itself, so keep poses fresh with `world.read()` or `readbackEvery`:
+
+```ts
+import { DebugColliders } from 'three-avbd';
+
+const debug = new DebugColliders(world, { color: 0xff00ff }); // include: ['hull', 'compound'] to show only some
+scene.add(debug);
+renderer.setAnimationLoop(() => {
+  world.update(1 / 60);
+  debug.update(); // bodies added or removed since are picked up here
+  renderer.render(scene, camera);
+});
+// debug.dispose() when you are done
+```
+
+It is for debugging: it rewrites every line each update on the CPU, and a large heightfield is a lot of lines.
+Details: [API](API.md#debug-render--2026-12-10-ste-3288). Not yet checked in a browser.
 
 ## Capture poses and play them back
 

@@ -2,7 +2,7 @@
 // (Giles, Diaz and Yuksel, SIGGRAPH 2025). See docs/API.md.
 
 export { World, Body, Joint, WorldJoint, recommendedLimits } from './world.ts';
-export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, HingeVelocityMotor, HingePositionMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, SleepStats, Vec3, Quat } from './world.ts';
+export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, CylinderOptions, ConeOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, HingeVelocityMotor, HingePositionMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, SleepStats, Vec3, Quat } from './world.ts';
 export type { DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
 export type { SleepParams } from '../avbd3d/ref/sleep.ts';
 export type { WorldSnapshot, WorldSnapshotHeader } from './snapshot.ts';
@@ -20,6 +20,9 @@ export type { StaticMeshGeometry, StaticMeshArrays, StaticMeshBufferGeometry, St
 export type { HeightfieldOptions, HeightfieldInfo } from './heightfield.ts';
 export type { CookReport } from '../queries/mesh-cook.ts';
 export { BodyMesh, ParticleMesh, ClothMesh, TetMesh, TET_ATTRIBUTES, hullGeometry } from './mesh.ts';
+// Collider outlines from the last read (STE-3288, 2026-12-10): a debug render, as Rapier's
+export { DebugColliders } from './debug-colliders.ts';
+export type { DebugCollidersOptions, ColliderShape } from './debug-colliders.ts';
 export { Cloth } from './cloth.ts';
 export { ParticleSet, DistanceConstraints, Attachment, Target, TargetGroup } from './particles.ts';
 export type { TetElements, TetOptions, AeroElements, AeroOptions, BendingElements, ParticleOptions, DistanceEnd, DistanceOptions, BendingOptions, AttachOptions, TargetPose, Skin, AttachmentSkin, AttachmentInfluence } from './particles.ts';
@@ -28,7 +31,7 @@ export type { SkeletonBindingOptions, SkeletonSkin, SkeletonAttachOptions, Proxy
 export type { Ray } from '../avbd3d/gpu/raycast.ts';
 export { QuerySnapshot, QuerySnapshotStaleError, QuerySnapshotDisposedError } from './query-snapshot.ts';
 export type { QuerySnapshotOptions, QueryShape, QuerySphere, QueryBox, QueryCapsule, SweepShape, QueryPose, QueryFilter, ListQueryOptions, ClosestPointOptions, SnapshotBodyRef, SnapshotRayHit, SnapshotOverlapHit, SnapshotSweepHit, SnapshotClosestHit, SnapshotList } from './query-snapshot.ts';
-export { convexHull, type HullShape } from '../avbd3d/shapes.ts';
+export { coneHull, convexHull, cylinderHull, type HullShape } from '../avbd3d/shapes.ts';
 export { latticeTets, snhParameters } from '../avbd3d/ref/tet.ts';
 export type { BodyMeshOptions, ParticleMeshOptions, ClothMeshOptions, TetMeshOptions } from './mesh.ts';
 export type { ClothOptions, ClothPaintOptions, ClothPaint, ClothSkin, ClothMatrix, ClothConstraints, ClothBending } from './cloth.ts';
