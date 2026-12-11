@@ -1,9 +1,10 @@
 // Direct dispatch for Worlds without sleep (STE-3690, after STE-3332's direct encodings): the plain World
-// (no sleep) encoded three ways, on the example scenes the pages build:
+// (no sleep) encoded four ways (three until 2026-12-11), on the example scenes the pages build:
 //
-//   indirect      the shipped default (no dispatch options)
-//   direct        dispatch: { directPrimal: true } (the per-colour primal direct, the dual indirect)
-//   direct+dual   dispatch: { directPrimal: true, directDual: true } (the dual direct too)
+//   indirect      dispatch: { directPrimal: false, directDual: false, skipRigidPrimal: false } (the default before 2026-12-11)
+//   direct        dispatch: { directPrimal: true, directDual: false, skipRigidPrimal: false } (the per-colour primal direct, the dual indirect)
+//   direct+dual   dispatch: { directPrimal: true, directDual: true, skipRigidPrimal: false } (the dual direct too)
+//   default       no dispatch options: whatever the World now defaults to (2026-12-11, STE-3690 default flips)
 //
 // Per scene, one World per variant is built from the same scene and stepped with the same calls
 // (crowds: their skeletons posed every frame and World.update at 1/60, two steps at their 1/120;
@@ -17,16 +18,21 @@
 //   held     then blocks of 10 steps encoded without waiting (the loop holds; the World's readback is
 //            issued at the block's last step and lands at the wait that ends it), interleaved across
 //            the variants for `rounds` rounds: median ms per step of the blocks and their spread.
+//            host: the time the frame calls themselves take (encode and submit, not waiting on the GPU), per step.
 // Then one step of each is counted (src/avbd3d/dispatch-count.ts), and body, joint and particle
 // records are compared word for word with the indirect World's: all have taken the same steps.
+// --serial makes every World with clashFallback 'serial' (a clashing colour solved in one workgroup), so two Worlds
+// given the same calls repeat to the bit and differing words mean the encodings differ (2026-12-11).
 // Wall time on a shared GPU: run alone (pgrep -fl "bench3d|bench2d|tests-gpu" first); other GPU
 // processes seen before or after a scene are reported with it. M4 Max numbers only.
 //
-//   node --experimental-transform-types --no-warnings scripts/world-dispatch-bench.ts [scene,...] [rounds]
-//   scenes: pile1k pile10k pile100k ragdolls cape garment (default: all)
+//   node --experimental-transform-types --no-warnings scripts/world-dispatch-bench.ts [scene,...] [rounds] [--serial]
+//   scenes: pile1k pile10k pile100k ragdolls cape garment clothpile ragdollcloth (default: all)
 
 import { execSync } from 'node:child_process';
 import { buildCrowd, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';
+import { buildClothPile, worldOptions as clothPileOptions } from '../examples/cloth-pile-scene.ts';
+import { buildRagdollCloth, worldOptions as ragdollClothOptions } from '../examples/ragdoll-cloth-scene.ts';
 import { buildGarmentCrowd, worldOptions as garmentOptions } from '../examples/garment-crowd-scene.ts';
 import { buildRagdollPile, pileLayout, worldOptions as ragdollOptions } from '../examples/ragdoll-pile-scene.ts';
 import { buildScale, scaleLayout, STORAGE, worldOptions as scaleOptions } from '../examples/showcase-scale-scene.ts';
@@ -39,16 +45,20 @@ if (skip || !device) {
   process.exit(0);
 }
 const gpu = device;
-const only = (process.argv[2] ?? 'pile1k,pile10k,pile100k,ragdolls,cape,garment').split(',');
-const rounds = Number(process.argv[3] ?? 5);
+const positional = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const serial = process.argv.includes('--serial');
+const only = (positional[0] ?? 'pile1k,pile10k,pile100k,ragdolls,cape,garment,clothpile,ragdollcloth').split(',');
+const rounds = Number(positional[1] ?? 5);
 const DROP = 300;
 const BLOCK = 10;
 
 const VARIANTS = [
-  { name: 'indirect', dispatch: undefined },
-  { name: 'direct', dispatch: { directPrimal: true } },
-  { name: 'direct+dual', dispatch: { directPrimal: true, directDual: true } },
+  { name: 'indirect', dispatch: { directPrimal: false, directDual: false, skipRigidPrimal: false } },
+  { name: 'direct', dispatch: { directPrimal: true, directDual: false, skipRigidPrimal: false } },
+  { name: 'direct+dual', dispatch: { directPrimal: true, directDual: true, skipRigidPrimal: false } },
+  { name: 'default', dispatch: undefined },
 ] as const;
+const fallback = serial ? { clashFallback: 'serial' as const } : {};
 
 interface Scene {
   name: string;
@@ -59,7 +69,7 @@ interface Scene {
 const pile = (count: number): Scene => ({
   name: `Showcase pile ${count / 1000}k`,
   async make(dispatch) {
-    const world = await World.create({ device: gpu, ...scaleOptions(scaleLayout(count)), storage: STORAGE, ...(dispatch ? { dispatch } : {}) });
+    const world = await World.create({ device: gpu, ...scaleOptions(scaleLayout(count)), storage: STORAGE, ...fallback, ...(dispatch ? { dispatch } : {}) });
     buildScale(world, count).fill();
     return { world, frame: () => world.step() };
   },
@@ -71,7 +81,7 @@ const SCENES: Record<string, Scene> = {
   ragdolls: {
     name: 'Ragdoll pile 1,000',
     async make(dispatch) {
-      const world = await World.create({ device: gpu, ...ragdollOptions(pileLayout(1_000)), ...(dispatch ? { dispatch } : {}) });
+      const world = await World.create({ device: gpu, ...ragdollOptions(pileLayout(1_000)), ...fallback, ...(dispatch ? { dispatch } : {}) });
       buildRagdollPile(world, 1_000);
       return { world, frame: () => world.step() };
     },
@@ -79,7 +89,7 @@ const SCENES: Record<string, Scene> = {
   cape: {
     name: 'Cape crowd 256',
     async make(dispatch) {
-      const world = await World.create({ device: gpu, ...capeOptions(256), ...(dispatch ? { dispatch } : {}) });
+      const world = await World.create({ device: gpu, ...capeOptions(256), ...fallback, ...(dispatch ? { dispatch } : {}) });
       const crowd = buildCrowd(world, 256);
       return { world, frame: (i) => (crowd.frame(i / 60), world.update(1 / 60)) };
     },
@@ -87,9 +97,27 @@ const SCENES: Record<string, Scene> = {
   garment: {
     name: 'Garment crowd 256',
     async make(dispatch) {
-      const world = await World.create({ device: gpu, ...garmentOptions(256), ...(dispatch ? { dispatch } : {}) });
+      const world = await World.create({ device: gpu, ...garmentOptions(256), ...fallback, ...(dispatch ? { dispatch } : {}) });
       const crowd = buildGarmentCrowd(world, 256);
       return { world, frame: (i) => (crowd.frame(i / 60), world.update(1 / 60)) };
+    },
+  },
+  // Particles only against fixed bodies (no rigid body has mass: skipRigidPrimal applies), 2026-12-11
+  clothpile: {
+    name: 'Cloth pile 8 sheets',
+    async make(dispatch) {
+      const world = await World.create({ device: gpu, ...clothPileOptions(8), ...fallback, ...(dispatch ? { dispatch } : {}) });
+      buildClothPile(world, 8);
+      return { world, frame: () => world.step() };
+    },
+  },
+  // Rigid bodies with joints falling on a pinned cloth, 2026-12-11
+  ragdollcloth: {
+    name: 'Ragdolls on cloth 50',
+    async make(dispatch) {
+      const world = await World.create({ device: gpu, ...ragdollClothOptions(50), ...fallback, ...(dispatch ? { dispatch } : {}) });
+      buildRagdollCloth(world, 50);
+      return { world, frame: () => world.step() };
     },
   },
 };
@@ -106,8 +134,9 @@ function otherGpuWork(): string[] {
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
 const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
 
-console.log('| Scene | variant | drop: worst step ms (at) | drop: mean ms, steps 11-120 | 11-300 | held: ms/step median (spread) | of indirect | dispatches a frame (indirect) | differing words |');
-console.log('|---|---|---|---|---|---|---|---|---|');
+console.log(`adapter: ${[gpu.adapterInfo?.vendor, gpu.adapterInfo?.architecture, gpu.adapterInfo?.description].filter(Boolean).join(' · ') || 'unknown'}${serial ? "; clashFallback 'serial'" : ''}`);
+console.log('| Scene | variant | drop: worst step ms (at) | drop: mean ms, steps 11-120 | 11-300 | held: ms/step median (spread) | of indirect | held: host ms/step median | dispatches a frame (indirect) | differing words |');
+console.log('|---|---|---|---|---|---|---|---|---|---|');
 for (const key of only) {
   const scene = SCENES[key];
   if (!scene) throw new Error(`unknown scene ${key}`);
@@ -135,15 +164,22 @@ for (const key of only) {
   });
   // Held: blocks of BLOCK steps, interleaved
   const samples: number[][] = made.map(() => []);
+  const host: number[][] = made.map(() => []);
   for (let r = 0; r < rounds; r++) {
     for (let k = 0; k < made.length; k++) {
       for (let b = 0; b < 3; b++) {
         await gpu.queue.onSubmittedWorkDone();
         const s0 = stepsOf(k);
         const t = performance.now();
-        while (stepsOf(k) - s0 < BLOCK) made[k].frame(++frames[k]);
+        let encode = 0;
+        while (stepsOf(k) - s0 < BLOCK) {
+          const e = performance.now();
+          made[k].frame(++frames[k]);
+          encode += performance.now() - e;
+        }
         await gpu.queue.onSubmittedWorkDone();
         samples[k].push((performance.now() - t) / (stepsOf(k) - s0));
+        host[k].push(encode / (stepsOf(k) - s0));
       }
     }
   }
@@ -182,7 +218,7 @@ for (const key of only) {
   VARIANTS.forEach((v, k) => {
     const s = samples[k];
     const c = counts[k];
-    console.log(`| ${scene.name} | ${v.name} | ${drop[k].worst.toFixed(2)} (${drop[k].at}) | ${drop[k].early.toFixed(3)} | ${drop[k].mean.toFixed(3)} | ${median(s).toFixed(3)} (${Math.min(...s).toFixed(3)}-${Math.max(...s).toFixed(3)}) | ${(median(s) / base0).toFixed(3)} | ${c.dispatches} (${c.indirect}) | ${differing[k]} |`);
+    console.log(`| ${scene.name} | ${v.name} | ${drop[k].worst.toFixed(2)} (${drop[k].at}) | ${drop[k].early.toFixed(3)} | ${drop[k].mean.toFixed(3)} | ${median(s).toFixed(3)} (${Math.min(...s).toFixed(3)}-${Math.max(...s).toFixed(3)}) | ${(median(s) / base0).toFixed(3)} | ${median(host[k]).toFixed(3)} | ${c.dispatches} (${c.indirect}) | ${differing[k]} |`);
   });
   if (before.length || after.length || errors.length) console.log(`  [${scene.name}: other GPU work ${before.length} before, ${after.length} after${errors.length ? `; errors ${errors.join('; ')}` : ''}]`);
   for (const m of made) m.world.destroy();
