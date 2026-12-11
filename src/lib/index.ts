@@ -20,6 +20,9 @@ export type { StaticMeshGeometry, StaticMeshArrays, StaticMeshBufferGeometry, St
 export type { HeightfieldOptions, HeightfieldInfo } from './heightfield.ts';
 export type { CookReport } from '../queries/mesh-cook.ts';
 export { BodyMesh, ParticleMesh, ClothMesh, TetMesh, TET_ATTRIBUTES, hullGeometry } from './mesh.ts';
+// Collider outlines from the last read (STE-3288, 2026-12-10): a debug render, as Rapier's
+export { DebugColliders } from './debug-colliders.ts';
+export type { DebugCollidersOptions, ColliderShape } from './debug-colliders.ts';
 export { Cloth } from './cloth.ts';
 export { ParticleSet, DistanceConstraints, Attachment, Target, TargetGroup } from './particles.ts';
 export type { TetElements, TetOptions, AeroElements, AeroOptions, BendingElements, ParticleOptions, DistanceEnd, DistanceOptions, BendingOptions, AttachOptions, TargetPose, Skin, AttachmentSkin, AttachmentInfluence } from './particles.ts';

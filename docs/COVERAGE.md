@@ -76,7 +76,7 @@ How it was checked:
 | Gravity scale ([rigid bodies][r-rb-grav]) | **yes** | Body option `gravityScale`, `Body.setGravityScale`, `src/lib/world.ts`; `tests-gpu/gravity-scale.gpu.test.ts` | |
 | Kinematic character controller ([controllers][r-cc]) | **no** | — | |
 | Vehicle and PID controllers ([controllers][r-cc]) | **no** | — | Rapier: `createVehicleController`, `createPidController` in `dist/pipeline/world.d.ts` |
-| Debug render ([debug render][r-debug]) | **no** | — | The demo pages draw colliders themselves (`examples/cooked-props.ts`); there is no library helper |
+| Debug render ([debug render][r-debug]) | **yes** | `DebugColliders`, `src/lib/debug-colliders.ts`; `tests/debug-colliders.test.ts` (vertices per shape, a body moved, added and removed, dispose) | Since 2026-12-10 (STE-3288). A `THREE.LineSegments` you add to the scene, not vertex and colour arrays: every shape, one colour, posed from the last readback (no readback of its own), so it lags by what the reads lag; Rapier's is the current state. Not checked in a browser |
 
 ### Scene queries
 
@@ -122,10 +122,10 @@ here.
 
 | Status | Rows |
 |---|---|
-| yes | 12 |
-| partial | 19 |
+| yes | 13 |
+| partial | 21 |
 | opt-in | 3 |
-| no | 18 |
+| no | 15 |
 | **total** | **52** |
 
 Without the extra rows (round and other shapes, generic and multibody joints, axis locks, restitution,
@@ -220,15 +220,15 @@ iterations on both sides.
 ## 4. Cheap gaps
 
 Rapier features three-avbd lacks that look like a day or less each. Estimates from reading the code,
-not commitments; none was implemented when this page was written (item 1 has been since). Anything that
-changes a default needs its own revertable PR, and `src/avbd2d/ref/` and the 3D reference stay faithful
-(new behaviour opt-in).
+not commitments; items 1 and 2 have since been implemented. Anything that changes a default needs its own
+revertable PR, and `src/avbd2d/ref/` and the 3D reference stay faithful (new behaviour opt-in).
 
 1. **Cylinder and cone colliders as hulls**: done 2026-12-10 (STE-3288): `World.addCylinder` and
    `World.addCone`, faceted hulls through `addHull`'s path; the Shapes rows above are now **partial**.
    Approximate (a faceted hull), and they inherit the hull limits (device buffer, no capsule pairs).
-2. **Debug render helper**: line segments for each body's collider from the last read; the gallery's
-   cooked-props page already draws colliders, and `COMPARISON.md` lists it as a small 0.5 helper.
+2. **Debug render helper**: done 2026-12-10 (STE-3288), `DebugColliders` (`src/lib/debug-colliders.ts`, docs/API.md
+   "Debug render"). The cooked-props page keeps its own preview: it draws the colliders as surfaces from the GPU
+   buffer with no readback, which the helper does not replace.
 3. **A begin-impulse threshold on contact events**: a per-body `minImpulse` filter, since a begin event
    already carries its impulse. It answers "how hard did it land", not Rapier's per-step contact force
    events, which would need a new per-step report.

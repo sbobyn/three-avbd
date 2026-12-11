@@ -4,6 +4,14 @@
 
 Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
 
+### Added
+
+- **`DebugColliders`, a debug render** (STE-3288): `new DebugColliders(world, { color?, include?, includeDisabled?,
+  segments? })` is a `THREE.LineSegments` of every collider's outline (box, sphere, capsule, hull, compound parts,
+  static mesh and heightfield triangle edges), placed by `update()` from each body's last observed pose. It starts no
+  readback and changes nothing in the solver or any default; `dispose()` frees its geometry and material. Additive
+  export from `three-avbd`. docs/API.md "Debug render"; `tests/debug-colliders.test.ts` (CPU). Not checked in a
+  browser.
 - **Cylinders and cones** (STE-3288): `world.addCylinder({ radius, halfHeight, segments? })` and
   `world.addCone({ radius, halfHeight, segments? })`, with the shape builders `cylinderHull` and `coneHull`. They are
   **faceted** convex hulls (default 16 segments; at most 16 for a cylinder and 31 for a cone, the 32-vertex hull
