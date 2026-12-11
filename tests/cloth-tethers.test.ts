@@ -14,6 +14,7 @@ import { clothTethers } from '../src/lib/cloth-tethers.ts';
 import { TETHER_STIFFNESS } from '../src/lib/cloth.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -203,9 +204,9 @@ const REWIND = '2eb1356bc209470d3a97331280483db3218c1b4b3106b9ac93b2771d51593669
 
 test('addCloth without tethers (absent, false or null) makes, writes, compiles and dispatches what origin/main did; with them the limit modules appear', async () => {
   for (const tethers of [undefined, false, null]) {
-    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers }, { ...OPT_OUT, ...HOLD })), MAIN);
-    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers }, HOLD)), DEFAULT);
-    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers })), REWIND);
+    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers }, { ...OPT_OUT, ...HOLD, ...INDIRECT })), MAIN);
+    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers }, { ...HOLD, ...INDIRECT })), DEFAULT);
+    assert.equal(sha(await scenario(tethers === undefined ? {} : { tethers }, INDIRECT)), REWIND);
   }
   const on = await scenario({ tethers: true });
   assert.notEqual(sha(on), REWIND);

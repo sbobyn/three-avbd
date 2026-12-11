@@ -190,3 +190,41 @@ G23 remains a working native confirmation with an in-page version proposed; G24
 needs actual touch evidence. The mobile gear legend stays visible in the scrollable
 panel, so its load colours retain a readable key. No finding is treated as physical
 or human acceptance, and no unbounded industry feature-parity build is implied.
+
+## Local body meshes (STE-3785) — 2026-12-11
+
+The humanoid demos (Ragdoll pile, Ragdolls on cloth, Cape crowd, Garment crowd, Fashion runway) can draw each figure as a skinned
+SMPL body mesh in place of its capsules, **on a local dev server only**. SMPL is licensed for non-commercial
+research only: its files are never committed, copied into `public/`, hosted or deployed, and nothing derived from
+them (joint tables, thumbnails, screenshots) is in the repository. `.gitignore` refuses `smpl_*.glb` and
+`/local-assets/` as a backstop.
+
+- **Turning it on:** put `smpl/gltf/smpl_m_skin.glb` and `smpl/gltf/smpl_f_skin.glb` under
+  `~/dev/three-avbd-assets/`, or under the directory named by `THREE_AVBD_LOCAL_ASSETS`, and run `pnpm dev`. The
+  Vite dev server (and only it: `apply: 'serve'`, scripts/local-assets.ts) serves that directory read-only at
+  `/local-assets/` (`.glb` files only; no listing, dot files, traversal or links out of it; anything else under the
+  prefix is a 404).
+- **On a page:** where both files load, the figures start as body meshes and a "Body: mesh | capsules" choice
+  appears above the status, which also reports the triangles per figure and the last frame's draw calls. Where they
+  do not (the public site, CI, a checkout without them) the page is unchanged: no toggle and one console info line
+  on a dev server; a production build fetches nothing.
+- **How it is drawn** (examples/smpl-retarget.ts, examples/smpl-bodies.ts): the skeleton is read from the file at
+  load, fitted to the figure's bodies (each limb unbent from the figure's rest pose to the T-pose and stretched to
+  its length, the spine to the neck, the head to the crown) and each vertex regrouped onto at most four driving
+  bodies; collars, wrists, hands, ankles and feet follow their body, the lower spine and neck blend two. One
+  instanced draw per model (figures alternate male and female by index), skinned in the vertex shader from the
+  solver's body buffer: no readback, and the bodies, colliders and solver settings are the page's, unchanged. Above
+  150 figures the index is welded on a 3.5 cm grid in memory (about 3,300 to 3,700 triangles instead of 13,776).
+- **Cost, measured** 2026-12-11 on the dev Apple M4 Max (Metal, headless Dawn, 1920 × 1080, 4× MSAA; frame =
+  `world.update` + render + GPU idle; the M1 and GTX 1080 targets not measured). Mesh against capsules, frames a
+  second: Ragdoll pile 200 (default, shadows) −3 % at coarse detail (−21 to −24 % at full, hence the 150 threshold),
+  1,000 and 4,000 +3 %; Ragdolls on cloth 100 (default) −1 %, 450 +1 %; Cape crowd 16 (default) −2 %, 1,024 −1 %,
+  4,096 0 %; Garment crowd 16 (default) −1 %, 640 0 %. Draw calls are unchanged (two meshes replace the capsule and
+  sphere meshes). So every page starts with the body meshes where the files are present.
+- **Fashion runway:** one mannequin, so full detail and the female model; the hips, waist, head and limb proxies drive
+  it (the chest, shoulder and neck proxies stay undrawn in mesh mode). The outfit collides with the proxies, not the
+  mesh, so the body can show through close-fitting garments. Not measured separately (one figure).
+- **Not checked in a browser** when written: limb alignment, twisting at the shoulders, elbows and wrists, skirts and
+  capes against the wider body, feet and hands (which have no collider) through the floor. An offscreen coverage
+  check on Dawn (numbers only, no image kept) found the mesh covering 82–98 % of the capsules' silhouettes, standing
+  and posed.

@@ -13,3 +13,7 @@ tools/trailer/*.mp4
 build/
 # Trial records written by pnpm trials (copy one into docs/data/ by hand to keep it)
 /trials/
+# Local-only assets (STE-3785): SMPL body meshes are licensed for non-commercial research only and are served by the
+# dev server from outside the repository (scripts/local-assets.ts); never commit a copy
+/local-assets/
+smpl_*.glb

@@ -5,15 +5,19 @@
 // as its collision proxies (BodyMesh), the outfit as a ClothMesh and the chains as ParticleMeshes, all read
 // from the solver's records: nothing is read back to draw. Outfit, fabric, cloth contact and accessories are
 // part of the scene, so changing one rebuilds the World (the old one and its meshes destroyed first); the
-// pace and the wind change the running World.
+// pace and the wind change the running World. On a dev server with the local-only SMPL files
+// (examples/smpl-bodies.ts), the mannequin can be drawn as a body mesh skinned from its proxies instead ("Body: mesh |
+// capsules"); without them the page is as before.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, type Body, ClothMesh, ParticleMesh, recommendedLimits, World } from 'three-avbd';
 import {
   ACCESSORIES, type AccessoryName, buildRunway, DEFAULTS, FABRICS, type FabricName, type Method, METHODS, OUTFITS, type OutfitName, PACE,
-  type Runway, type RunwayOptions, RUNWAY, WORLD, worldOptions,
+  makeMannequin, PROXIES, type Runway, type RunwayOptions, RUNWAY, WORLD, worldOptions,
 } from './fashion-runway-scene.ts';
+import { addBodyToggle, HumanoidMeshes, loadBodyModels } from './smpl-bodies.ts';
+import { skeletonRig } from './smpl-retarget.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -42,6 +46,9 @@ interface Run {
   runway: Runway;
   meshes: THREE.Mesh[];
   materials: THREE.NodeMaterial[];
+  /** The mannequin as proxies (capsules and a sphere), and as a body mesh (null without the local files). */
+  capsules: THREE.Mesh[];
+  bodies: HumanoidMeshes | null;
   /** Simulated time owed to the walk (s): what a frame left over, less than a step. */
   carry: number;
   window: { start: number; frames: number; steps: number; cpu: number };
@@ -75,6 +82,18 @@ try {
   s.right = s.top = 6;
   s.far = 20;
   scene.add(key, key.target);
+  // A body mesh where the local files are served (null elsewhere: proxies only, no toggle). The mannequin wears the
+  // female model; its body is the proxies on hips, spine, head and limbs (the waist, chest, shoulder and neck
+  // proxies are not drawn in mesh mode)
+  const models = await loadBodyModels();
+  const rig = skeletonRig(makeMannequin().bones, PROXIES);
+  let drawMeshes = models !== null;
+  const showBodies = (run: Run | null) => {
+    if (!run?.bodies) return;
+    run.bodies.visible = drawMeshes;
+    for (const m of run.capsules) m.visible = !drawMeshes;
+    caption.textContent = captionFor(run.runway);
+  };
 
   const holder = startup.own({ run: null as Run | null }, h => { if (h.run) teardown(h.run); h.run = null; });
   const options: RunwayOptions = { ...DEFAULTS, accessories: [...DEFAULTS.accessories] };
@@ -126,10 +145,16 @@ try {
       return new ParticleMesh(world, { set, material });
     });
     const meshes: THREE.Mesh[] = [mannequin, head, stage, purse, drops, outfit, ...chains];
+    const bodies = models ? new HumanoidMeshes(world, models, rig, [rig.proxyIndex.map(k => runway.binding.proxies[k])], { wear: () => 'female' }) : null;
+    if (bodies) {
+      meshes.push(...bodies.meshes);
+      materials.push(...bodies.materials);
+    }
     for (const m of meshes) m.castShadow = m.receiveShadow = true;
     scene.add(...meshes);
-    holder.run = { world, runway, meshes, materials, carry: 0, window: { start: performance.now(), frames: 0, steps: 0, cpu: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0, cpuMs: 0, stepsPerFrame: 0 } };
+    holder.run = { world, runway, meshes, materials, capsules: [mannequin, head], bodies, carry: 0, window: { start: performance.now(), frames: 0, steps: 0, cpu: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0, cpuMs: 0, stepsPerFrame: 0 } };
     caption.textContent = captionFor(runway);
+    showBodies(holder.run);
   }
 
   function applyWind(world: World) {
@@ -211,6 +236,7 @@ try {
   };
   addEventListener('keydown', onKey);
   startup.own(onKey, callback => removeEventListener('keydown', callback));
+  if (models) addBodyToggle(status, drawMeshes, (on) => { drawMeshes = on; showBodies(holder.run); });
   for (const c of [outfitSelect, fabricSelect, methodSelect, paceSlider, windSlider, pauseButton, resetButton]) c.disabled = false;
   rebuild();
 
@@ -219,7 +245,9 @@ try {
     return `${OUTFITS[r.options.outfit].label}: ${OUTFITS[r.options.outfit].about}. ` +
       `${f.label} (hand-tuned, not measured): ${f.density} kg/m², ${fmt(f.stretch)} N/m an edge with a ${100 * f.strainLimit}% strain limit, bending ${f.bending} N·m, friction ${f.friction}. ` +
       `Steps of 1/${Math.round(1 / WORLD.dt)} s, ${WORLD.iterations} iterations (${WORLD.particleIterations} for the cloth), at most ${MAX_STEPS} a frame: a slower frame plays in slow motion. ` +
-      'The mannequin is drawn as its collision proxies; every garment and accessory is made in code (no downloaded assets). ' +
+      (holder.run?.bodies && drawMeshes
+        ? 'The mannequin is drawn as a local-only SMPL body mesh skinned from its collision proxies; the outfit collides with the proxies, not the mesh, so the body can show through it. Every garment and accessory is made in code. '
+        : 'The mannequin is drawn as its collision proxies; every garment and accessory is made in code (no downloaded assets). ') +
       'Limits: one garment layer at a time (a coat over a shirt needs cloth-on-cloth contact between garments, not built); panels are lofted tubes, so sleeves are separate pieces with a gap at the armhole; ' +
       'trousers stretch most (up to 14% past rest walking, measured headless: hip and knee bends lengthen the leg more than the cut allows), and in denim dip up to 1 cm into a thigh. ' +
       'Measured headless on an M4 Max (scripts/fashion-runway.ts): a step took 4.6 to 6.0 ms with cloth contact off and 10 to 45 ms with triangles, which then runs slower than real time; not measured on older GPUs. ' +
