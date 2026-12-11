@@ -654,7 +654,7 @@ work and arm B is for the owner's review (§8.7). Its controls:
 - pause and restart.
 
 It shows M3's stretch and settle speed live, and a step time taken by M1's method. These are browser readings, not
-measurements. The page has not yet been checked in a browser.
+measurements. The lead checked the page in a browser on 2026-12-10 (Apple metal-3, 120 Hz): it renders correctly.
 
 ### 8.10 The viewer's hair look: render-time strands, shading, cage, head (2026-12-10)
 
@@ -665,7 +665,7 @@ written from the published papers:
 - Yuksel et al. 2009 (Hair Meshes), Yuksel and Youksell 2026, Wu and Yuksel 2016;
 - Marschner et al. 2003, Zinke et al. 2008 (dual scattering), Yuksel and Keyser 2008 (deep opacity maps).
 
-**Not checked in a browser or by eye.** No screenshot was taken on the dev machine. The shaders compile and run with
+**Not checked in a browser by this section's author** (the lead looked at the page on 2026-12-10; §8.11). No screenshot was taken on the dev machine. The shaders compile and run with
 no GPU error on headless Dawn (M4 Max, Metal), through three's WebGPURenderer drawing to offscreen targets.
 
 **What was added** (`examples/hair-look-*.ts`, wired into `examples/hair-eval.ts`):
@@ -782,3 +782,59 @@ count: a scene change for the owner, not made here.
 
 Cem Yuksel's `.hair` models were not fetched. If wanted, they would come by a script into a git-ignored folder, for
 local viewing only and with credit.
+
+### 8.11 The viewer's speed: pacing, what a step encodes, build time (2026-12-10)
+
+Viewer-only work on branch `ste-3657-hair-perf`, stacked on the look (§8.10). No library file, default, scored builder
+or fixture changes. Headless Dawn on the **M4 Max only**, under the GPU quiet lock, with control reruns (within 2%).
+Nothing here is a claim for the M1 or the GTX 1080. The browser numbers are the lead's, taken on the same machine.
+
+**Why B small ran at ×0.5 in the browser.** The page stepped only once the GPU had finished the last frame's steps,
+and it counted a frame's time only on a frame that stepped. At 120 Hz, a 6.31 ms step plus the callback's way back
+misses the next frame. So every other frame waited, its 8.3 ms were dropped, and the page ran one step every two
+frames: ×0.5, whatever the step cost (the browser showed ×0.51 for B small and ×0.48 side by side).
+- **Fix:** `examples/hair-eval-pacing.ts`. Time owed accrues on every frame, and up to two frames of steps may be on
+  the GPU. Still at most two steps a frame, and a GPU slower than real time still gives slow motion, not a queue.
+- **Proof:** `tests/hair-eval-pacing.test.ts` runs the old loop and the new one against a modelled display and GPU.
+  The old loop gives ×0.50 for both browser cases. The new one gives ×1.00 for B small alone and ×0.86 side by side,
+  against the ×0.88 that a 9.42 ms step pair allows in 8.33 ms frames. The page itself was not run in a browser by
+  this work.
+
+**What a step encodes** (`scripts/hair-viewer-probe.ts cost`; frames of two steps, queue drained after each frame):
+- In Dawn, an indirect dispatch costs 8.05 µs of host time; a direct one costs 0.41 µs.
+- A default B small step encodes 575 dispatches. 515 are indirect and 371 launch nothing: all 250 rigid primal
+  dispatches (the scene has no rigid body with mass) and 120 particle ones.
+- The page's Worlds now pass four library opt-ins: `dispatch: { skipRigidPrimal, directPrimal, directDual }` and
+  `rotatingCompaction`. `?encode=default` builds them as before. The scored script is unchanged.
+
+| Case | Encoding | Dispatches (indirect) | Host, ms a step | GPU, ms a step | 2-step frame, ms |
+|---|---|---|---|---|---|
+| A small | default | 195 (135) | 1.26 | 2.31 | 5.91 |
+| A small | viewer | 139 (5) | 0.39 | 2.10 | 4.74 |
+| B small | default | 575 (515) | 4.80 | 4.39 | 14.10 |
+| B small | viewer | 229 (5) | 0.47 | 3.17 | 6.81 |
+| Side by side, small | default | 770 (650) | 6.41 | 2.29 + 4.33 | 17.85 |
+| Side by side, small | viewer | 368 (10) | 0.79 | 2.11 + 3.18 | 10.92 |
+| A large | default | 197 (135) | 1.33 | 7.51 | 16.41 |
+| A large | viewer | 141 (5) | 0.33 | 7.33 | 14.89 |
+| B large | default | 575 (515) | 4.69 | 6.92 | 19.01 |
+| B large | viewer | 229 (5) | 0.49 | 5.58 | 11.59 |
+
+- The three dispatch options leave every particle's position the same to the bit at step 1,200, for both arms and
+  both sizes.
+- Colour compaction lowers arm B's colour cap from 25 to 15: one stray massless root sat at colour 21. It is another
+  valid colouring, not the same one. A small, A large and B small still match to the bit at step 1,200; B large does
+  not. Without it, B small is 325 dispatches, 0.63 ms host and 7.77 ms a frame.
+- Arm A's large size is bound by the GPU's work, not by dispatches: 125,000 particles in 3 colours.
+
+**Build time.** Every build also made the old line meshes, which are off by default: 0.41 s (A small) to 0.98 s
+(A large) of weighting, and 32 MB of vertex attributes an arm. Each is now made the first time it is shown.
+`World.attach` is 0.1–2.3 ms a build since `main`'s d93848bb (it was 0.17–1.1 s).
+
+**Rendering** (three r187 on Dawn, 1920 × 1080, 4× MSAA, uncommitted harness as in §8.10): the frame's three renders
+cost 0.2–0.4 ms of host time, 0.13–0.24 ms of it the two light maps. Their GPU passes cost 1.6–2.4 ms for 30,000 strands
+as lines and 2.9–4.3 ms as ribbons. Nothing was changed here.
+
+**Not done here** (the library, and larger changes): fewer colours for the hair mesh (8 would do for a regular grid,
+against 12 in use plus 3 spare), and fewer dispatches an iteration. The GPU now spends about 17 µs on each of arm B's
+150 primal dispatches a step, whatever its size.

@@ -491,7 +491,10 @@ export function createLookShared() {
 }
 export type LookShared = ReturnType<typeof createLookShared>;
 
-/** Vertices a frame for `strands` strands: drawn (lines or ribbons) and in the light's depth pass. */
-export function vertexBudget(strands: number, ribbons: boolean) {
-  return { drawn: strands * STRAND_POINTS * (ribbons ? 2 : 1), shadow: Math.min(strands, SHADOW_STRANDS) * STRAND_POINTS * 2, readsPerVertex: 16 };
+/**
+ * Vertices a frame for `strands` strands: drawn (lines or ribbons) and in the light's depth pass, and the particle
+ * reads each makes (four layers of the face's four columns, or of the triangle's three guides).
+ */
+export function vertexBudget(strands: number, ribbons: boolean, source: StrandSource['kind'] = 'mesh') {
+  return { drawn: strands * STRAND_POINTS * (ribbons ? 2 : 1), shadow: Math.min(strands, SHADOW_STRANDS) * STRAND_POINTS * 2, readsPerVertex: source === 'mesh' ? 16 : 12 };
 }

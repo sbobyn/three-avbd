@@ -25,7 +25,8 @@
 // Rebuilds (2026-12-10, scripts/hair-viewer-probe.ts, M4 Max): a build was 1–29 s of main-thread work, most of it the
 // library measuring rest lengths (World.endPosition copies the whole set per end); the scene now passes them, and a build
 // is 0.3–1.5 s (A at 5,000 guides the longest). It still yields to the page between stages and says which one is running. The old worlds are destroyed before the new ones are made (A and B large
-// together hold 651 MB), and readings in flight on them are dropped, never awaited. Not yet checked in a browser.
+// together hold 651 MB), and readings in flight on them are dropped, never awaited. Checked in a browser by the lead on
+// 2026-12-10 (Apple metal-3, 120 Hz): it renders correctly.
 //
 // The hair look (2026-12-10, RODS_DESIGN §8.10): render-time strands, shading, light maps, the cage and the sculpted
 // head come from examples/hair-look-*.ts. Their controls write shared uniforms (no rebuild) except the coarse hair mesh,
@@ -513,7 +514,9 @@ try {
     if (lookState.mode === 'off') return 'Hair: the old line meshes';
     const b = vertexBudget(lookState.strands, lookState.mode === 'ribbons');
     const arms = holder.runs.length;
-    return `Hair: ${fmt(lookState.strands)} strands × 32 points an arm as ${lookState.mode}; ${fmt(arms * b.drawn)} drawn + ${fmt(arms * b.shadow)} light-map vertices a frame, ${b.readsPerVertex} particle reads each`;
+    // Arm B blends a face's four columns, arm A a triangle's three guides (four layers each)
+    const reads = [...new Set(holder.runs.map((run) => vertexBudget(0, false, run.arm === 'B' ? 'mesh' : 'guides').readsPerVertex))].join(' or ');
+    return `Hair: ${fmt(lookState.strands)} strands × 32 points an arm as ${lookState.mode}; ${fmt(arms * b.drawn)} drawn + ${fmt(arms * b.shadow)} light-map vertices a frame, ${reads} particle reads each`;
   };
   let window_ = { start: performance.now(), frames: 0, steps: 0, cpu: 0 };
   let rate = { frameMs: 0, speed: 0, cpuMs: 0 };
