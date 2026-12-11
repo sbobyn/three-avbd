@@ -47,6 +47,11 @@ export interface HairEvalSpec {
   guides?: number;
   /** Build the strands with rod elements (default true; false is a diagnostic: plain strands). */
   rods?: boolean;
+  /**
+   * Arm B's grid of columns (θ rows, ψ columns; default GRIDS[size]). The viewer's coarse hair mesh
+   * (examples/hair-look-mesh.ts) sets it, with its own groom as `start`; unscored.
+   */
+  grid?: [number, number];
 }
 
 /** The spec the committed results (§8.8) were measured with: every scale 1, rigid rest start, margin 0.25, no damping. */
@@ -194,7 +199,7 @@ export async function buildHairEval(create: (options: WorldOptions) => Promise<W
   const nCurve: number[] = [];
   let grid: [number, number] | null = null;
   if (which === 'B') {
-    grid = GRIDS[spec.size];
+    grid = spec.grid ?? GRIDS[spec.size];
     const [nt, np] = grid;
     const dTheta = (THETA[1] - THETA[0]) / (nt - 1), dPsi = (PSI[1] - PSI[0]) / (np - 1);
     let total = 0;
