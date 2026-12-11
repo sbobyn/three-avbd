@@ -199,6 +199,48 @@ be 0.25 m off.
 dispatch alone; if direct dispatch becomes the default for every World, that difference goes and the same-dispatch
 numbers above are what remains. STE-3760 (`ccd` defaults): not measured together.
 
+**Against `main` with STE-3690 merged** (added the same day, after `main` made the direct primal, the direct dual and
+`skipRigidPrimal` every World's default, #461, #462 and #465; this branch merged with it). These sessions ran from
+19:46 to 21:10 UTC under the lock, 5 runs of 400 steps each, on the merged code. They compare A and A′ (`sleep: false`,
+as `main` ships) against B (`'auto'`), with no `same=1`. The awake control reran at the end. ioreg showed the GPU 69–88%
+busy during the wake session, so its worst steps carry other work.
+- **Always awake** (`mode=awake`): medians from −0.7% to +2.2% over 36 scenes. The largest was Spring Ratio, at
+  +2.2% against an A′/A band of −2.1% to +11.5%. B was above the band on 17 scenes, by at most 1.2 points (Stack:
+  +1.6% against −0.6% to +0.4%). The control rerun on 8 scenes gave +0.2% to +1.0%, at most 0.7 points over the band.
+  **Criterion (b) still holds.**
+- **Naturally, with some bodies asleep** (`mode=natural`), **`'auto'` costs more than `main`'s World without
+  sleep on six shipped pages:**
+
+  | Page | Asleep at the end | B/A median | A′/A band |
+  |---|---|---|---|
+  | garment-crowd | 3 | +19.7% | −0.1% to +0.1% |
+  | cape-crowd | 4 | +16.7% | −1.4% to +0.9% |
+  | showcase-scale | 21 | +7.2% | −0.6% to +0.1% |
+  | terrain | 51 | +3.4% | −0.2% to +0.4% |
+  | ragdoll-pile | 737 | +2.6% | −0.5% to +0.4% |
+  | particle-sheet | 1 | +2.2% | −0.7% to +1.4% |
+
+  The reference scene Dynamic Friction (10 asleep) measured +7.2%. Two scenes are faster: mass-ratio (4,048 asleep)
+  by −15.2%, and reference Ground by −97.0% (quiescent). Every other scene is within +1.7%. The wake session gave the
+  same partly-asleep picture, with garment-crowd at +16.1% and cape-crowd at +18.8%.
+- **Wakes:** in most runs the worst step after a wake is at most the worst step without sleep. Over it:
+  - showcase-scale, the crowds, particle-sheet and Static Friction, in single runs with 1.1–1.3× or about 8 ms
+    steps, which A and A′ show in other runs of the same scenes;
+  - reference Ground, a single 1,181 ms step in its first run. Three fresh processes did not repeat it (7.1, 1.6 and
+    1.3 ms against A's 17.7, 3.5 and 1.9).
+- **What the partly-asleep cost is.** While anything sleeps, `'auto'` runs every pass every step. The criterion and
+  `probeMovers` run then over every constraint, cloth included, whatever few bodies sleep. Three variants ran in
+  interleaved processes, 3 runs each:
+  - without the 64-workgroup direct floor: crowds +22.7% and +15.8%, showcase-scale +7.5%;
+  - with the plain topology while sleeping: +20.6%, +19.8%, +7.6%;
+  - with the end passes every 8 steps in the full mode too (the watch's cadence and its tally scaling; unvalidated for
+    behaviour): cape-crowd +2.7%, garment-crowd +4.5%, showcase-scale +2.2%, terrain +0.9%, ragdoll-pile +1.2%. The
+    same session without the variant measured +19.4%, +17.4%, +7.0%, +3.3% and +2.9%.
+
+  So most of the cost is the end passes running every step. Fixing that would mean a full-mode criterion every
+  `watch` steps, validated for depth, wakes and events. The 2–4.5% left over (start passes every step) would need
+  more work. **Stated, not fixed here.**
+
 ## 2026-12-11 — `sleep: 'auto'` lets no body fall asleep more than 2 mm past the contact margin: every shipped page and reference scene at 2.000 mm or less (from up to 12.3 mm), no bound moved (STE-3332, opt-in, no default changed)
 
 Source: branch `ste-3332-sleep-auto-depth`, stacked on `ste-3332-sleep-auto`. Headless Dawn on the **M4 Max only**;
