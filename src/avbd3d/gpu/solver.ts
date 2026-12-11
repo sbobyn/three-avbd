@@ -773,6 +773,16 @@ export interface GpuSolverOptions {
    */
   blockPrimal?: boolean;
   /**
+   * Opt-in, default false (STE-3288, 2026-12-10; needs staticColors): before the colouring runs again after a host
+   * change, while the constraint graph cannot change (as staticColors says), the host colours the particles itself,
+   * each in slot order with the smallest colour none of its neighbours has, and uploads that as the colouring's
+   * state. The GPU's colouring then finds nothing to do, and the frozen colouring is this one. In slot order a
+   * lattice takes far fewer colours than Jones-Plassmann's hashed order gives it (a tet mesh of columns: 8 for 12),
+   * and every colour is a dispatch an iteration. A different valid colouring, so results differ from the default's as
+   * any other valid Gauss-Seidel order's do. Left alone when the graph needs more than MAX_COLORS this way.
+   */
+  greedyColors?: boolean;
+  /**
    * What a step does when its collision overflows pair, manifold or contact storage
    * (./overflow-guard.ts): 'count' counts it (readCounters().overflowSteps); 'hold' also leaves
    * the bodies and joints as the step found them (heldSteps) until adapt grows the storage, at the
@@ -1617,6 +1627,9 @@ export class GpuSolver3D {
   /** GpuSolverOptions.staticColors and blockPrimal (STE-3288). */
   readonly staticColors: boolean;
   readonly blockPrimal: boolean;
+  readonly greedyColors: boolean;
+  /** The epoch the host last coloured the particles for (greedyColors). */
+  private seededEpoch = -1;
   /**
    * Static colours: the frozen colouring, or null while the colouring runs each step. `epoch`, `cap` and `lanes` (the
    * lanes rule its counts were made with) are what it holds for, `colors` the colours it uses; `exact` its workgroups per primal pass and colour (k * MAX_COLORS +
@@ -1793,7 +1806,7 @@ export class GpuSolver3D {
     this.directDual = this.directPrimal && (options.directDual ?? options.sleep !== undefined);
     this.directFloor = this.directPrimal && options.sleep !== undefined ? DIRECT_FLOOR : 1;
     this.skipRigidPrimal = options.skipRigidPrimal ?? false;
-    for (const key of ['staticColors', 'blockPrimal'] as const) {
+    for (const key of ['staticColors', 'blockPrimal', 'greedyColors'] as const) {
       if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new Error(`GpuSolver3D: ${key} must be boolean`);
     }
     this.staticColors = options.staticColors ?? false;
@@ -1802,6 +1815,8 @@ export class GpuSolver3D {
     if (this.staticColors && options.sleep !== undefined) throw new Error('GpuSolver3D: staticColors is refused with sleep (a wake changes the constraint graph on the GPU)');
     if (this.staticColors && !((options.maxParticles ?? 0) > 0)) throw new Error('GpuSolver3D: staticColors needs a particle region (maxParticles)');
     if (this.blockPrimal && !this.staticColors) throw new Error('GpuSolver3D: blockPrimal needs staticColors');
+    this.greedyColors = options.greedyColors ?? false;
+    if (this.greedyColors && !this.staticColors) throw new Error('GpuSolver3D: greedyColors needs staticColors');
     if (this.blockPrimal && options.fixed) throw new Error('GpuSolver3D: blockPrimal is refused with fixed storage (its pass constants are not in the plan)');
     this.leastStaging = Math.ceil(options.capacity?.staging ?? 0);
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
@@ -5090,10 +5105,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     // Target records staged and not yet uploaded (stageTargets) go before the step that reads them
     this.targets?.uploadDeferred();
-    this.stepCount++;
-    this.writeParams(reuseManifolds, witnessChanged);
     const frozen = this.frozenColors();
     const blocks = frozen?.exact ? frozen.blocks : null;
+    // greedyColors: the host's colouring goes in before the GPU's runs again (it may raise the cap)
+    if (this.greedyColors && !frozen && this.seededEpoch !== this.directEpoch && this.staticGraph()) {
+      this.seedGreedyColors();
+      this.seededEpoch = this.directEpoch;
+    }
+    this.stepCount++;
+    this.writeParams(reuseManifolds, witnessChanged);
     this.solve.writePassConstants(p.alpha, this.colorCap, blocks ? { starts: blocks.starts, colors: blocks.colors, key: blocks.key } : null);
 
     const cur = this.storage.parity;
@@ -5614,6 +5634,62 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     return !this.anyDynamicRigid && this.selfRanges.length === 0 && !this.meshContact && !this.collisionBackend && !this.sleepStage && !this.fixedColors && !this.nativeSensors;
   }
 
+  /** A constraint's ends, four slots each (−1: none), from what the host keeps of the joint table. */
+  private constraintEnds(): Int32Array {
+    const ends = new Int32Array(this.jointCount * 4);
+    for (let j = 0; j < this.jointCount; j++) {
+      const none = this.info[4 * j] === T_NONE;
+      ends[4 * j] = none ? -1 : this.info[4 * j + 1];
+      ends[4 * j + 1] = none ? -1 : this.info[4 * j + 2];
+      ends[4 * j + 2] = none ? -1 : this.moreEnds[2 * j];
+      ends[4 * j + 3] = none ? -1 : this.moreEnds[2 * j + 1];
+    }
+    return ends;
+  }
+
+  /**
+   * greedyColors: colour the particles with mass in slot order, each with the smallest colour no neighbour has, and
+   * upload that as the colouring's state (the colour cap raised to hold it). Nothing is written when it takes more
+   * than MAX_COLORS.
+   */
+  private seedGreedyColors(): void {
+    const base = this.particleBase;
+    const count = this.particleCount;
+    if (count === 0) return;
+    const moves = (slot: number) => slot >= base && slot < base + count && this.particleInfo[slot - base]?.dynamic === true && !(this.lifecycle[slot] & BODY_DISABLED);
+    const ends = this.constraintEnds();
+    // Each particle's constraints (a list of constraint indices, by a counting sort)
+    const start = new Uint32Array(count + 1);
+    for (let e = 0; e < ends.length; e++) if (moves(ends[e])) start[ends[e] - base + 1]++;
+    for (let k = 0; k < count; k++) start[k + 1] += start[k];
+    const list = new Uint32Array(start[count]);
+    const next = start.slice(0, count);
+    for (let e = 0; e < ends.length; e++) if (moves(ends[e])) list[next[ends[e] - base]++] = e >> 2;
+    const colors = new Uint32Array(count).fill(NO_COLOR);
+    let used = 0;
+    for (let k = 0; k < count; k++) {
+      if (!moves(base + k)) continue;
+      let lo = 0;
+      let hi = 0;
+      for (let at = start[k]; at < start[k + 1]; at++) {
+        for (let e = 4 * list[at]; e < 4 * list[at] + 4; e++) {
+          const other = ends[e] - base;
+          if (other < 0 || other >= count || other === k) continue;
+          const c = colors[other];
+          if (c === NO_COLOR) continue;
+          if (c < 32) lo |= 1 << c;
+          else hi |= 1 << (c - 32);
+        }
+      }
+      const c = ~lo !== 0 ? Math.clz32((~lo & -~lo) >>> 0) ^ 31 : ~hi !== 0 ? 32 + (Math.clz32((~hi & -~hi) >>> 0) ^ 31) : MAX_COLORS;
+      if (c >= MAX_COLORS) return;
+      colors[k] = c;
+      used = Math.max(used, c + 1);
+    }
+    this.colorCap = Math.max(this.colorCap, Math.min(MAX_COLORS, used + COLOR_SPARE));
+    this.device.queue.writeBuffer(this.storage.colorBuffer, base * 4, colors);
+  }
+
   /** Static colours: the frozen colouring this step runs with, or null (thawing it) when it no longer holds. */
   private frozenColors(): NonNullable<GpuSolver3D['frozen']> | null {
     const f = this.frozen;
@@ -5634,14 +5710,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const state = new Uint32Array(await this.read(this.storage.colorBuffer, count * 4, base * 4));
     if (this.destroyed || this.frozen !== frozen || frozen.epoch !== this.directEpoch) return null;
     const colorOf = Uint8Array.from(state, (s) => s & 0xff);
-    const ends = new Int32Array(this.jointCount * 4);
-    for (let j = 0; j < this.jointCount; j++) {
-      const none = this.info[4 * j] === T_NONE;
-      ends[4 * j] = none ? -1 : this.info[4 * j + 1];
-      ends[4 * j + 1] = none ? -1 : this.info[4 * j + 2];
-      ends[4 * j + 2] = none ? -1 : this.moreEnds[2 * j];
-      ends[4 * j + 3] = none ? -1 : this.moreEnds[2 * j + 1];
-    }
+    const ends = this.constraintEnds();
     const plan = planBlocks(base, count, ends, colorOf, frozen.colors);
     if (plan.words.length > this.bodyCapacity) return null;
     this.device.queue.writeBuffer(this.storage.colorBuffer, this.bodyCapacity * 4, plan.words);
