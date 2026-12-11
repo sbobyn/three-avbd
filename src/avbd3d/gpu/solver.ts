@@ -789,7 +789,10 @@ export interface GpuSolverOptions {
    * barrier each, and blocks that share a constraint launch in different dispatches. Strands that share nothing
    * give one dispatch an iteration. The order particles move in differs from the default's (block colour, then
    * colour, and one thread a particle), so results differ from it as any other valid Gauss-Seidel order's do.
-   * Refused where a kind of element's ends are not known to the host.
+   * Used only while every element joins two particles (rods, distance elements, joints): with a bending, aero or
+   * tet element in the table the default primal stays. A tet mesh's sweeps took 12 times the default's GPU time
+   * (16.5 ms a step against 1.4 on the hair evaluation's arm B small, M4 Max, 2026-12-10), where strands of rods
+   * gained 6%.
    */
   blockPrimal?: boolean;
   /**
@@ -5817,6 +5820,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
    */
   private async planBlocks(frozen: NonNullable<GpuSolver3D['frozen']>): Promise<(BlockPlan & { key: number }) | null> {
     if (!this.blockPrimal || this.particleCount === 0 || frozen.colors === 0) return null;
+    // Only where every element joins two particles (strands, chains, sheets of distance elements). A tet mesh's
+    // sweeps, 12 colours of them, took 12 times the default's GPU time (arm B small, M4 Max, 2026-12-10)
+    for (let j = 0; j < this.jointCount; j++) if (this.info[4 * j] !== T_NONE && this.moreEnds[2 * j] >= 0) return null;
     const base = this.particleBase;
     const count = this.particleCount;
     const state = new Uint32Array(await this.read(this.storage.colorBuffer, count * 4, base * 4));

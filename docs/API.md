@@ -1897,6 +1897,21 @@ exactly what it did (fake-device logs in `tests/world-particles.test.ts`). Resul
   lifecycle state counts, so a disabled dynamic body keeps the rigid primal) encodes no rigid
   `primal` per colour and no sparse tail: those dispatches launch nothing. Known on the host
   exactly; no readback. No effect in a rigid-only solver or once any rigid body has mass.
+- **`staticColors`, `greedyColors`, `blockPrimal`** (2026-12-10, STE-3288, source: branch `ste-3288-encode-cost` from
+  `main` at `d93848bb`; all default `false`, with `directPrimal` and a particle region, refused with `sleep`): for a
+  solver whose constraint graph cannot change from step to step. That holds while no rigid body has mass and there is
+  no self-collision range, mesh contact or collision backend: a contact then joins a particle to a body the solve
+  never moves. `staticColors` freezes the colouring after a clash-free counters readback, until the host changes a
+  body, particle, joint or the colour cap: a frozen step encodes no colouring pass, and from the next readback no
+  empty colour (the counts are the frozen colouring's own, read with the counters). Counters read while frozen report
+  the frozen colouring's `colors` and no clashes. `greedyColors` has the host colour the particles in slot order
+  before the GPU colours again (`GpuSolver3D` keeps each element's third and fourth ends for it), which the GPU's
+  colouring then accepts and freezes: fewer colours on a lattice. `blockPrimal` solves the particles one dispatch per
+  block colour ([`block-plan.ts`](../src/avbd3d/gpu/block-plan.ts), kernel `primalParticlesBlocks` in a module of its
+  own; the block words live in the colour buffer's stateB region, which nothing else reads while frozen), and only
+  while every element joins two particles. `staticColors` keeps the frozen colouring, which is the default's once its
+  compaction has finished; the other two solve in another valid order, so results differ from the default's. Numbers:
+  [FINDINGS](FINDINGS.md) 2026-12-10; tests `tests-gpu/static-colors.gpu.test.ts`, `tests/block-plan.test.ts`.
 - **With sleep** (2026-12-04, STE-3332, branch `ste-3332-sleep-direct`; lead decision): a World made
   with `sleep` defaults to `directPrimal: true`; `dispatch: { directPrimal: false }` keeps the indirect
   encoding (its host trace is the World without sleep plus the sleep stage's lines, as before). A
