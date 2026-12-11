@@ -132,8 +132,14 @@ export interface WorldOptions {
    * unmeasured on the M1 and GTX 1080. See GpuSolverOptions.directPrimal / skipRigidPrimal.
    * `directDual`: with directPrimal, the dual as a direct dispatch too; default: with `sleep`
    * (GpuSolverOptions.directDual).
+   * `staticColors`, `blockPrimal`, `greedyColors` (2026-12-10, STE-3288; default false, with directPrimal and
+   * particles, not with sleep): for a World whose particles touch only bodies without mass. `staticColors` freezes
+   * the colouring while nothing changes it, so a step encodes no colouring pass and no empty colour; `greedyColors`
+   * has the host colour the particles in slot order first (fewer colours on a lattice); `blockPrimal` solves the
+   * particles one dispatch a block colour. The last two change the order particles are solved in, so results differ
+   * from the default's. See GpuSolverOptions.staticColors / greedyColors / blockPrimal.
    */
-  dispatch?: { directPrimal?: boolean; directDual?: boolean; skipRigidPrimal?: boolean };
+  dispatch?: { directPrimal?: boolean; directDual?: boolean; skipRigidPrimal?: boolean; staticColors?: boolean; blockPrimal?: boolean; greedyColors?: boolean };
   /**
    * The contact overflow guard (default true, STE-3695): every step whose collision finds more than
    * contact storage holds is counted on the GPU, and on adaptive storage held (bodies and joints
@@ -2013,6 +2019,9 @@ export class World {
       ...((options.dispatch?.directPrimal ?? sleep !== null) ? { directPrimal: true } : {}),
       ...(options.dispatch?.directDual !== undefined ? { directDual: options.dispatch.directDual } : {}),
       ...(options.dispatch?.skipRigidPrimal ? { skipRigidPrimal: true } : {}),
+      ...(options.dispatch?.staticColors ? { staticColors: true } : {}),
+      ...(options.dispatch?.blockPrimal ? { blockPrimal: true } : {}),
+      ...(options.dispatch?.greedyColors ? { greedyColors: true } : {}),
       ...(jointTuning ? { joints: jointTuning } : {}),
       ...(options.bodyFrameInertia ? { bodyFrameInertia: true } : {}),
       ...(options.exactSpin ? { exactSpin: true } : {}),
@@ -2164,7 +2173,7 @@ export class World {
     storagePerBody(options);
     if (options.dispatch !== undefined) {
       if (options.dispatch === null || typeof options.dispatch !== 'object') throw new Error('World.create: dispatch must be an object');
-      for (const key of ['directPrimal', 'directDual', 'skipRigidPrimal'] as const) {
+      for (const key of ['directPrimal', 'directDual', 'skipRigidPrimal', 'staticColors', 'blockPrimal', 'greedyColors'] as const) {
         const v = options.dispatch[key];
         if (v !== undefined && typeof v !== 'boolean') throw new Error(`World.create: dispatch.${key} must be boolean`);
       }

@@ -17,6 +17,7 @@ import { makeArgsWGSL, ARGS_WORDS, BIG, C_CLASHES, C_CONTACTS, C_PREV_CONTACTS, 
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy, type WorldAnchorMaterial } from './world-anchor-policy.ts';
 import { C_PREV_MANIFOLDS, HULL_VERTEX_CONTACTS, SOLID_HEIGHTFIELDS, WORLD_ANCHOR_INERTIAL_HARD } from './layout.ts';
 import type { BodyField } from './layout.ts';
+import { planBlocks, type BlockPlan } from './block-plan.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
 import { makeTopologyWGSL, PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
 import { TopologyStage } from '../../core/topology-stage.ts';
@@ -747,6 +748,43 @@ export interface GpuSolverOptions {
    * whatever its lifecycle): those dispatches can launch nothing. No effect without particles.
    */
   skipRigidPrimal?: boolean;
+  /**
+   * Opt-in, default false (STE-3288, 2026-12-10; needs directPrimal and a particle region, not with sleep): freeze
+   * the colouring while the constraint graph cannot change. That is while no rigid body has mass, no particle range
+   * collides with itself, no mesh contact or collision backend is set, and nothing the host changes has touched a
+   * body, particle, joint or the colour cap since a counters readback that found no clash. Contacts then join a
+   * particle to bodies that never move in the solve, so they add no neighbour. While frozen, a step encodes no
+   * colouring pass at all (13 dispatches), and from the next readback its primal dispatches carry the frozen
+   * colouring's exact counts, so an empty colour encodes nothing. The frozen colouring is the one the last
+   * colouring step left: a valid colouring of the same graph, but the default's compaction may still have been
+   * moving bodies to lower colours, so results can differ from the default's in the last bits. Any such change
+   * thaws it (the colouring runs again from the next step, and freezes after a later clash-free readback).
+   * Counters read while frozen report the frozen colouring's colours and no clashes.
+   */
+  staticColors?: boolean;
+  /**
+   * Opt-in, default false (STE-3288, 2026-12-10; needs staticColors, not with fixed storage): while the colouring
+   * is frozen with exact counts, the particle primal is one dispatch per block colour instead of one per colour
+   * (./block-plan.ts): a workgroup solves a run of up to 64 consecutive particles, sweeping their colours behind a
+   * barrier each, and blocks that share a constraint launch in different dispatches. Strands that share nothing
+   * give one dispatch an iteration. The order particles move in differs from the default's (block colour, then
+   * colour, and one thread a particle), so results differ from it as any other valid Gauss-Seidel order's do.
+   * Used only while every element joins two particles (rods, distance elements, joints): with a bending, aero or
+   * tet element in the table the default primal stays. A tet mesh's sweeps took 12 times the default's GPU time
+   * (16.5 ms a step against 1.4 on the hair evaluation's arm B small, M4 Max, 2026-12-10), where strands of rods
+   * gained 6%.
+   */
+  blockPrimal?: boolean;
+  /**
+   * Opt-in, default false (STE-3288, 2026-12-10; needs staticColors): before the colouring runs again after a host
+   * change, while the constraint graph cannot change (as staticColors says), the host colours the particles itself,
+   * each in slot order with the smallest colour none of its neighbours has, and uploads that as the colouring's
+   * state. The GPU's colouring then finds nothing to do, and the frozen colouring is this one. In slot order a
+   * lattice takes far fewer colours than Jones-Plassmann's hashed order gives it (a tet mesh of columns: 8 for 12),
+   * and every colour is a dispatch an iteration. A different valid colouring, so results differ from the default's as
+   * any other valid Gauss-Seidel order's do. Left alone when the graph needs more than MAX_COLORS this way.
+   */
+  greedyColors?: boolean;
   /**
    * What a step does when its collision overflows pair, manifold or contact storage
    * (./overflow-guard.ts): 'count' counts it (readCounters().overflowSteps); 'hold' also leaves
@@ -1584,11 +1622,29 @@ export class GpuSolver3D {
   /** The fewest workgroups a direct primal colour or the direct dual launches: DIRECT_FLOOR with sleep, else 1. */
   private readonly directFloor: number;
   /** The epoch, colour cap and lanes rule the last encoded step ran with (readCounters takes them). */
-  private stepDirect = { epoch: -1, cap: 0, lanes: '' };
+  private stepDirect = { epoch: -1, cap: 0, lanes: '', frozen: false };
   /** The colour sizes from the last valid readback, as workgroups (k * MAX_COLORS + colour), with what they are valid for. */
   private directSizes: { epoch: number; cap: number; lanes: string; workgroups: Uint32Array; forced?: boolean } | null = null;
   /** Whether a rigid slot holds a body with mass (D2), refreshed when radiiDirty says bodies changed. */
   private anyDynamicRigid = true;
+  /** GpuSolverOptions.staticColors and blockPrimal (STE-3288). */
+  readonly staticColors: boolean;
+  readonly blockPrimal: boolean;
+  readonly greedyColors: boolean;
+  /** The epoch the host last coloured the particles for (greedyColors). */
+  private seededEpoch = -1;
+  /**
+   * Static colours: the frozen colouring, or null while the colouring runs each step. `epoch`, `cap` and `lanes` (the
+   * lanes rule its counts were made with) are what it holds for, `colors` the colours it uses; `exact` its workgroups per primal pass and colour (k * MAX_COLORS +
+   * colour, 0: empty), known from the first readback of a frozen step, and `blocks` the block primal's plan, made
+   * with it.
+   */
+  private frozen: { epoch: number; cap: number; lanes: string; colors: number; exact: Uint32Array | null; blocks: (BlockPlan & { key: number }) | null } | null = null;
+  private blockPlans = 0;
+  /** The colours of the last frozen colouring (what a frozen step's counters report, thawed since or not). */
+  private frozenUsed = 0;
+  /** The third and fourth ends of a bending, aero or tet record, two a joint slot (−1: none): what info does not hold. */
+  private moreEnds = new Int32Array(0);
   private tailBodies = Infinity;
   /** GpuSolverOptions.capacity.staging (0: absent): the staging buffer's least size once the geometry path is in use. */
   private readonly leastStaging: number;
@@ -1672,7 +1728,7 @@ export class GpuSolver3D {
   /** The collision's host scalars, rewritten each step */
   private readonly collisionInput: CollisionInput = { parity: 0, bodyCount: 0, backend: null, updateRefs: false, reuseManifolds: false, fixedLarge: false, prepareSensors: false };
   /** The solve's host scalars, rewritten each step */
-  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, particleIterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, dualWorkgroups: null, rigidPrimal: true };
+  private readonly solveInput: SolveInput = { parity: 0, bodyCount: 0, jointCount: 0, iterations: 0, particleIterations: 0, colorCap: 0, sparseTail: false, liveWorldAnchors: false, direct: null, dualWorkgroups: null, rigidPrimal: true, exact: false, blocks: null };
 
   private cellSize = 1;
   /** The particle contact distance this step uses (Params.up.w), and the one the grid cells were sized with. */
@@ -1755,6 +1811,18 @@ export class GpuSolver3D {
     this.directDual = this.directPrimal && (options.directDual ?? options.sleep !== undefined);
     this.directFloor = this.directPrimal && options.sleep !== undefined ? DIRECT_FLOOR : 1;
     this.skipRigidPrimal = options.skipRigidPrimal ?? false;
+    for (const key of ['staticColors', 'blockPrimal', 'greedyColors'] as const) {
+      if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new Error(`GpuSolver3D: ${key} must be boolean`);
+    }
+    this.staticColors = options.staticColors ?? false;
+    this.blockPrimal = options.blockPrimal ?? false;
+    if (this.staticColors && !this.directPrimal) throw new Error('GpuSolver3D: staticColors needs directPrimal (its counts are direct dispatches)');
+    if (this.staticColors && options.sleep !== undefined) throw new Error('GpuSolver3D: staticColors is refused with sleep (a wake changes the constraint graph on the GPU)');
+    if (this.staticColors && !((options.maxParticles ?? 0) > 0)) throw new Error('GpuSolver3D: staticColors needs a particle region (maxParticles)');
+    if (this.blockPrimal && !this.staticColors) throw new Error('GpuSolver3D: blockPrimal needs staticColors');
+    this.greedyColors = options.greedyColors ?? false;
+    if (this.greedyColors && !this.staticColors) throw new Error('GpuSolver3D: greedyColors needs staticColors');
+    if (this.blockPrimal && options.fixed) throw new Error('GpuSolver3D: blockPrimal is refused with fixed storage (its pass constants are not in the plan)');
     this.leastStaging = Math.ceil(options.capacity?.staging ?? 0);
     if (options.shaders?.solve !== undefined && !/\bfn\s+primalChunks\s*\(/.test(options.shaders.solve)) {
       throw new Error('GpuSolver3D shaders.solve must retain primalChunks and serialize clashing colours in primal/primalSparse; derive the module from the current solveWGSL.');
@@ -2129,6 +2197,9 @@ ${particleArgs}    ` }),
     const info = new Int32Array(capacity * 4);
     info.set(this.info.subarray(0, Math.min(this.info.length, info.length)));
     this.info = info;
+    const more = new Int32Array(capacity * 2).fill(-1);
+    more.set(this.moreEnds.subarray(0, Math.min(this.moreEnds.length, more.length)));
+    this.moreEnds = more;
     if (this.storage.contactBuffers) this.rebuildBindings();
   }
 
@@ -2643,12 +2714,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       o.set(f.rB, J_RB);
     }
     this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : f instanceof QuadraticBending ? T_BEND : f instanceof Aero ? T_AERO : f instanceof TetElement ? T_TET : T_SPRING, a, b, 0], slot * 4);
+    this.noteEnds(slot, this.info[slot * 4], o);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
     this.noCollide(a, b, slot);
   }
 
   /** Bodies a and b (a joint's, slot `slot`) no longer collide, from the next step. */
+  /** Keep a record's third and fourth ends (a bending, aero or tet element's, at J_TET_ENDS; any other kind: none). */
+  private noteEnds(slot: number, type: number, record: Float32Array): void {
+    const four = type === T_BEND || type === T_AERO || type === T_TET;
+    this.moreEnds[2 * slot] = four ? record[J_TET_ENDS] : -1;
+    this.moreEnds[2 * slot + 1] = four ? record[J_TET_ENDS + 1] : -1;
+  }
+
   private noCollide(a: number, b: number, slot: number): void {
     this.manifoldsValid = false;
     if (a < 0) return;
@@ -3132,6 +3211,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const o = new Float32Array(JOINT_FLOATS);
     fill(o);
     this.info.set([T_JOINT, a, b, 0], slot * 4);
+    this.noteEnds(slot, T_JOINT, o);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
     this.noCollide(a, b, slot);
@@ -4155,6 +4235,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     for (let k = 0; k < n; k++) {
       const [type, a, b] = fill(k, o.subarray(k * JOINT_FLOATS, (k + 1) * JOINT_FLOATS));
       this.info.set([type, a, b, metadata], slots[k] * 4);
+      this.noteEnds(slots[k], type, o.subarray(k * JOINT_FLOATS, (k + 1) * JOINT_FLOATS));
       this.noCollide(a, b, slots[k]);
     }
     for (let k = 0; k < n; ) {
@@ -5000,7 +5081,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const reuseManifolds = !witnessChanged && !this.sensorProof && !this.nativeSensors && !this.collisionBackend && !this.sleepStage && !this.meshContact && !!options.reuseManifolds && this.manifoldsValid && this.collision.hasReuseManifolds;
     if (this.particleSpeculation !== this.gridSpeculation) this.radiiDirty = true;
     // D2: whether any rigid slot holds a body with mass; every change to one sets radiiDirty
-    if (this.skipRigidPrimal && this.radiiDirty) {
+    if ((this.skipRigidPrimal || this.staticColors) && this.radiiDirty) {
       this.anyDynamicRigid = false;
       for (let i = 0; i < this.bodyCount && !this.anyDynamicRigid; i++) if (this.bodies[i].dynamic) this.anyDynamicRigid = true;
     }
@@ -5029,9 +5110,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     // Target records staged and not yet uploaded (stageTargets) go before the step that reads them
     this.targets?.uploadDeferred();
+    const frozen = this.frozenColors();
+    const blocks = frozen?.exact ? frozen.blocks : null;
+    // greedyColors: the host's colouring goes in before the GPU's runs again (it may raise the cap)
+    if (this.greedyColors && !frozen && this.seededEpoch !== this.directEpoch && this.staticGraph()) {
+      this.seedGreedyColors();
+      this.seededEpoch = this.directEpoch;
+    }
     this.stepCount++;
     this.writeParams(reuseManifolds, witnessChanged);
-    this.solve.writePassConstants(p.alpha, this.colorCap);
+    this.solve.writePassConstants(p.alpha, this.colorCap, blocks ? { starts: blocks.starts, colors: blocks.colors, key: blocks.key } : null);
 
     const cur = this.storage.parity;
     const cap = this.bodyCapacity;
@@ -5085,7 +5173,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
     // Colouring
     beginPhase();
-    this.topology.encodeColoring(pass, cur, B, !!this.fixedColors, this.colorRounds, this.collision.argsColors, this.collision.argsGroup);
+    // Static colours: a frozen colouring's states, buckets and dispatch arguments are in the buffers already
+    if (!frozen) this.topology.encodeColoring(pass, cur, B, !!this.fixedColors, this.colorRounds, this.collision.argsColors, this.collision.argsGroup);
 
     // Solve
     beginPhase();
@@ -5096,9 +5185,18 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     input.iterations = p.iterations;
     input.particleIterations = this.particleIters ?? p.iterations;
     input.colorCap = this.colorCap;
-    input.sparseTail = this.useSparseColors;
+    // (A frozen colouring's exact counts cover every colour: no rigid body has mass, so the tail holds nothing)
+    input.sparseTail = this.useSparseColors && !frozen?.exact;
     input.liveWorldAnchors = liveWorldAnchors;
     input.direct = this.directPrimal ? this.directWorkgroups() : null;
+    this.stepDirect.frozen = frozen !== null;
+    input.exact = false;
+    input.blocks = null;
+    if (frozen?.exact) {
+      input.direct = frozen.exact;
+      input.exact = true;
+      input.blocks = blocks ? blocks.counts : null;
+    }
     input.dualWorkgroups = this.directDual ? this.dualWorkgroups : null;
     input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
     this.solve.encode(pass, input);
@@ -5355,7 +5453,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   /** The statics upload at the top of a step (step, from the same flags), for prepareSave and prepareRestore. */
   private syncStatics(): void {
     if (this.particleSpeculation !== this.gridSpeculation) this.radiiDirty = true;
-    if (this.skipRigidPrimal && this.radiiDirty) {
+    if ((this.skipRigidPrimal || this.staticColors) && this.radiiDirty) {
       this.anyDynamicRigid = false;
       for (let i = 0; i < this.bodyCount && !this.anyDynamicRigid; i++) if (this.bodies[i].dynamic) this.anyDynamicRigid = true;
     }
@@ -5401,6 +5499,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       this.sleepStage?.restoreQueue(state.sleep.requests ?? [], state.sleep.wakeAll === true);
     }
     this.directEpoch++;
+    // (greedyColors: the restored colouring is the saved run's own; the host does not colour over it)
+    this.seededEpoch = this.directEpoch;
     this.directSizes = null;
     this.dualWorkgroups = null;
     this.forcedGated = null;
@@ -5536,6 +5636,98 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     return this.info.subarray(0, this.jointCount * 4);
   }
 
+  /** Whether nothing a step does can add a neighbour to a moving particle (GpuSolverOptions.staticColors). */
+  private staticGraph(): boolean {
+    return !this.anyDynamicRigid && this.selfRanges.length === 0 && !this.meshContact && !this.collisionBackend && !this.sleepStage && !this.fixedColors && !this.nativeSensors;
+  }
+
+  /** A constraint's ends, four slots each (−1: none), from what the host keeps of the joint table. */
+  private constraintEnds(): Int32Array {
+    const ends = new Int32Array(this.jointCount * 4);
+    for (let j = 0; j < this.jointCount; j++) {
+      const none = this.info[4 * j] === T_NONE;
+      ends[4 * j] = none ? -1 : this.info[4 * j + 1];
+      ends[4 * j + 1] = none ? -1 : this.info[4 * j + 2];
+      ends[4 * j + 2] = none ? -1 : this.moreEnds[2 * j];
+      ends[4 * j + 3] = none ? -1 : this.moreEnds[2 * j + 1];
+    }
+    return ends;
+  }
+
+  /**
+   * greedyColors: colour the particles with mass in slot order, each with the smallest colour no neighbour has, and
+   * upload that as the colouring's state (the colour cap raised to hold it). Nothing is written when it takes more
+   * than MAX_COLORS.
+   */
+  private seedGreedyColors(): void {
+    const base = this.particleBase;
+    const count = this.particleCount;
+    if (count === 0) return;
+    const moves = (slot: number) => slot >= base && slot < base + count && this.particleInfo[slot - base]?.dynamic === true && !(this.lifecycle[slot] & BODY_DISABLED);
+    const ends = this.constraintEnds();
+    // Each particle's constraints (a list of constraint indices, by a counting sort)
+    const start = new Uint32Array(count + 1);
+    for (let e = 0; e < ends.length; e++) if (moves(ends[e])) start[ends[e] - base + 1]++;
+    for (let k = 0; k < count; k++) start[k + 1] += start[k];
+    const list = new Uint32Array(start[count]);
+    const next = start.slice(0, count);
+    for (let e = 0; e < ends.length; e++) if (moves(ends[e])) list[next[ends[e] - base]++] = e >> 2;
+    const colors = new Uint32Array(count).fill(NO_COLOR);
+    let used = 0;
+    for (let k = 0; k < count; k++) {
+      if (!moves(base + k)) continue;
+      let lo = 0;
+      let hi = 0;
+      for (let at = start[k]; at < start[k + 1]; at++) {
+        for (let e = 4 * list[at]; e < 4 * list[at] + 4; e++) {
+          const other = ends[e] - base;
+          if (other < 0 || other >= count || other === k) continue;
+          const c = colors[other];
+          if (c === NO_COLOR) continue;
+          if (c < 32) lo |= 1 << c;
+          else hi |= 1 << (c - 32);
+        }
+      }
+      const c = ~lo !== 0 ? Math.clz32((~lo & -~lo) >>> 0) ^ 31 : ~hi !== 0 ? 32 + (Math.clz32((~hi & -~hi) >>> 0) ^ 31) : MAX_COLORS;
+      if (c >= MAX_COLORS) return;
+      colors[k] = c;
+      used = Math.max(used, c + 1);
+    }
+    this.colorCap = Math.max(this.colorCap, Math.min(MAX_COLORS, used + COLOR_SPARE));
+    this.device.queue.writeBuffer(this.storage.colorBuffer, base * 4, colors);
+  }
+
+  /** Static colours: the frozen colouring this step runs with, or null (thawing it) when it no longer holds. */
+  private frozenColors(): NonNullable<GpuSolver3D['frozen']> | null {
+    const f = this.frozen;
+    if (!f) return null;
+    if (f.epoch !== this.directEpoch || f.cap !== this.colorCap || f.lanes !== this.lanesKey() || !this.staticGraph()) return (this.frozen = null);
+    return f;
+  }
+
+  /**
+   * The block primal's plan over the particles in use (./block-plan.ts) for the frozen colouring `frozen`, read back
+   * for it; its words written where the block kernel reads them (stateB, which no kernel touches while the colouring
+   * is frozen). null: no block primal, the colouring thawed meanwhile, or the plan does not fit stateB.
+   */
+  private async planBlocks(frozen: NonNullable<GpuSolver3D['frozen']>): Promise<(BlockPlan & { key: number }) | null> {
+    if (!this.blockPrimal || this.particleCount === 0 || frozen.colors === 0) return null;
+    // Only where every element joins two particles (strands, chains, sheets of distance elements). A tet mesh's
+    // sweeps, 12 colours of them, took 12 times the default's GPU time (arm B small, M4 Max, 2026-12-10)
+    for (let j = 0; j < this.jointCount; j++) if (this.info[4 * j] !== T_NONE && this.moreEnds[2 * j] >= 0) return null;
+    const base = this.particleBase;
+    const count = this.particleCount;
+    const state = new Uint32Array(await this.read(this.storage.colorBuffer, count * 4, base * 4));
+    if (this.destroyed || this.frozen !== frozen || frozen.epoch !== this.directEpoch) return null;
+    const colorOf = Uint8Array.from(state, (s) => s & 0xff);
+    const ends = this.constraintEnds();
+    const plan = planBlocks(base, count, ends, colorOf, frozen.colors);
+    if (plan.words.length > this.bodyCapacity) return null;
+    this.device.queue.writeBuffer(this.storage.colorBuffer, this.bodyCapacity * 4, plan.words);
+    this.solve.prepareBlockPrimal();
+    return { ...plan, key: ++this.blockPlans };
+  }
+
   /** The lanes rule as a key (a change makes the readback's workgroup counts stale). */
   private lanesKey(): string {
     return this.primalLanes.join(',');
@@ -5579,6 +5771,39 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       staging.destroy();
     }
     const c = words.subarray(0, COUNTER_WORDS);
+    if (this.staticColors) {
+      const frozen = this.frozenColors();
+      if (step.frozen) {
+        // A frozen step ran no colouring: its counters hold no colours. They are the frozen colouring's, and the
+        // dispatch arguments (written by the last colouring step) are its exact counts
+        // (A rewound step's two words carry its manifold and contact counts instead: readCounters reads them so)
+        const rewound = this.guard?.rewinds === true && c[C_STEP_HELD] !== 0;
+        if (!rewound) {
+          c[C_CLASHES] = 0;
+          c[C_NUM_COLORS] = this.frozenUsed;
+        }
+        if (frozen && !frozen.exact && !rewound && step.epoch === this.directEpoch) {
+          const exact = new Uint32Array(2 * MAX_COLORS);
+          for (let k = 0; k < kinds; k++) {
+            const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
+            for (let col = 0; col < frozen.cap; col++) exact[k * MAX_COLORS + col] = words[base + 3 * col];
+          }
+          const blocks = await this.planBlocks(frozen);
+          if (this.frozen === frozen && frozen.epoch === this.directEpoch) {
+            frozen.blocks = blocks;
+            frozen.exact = exact;
+          }
+        }
+        if (!frozen) this.directSizes = null;
+        return c;
+      }
+      // A colouring step with no clash, and nothing changed since: the colouring it left is frozen from the next step
+      const held = this.guard?.rewinds && c[C_STEP_HELD] !== 0;
+      if (!frozen && !held && c[C_CLASHES] === 0 && step.epoch === this.directEpoch && step.cap === this.colorCap && step.lanes === this.lanesKey() && this.staticGraph()) {
+        this.frozen = { epoch: step.epoch, cap: step.cap, lanes: step.lanes, colors: c[C_NUM_COLORS], exact: null, blocks: null };
+        this.frozenUsed = c[C_NUM_COLORS];
+      }
+    }
     if (c[C_CLASHES] > 0 || step.epoch !== this.directEpoch) {
       this.directSizes = null;
       return c;
@@ -5720,6 +5945,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // Only a scheduling hint. A stale readback can cost time, never omit a colour or body.
     this.tailBodies = counters.tailBodies ?? Infinity;
     if (this.fixedColors) return;
+    // A frozen colouring keeps its cap (a change would thaw it for nothing: its empty colours encode nothing)
+    if (this.frozenColors()) return;
     // Colour cap: colours in use + COLOR_SPARE. Each colour below the cap costs a dispatch per
     // iteration. Pending bodies share a colour, whose chunks must then run serially. Grow
     // at once when a spare runs out or the colouring clashes to restore parallelism; shrink
