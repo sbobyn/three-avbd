@@ -3,7 +3,7 @@
 // without a canvas), and whether create → destroy returns the GPU memory. Headless Dawn, M4 Max only. A diagnostic, not
 // a metric: run it under the GPU quiet lock.
 //
-// Run: node --experimental-transform-types --no-warnings scripts/hair-viewer-probe.ts [rebuild|cycles|physics]
+// Run: node --experimental-transform-types --no-warnings scripts/hair-viewer-probe.ts [rebuild|cycles|physics|profile|cost]
 import * as THREE from 'three/webgpu';
 import { World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
@@ -241,6 +241,94 @@ if (mode === 'profile') {
     const worst = Math.max(...perSecond.map((p) => p.frameGpuMs));
     console.log(JSON.stringify({ case: name, particles: runs.reduce((a, b) => a + b.curves * VERTS, 0), framePhysicsMsBySecond: perSecond.map((p) => p.frameGpuMs), stepCpuMsBySecond: perSecond.map((p) => p.stepCpuMs), worstFrameMs: worst, realTimeAtWorst: r2(Math.min(1, (1000 / 60) / worst)), reads, timerStallMs: timers }));
     for (const b of runs) b.world.destroy();
+  }
+}
+
+if (mode === 'cost') {
+  // Where a step's time goes, as the page steps (frames of two steps of every run, the queue drained after each frame),
+  // over steps 121–480 (settling, then the start of the yaw):
+  // - host: how long stepTo() takes (encode and submit), and the frame's wall time to the drained queue;
+  // - GPU by phase: the solver's own timestamps (collision, adjacency, colouring, solve), mean of 20 steps;
+  // - GPU by kernel: scripts/dispatch-timer.ts, each dispatch in a timed pass of its own (an upper bound: it adds a pass
+  //   boundary per dispatch), mean of 5 steps; and what one step encodes (src/avbd3d/dispatch-count.ts);
+  // - a hash of every particle's position at step 480 (or --steps <n>), to compare two encodings of the same scene bit for bit.
+  // Options: --dispatch '<WorldOptions.dispatch JSON>' (the page's opt-ins), --world '<other WorldOptions JSON>', --serial (clashFallback 'serial', so runs repeat),
+  // --coarse (arm B on the viewer's coarse hair mesh), --only '<case>' (the large sizes run only when named).
+  const { dispatchTimer } = await import('./dispatch-timer.ts');
+  const { dispatchCounter } = await import('../src/avbd3d/dispatch-count.ts');
+  const { COARSE_GRIDS, coarseGroom } = await import('../examples/hair-look-mesh.ts');
+  const { createHash } = await import('node:crypto');
+  const arg = (name: string) => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1]; };
+  const dispatch = arg('--dispatch') ? JSON.parse(arg('--dispatch')!) : null;
+  const extra = arg('--world') ? JSON.parse(arg('--world')!) : null;
+  const serial = process.argv.includes('--serial'), coarse = process.argv.includes('--coarse');
+  const only = arg('--only');
+  const last = Number(arg('--steps') ?? 480);
+  const cases: [string, [Arm, Size][]][] = [['A small', [['A', 'small']]], ['B small', [['B', 'small']]], ['AB small', [['A', 'small'], ['B', 'small']]], ['A large', [['A', 'large']]], ['B large', [['B', 'large']]]];
+  const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  for (const [name, arms] of cases) {
+    if (only ? name !== only : name.includes('large')) continue;
+    const runs: Built[] = [];
+    for (const [arm, size] of arms) {
+      const mesh = coarse && arm === 'B';
+      runs.push(await buildHairEval(
+        (options) => World.create({ device: gpu, ...options, ...(dispatch ? { dispatch } : {}), ...(extra ?? {}), ...(serial ? { clashFallback: 'serial' as const } : {}) }),
+        { ...scoredSpec(arm, size), ...(mesh ? { grid: COARSE_GRIDS[size] } : {}) }, mesh ? coarseGroom(COARSE_GRIDS[size]) : null));
+    }
+    let n = 0;
+    const stepAll = () => { n++; for (const b of runs) { b.target.set({ position: PIVOT, rotation: headRotation(n * DT) }); b.world.step(); } };
+    while (n < 120) { stepAll(); if (n % 2 === 0) await gpu.queue.onSubmittedWorkDone(); }
+    const host: number[] = [], frames: number[] = [];
+    while (n < 360) {
+      const t0 = performance.now();
+      stepAll();
+      const t1 = performance.now();
+      stepAll();
+      const t2 = performance.now();
+      await gpu.queue.onSubmittedWorkDone();
+      host.push(t1 - t0, t2 - t1);
+      frames.push(performance.now() - t0);
+    }
+    // GPU by phase (each run's solver times its own step)
+    const phases = runs.map(() => ({} as Record<string, number>));
+    for (let k = 0; k < 20; k++) {
+      const got = runs.map((b, i) => new Promise<void>((resolve) => b.world.solver.profileNextStep((p) => { for (const [key, v] of Object.entries(p)) phases[i][key] = (phases[i][key] ?? 0) + (v as number) / 20; resolve(); })));
+      stepAll();
+      await Promise.all(got);
+    }
+    // GPU by kernel, and what a step encodes
+    const timer = dispatchTimer(gpu);
+    const kernels = new Map<string, { n: number; ms: number }>();
+    for (let k = 0; k < 5; k++) {
+      timer.arm();
+      stepAll();
+      for (const d of await timer.collect()) { const e = kernels.get(d.pipeline) ?? { n: 0, ms: 0 }; e.n += 1 / 5; e.ms += d.ms / 5; kernels.set(d.pipeline, e); }
+    }
+    timer.restore();
+    const counter = dispatchCounter(gpu);
+    counter.arm();
+    stepAll();
+    const count = await counter.collect();
+    counter.restore();
+    while (n < last) { stepAll(); if (n % 2 === 0) await gpu.queue.onSubmittedWorkDone(); }
+    const counters = [];
+    for (const b of runs) { const c = await b.world.solver.readCounters(); counters.push({ colors: c.colors, clashes: c.clashes, contacts: c.contacts, manifolds: c.manifolds, pairs: c.pairs }); }
+    const hashes: string[] = [];
+    for (const b of runs) { await b.world.read(); if (b.world.error) throw b.world.error; hashes.push(createHash('sha256').update(new Uint8Array(b.set.positions.buffer, b.set.positions.byteOffset, b.set.positions.byteLength)).digest('hex').slice(0, 16)); }
+    const byKernel = [...kernels].sort((a, b) => b[1].ms - a[1].ms).map(([k, v]) => `${k} ×${Math.round(v.n)} ${r3(v.ms)}`);
+    console.log(JSON.stringify({
+      case: name + (coarse ? ' (coarse B)' : ''), dispatch, world: extra, serial,
+      particles: runs.map((b) => b.curves * VERTS), joints: runs.map((b) => b.world.solver.jointCount), colorCap: runs.map((b) => b.world.solver.colorCap), counters,
+      hostMsPerStepOfAllRuns: { median: r3(median(host)), mean: r3(host.reduce((a, b) => a + b, 0) / host.length) },
+      frameWallMs2Steps: { median: r3(median(frames)), p95: r3([...frames].sort((a, b) => a - b)[Math.floor(frames.length * 0.95)]) },
+      gpuPhaseMs: phases.map((p) => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, r3(v)]))),
+      encodes: { passes: count.computePasses, dispatches: count.dispatches, indirect: count.indirect, empty: count.empty, setPipeline: count.setPipeline, setBindGroup: count.setBindGroup, byStage: Object.fromEntries(Object.entries(count.byStage).filter(([, v]) => v.dispatches).map(([k, v]) => [k, `${v.dispatches} (${v.empty} empty)`])) },
+      gpuKernelMsSplit: { sum: r3([...kernels.values()].reduce((a, v) => a + v.ms, 0)), top: byKernel.slice(0, 14) },
+      hashStep: n, hash: hashes,
+    }));
+    for (const b of runs) b.world.destroy();
+    await gpu.queue.onSubmittedWorkDone();
   }
 }
 
