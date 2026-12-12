@@ -2953,7 +2953,7 @@ What stays `'serial'` without being asked, because its contract is a run that re
 | The picture scenes (Starry Night, Mona Lisa Tower) | `createGpuSim3D` passes `'serial'` for a scene with its own `capacity`, unless the caller's solver options say otherwise; `tools/painting-preview.ts` states it | [`clash-fallback-default.test.ts`](../tests/clash-fallback-default.test.ts) |
 | The harness backends (`avbd-gpu-3d`, `avbd-world-3d`) | [`backend.ts`](../src/harness/backend.ts) passes `'serial'` | the same |
 | `tools/determinism.ts`, `tools/world-determinism.ts` | each passes `'serial'` | the same |
-| The flag pole page | the scene's World options (`WORLD`, `examples/flag-pole-scene.ts`) hold `'serial'` (its open instability), and the page's caption says so | the same |
+| The flag pole page | `PAGE_WORLD` in `examples/flag-pole-scene.ts` keeps `'serial'` at 240 Hz (STE-3771, 2026-12-12). The diagnostic `WORLD` stays at 120 Hz | the same |
 | A custom solve module (`shaders.solve`) | the default stays `'serial'`, since `'parallel'` is refused with one | the same |
 
 Not kept on `'serial'`, and why:
@@ -5946,8 +5946,12 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     heightfields, a compound's reused contacts). Key matching ignores the bit. `readContactList` leaves it out of
     `feature`; the raw `contacts` buffer has it.
   - Bit 30 is free under CCD: only SDF point ids use it, and CCD refuses an SDF backend.
-  - Not marked: sphere contacts (`SPHERE_FEATURE`) and rolling contacts against meshes. The solve tells them by their
-    whole key, and it has no CCD variant, so spheres rebound as before.
+  - Updated 2026-12-12 on `ste-3785-rc-stabilization` from `d07aefd0` (STE-3732). For native
+    `SPHERE_FEATURE` impacts, the CCD contact writer sets the rolling bit (29) alongside bit 30.
+    This keeps the step-start lever arms in the unchanged solve shader. Matching ignores the
+    companion bit for this feature and reuse clears it with the marker. Mesh sphere rows
+    already carry bit 29, so they only need bit 30. Other rolling mesh rows keep their prior rule.
+    Raw buffer consumers should mask both bits when comparing sphere features.
   - Measured on the M4 Max, 10 cm boxes and hull cubes: density 1 at 50-200 m/s and density 1000 at 50 m/s rebound
     0-0.051 m/s (on `main`: 0.053-0.138 at density 1, 1.79-1.82 at density 1000, with gravity). Dense boxes and hulls
     at 100 m/s still leave the wall at 7.6-7.8 m/s; the impact step itself spins them (FINDINGS).

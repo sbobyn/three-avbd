@@ -18,14 +18,14 @@ No bare Git dependency is supported without building: compiled exports are not c
 ## Fresh Three.js consumer
 
 The 0.5 candidate is not published, and a bare Git dependency (`github:sbobyn/three-avbd`) installs
-source without the compiled `build/` that every export points to, so imports fail. Build and pack
-the exact local source instead (no publication). From your source checkout after
-`pnpm install --frozen-lockfile`, or from an extracted snapshot after the same install:
+source without the compiled `build/` that every export points to, so imports fail. From the [0.5 candidate](RELEASE_0.5.0.md)
+source root, run `pnpm install --frozen-lockfile`, then build and pack locally. Older snapshots
+produce different filenames. Preserve any previous archive in a separate folder before repacking.
 
 ```sh
 pnpm build:lib
 npm pack --ignore-scripts
-# Produces three-avbd-0.5.0-rc.1.tgz in this source directory (untracked; do not commit it).
+shasum -a 256 three-avbd-0.5.0-rc.1.tgz
 export AVBD_SOURCE="$PWD"
 ```
 
@@ -33,7 +33,7 @@ export AVBD_SOURCE="$PWD"
 archive without running pack lifecycle hooks; it does not publish or run the verification gate.
 The `prepublishOnly` gate runs on `npm publish`. The tarball exposes six entry points: `three-avbd`,
 `/advanced`, `/sdf`, `/queries`, `/pool` and `/cook`. Its version stays `0.5.0-rc.1` for every local build,
-so keep your tarball's SHA-256 (`shasum -a 256`) with it to tell builds apart.
+so record the printed SHA-256 and source revision together. Leave the tarball out of Git.
 On December 11, npm `latest` was 0.3.0 and `next` was 0.4.0-rc.1. Neither contains the 0.5 changes.
 
 In the same terminal, create a **new empty directory of your choice**, outside any existing
@@ -50,8 +50,9 @@ cp "$AVBD_SOURCE/examples/fresh-project/main.js" ./main.js
 npx vite --host 127.0.0.1 --port 5319 --strictPort
 ```
 
-Open **http://127.0.0.1:5319** (use a free port if occupied). This is an independent consumer,
-not a source alias or symlink. [main.js](../examples/fresh-project/main.js) contains the complete
+Open **http://127.0.0.1:5319** in a browser with hardware WebGPU (use a free port if occupied).
+Watch the blue sphere and crate fall onto the floor, then click **Kick the crate** to send it
+upward. This example uses the installed tarball. [main.js](../examples/fresh-project/main.js) contains the complete
 scene, camera, lights, error handling and resize loop. `npx vite build` validates its production
 bundle. The local tarball deliberately contains the built library, not the demo site; keep this
 source snapshot for its README, examples and documentation. A bare Git dependency is not the
@@ -72,8 +73,14 @@ recommended installation: build output is not committed and no prepare hook buil
 No API key, provider, account, `.env` or paid service is required. Installation uses the package
 registry; demos fetch their own assets. No model download or hosted inference is part of this path.
 Normal physical choices belong in consumer code, not environment flags or a new settings service.
-Do not store credentials in demo browser storage. There is no application-managed world save/load,
-autosave, checkpoint restore or portable scene format promised by this library.
+Do not store credentials in demo browser storage.
+
+The standalone example rebuilds its scene from code on reload. To exchange supported scene data,
+use [`world.describe()`](API.md#describing-a-world-worlddescribe-l1-slice-2-2026-12-04-ste-3346)
+and `World.load`. A scene uses the latest readback or assigned poses and starts a new run.
+Keep solver options alongside the scene. To continue a run, [save and restore](API.md#save-and-restore-l2-slice-1-2026-12-04-ste-3347)
+a snapshot in a matching World. Snapshots exclude SDF collisions. Both formats reject live
+independent strands. Neither operation happens automatically.
 
 ## Keep and reopen your first result
 
@@ -88,8 +95,7 @@ node_modules/dist caches. Reinstall from that tarball in a **new** directory, up
 path if necessary, and build/run. Keep originals until the copy works. A source hash inventory does not
 back up your consumer or browser storage. Export any desired timing JSON separately before closing.
 Browser reports/preferences do not migrate automatically between localhost and 127.0.0.1, ports,
-profiles or devices. Recovering an arbitrary live World is unsupported; author serialization in your
-consumer only if needed and treat it as a separate feature/format contract.
+profiles or devices. Keep your own source data for features outside the supported scene and snapshot formats.
 
 ## Deliberate updates
 
@@ -102,7 +108,8 @@ pnpm dev
 ```
 
 This is the ordinary development update path, not an immutable release channel. It was source-checked,
-not executed against your checkout. Read [0.4 migration notes](RELEASE_0.4.md) before moving from 0.3.
+not executed against your checkout. Read the [0.4 migration notes](RELEASE_0.4.md) if coming from 0.3, then
+check the [0.5 default changes](RELEASE_0.5.0.md#upgrading-a-world).
 For a packed consumer, build/pack the chosen new source as above, install that specific tarball and keep
 the changed lockfile. A candidate semver alone cannot distinguish local builds; retain its manifest/hash.
 There is no background updater or version notification service.

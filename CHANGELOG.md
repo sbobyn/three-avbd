@@ -29,18 +29,13 @@ performance on the M1 or GTX 1080.
   0.5 mm and 2% (docs/FINDINGS.md 2026-12-08, "`startAtRest` on rigid bodies"). Every World now compiles one more
   module, `warmStartBodies`' own. `GpuSolver3D`'s own option stays off. **Way back:** `startAtRestMovingSupport:
   false`, which compiles and binds exactly what the World did before, or revert #427.
-- **Default change: `clashFallback` is `'parallel'`** in `World.create`, `World.load`, `GpuSolver3D` and the
-  playground (2026-12-06, #387, STE-3768; opt-in in #376, measured in #385). A colour holding bodies the colouring left
-  clashing is solved like any other colour instead of chunk after chunk in one workgroup. That removes the stalled
-  steps of the serial path: in the shipped scenes, five stalled at 6–44 times the median step and two sat at the colour
-  cap at 20–32 times (docs/FINDINGS.md 2026-12-05, "How often the shipped scenes leave bodies pending"); Brick Ring
-  110k's worst step fell from 404–408 ms to 38–41 ms (2026-12-05, "`clashFallback: 'parallel'` (opt-in)"), and from
-  410–412 ms to 39–41 ms on a quiet GPU (2026-12-06, "Quiet-GPU reruns"). What it gives up: a run that leaves bodies
-  clashing no longer repeats bit for bit. This includes edge–edge cloth self-contact, which needs more colours than the
-  cap (see Fixed). Kept on `'serial'` without being asked: the picture scenes, the harness backends, the determinism
-  tools, the flag-pole page and solvers given a custom solve module. A loaded scene repeats bit for bit only with
-  `clashFallback: 'serial'` in its options; `World.save` now records the value (not checked at restore). **Way back:**
-  `clashFallback: 'serial'`, or revert #387.
+- **`clashFallback` defaults to `'parallel'`** in `World.create`, `World.load`, `GpuSolver3D` with
+  built-in solve shaders and the playground (#387, STE-3768). The original parallel variant
+  reduced Brick Ring 110k's worst step from 410–412 ms to 39–41 ms on a quiet GPU (2026-12-06).
+  Since #478 small conflicting rigid groups run in order (see Fixed). Larger groups and particle
+  conflicts, including edge–edge cloth self-contact, can still give different results on repeated
+  runs. For replay comparisons, pass `clashFallback: 'serial'` when creating or loading each World.
+  A snapshot records the setting but restore keeps the receiving World's setting.
 - **Default change for `ccd: true` users: the CCD turn check.** With `ccd` on, a pass after the solve pushes back out
   the corners of a dynamic box or hull that the step's turn took through a fixed body it touches (#293, 2026-12-04),
   and a CCD mover's pad counts its own spin (#296). Compounds get the same check (`ccdTurnCompounds`, opt-in in #361,
@@ -69,19 +64,14 @@ performance on the M1 or GTX 1080.
   2026-12-06). Which events are delivered and their contents are unchanged; the sort is CPU-side at the read. **Way
   back:** no option; revert #392.
 
-### Fixed
-
-- **Wall Smash** (STE-3768). Order conflicting rigid buckets of up to 256 bodies
-  even in parallel mode. Larger buckets and particle colours retain the parallel path.
-
 ### Added
 
-- **Demo gallery** (STE-3785). The front page opens curated highlights, with captures,
+- **Demo gallery** (#477, STE-3785). The front page opens curated highlights, with captures,
   search and comparison filters. New examples include Rope and crate, Marble collapse
   and Fashion runway. The jelly tray supports spring dragging. The humanoid examples
   use CC0 Blender Studio meshes with an option to inspect their collision proxies.
 
-- **Rods and hair** (STE-3657). Use `World.addRods` for particle chains with bend and twist in the
+- **Rods and hair** (#476, STE-3657). Use `World.addRods` for particle chains with bend and twist in the
   coupled solve. `World.addStrands` runs independent GPU strands with animated or body-driven roots
   and up to four one-way sphere or capsule contacts. It requires adaptive storage. Save, restore and
   scene descriptions refuse live strand sets. The Hair gallery adds six styles and interactive brushes.
@@ -244,8 +234,8 @@ Drawing, save and solver API
 - `convexHull(points, maxVertices)`: an optional vertex budget from 4 to 32 (default 32, unchanged output) (#393).
 
 Examples included in the source repository
-- The gallery's library examples import `three-avbd` and its subpaths by name, so a copied example runs in a project
-  with the package installed (#430, STE-3288). In this repository the names resolve to `src/lib` (Vite alias,
+- The gallery's library examples import `three-avbd` and its subpaths by name, so consumers can use those imports
+  with the installed package. Copy any local helpers and assets the example depends on (#430, STE-3288). In this repository the names resolve to `src/lib` (Vite alias,
   `tsconfig.json` `paths`, and `--import ./scripts/use-source.ts` for Node, which `pnpm test` and `pnpm test:gpu`
   pass). A Node script that imports an example's scene file needs that flag too.
 - `examples/scene-file.html`: load a scene spec as JSON with `World.load`, edit or paste it, open your own and save
@@ -266,6 +256,16 @@ Examples included in the source repository
 
 ### Fixed
 
+- **Sphere impacts** (STE-3732). A fast sphere stopped by a box or mesh wall no longer
+  carries the stopping impulse into the next step with CCD enabled.
+- **Flag on a jointed pole** (STE-3771). The example now uses 240 Hz to prevent a growing
+  swing in the tested starts. It does twice as many steps per second as before.
+- **Gallery** (STE-3785). Search from Compare can reach other topics. Hidden highlights
+  no longer load at startup in All demos or Compare.
+
+- **Wall Smash** (#478, STE-3768). Parallel mode now orders conflicting rigid groups of up to
+  256 bodies. The 2k fixture lost a brick through the floor in one of 80 trials before this
+  change and none of 80 after it. [Trial conditions](docs/FINDINGS.md#2026-12-12--wall-smash-2k-order-small-clashing-rigid-colours-ste-3768).
 - **Particle setup** (#454). Computing default distance rests and attachment offsets now reads
   just the required particle positions instead of copying the whole set for each endpoint.
   Row values and order are unchanged.

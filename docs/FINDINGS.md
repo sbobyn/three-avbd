@@ -2,6 +2,31 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-12 — Flag stability, dense arrivals and CCD sphere rebounds
+
+Headless Dawn, Apple M4 Max, Metal, Node 25.2.1. Source `d07aefd0` and the stabilization
+branch `ste-3785-rc-stabilization`. These are bounded checks on one machine.
+
+- **STE-3771.** `scripts/flag-pole-energy.ts fix dt240serial` settled in 8/8 runs (three
+  distinct starts, 15 s each). Final kinetic energy was at most 1.41e-5 J. With the current
+  free-half aim the ball cleared the pole by 0.464 m when aimed at the flag. The sway
+  and throw checks in `tests-gpu/flag-pole.gpu.test.ts` passed at 1,200 steps per five
+  seconds. The page now runs 240 Hz with up to eight steps per update. This doubles
+  the steps per second while keeping the 1/30 s catch-up window. The 120 Hz instability
+  remains. Browser frame cost was not measured.
+- **STE-3760.** On the base, `scripts/deep-arrivals.ts variants none,ccd,60Hz` reproduced
+  the 2,000-box pour. At 30 Hz slot 1804 crossed the floor at step 80 without CCD.
+  Counts deeper than 25 cm were 39, 0 and 1 respectively, with no held or overflow steps.
+  CCD's deepest sampled corner was 0.118 m. The regression checks all boxes over the
+  slab on every one of the first 120 steps, including centres below its underside.
+- **STE-3732.** `scripts/ccd-bullets.ts 1,1000 50` before and after the CCD marker change.
+  At 50 m/s a radius 5 cm sphere at density 1000 rebounded at 1.367 m/s (box wall)
+  and 1.399 m/s (mesh wall). At density 1 it was 0.111 and 0.121 m/s. After marking
+  rolling sphere impacts all four printed 0.000 m/s to three decimals. Both runs
+  reported exactly one begin per impact across all twelve box, hull and sphere cases.
+  The regression applies the same 0.1 m/s bound with and without gravity. This does
+  not establish a bound for every speed, shape or contact configuration.
+
 ## 2026-12-12 — Wall Smash 2k: order small clashing rigid colours (STE-3768)
 
 Headless Dawn on Apple M4 Max, Metal, Node 25.2.1. Base `a6aa7e07` and branch
