@@ -8,7 +8,7 @@ import { parseSettings } from '../src/comparison/side-model.ts';
 import { releasedScenes } from '../src/sdf-released/scenes.ts';
 import { sceneMenu } from '../src/ui/scene-menu.ts';
 import { ENTRIES, type Entry, FEATURED, GROUPS, HEAVY_NOTE, LISTED, REQUIREMENT_LABELS } from '../src/gallery/catalog.ts';
-import { filterEntries, formatFilters, matchedItems, NO_FILTERS, parseFilters } from '../src/gallery/filter.ts';
+import { filterEntries, formatFilters, matchedItems, NO_FILTERS, parseFilters, searchFilters } from '../src/gallery/filter.ts';
 
 const root = new URL('../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
@@ -114,6 +114,14 @@ test('filters combine, clear and report no results honestly', () => {
   assert.deepEqual(filterEntries(ENTRIES, { ...NO_FILTERS, query: 'ragdolls', kind: 'headless' }), []);
   assert.deepEqual(filterEntries(ENTRIES, { ...NO_FILTERS, query: 'x'.repeat(500) }), []);
   assert.deepEqual(filterEntries(ENTRIES, { ...NO_FILTERS, query: '  ¿¡ ' }).length, ENTRIES.length);
+});
+
+test('search from Compare reaches all topics while an explicit Rapier filter stays selected', () => {
+  const compare = parseFilters('?group=rapier');
+  const search = searchFilters(compare, 'marble collapse', true);
+  assert.ok(filterEntries(LISTED, search).some(e => e.id === 'marble-collapse'));
+  assert.deepEqual(parseFilters(formatFilters(search)), search);
+  assert.equal(searchFilters(compare, 'marble collapse', false).group, 'rapier');
 });
 
 test('filter state round-trips through the page URL and ignores unknown values', () => {
