@@ -13,12 +13,13 @@
 //    step stays under 16.6 ms; the numbers are logged, not asserted: other jobs share the GPU).
 
 import assert from 'node:assert/strict';
+import { capeStretch } from './cape-stretch.ts';
 import { Matrix4, Quaternion, Vector3 } from 'three/webgpu';
 import { readFile } from 'node:fs/promises';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { readStudio } from '../examples/studio-skin.ts';
 import { studioContact, type CrowdFits } from '../examples/studio-contact.ts';
-import { buildCrowd, CAPE, CAPE_PARTICLES, type CapeCrowd, capeAt, contactDistanceFor, type Gait, GAITS, gaitAt, PROPS, peakLimbSpeed, WORLD, worldOptions } from '../examples/cape-crowd-scene.ts';
+import { buildCrowd, CAPE, CAPE_PARTICLES, type CapeCrowd, contactDistanceFor, type Gait, GAITS, gaitAt, PROPS, peakLimbSpeed, WORLD, worldOptions } from '../examples/cape-crowd-scene.ts';
 import { type Body, World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
@@ -89,7 +90,7 @@ interface Worst { pin: number; depth: number; inside: number; stretch: number; l
 /** The scene's invariants at one readback, folded into `worst`. */
 function check(crowd: CapeCrowd, collars: Collar[][] | null, worst: Worst): void {
   const shapes = crowd.figures.flatMap((f) => f.binding.proxies.map(shapeOf));
-  const { nx, ny, spacing } = CAPE;
+  const { nx } = CAPE;
   crowd.figures.forEach((f, n) => {
     const p = f.cape.positions;
     const v = f.cape.velocities;
@@ -109,12 +110,7 @@ function check(crowd: CapeCrowd, collars: Collar[][] | null, worst: Worst): void
         if (d < s.r) worst.inside++;
       }
     }
-    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) for (const [k, l] of [[i + 1, j], [i, j + 1]]) {
-      if (k >= nx || l >= ny) continue;
-      const a = 3 * capeAt(i, j);
-      const b = 3 * capeAt(k, l);
-      worst.stretch = Math.max(worst.stretch, Math.hypot(p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2]) / spacing - 1);
-    }
+    worst.stretch = Math.max(worst.stretch, capeStretch(f.cape));
   });
   for (const body of crowd.props) {
     if (![...body.position, ...body.rotation, ...body.velocity].every(Number.isFinite)) worst.bad++;

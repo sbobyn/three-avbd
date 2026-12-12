@@ -26,10 +26,11 @@
 // generators, so both read alike); one anchor a particle is enough when the anchors are a row.
 //
 // Run: node --experimental-transform-types --no-warnings scripts/cloth-tethers.ts [pull,flag,garment,cape,peak,cost] [--json <file>]
+import { capeStretch } from '../tests-gpu/cape-stretch.ts';
 import { execSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import * as THREE from 'three/webgpu';
-import { buildCrowd, CAPE, CAPE_PARTICLES, capeAt, capePairs, type GaitName, PROXIES, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';
+import { buildCrowd, CAPE, CAPE_PARTICLES, capePairs, type GaitName, PROXIES, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';
 import { buildGarmentCrowd, GARMENT_PARTICLES, worldOptions as garmentOptions } from '../examples/garment-crowd-scene.ts';
 import { REST } from '../tests-gpu/garment-crowd-check.ts';
 import { CLOTH, clothGeometry, tableLayout } from '../examples/tablecloth-scene.ts';
@@ -245,11 +246,6 @@ if (parts.includes('garment')) {
 if (parts.includes('cape')) {
   const rows = [];
   const { cloth: capeEdges } = capePairs();
-  const structural: [number, number][] = [];
-  for (let j = 0; j < CAPE.ny; j++) for (let i = 0; i < CAPE.nx; i++) {
-    if (i + 1 < CAPE.nx) structural.push([capeAt(i, j), capeAt(i + 1, j)]);
-    if (j + 1 < CAPE.ny) structural.push([capeAt(i, j), capeAt(i, j + 1)]);
-  }
   for (const [gait, seconds] of [['run', 2], ['walk', 4]] as [GaitName, number][]) {
     for (const { name, t } of TETHERS) {
       note();
@@ -271,7 +267,7 @@ if (parts.includes('cape')) {
         for (const f of c.figures) {
           const p = f.cape.positions;
           for (let i = 0; i < p.length; i++) if (!Number.isFinite(p[i])) bad++;
-          for (const [a, b] of structural) stretch = Math.max(stretch, Math.hypot(p[3 * a] - p[3 * b], p[3 * a + 1] - p[3 * b + 1], p[3 * a + 2] - p[3 * b + 2]) / CAPE.spacing - 1);
+          stretch = Math.max(stretch, capeStretch(f.cape));
         }
         if (s <= 120) sample.first = Math.max(sample.first, stretch);
         else sample.after = Math.max(sample.after, stretch);

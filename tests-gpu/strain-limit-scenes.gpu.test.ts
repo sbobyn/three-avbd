@@ -16,6 +16,7 @@
 //     fixed sphere.
 
 import assert from 'node:assert/strict';
+import { capeStretch } from './cape-stretch.ts';
 import { at, buildFlagPole, FLAG, type FlagPole, WORLD } from '../examples/flag-pole-scene.ts';
 import { buildCrowd, CAPE, GAITS, type Gait, worldOptions } from '../examples/cape-crowd-scene.ts';
 import { type Body, type ParticleSet, type Vec3, World } from '../src/lib/index.ts';
@@ -129,7 +130,7 @@ async function crowd(device: GPUDevice, limit: number, count: number, gait: Gait
     for (const f of c.figures) {
       const p = f.cape.positions;
       if (!finite(p, f.cape.velocities)) worst.bad++;
-      worst.stretch = Math.max(worst.stretch, gridStretch(p, CAPE.nx, CAPE.ny, CAPE.spacing));
+      worst.stretch = Math.max(worst.stretch, capeStretch(f.cape));
       for (let k = 1; k < p.length; k += 3) worst.lowest = Math.min(worst.lowest, p[k] - (CAPE.radius - 0.01));
       // Particle centres inside a proxy (the cape-crowd test's bound: none)
       for (const body of f.binding.proxies) {
