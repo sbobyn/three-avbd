@@ -5,7 +5,7 @@
 // pole without touching it, and one thrown at the pole must move the flag without touching it.
 
 import assert from 'node:assert/strict';
-import { at, BALL, buildFlagPole, FLAG, type FlagPole, POLE, SEGMENTS, WORLD } from '../examples/flag-pole-scene.ts';
+import { at, BALL, buildFlagPole, FLAG, type FlagPole, POLE, SEGMENTS, PAGE_WORLD } from '../examples/flag-pole-scene.ts';
 import { type Body, type Vec3, World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
@@ -73,14 +73,14 @@ function freeHalf(p: ArrayLike<number>): Vec3 {
 }
 
 const SETTLE = 120; // frames (2 s) before the throw
-const AFTER = 180; // frames (3 s) after it: 600 steps in all
+const AFTER = 180; // frames (3 s) after it: 1,200 steps in all
 
 type Aim = 'none' | 'flag' | 'pole' | 'miss';
 interface Run { worst: Worst; tops: Vec3[]; flags: Float32Array[]; nearFlag: number; nearPole: number; ballSpeed: [number, number] }
 
 /** Build the scene, settle, throw (or not) from 3 m in front, and run on, reading back every frame. */
 async function run(device: GPUDevice, aim: Aim, sway = false): Promise<Run> {
-  const world = await World.create({ device, ...WORLD });
+  const world = await World.create({ device, ...PAGE_WORLD });
   const scene = buildFlagPole(world);
   if (sway) scene.setSway(true, 0);
   const worst: Worst = { attach: 0, pole: Infinity, ground: Infinity, stretch: 0, corner: 0 };
@@ -117,7 +117,7 @@ async function run(device: GPUDevice, aim: Aim, sway = false): Promise<Run> {
       scene.pole.forEach((s, k) => (nearPole = Math.min(nearPole, boxGap(s, [POLE.width, SEGMENTS[k], POLE.width], ball!.position) - BALL.radius)));
     }
   }
-  assert.equal(world.stepCount, 2 * (SETTLE + AFTER));
+  assert.equal(world.stepCount, 4 * (SETTLE + AFTER));
   const result: Run = { worst, tops, flags, nearFlag, nearPole, ballSpeed: [speedBefore, ball ? Math.hypot(...ball.velocity) : 0] };
   world.destroy();
   return result;
@@ -179,7 +179,7 @@ gpuTest('flag-pole example: its scene runs through World, finite, attached, out 
   assert.ok(flagMove(poleHit) > 1e-2, `the pole moves the flag: ${flagMove(poleHit)}`);
 });
 
-gpuTest('flag-pole example: with the base swaying on its target, 600 steps stay finite, attached and out of the pole and the ground', async (device) => {
+gpuTest('flag-pole example: with the base swaying on its target, 1,200 steps stay finite, attached and out of the pole and the ground', async (device) => {
   const sway = await run(device, 'none', true);
   console.log(report('flag-pole, swaying', sway.worst));
   invariants(sway.worst);

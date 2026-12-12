@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { WORLD as FLAG_POLE_WORLD } from '../examples/flag-pole-scene.ts';
+import { PAGE_WORLD as FLAG_POLE_WORLD } from '../examples/flag-pole-scene.ts';
 import { createGpuSim3D } from '../src/avbd3d/gpu/sim.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { CLASH_PARALLEL_REWRITE } from '../src/avbd3d/gpu/wgsl-clash-parallel.ts';
@@ -116,7 +116,7 @@ test("the determinism tools ask for 'serial'", async () => {
 test("the flag-pole page asks for 'serial' and says so", () => {
   assert.equal(FLAG_POLE_WORLD.clashFallback, 'serial', "the scene's World options, which the page and its test spread");
   const page = readFileSync(new URL('../examples/flag-pole.ts', import.meta.url), 'utf8');
-  assert.match(page, /World\.create\(\{ renderer, \.\.\.WORLD \}\)/);
+  assert.match(page, /World\.create\(\{ renderer, \.\.\.PAGE_WORLD \}\)/);
   const html = readFileSync(new URL('../examples/flag-pole.html', import.meta.url), 'utf8');
   assert.match(html, /clashFallback: 'serial'/);
 });
