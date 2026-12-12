@@ -77,7 +77,7 @@
 //     (alpha 0.9, 0.5, deepContacts) changes either count little, the deepest being reached before it acts (right);
 //     alpha 0.5 may keep the pile from sleeping by step 1,200 (wrong).
 //
-//   node --experimental-transform-types --no-warnings scripts/deep-arrivals.ts [arrivals,trace,variants,low,cost,switch,first-contact]
+//   node --experimental-transform-types --no-warnings scripts/deep-arrivals.ts [support,arrivals,trace,variants,low,cost,switch,first-contact]
 //     [variant names, or first-contact row prefixes]
 import { B_ANGVEL, B_POS, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import type { GpuCounters3D, GpuSolver3D, StepProfile } from '../src/avbd3d/gpu/solver.ts';
@@ -109,9 +109,9 @@ async function makeWorld(options: Partial<WorldOptions>): Promise<World> {
   return world;
 }
 /** The all-at-once pour. */
-async function pour(options: Partial<WorldOptions>): Promise<{ world: World; boxes: Body[] }> {
+async function pour(options: Partial<WorldOptions>, seed = 12345): Promise<{ world: World; boxes: Body[] }> {
   const world = await makeWorld(options);
-  const boxes = boxSpecs().map((s) => world.addBox({ size: s.size, position: [s.x, 2 + s.layer * SPACING, s.z], rotation: s.rotation })!);
+  const boxes = boxSpecs(seed).map((s) => world.addBox({ size: s.size, position: [s.x, 2 + s.layer * SPACING, s.z], rotation: s.rotation })!);
   return { world, boxes };
 }
 const sleeps = (options: Partial<WorldOptions>) => options.sleep !== false;
@@ -177,6 +177,48 @@ const counts = (deepest: Map<number, number>) => {
   const deep = [...deepest].filter(([, d]) => d > 0.25).sort((a, c) => c[1] - a[1]);
   return `boxes ever > 0.25 m deep: ${deep.length} (${deep.slice(0, 6).map(([i, d]) => `#${i} ${f(d)}`).join(', ') || '-'}); > 0.10 m: ${[...deepest].filter(([, d]) => d > 0.1).length}; deepest ${f(Math.max(0, ...deepest.values()))}`;
 };
+
+// Explicit comparison at the same 60 Hz step, capacity and read cadence.
+// Never discard a body that has already fallen below the slab.
+if (parts.includes('support')) {
+  const storage = { growth: 'adaptive', perBody: { pairs: 8, manifolds: 4, contacts: 8, staged: 1 } } as const;
+  const deepContacts = { alpha: .9, depth: .01, speed: 1 };
+  for (const seed of [12345, 12346, 12347, 12348, 12349, 12350]) {
+    for (const [name, extra] of [['ccd', {}], ['dynamic', { ccdDynamic: true }],
+      ['recovery', { deepContacts }], ['combined', { ccdDynamic: true, deepContacts }]] as const) {
+      const { world, boxes } = await pour({ dt: 1 / 60, ccd: true, storage, ...extra }, seed);
+      try {
+        const slots = boxes.map(b => b.index);
+        let maxDepth = 0, maxUp = 0, maxSpin = 0, deepSamples = 0;
+        const escaped = new Set<number>();
+        for (let step = 1; step <= 240; step++) {
+          world.step();
+          if (step % 20 === 0) await world.readSleep();
+          const b = await world.solver.readBodies();
+          for (const slot of slots) {
+            const o = slot * BODY_FLOATS;
+            const x = b[o + B_POS], y = b[o + B_POS + 1], z = b[o + B_POS + 2];
+            const w = o + B_ANGVEL;
+            const up = b[o + B_VEL + 1], spin = Math.hypot(b[w], b[w + 1], b[w + 2]);
+            const depth = -lowest(b, slot);
+            if (![x, y, z, up, spin, depth].every(Number.isFinite)) throw new Error(`Invalid box ${slot} at step ${step}`);
+            if (Math.abs(x) > HALF_FLOOR || Math.abs(z) > HALF_FLOOR) continue;
+            if (y < -1) escaped.add(slot);
+            if (depth > .05) deepSamples++;
+            maxDepth = Math.max(maxDepth, depth);
+            maxUp = Math.max(maxUp, up);
+            maxSpin = Math.max(maxSpin, spin);
+          }
+        }
+        const { heldSteps, overflowSteps } = await world.readContactStorage();
+        console.log(JSON.stringify({ seed, name, heldSteps, overflowSteps, escaped: escaped.size,
+          maxDepth, deepSamples, maxUp, maxSpin }));
+      } finally {
+        world.destroy();
+      }
+    }
+  }
+}
 
 // Opt-in, continuous per-step observations for the first four seconds. Separate
 // a first crossing from a later push-through without inferring solver causes.
