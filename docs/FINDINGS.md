@@ -2,6 +2,36 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-12 — Fewer deep floor contacts in a dense pour (STE-3760)
+
+Run `node --experimental-transform-types --no-warnings scripts/deep-arrivals.ts support`.
+[All 24 observations and World settings](measurements/dense-support-2026-12-12.json) use
+solver `bf619495`, M4 Max Metal and Node 25.2.1. Each seed varies sizes and orientations on
+the same 2,000-box lattice. All four variants use fixed-floor CCD, sleeping and the same
+increased initial storage. Each ran once for 240 steps at 60 Hz with body reads every
+step and sleep reads every 20 steps.
+
+| Additional options | Box-steps deeper than 5 cm | Of those, held-out seeds | Worst depth |
+|---|---:|---:|---:|
+| None | 2,145 | 951 | 10.72 cm |
+| Dynamic CCD | 1,789 | 905 | 12.20 cm |
+| Deep contact recovery | 511 | 208 | 9.94 cm |
+| Both | 395 | 172 | 9.43 cm |
+
+Count each box once per step when its lowest corner is more than 5 cm below the
+top plane. Include every centre within the horizontal slab footprint, even below
+the underside (y < −1 m), which counts as an escape. All runs had zero sampled
+escapes, held steps and overflow steps. Sampling cannot exclude crossings between steps.
+
+After seeds 12345–12347, the combined setup had to keep those three counts at zero,
+stay under 10 cm and beat fixed-floor CCD on deep samples for each of seeds
+12348–12350. It met those checks. Recovery alone accounted for most of the reduction.
+Peak upward speed increased with both options on seeds 12349 and 12350, reaching
+6.44 m/s versus 4.93 m/s on the latter. Maxima of upward speed (m/s) and spin (rad/s)
+cover all boxes in the footprint, so these cannot isolate rebound from the floor.
+Use the [opt-in recipe](USER_GUIDE.md#dense-pours) for similar scenes. No throughput,
+cross-device or general penetration guarantee follows from these observations.
+
 ## 2026-12-12 — First crossing versus later penetration (STE-3760)
 
 Run `node --experimental-transform-types scripts/deep-arrivals.ts arrivals`. One seeded

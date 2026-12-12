@@ -1,0 +1,316 @@
+{
+  "solver": "bf6194958f20b98d994369395d147f97d6d6ef28",
+  "command": "node --experimental-transform-types --no-warnings scripts/deep-arrivals.ts support",
+  "node": "25.2.1",
+  "hardware": "M4 Max",
+  "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "boxes": 2000,
+  "steps": 240,
+  "heldOutSeeds": [
+    12348,
+    12349,
+    12350
+  ],
+  "common": {
+    "maxBodies": 2100,
+    "dt": 0.016666666666666666,
+    "sleep": true,
+    "ccd": true,
+    "storage": {
+      "growth": "adaptive",
+      "perBody": {
+        "pairs": 8,
+        "manifolds": 4,
+        "contacts": 8,
+        "staged": 1
+      }
+    }
+  },
+  "rows": [
+    {
+      "seed": 12345,
+      "name": "ccd",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.08005765001299237,
+      "deepSamples": 413,
+      "maxUp": 3.9817676544189453,
+      "maxSpin": 37.50201391046445
+    },
+    {
+      "seed": 12345,
+      "name": "dynamic",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.07865449739799502,
+      "deepSamples": 240,
+      "maxUp": 5.186805248260498,
+      "maxSpin": 24.628516896441532
+    },
+    {
+      "seed": 12345,
+      "name": "recovery",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.09460744582232494,
+      "deepSamples": 121,
+      "maxUp": 4.349498271942139,
+      "maxSpin": 33.8430726166925
+    },
+    {
+      "seed": 12345,
+      "name": "combined",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.07845914686111821,
+      "deepSamples": 59,
+      "maxUp": 3.1294760704040527,
+      "maxSpin": 26.589264302223793
+    },
+    {
+      "seed": 12346,
+      "name": "ccd",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.09590515293450053,
+      "deepSamples": 482,
+      "maxUp": 5.138611316680908,
+      "maxSpin": 31.336120401722184
+    },
+    {
+      "seed": 12346,
+      "name": "dynamic",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.07777556086132698,
+      "deepSamples": 317,
+      "maxUp": 3.7241933345794678,
+      "maxSpin": 23.30745360276273
+    },
+    {
+      "seed": 12346,
+      "name": "recovery",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.09938414354169234,
+      "deepSamples": 84,
+      "maxUp": 4.121646404266357,
+      "maxSpin": 31.3715439943735
+    },
+    {
+      "seed": 12346,
+      "name": "combined",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.08123403229501996,
+      "deepSamples": 93,
+      "maxUp": 3.472482442855835,
+      "maxSpin": 23.379844743303998
+    },
+    {
+      "seed": 12347,
+      "name": "ccd",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.08028006620253891,
+      "deepSamples": 299,
+      "maxUp": 3.5491559505462646,
+      "maxSpin": 30.639795353528598
+    },
+    {
+      "seed": 12347,
+      "name": "dynamic",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.08028006620253891,
+      "deepSamples": 327,
+      "maxUp": 4.99515962600708,
+      "maxSpin": 24.668279260095453
+    },
+    {
+      "seed": 12347,
+      "name": "recovery",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.08489463037068684,
+      "deepSamples": 98,
+      "maxUp": 4.916553020477295,
+      "maxSpin": 38.89594572215324
+    },
+    {
+      "seed": 12347,
+      "name": "combined",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.08028006620253891,
+      "deepSamples": 71,
+      "maxUp": 3.4430692195892334,
+      "maxSpin": 21.561761267891256
+    },
+    {
+      "seed": 12348,
+      "name": "ccd",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.07763953158483561,
+      "deepSamples": 211,
+      "maxUp": 4.309443950653076,
+      "maxSpin": 38.82822220332881
+    },
+    {
+      "seed": 12348,
+      "name": "dynamic",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.10801861666691548,
+      "deepSamples": 306,
+      "maxUp": 4.616159915924072,
+      "maxSpin": 25.2459029242469
+    },
+    {
+      "seed": 12348,
+      "name": "recovery",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.0917808844976501,
+      "deepSamples": 44,
+      "maxUp": 5.061549663543701,
+      "maxSpin": 43.387200500648966
+    },
+    {
+      "seed": 12348,
+      "name": "combined",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.067397950513235,
+      "deepSamples": 37,
+      "maxUp": 3.2497141361236572,
+      "maxSpin": 23.72291118429388
+    },
+    {
+      "seed": 12349,
+      "name": "ccd",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.09354256632489089,
+      "deepSamples": 355,
+      "maxUp": 3.910674810409546,
+      "maxSpin": 32.64770304392287
+    },
+    {
+      "seed": 12349,
+      "name": "dynamic",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.12202681301038665,
+      "deepSamples": 355,
+      "maxUp": 3.323507070541382,
+      "maxSpin": 21.78426777872928
+    },
+    {
+      "seed": 12349,
+      "name": "recovery",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.09887243848180793,
+      "deepSamples": 88,
+      "maxUp": 5.544175624847412,
+      "maxSpin": 36.21431605678304
+    },
+    {
+      "seed": 12349,
+      "name": "combined",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.08640636910052674,
+      "deepSamples": 57,
+      "maxUp": 4.730872631072998,
+      "maxSpin": 22.561083662530496
+    },
+    {
+      "seed": 12350,
+      "name": "ccd",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.10716253522621233,
+      "deepSamples": 385,
+      "maxUp": 4.934304237365723,
+      "maxSpin": 32.93018101399251
+    },
+    {
+      "seed": 12350,
+      "name": "dynamic",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.08142290878854608,
+      "deepSamples": 244,
+      "maxUp": 5.662355422973633,
+      "maxSpin": 24.28930054091537
+    },
+    {
+      "seed": 12350,
+      "name": "recovery",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.09409230519500622,
+      "deepSamples": 76,
+      "maxUp": 3.9887807369232178,
+      "maxSpin": 40.559416488551584
+    },
+    {
+      "seed": 12350,
+      "name": "combined",
+      "heldSteps": 0,
+      "overflowSteps": 0,
+      "escaped": 0,
+      "maxDepth": 0.09425579366812042,
+      "deepSamples": 78,
+      "maxUp": 6.440677165985107,
+      "maxSpin": 26.300890597298263
+    }
+  ],
+  "extraOptions": {
+    "ccd": {},
+    "dynamic": {
+      "ccdDynamic": true
+    },
+    "recovery": {
+      "deepContacts": {
+        "alpha": 0.9,
+        "depth": 0.01,
+        "speed": 1
+      }
+    },
+    "combined": {
+      "ccdDynamic": true,
+      "deepContacts": {
+        "alpha": 0.9,
+        "depth": 0.01,
+        "speed": 1
+      }
+    }
+  }
+}

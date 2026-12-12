@@ -24,6 +24,15 @@ across 31 consumer files with GPU tests enabled. Its peer range accepts this exa
 stable 0.5.0. Coordinate that change and retest the final archive before a stable release.
 A registry install and browser validation remain outstanding.
 
+A local stable-version rehearsal from `bf619495` changed only the packed manifest
+version to `0.5.0` (archive SHA-256
+`a4536700437c146ba947c11ee7d89472e3d2444f10aeccd05d6f45d4a182c7bb`).
+The six imports, strict types, standalone build, 120-step strand check and all
+216 Destruction consumer tests passed again. Direct extraction bypassed peer resolution.
+[Destruction #223](https://github.com/sbobyn/three-destruction/pull/223) adds exact
+stable compatibility. Recheck peer resolution and the actual final package before release.
+This rehearsal left the source version at the RC.
+
 ## What's new
 
 - **Rods and hair.** Use [`world.addRods`](API.md#cosserat-rods-2026-12-08-ste-3657) for

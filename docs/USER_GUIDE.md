@@ -394,14 +394,34 @@ Continuous collision (`ccd: true`) and island sleeping (`sleep: true`) are opt-i
 newer than a mature CPU engine's (measured on an M4 Max only); without `ccd`, small fast bodies can tunnel.
 For a tall pour onto a fixed floor, start with `World.create({ device, ccd: true })`.
 In the [2,000-box experiment](FINDINGS.md), even a metre-thick floor lost a box at 30 Hz
-with CCD off. With CCD on, the worst corner penetration was 11.8 cm. Use smaller steps
-if that matters for your scene. Moving pairs need separate consideration (`ccdDynamic`).
+with CCD off. With CCD on, the worst corner penetration was 11.8 cm. Smaller steps
+alone did not consistently reduce peak depth. See [Dense pours](#dense-pours) below.
 Restitution is not supported. Cross-device bitwise determinism is not promised. The SDF interface is
 experimental, fixed storage pools use standard collisions, and a dynamic convex hull is not an arbitrary
 concave mesh (concave static geometry: `addStaticMesh`, `addHeightfield`; a dynamic concave body:
 `addCompound` or SDF).
 See [API and architecture](API.md), [queries](QUERIES.md),
 [SDF contracts](SDF_WORLD.md) and [migration](RELEASE_0.4.md).
+
+### Dense pours
+
+For many fast boxes pressing into a fixed floor, try this starting point at 60 Hz.
+Keep your own device and size the capacity for your scene.
+
+```ts
+const world = await World.create({
+  device, maxBodies: 2100, dt: 1 / 60, sleep: true,
+  ccd: true, ccdDynamic: true,
+  deepContacts: { alpha: 0.9, depth: 0.01, speed: 1 },
+  storage: { growth: 'adaptive', perBody: { pairs: 8, manifolds: 4, contacts: 8, staged: 1 } },
+})
+```
+
+This reserves more memory up front. Inspect `await world.readContactStorage()` for
+held or overflow steps before judging motion. Across [six 2,000-box pours](FINDINGS.md),
+the two extra options reduced samples deeper than 5 cm by 82% versus fixed-floor CCD
+with the same storage. Corners still reached 9.43 cm into the floor and peak upward
+speed increased in two pours. Check both depth and motion in your own scene.
 
 ### Timing diagnostics
 

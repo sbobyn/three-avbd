@@ -12,8 +12,7 @@ export function lowest(b: Float32Array, i: number): number {
   return b[o + B_POS + 1] - (Math.abs(r[0]) * b[o + B_SIZE] + Math.abs(r[1]) * b[o + B_SIZE + 1] + Math.abs(r[2]) * b[o + B_SIZE + 2]) / 2;
 }
 /** The 2,000 boxes' sizes and rotations, in rest-depth.ts's order (layer y, then x, then z). */
-export function boxSpecs(): { size: [number, number, number]; rotation: Quat; x: number; z: number; layer: number }[] {
-  let seed = 12345;
+export function boxSpecs(seed = 12345): { size: [number, number, number]; rotation: Quat; x: number; z: number; layer: number }[] {
   const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
   const out: ReturnType<typeof boxSpecs> = [];
   for (let y = 0; y < 20; y++) for (let x = 0; x < N; x++) for (let z = 0; z < N; z++) {
