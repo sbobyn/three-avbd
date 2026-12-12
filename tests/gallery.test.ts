@@ -391,3 +391,13 @@ test('all playable cards and featured links have real, bounded WebP captures', (
     assert.equal(file.readUInt16LE(28) & 0x3fff, 405);
   }
 });
+
+test('gallery search finds the visible highlight labels and opens matching comparison scenes', () => {
+  for (const f of FEATURED) {
+    assert.ok(filterEntries(LISTED, { ...NO_FILTERS, query: f.why }).includes(byId(f.id)));
+  }
+  const side = byId('side-by-side');
+  assert.deepEqual([...matchedItems(side, 'Rapier 110k')], ['Brick ring · 110k']);
+  assert.equal(matchedItems(side, 'Rapier').size, 0);
+  assert.equal(matchedItems(side, 'unknown 110k').size, 0);
+});
