@@ -18,6 +18,7 @@ import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { Capsule } from '../src/avbd3d/ref/capsule.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -195,8 +196,8 @@ test('a World or solver without particleContactDistance makes, writes, compiles 
   for (const [pins, options, guard] of [[MAIN_FINGERPRINTS, OPT_OUT, HOLD], [DEFAULT_FINGERPRINTS, {}, HOLD], [REWIND_FINGERPRINTS, {}, {}]] as const) {
     const got: Record<string, [string, number]> = {};
     for (const [name, [storage, extra]] of Object.entries(WORLDS)) {
-      const { log } = await sweptSheetWorld(storage, { ...extra, ...options, ...guard });
-      assert.deepEqual((await sweptSheetWorld(storage, { ...extra, ...options, ...guard })).log, log, `${name}: deterministic`);
+      const { log } = await sweptSheetWorld(storage, { ...INDIRECT, ...extra, ...options, ...guard });
+      assert.deepEqual((await sweptSheetWorld(storage, { ...INDIRECT, ...extra, ...options, ...guard })).log, log, `${name}: deterministic`);
       got[name] = [sha(log.join('\n')), log.length];
     }
     const { log } = sweptSheetSolver(8, options);
@@ -207,11 +208,11 @@ test('a World or solver without particleContactDistance makes, writes, compiles 
 });
 
 test('particleContactDistance set to 0 (at create or after) is the same as not setting it', async () => {
-  const { log } = await sweptSheetWorld(8, { particleContactDistance: 0, ...OPT_OUT, ...HOLD });
+  const { log } = await sweptSheetWorld(8, { particleContactDistance: 0, ...OPT_OUT, ...HOLD, ...INDIRECT });
   assert.deepEqual([sha(log.join('\n')), log.length], MAIN_FINGERPRINTS['swept sheet, 8 storage buffers']);
-  const { log: held } = await sweptSheetWorld(8, { particleContactDistance: 0, ...HOLD });
+  const { log: held } = await sweptSheetWorld(8, { particleContactDistance: 0, ...HOLD, ...INDIRECT });
   assert.deepEqual([sha(held.join('\n')), held.length], DEFAULT_FINGERPRINTS['swept sheet, 8 storage buffers']);
-  const { log: plain } = await sweptSheetWorld(8, { particleContactDistance: 0 });
+  const { log: plain } = await sweptSheetWorld(8, { particleContactDistance: 0, ...INDIRECT });
   assert.deepEqual([sha(plain.join('\n')), plain.length], REWIND_FINGERPRINTS['swept sheet, 8 storage buffers']);
   const f = fakeDevice(8);
   const world = await World.create({ device: f.device, maxBodies: 8, maxParticles: 8 });

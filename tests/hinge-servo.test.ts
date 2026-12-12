@@ -26,6 +26,7 @@ import { Hinge } from '../src/avbd3d/ref/hinge.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { type HingeMotor, World } from '../src/lib/world.ts';
 import { specFromSolver3D } from '../src/scene/reference3d.ts';
+import { INDIRECT } from './helpers/dispatch.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -152,8 +153,9 @@ const layouts = (log: string[]): string[] => log.filter((l) => l.startsWith('lay
 /** A World with two hinges, the second with `motor`, stepped; then the first's motor set to `later`, stepped. */
 async function scenario(motor: HingeMotor | undefined, later: HingeMotor | null, extra: object = {}) {
   const f = fakeDevice();
-  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768)
-  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, ...extra });
+  // clashFallback: 'serial': this pins the pre-2026-12-06 default (lead's ruling, 2026-12-06, STE-3768); INDIRECT the
+  // pre-2026-12-11 dispatch encoding (STE-3690: the direct primal variant would add a servoed module)
+  const world = await World.create({ clashFallback: 'serial', device: f.device, maxBodies: 8, ...INDIRECT, ...extra });
   const a = world.addBox({ size: [1, 1, 1], position: [0, 0, 0], fixed: true })!;
   const b = world.addBox({ size: [1, 1, 1], position: [1, 0, 0] })!;
   const c = world.addBox({ size: [1, 1, 1], position: [2, 0, 0] })!;

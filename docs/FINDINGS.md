@@ -2,6 +2,196 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-11 — Every World defaults to skipRigidPrimal: same results to the bit; a particle World whose rigid bodies have no mass encodes 120 dispatches fewer a step (STE-3690)
+
+Source: branch `ste-3690-default-skip-rigid-primal`, stacked on `ste-3690-default-direct-dual` (`main` at `e89d1455`).
+Headless Dawn on the **M4 Max only**, under the GPU quiet lock, in two runs. Both had the GPU loaded by work the lock
+does not see (another checkout's GPU test suite and the desktop; device utilization samples 41 to 99%), so GPU step
+times here are not comparable and are not used. Host encode times repeated between the runs within 4% and the first
+scene's control matched the entries below within 4% (0.514 and 0.533 ms against 0.518 and 0.529). Nothing here is a
+claim for the M1 or the GTX 1080.
+
+`WorldOptions.dispatch.skipRigidPrimal` now defaults to true: a World with particles whose rigid bodies all have no
+mass (any lifecycle state counts) encodes no rigid primal and no sparse tail, dispatches that launch nothing. The way
+back: `dispatch: { skipRigidPrimal: false }`. Nothing refuses it, so no World combination throws because of it.
+`tests/helpers/dispatch.ts` `INDIRECT` now also sets it false.
+
+Same script and method (`--serial`, at least 451 steps a World, records compared word for word): **0 differing words**
+in every variant on all six scenes. It applies only where no rigid body has mass:
+
+| Scene | direct primal and dual: host ms/step, dispatches a frame | default (with skipRigidPrimal) | differing words |
+|---|---|---|---|
+| Cloth pile 8 sheets (fixed bodies only) | 0.578 / 0.562, 293 | 0.405 / 0.388, 173 | 0 |
+| Ragdolls on cloth 50 (dynamic bodies) | 2.001 / 1.255, 734 | 2.294 / 1.255, 734 (no change) | 0 |
+| Cape crowd 256 (skeleton links have mass) | 1.486, 630 | 1.554, 630 (no change) | 0 |
+| Showcase piles, ragdoll pile (rigid only) | no change | no change | 0 |
+
+(Two runs where two numbers are given; the first run's last scene overlapped another GPU process, so its 2.001 and
+2.294 are not compared.) Against the indirect encoding the cloth pile's host time per step is now 0.39 to 0.41 ms
+where it was 2.51 to 2.89.
+
+## 2026-12-11 — Every World defaults to the direct dual too: same results to the bit, 49 to 53 indirect dispatches fewer where the primal alone left 4 to 30 (STE-3690)
+
+Source: branch `ste-3690-default-direct-dual`, stacked on `ste-3690-default-direct-primal` (`main` at `e89d1455`).
+Headless Dawn on the **M4 Max only**, under the GPU quiet lock, no other GPU process seen, but the desktop kept the GPU
+busy (device utilization samples 0 to 94% before, 60 to 83% after): absolute times read up to 10% above the entry below
+(control rerun of the first scene: host 0.579 against 0.529 ms at the start of this run); the variants are interleaved,
+so the ratios hold. Nothing here is a claim for the M1 or the GTX 1080.
+
+`WorldOptions.dispatch.directDual` now defaults to true (with `sleep` it already did); it is ignored without
+directPrimal, so `dispatch: { directPrimal: false }` still encodes the old default exactly. The way back for the dual
+alone: `dispatch: { directDual: false }`. Nothing refuses it, so no World combination throws because of it.
+
+Same script and method as the entry below (`--serial`, at least 451 steps a World, records compared word for word):
+
+| Scene | indirect: host ms/step | direct primal only: host | default (with the dual): host, step ms of indirect | indirect dispatches a frame | differing words |
+|---|---|---|---|---|---|
+| Showcase pile 1k | 0.529 | 0.244 | 0.215, 0.920 | 49 → 9 → 5 | 0 |
+| Showcase pile 10k | 0.587 | 0.263 | 0.229, 0.916 | 53 → 9 → 5 | 0 |
+| Ragdoll pile 1,000 | 1.275 | 0.427 | 0.343, 0.899 | 115 → 15 → 5 | 0 |
+| Cape crowd 256 | 3.704 | 1.485 | 1.404, 0.952 | 550 → 30 → 10 | 0 |
+| Cloth pile 8 sheets | 2.686 | 0.640 | 0.566, 0.586 | 255 → 15 → 5 | 0 |
+| Ragdolls on cloth 50 | 7.326 | 1.568 | 1.300, 0.832 | 695 → 35 → 5 | 0 |
+
+## 2026-12-11 — Every World defaults to the direct primal: same results to the bit, host encode 0.23 to 0.59 ms a step where the indirect encoding took 0.52 to 6.7 (STE-3690)
+
+Source: branch `ste-3690-default-direct-primal` from `main` at `e89d1455`. Headless Dawn on the **M4 Max only**, under the
+GPU quiet lock, device utilization 0 to 3% at the start and the end (single samples of 34% and 83%), no other GPU
+process seen; a control rerun of the first scene matched within 4% (host times). Nothing here is a claim for the M1 or
+the GTX 1080.
+
+`WorldOptions.dispatch.directPrimal` now defaults to true in every World (with `sleep` it already did since
+2026-12-04); `GpuSolver3D` stays opt-in. The way back: `dispatch: { directPrimal: false }`, which encodes exactly what the
+default did before (the host-log tests that pin it ask for it so, through `tests/helpers/dispatch.ts`). A World never
+passes a custom solve module, the one thing that refuses directPrimal, so no World combination throws because of it.
+
+`scripts/world-dispatch-bench.ts pile1k,pile10k,ragdolls,cape,clothpile,ragdollcloth 5 --serial`: one World per variant
+from the same scene, `clashFallback: 'serial'`, the same calls (at least 451 steps each); body, joint and particle
+records then compared word for word with the indirect World's. Host is the time the frame calls take (encode and
+submit), median over 15 blocks of 10 steps; step is the held median to the queue's completion.
+
+| Scene | indirect: host ms/step, step ms | default (direct primal): host, step | differing words |
+|---|---|---|---|
+| Showcase pile 1k (rigid) | 0.518, 0.919 | 0.231, 0.844 | 0 |
+| Showcase pile 10k (rigid) | 0.525, 1.243 | 0.231, 1.178 | 0 |
+| Ragdoll pile 1,000 (joints) | 1.080, 2.198 | 0.373, 2.035 | 0 |
+| Cape crowd 256 (kinematic skeletons and cloth) | 3.493, 5.850 | 1.193, 5.460 | 0 |
+| Cloth pile 8 sheets (particles, fixed bodies) | 2.389, 2.598 | 0.592, 1.689 | 0 |
+| Ragdolls on cloth 50 (joints and particles) | 6.658, 7.740 | 1.438, 6.570 | 0 |
+
+The `direct` and `direct+dual` variants also differed in no word. `scripts/encode-cost.ts` the same run: an indirect
+dispatch 7.76 µs of host time, a direct one 0.39 µs (2026-12-10: 7.84 and 0.40).
+
+## 2026-12-10 — Encode cost of a particle step with a fixed constraint graph: frozen colours take the hair mesh step from 575 dispatches and 4.64 ms of host time to 102 and 0.24 ms (opt-in); under 0.1 ms needs fewer phases, not cheaper dispatches (STE-3288)
+
+Source: branch `ste-3288-encode-cost` from `main` at `d93848bb`. The hair numbers are from that branch merged into the
+hair viewer's (`ste-3657-hair-encode`, local), since rods are not on main. Headless Dawn on the **M4 Max only**, under the
+GPU quiet lock, GPU utilization 7 to 8% at the start, control reruns within 3% (host times within 10%). Nothing here is a
+claim for the M1 or the GTX 1080.
+
+**What a command costs the host** (`scripts/encode-cost.ts`: 500 of a command in one pass, median of 120, less the
+empty pass):
+
+| Command | Host, µs |
+|---|---|
+| One encoder, one pass, finish and submit | 12.0 |
+| `dispatchWorkgroups` | 0.40 |
+| `dispatchWorkgroupsIndirect` | 7.84 |
+| `setPipeline` | 0.28 |
+| `setBindGroup` | 0.38 |
+| `setBindGroup` with a dynamic offset | 0.73 |
+
+So a step of N direct dispatches costs at least 12 + 0.40 N µs, and about 1.4 µs for each dispatch that also sets a
+pipeline and a pass constant. WebGPU has no reusable compute command list, so every step encodes every command again.
+
+**Three opt-in options** (`GpuSolverOptions`, `World` `dispatch`; all default off, and off the modules, pass constants
+and commands are unchanged). They apply while the constraint graph cannot change: no rigid body has mass, and no
+self-collision, mesh contact, collision backend or sleep. A contact then joins a particle to a body that never moves in
+the solve, so it adds no neighbour.
+
+- **`staticColors`**: after a counters readback with no clash, the colouring is frozen. A frozen step encodes no
+  colouring pass (13 dispatches). From the next readback its primal dispatches carry the frozen colouring's exact
+  counts, so an empty colour encodes nothing. Any host change to a body, particle, joint or the colour cap thaws it.
+- **`greedyColors`**: before the GPU colours again, the host colours the particles in slot order, each with the
+  smallest colour no neighbour has. The GPU's colouring finds no clash in it, and that colouring is frozen.
+- **`blockPrimal`**: a workgroup solves a run of consecutive particles, sweeping their colours behind a barrier each.
+  Blocks that share a constraint go in different dispatches (`src/avbd3d/gpu/block-plan.ts`).
+
+**Hair evaluation scenes** (`scripts/hair-viewer-probe.ts cost`: steps 121 to 480 in frames of two, queue drained;
+10 iterations, dt 1/120). "Viewer" is PR #456's encoding: `directPrimal`, `directDual`, `skipRigidPrimal` and
+`rotatingCompaction`. Each later row adds one option.
+
+| Case | Encoding | Dispatches (indirect) | Colours | Host, ms a step | GPU, ms a step | 2-step frame, ms |
+|---|---|---|---|---|---|---|
+| A small | default | 195 (135) | 3 | 1.18 | 2.36 | 5.88 |
+| A small | viewer | 139 (5) | 3 | 0.29 | 2.14 | 4.63 |
+| A small | + staticColors | 92 (5) | 3 | 0.23 | 2.00 | 4.20 |
+| A small | + greedyColors | 82 (5) | 2 | 0.20 | 1.90 | 4.04 |
+| A small | + blockPrimal | 72 (5) | 2 | 0.20 | 1.79 | 3.85 |
+| B small | default | 575 (515) | 22 | 4.64 | 4.35 | 13.93 |
+| B small | viewer | 229 (5) | 12 | 0.44 | 3.18 | 6.81 |
+| B small | + staticColors | 182 (5) | 12 | 0.37 | 2.71 | 5.83 |
+| B small | + greedyColors | 102 (5) | 4 | 0.24 | 1.39 | 3.06 |
+| A large | default | 197 (135) | 3 | 1.27 | 7.57 | 16.52 |
+| A large | viewer | 141 (5) | 3 | 0.34 | 7.47 | 15.42 |
+| A large | + staticColors | 94 (5) | 3 | 0.26 | 7.12 | 14.51 |
+| A large | + greedyColors | 84 (5) | 2 | 0.24 | 7.06 | 14.41 |
+| A large | + blockPrimal | 74 (5) | 2 | 0.22 | 6.70 | 13.70 |
+| B large | default | 575 (515) | 22 | 4.70 | 6.89 | 19.08 |
+| B large | viewer | 229 (5) | 12 | 0.47 | 5.58 | 11.64 |
+| B large | + staticColors | 192 (5) | 13 in use | 0.40 | 5.23 | 10.86 |
+| B large | + greedyColors | 102 (5) | 4 | 0.26 | 4.02 | 8.39 |
+
+- **The hair mesh needs 4 colours, not 12.** Jones-Plassmann's hashed order gives the tet mesh of columns 12 colours
+  (22 before compaction). The host's slot-order colouring gives 4, and each colour is a dispatch an iteration. This is
+  most of B's gain: GPU 3.18 → 1.39 ms a step for B small.
+- **`staticColors` kept every bit** where the default's compaction had finished before the freeze: A small, B small and
+  A large match the viewer encoding's positions at step 480 (B small also at step 1,200), and two cloth sheets match
+  the default over 160 steps with a thaw in between (`tests-gpu/static-colors.gpu.test.ts`). B large does not match:
+  it froze while compaction was still moving bodies. It is a valid colouring either way.
+- **`greedyColors` and `blockPrimal` change the order particles are solved in.** B small stays within 0.03% of the
+  hair length of the viewer encoding for the 3 s at rest, then the runs part once the head shakes, as any two orders
+  do: 1 to 2% of the length (rms) from step 480, with the same stretch (maximum 8.4% against 8.9%, mean 1.17% against
+  1.23% at step 1,200). The scored metrics were not rerun with them.
+- **`blockPrimal` on a tet mesh is far slower on the GPU**: B small 16.5 ms a step against 1.39 (blocks of 64
+  particles a colour; 26 ms with blocks of 64 particles). A colour's sweep inside one workgroup takes about as long as
+  a dispatch of it, and the sweeps of one block cannot overlap. So the solver uses blocks only while every element
+  joins two particles. On strands it saves 10 dispatches and 5 to 6% of the GPU time.
+- Two cloth sheets on main (`tests-gpu/static-colors.gpu.test.ts`, dispatches a step): Hanging sheet 2.5k 325 → 134
+  with `staticColors`, bit-identical; its primal 270 → 100, → 70 with `greedyColors` (24 colours → 7), → 20 with
+  `blockPrimal`, 5e-5 m from the default after 300 steps. Draped sheet 10k 325 → 144, bit-identical.
+- **The default does not repeat on the draped sheet on a busy GPU** (2026-12-11; found by the test above failing in
+  one gate run). With the default `clashFallback: 'parallel'`, two default solvers stepped side by side differ in 4 of
+  18 runs (six processes at once), first in steps 21 to 30, where its contacts arrive; two frozen ones 4 of 18, default
+  against frozen 3 of 18. The counters read no clash after step 1. With `'serial'`: 0 of 54. The cause is not
+  diagnosed and nothing was changed; the test pins `'serial'`, as `tests-gpu/direct-primal.gpu.test.ts` does.
+
+**Where B small's 0.24 ms goes now** (CPU profile of the greedy encoding, shares of `World.step`): the solve's
+commands 41% (pass constants 15%), the solver's own calls (encoder, pass, three clears, submit, params) 20%, collision
+11%, adjacency 10%, the overflow guard 5%, the World 11%. The five indirect dispatches left (two in collision, two in
+adjacency, one in the guard's rewind) are 14% on their own. The same command stream costs Dawn about 0.17 ms at the
+prices above, so the host is at 1.4 times the floor of what it encodes.
+
+**Under 0.1 ms a step is not reachable by making these dispatches cheaper.** B small still encodes 102: collision 13,
+overflow guard 6, adjacency 8, pre-passes 4, primal 40, dual 10, rod orientations 20, velocities 1. What would be next,
+by expected host saving for B small:
+1. Direct variants of the five indirect kernels, looping over their items as the direct primal does: about 34 µs.
+2. A pipeline per colour with the colour as an override constant, in place of a pass constant per dispatch: about
+   20 µs at 4 colours.
+3. The rods' two orientation passes as one, or folded into the dual: 10 to 20 dispatches, about 15 to 25 µs.
+4. The dual's update done by the first colour that reads each row in the next iteration: 10 dispatches, about 15 µs.
+5. The overflow guard's hold without rewind, or none, for a scene that never overflows: 5 dispatches, one indirect,
+   about 11 µs. A viewer choice, not a library one.
+6. Adjacency kept across steps while the contact set is unchanged: 8 dispatches. It needs the contacts' part of the
+   lists kept apart from the joints' part.
+
+Together about 0.12 ms, which leaves B small near 0.11 ms. Below that needs a step with fewer phases, such as the
+per-strand solver's one dispatch a frame (`ste-3657-strand-solver`), not this path.
+
+Not done: several steps in one encoder. A step is already one encoder and one pass, 12 µs. Two steps in one would save
+6 µs a step, and the head's target and the params are queue writes, which land before any command of a submit, so two
+steps in one submit would both read the second step's values.
+
 ## 2026-12-09 — Edge–edge self-contact runs that do not repeat: the cause is colour clashes, which the default `clashFallback: 'parallel'` does not repeat (documented). Edge–edge rows need 17 to 19 colours against a cap of 16; `'serial'`, or a cap of 24, repeats 5 of 5 on both pads. No library change (STE-3691, measurement and docs only)
 
 Source: branch `ste-3691-repeat` from `main` at `4a31d5a`. The hypotheses and their signatures were committed first

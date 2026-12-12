@@ -33,7 +33,7 @@ import { type checkDeepContacts, deepContactsWGSL } from './wgsl-deep-contacts.t
 import { clashParallelWGSL } from './wgsl-clash-parallel.ts';
 import { stepStartArmsWGSL } from './wgsl-step-start-arms.ts';
 import { stickByForceSolveWGSL, stickSlipLimitWGSL } from './wgsl-stick-by-force.ts';
-import { DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-particles.ts';
+import { BLOCK_PRIMAL_PARTICLES_WGSL, DIRECT_PRIMAL_PARTICLES_WGSL, makeParticleSolveWGSL } from './wgsl-particles.ts';
 import { limitParticlesWGSL, limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { aeroParticlesWGSL } from './wgsl-aero.ts';
 import { tetParticlesWGSL } from './wgsl-tet.ts';
@@ -97,6 +97,25 @@ export interface SolveInput {
   dualWorkgroups: number | null;
   /** False: no rigid primal and no sparse tail are encoded (a particle solver with no dynamic rigid body, D2). */
   rigidPrimal: boolean;
+  /**
+   * Static colours (GpuSolverOptions.staticColors): `direct` holds each colour's exact workgroups for the frozen
+   * colouring, so a colour with none is not encoded at all (neither its pass constant nor its dispatch).
+   */
+  exact: boolean;
+  /**
+   * Block primal (GpuSolverOptions.blockPrimal; ./block-plan.ts): the blocks of each block colour, whose pass
+   * constants follow the dual's (entry colorCap + 1 + k). The particle primal is then one dispatch per block colour
+   * and no rigid primal is encoded (the solver has no body with mass). null: off.
+   */
+  blocks: ArrayLike<number> | null;
+}
+
+/** The block primal's pass constants (writePassConstants): where each block colour's blocks start, and the colours a block sweeps. */
+export interface BlockPasses {
+  starts: ArrayLike<number>;
+  colors: number;
+  /** Changes with the plan. */
+  key: number;
 }
 
 /** A pass before the iterations: its own pipeline, group 0 layout and group. */
@@ -284,6 +303,10 @@ export class SolveStage3D {
   groups!: [GPUBindGroup, GPUBindGroup];
   private passGroup: GPUBindGroup | null = null;
   private passAlpha = NaN;
+  /** The block passes the pass constants were written for ('': none). */
+  private passBlocks = '';
+  /** The block primal's pipeline, made on first use from the particle module of the time (recompile forgets it). */
+  private blockPrimal: GPUComputePipeline | null = null;
   private passData = new ArrayBuffer(0);
   private passU32 = new Uint32Array(0);
   private passF32 = new Float32Array(0);
@@ -595,6 +618,7 @@ export class SolveStage3D {
     this.prePasses.find((p) => p.label === 'warmStartBodies')!.pipeline = warmStartBodies;
     this.primalPasses[0] = { pipeline: primal, argsSlot: IA_COLOR, direct: primalDirect };
     if (particles) this.primalPasses[1] = particles;
+    this.blockPrimal = null;
     this.dual = dual;
     this.dualCode = code;
     this.dualDirect = dualDirect;
@@ -665,15 +689,20 @@ export class SolveStage3D {
     return this.device.createBindGroup({ layout: this.passLayout, entries: [{ binding: 0, resource: { buffer: this.storage.passBuffer!, size: 16 } }] });
   }
 
-  /** One entry per colour, shared by every iteration (all use the same alpha). */
-  writePassConstants(alpha: number, colorCap: number): void {
-    const entries = colorCap + 1;
+  /**
+   * One entry per colour, shared by every iteration (all use the same alpha). With `blocks` (the block primal), an
+   * entry per block colour follows the dual's: its blocks' start in place of the colour, and the colours a block
+   * sweeps in the third word.
+   */
+  writePassConstants(alpha: number, colorCap: number, blocks: BlockPasses | null = null): void {
+    const entries = colorCap + 1 + (blocks ? blocks.starts.length : 0);
     if (entries > this.storage.passEntries || !this.passGroup) {
       this.storage.allocatePass(entries);
       this.passAlpha = NaN;
       this.passGroup = this.makePassGroup();
     }
-    if (this.passAlpha === alpha) return;
+    const key = blocks ? `${blocks.key}:${colorCap}` : '';
+    if (this.passAlpha === alpha && this.passBlocks === key) return;
     const bytes = this.storage.passEntries * PASS_STRIDE;
     if (bytes > this.passData.byteLength) {
       this.passData = new ArrayBuffer(bytes);
@@ -687,9 +716,27 @@ export class SolveStage3D {
       const w = (col * PASS_STRIDE) / 4;
       u32[w] = col;
       f32[w + 1] = alpha;
+      u32[w + 2] = 0;
+    }
+    for (let k = 0; blocks && k < blocks.starts.length; k++) {
+      const w = ((colorCap + 1 + k) * PASS_STRIDE) / 4;
+      u32[w] = blocks.starts[k];
+      u32[w + 2] = blocks.colors;
     }
     this.device.queue.writeBuffer(this.storage.passBuffer!, 0, this.passData, 0, bytes);
     this.passAlpha = alpha;
+    this.passBlocks = key;
+  }
+
+  /** The block primal's pipeline (the particle module with BLOCK_PRIMAL_PARTICLES_WGSL appended), made on first use. */
+  prepareBlockPrimal(): GPUComputePipeline {
+    if (!this.particles || this.custom) throw new Error('SolveStage3D: the block primal needs the built-in particle module');
+    this.blockPrimal ??= this.device.createComputePipeline({
+      label: 'primalParticlesBlocks',
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] }),
+      compute: { module: this.device.createShaderModule({ code: this.particleCode(this.sensorProof) + BLOCK_PRIMAL_PARTICLES_WGSL }), entryPoint: 'primalParticlesBlocks' },
+    });
+    return this.blockPrimal;
   }
 
   /** Bind pass-constant entry `entry` (group 1 at a dynamic offset). */
@@ -740,9 +787,11 @@ export class SolveStage3D {
       // This iteration's primal passes: [from, to)
       const from = rigid ? first : 1;
       const to = particles ? primals.length : 1;
+      // Static colours and the block primal encode their own primal; otherwise the colours one by one
+      const done = (s.exact || s.blocks !== null) && this.encodeStaticPrimal(pass, s, from, to, particles);
       let bound = direct ? primals[from].direct! : primals[from].pipeline;
-      pass.setPipeline(bound);
-      for (let col = 0; col < dense; col++) {
+      if (!done) pass.setPipeline(bound);
+      for (let col = 0; !done && col < dense; col++) {
         this.setPass(pass, col);
         for (let p = from; p < to; p++) {
           const primal = primals[p];
@@ -792,6 +841,45 @@ export class SolveStage3D {
     }
     pass.setPipeline(this.updateVelocities);
     pass.dispatchWorkgroups(groups(s.bodyCount));
+  }
+
+  /**
+   * An iteration's primal passes [from, to) while the colouring is frozen (GpuSolverOptions.staticColors). Block
+   * primal: every colour of the particles in one dispatch per block colour (no rigid primal: no body has mass).
+   * Otherwise the colours' direct dispatches with the frozen colouring's own counts, so an empty colour encodes
+   * nothing, neither its pass constant nor its dispatch. False: nothing encoded (no direct counts).
+   */
+  private encodeStaticPrimal(pass: GPUComputePassEncoder, s: SolveInput, from: number, to: number, particles: boolean): boolean {
+    if (s.blocks) {
+      if (!particles) return true;
+      pass.setPipeline(this.prepareBlockPrimal());
+      for (let k = 0; k < s.blocks.length; k++) {
+        this.setPass(pass, s.colorCap + 1 + k);
+        pass.dispatchWorkgroups(s.blocks[k]);
+      }
+      return true;
+    }
+    const direct = s.direct;
+    if (!direct) return false;
+    let bound: GPUComputePipeline | null = null;
+    for (let col = 0; col < s.colorCap; col++) {
+      let entry = false;
+      for (let p = from; p < to; p++) {
+        const x = direct[p * MAX_COLORS + col];
+        if (x === 0) continue;
+        if (!entry) {
+          this.setPass(pass, col);
+          entry = true;
+        }
+        const pipeline = this.primalPasses[p].direct!;
+        if (pipeline !== bound) {
+          bound = pipeline;
+          pass.setPipeline(bound);
+        }
+        pass.dispatchWorkgroups(x);
+      }
+    }
+    return true;
   }
 
   /** Forget what a failed or destroyed solver must not reuse: the lazily made world-anchor pipeline. */
