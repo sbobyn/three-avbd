@@ -2,7 +2,7 @@
 // fake device (no GPU, no shader compilation):
 //   - every place a GPU source file combines two friction coefficients is one the rewrite finds (so a new site cannot
 //     be missed silently), and 'geometric' returns each module itself;
-//   - a World without the option, or with 'geometric', compiles exactly the same modules, and they are main's: the
+//   - a World without the option, or with 'geometric', compiles the same modules. Apart from the rigid clash fix, the
 //     hashes of both scenes' module text were taken from origin/main at 630c33d (2026-12-10) before this change;
 //   - with a rule, the same modules with only the combine rewritten (undoing it gives the default's), no layout
 //     changes, in a box scene and in one with a heightfield, a static mesh and compounds (the geometry path);
@@ -21,6 +21,7 @@ import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { FRICTION_COMBINE_RULES, type FrictionCombine } from '../src/avbd3d/ref/friction-combine.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
+import { CLASH_PARALLEL_REWRITE } from '../src/avbd3d/gpu/wgsl-clash-parallel.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 import { INDIRECT } from './helpers/dispatch.ts';
 
@@ -103,7 +104,11 @@ async function geometryScene(extra: Partial<WorldOptions>) {
 test("a World without the option or with 'geometric' compiles the same modules; with a rule, only the combines differ", async () => {
   for (const scene of [boxScene, geometryScene]) {
     const off = await scene(INDIRECT);
-    assert.equal(createHash('sha256').update(off.modules.join('\0')).digest('hex'), MAIN[scene.name as keyof typeof MAIN], `${scene.name}: the default compiles main's modules`);
+    // Keep the original fingerprints by reversing only STE-3768's two rigid solver edits.
+    const { bounded, to, owner, chunks } = CLASH_PARALLEL_REWRITE;
+    assert.ok(off.modules.some(code => code.includes(bounded) && code.includes(owner)));
+    const prior = off.modules.map(code => code.replace(bounded, to).replace(owner, chunks));
+    assert.equal(createHash('sha256').update(prior.join('\0')).digest('hex'), MAIN[scene.name as keyof typeof MAIN], `${scene.name}: no unrelated changes to the pinned modules`);
     assert.deepEqual((await scene({ ...INDIRECT, frictionCombine: 'geometric' })).modules, off.modules, `${scene.name}: 'geometric' is the default, byte for byte`);
     assert.ok(off.modules.some((code) => FRICTION_SQRT.test(code)), `${scene.name}: the default combines by the geometric mean`);
     FRICTION_SQRT.lastIndex = 0;

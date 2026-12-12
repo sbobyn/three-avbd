@@ -109,10 +109,9 @@ Existing 3D links with a scene parameter still open that scene. Use `/index.html
 
 ## Known limits
 
-- **Wall smash can lose a body.** In one M4 Max full-suite run on the 0.5 candidate,
-  one body ended over a metre below the floor at step 120 with parallel colour fallback
-  and forced direct dispatch. Three isolated reruns passed. The cause remains open.
-  This limits confidence in high-impact, densely connected scenes.
+- **Wall Smash.** One brick passed through the floor in the original parallel solver.
+  Small conflicting rigid groups now run in a fixed order. The 2k wall held in 80 M4 Max
+  trials. Large groups and particles can still diverge. This does not enable CCD.
 
 - **Independent strands require adaptive storage.** Remove live strand sets before saving,
   restoring or describing the World. Rod elements also lack a scene description format.

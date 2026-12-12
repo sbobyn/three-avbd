@@ -2984,12 +2984,15 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
 - **`'serial'` (STE-2858; the default until 2026-12-06).** The colour runs in one workgroup, its chunks one after another in a fixed order.
   Repeatable. Its cost grows with the colour's size, not with the pending bodies: one pending body in a colour of
   40,000 bodies serialises about 1,300 chunks an iteration.
-- **`'parallel'` (the default since 2026-12-06).** The colour is launched and solved like any other, as before STE-2858: its bucket's
-  parallel workgroups, no chunk loop, no storage barriers between chunks. It covers the rigid primal, the sparse tail
-  (`fuseSparseColors`), the particle colours and the direct variants (`directPrimal`). Nothing stays serial.
-- How it is made: a text rewrite of `clashingColor` in the solve and particle modules (last in the chain, after
-  `stepStartArmsWGSL`; the native-sensor and direct variants are built from the rewritten text), and the colours'
-  dispatch arguments written as their buckets'. The rewrite throws unless it finds its text once.
+- **`'parallel'` (the default since 2026-12-06).** Updated 2026-12-12 on `ste-3768-wall-smash` from `a6aa7e07`.
+  For a clashing rigid bucket of at most 256 bodies, only workgroup zero solves the bucket.
+  It uses the same ordered chunks as the serial fallback (at most 32 chunks of eight bodies).
+  Indirect dispatch still launches the ordinary bucket size. Direct dispatch already guards
+  extra groups, and the sparse tail already uses one group. Larger rigid buckets and particle
+  colours retain the parallel path and can still race. Use serial for reproducible runs.
+- The WGSL variant rewrites the clash predicate and guards the indirect rigid entry point.
+  No new dispatch, binding, buffer or readback is required. See the 2026-12-12 Wall Smash
+  entry in [FINDINGS](FINDINGS.md) for the bounded hardware check.
 - With `'serial'`, the modules are what they were before the option existed, byte for byte
   ([`clash-parallel-variant.test.ts`](../tests/clash-parallel-variant.test.ts) pins them against `main` at `3ba2acc`).
   No buffer, binding or pass is added. Refused with a custom solve module. Other values are refused; `'chunks'` is
@@ -3001,10 +3004,10 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
   state stays finite (joints, particles, the wall smash, indirect and direct), and it equals the default bit for bit
   where nothing is pending or where clashing neighbours share a workgroup.
 - **Limits.**
-  - Not repeatable. Clashing neighbours in different workgroups read and write each other's poses unordered within the
+  - Large rigid buckets and particle colours can still vary. Clashing neighbours in different workgroups read and write each other's poses unordered within the
     colour's pass, so a run with pending bodies can end differently each time. In the measurement Brick Ring (110k)
     did; Brick Ring (28k) and Ragdolls on Cloth repeated in 3 runs, which is no guarantee.
-  - The clashing bodies are updated Jacobi-style against each other on that step. The measurement found no NaN and no
+  - In the original parallel measurements, clashing bodies were updated Jacobi-style. The measurement found no NaN and no
     difference in energy or speed that separates the builds; it has no body-against-body depth measure.
   - Do not use it where a run must replay (determinism tests, picture scenes, snapshots compared bit for bit).
   - M4 Max only; unmeasured on an M1 or a GTX 1080 and in a browser.

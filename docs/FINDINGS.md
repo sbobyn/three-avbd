@@ -2,6 +2,28 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-12 — Wall Smash 2k: order small clashing rigid colours (STE-3768)
+
+Headless Dawn on Apple M4 Max, Metal, Node 25.2.1. Base `a6aa7e07` and branch
+`ste-3768-wall-smash`. Use the Wall Smash fixture in `tests-gpu/clash-parallel.gpu.test.ts`,
+direct primal forced to 300 groups per colour, parallel fallback, 24 colours, 10 iterations,
+120 steps. In the diagnostic, read poses every 10 steps after reading counters and adapting.
+Use fresh solvers. Exclude the fixed floor by its remapped slot when taking the minimum z.
+
+Before the change, 1 of 80 runs lost a brick. Its centre was at z = 0.67 m at step 70,
+−0.97 at 80 and −10.52 at 120. The slab spans −0.5 to +0.5 m. At step 1, 176 bodies
+were pending in one bucket. All subsequent sampled counters had zero clashes.
+The original parallel solve permits unordered writes against neighbouring pose reads.
+That changes initial conditions before impact. We did not isolate the individual contact
+that let the brick through later. Five serial controls gave minimum final z = 0.615515 m.
+
+After ordering the small clashing buckets, 80/80 direct runs had the same minimum
+final z as those controls. The regression compares first-step bodies with the serial
+control and compares final direct and indirect body records, retaining the original
+finite-state and below-floor checks. The 256-body cap bounds the serial cost to 32
+chunks per colour per iteration. It is an engineering limit, not a measured crossover.
+This does not establish a performance improvement or general tunnelling prevention.
+
 ## 2026-12-11 — Every World defaults to skipRigidPrimal: same results to the bit; a particle World whose rigid bodies have no mass encodes 120 dispatches fewer a step (STE-3690)
 
 Source: branch `ste-3690-default-skip-rigid-primal`, stacked on `ste-3690-default-direct-dual` (`main` at `e89d1455`).
