@@ -11,6 +11,7 @@ import * as THREE from 'three/webgpu';
 import { B_INITIAL_POS, B_INITIAL_ROT, B_POS, B_ROT, B_SIZE, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import type { HullShape } from '../avbd3d/shapes.ts';
 import type { Cloth } from './cloth.ts';
+import { bindSurface } from '../cook/surface-binding.ts';
 import { oneRings, RING } from './cloth-topology.ts';
 import { blendPoseNode } from './interpolate.ts';
 import { assertOwner } from './identity.ts';
@@ -369,6 +370,9 @@ export class ParticleMesh extends THREE.Mesh<THREE.InstancedBufferGeometry, THRE
 }
 
 export interface ClothMeshOptions {
+  /** Optional detailed render surface in simulation rest-world coordinates. Its vertices
+   * project onto nearby simulation triangles once. Supply each layer separately. */
+  surface?: { geometry: THREE.BufferGeometry; maxDistance: number };
   /** A node material: its position, normal and two-sidedness are set here, so a material already drawing another mesh is copied. Default: MeshStandardNodeMaterial. */
   material?: THREE.NodeMaterial;
 }
@@ -378,6 +382,28 @@ const EXACT_SLOT = 2 ** 24;
 
 /** The attribute names a ClothMesh adds to the source geometry's. */
 export const CLOTH_ATTRIBUTES = Object.freeze({ slot: 'clothSlot', ring0: 'clothRing0', ring1: 'clothRing1' });
+
+/** @internal Detailed vertices read three simulation particles each, without a CPU readback. */
+export function clothSurfaceGeometry(cloth: Cloth, surface: NonNullable<ClothMeshOptions['surface']>) {
+  const source = surface.geometry;
+  const position = source.getAttribute('position');
+  if (!position || position.itemSize !== 3 || source.morphAttributes.position || source.getAttribute('skinIndex')) {
+    throw new TypeError('ClothMesh: expected an unskinned xyz surface');
+  }
+  if (cloth.set.slot(cloth.set.count - 1) >= EXACT_SLOT) throw new RangeError('ClothMesh: particle slot exceeds f32 precision');
+  const xyz = new Float64Array(position.count * 3);
+  for (let i = 0; i < position.count; i++) {
+    xyz[3 * i] = position.getX(i);
+    xyz[3 * i + 1] = position.getY(i);
+    xyz[3 * i + 2] = position.getZ(i);
+  }
+  const { particles, weights } = bindSurface(cloth.topology, xyz, surface.maxDistance);
+  const geometry = source.clone();
+  geometry.deleteAttribute('tangent');
+  geometry.setAttribute('surfaceSlots', new THREE.Float32BufferAttribute(Float32Array.from(particles, p => cloth.set.slot(p)), 3));
+  geometry.setAttribute('surfaceWeights', new THREE.BufferAttribute(weights, 3));
+  return { geometry, droppedRingTriangles: 0 };
+}
 
 /** The geometry a ClothMesh draws: the source's attributes and render triangles (less the dropped), and each render vertex's particle slot and one-ring slots. */
 export function clothGeometry(cloth: Cloth): { geometry: THREE.BufferGeometry; droppedRingTriangles: number } {
@@ -446,7 +472,7 @@ export class ClothMesh extends THREE.Mesh<THREE.BufferGeometry, THREE.NodeMateri
     if (!world.bodyAttribute) throw new Error('ClothMesh: the world has no body attribute (create it with a renderer)');
     if (!world.maxParticles) throw new Error('ClothMesh: the world has no particle region (create it with maxParticles)');
     if (cloth === null || typeof cloth !== 'object' || cloth.world !== world || !cloth.alive) throw new Error('ClothMesh: the cloth must be a live cloth of this world');
-    const { geometry, droppedRingTriangles } = clothGeometry(cloth);
+    const { geometry, droppedRingTriangles } = options.surface ? clothSurfaceGeometry(cloth, options.surface) : clothGeometry(cloth);
     let material = options.material ?? new THREE.MeshStandardNodeMaterial();
     if (claimed.has(material)) material = material.clone();
     claimed.add(material);
@@ -456,14 +482,21 @@ export class ClothMesh extends THREE.Mesh<THREE.BufferGeometry, THREE.NodeMateri
     this.droppedRingTriangles = droppedRingTriangles;
     const bodies = storage(world.bodyAttribute, 'vec4', world.solver.bodyCapacity * VEC4_PER_BODY).toReadOnly();
     const at = (slot: THREE.Node<'float'>) => bodies.element(uint(slot).mul(VEC4_PER_BODY).add(B_POS / 4)).xyz as unknown as Vec3;
-    const ring0 = attribute(CLOTH_ATTRIBUTES.ring0, 'vec4');
-    const ring1 = attribute(CLOTH_ATTRIBUTES.ring1, 'vec4');
-    const own = at(attribute(CLOTH_ATTRIBUTES.slot, 'float'));
-    const around = [ring0.x, ring0.y, ring0.z, ring0.w, ring1.x, ring1.y, ring1.z, ring1.w].map((slot) => at(slot).sub(own));
-    let normal: Vec3 = cross(around[0], around[1]);
-    for (let k = 1; k + 1 < RING; k++) normal = normal.add(cross(around[k], around[k + 1]));
-    material.positionNode = own;
-    material.normalNode = transformNormalToView(normalize(varying(normal))).mul(faceDirection);
+    if (options.surface) {
+      const slots = attribute('surfaceSlots', 'vec3'), w = attribute('surfaceWeights', 'vec3');
+      const a = at(slots.x), b = at(slots.y), c = at(slots.z);
+      material.positionNode = a.mul(w.x).add(b.mul(w.y)).add(c.mul(w.z));
+      material.normalNode = transformNormalToView(normalize(varying(cross(b.sub(a), c.sub(a))))).mul(faceDirection);
+    } else {
+      const ring0 = attribute(CLOTH_ATTRIBUTES.ring0, 'vec4');
+      const ring1 = attribute(CLOTH_ATTRIBUTES.ring1, 'vec4');
+      const own = at(attribute(CLOTH_ATTRIBUTES.slot, 'float'));
+      const around = [ring0.x, ring0.y, ring0.z, ring0.w, ring1.x, ring1.y, ring1.z, ring1.w].map((slot) => at(slot).sub(own));
+      let normal: Vec3 = cross(around[0], around[1]);
+      for (let k = 1; k + 1 < RING; k++) normal = normal.add(cross(around[k], around[k + 1]));
+      material.positionNode = own;
+      material.normalNode = transformNormalToView(normalize(varying(normal))).mul(faceDirection);
+    }
     material.side = THREE.DoubleSide;
     this.frustumCulled = false;
     geometry.addEventListener('dispose', () => {

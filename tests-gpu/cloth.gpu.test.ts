@@ -425,3 +425,34 @@ gpuTest('ClothMesh: the source geometry\'s vertices and triangles, one slot per 
   assert.throws(() => new ClothMesh(noRenderer, noRenderer.addCloth(new THREE.PlaneGeometry(1, 1, 2, 2))!), /no body attribute/);
   noRenderer.destroy();
 });
+
+gpuTest('ClothMesh: detail uses live coarse slots and preserves source geometry', async device => {
+  const world = await World.create({ renderer: rendererFor(device).renderer, maxBodies: 4, maxParticles: 625 });
+  const coarse = new THREE.PlaneGeometry(.96, .96, 24, 24);
+  const detail = new THREE.PlaneGeometry(.96, .96, 96, 96);
+  try {
+    const cloth = world.addCloth(coarse)!;
+    const mesh = new ClothMesh(world, cloth, { surface: { geometry: detail, maxDistance: 1e-5 } });
+    const slots = mesh.geometry.getAttribute('surfaceSlots'), weights = mesh.geometry.getAttribute('surfaceWeights');
+    assert.equal(slots.count, 9409);
+    assert.equal(cloth.set.count, 625);
+    assert.equal(detail.getAttribute('surfaceSlots'), undefined);
+    assert.ok(mesh.material.positionNode && mesh.material.normalNode);
+    for (let i = 0; i < slots.count; i++) {
+      for (let axis = 0; axis < 3; axis++) {
+        let value = 0;
+        for (let k = 0; k < 3; k++) {
+          const p = slots.getComponent(i, k) - cloth.set.slot(0);
+          value += weights.getComponent(i, k) * cloth.topology.positions[3 * p + axis];
+        }
+        assert.ok(Math.abs(value - detail.attributes.position.getComponent(i, axis)) < 1e-6);
+      }
+    }
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+  } finally {
+    coarse.dispose();
+    detail.dispose();
+    world.destroy();
+  }
+});

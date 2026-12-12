@@ -12,3 +12,6 @@ export { colliderGeometry, colliderPreview, bodyMeshGeometry } from '../cook/pre
 export type { ColliderPreviewOptions } from '../cook/preview.ts';
 export { colliderSidecar, sidecarToJSON, readColliderSidecar, sidecarName, ColliderSidecarError, SIDECAR_FORMAT, SIDECAR_VERSION, COOKER_VERSION } from '../cook/sidecar.ts';
 export type { ColliderSidecar, SidecarCollider } from '../cook/sidecar.ts';
+export { bindSurface } from '../cook/surface-binding.ts';
+export { cookRagdoll, fitBoneProxies } from '../cook/bone-proxies.ts';
+export { cookConvexVolume } from '../cook/soft-volume.ts';
