@@ -149,10 +149,10 @@ export const ENTRIES: Entry[] = [
   },
   {
     id: 'hair', title: 'Hair', group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu', experimental: true, dimension: '3D',
-    description: 'Drag a head with a full head of hair, shake or nod it, add wind: 500 to 20,000 guide strands, each a Cosserat rod solved in its own GPU workgroup, with 20,000 hairs drawn between them.',
+    description: 'Grab a lock, comb the hair or blow it sideways. Try six styles and compare two solvers with the same head shake.',
     href: './hair.html', source: 'examples/hair.ts', thumb: 'hair.svg', thumbKind: 'illustration',
     thumbAlt: 'A head with brown shoulder-length hair swinging out to one side as the head turns, above dark shoulders',
-    limits: 'The demo runs the World.addStrands kernel directly. Hairs do not touch each other; only guides collide with the head and bust, and drawn hairs are pushed out of them when drawn. The head is procedural and the bust is capsules. Timed headless on an M4 Max only; not yet checked in a browser.',
+    limits: 'The demo runs the World.addStrands kernel directly. Neighbouring guides repel, but crossing locks can pass through each other. Brushes require the strand kernel.',
   },
   {
     id: 'paintings-3d', title: 'Paintings made of blocks', group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',

@@ -4513,6 +4513,14 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   `enableTets(damped?)`, `tetCode`, `enableTetDamping`, `tetDampingCode`; a reference holding `TetElement`s compiles
   them at construction (and the damping rows if any has β above 0).
 
+The gallery integration (STE-3657, 2026-12-11) uses the same kernel directly for isolated timing.
+In the strand arm, `hair-volume.ts` adds local repulsion between neighbouring guides, then
+`hair-tools.ts → hair-brush.ts` applies optional GPU impulses before the kernel runs.
+Grab keeps its initial front-layer selection. Comb follows pointer velocity and Wind applies
+a directional force. Fixed neighbours can miss crossing strands. These are demo features.
+The CC0 head and bust use `hair-portrait.ts` and `hair-look-strands.ts` for fitting and shading.
+`hair-tied.ts` supplies the two tied grooms. Production uses built-in gestures, with no bundled motion clips.
+
 #### Independent strands (2026-12-11, STE-3657)
 
 Source branch `ste-3657-world-strands`, based on the hair gallery. The main package

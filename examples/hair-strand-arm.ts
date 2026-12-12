@@ -112,6 +112,7 @@ export interface KernelGroom {
 }
 export interface KernelSettings extends Pick<StrandArmOptions, 'substeps' | 'iterations' | 'damping' | 'initialGuess'> {
   colliders: StrandCollider[];
+  friction?: number;
   gravity?: V3;
 }
 /** The kernel on a groom, and what the render-time hair reads from it (null without a renderer). */
@@ -166,7 +167,7 @@ export async function buildStrandKernel(target: THREE.WebGPURenderer | GPUDevice
     const buffer = attribute ? backend!.get(attribute).buffer : undefined;
     if (attribute && !buffer) throw new Error('hair-strand-arm: Three.js made no GPU buffer for the strands');
     device.pushErrorScope('validation');
-    solver = new StrandSolver({ device, frameDt: DT, substeps: settings.substeps, iterations: settings.iterations, damping: settings.damping, initialGuess: settings.initialGuess, contactRadius: CONTACT, friction: FRICTION, colliders: settings.colliders, ...(settings.gravity ? { gravity: settings.gravity } : {}), ...(buffer ? { positions: buffer } : {}) }, { verts, buffers: records, head });
+    solver = new StrandSolver({ device, frameDt: DT, substeps: settings.substeps, iterations: settings.iterations, damping: settings.damping, initialGuess: settings.initialGuess, contactRadius: CONTACT, friction: settings.friction ?? FRICTION, colliders: settings.colliders, ...(settings.gravity ? { gravity: settings.gravity } : {}), ...(buffer ? { positions: buffer } : {}) }, { verts, buffers: records, head });
     const invalid = await device.popErrorScope();
     if (invalid) { solver.destroy(); throw new Error(`hair-strand-arm: the kernel failed validation: ${invalid.message}`); }
   } catch (error) {

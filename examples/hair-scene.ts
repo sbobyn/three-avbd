@@ -2,35 +2,41 @@
 // the bust (head, neck, shoulders, torso) and how it moves when dragged or shaken, and the wind. Plain numbers only, so
 // tests/hair-scene.test.ts runs it in Node with no device.
 //
-// It reuses the hair evaluation's head, scalp patch, roots and per-hair material (examples/hair-eval-scene.ts, §8.3 of
-// docs/RODS_DESIGN.md): the head sphere of radius R about HEAD on a neck pivot PIVOT, the scalp patch, roots evenly by
-// area (rootAt), V = 20,000 hairs of 0.03 kg at 0.3 m, and each hair's GA and EI. What is this page's own:
-// - three lengths (short, shoulder, long); shoulder is §8.3's 0.3 m in 25 vertices;
+// It reuses the hair evaluation's head, root sequence and per-hair material (examples/hair-eval-scene.ts, §8.3 of
+// docs/RODS_DESIGN.md): the head sphere of radius R about HEAD on a neck pivot PIVOT, the gallery's own continuous crown
+// and swept side part using rootAt, V = 20,000 hairs of 0.03 kg at 0.3 m, and each hair's GA and EI. What is this page's own:
+// - four loose cuts plus two tail lengths (hair-tied.ts); shoulder is §8.3's 0.3 m in 25 vertices;
 // - a torso capsule under the shoulders (long hair rests on the back), so the bust has four colliders, the kernel's most;
 // - a groom that drapes: below the head each root's path falls, and where it would enter the shoulders or the torso it
 //   slides over them, outwards and down the front or back, so no vertex starts inside a collider;
 // - the bust moves: dragged, it follows the pointer on a spring and leans into the motion; let go, it springs home.
-//   "Shake" and "Nod" turn the head on the neck pivot. Only the head and neck turn; the shoulders and torso translate;
+//   "Shake" and "Nod" turn the head on the neck pivot. The collar follows the torso while the upper neck turns with the skull;
 // - wind: a gusting acceleration on every hair vertex, added to gravity (not air drag: the hair's own damping stands in).
 
-import { add, APPROVED_DAMPING, CONTACT, DT, EI, GA, HEAD, MASS, NECK, norm, normalAt, PIVOT, PSI, type Q, qaxis, R, rootAt, rotate, scale, SHOULDER, sub, THETA, V, type V3 } from './hair-eval-scene.ts';
+import { add, APPROVED_DAMPING, CONTACT, DT, EI, GA, HEAD, MASS, norm, normalAt, PSI, type Q, qaxis, R, rootAt, rotate, scale, sub, THETA, V, type V3 } from './hair-eval-scene.ts';
 
-export { DT, HEAD, PIVOT, R };
+export { DT, HEAD, R };
+// Gallery only. Nod at the skull base, leaving the reference evaluation unchanged.
+export const PIVOT: V3 = [0, 1.557, 0];
 export type { Q, V3 };
 
-export type Style = 'short' | 'shoulder' | 'long';
+export type Style = 'short' | 'shoulder' | 'long' | 'waves' | 'ponytail' | 'low';
 export type Method = 'S' | 'A';
 
 /** A hairstyle: its length (m), vertices a guide, and the lift off the scalp at the nape and at the crown (m). */
 export interface StylePreset { label: string; length: number; verts: number; lift: readonly [number, number] }
 export const STYLES: Record<Style, StylePreset> = {
-  short: { label: 'Short', length: 0.12, verts: 13, lift: [0.003, 0.02] },
+  short: { label: 'Crop', length: 0.12, verts: 13, lift: [0.003, 0.018] },
+  waves: { label: 'Waves', length: .375, verts: 29, lift: [.005,.029] },
+  ponytail: { label: 'Ponytail', length: .345, verts: 25, lift: [0,0] },
+  low: { label: 'Low tail', length: .27, verts: 22, lift: [0,0] },
   // §8.3's groom: 0.3 m in 24 segments of 1.25 cm, lifted 4 mm at the nape to 40 mm at the crown
   shoulder: { label: 'Shoulder', length: 0.3, verts: 25, lift: [0.004, 0.04] },
   // 32 vertices: the strand kernel's workgroup is 32 threads up to 32 vertices, 64 above
   long: { label: 'Long', length: 0.5, verts: 32, lift: [0.004, 0.04] },
 };
-export const STYLE_ORDER: Style[] = ['short', 'shoulder', 'long'];
+export const STYLE_ORDER: Style[] = ['short', 'shoulder', 'long', 'waves'];
+export const CUTS: Style[] = [...STYLE_ORDER, 'ponytail', 'low'];
 
 /** Guide counts offered. Arm A (World particles) is offered up to A_MAX_GUIDES: at 2,000 guides its World holds about 200 MB. */
 export const GUIDE_CHOICES = [500, 1000, 2000, 5000, 10000, 20000] as const;
@@ -45,12 +51,12 @@ export const WORLD_ITERATIONS = 10;
 export const DAMPING = APPROVED_DAMPING;
 
 export interface Settings { style: Style; guides: number; method: Method; wind: number }
-export const DEFAULTS: Settings = { style: 'shoulder', guides: 2000, method: 'S', wind: 0 };
+export const DEFAULTS: Settings = { style: 'waves', guides: 2000, method: 'S', wind: 0 };
 
 /** The page's settings from its URL (?style=, ?guides=, ?method=, ?wind= in percent); anything unknown is the default. */
 export function parseSettings(search: string): Settings {
   const q = new URLSearchParams(search);
-  const style = STYLE_ORDER.find((s) => s === q.get('style')) ?? DEFAULTS.style;
+  const style = CUTS.find((s) => s === q.get('style')) ?? DEFAULTS.style;
   const method: Method = q.get('method') === 'A' ? 'A' : 'S';
   const asked = Number(q.get('guides'));
   let guides = (GUIDE_CHOICES as readonly number[]).includes(asked) ? asked : DEFAULTS.guides;
@@ -74,8 +80,8 @@ export function formatSettings(s: Settings): string {
 export interface Capsule { a: V3; b: V3; r: number }
 /** The torso: a capsule across the chest under the shoulders, 0.44 m wide and 0.24 m deep. */
 export const TORSO: Capsule = { a: [-0.1, 1.05, 0], b: [0.1, 1.05, 0], r: 0.12 };
-export const NECK_CAPSULE: Capsule = { a: NECK.a, b: NECK.b, r: NECK.r };
-export const SHOULDERS: Capsule = { a: SHOULDER.a, b: SHOULDER.b, r: SHOULDER.r };
+export const NECK_CAPSULE: Capsule = { a: [0,1.39,0], b: [0,1.531,0], r: .052 };
+export const SHOULDERS: Capsule = { a: [-.139,1.30,0], b: [.139,1.30,0], r: .079 };
 /** The capsules a falling groom path slides over (at rest). */
 const BODY: Capsule[] = [SHOULDERS, TORSO];
 
@@ -88,11 +94,13 @@ export const pivotAt = (pose: Pose): V3 => add(PIVOT, pose.offset);
 /** The head sphere's centre for `pose`. */
 export const headCentreAt = (pose: Pose): V3 => add(pivotAt(pose), rotate(pose.rotation, sub(HEAD, PIVOT)));
 
-/** The kernel's colliders (src/hair/strand-solver.ts StrandCollider): head and neck in the head frame, the rest in the world. */
+/** The kernel's colliders (src/hair/strand-solver.ts StrandCollider): neck endpoints expressed in the moving head frame so its base follows the chest. */
 export function strandColliders(pose: Pose): { a: V3; b: V3; radius: number; attached: boolean }[] {
+  const [x,y,z,w] = pose.rotation;
+  const inHead = (p: V3) => rotate([-x,-y,-z,w], sub(p,PIVOT));
   return [
     { a: sub(HEAD, PIVOT), b: sub(HEAD, PIVOT), radius: R, attached: true },
-    { a: sub(NECK.a, PIVOT), b: sub(NECK.b, PIVOT), radius: NECK.r, attached: true },
+    { a: inHead(NECK_CAPSULE.a), b: inHead(NECK_CAPSULE.b), radius: NECK_CAPSULE.r, attached: true },
     { a: add(SHOULDERS.a, pose.offset), b: add(SHOULDERS.b, pose.offset), radius: SHOULDERS.r, attached: false },
     { a: add(TORSO.a, pose.offset), b: add(TORSO.b, pose.offset), radius: TORSO.r, attached: false },
   ];
@@ -100,9 +108,8 @@ export function strandColliders(pose: Pose): { a: V3; b: V3; radius: number; att
 
 /** Every collider in the world for `pose` (the drawn strands' push-out): the head sphere, then the three capsules. */
 export function worldShapes(pose: Pose): { head: V3; neck: Capsule; shoulders: Capsule; torso: Capsule } {
-  const turn = (p: V3) => add(pivotAt(pose), rotate(pose.rotation, sub(p, PIVOT)));
   const move = (c: Capsule): Capsule => ({ a: add(c.a, pose.offset), b: add(c.b, pose.offset), r: c.r });
-  return { head: headCentreAt(pose), neck: { a: turn(NECK.a), b: turn(NECK.b), r: NECK.r }, shoulders: move(SHOULDERS), torso: move(TORSO) };
+  return { head: headCentreAt(pose), neck: move(NECK_CAPSULE), shoulders: move(SHOULDERS), torso: move(TORSO) };
 }
 
 /** Distance from `p` to capsule `c`'s axis segment, and the nearest point on it. */
@@ -122,21 +129,41 @@ const SHOULDER_RIDGE = 0.005;
 /** Step of the dense walk a path is sampled from (m). */
 const WALK = 5e-4;
 
-/**
- * One guide's vertices for `style`, root (on the scalp, at rest) first, `verts` of them a chord of length/(verts − 1)
- * apart. The path: out along the scalp normal by the lift (largest at the crown), over the head along the meridian at that
- * height to the equator, then down; where the fall would enter the shoulders or torso it slides over them, outwards
- * and down the side of the shoulders it falls on, kept GROOM_CLEARANCE off their surface.
- */
+/** The evaluation patch misses a 20 mm polar cap and a wedge all the way to the forehead.
+ * Keep its equal-area radial sequence, but cover a full turn. Raise the edge over the brow,
+ * blending back to the original lower edge around the temples. ψ = ±π faces forward. */
+export function scalpEdge(psi: number): number {
+  const u = Math.max(0, Math.min(1, (Math.abs(psi) - 1.72) / 1.02));
+  // Lower the fine front edge around a shallow, slightly off-centre peak.
+  const peak = Math.exp(-(((Math.sin(psi) + .11) / .23) ** 2));
+  return THETA[1] - .35 * u * u * (3 - 2 * u)
+    + u * (.045 * peak + .012 * Math.sin(12 * psi) + .006 * Math.cos(23 * psi));
+}
+
+function galleryRoot(c: number, guides: number): [number, number] {
+  const [t, p] = rootAt(c, guides);
+  const area = (Math.cos(THETA[0]) - Math.cos(t)) / (Math.cos(THETA[0]) - Math.cos(THETA[1]));
+  const psi = p * Math.PI / PSI[1];
+  return [Math.acos(1 - area * (1 - Math.cos(scalpEdge(psi)))), psi];
+}
+
+/** Equal chords along a lifted great circle, then down over the shoulders and torso. */
 export function styleStrand(style: StylePreset, theta0: number, psi: number): V3[] {
   const [liftNape, liftCrown] = style.lift;
-  const h = liftNape + ((liftCrown - liftNape) * (THETA[1] - theta0)) / (THETA[1] - THETA[0]);
-  const arc = (R + h) * (Math.PI / 2 - theta0);
+  const n = normalAt(theta0, psi);
+  // The part curves off centre from the front hairline and fans out towards the back.
+  // Sweep the fringe towards either temple rather than laying it over the eyes.
+  const part = n[0] + 0.14 + 0.09 * n[2];
+  const back = Math.min(1, Math.max(0, -n[2] * 2));
+  const z = (0.64 * n[2] - 0.12) * (1 - back) + n[2] * back;
+  const sweep: V3 = [Math.sign(part || 1) * Math.sqrt(1 - z * z), 0, z];
+  const toward = add(scale(sweep, 1 - back), scale(normalAt(Math.PI / 2, psi), back));
+  const radial = scale(toward, 1 / norm(toward));
+  const dot = n[0] * radial[0] + n[2] * radial[2];
+  const tangent = scale(sub(radial, scale(n, dot)), 1 / Math.sqrt(1 - dot * dot));
+  const h = liftNape + (liftCrown - liftNape) * (1 - theta0 / THETA[1]) * (part > 0 ? 1 : 0.8);
+  const arc = (R + h) * Math.acos(dot);
   const seg = style.length / (style.verts - 1);
-  // Outwards from the head's vertical axis, and to the side of the shoulders' ridge it falls on (the front for a path
-  // that leaves the head in front of it, else the back): the way a draped path slides off. Drawn over the ridge to
-  // the other side, a strand's stiffness flips it back over in the first seconds (seen headless, 2026-12-11)
-  const radial = normalAt(Math.PI / 2, psi);
   const side = radial[2] * (R + h) > SHOULDER_RIDGE ? 1 : -1;
   const slide = (() => { const d: V3 = [0.5 * radial[0], 0, radial[2] + 1.2 * side]; const n = norm(d); return scale(d, 1 / n); })();
   const pts: V3[] = [add(HEAD, scale(normalAt(theta0, psi), R))];
@@ -158,11 +185,16 @@ export function styleStrand(style: StylePreset, theta0: number, psi: number): V3
   };
   for (let s = WALK; pts.length < style.verts; s += WALK) {
     let p: V3;
-    if (s <= h) p = add(HEAD, scale(normalAt(theta0, psi), R + s));
-    else if (s <= h + arc) p = add(HEAD, scale(normalAt(theta0 + (s - h) / (R + h), psi), R + h));
-    else {
+    if (s <= arc) {
+      // Lift while sweeping, instead of a long radial spike and an abrupt right-angle bend.
+      const a = s / (R + h);
+      const d = add(scale(n, Math.cos(a)), scale(tangent, Math.sin(a)));
+      const rise = Math.min(1, s / Math.min(arc, 0.062));
+      const lift = liftNape * Math.min(1, s / 0.007) + (h - liftNape) * rise * (2 - rise);
+      p = add(HEAD, scale(d, R + lift));
+    } else {
       // The fall: straight down, or along the surface where a body is in the way
-      const from: V3 = fall ?? add(HEAD, scale(normalAt(Math.PI / 2, psi), R + h));
+      const from: V3 = fall ?? add(HEAD, scale(radial, R + h));
       let next: V3 = [from[0], from[1] - WALK, from[2]];
       for (const body of BODY) {
         const { distance, nearest } = toCapsule(next, body);
@@ -192,7 +224,7 @@ export function groom(style: Style, guides: number, first = 0, end = guides, out
   const preset = STYLES[style];
   const result = out ?? { positions: new Float32Array(3 * guides * preset.verts), dirs: new Float64Array(3 * guides) };
   for (let c = first; c < end; c++) {
-    const [theta, psi] = rootAt(c, guides);
+    const [theta, psi] = galleryRoot(c, guides);
     result.dirs.set(normalAt(theta, psi), 3 * c);
     styleStrand(preset, theta, psi).forEach((p, k) => result.positions.set(p, 3 * (c * preset.verts + k)));
   }
@@ -211,10 +243,28 @@ export function material(style: Style, guides: number): { mass: number; stretchS
 
 // ---- the bust's motion ----
 /** Spring rates (rad/s) when held and when let go, the fastest the bust moves (m/s), how far it reaches (m) and its lean. */
-export const MOTION = { follow: 16, home: 7, maxSpeed: 1.6, reach: [0.22, 0.12, 0.22] as V3, leanPerSpeed: 0.28, maxLean: 0.3 } as const;
-/** Shake: yaw ±40° at 1.5 Hz for 2 s; nod: pitch ±20° at 1 Hz for 1.5 s; each with sin² envelopes of 0.25 s (§8.3's shape). */
-export const GESTURES = { shake: { axis: [0, 1, 0] as V3, degrees: 40, hz: 1.5, seconds: 2 }, nod: { axis: [1, 0, 0] as V3, degrees: 20, hz: 1, seconds: 1.5 } } as const;
-const envelope = (t: number, span: number) => (t < 0.25 ? Math.sin((Math.PI / 2) * (t / 0.25)) ** 2 : t > span - 0.25 ? Math.sin((Math.PI / 2) * (Math.max(0, span - t) / 0.25)) ** 2 : 1);
+export const MOTION = { follow: 18, home: 8.5, maxSpeed: 1.78, reach: [0.22, 0.12, 0.22] as V3, leanPerSpeed: 0.32, maxLean: 0.34 } as const;
+// Time in seconds, yaw, pitch (positive down), roll in degrees.
+// Unequal excursions and a smaller answering beat leave time to settle.
+export const GESTURES = {
+  shake: { degrees: 35, seconds: 1.64, keys: [
+    [0,0,0,0], [.26,-29,2,2], [.65,35,4,-2], [1.01,-24,2,1.5],
+    [1.35,9,1,-.6], [1.64,0,0,0],
+  ] },
+  nod: { degrees: 21.5, seconds: 1.38, keys: [
+    [0,0,0,0], [.16,0,-2,0], [.43,0,21.5,0], [.76,0,-3,0],
+    [1.02,0,10,0], [1.38,0,0,0],
+  ] },
+} as const;
+function gestureAngles(kind: keyof typeof GESTURES, t: number): V3 {
+  const keys = GESTURES[kind].keys;
+  const i = keys.findIndex(k => k[0] > t);
+  if (i < 1) return [0,0,0];
+  const a = keys[i-1], b = keys[i];
+  const u = (t-a[0])/(b[0]-a[0]);
+  const blend = .5 - .5*Math.cos(Math.PI*u);
+  return [1,2,3].map(k => a[k]+(b[k]-a[k])*blend) as V3;
+}
 const qmul = (a: Q, b: Q): Q => [
   a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
   a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
@@ -229,38 +279,42 @@ export class BustMotion {
   offset: V3 = [0, 0, 0];
   velocity: V3 = [0, 0, 0];
   private target: V3 | null = null;
-  private gesture: { kind: keyof typeof GESTURES; t: number } | null = null;
+  private gesture: { kind: keyof typeof GESTURES; t: number; from: V3 } | null = null;
+  private angles: V3 = [0,0,0];
   private lean = 0;
   /** Follow `target` (a bust offset; held within reach) until released. */
   hold(target: V3): void { this.target = clampReach(target); }
   release(): void { this.target = null; }
   get held(): boolean { return this.target !== null; }
   /** Start a shake or a nod (one replaces another). */
-  play(kind: keyof typeof GESTURES): void { this.gesture = { kind, t: 0 }; }
+  play(kind: keyof typeof GESTURES): void { this.gesture = { kind, t: 0, from: this.angles }; }
   get playing(): keyof typeof GESTURES | null { return this.gesture?.kind ?? null; }
   reset(): void {
-    this.offset = [0, 0, 0]; this.velocity = [0, 0, 0]; this.target = null; this.gesture = null; this.lean = 0;
+    this.offset = [0, 0, 0]; this.velocity = [0, 0, 0]; this.target = null; this.gesture = null; this.angles = [0,0,0]; this.lean = 0;
   }
   /** Advance by `dt` (s) and return the pose. */
   advance(dt: number): Pose {
     const goal = this.target ?? [0, 0, 0];
     const w = this.target ? MOTION.follow : MOTION.home;
-    // A critically damped spring, semi-implicit, then the speed limit
-    for (let i = 0; i < 3; i++) this.velocity[i] += (w * w * (goal[i] - this.offset[i]) - 2 * w * this.velocity[i]) * dt;
+    // Track closely while held. On release allow a small rebound past home.
+    const damping = this.target ? .86 : .66;
+    for (let i = 0; i < 3; i++) this.velocity[i] += (w * w * (goal[i] - this.offset[i]) - 2 * damping * w * this.velocity[i]) * dt;
     const speed = norm(this.velocity);
     if (speed > MOTION.maxSpeed) this.velocity = scale(this.velocity, MOTION.maxSpeed / speed);
     for (let i = 0; i < 3; i++) this.offset[i] += this.velocity[i] * dt;
     // The head tips against sideways motion (a roll about the view axis), eased
     const want = Math.max(-MOTION.maxLean, Math.min(MOTION.maxLean, -MOTION.leanPerSpeed * this.velocity[0]));
     this.lean += (want - this.lean) * Math.min(1, 10 * dt);
-    let rotation = qaxis([0, 0, 1], this.lean);
     if (this.gesture) {
-      const g = GESTURES[this.gesture.kind];
-      this.gesture.t += dt;
-      const t = this.gesture.t;
-      if (t >= g.seconds) this.gesture = null;
-      else rotation = qmul(qaxis(g.axis, ((g.degrees * Math.PI) / 180) * envelope(t, g.seconds) * Math.sin(2 * Math.PI * g.hz * t)), rotation);
+      const { kind, from } = this.gesture;
+      const t = this.gesture.t += dt;
+      // Blend from the current gesture when the other button interrupts it.
+      const fade = .5 + .5*Math.cos(Math.PI*Math.min(1,t/.22));
+      this.angles = add(scale(gestureAngles(kind,t), 1-fade), scale(from,fade));
+      if (t >= GESTURES[kind].seconds) this.gesture = null;
     }
+    const [yaw,pitch,roll] = scale(this.angles, Math.PI/180);
+    const rotation = qmul(qaxis([0,1,0],yaw), qmul(qaxis([1,0,0],pitch),qaxis([0,0,1],this.lean+roll)));
     return { offset: [...this.offset], rotation };
   }
 }
@@ -268,7 +322,7 @@ export class BustMotion {
 /**
  * The headless checks' scripted motion, 10 s at 1/120 s (tests-gpu/hair-gallery.gpu.test.ts, scripts/hair-gallery-probe.ts):
  * 0–2 s still (the hair settles; its rest is read at 2 s), 2–4 s the bust dragged left and right (±0.16 m at 1 Hz, with a
- * bob), then let go and a shake (4–6 s), a nod (6.25–7.75 s), and still to 10 s, where the return to rest is read.
+ * bob), then let go and a shake (4–5.64 s), a nod (6.25–7.63 s), and still to 10 s, where the return to rest is read.
  */
 export const SCRIPT = { steps: 1200, rest: 240, release: 480, nod: 750 } as const;
 export function scriptedPose(motion: BustMotion, n: number): Pose {
@@ -309,4 +363,4 @@ export function tipDrift(a: ArrayLike<number>, b: ArrayLike<number>, verts: numb
 }
 
 /** Scalp patch the roots cover (for the page's text): θ from the crown and ψ about the back, degrees. */
-export const PATCH_DEGREES = { theta: THETA.map((t) => Math.round((t * 180) / Math.PI)), psi: PSI.map((p) => Math.round((p * 180) / Math.PI)) };
+export const PATCH_DEGREES = { theta: [0, Math.round((THETA[1] * 180) / Math.PI)], psi: [-180, 180] };

@@ -270,8 +270,11 @@ export class StrandSolver {
     return { strands: this.strands, verts: this.verts, substeps: o.substeps, iterations: o.iterations, h, damp: Math.exp(-(o.damping ?? 0) * h), adaptive: o.initialGuess === 'adaptive', contact: o.contactRadius, friction: o.friction, gravity: o.gravity ?? [0, -9.81, 0], headPos0: this.head.position, headRot0: this.head.rotation, headPos1: head.position, headRot1: head.rotation, colliders: o.colliders };
   }
 
-  /** One frame: the head moves from its last pose to `head` over the frame's substeps. Encodes and submits one dispatch. */
-  step(head: { position: V3; rotation: Q }): void {
+  /** Borrowed vec4 records for pre-step GPU forces. Keep the mass and velocity history in w intact. */
+  get particles() { return { pos: this.buffers.pos, vel: this.buffers.vel }; }
+
+  /** One frame, optionally encoding external forces in the same timed pass before the strand dispatch. */
+  step(head: { position: V3; rotation: Q }, before?: (pass: GPUComputePassEncoder) => void): void {
     const p = this.frameParams(head);
     const f = this.params, w = this.words;
     f.fill(0);
@@ -301,6 +304,7 @@ export class StrandSolver {
     }
     const stamp = this.query && this.queryCount < this.queryCapacity ? this.queryCount++ : -1;
     const pass = encoder.beginComputePass(stamp >= 0 ? { timestampWrites: { querySet: this.query!, beginningOfPassWriteIndex: 2 * stamp, endOfPassWriteIndex: 2 * stamp + 1 } } : {});
+    before?.(pass);
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.bindGroup);
     pass.dispatchWorkgroups(this.dispatch[0], this.dispatch[1]);

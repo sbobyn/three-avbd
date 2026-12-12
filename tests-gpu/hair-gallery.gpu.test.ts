@@ -14,6 +14,8 @@ import assert from 'node:assert/strict';
 import { buildHairRun, type HairRun } from '../examples/hair-arms.ts';
 import { BustMotion, gravityWith, groom, REST_POSE, SCRIPT, scriptedPose, type Style, STYLES, tipDrift, windAt } from '../examples/hair-scene.ts';
 import { gpuTest } from './device.ts';
+import { pivotAt, PIVOT } from '../examples/hair-scene.ts';
+import { rotate } from '../examples/hair-eval-scene.ts';
 
 /** Run the scripted motion (wind strength `wind`); the positions at the rest mark and at the end. */
 async function script(run: HairRun, wind = 0): Promise<{ rest: Float32Array; end: Float32Array }> {
@@ -82,5 +84,35 @@ gpuTest('hair page: the library rods (arm A) run the same 10 s finite', async (d
     console.log(`hair page A shoulder (500 guides): tips' return at 10 s against 2 s: RMS ${(d.rms * 1000).toFixed(1)} mm, largest ${(d.max * 1000).toFixed(1)} mm`);
   } finally {
     run.destroy();
+  }
+});
+
+gpuTest('hair page: both tied cuts stay pinned during a turn and the free tips respond', async device => {
+  for (const method of ['S','A'] as const) for (const style of ['ponytail','low'] as const) {
+    const run = await buildHairRun(device,{method,style,guides:500});
+    try {
+      const motion = new BustMotion();
+      motion.play('shake');
+      let pose = REST_POSE;
+      for (let n=0;n<54;n++) {
+        pose=motion.advance(1/120);
+        run.step(pose,gravityWith([3,0,0]));
+      }
+      const {x} = await run.read();
+      assert.ok(allFinite(x));
+      const pivot = pivotAt(pose);
+      let max = 0, swing = 0;
+      for (let c=0;c<run.guides;c++) {
+        const i=3*c*run.verts;
+        const delta=rotate(pose.rotation,[run.rest[i],run.rest[i+1]-PIVOT[1],run.rest[i+2]]);
+        max=Math.max(max, Math.hypot(...delta.map((d,k)=>x[i+k]-pivot[k]-d)));
+        const tip=i+3*(run.verts-1);
+        swing+=Math.abs(x[tip]-run.rest[tip]);
+      }
+      console.log(method,style,'root error (m)',max,'mean tip travel x (m)',swing/run.guides);
+      assert.ok(max<1e-4);
+      assert.ok(swing/run.guides>.001);
+      assert.equal(run.error,null);
+    } finally { run.destroy(); }
   }
 });

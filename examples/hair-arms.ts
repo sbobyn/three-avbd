@@ -1,5 +1,5 @@
 // The hair gallery page's two methods (STE-3657; examples/hair.html), for the page, its GPU test and its probe:
-// - S: the per-strand Stable Cosserat Rods kernel (src/hair/, docs/RODS_DESIGN.md §8.12), one dispatch a 1/120 s step,
+// - S: the per-strand Stable Cosserat Rods kernel (src/hair/, docs/RODS_DESIGN.md §8.12), local guide repulsion and optional brushing before each 1/120 s step,
 //   8 substeps × 8 iterations, built by the hair viewer's own kernel builder (hair-strand-arm.ts buildStrandKernel);
 // - A: the library's particle rods in a World (World.addRods with hard distance rows, roots pinned to the head's
 //   target), as the hair evaluation's arm A builds them, one 1/120 s step of 10 iterations, with the hair viewer's
@@ -8,6 +8,9 @@
 // are drawn by the same render-time hair (hair-look-strands.ts). Given a renderer, each also gives the HairInput it is
 // drawn from; given a bare device (the GPU test), it runs headless.
 
+import { buildHairVolume } from './hair-volume.ts';
+import { buildHairBrush, type HairBrush } from './hair-brush.ts';
+import { tied, tailGroom } from './hair-tied.ts';
 import * as THREE from 'three/webgpu';
 import { type Body, type ParticleSet, type Target, World, type WorldOptions } from '../src/lib/index.ts';
 import { CONTACT, qaxis } from './hair-eval-scene.ts';
@@ -41,7 +44,7 @@ export interface HairRun {
   /** Host time of the last step's encode and submit (ms). */
   readonly encodeMs: number;
   /** One 1/120 s step: the bust moves from its last pose to `pose`, every vertex accelerated by `gravity` (wind included). */
-  step(pose: Pose, gravity: V3): void;
+  step(pose: Pose, gravity: V3, brush?: HairBrush): void;
   /** GPU time of a step (ms, timestamps) to `done`, some time later; never called back without timestamps. */
   timeSteps(done: (ms: number) => void): void;
   /** Every vertex's position and velocity, 3 a vertex. */
@@ -60,7 +63,8 @@ export async function buildHairRun(target: THREE.WebGPURenderer | GPUDevice, opt
   const laid = { positions: new Float32Array(3 * guides * verts), dirs: new Float64Array(3 * guides) };
   for (let c = 0; c < guides; c += CHUNK) {
     if (c) await stage?.('groom', ` ${c.toLocaleString('en-US')} of ${guides.toLocaleString('en-US')}`);
-    groom(style, guides, c, Math.min(guides, c + CHUNK), laid);
+    if (tied(style)) tailGroom(style,guides,verts,STYLES[style].length,c,Math.min(guides,c+CHUNK),laid);
+    else groom(style, guides, c, Math.min(guides, c + CHUNK), laid);
   }
   return method === 'S' ? strandRun(target, options, laid, stage) : worldRun(target, options, laid, stage);
 }
@@ -69,8 +73,29 @@ async function strandRun(target: THREE.WebGPURenderer | GPUDevice, options: Hair
   const { style, guides } = options;
   const verts = STYLES[style].verts;
   const kernel: StrandKernel = await buildStrandKernel(target, { verts, positions: laid.positions, dirs: laid.dirs, ...material(style, guides), head: { position: PIVOT, rotation: [0, 0, 0, 1] } },
-    { ...STRAND_STEPS, damping: DAMPING, initialGuess: 'inertial', colliders: strandColliders(REST_POSE) }, stage);
+    // Smooth gallery scalp: avoid locking swept locks to the sphere after a turn.
+    { ...STRAND_STEPS, friction: style === 'short' || style === 'shoulder' ? .06 : .16, damping: DAMPING, initialGuess: 'inertial', colliders: strandColliders(REST_POSE) }, stage);
+  kernel.setHead(headCentreAt(REST_POSE), REST_POSE.rotation);
   const solver = kernel.solver;
+  let volume: ReturnType<typeof buildHairVolume> | undefined;
+  let brush: ReturnType<typeof buildHairBrush> | undefined;
+  solver.device.pushErrorScope('validation');
+  try {
+    volume = buildHairVolume(solver.device, solver.particles, laid.positions, verts, kernel.pairs);
+    brush = buildHairBrush(solver.device, solver.particles, guides, verts);
+  } catch (error) {
+    await solver.device.popErrorScope();
+    volume?.destroy();
+    kernel.destroy();
+    throw error;
+  }
+  const invalid = await solver.device.popErrorScope();
+  if (invalid) {
+    brush.destroy();
+    volume.destroy();
+    kernel.destroy();
+    throw new Error(`hair-arms: guide forces failed validation: ${invalid.message}`);
+  }
   let encodeMs = 0;
   let waiting: ((ms: number) => void) | null = null;
   let reading = false;
@@ -78,10 +103,13 @@ async function strandRun(target: THREE.WebGPURenderer | GPUDevice, options: Hair
   return {
     method: 'S', style, guides, verts, input: kernel.input, rest: laid.positions, timestamped: solver.timestamped, queue: solver.device.queue, error: null,
     get encodeMs() { return encodeMs; },
-    step(pose, gravity) {
+    step(pose, gravity, stroke) {
       const t0 = performance.now();
       solver.configure({ gravity, colliders: strandColliders(pose) });
-      solver.step({ position: pivotAt(pose), rotation: pose.rotation });
+      solver.step({ position: pivotAt(pose), rotation: pose.rotation }, (pass) => {
+        volume.encode(pass);
+        if (stroke) brush.encode(pass, stroke);
+      });
       encodeMs = performance.now() - t0;
       kernel.setHead(headCentreAt(pose), pose.rotation);
       if (!waiting || reading || !solver.timestamped) return;
@@ -98,7 +126,7 @@ async function strandRun(target: THREE.WebGPURenderer | GPUDevice, options: Hair
       for (let i = 0; i < count; i++) { x.set(pos.subarray(4 * i, 4 * i + 3), 3 * i); v.set(vel.subarray(4 * i, 4 * i + 3), 3 * i); }
       return { x, v };
     },
-    destroy() { kernel.destroy(); },
+    destroy() { brush.destroy(); volume.destroy(); kernel.destroy(); },
   };
 }
 
@@ -123,11 +151,11 @@ async function worldRun(target: THREE.WebGPURenderer | GPUDevice, options: HairR
     const neck = capsule(NECK_CAPSULE);
     const shoulders = capsule(SHOULDERS);
     const torso = capsule(TORSO);
-    // The head and neck turn about the pivot; the shoulders and torso only move with the bust
+    // Only the skull and roots take the full rotation. Keep the neck capsule registered to the shoulders.
     const headTarget: Target = world.addTarget({ position: PIVOT })!;
     headTarget.drive(head, { position: [0, headCentreAt(REST_POSE)[1] - PIVOT[1], 0] });
-    headTarget.drive(neck, { position: [0, (NECK_CAPSULE.a[1] + NECK_CAPSULE.b[1]) / 2 - PIVOT[1], 0] });
     const bodyTarget: Target = world.addTarget({ position: [0, 0, 0] })!;
+    bodyTarget.drive(neck, { position: [0, (NECK_CAPSULE.a[1] + NECK_CAPSULE.b[1]) / 2, 0] });
     bodyTarget.drive(shoulders, { position: [0, SHOULDERS.a[1], 0], rotation: along });
     bodyTarget.drive(torso, { position: [0, TORSO.a[1], 0], rotation: along });
     await stage?.('particles');

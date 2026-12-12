@@ -6,6 +6,12 @@ Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
 
 ### Added
 
+- **Rods and hair** (STE-3657). Use `World.addRods` for particle chains with bend and twist in the
+  coupled solve. `World.addStrands` runs independent GPU strands with animated or body-driven roots
+  and up to four one-way sphere or capsule contacts. It requires adaptive storage. Save, restore and
+  scene descriptions refuse live strand sets. The Hair gallery adds six styles and interactive brushes.
+  See [Independent strands](docs/API.md#independent-strands-2026-12-11-ste-3657).
+
 - **`DebugColliders`, a debug render** (STE-3288): `new DebugColliders(world, { color?, include?, includeDisabled?,
   segments? })` is a `THREE.LineSegments` of every collider's outline (box, sphere, capsule, hull, compound parts,
   static mesh and heightfield triangle edges), placed by `update()` from each body's last observed pose. It starts no

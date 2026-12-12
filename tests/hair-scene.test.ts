@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { MAX_STRAND_COLLIDERS } from '../src/hair/strand-wgsl.ts';
-import { A_MAX_GUIDES, BustMotion, DEFAULTS, DT, formatSettings, GESTURES, GROOM_CLEARANCE, groom, GUIDE_CHOICES, HEAD, material, MOTION, NECK_CAPSULE, parseSettings, R, REST_POSE, SCRIPT, scriptedPose, SHOULDERS, strandColliders, STYLE_ORDER, STYLES, toCapsule, TORSO, WIND, windAt } from '../examples/hair-scene.ts';
+import { A_MAX_GUIDES, BustMotion, DEFAULTS, DT, formatSettings, GESTURES, GROOM_CLEARANCE, groom, GUIDE_CHOICES, HEAD, headCentreAt, pivotAt, worldShapes, material, MOTION, NECK_CAPSULE, parseSettings, R, REST_POSE, SCRIPT, scriptedPose, SHOULDERS, strandColliders, STYLE_ORDER, STYLES, toCapsule, TORSO, WIND, windAt } from '../examples/hair-scene.ts';
+
+import { add, rotate } from '../examples/hair-eval-scene.ts';
 
 const root = new URL('../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
@@ -43,6 +45,34 @@ test('hair: every style\'s groom has its length in equal chords, starts on the s
   // The long style reaches the shoulders and drapes over them; the short one stays on the head
   const lowest = (style: 'short' | 'long') => { const { positions } = groom(style, 200); let y = Infinity; for (let i = 1; i < positions.length; i += 3) y = Math.min(y, positions[i]); return y; };
   assert.ok(lowest('long') < SHOULDERS.a[1] && lowest('short') > HEAD[1] - R);
+});
+
+test('hair: even the sparse groom covers the crown and sweeps the front away from the part', () => {
+  const guides = 500;
+  for (const style of STYLE_ORDER) {
+    const { dirs, positions } = groom(style, guides);
+    // A sample on any meridian of the cap should have a guide within 8 mm.
+    for (let i = 0; i <= 15; i++) for (let j = 0; j < 72; j++) {
+      const a = i * 0.05, b = j * Math.PI / 36;
+      const x = Math.sin(a) * Math.sin(b), y = Math.cos(a), z = Math.sin(a) * Math.cos(b);
+      let nearest = Infinity;
+      for (let k = 0; k < dirs.length; k += 3) {
+        nearest = Math.min(nearest, (x - dirs[k]) ** 2 + (y - dirs[k + 1]) ** 2 + (z - dirs[k + 2]) ** 2);
+      }
+      assert.ok(R * Math.sqrt(nearest) < 0.008, `${style} crown at ${a}, ${b}`);
+    }
+    let left = 0, right = 0;
+    for (let c = 0; c < guides; c++) {
+      const x = dirs[3 * c], y = dirs[3 * c + 1], z = dirs[3 * c + 2];
+      if (z > 0.65) assert.ok(y * R > 0.04, 'bare forehead');
+      if (z < 0.2 || y < 0.72 || Math.abs(x) >= 0.4) continue;
+      const k = 3 * c * STYLES[style].verts;
+      const dx = positions[k + 12] - positions[k];
+      if (dx < -0.014) left++;
+      if (dx > 0.014) right++;
+    }
+    assert.ok(left > 15 && right > 2 * left, `${style} swept locks: ${left} left, ${right} right`);
+  }
 });
 
 test('hair: a guide stands for V / guides hairs, so the hair\'s total mass and stiffness are the same at every count', () => {
@@ -126,4 +156,37 @@ test('hair: the page never reaches the hair-mesh method (arm B) or the research 
   const page = read('examples/hair.ts') + read('examples/hair.html');
   assert.match(read('examples/hair-scene.ts'), /export type Method = 'S' \| 'A';/);
   assert.doesNotMatch(page, /hair mesh|meshSource|kind: 'mesh'/i);
+});
+
+test('gallery nod is chin-led and leaves the base of the neck registered to the shoulders', () => {
+  const motion = new BustMotion();
+  motion.play('nod');
+  let down=0, up=0, travel=0;
+  for (let i=0;i<180;i++) {
+    const pose=motion.advance(DT);
+    const centre=headCentreAt(pose);
+    const chin=add(centre,rotate(pose.rotation,[0,-.09,.09]));
+    down=Math.max(down,HEAD[1]-.09-chin[1]);
+    up=Math.max(up,chin[1]-(HEAD[1]-.09));
+    travel=Math.max(travel,Math.abs(centre[2]));
+    const neck=worldShapes(pose).neck;
+    const collider=strandColliders(pose)[1];
+    for (const end of ['a','b'] as const) {
+      assert.deepEqual(neck[end],NECK_CAPSULE[end]);
+      const point=add(pivotAt(pose),rotate(pose.rotation,collider[end]));
+      for (let j=0;j<3;j++) assert.ok(Math.abs(point[j]-neck[end][j])<1e-8);
+    }
+  }
+  assert.ok(down>.023 && up<.009 && travel<.017);
+});
+
+test('interrupting a shake with a nod does not snap back to centre', () => {
+  const motion = new BustMotion();
+  motion.play('shake');
+  let pose=REST_POSE;
+  for(let i=0;i<32;i++) pose=motion.advance(DT);
+  assert.ok(Math.abs(pose.rotation[1])>.2);
+  motion.play('nod');
+  const next=motion.advance(DT);
+  assert.ok(Math.abs(next.rotation[1]-pose.rotation[1])<.004);
 });

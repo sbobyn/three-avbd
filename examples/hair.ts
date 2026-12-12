@@ -14,15 +14,22 @@
 // render passes' GPU time a frame (three's render timestamps), the frame time and the speed against real time. Without
 // 'timestamp-query' it says so.
 
-import { clamp, dot, float, length, max, select, uniform } from 'three/tsl';
+import { clamp, dot, float, length, max, mix, select, smoothstep, uniform, vec3 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { recommendedLimits } from '../src/lib/index.ts';
 import { StepPacer } from './hair-eval-pacing.ts';
 import { buildHairRun, type HairRun, type HairStage } from './hair-arms.ts';
-import { SKIN } from './hair-look-head.ts';
+import { HAIR_COLOURS } from './hair-look-shading.ts';
+import { hairTools } from './hair-tools.ts';
+import type { HairBrush } from './hair-brush.ts';
+import { hairFrame, nextHairSettings } from './hair-panel.ts';
+import { hairMotion, takeLabels, type Take } from './hair-motion.ts';
+import { tied, tiedCrown } from './hair-tied.ts';
+import { fitPortrait } from './hair-portrait.ts';
 import { createHairLook, createLookShared, type HairInput, type HairLook } from './hair-look-strands.ts';
-import { A_MAX_GUIDES, BustMotion, DRAWN_STRANDS, DT, formatSettings, gravityWith, GUIDE_CHOICES, headCentreAt, type Method, NECK_CAPSULE, parseSettings, type Pose, R, REST_POSE, type Settings, SHOULDERS, STRAND_STEPS, STYLE_ORDER, STYLES, TORSO, type V3, windAt, worldShapes, WORLD_ITERATIONS } from './hair-scene.ts';
+import { A_MAX_GUIDES, BustMotion, DRAWN_STRANDS, DT, formatSettings, gravityWith, GUIDE_CHOICES, HEAD, PIVOT, headCentreAt, type Method, NECK_CAPSULE, parseSettings, type Pose, R, REST_POSE, scalpEdge, type Settings, SHOULDERS, STRAND_STEPS, CUTS, STYLES, TORSO, type V3, windAt, worldShapes, WORLD_ITERATIONS } from './hair-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 type F = THREE.Node<'float'>;
@@ -39,6 +46,15 @@ const shakeButton = document.getElementById('shake') as HTMLButtonElement;
 const nodButton = document.getElementById('nod') as HTMLButtonElement;
 const resetButton = document.getElementById('reset') as HTMLButtonElement;
 const pauseButton = document.getElementById('pause') as HTMLButtonElement;
+const timing = document.getElementById('timing')!;
+const colour = document.getElementById('colour') as HTMLSelectElement;
+const cage = document.getElementById('cage') as HTMLInputElement;
+const toggle = document.getElementById('toggle') as HTMLButtonElement;
+const panel = document.getElementById('panel')!;
+const card = document.querySelector('aside')!;
+const front = document.getElementById('front') as HTMLButtonElement;
+const crown = document.getElementById('crown') as HTMLButtonElement;
+const back = document.getElementById('back') as HTMLButtonElement;
 const startup = startExample(status);
 
 const METHOD_LABEL: Record<Method, string> = { S: 'Strand kernel', A: 'Library rods (AVBD)' };
@@ -68,7 +84,16 @@ function pushOut() {
     const t = clamp(dot(p.sub(a), ab).div(max(dot(ab, ab), 1e-12)), 0, 1) as F;
     return outOfSphere(p, a.add(ab.mul(t)), r);
   };
-  const collide = (p: V): V => {
+  const collide = (p: V, fallSide?: F): V => {
+    // The long cut falls either in front of or behind the knit. Keep the
+    // whole lock on its authored side through the gap between capsules.
+    if (fallSide) {
+      const drop = shoulders[0].y.sub(p.y);
+      const clearance = smoothstep(-.063,.052,drop).mul(.065).add(.067);
+      const z = p.z.sub(shoulders[0].z);
+      const fitted = max(z.mul(fallSide),clearance).mul(fallSide);
+      p = vec3(p.x,p.y,shoulders[0].z.add(mix(z,fitted,smoothstep(-.148,-.049,drop))));
+    }
     let q = outOfSphere(p, head, R + DRAW_MARGIN);
     q = outOfCapsule(q, neck[0], neck[1], NECK_CAPSULE.r + DRAW_MARGIN);
     q = outOfCapsule(q, shoulders[0], shoulders[1], SHOULDERS.r + DRAW_MARGIN);
@@ -83,34 +108,103 @@ function pushOut() {
   return { collide, set };
 }
 
-/** The bust's neck, shoulders and torso as plain meshes (the sculpted head comes with the hair), posed by `update`. */
-function bustMeshes() {
-  const skin = new THREE.MeshStandardNodeMaterial({ color: SKIN, roughness: 0.75 });
-  const cloth = new THREE.MeshStandardNodeMaterial({ color: 0x39424f, roughness: 0.9 });
-  const capsule = (c: { a: V3; b: V3; r: number }, material: THREE.Material) => {
-    const geometry = new THREE.CapsuleGeometry(c.r, Math.hypot(c.b[0] - c.a[0], c.b[1] - c.a[1], c.b[2] - c.a[2]), 12, 32);
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set((c.a[0] + c.b[0]) / 2, (c.a[1] + c.b[1]) / 2, (c.a[2] + c.b[2]) / 2);
-    if (c.a[0] !== c.b[0]) mesh.rotation.z = Math.PI / 2;
-    return mesh;
-  };
-  const neck = capsule(NECK_CAPSULE, skin), shoulders = capsule(SHOULDERS, cloth), torso = capsule(TORSO, cloth);
-  const group = new THREE.Group();
-  group.add(shoulders, torso);
+/** Fit a knit shell over the existing CC0 shoulders and arms. Cut the
+ * neck inside a raised collar, well below the moving jaw. */
+function bustMeshes(body: THREE.BufferGeometry) {
+  const cloth = new THREE.MeshStandardNodeMaterial({ color: 0x354457, roughness: .93, side: THREE.DoubleSide });
+  const pos = body.getAttribute('position'), index = body.index!;
+  const faces: number[] = [];
+  for (let i=0;i<index.count;i+=3) {
+    const a=index.getX(i), b=index.getX(i+1), c=index.getX(i+2);
+    if (Math.max(pos.getY(a),pos.getY(b),pos.getY(c)) <= 1.485 &&
+        Math.min(pos.getY(a),pos.getY(b),pos.getY(c)) >= 1.075) faces.push(a,b,c);
+  }
+  const shell = new THREE.BufferGeometry();
+  const points = new Float32Array(pos.count*3);
+  for (let i=0;i<pos.count;i++) {
+    const x=pos.getX(i), y=pos.getY(i), z=pos.getZ(i);
+    // Ease over the sternum and bridge the fabric between the chest and waist.
+    const chest = THREE.MathUtils.smoothstep(z,.025,.075) * (1-THREE.MathUtils.smoothstep(Math.abs(x),.09,.16));
+    const ease = .103-.023*THREE.MathUtils.smoothstep(y,1.26,1.39);
+    const front = THREE.MathUtils.lerp(z,Math.max(z,ease),chest*(1-THREE.MathUtils.smoothstep(y,1.34,1.405)));
+    // Shape the shoulder slope into a circular neckline under the ribbing.
+    const w = THREE.MathUtils.smoothstep(y,1.395,1.46);
+    const az = Math.atan2(x,z+.019);
+    points.set([THREE.MathUtils.lerp(x*1.035,.059*Math.sin(az),w),
+      Math.max(1.038,y-.037),THREE.MathUtils.lerp(front*1.06,.056*Math.cos(az),w)],3*i);
+  }
+  // Smooth the knit across the underlying anatomy. Preserve the neck opening
+  // and the lower rim of the sweater.
+  const rings = new Map<number,Set<number>>();
+  for (let i=0;i<faces.length;i+=3) for (let j=0;j<3;j++) {
+    const a=faces[i+j], b=faces[i+(j+1)%3];
+    if (!rings.has(a)) rings.set(a,new Set());
+    rings.get(a)!.add(b);
+  }
+  const previous = new Float32Array(points.length);
+  for (let pass=0;pass<6;pass++) {
+    previous.set(points);
+    for (const [i,ring] of rings) {
+      const y=previous[3*i+1];
+      if (y<=1.04 || y>1.385) continue;
+      for (let axis=0;axis<3;axis++) {
+        let mean=0;
+        for (const k of ring) mean+=previous[3*k+axis];
+        points[3*i+axis]=.45*previous[3*i+axis]+.55*mean/ring.size;
+      }
+    }
+  }
+  // Finish the three open contours independently. Duplicate the bottom
+  // vertices for flat underside normals, without bridging the arms to the waist.
+  const boundary = new Map<string,[number,number]>();
+  for (let i=0;i<faces.length;i+=3) for(let j=0;j<3;j++) {
+    const a=faces[i+j], b=faces[i+(j+1)%3];
+    if (!boundary.delete(b+':'+a)) boundary.set(a+':'+b,[a,b]);
+  }
+  const next = new Map([...boundary.values()].filter(([a])=>points[3*a+1]<1.18));
+  const vertices = Array.from(points);
+  while (next.size) {
+    const loop:number[]=[];
+    let i=next.keys().next().value!;
+    while (next.has(i)) {
+      loop.push(i);
+      const b=next.get(i)!;
+      next.delete(i);
+      i=b;
+    }
+    if (i!==loop[0]) throw new Error('Open knit contour');
+    const contour=loop.map(k=>new THREE.Vector2(points[3*k],points[3*k+2]));
+    const start=vertices.length/3;
+    for (const v of contour) vertices.push(v.x,1.038,v.y);
+    for(let k=0;k<loop.length;k++) {
+      const l=(k+1)%loop.length;
+      faces.push(loop[l],loop[k],start+k,loop[l],start+k,start+l);
+    }
+    const cap=vertices.length/3;
+    for (const v of contour) vertices.push(v.x,1.038,v.y);
+    for(const [a,b,c] of THREE.ShapeUtils.triangulateShape(contour,[])) faces.push(cap+a,cap+b,cap+c);
+  }
+  shell.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+  shell.setIndex(faces);
+  shell.computeVertexNormals();
+  const torso = new THREE.Mesh(shell,cloth);
+  const collar = new THREE.LatheGeometry([[.056,1.409],[.063,1.421],[.064,1.427],
+    [.063,1.447],[.061,1.451],[.056,1.452],[.051,1.448],[.049,1.432]].map(([r,y]) => new THREE.Vector2(r,y)),64);
+  collar.scale(1,1,.95);
+  const trim = new THREE.MeshStandardNodeMaterial({ color:0x2b394c, roughness:.95, side:THREE.DoubleSide });
+  torso.add(new THREE.Mesh(collar,trim));
   const update = (pose: Pose) => {
-    group.position.set(...pose.offset);
-    const s = worldShapes(pose);
-    neck.position.set((s.neck.a[0] + s.neck.b[0]) / 2, (s.neck.a[1] + s.neck.b[1]) / 2, (s.neck.a[2] + s.neck.b[2]) / 2);
-    neck.quaternion.set(...pose.rotation);
+    torso.position.set(...pose.offset);
   };
   update(REST_POSE);
-  return { objects: [group, neck], update, disposables: [skin, cloth, neck.geometry, shoulders.geometry, torso.geometry] };
+  return { objects: [torso], update, disposables: [cloth, shell, trim, collar] };
 }
 
 try {
   requireWebGpu();
   const renderer = startup.own(new THREE.WebGPURenderer({ antialias: true, requiredLimits: await recommendedLimits(), trackTimestamp: true }), releaseRenderer);
   await renderer.init();
+  if (!(renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend) throw new Error('Hair requires a WebGPU renderer.');
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
   document.body.append(renderer.domElement);
@@ -121,7 +215,9 @@ try {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x15181d);
   const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.02, 50);
-  camera.position.set(0.42, 1.55, 1.25);
+  const startTied = tied(parseSettings(location.search).style);
+  if (startTied) camera.position.set(-.84,1.64,.34);
+  else camera.position.set(-.46,1.62,.83);
   scene.add(new THREE.HemisphereLight(0xe8eeff, 0x3a3228, 1.4));
   const sun = new THREE.DirectionalLight(0xffffff, 2);
   scene.add(sun);
@@ -132,17 +228,56 @@ try {
     lookShared.look.toLight.value.set(Math.cos(e) * Math.sin(a), Math.sin(e), Math.cos(e) * Math.cos(a)).normalize();
     sun.position.copy(lookShared.look.toLight.value);
   }
+  // The gallery owns a single CC0 head across all groom rebuilds.
+  const avatar = await new GLTFLoader().loadAsync('/mannequins/hair-head.glb');
+  const face = avatar.scene.children[0] as THREE.Mesh;
+  for (const material of [face.material].flat()) material.dispose();
+  const head = startup.own(face.geometry, geometry => geometry.dispose());
+  // Fit the Blender Studio head independently of the spherical guide collider.
+  // The exported skull flares abruptly from 67 to 88 mm above the ears.
+  fitPortrait(head);
+  // Shade the scalp underneath the guide roots. Feather inside the hairline.
+  const pos = head.getAttribute('position'), colours = head.getAttribute('color');
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const edge = scalpEdge(Math.atan2(x, -z)) - Math.atan2(Math.hypot(x, z), y);
+    const shade = 1 - .965 * THREE.MathUtils.smoothstep(edge, .015, .115);
+    colours.setXYZ(i, colours.getX(i) * shade, colours.getY(i) * shade, colours.getZ(i) * shade);
+  }
+  lookShared.look.sky.value.set(.52, .53, .59);
+  lookShared.look.light.value.set(2.7, 2.55, 2.4);
+  lookShared.look.curl.value = .008;
+  lookShared.look.lengthVar.value = .24;
   const push = pushOut();
-  const bust = startup.own(bustMeshes(), (b) => { for (const d of b.disposables) d.dispose(); });
-  scene.add(...bust.objects);
+  const base = await new GLTFLoader().loadAsync('/mannequins/female-hero.glb');
+  const model = base.scene.getObjectByProperty('isMesh', true) as THREE.SkinnedMesh;
+  const bust = startup.own(bustMeshes(model.geometry), (b) => { for (const d of b.disposables) d.dispose(); });
+  model.geometry.dispose();
+  model.skeleton.dispose();
+  for (const m of [model.material].flat()) m.dispose();
+  // Show the torso only when the matching head and groom are ready.
 
   // ---- dragging the bust (registered before the camera controls, so a grab can turn them off first) ----
   const motion = new BustMotion();
+  const neckRotation = uniform(new THREE.Vector4(0,0,0,1));
+  let takes: ReturnType<typeof hairMotion> | undefined;
+  // Animation clips are optional and never bundled. Use the built-in gestures by default.
+  if (import.meta.env.DEV && import.meta.env.VITE_HAIR_TAKES_BASE64) {
+    try {
+      const bytes = Uint8Array.from(atob(import.meta.env.VITE_HAIR_TAKES_BASE64), c => c.charCodeAt(0)).buffer;
+      if (bytes) {
+        const glb = await new GLTFLoader().parseAsync(bytes,'');
+        takes = startup.own(hairMotion(glb.scene,glb.animations,1.14), t => t.dispose());
+      }
+    } catch (error) { console.warn('Using fallback gestures because the optional motion could not load',error); }
+  }
   let pose: Pose = REST_POSE;
   let controls: OrbitControls | null = null;
   const pointer = new THREE.Vector2();
   const raycaster = new THREE.Raycaster();
-  let grab: { id: number; plane: THREE.Plane; offset: THREE.Vector3 } | null = null;
+  let stroke = 0;
+  let brush: HairBrush | undefined;
+  let grab: { start: THREE.Vector3; last: THREE.Vector3; time: number; id: number; plane: THREE.Plane; offset: THREE.Vector3 } | null = null;
   const rayAt = (event: PointerEvent) => {
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
@@ -151,41 +286,106 @@ try {
   };
   const headPoint = () => new THREE.Vector3(...headCentreAt(pose));
   const onHead = (ray: THREE.Ray) => ray.distanceSqToPoint(headPoint()) < GRAB_RADIUS ** 2;
+  const radius = () => tools.tool === 'wind' ? .085 : tools.tool === 'comb' ? .044 : .037;
+  const ring = (event: PointerEvent) => {
+    const scale = camera.projectionMatrix.elements[5] * canvas.clientHeight / (2 * headPoint().distanceTo(camera.position));
+    tools.cursor(event.clientX, event.clientY, radius() * scale, !!grab);
+  };
   const onDown = (event: PointerEvent) => {
-    if (grab || !holder.run || event.button !== 0) return;
+    if (grab || paused || !holder.run || event.button !== 0) return;
     const ray = rayAt(event);
-    if (!onHead(ray)) return;
+    if (tools.tool === 'head' && !onHead(ray)) return;
     // Grab: the bust follows the pointer on the plane through the head facing the camera
     const normal = camera.getWorldDirection(new THREE.Vector3());
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, headPoint());
     const hit = ray.intersectPlane(plane, new THREE.Vector3());
     if (!hit) return;
-    grab = { id: event.pointerId, plane, offset: new THREE.Vector3(...motion.offset).sub(hit) };
+    grab = { start: hit, last: hit.clone(), time: event.timeStamp, id: event.pointerId, plane, offset: new THREE.Vector3(...motion.offset).sub(hit) };
     if (controls) controls.enabled = false;
     renderer.domElement.setPointerCapture(event.pointerId);
-    renderer.domElement.style.cursor = 'grabbing';
+    if (tools.tool !== 'head') {
+      brush = { kind: tools.tool, stroke: ++stroke, origin: ray.origin.toArray(), ray: ray.direction.toArray(),
+        travel: [0,0,0], velocity: [0,0,0], radius: radius(), head: headCentreAt(pose), headRadius: R };
+      ring(event);
+    }
+    renderer.domElement.style.cursor = brush ? 'crosshair' : 'grabbing';
   };
   const onMove = (event: PointerEvent) => {
     const ray = rayAt(event);
-    if (!grab) { renderer.domElement.style.cursor = holder.run && onHead(ray) ? 'grab' : ''; return; }
+    if (tools.tool !== 'head' && holder.run && !paused && (!grab || grab.id === event.pointerId)) {
+      ring(event);
+      canvas.style.cursor = 'crosshair';
+      if (!grab) return;
+    }
+    if (!grab) { renderer.domElement.style.cursor = holder.run && !paused && onHead(ray) ? 'grab' : ''; return; }
     if (event.pointerId !== grab.id) return;
     const hit = ray.intersectPlane(grab.plane, new THREE.Vector3());
-    if (hit) motion.hold(hit.add(grab.offset).toArray() as V3);
+    if (!hit) return;
+    if (brush) {
+      if (brush.kind !== 'grab') {
+        brush.origin = ray.origin.toArray();
+        brush.ray = ray.direction.toArray();
+      }
+      brush.travel = hit.clone().sub(grab.start).clampLength(0, .23).toArray();
+      brush.velocity = hit.clone().sub(grab.last).multiplyScalar(1000 / Math.max(8, event.timeStamp - grab.time)).clampLength(0, 1.8).toArray();
+      grab.time = event.timeStamp;
+      grab.last.copy(hit);
+    } else motion.hold(hit.add(grab.offset).toArray() as V3);
   };
-  const onUp = (event: PointerEvent) => {
-    if (!grab || event.pointerId !== grab.id) return;
+  const releaseGrab = () => {
+    tools.hide();
+    canvas.style.cursor = '';
+    brush = undefined;
+    if (!grab) return;
+    const id = grab.id;
     grab = null;
+    if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
     motion.release();
     if (controls) controls.enabled = true;
     renderer.domElement.style.cursor = '';
   };
+  const onUp = (event: PointerEvent) => { if (grab?.id === event.pointerId) releaseGrab(); };
   const canvas = renderer.domElement;
-  canvas.addEventListener('pointerdown', onDown);
-  canvas.addEventListener('pointermove', onMove);
-  canvas.addEventListener('pointerup', onUp);
-  canvas.addEventListener('pointercancel', onUp);
+  const tools = startup.own(hairTools(releaseGrab), t => t.dispose());
+  const { signal } = startup.own(new AbortController(), controller => { releaseGrab(); controller.abort(); });
+  canvas.addEventListener('pointerdown', onDown, { signal });
+  canvas.addEventListener('pointermove', onMove, { signal });
+  canvas.addEventListener('pointerup', onUp, { signal });
+  canvas.addEventListener('pointercancel', onUp, { signal });
+  canvas.addEventListener('lostpointercapture', onUp, { signal });
+  canvas.addEventListener('pointerleave', tools.hide, { signal });
+  window.addEventListener('blur', releaseGrab, { signal });
   controls = startup.own(new OrbitControls(camera, canvas), (c) => c.dispose());
-  controls.target.set(0, 1.4, 0);
+  controls.target.set(0, 1.50, startTied ? -.052 : 0);
+  controls.update();
+  const frame = () => {
+    const { w, h, left, top, zoom } = hairFrame(innerWidth, innerHeight, card.getBoundingClientRect(), !panel.hidden);
+    camera.zoom = zoom;
+    camera.setViewOffset(w, h, -left / 2, -top / 2, w, h);
+  };
+  const setPanel = (open: boolean) => {
+    panel.hidden = !open;
+    card.classList.toggle('compact', !open);
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.textContent = open ? 'Hide controls' : 'Show controls';
+    frame();
+  };
+  const observer = startup.own(new ResizeObserver(frame), o => o.disconnect());
+  observer.observe(card);
+  frame();
+  toggle.addEventListener('click', () => setPanel(panel.hidden));
+  const view = (direction: number) => {
+    controls!.target.set(0, 1.49, 0);
+    camera.position.set(0, 1.55, direction * 1.23);
+    controls!.update();
+  };
+  crown.addEventListener('click', () => {
+    controls!.target.set(0, 1.585, 0);
+    camera.position.set(.04, 2.23, .10);
+    controls!.update();
+  });
+  front.addEventListener('click', () => view(1));
+  back.addEventListener('click', () => view(-1));
   controls.minDistance = 0.4;
   controls.maxDistance = 4;
 
@@ -194,12 +394,18 @@ try {
   let paused = false;
   let generation = 0;
   /** The run on show, released before the renderer at shutdown. */
+  let crownMesh: ReturnType<typeof tiedCrown> | undefined;
   const holder = startup.own({ run: null as HairRun | null, look: null as HairLook | null, note: '' }, (h) => teardown(h));
   function teardown(h: { run: HairRun | null; look: HairLook | null }) {
-    if (h.look) { scene.remove(...h.look.objects); h.look.dispose(); }
-    h.run?.destroy();
+    releaseGrab();
+    if (crownMesh) { scene.remove(crownMesh.group); crownMesh.dispose(); crownMesh = undefined; }
+    const { look, run } = h;
     h.run = null;
     h.look = null;
+    timing.textContent = '';
+    try {
+      if (look) { scene.remove(...look.objects); look.dispose(); }
+    } finally { run?.destroy(); }
   }
   const pacer = new StepPacer({ dt: DT, maxSteps: 2, maxInFlight: 2 });
   let steps = 0;
@@ -208,8 +414,11 @@ try {
   async function build() {
     generation++;
     pacer.reset();
+    scene.remove(...bust.objects);
     teardown(holder);
     motion.reset();
+    takes?.reset();
+    neckRotation.value.set(0,0,0,1);
     pose = REST_POSE;
     push.set(pose);
     bust.update(pose);
@@ -219,18 +428,40 @@ try {
     const label = `Building ${STYLES[settings.style].label.toLowerCase()} hair, ${fmt(settings.guides)} guides (${METHOD_LABEL[settings.method]})`;
     const started = performance.now();
     const stage = async (name: HairStage, detail = '') => {
+      if (startup.stopped) throw new Error('Hair viewer stopped');
       status.textContent = `${label}: ${STAGES[name]}${detail}… ${((performance.now() - started) / 1000).toFixed(1)} s`;
       await nextPaint();
+      if (startup.stopped) throw new Error('Hair viewer stopped');
     };
     const run = await buildHairRun(renderer, { method: settings.method, style: settings.style, guides: settings.guides }, stage);
     if (startup.stopped) { run.destroy(); return; }
-    const input: HairInput = { ...run.input!, collide: push.collide };
-    const look = createHairLook(input, { kind: 'guides' }, lookShared.look, lookShared.rig, lookShared.noise);
-    look.setStrands(DRAWN_STRANDS, false);
-    look.setHead(true);
-    scene.add(...look.objects);
+    // Own resources as soon as each one exists, including when look setup fails.
     holder.run = run;
+    const style = settings.style;
+    const waves = style === 'waves';
+    if (tied(style)) {
+      crownMesh = tiedCrown(style);
+      crownMesh.colour(colour.value);
+      crownMesh.update(pose);
+      scene.add(crownMesh.group);
+    }
+    const params = lookShared.look;
+    params.curl.value = waves ? .009 : tied(style) ? .006 : .0035;
+    params.curlFreq.value = waves ? 15 : 10;
+    params.frizz.value = .0012;
+    params.lengthVar.value = waves ? .18 : style==='short' ? .2 : tied(style) ? .26 : .18;
+    const dense = style==='short' || style==='shoulder';
+    params.width.value = dense ? .00105 : .00052;
+    params.clumpShare.value = dense ? .58 : .85;
+    const input: HairInput = { ...run.input!, dense, tied:tied(style), waves, cutLength:STYLES[style].length, collide: push.collide, skullOffset: HEAD[1]-PIVOT[1], neckRotation: takes ? neckRotation : undefined };
+    const look = createHairLook(input, { kind: 'guides' }, lookShared.look, lookShared.rig, lookShared.noise, head);
     holder.look = look;
+    look.setCage(cage.checked);
+    look.setStrands(DRAWN_STRANDS, true);
+    look.setHead(true);
+    scene.add(...bust.objects, ...look.objects);
+    rate = { frameMs: 0, speed: 0 };
+    shownText = '';
     holder.note = `built in ${((performance.now() - started) / 1000).toFixed(1)} s`;
     window_ = { start: performance.now(), frames: 0, steps: 0 };
   }
@@ -247,6 +478,8 @@ try {
           await build();
         } catch (error) {
           teardown(holder);
+          if (startup.stopped) return;
+          setPanel(true);
           status.textContent = `Could not build: ${message(error)}\nPick another setting or Reset (R).`;
         }
       }
@@ -254,17 +487,30 @@ try {
       rebuilding = false;
     }
   }
-  const request = (next: Settings) => {
-    wanted = next;
+  const request = (patch: Partial<Settings>) => {
+    if (startup.stopped) return;
+    wanted = nextHairSettings(settings, wanted, patch);
     if (!rebuilding) startup.guard(drain());
   };
 
   // ---- controls ----
-  const styleButtons = STYLE_ORDER.map((style) => {
+  for (const [key, preset] of Object.entries(HAIR_COLOURS)) colour.add(new Option(preset.label, key));
+  colour.value = 'brown';
+  colour.addEventListener('change', () => { lookShared.look.hair.load(colour.value); crownMesh?.colour(colour.value); });
+  cage.checked = false;
+  cage.addEventListener('change', () => holder.look?.setCage(cage.checked));
+  const styleButtons = CUTS.map((style) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = STYLES[style].label;
-    b.addEventListener('click', () => request({ ...settings, style }));
+    b.addEventListener('click', () => {
+      if (tied(style) !== tied(settings.style)) {
+        camera.position.set(...(tied(style) ? [-.84,1.64,.34] : [-.46,1.62,.83]) as V3);
+        controls!.target.set(0,1.50,tied(style) ? -.052 : 0);
+        controls!.update();
+      }
+      request({ style });
+    });
     stylesRow.append(b);
     return [style, b] as const;
   });
@@ -272,12 +518,12 @@ try {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = METHOD_LABEL[method];
-    b.addEventListener('click', () => request({ ...settings, method, guides: method === 'A' ? Math.min(settings.guides, A_MAX_GUIDES) : settings.guides }));
+    b.addEventListener('click', () => request({ method }));
     methodsRow.append(b);
     return [method, b] as const;
   });
   for (const g of GUIDE_CHOICES) guidesSelect.add(new Option(fmt(g), String(g)));
-  guidesSelect.addEventListener('change', () => request({ ...settings, guides: Number(guidesSelect.value) }));
+  guidesSelect.addEventListener('change', () => request({ guides: Number(guidesSelect.value) }));
   const showWind = () => { windText.value = settings.wind > 0 ? `${Math.round(settings.wind * 100)}%, gusting` : 'off'; };
   windInput.addEventListener('input', () => {
     settings = { ...settings, wind: Number(windInput.value) / 100 };
@@ -286,6 +532,7 @@ try {
     history.replaceState(null, '', `${location.pathname}${formatSettings(settings)}`);
   });
   const reflect = () => {
+    tools.setEnabled(settings.method === 'S');
     for (const [style, b] of styleButtons) b.setAttribute('aria-pressed', String(style === settings.style));
     for (const [method, b] of methodButtons) b.setAttribute('aria-pressed', String(method === settings.method));
     guidesSelect.value = String(settings.guides);
@@ -297,30 +544,57 @@ try {
     windInput.value = String(Math.round(settings.wind * 100));
     showWind();
     caption.textContent = settings.method === 'S'
-      ? `Strand kernel: ${STRAND_STEPS.substeps} substeps × ${STRAND_STEPS.iterations} iterations a 1/120 s step in one dispatch; collisions with the head, neck, shoulders and torso, one-way. Uses the World.addStrands kernel directly for isolated timing.`
+      ? `Strand kernel: ${STRAND_STEPS.substeps} substeps × ${STRAND_STEPS.iterations} iterations per 1/120 s step. Nearby guides repel gently. One-way collisions with the head, neck, shoulders and torso. Runs the World.addStrands kernel directly.`
       : `Library rods: World particles with hard stretch rows and rod elements, one 1/120 s step of ${WORLD_ITERATIONS} iterations. At this step the hair holds its shape stiffly and stretches several percent (docs/RODS_DESIGN.md §8.12); its World holds about 100 MB a 1,000 guides, so it stops at ${fmt(A_MAX_GUIDES)}.`;
     history.replaceState(null, '', `${location.pathname}${formatSettings(settings)}`);
   };
   const setPaused = (on: boolean) => {
     paused = on;
-    pauseButton.setAttribute('aria-pressed', String(on));
+    if (on) releaseGrab();
     pauseButton.textContent = on ? 'Resume (P)' : 'Pause (P)';
   };
-  shakeButton.addEventListener('click', () => motion.play('shake'));
-  nodButton.addEventListener('click', () => motion.play('nod'));
-  resetButton.addEventListener('click', () => request({ ...settings }));
+  const play = (kind: Take) => {
+    setPaused(false);
+    if (takes) takes.play(kind);
+    else if (kind === 'shake' || kind === 'nod') motion.play(kind);
+  };
+  const takeButtons: HTMLButtonElement[] = [];
+  if (takes) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('label');
+    label.textContent = 'Clips';
+    row.append(label);
+    for (const key of ['glance','scan'] as const) {
+      const button = document.createElement('button');
+      button.textContent = takeLabels[key];
+      button.onclick = () => play(key);
+      row.append(button);
+      takeButtons.push(button);
+    }
+    shakeButton.parentElement!.after(row);
+  }
+  shakeButton.addEventListener('click', () => play('shake'));
+  nodButton.addEventListener('click', () => play('nod'));
+  resetButton.addEventListener('click', () => request({}));
   pauseButton.addEventListener('click', () => setPaused(!paused));
   const onKey = (event: KeyboardEvent) => {
-    if (event.repeat || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
-    if (event.code === 'KeyS') motion.play('shake');
-    if (event.code === 'KeyN') motion.play('nod');
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+    if (event.code === 'KeyS') play('shake');
+    if (event.code === 'KeyN') play('nod');
     if (event.code === 'KeyP') setPaused(!paused);
-    if (event.code === 'KeyR') request({ ...settings });
+    if (event.code === 'KeyR') request({});
   };
   addEventListener('keydown', onKey);
   startup.own(onKey, (callback) => removeEventListener('keydown', callback));
   reflect();
-  for (const el of [guidesSelect, windInput, shakeButton, nodButton, resetButton, pauseButton]) el.disabled = false;
+  const inputs = [...takeButtons, guidesSelect, windInput, shakeButton, nodButton, resetButton, pauseButton, front, crown, back, colour, cage,
+    ...styleButtons.map(([, b]) => b), ...methodButtons.map(([, b]) => b)];
+  for (const el of inputs) el.disabled = false;
+  startup.own(inputs, buttons => {
+    for (const el of buttons) el.disabled = true;
+    setPanel(true);
+  });
 
   // ---- the loop ----
   let window_ = { start: performance.now(), frames: 0, steps: 0 };
@@ -336,6 +610,7 @@ try {
     if (run && !rebuilding && run.error) {
       const reason = message(run.error);
       teardown(holder);
+      setPanel(true);
       status.textContent = `Stopped the run: ${reason}\nPick a setting or Reset (R) to build again.`;
     }
     if (holder.run && !rebuilding) {
@@ -344,9 +619,12 @@ try {
         const due = pacer.frame(dt);
         for (let s = 0; s < due; s++) {
           pose = motion.advance(DT);
+          if (takes) neckRotation.value.fromArray(takes.advance(DT,pose).toArray());
           steps++;
           const t0 = performance.now();
-          r.step(pose, gravityWith(windAt(steps * DT, settings.wind)));
+          if (brush) brush.head = headCentreAt(pose);
+          r.step(pose, gravityWith(windAt(steps * DT, settings.wind)), brush);
+          if (brush?.kind === 'comb') brush.velocity = brush.velocity.map(v => v * .82) as V3;
           costs.encode += performance.now() - t0;
           costs.encodes++;
         }
@@ -354,6 +632,7 @@ try {
           window_.steps += due;
           push.set(pose);
           bust.update(pose);
+          crownMesh?.update(pose);
           pacer.submitted();
           const gen = generation;
           r.queue.onSubmittedWorkDone().then(() => { if (gen === generation) pacer.landed(); }, () => undefined);
@@ -373,12 +652,15 @@ try {
       const physics = !r.timestamped ? 'physics GPU – (no timestamp-query)' : `physics ${costs.physicsMs === null ? '–' : costs.physicsMs.toFixed(2)} ms GPU a step`;
       const draw = !drawTimed ? 'drawing GPU – (no timestamp-query)' : `drawing ${costs.drawMs === null ? '–' : costs.drawMs.toFixed(2)} ms GPU a frame`;
       const text = [
-        `${paused ? 'Paused' : grab ? 'Dragging' : motion.playing ? (motion.playing === 'shake' ? 'Shaking' : 'Nodding') : 'Running'} · ${METHOD_LABEL[settings.method]} · ${holder.note}`,
+        `${METHOD_LABEL[settings.method]} · ${holder.note}`,
         `${fmt(r.guides)} guides × ${preset.verts} vertices (${preset.length.toFixed(2)} m) · ${fmt(DRAWN_STRANDS)} hairs drawn`,
         `${physics} (CPU ${costs.encodeMs === null ? '–' : costs.encodeMs.toFixed(2)} ms) · ${draw}`,
         `frame ${rate.frameMs.toFixed(1)} ms · ×${rate.speed.toFixed(2)} real time${settings.wind > 0 ? ` · wind ${Math.round(settings.wind * 100)}%` : ''}`,
       ].join('\n');
-      if (text !== shownText) status.textContent = shownText = text;
+      const state = paused ? 'Paused' : grab ? 'Dragging' : takes?.playing ? takeLabels[takes.playing] : motion.playing ? (motion.playing === 'shake' ? 'Shaking' : 'Nodding') : 'Running';
+      const summary = `${state} · ${fmt(r.guides)} guides · ${fmt(DRAWN_STRANDS)} hairs`;
+      if (status.textContent !== summary) status.textContent = summary;
+      if (text !== shownText) timing.textContent = shownText = text;
     }
     controls!.update();
     if (holder.look) {
@@ -400,8 +682,7 @@ try {
 
   const resize = () => {
     if (startup.stopped) return;
-    camera.aspect = innerWidth / innerHeight;
-    camera.updateProjectionMatrix();
+    frame();
     renderer.setSize(innerWidth, innerHeight);
   };
   addEventListener('resize', resize);
