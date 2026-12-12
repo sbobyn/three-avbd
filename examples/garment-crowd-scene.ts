@@ -9,6 +9,7 @@
 // compensated (World positionPrecision): the crowd reaches 22 m from the origin and bending is used
 // (docs/FINDINGS.md "f32 position precision away from the origin"). Public API only.
 
+import { alignStudio, type CrowdFits } from './studio-contact.ts';
 import * as THREE from 'three/webgpu';
 import type { Body, Cloth, SkeletonBinding, Vec3, World } from 'three-avbd';
 import {
@@ -164,7 +165,7 @@ function random(seed: number): () => number {
  * (addCloth `tethers`, anchored on the pinned particles; measurements only, none by default). Throws
  * if the World runs out of room.
  */
-export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitName | Gait = 'walk', cloth: { bending?: number; tethers?: { limit?: number; rest?: 'geodesic' | 'straight'; perParticle?: number } } = {}): GarmentCrowd {
+export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitName | Gait = 'walk', cloth: { bending?: number; tethers?: { limit?: number; rest?: 'geodesic' | 'straight'; perParticle?: number } } = {}, fits?: CrowdFits): GarmentCrowd {
   const layout = crowdLayout(count);
   const gait: Gait = typeof gaitOrName === 'string' ? GAITS[gaitOrName] : gaitOrName;
   const { half } = layout;
@@ -198,6 +199,8 @@ export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitN
     for (let m = 0; m < ring.count; m++, k++) {
       const path: Path = { radius: ring.radius, angle: (2 * Math.PI * (m + 0.5 * (j % 2))) / ring.count, direction: ring.direction, phase: 2 * Math.PI * rand() };
       const { root, bones, skeleton } = makeSkeleton();
+      const fit = fits?.[k % 2];
+      if (fit) alignStudio(bones,fit);
       poseSkeleton(root, bones, path, gait, 0, START);
       const skirt = wearsSkirt(k);
       const local = skirt ? locals.skirt : locals.cape;
@@ -209,7 +212,7 @@ export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitN
         color.toArray(colors, 3 * (first + i));
       }
       for (const t of skirt ? triangles.skirt : triangles.cape) index.push(first + t);
-      const binding = world.bindSkeleton({ skeleton, proxies: PROXIES, friction: PROXY_FRICTION });
+      const binding = world.bindSkeleton({ skeleton, proxies: fit?.compact ?? PROXIES, friction: PROXY_FRICTION });
       if (!binding) throw new Error(`buildGarmentCrowd: the World has no room for figure ${k}`);
       const pinned = skirt ? Array.from({ length: SKIRT.around }, (_, i) => first + skirtAt(i, 0)) : Array.from({ length: CAPE.nx }, (_, i) => first + capeAt(i, 0));
       figures.push({ root, bones, skeleton, binding, skirt, first, pinned, skin: skirt ? skins.skirt : skins.cape, path });

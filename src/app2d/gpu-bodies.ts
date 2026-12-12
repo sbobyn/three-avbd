@@ -31,7 +31,9 @@ export class GpuBodies {
     const shape = bodies.element(base.add(5)); // width, height, mass, moment
 
     const place = (inset: Parameters<typeof float>[0]) => {
-      const size = max(shape.xy.sub(float(inset).mul(2)), 0);
+      // Preserve a legible outline for edge-on cards without widening small particles.
+      const minWidth = select(max(shape.x, shape.y).greaterThan(this.inset.mul(20)), this.inset.mul(2), float(0));
+      const size = max(max(shape.xy, minWidth).sub(float(inset).mul(2)), 0);
       const local = positionLocal.xy.mul(size);
       const c = cos(pose.z);
       const s = sin(pose.z);

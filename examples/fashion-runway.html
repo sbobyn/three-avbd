@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fashion runway · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+    <style>
+      .note select { font: inherit; min-height: 28px; max-width: 100%; }
+      .note .row label { margin-right: 6px; }
+      .note fieldset { border: 0; padding: 0; margin: 0; }
+    </style>
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Fashion runway</h1>
+      <p>A moving mannequin wears one simulated outfit at a time. Each garment uses
+      procedural panels pinned through skin weights and colliding with the body's capsules, with an optional purse, necklace
+      and earrings on the same solver. Pick the outfit and fabric, change the pace and wind, and choose how the
+      cloth meets itself.</p>
+      <p class="caption">Papers: <a href="https://graphics.cs.utah.edu/research/projects/avbd/">AVBD</a> (the solver) ·
+      garment-on-body reference scenes from <a href="https://doi.org/10.1145/3450626.3459767">Codimensional IPC</a> and
+      <a href="https://doi.org/10.1145/3731205">Offset Geometric Contact</a>.</p>
+      <div class="row">Mannequin · <a data-model href="?model=female">Female</a> · <a data-model href="?model=male">Male</a> (restarts)</div>
+      <div class="row"><label for="outfit">Outfit</label><select id="outfit" disabled></select></div>
+      <div class="row"><label for="fabric">Fabric</label><select id="fabric" disabled></select></div>
+      <div class="row"><label for="method">Cloth contact</label><select id="method" disabled></select></div>
+      <div class="row"><label for="pace">Motion speed</label><output id="paceText" for="pace"></output>
+        <input type="range" id="pace" min="0" max="8" step="1" disabled /></div>
+      <div class="row"><label for="wind">Wind</label><output id="windText" for="wind"></output>
+        <input type="range" id="wind" min="0" max="10" step="1" disabled /></div>
+      <label class="row"><input type="checkbox" id="fit-overlay" disabled /> Show collision wireframe</label>
+      <fieldset class="row" id="accessories" aria-label="Accessories"></fieldset>
+      <div class="row"><button type="button" id="pause" aria-pressed="false" disabled>Pause (P)</button>
+        <button type="button" id="reset" disabled>Reset (R)</button></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/fashion-runway.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./fashion-runway.ts"></script>
+  </body>
+</html>

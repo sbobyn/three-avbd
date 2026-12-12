@@ -16,9 +16,9 @@ and soft bodies; experimental non-convex SDF collisions are also available.
 
 ## Status and requirements
 
-Current source has **0.4.0 candidate APIs**. Since **December 4, 2026** they are available as the
-pre-release **0.4.0-rc.1** under the npm `next` tag (`npm install three-avbd@next`); `latest` remains
-**0.3.0**, which lacks the 0.4 subpaths such as SDF. See [CHANGELOG.md](CHANGELOG.md) for changed
+Current source is **0.5.0-rc.1**, available as a [local build](docs/SETUP.md#fresh-threejs-consumer).
+It has not been published. On December 11, 2026, npm `next` was **0.4.0-rc.1** and
+`latest` was **0.3.0**. See [CHANGELOG.md](CHANGELOG.md) for changed
 defaults, migration and known issues; check the registry yourself for anything newer. The frozen **review-20261106-1** snapshot has exact
 source/package hashes and [verification notes](docs/REVIEW_20261106.md); `main` has moved on since,
 and the hosted demo and your checkout may differ. Record the commit you run with feedback.
@@ -50,9 +50,9 @@ For the already supplied frozen review snapshot, extract it into your chosen fol
 a terminal there and run the same install/start commands. Its exact changes differ from main;
 see [candidate identity](docs/REVIEW_20261106.md).
 
-Open **http://127.0.0.1:5317/examples/** for the searchable demo gallery: grouped scenes,
+Open **http://127.0.0.1:5317/examples/** for the demo gallery. Highlights opens twelve scenes. All demos includes grouped scenes,
 Rapier comparisons, source links and runtime requirements. Open **/sdf.html** for the paused
-SDF playground. The root URL is the large-scene showcase. If 5317 is occupied, use a free port
+SDF playground. The root opens the gallery. Use `/index.html` for the 3D playground. If 5317 is occupied, use a free port
 with `pnpm dev --port 5318` and follow Vite's printed URL. Ctrl-C stops your own server.
 Serve through localhost/HTTPS, not `file://`.
 
@@ -66,7 +66,7 @@ loads and saves scene files ([make your own](docs/USER_GUIDE.md#make-your-own-sc
 For a small reusable mechanic, extend the existing consumer with the
 [world-point pendulum study](docs/USER_GUIDE.md#world-point-pendulum-study--about-20-minutes):
 explicit opt-in anchoring, impulses, damping, reset and disposal. See its standard-backend
-and bounded-qualification limits; 0.4.0 is a pre-release (`next`), not a final release.
+and bounded-qualification limits; the 0.5 candidate is for local evaluation.
 
 1. Open `/examples/`: try basic bodies/materials/joints, then lifecycle and body pool examples.
    Expect a box pyramid, falling spheres, convex rocks and a breakable hanging chain in basic.
@@ -81,7 +81,7 @@ For a small mechanic or simulation-art variation, try the documented [per-body g
 and velocity damping](docs/USER_GUIDE.md#per-body-gravity-scale) in that same consumer. Add a
 [nonblocking trigger zone](docs/USER_GUIDE.md#sensors-and-trigger-zones) with `sensor: true` and
 independent `reportContacts: true`; this works on the standard backend, not SDF. These
-are current-source APIs; follow the local package recipe rather than registry0.3.0.
+are current-source APIs; follow the local package recipe rather than registry 0.3.0.
 
 Your durable result is the consumer's source and pinned dependency files. Reopening reconstructs
 the scene; it does not restore its last simulation frame. [Save/reopen and recovery](docs/SETUP.md#keep-and-reopen-your-first-result).
@@ -106,7 +106,7 @@ Those studies are proposals; the gallery lists implemented demos only.
 - [Core concepts, APIs, demos and configuration](docs/USER_GUIDE.md): units, fixed stepping,
  bodies, materials, forces, joints, async readback, expected behavior and limitations.
 - [Fresh project, packaging, persistence and deliberate updates](docs/SETUP.md).
- Use a local built tarball for candidate 0.4: a bare Git dependency does not build its exports,
+ Use a local built tarball for candidate 0.5: a bare Git dependency does not build its exports,
  and registry 0.3.0 lacks the new subpaths.
 - [API and editable architecture/map](docs/API.md), [static queries](docs/QUERIES.md),
  [experimental SDF API](docs/SDF_WORLD.md), [SDF baking](docs/SDF_BAKING.md).

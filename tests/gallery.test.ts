@@ -173,8 +173,8 @@ test('deployed-link check rejects repository-only targets and accepts built page
 });
 
 test('no built page links to a file the deployed site does not serve', () => {
-  // 47 since the hair page (STE-3657, 2026-12-11); 46 since the triangle self-contact page (STE-3288, 2026-12-10); 45 since the scene file page (STE-3288, 2026-12-08); 44 since the NeDO-Web-Sim scenes page (STE-3774, 2026-12-08); 43 since the NeDO twisting cloth page (STE-3691, 2026-12-06); 42 since the NeDO squishy ball page (STE-3658, 2026-12-06); 41 since the rope field page (STE-3657, 2026-12-06); 40 since the NeDO beams page (STE-3658, 2026-12-06); 39 since the NeDO sheets page (STE-3691, 2026-12-06); 38 since the cooked props page (STE-3770, 2026-12-06); 37 since the jelly pour page (STE-3658 D5 slice 3, 2026-12-05)
-  assert.equal(PAGES.length, 47);
+  // 50 with Hair, Fashion runway and Marble collapse; 47 since the rope page (STE-3785, 2026-12-11); 46 since the triangle self-contact page (STE-3288, 2026-12-10); 45 since the scene file page (STE-3288, 2026-12-08); 44 since the NeDO-Web-Sim scenes page (STE-3774, 2026-12-08); 43 since the NeDO twisting cloth page (STE-3691, 2026-12-06); 42 since the NeDO squishy ball page (STE-3658, 2026-12-06); 41 since the rope field page (STE-3657, 2026-12-06); 40 since the NeDO beams page (STE-3658, 2026-12-06); 39 since the NeDO sheets page (STE-3691, 2026-12-06); 38 since the cooked props page (STE-3770, 2026-12-06); 37 since the jelly pour page (STE-3658 D5 slice 3, 2026-12-05)
+  assert.equal(PAGES.length, 50);
   assert.deepEqual(PAGES.flatMap(page => deployedLinkProblems(page, read(page))), []);
 });
 
@@ -266,9 +266,10 @@ test('comparison chips of 9k bodies and up open paused, are marked heavy, and th
   assert.deepEqual(heavy, ['rest-grid-10k', 'pile-10k', 'pile-10k-settled', 'ring-9k', 'ring-110k']);
   for (const item of items) {
     const url = new URL(item.href!, 'http://x/examples/index.html');
-    assert.equal(url.searchParams.get('paused'), item.heavy ? '1' : null, item.label);
+    const fast = ['impact-graze', 'impact-rotate', 'impact-1', 'impact-100', 'impact-1000'].includes(item.covers![0]);
+    assert.equal(url.searchParams.get('paused'), item.heavy || fast ? '1' : null, item.label);
     assert.ok(CASES.includes(url.searchParams.get('scene') as never), item.label);
-    if (item.heavy) {
+    if (item.heavy || fast) {
       const settings = parseSettings(url.search);
       assert.equal(settings.paused, true, item.label);
       assert.equal(settings.scene, item.covers![0], `${item.label} keeps its exact case`);
@@ -355,4 +356,30 @@ test('unlisted entries stay in the catalog (their pages built and linked) but th
   assert.deepEqual(ENTRIES.filter(e => e.unlisted).map(e => e.id), ['tablecloth']);
   assert.deepEqual(LISTED.map(e => e.id), ENTRIES.filter(e => e.id !== 'tablecloth').map(e => e.id));
   assert.ok(FEATURED.every(f => LISTED.some(e => e.id === f.id)), 'a featured entry is listed');
+});
+
+test('highlights open twelve distinct listed demos and their displayed scene is searchable', () => {
+  assert.equal(FEATURED.length, 12);
+  assert.equal(new Set(FEATURED.map(f => f.id)).size, FEATURED.length);
+  for (const f of FEATURED) {
+    const e = byId(f.id);
+    assert.ok(e.href && e.thumbKind === 'capture');
+    if (f.scene) assert.equal(e.items?.find(i => i.label === f.scene)?.href, e.href);
+    assert.ok(filterEntries(LISTED, { ...NO_FILTERS, query: f.title }).includes(e));
+  }
+});
+
+test('all playable cards and featured links have real, bounded WebP captures', () => {
+  const files = readdirSync(new URL('public/captures/', root)).sort();
+  const captured = ENTRIES.filter(e => e.thumbKind === 'capture');
+  assert.deepEqual(files, captured.map(e => e.id + '.webp').sort());
+  for (const e of ENTRIES) {
+    if (e.kind === 'playable' || FEATURED.some(f => f.id === e.id)) assert.equal(e.thumbKind, 'capture', e.id);
+  }
+  for (const name of files) {
+    const file = readFileSync(new URL('public/captures/' + name, root));
+    assert.equal(file.toString('ascii', 8, 16), 'WEBPVP8 ');
+    assert.equal(file.readUInt16LE(26) & 0x3fff, 720);
+    assert.equal(file.readUInt16LE(28) & 0x3fff, 405);
+  }
 });

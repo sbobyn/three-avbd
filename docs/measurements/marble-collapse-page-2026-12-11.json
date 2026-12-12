@@ -1,0 +1,583 @@
+{
+  "date": "2026-12-11",
+  "issue": "STE-3785",
+  "script": "scripts/marble-collapse-page.ts 1000,4000,10000",
+  "adapter": "apple \u00b7 metal-3 \u00b7 Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "note": "M4 Max, headless Dawn, wall time to queue completion over blocks of 10 steps, nothing drawn. The GPU was shared with other agents' test runs: gpuBusyBefore is the GPU utilisation (ioreg) sampled before each row. Run 1 is the one quoted; run 2 ran its 10,000 rows with the GPU 98-99% busy. No M1 or GTX 1080 claim.",
+  "runs": [
+    [
+      {
+        "count": 1040,
+        "mode": "loose",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 190,
+        "buildMs": 13,
+        "corners": {
+          "mean": 22.8,
+          "max": 38,
+          "simplified": 47
+        },
+        "rest": {
+          "farthest": 0.091,
+          "fastest": 0.017
+        },
+        "msPerStep": {
+          "rest": 4.83,
+          "restMin": 4.73,
+          "collapse": 3.51,
+          "collapseMin": 3.34,
+          "collapseMax": 5.24
+        },
+        "impact": {
+          "moved": 480,
+          "fastest": 0.07,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 79
+      },
+      {
+        "count": 1040,
+        "mode": "glued",
+        "joints": 4213,
+        "iterations": 10,
+        "cutMs": 190,
+        "buildMs": 24,
+        "corners": {
+          "mean": 22.8,
+          "max": 38,
+          "simplified": 47
+        },
+        "rest": {
+          "farthest": 0.013,
+          "fastest": 0.002
+        },
+        "msPerStep": {
+          "rest": 3.81,
+          "restMin": 3.75,
+          "collapse": 4.14,
+          "collapseMin": 4.02,
+          "collapseMax": 5.73
+        },
+        "impact": {
+          "moved": 1040,
+          "fastest": 0.01,
+          "lost": 0,
+          "broken": 545
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 81
+      },
+      {
+        "count": 1040,
+        "mode": "bricks",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 0,
+        "buildMs": 2,
+        "corners": null,
+        "rest": {
+          "farthest": 0.091,
+          "fastest": 0.017
+        },
+        "msPerStep": {
+          "rest": 3.49,
+          "restMin": 3.39,
+          "collapse": 3.73,
+          "collapseMin": 3.18,
+          "collapseMax": 14.62
+        },
+        "impact": {
+          "moved": 672,
+          "fastest": 0.78,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 80
+      },
+      {
+        "count": 3900,
+        "mode": "loose",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 640,
+        "buildMs": 130,
+        "corners": {
+          "mean": 24.3,
+          "max": 42,
+          "simplified": 224
+        },
+        "rest": {
+          "farthest": 0.186,
+          "fastest": 0.041
+        },
+        "msPerStep": {
+          "rest": 9.59,
+          "restMin": 8.52,
+          "collapse": 6.94,
+          "collapseMin": 5.32,
+          "collapseMax": 13.34
+        },
+        "impact": {
+          "moved": 2219,
+          "fastest": 1.18,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 83
+      },
+      {
+        "count": 3900,
+        "mode": "glued",
+        "joints": 16501,
+        "iterations": 10,
+        "cutMs": 640,
+        "buildMs": 153,
+        "corners": {
+          "mean": 24.3,
+          "max": 42,
+          "simplified": 224
+        },
+        "rest": {
+          "farthest": 0.013,
+          "fastest": 0.002
+        },
+        "msPerStep": {
+          "rest": 6.3,
+          "restMin": 5.46,
+          "collapse": 7.34,
+          "collapseMin": 6.54,
+          "collapseMax": 8.83
+        },
+        "impact": {
+          "moved": 3827,
+          "fastest": 0.1,
+          "lost": 0,
+          "broken": 4119
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 21
+      },
+      {
+        "count": 3900,
+        "mode": "bricks",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 0,
+        "buildMs": 3,
+        "corners": null,
+        "rest": {
+          "farthest": 0.165,
+          "fastest": 0.041
+        },
+        "msPerStep": {
+          "rest": 5.17,
+          "restMin": 5,
+          "collapse": 3.61,
+          "collapseMin": 2.81,
+          "collapseMax": 17.49
+        },
+        "impact": {
+          "moved": 3457,
+          "fastest": 0.63,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 23
+      },
+      {
+        "count": 9996,
+        "mode": "loose",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 3133,
+        "buildMs": 1218,
+        "corners": {
+          "mean": 25,
+          "max": 44,
+          "simplified": 649
+        },
+        "rest": {
+          "farthest": 3.01,
+          "fastest": 6.636
+        },
+        "msPerStep": {
+          "rest": 12.77,
+          "restMin": 11.7,
+          "collapse": 9.01,
+          "collapseMin": 7.6,
+          "collapseMax": 14.91
+        },
+        "impact": {
+          "moved": 8237,
+          "fastest": 2.01,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 68
+      },
+      {
+        "count": 9996,
+        "mode": "glued",
+        "joints": 43761,
+        "iterations": 10,
+        "cutMs": 3133,
+        "buildMs": 788,
+        "corners": {
+          "mean": 25,
+          "max": 44,
+          "simplified": 649
+        },
+        "rest": {
+          "farthest": 0.012,
+          "fastest": 0.002
+        },
+        "msPerStep": {
+          "rest": 6.94,
+          "restMin": 6.1,
+          "collapse": 10.01,
+          "collapseMin": 6.72,
+          "collapseMax": 11.11
+        },
+        "impact": {
+          "moved": 9597,
+          "fastest": 6.33,
+          "lost": 0,
+          "broken": 27689
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 85
+      },
+      {
+        "count": 9996,
+        "mode": "bricks",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 0,
+        "buildMs": 9,
+        "corners": null,
+        "rest": {
+          "farthest": 0.147,
+          "fastest": 0.387
+        },
+        "msPerStep": {
+          "rest": 7,
+          "restMin": 6.18,
+          "collapse": 6.53,
+          "collapseMin": 4.37,
+          "collapseMax": 9.26
+        },
+        "impact": {
+          "moved": 8812,
+          "fastest": 2.02,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 85
+      }
+    ],
+    [
+      {
+        "count": 1040,
+        "mode": "loose",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 473,
+        "buildMs": 88,
+        "corners": {
+          "mean": 22.8,
+          "max": 38,
+          "simplified": 47
+        },
+        "rest": {
+          "farthest": 0.091,
+          "fastest": 0.017
+        },
+        "msPerStep": {
+          "rest": 4.99,
+          "restMin": 4.74,
+          "collapse": 5.03,
+          "collapseMin": 3.98,
+          "collapseMax": 9.21
+        },
+        "impact": {
+          "moved": 480,
+          "fastest": 0.07,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 74
+      },
+      {
+        "count": 1040,
+        "mode": "glued",
+        "joints": 4213,
+        "iterations": 10,
+        "cutMs": 473,
+        "buildMs": 41,
+        "corners": {
+          "mean": 22.8,
+          "max": 38,
+          "simplified": 47
+        },
+        "rest": {
+          "farthest": 0.013,
+          "fastest": 0.002
+        },
+        "msPerStep": {
+          "rest": 5.28,
+          "restMin": 4.74,
+          "collapse": 5.35,
+          "collapseMin": 4.56,
+          "collapseMax": 8.31
+        },
+        "impact": {
+          "moved": 1040,
+          "fastest": 0.01,
+          "lost": 0,
+          "broken": 545
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 75
+      },
+      {
+        "count": 1040,
+        "mode": "bricks",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 0,
+        "buildMs": 2,
+        "corners": null,
+        "rest": {
+          "farthest": 0.092,
+          "fastest": 0.021
+        },
+        "msPerStep": {
+          "rest": 5.96,
+          "restMin": 4.3,
+          "collapse": 4.91,
+          "collapseMin": 3.91,
+          "collapseMax": 9.87
+        },
+        "impact": {
+          "moved": 821,
+          "fastest": 0.17,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 82
+      },
+      {
+        "count": 3900,
+        "mode": "loose",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 942,
+        "buildMs": 184,
+        "corners": {
+          "mean": 24.3,
+          "max": 42,
+          "simplified": 224
+        },
+        "rest": {
+          "farthest": 0.148,
+          "fastest": 0.041
+        },
+        "msPerStep": {
+          "rest": 7,
+          "restMin": 6.69,
+          "collapse": 5.21,
+          "collapseMin": 4.88,
+          "collapseMax": 7.93
+        },
+        "impact": {
+          "moved": 2050,
+          "fastest": 3.54,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 80
+      },
+      {
+        "count": 3900,
+        "mode": "glued",
+        "joints": 16501,
+        "iterations": 10,
+        "cutMs": 942,
+        "buildMs": 162,
+        "corners": {
+          "mean": 24.3,
+          "max": 42,
+          "simplified": 224
+        },
+        "rest": {
+          "farthest": 0.013,
+          "fastest": 0.002
+        },
+        "msPerStep": {
+          "rest": 7.37,
+          "restMin": 7,
+          "collapse": 7.75,
+          "collapseMin": 5.25,
+          "collapseMax": 9.47
+        },
+        "impact": {
+          "moved": 3828,
+          "fastest": 0.04,
+          "lost": 0,
+          "broken": 4049
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 96
+      },
+      {
+        "count": 3900,
+        "mode": "bricks",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 0,
+        "buildMs": 3,
+        "corners": null,
+        "rest": {
+          "farthest": 0.152,
+          "fastest": 0.039
+        },
+        "msPerStep": {
+          "rest": 5.84,
+          "restMin": 5.62,
+          "collapse": 15.21,
+          "collapseMin": 4.43,
+          "collapseMax": 85.56
+        },
+        "impact": {
+          "moved": 3443,
+          "fastest": 0.59,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 98
+      },
+      {
+        "count": 9996,
+        "mode": "loose",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 2198,
+        "buildMs": 937,
+        "corners": {
+          "mean": 25,
+          "max": 44,
+          "simplified": 649
+        },
+        "rest": {
+          "farthest": 2.954,
+          "fastest": 5.502
+        },
+        "msPerStep": {
+          "rest": 81.18,
+          "restMin": 65.22,
+          "collapse": 52.7,
+          "collapseMin": 33.08,
+          "collapseMax": 81.73
+        },
+        "impact": {
+          "moved": 8160,
+          "fastest": 1.71,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 98
+      },
+      {
+        "count": 9996,
+        "mode": "glued",
+        "joints": 43761,
+        "iterations": 10,
+        "cutMs": 2198,
+        "buildMs": 456,
+        "corners": {
+          "mean": 25,
+          "max": 44,
+          "simplified": 649
+        },
+        "rest": {
+          "farthest": 0.012,
+          "fastest": 0.002
+        },
+        "msPerStep": {
+          "rest": 38.24,
+          "restMin": 31.74,
+          "collapse": 53.68,
+          "collapseMin": 29.98,
+          "collapseMax": 87.38
+        },
+        "impact": {
+          "moved": 9703,
+          "fastest": 3.07,
+          "lost": 0,
+          "broken": 28918
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 99
+      },
+      {
+        "count": 9996,
+        "mode": "bricks",
+        "joints": 0,
+        "iterations": 10,
+        "cutMs": 0,
+        "buildMs": 7,
+        "corners": null,
+        "rest": {
+          "farthest": 2.997,
+          "fastest": 0.36
+        },
+        "msPerStep": {
+          "rest": 31.35,
+          "restMin": 23.29,
+          "collapse": 20.72,
+          "collapseMin": 12.8,
+          "collapseMax": 38.26
+        },
+        "impact": {
+          "moved": 8497,
+          "fastest": 1.05,
+          "lost": 0,
+          "broken": 0
+        },
+        "heldSteps": 0,
+        "overflowSteps": 0,
+        "gpuBusyBefore": 99
+      }
+    ]
+  ]
+}

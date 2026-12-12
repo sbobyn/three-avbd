@@ -1,6 +1,6 @@
 # Library and demo guide
 
-[Start with the README](../README.md) for setup. This guide describes the local 0.4.0
+[Start with the README](../README.md) for setup. This guide describes the local [0.5.0-rc.1](RELEASE_0.5.0.md)
 candidate source; 0.3.0 on npm lacks the new APIs. Historical measurements below retain
 their original scope and are not release or cross-device acceptance.
 

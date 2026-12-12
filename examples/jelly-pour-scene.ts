@@ -18,9 +18,16 @@ export const JELLY = { cells: 3, side: 0.1, youngs: 1e5, poisson: 0.3, density: 
 /** Particle radius: half a cell. */
 export const RADIUS = JELLY.side / JELLY.cells / 2;
 export const WORLD = { dt: 1 / 120, iterations: 10, particlePairMarginFraction: 0.1 } as const;
-/** The counts the page offers (`?cubes=` takes any of them) and starts at. */
+/** Four-piece tasting tray, larger pour presets, and fallback for invalid counts. */
+export const TRAY = 4;
+// A small, nearly incompressible gel needs better temporal resolution at impact.
+// The normal World floor margin (10 mm) otherwise hides 7.5% of the sweet.
+// Particle-pair margin affects other sweets only, never this rigid ceramic plate.
+export const TRAY_POISSON = .46;
+export const TRAY_WORLD = { dt: 1 / 240, particleMarginFraction: .02 } as const;
+export const TRAY_PULSE = 16; // 1/15 s as on the original 120 Hz tray
 export const COUNTS = [64, 128, 256, 512] as const;
-export const START = 256;
+export const START = 64;
 /** Grid pitch of a wave (m), seconds of simulation between waves, gap above the pile a wave is placed at (m). */
 export const POUR = { pitch: 0.18, every: 0.5, gap: 0.05, wall: 0.1, height: 1.4, jitter: 0.01, sideways: 0.2 } as const;
 
@@ -42,14 +49,14 @@ export const PARTICLES_PER_CUBE = LATTICE.positions.length / 3;
 
 /** The box for `count` cubes: waves of `across` × `across`, inner width, and the number of waves. */
 export function layout(count: number) {
-  const across = Math.max(4, Math.ceil(Math.sqrt(count / 8)));
+  const across = count === TRAY ? 2 : Math.max(4, Math.ceil(Math.sqrt(count / 8)));
   const perWave = across * across;
   return { across, perWave, waves: Math.ceil(count / perWave), inner: across * POUR.pitch + 0.08 };
 }
 
 /** World options for `count` cubes; `overrides` (default none) replace the World's iterations or particle pair margin. */
 export function worldOptions(count: number, overrides: { iterations?: number; particlePairMarginFraction?: number } = {}) {
-  return { maxBodies: 8, maxParticles: count * PARTICLES_PER_CUBE, ...WORLD, ...overrides };
+  return { maxBodies: 8, maxParticles: count * PARTICLES_PER_CUBE, ...WORLD, ...(count === TRAY ? TRAY_WORLD : {}), ...overrides };
 }
 
 /** A cube's material, each absent by default (the scene's own: JELLY, RADIUS, no damping, the library's friction). */
@@ -92,7 +99,7 @@ export class JellyPour {
     this.count = count;
     this.damping = options.damping ?? 0;
     this.youngs = options.youngs ?? JELLY.youngs;
-    this.poisson = options.poisson ?? JELLY.poisson;
+    this.poisson = options.poisson ?? (count === TRAY ? TRAY_POISSON : JELLY.poisson);
     this.radius = options.radius ?? RADIUS;
     this.friction = options.friction;
     const density = options.density ?? JELLY.density;
@@ -146,8 +153,9 @@ export class JellyPour {
       const i = k % across;
       const j = Math.floor(k / across);
       const at = [(i - (across - 1) / 2) * POUR.pitch - JELLY.side / 2 + POUR.jitter * (2 * this.random() - 1), bottom, (j - (across - 1) / 2) * POUR.pitch - JELLY.side / 2 + POUR.jitter * (2 * this.random() - 1)];
+      // The four-piece tray drops straight down so each mould has room to wobble.
       const positions = Float64Array.from(LATTICE.positions, (v, q) => v + at[q % 3]);
-      const v = [POUR.sideways * (2 * this.random() - 1), 0, POUR.sideways * (2 * this.random() - 1)];
+      const v = this.count === TRAY ? [0, 0, 0] : [POUR.sideways * (2 * this.random() - 1), 0, POUR.sideways * (2 * this.random() - 1)];
       const velocities = Float64Array.from(positions, (_, q) => v[q % 3]);
       const set = this.world.addParticles({ positions, masses: this.masses, radius: this.radius, velocities, ...(this.friction !== undefined ? { friction: this.friction } : {}) });
       if (!set) throw new Error('JellyPour: the World has no room for another cube');
@@ -161,4 +169,31 @@ export class JellyPour {
     this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
     return this.seed / 2 ** 32;
   }
+}
+
+/** Split a frame crossing the end of a jiggle. The input is capped to a frame
+ * budget of world.maxSubsteps * dt, with less than one step of carry. */
+export function advanceTray(world: Pick<World, 'stepCount' | 'dt' | 'gravity' | 'update'>,
+  elapsed: number, releaseAt: number, gravity: [number, number, number]) {
+  const before = world.stepCount;
+  const first = before < releaseAt ? Math.min(elapsed, (releaseAt - before) * world.dt) : elapsed;
+  world.update(first);
+  if (before < releaseAt && world.stepCount >= releaseAt) world.gravity = gravity;
+  if (elapsed > first) world.update(elapsed - first);
+}
+
+/** Rebuilding destroys the old World and rejects its pending read. Only the
+ * current batch can add another wave or report a readback failure. */
+export async function readWave(run: { world: Pick<World, 'read'>; reading: boolean },
+  current: () => boolean, ready: () => void) {
+  run.reading = true;
+  try {
+    await run.world.read();
+  } catch (error) {
+    if (current()) throw error;
+    return;
+  } finally {
+    run.reading = false;
+  }
+  if (current()) ready();
 }

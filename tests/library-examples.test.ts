@@ -47,7 +47,7 @@ function problem(from: string, specifier: string): string | null {
 /** The library examples' entry files: each card's source and the modules its page loads. */
 function libraryRoots(): string[] {
   const roots = new Set<string>();
-  for (const e of ENTRIES.filter(e => e.group === 'library')) {
+  for (const e of ENTRIES.filter(e => e.group === 'library' || e.libraryExample)) {
     if (e.source?.startsWith('examples/')) roots.add(e.source);
     if (e.href?.startsWith('./') && e.href.endsWith('.html')) {
       const page = `examples/${e.href.slice(2)}`;

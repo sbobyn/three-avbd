@@ -17,7 +17,7 @@ No bare Git dependency is supported without building: compiled exports are not c
 
 ## Fresh Three.js consumer
 
-The 0.4 candidate is not published, and a bare Git dependency (`github:sbobyn/three-avbd`) installs
+The 0.5 candidate is not published, and a bare Git dependency (`github:sbobyn/three-avbd`) installs
 source without the compiled `build/` that every export points to, so imports fail. Build and pack
 the exact local source instead (no publication). From your source checkout after
 `pnpm install --frozen-lockfile`, or from an extracted snapshot after the same install:
@@ -25,16 +25,16 @@ the exact local source instead (no publication). From your source checkout after
 ```sh
 pnpm build:lib
 npm pack --ignore-scripts
-# Produces three-avbd-0.4.0.tgz in this source directory (untracked; do not commit it).
+# Produces three-avbd-0.5.0-rc.1.tgz in this source directory (untracked; do not commit it).
 export AVBD_SOURCE="$PWD"
 ```
 
 `build:lib` replaces the ignored `build/` folder. `npm pack --ignore-scripts` creates a local
 archive without running pack lifecycle hooks; it does not publish or run the verification gate.
-The `prepublishOnly` gate runs on `npm publish`. The tarball exposes five entry points: `three-avbd`,
-`/advanced`, `/sdf`, `/queries` and `/pool`. Its version stays `0.4.0` for every local build,
+The `prepublishOnly` gate runs on `npm publish`. The tarball exposes six entry points: `three-avbd`,
+`/advanced`, `/sdf`, `/queries`, `/pool` and `/cook`. Its version stays `0.5.0-rc.1` for every local build,
 so keep your tarball's SHA-256 (`shasum -a 256`) with it to tell builds apart.
-Registry 0.3.0 (last recorded November 10) lacks `/sdf` and other 0.4 APIs.
+On December 11, npm `latest` was 0.3.0 and `next` was 0.4.0-rc.1. Neither contains the 0.5 changes.
 
 In the same terminal, create a **new empty directory of your choice**, outside any existing
 project. Replace the example path before running it. Keep `AVBD_SOURCE` pointing at the snapshot:
@@ -43,7 +43,7 @@ project. Replace the example path before running it. Keep `AVBD_SOURCE` pointing
 mkdir /path/you/choose/avbd-first-scene
 cd /path/you/choose/avbd-first-scene
 npm init -y
-npm install --save-exact "$AVBD_SOURCE/three-avbd-0.4.0.tgz" three@0.187.0
+npm install --save-exact "$AVBD_SOURCE/three-avbd-0.5.0-rc.1.tgz" three@0.187.0
 npm install --save-dev --save-exact vite@8.3.6
 cp "$AVBD_SOURCE/examples/fresh-project/index.html" ./index.html
 cp "$AVBD_SOURCE/examples/fresh-project/main.js" ./main.js

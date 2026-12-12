@@ -176,7 +176,10 @@ export class Renderer2D {
       const [x, y, angle] = sim.pose(i);
       const c = Math.cos(angle);
       const s = Math.sin(angle);
-      const [w, h] = sim.size(i);
+      const [width, height] = sim.size(i);
+      // Same two-pixel minimum as the GPU path for long, thin cards. Rendering only.
+      const minimum = Math.max(width, height) > 20 * px ? 2 * px : 0;
+      const w = Math.max(width, minimum), h = Math.max(height, minimum);
       // Rotation * scale in the plane; outline at full size, fill inset by one pixel
       m.set(c * w, -s * h, 0, x, s * w, c * h, 0, y, 0, 0, 1, 0, 0, 0, 0, 1);
       outline.setMatrixAt(i, m);

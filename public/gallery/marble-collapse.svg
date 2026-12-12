@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-label="A white veined marble block broken into angular pieces, a steel ball knocking shards from its side onto a dark floor">
+<title>A white veined marble block broken into angular pieces, a steel ball knocking shards from its side onto a dark floor</title>
+<rect width="320" height="180" fill="#1b1e23"/>
+<rect y="140" width="320" height="40" fill="#2c3036"/>
+<path d="M90,140 L90,62 L190,62 L190,140 Z" fill="#ece8df" stroke="#1f3d52" stroke-width="0.8"/>
+<path d="M90,62 L122,44 L222,44 L190,62 Z" fill="#f6f3ec" stroke="#1f3d52" stroke-width="0.8"/>
+<path d="M190,62 L222,44 L222,118 L190,140 Z" fill="#d8d3c8" stroke="#1f3d52" stroke-width="0.8"/>
+<path d="M90,88 L118,84 L131,62 M118,84 L126,110 L90,116 M126,110 L158,106 L162,62 M158,106 L190,98 M158,106 L150,140 M126,110 L118,140 M90,100 L104,98" fill="none" stroke="#8d8a84" stroke-width="0.7"/>
+<path d="M190,92 L206,84 L222,88 M206,84 L204,52 M206,84 L208,128" fill="none" stroke="#8d8a84" stroke-width="0.7"/>
+<path d="M140,44 L150,53 L176,44 M150,53 L131,62 M150,53 L176,62 M196,44 L205,54 L190,62" fill="none" stroke="#8d8a84" stroke-width="0.7"/>
+<path d="M94,130 C110,118 120,124 138,98 C150,82 166,90 186,70" fill="none" stroke="#9aa0a8" stroke-width="1.2"/>
+<path d="M194,132 C200,116 214,110 220,92" fill="none" stroke="#9aa0a8" stroke-width="1"/>
+<path d="M222,80 L212,86 L210,104 L222,110 Z" fill="#2a2d33" stroke="#1f3d52" stroke-width="0.7"/>
+<polygon points="244.8,91.6 235.8,95.2 233.0,88.1 233.3,81.3 243.5,82.1" fill="#efebe3" stroke="#1f3d52" stroke-width="0.7"/>
+<polygon points="257.6,100.2 254.5,107.7 247.0,108.0 249.4,100.0" fill="#efebe3" stroke="#1f3d52" stroke-width="0.7"/>
+<polygon points="252.9,127.4 244.9,130.0 240.8,124.2 243.1,116.3 247.7,112.6 252.7,122.3" fill="#efebe3" stroke="#1f3d52" stroke-width="0.7"/>
+<polygon points="267.1,133.0 263.8,137.6 256.4,134.0 259.8,128.3 263.5,128.4" fill="#efebe3" stroke="#1f3d52" stroke-width="0.7"/>
+<polygon points="236.8,132.0 234.2,139.5 227.7,138.7 226.8,133.4 231.6,127.7" fill="#efebe3" stroke="#1f3d52" stroke-width="0.7"/>
+<polygon points="273.3,118.7 269.4,120.7 265.8,116.9 269.9,113.2 273.3,114.7" fill="#efebe3" stroke="#1f3d52" stroke-width="0.7"/>
+<polygon points="230.4,74.7 222.5,72.1 225.5,66.8 232.5,68.9" fill="#efebe3" stroke="#1f3d52" stroke-width="0.7"/>
+<polygon points="280.2,135.4 281.0,141.6 272.5,143.7 268.7,139.2 274.5,132.4" fill="#efebe3" stroke="#1f3d52" stroke-width="0.7"/>
+<circle cx="292" cy="96" r="13" fill="#8a9099" stroke="#1f3d52" stroke-width="0.8"/>
+<circle cx="288" cy="91" r="4" fill="#c4c9d0"/>
+<path d="M306,94 L318,92 M306,100 L316,101" stroke="#6b737d" stroke-width="1.2" stroke-linecap="round"/>
+</svg>

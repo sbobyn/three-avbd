@@ -5,7 +5,7 @@ import { ENGINE_LABELS, type Engine, type Entry, FEATURED, LISTED, GROUPS, type 
 import { filterEntries, type Filters, formatFilters, isFiltered, matchedItems, NO_FILTERS, parseFilters } from './filter.ts';
 import './gallery.css';
 
-const THUMBS = '/gallery/';
+const THUMBS = '/captures/';
 let filters: Filters = parseFilters(location.search);
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: (Node | string | null | undefined)[]) {
@@ -16,10 +16,12 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
 }
 
 function thumb(e: Entry, size: 'card' | 'feature') {
+  if (e.thumbKind !== 'capture') return null;
+  const img = el('img', { src: THUMBS + e.id + '.webp', alt: '', width: '720', height: '405',
+    loading: size === 'feature' ? 'eager' : 'lazy', decoding: 'async' });
+  const href = e.pair?.rapier ?? e.href;
   return el('figure', { class: `thumb thumb-${size}` },
-    // Feature tiles are links named by their text; their picture is decorative there
-    el('img', { src: THUMBS + e.thumb, alt: size === 'feature' ? '' : e.thumbAlt, width: '320', height: '180', loading: 'lazy', decoding: 'async' }),
-    el('figcaption', { class: 'thumb-label' }, 'Illustration'));
+    size === 'card' && href ? el('a', { href, 'aria-label': e.title, tabindex: '-1' }, img) : img);
 }
 
 function badges(e: Entry) {
@@ -57,7 +59,12 @@ function card(e: Entry) {
     }
     wrap.append(list);
     if (e.items.some(i => i.heavy)) wrap.append(el('p', { class: 'items-hint' }, HEAVY_NOTE));
-    body.append(wrap);
+    if (e.items.length > 6) {
+      const details = el('details', { class: 'scenes' },
+        el('summary', {}, e.items.length + ' scenes' + (hits.size ? ' · ' + hits.size + ' matched' : '')), wrap);
+      details.open = hits.size > 0;
+      body.append(details);
+    } else body.append(wrap);
   }
   if (e.limits) body.append(el('details', { class: 'limits' }, el('summary', {}, 'Limits'), el('p', {}, e.limits)));
   const foot = el('p', { class: 'foot' });
@@ -72,10 +79,15 @@ function featured() {
   const row = el('ol', { class: 'featured' });
   for (const f of FEATURED) {
     const e = LISTED.find(x => x.id === f.id)!;
-    row.append(el('li', {}, el('a', { class: 'feature', href: e.pair?.rapier ?? e.href ?? `#${e.id}` },
-      thumb(e, 'feature'), el('span', { class: 'why' }, f.why), el('span', { class: 'feature-title' }, e.title))));
+    const scene = f.scene && e.items?.find(i => i.label === f.scene);
+    const href = (scene && scene.href) || e.href!;
+    row.append(el('li', {}, el('a', { class: 'feature', href },
+      thumb(e, 'feature'), el('span', { class: 'why' }, f.why),
+      el('span', { class: 'feature-title' }, f.title),
+      el('span', { class: 'feature-copy' }, f.scene ? 'Pull a card from the stack and watch the balance shift in the 2D reference solver.' : e.description))));
   }
-  return el('section', { class: 'start', 'aria-labelledby': 'start-h' }, el('h2', { id: 'start-h' }, 'Start here'), row);
+  return el('section', { class: 'start', 'aria-label': 'Selected demos' }, row,
+    el('a', { class: 'browse', href: '?view=all' }, 'Browse all ' + LISTED.length + ' entries →'));
 }
 
 /** A row of toggle buttons for one filter; pressing the active one turns it off. */
@@ -89,7 +101,7 @@ function chipRow<K extends 'group' | 'kind' | 'engine'>(key: K, label: string, o
   return row;
 }
 
-const results = document.getElementById('results')!;
+const results = document.getElementById('catalog')!;
 const toolbar = document.getElementById('filters')!;
 const filterRows = document.getElementById('filter-rows')!;
 const count = document.getElementById('count')!;
@@ -97,9 +109,14 @@ const search = document.getElementById('search') as HTMLInputElement;
 const clear = document.getElementById('clear') as HTMLButtonElement;
 const start = document.getElementById('start')!;
 
+const params = new URLSearchParams(location.search);
+const all = params.get('view') === 'all' || LISTED.some(e => location.hash === '#' + e.id) || isFiltered(filters);
+const refine = document.getElementById('refine') as HTMLDetailsElement;
+refine.open = matchMedia('(min-width: 760px)').matches;
+
 function update(next: Partial<Filters>) {
   filters = { ...filters, ...next };
-  history.replaceState(null, '', location.pathname + formatFilters(filters) + location.hash);
+  history.replaceState(null, '', location.pathname + (formatFilters(filters) || (all ? '?view=all' : '')));
   render();
 }
 
@@ -120,9 +137,22 @@ function render() {
   const shown = filterEntries(LISTED, filters);
   const active = isFiltered(filters);
   clear.hidden = !active;
-  start.hidden = active;
+  const index = all || active;
+  start.hidden = index;
+  refine.hidden = !index;
+  const selected = Array.from(filterRows.querySelectorAll('button[aria-pressed="true"][data-value]:not([data-value=""])'), b => b.textContent);
+  refine.querySelector('summary')!.textContent = selected.length ? 'Filters · ' + selected.join(' · ') : 'Filter by topic, type or engine';
+  const view = !index ? 'selection' : filters.group === 'rapier' ? 'compare' : 'all';
+  for (const a of toolbar.querySelectorAll('nav a')) {
+    if (view === a.id) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
   count.textContent = active ? `${shown.length} of ${LISTED.length} entries` : `${LISTED.length} entries`;
   results.replaceChildren();
+  if (!index) {
+    count.textContent = FEATURED.length + ' picks';
+    return;
+  }
   if (!shown.length) {
     const reset = el('button', { type: 'button', class: 'btn primary' }, 'Clear filters');
     reset.addEventListener('click', () => { update(NO_FILTERS); search.focus(); });
@@ -136,13 +166,17 @@ function render() {
     if (!members.length) continue;
     results.append(el('section', { class: 'group', 'aria-labelledby': `g-${g.id}` },
       el('header', { class: 'group-head' }, el('h2', { id: `g-${g.id}` }, g.title), el('p', {}, g.blurb)),
-      el('div', { class: 'grid' }, ...members.map(card))));
+      el('div', { class: 'grid' }, ...members.filter(e => e.thumbKind === 'capture').map(card)),
+      el('div', { class: 'grid resources' }, ...members.filter(e => e.thumbKind === 'resource').map(card))));
   }
 }
 
 start.replaceChildren(featured());
 buildToolbar();
-search.addEventListener('input', () => update({ query: search.value }));
+search.addEventListener('input', () => {
+  update({ query: search.value });
+  if (toolbar.getBoundingClientRect().top <= 0) toolbar.scrollIntoView();
+});
 search.addEventListener('keydown', e => { if (e.key === 'Escape' && search.value) { e.preventDefault(); update({ query: '' }); } });
 clear.addEventListener('click', () => { update(NO_FILTERS); search.focus(); });
 document.addEventListener('keydown', e => {
@@ -150,5 +184,4 @@ document.addEventListener('keydown', e => {
   if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); search.focus(); }
 });
 toolbar.hidden = false;
-filterRows.hidden = false;
 render();

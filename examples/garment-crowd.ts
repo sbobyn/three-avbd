@@ -6,12 +6,15 @@
 // as one ClothMesh read from the solver's records: nothing is read back to draw. The count control
 // rebuilds the World; the old one and its meshes are destroyed first. The cape crowd (cape-crowd.ts)
 // stays beside it: its capes are cheaper and it goes to 4,096 figures.
+// The CC0 studio skin follows the collision proxies, which can also be drawn directly.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, type Body, ClothMesh, recommendedLimits, World } from 'three-avbd';
 import { buildGarmentCrowd, COLORS, COUNTS, countAt, type GaitName, type GarmentCrowd, GARMENT, positionOf, PRESETS, SKIRT, SKIRT_EVERY, SLIDER_STEPS, WORLD, worldOptions } from './garment-crowd-scene.ts';
 import { CAPE } from './cape-crowd-scene.ts';
+import { studioCrowd, addBodyToggle, HumanoidMeshes, loadBodyModels } from './smpl-bodies.ts';
+import { crowdRig } from './smpl-retarget.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -37,6 +40,9 @@ interface Run {
   crowd: GarmentCrowd;
   meshes: THREE.Mesh[];
   materials: THREE.Material[];
+  /** The figures as proxies (capsules and spheres), and as body meshes (null without the local files). */
+  capsules: THREE.Mesh[];
+  bodies: HumanoidMeshes | null;
   time: number;
   window: { start: number; frames: number; steps: number; cpu: number; host: number };
   shown: { frameMs: number; stepsPerSecond: number; speed: number; cpuMs: number; hostMs: number };
@@ -64,6 +70,16 @@ try {
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   scene.add(sun, sun.target);
+  // Body meshes where the local files are served (null elsewhere: proxies only, no toggle)
+  const models = await loadBodyModels();
+  const rig = crowdRig();
+  const studio = studioCrowd(models);
+  let drawMeshes = models !== null;
+  const showBodies = (run: Run | null) => {
+    if (!run?.bodies) return;
+    run.bodies.visible = drawMeshes;
+    for (const m of run.capsules) m.visible = !drawMeshes;
+  };
 
   /** The one world on show (null while rebuilding); released before the renderer at shutdown. */
   const holder = startup.own({ run: null as Run | null }, h => { if (h.run) teardown(h.run); h.run = null; });
@@ -87,7 +103,7 @@ try {
     const world = await World.create({ renderer, ...worldOptions(count, gait) });
     if (startup.stopped) { world.destroy(); return; }
     world.maxSubsteps = MAX_STEPS;
-    const crowd = buildGarmentCrowd(world, count, gait);
+    const crowd = buildGarmentCrowd(world, count, gait, {}, studio?.fits);
     const proxies = new Set<Body>(crowd.figures.flatMap(f => f.binding.proxies));
     const materials = [material(0x8a96a3, 0.6), material(0xe8dcc8, 0.5), material(0xd9c9a8, 0.8), material(0xf2f2f2, 0.35), material(0x3a3f47, 0.95), new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.85 })];
     const limbs = new BodyMesh(world, { bodies: 'capsule', material: materials[0] });
@@ -103,6 +119,12 @@ try {
     for (const m of meshes) m.castShadow = m.receiveShadow = shadows;
     arena.castShadow = false;
     sun.castShadow = shadows;
+    const bodies = models ? new HumanoidMeshes(world, models, rig, crowd.figures.map(f => f.binding.proxies), { rigs: studio?.rigs }) : null;
+    if (bodies) {
+      bodies.castShadow = bodies.receiveShadow = shadows;
+      meshes.push(...bodies.meshes);
+      materials.push(...bodies.materials);
+    }
     scene.add(...meshes);
 
     // Frame the arena, keeping the direction the visitor has orbited to
@@ -122,8 +144,9 @@ try {
     fog.near = distance * 1.2;
     fog.far = distance * 4;
 
-    holder.run = { world, crowd, meshes, materials, time: 0,
+    holder.run = { world, crowd, meshes, materials, capsules: [limbs, heads], bodies, time: 0,
       window: { start: performance.now(), frames: 0, steps: 0, cpu: 0, host: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0, cpuMs: 0, hostMs: 0 } };
+    showBodies(holder.run);
   }
 
   // One rebuild at a time: a request made while one runs replaces the waiting one
@@ -192,6 +215,7 @@ try {
   };
   addEventListener('keydown', onKey);
   startup.own(onKey, callback => removeEventListener('keydown', callback));
+  if (models) addBodyToggle(status, drawMeshes, (on) => { drawMeshes = on; showBodies(holder.run); });
   slider.disabled = gaitButton.disabled = pauseButton.disabled = resetButton.disabled = false;
   choose(COUNTS.start);
   caption.textContent = `Figures are drawn as their collision proxies. Every garment is a triangle mesh of ${CAPE.nx * CAPE.ny} particles, all of them one cloth (addCloth) ` +
@@ -214,9 +238,12 @@ try {
       `Frame time:   ${s.frameMs.toFixed(1)} ms (${(s.frameMs > 0 ? 1000 / s.frameMs : 0).toFixed(0)} fps), drawing included`,
       `Steps/s:      ${s.stepsPerSecond.toFixed(0)} of ${(1 / WORLD.dt).toFixed(0)}: simulation at ×${s.speed.toFixed(2)} real time`,
       `CPU a frame:  pose ${s.hostMs.toFixed(2)} ms, update() ${s.cpuMs.toFixed(2)} ms`,
+      ...(run.bodies ? [`Drawn as:     ${drawMeshes ? `body meshes (${run.bodies.detail}, ${run.bodies.trianglesPerFigure.map(fmt).join(' / ')} triangles)` : 'proxies'}, ${fmt(lastDraws)} draws last frame`] : []),
     ].join('\n');
   };
 
+  /** Draw calls of the last frame (the renderer's count resets at each frame's start). */
+  let lastDraws = 0;
   let shownText = '';
   let previous: number | null = null;
   await startup.animate(renderer, (now) => {
@@ -252,6 +279,7 @@ try {
     }
     controls.update();
     renderer.render(scene, camera);
+    lastDraws = renderer.info.render.drawCalls;
   });
 
   const resize = () => {
