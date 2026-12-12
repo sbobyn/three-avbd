@@ -396,7 +396,9 @@ This product includes software algorithms and pretrained weights derived from:
 
 ## Blender Studio human base meshes
 
-The hair demo's head and clothed bust use hair-head.glb and female-hero.glb,
-adapted from Blender Studio's [Human Base Meshes v1.4.1](https://mirror.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip)
+The six body assets and hair-head.glb in public/mannequins/ are adapted from Blender Studio's
+[Human Base Meshes v1.4.1](https://mirror.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip)
 under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+The demo exporter adjusts proportions, poses, weights and rigs the realistic
+male and female meshes and reduces them to three levels of detail.
 Bundle SHA-256 `811f43accbb31a88266d932f8f5563b2d13586fca0ba2693aad1f5fe582b3515`.

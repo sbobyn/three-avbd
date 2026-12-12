@@ -1,0 +1,687 @@
+{
+ "what": "Fashion runway (STE-3785), scripts/fashion-runway.ts, headless Dawn on an M4 Max (no claim for an M1 or GTX 1080). check: 10 s walking (1,200 steps at 1/120), read every 2 steps. time: 600 steps after 120 warm-up, no readback, queue drained every 30 steps; wall ms a step including host encoding. A first timing run (another agent's full GPU suite running beside it, 93% GPU utilisation) read 21-31 ms a step and is not kept; the kept run held the shared GPU lock, utilisation 51% at its start, and a control rerun of cape and dress read 4.60 and 4.94 ms against 5.26 and 6.01.",
+ "check": {
+  "silk": {
+   "date": "2026-12-11T15:45:49.232Z",
+   "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "fabric": "silk",
+   "method": "off",
+   "wind": 0,
+   "pace": 0,
+   "accessories": [
+    "purse",
+    "necklace",
+    "earrings"
+   ],
+   "results": [
+    {
+     "outfit": "dress",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 3040,
+     "accessoryParticles": 69,
+     "triangles": 5920,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0571604551640987,
+     "inside": 1,
+     "deepest": 0.001937277317946219,
+     "insideAsBuilt": 0,
+     "farthest": 0.8924422193506939,
+     "chain": {
+      "purse": 1.0595922358953758,
+      "necklace": 1.015473935052595,
+      "earrings": 1.0187198574867369
+     },
+     "purse": 0.7871833684980422,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "cape",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 840,
+     "accessoryParticles": 67,
+     "triangles": 1560,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0681604762361434,
+     "inside": 6,
+     "deepest": 0.0024754303487569754,
+     "insideAsBuilt": 0,
+     "farthest": 1.4101078361516546,
+     "chain": {
+      "purse": 1.049194214617357,
+      "necklace": 1.015435364646399,
+      "earrings": 1.0187198574867369
+     },
+     "purse": 0.7189741050589592,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "coat",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 3420,
+     "accessoryParticles": 69,
+     "triangles": 6552,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0594058312652181,
+     "inside": 0,
+     "deepest": 0,
+     "insideAsBuilt": 0,
+     "farthest": 0.9147036809367729,
+     "chain": {
+      "purse": 1.0586122886256244,
+      "necklace": 1.0154861357128286,
+      "earrings": 1.0187198574867369
+     },
+     "purse": 0.7661891721260222,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "skirt",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 1440,
+     "accessoryParticles": 69,
+     "triangles": 2736,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0452499984962171,
+     "inside": 0,
+     "deepest": 0,
+     "insideAsBuilt": 0,
+     "farthest": 0.6927445972713397,
+     "chain": {
+      "purse": 1.0573536422610477,
+      "necklace": 1.0155508223367553,
+      "earrings": 1.0183845456544007
+     },
+     "purse": 0.782877905516505,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "shorts",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 1294,
+     "accessoryParticles": 68,
+     "triangles": 2456,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0456373637505403,
+     "inside": 1,
+     "deepest": 0.0010870493123415342,
+     "insideAsBuilt": 0,
+     "farthest": 0.556027189586947,
+     "chain": {
+      "purse": 1.0572164689917782,
+      "necklace": 1.0155269287203021,
+      "earrings": 1.0187198574594916
+     },
+     "purse": 0.7508459676946586,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "shirt",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 1632,
+     "accessoryParticles": 68,
+     "triangles": 3072,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0398129264803864,
+     "inside": 0,
+     "deepest": 0,
+     "insideAsBuilt": 0,
+     "farthest": 0.6044920169948717,
+     "chain": {
+      "purse": 1.0551901741166034,
+      "necklace": 1.0155254672610172,
+      "earrings": 1.0187198574594916
+     },
+     "purse": 0.7381624531610043,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "trousers",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 2464,
+     "accessoryParticles": 68,
+     "triangles": 4796,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.1448768140505718,
+     "inside": 10,
+     "deepest": 0.005924690791059686,
+     "insideAsBuilt": 0,
+     "farthest": 0.9872970736338541,
+     "chain": {
+      "purse": 1.0577397903892185,
+      "necklace": 1.0154188261390773,
+      "earrings": 1.0187198574867369
+     },
+     "purse": 0.7507559596213438,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    }
+   ]
+  },
+  "denim": {
+   "date": "2026-12-11T15:46:57.104Z",
+   "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "fabric": "denim",
+   "method": "off",
+   "wind": 0,
+   "pace": 0,
+   "accessories": [
+    "purse",
+    "necklace",
+    "earrings"
+   ],
+   "results": [
+    {
+     "outfit": "dress",
+     "fabric": "denim",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 3040,
+     "accessoryParticles": 69,
+     "triangles": 5920,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0602558796311667,
+     "inside": 4,
+     "deepest": 0.0027094066619975793,
+     "insideAsBuilt": 0,
+     "farthest": 0.8974980622859366,
+     "chain": {
+      "purse": 1.0550319350217483,
+      "necklace": 1.015473935052595,
+      "earrings": 1.0187198574867369
+     },
+     "purse": 0.7784812536279473,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "cape",
+     "fabric": "denim",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 840,
+     "accessoryParticles": 67,
+     "triangles": 1560,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0829485878078933,
+     "inside": 3,
+     "deepest": 0.0037739111751043664,
+     "insideAsBuilt": 0,
+     "farthest": 1.5061405152051617,
+     "chain": {
+      "purse": 1.049194214617357,
+      "necklace": 1.0154347722537733,
+      "earrings": 1.0187198574867369
+     },
+     "purse": 0.7165227093958282,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "coat",
+     "fabric": "denim",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 3420,
+     "accessoryParticles": 69,
+     "triangles": 6552,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.1038166920118753,
+     "inside": 7,
+     "deepest": 0.0052229320049714464,
+     "insideAsBuilt": 0,
+     "farthest": 0.9823794749078774,
+     "chain": {
+      "purse": 1.058606930636918,
+      "necklace": 1.0154861357128286,
+      "earrings": 1.0187198574867369
+     },
+     "purse": 0.766189181159583,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "skirt",
+     "fabric": "denim",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 1440,
+     "accessoryParticles": 69,
+     "triangles": 2736,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0368466547243131,
+     "inside": 0,
+     "deepest": 0,
+     "insideAsBuilt": 0,
+     "farthest": 0.6854541055581597,
+     "chain": {
+      "purse": 1.05732110837336,
+      "necklace": 1.0155508223367553,
+      "earrings": 1.0183845456544007
+     },
+     "purse": 0.7809058028917144,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "shorts",
+     "fabric": "denim",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 1294,
+     "accessoryParticles": 68,
+     "triangles": 2456,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0587463706248004,
+     "inside": 2,
+     "deepest": 0.004997097747637319,
+     "insideAsBuilt": 0,
+     "farthest": 0.5479982655336587,
+     "chain": {
+      "purse": 1.0572164689917782,
+      "necklace": 1.0155269287203021,
+      "earrings": 1.0187198574594916
+     },
+     "purse": 0.7508459539602695,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "shirt",
+     "fabric": "denim",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 1632,
+     "accessoryParticles": 68,
+     "triangles": 3072,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.0370638847355251,
+     "inside": 0,
+     "deepest": 0,
+     "insideAsBuilt": 0,
+     "farthest": 0.6044920169948717,
+     "chain": {
+      "purse": 1.0551901741166034,
+      "necklace": 1.0155254672610172,
+      "earrings": 1.0187198574594916
+     },
+     "purse": 0.7388063238558239,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    },
+    {
+     "outfit": "trousers",
+     "fabric": "denim",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "particles": 2464,
+     "accessoryParticles": 68,
+     "triangles": 4796,
+     "error": null,
+     "bad": 0,
+     "stretch": 1.1320358144641742,
+     "inside": 32,
+     "deepest": 0.009900239047769634,
+     "insideAsBuilt": 0,
+     "farthest": 0.988313956498516,
+     "chain": {
+      "purse": 1.0577406531200446,
+      "necklace": 1.0154188261390773,
+      "earrings": 1.0187198574867369
+     },
+     "purse": 0.7516495983192534,
+     "samples": 601,
+     "overflowSteps": 0,
+     "walked": 12.187499999999853
+    }
+   ]
+  }
+ },
+ "time": {
+  "off": {
+   "date": "2026-12-11T16:17:25.854Z",
+   "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "fabric": "silk",
+   "method": "off",
+   "wind": 0,
+   "pace": 0,
+   "accessories": [
+    "purse",
+    "necklace",
+    "earrings"
+   ],
+   "results": [
+    {
+     "outfit": "dress",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 6.010491526666667
+    },
+    {
+     "outfit": "cape",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 5.261196736666667
+    },
+    {
+     "outfit": "coat",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 6.02972632
+    },
+    {
+     "outfit": "skirt",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 4.613568054999999
+    },
+    {
+     "outfit": "shorts",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 5.0311102766666655
+    },
+    {
+     "outfit": "shirt",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 4.737035138333334
+    },
+    {
+     "outfit": "trousers",
+     "fabric": "silk",
+     "method": "off",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 4.806281181666667
+    }
+   ]
+  },
+  "triangles": {
+   "date": "2026-12-11T16:19:12.145Z",
+   "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+   "fabric": "silk",
+   "method": "triangles",
+   "wind": 0,
+   "pace": 0,
+   "accessories": [
+    "purse",
+    "necklace",
+    "earrings"
+   ],
+   "results": [
+    {
+     "outfit": "dress",
+     "fabric": "silk",
+     "method": "triangles",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 15.130036458333334
+    },
+    {
+     "outfit": "cape",
+     "fabric": "silk",
+     "method": "triangles",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 13.486693403333332
+    },
+    {
+     "outfit": "coat",
+     "fabric": "silk",
+     "method": "triangles",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 38.49620257
+    },
+    {
+     "outfit": "skirt",
+     "fabric": "silk",
+     "method": "triangles",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 10.15106284666667
+    },
+    {
+     "outfit": "shorts",
+     "fabric": "silk",
+     "method": "triangles",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 21.52269597333333
+    },
+    {
+     "outfit": "shirt",
+     "fabric": "silk",
+     "method": "triangles",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 11.144233750000009
+    },
+    {
+     "outfit": "trousers",
+     "fabric": "silk",
+     "method": "triangles",
+     "wind": 0,
+     "pace": 0,
+     "accessories": [
+      "purse",
+      "necklace",
+      "earrings"
+     ],
+     "msPerStep": 44.747634513333324
+    }
+   ]
+  }
+ },
+ "control": {
+  "cape": 4.6,
+  "dress": 4.94
+ }
+}

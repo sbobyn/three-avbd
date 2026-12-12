@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Marble collapse · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Marble collapse</h1>
+      <p>A marble block cut as the page loads into 1,000 to 10,000 convex Voronoi cells, each one
+      <code>World.addHull</code> body, knocked down by thrown balls. Loose, the cells stand by friction alone; glued, each
+      pair of neighbours is held by a <code>World.addJoint</code> fixed joint with a <code>breakForce</code>; as bricks,
+      the same volume is the same number of boxes, so the cost of the hulls shows beside the simplest shape.</p>
+      <div class="row" id="modes" role="group" aria-label="Break-up"><label>Break-up</label></div>
+      <div class="row" id="counts" role="group" aria-label="Piece count"><label>Pieces</label></div>
+      <div class="row">
+        <button type="button" id="throw" disabled>Throw a ball (Space or click)</button>
+        <button type="button" id="nudge" disabled>Push the top (N)</button>
+      </div>
+      <div class="row">
+        <button type="button" id="reset" disabled>Reset (R)</button>
+        <button type="button" id="pause" aria-pressed="false" disabled>Pause (P)</button>
+      </div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption" id="caption"></p>
+      <p class="caption">Papers: <a href="https://graphics.cs.utah.edu/research/projects/avbd/">Augmented Vertex Block Descent</a>
+      (Giles, Diaz, Yuksel, SIGGRAPH 2025), the solver; Müller, Chentanez, Kim,
+      <a href="https://doi.org/10.1145/2461912.2461934">Real Time Dynamic Fracture with Volumetric Approximate Convex
+      Decompositions</a> (SIGGRAPH 2013), on fracture by convex cells for real-time destruction.</p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/marble-collapse.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./marble-collapse.ts"></script>
+  </body>
+</html>

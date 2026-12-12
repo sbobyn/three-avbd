@@ -1,6 +1,6 @@
 // DOM-free gallery filtering and URL state (examples/index.html via ./main.ts).
 
-import { type Engine, type Entry, ENGINE_LABELS, type GroupId, GROUPS, type Kind, KIND_LABELS, REQUIREMENT_LABELS } from './catalog.ts';
+import { type Engine, type Entry, FEATURED, ENGINE_LABELS, type GroupId, GROUPS, type Kind, KIND_LABELS, REQUIREMENT_LABELS } from './catalog.ts';
 
 export interface Filters {
   query: string;
@@ -17,9 +17,8 @@ export function normalize(text: string): string {
 
 /** Everything a search can match for an entry: its words, labels, and every named scene it contains. */
 export function searchText(e: Entry): string {
-  const group = GROUPS.find(g => g.id === e.group)!;
   return normalize([
-    e.title, e.description, group.title, KIND_LABELS[e.kind], REQUIREMENT_LABELS[e.requires], e.dimension ?? '',
+    e.title, FEATURED.find(f => f.id === e.id)?.title ?? '', e.description, e.libraryExample ? 'library example' : '', KIND_LABELS[e.kind], REQUIREMENT_LABELS[e.requires], e.dimension ?? '',
     ...e.engines.map(x => ENGINE_LABELS[x]), e.experimental ? 'experimental' : '', e.command ?? '', e.source ?? '',
     ...(e.items ?? []).flatMap(i => [i.label, ...(i.covers ?? [])]), ...(e.links ?? []).map(l => l.label),
   ].join(' '));

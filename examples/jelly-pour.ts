@@ -1,16 +1,5 @@
-// Jelly pour (STE-3658 D5 slice 3 item 3): 64 to 512 soft cubes of Stable Neo-Hookean tets poured in waves into an
-// open box, colliding with each other (addTets `collide`) and with the box, on the public World API. The scene is
-// jelly-pour-scene.ts and the controls' data jelly-pour-params.ts; this file draws the scene and handles the controls.
-//
-// Drawing (2026-12-06, after the owner's "needs better material rendering + a debug view + changeable parameters"):
-// each wave of cubes is one TetMesh (their tets' boundary surfaces, placed from the solver's buffers and set out by
-// the particle radius; its normals are recomputed in the vertex shader every frame from each surface particle's ring,
-// so the shading follows the deformation). The jelly look is a MeshStandardNodeMaterial with cheap tricks only: a
-// colour per cube, low roughness under an environment made in code (for the gloss), a view-angle rim added as
-// emission (the light a gel scatters at its thin edges) and to the alpha (more opaque where the path through is
-// longer), darker near the floor, and one shadow map. No transmission or refraction pass. The alpha blends with
-// depth writes on: a cube hides what is drawn after it behind it, so through a cube you see the floor and the waves
-// under it, not always the cube next to it (Opacity 1 has no such effect).
+// Jelly pour (STE-3658 / STE-3785). Moulds follow cubical tet lattices at every batch size.
+// Larger pours use fewer facets and a simpler glaze.
 // Views (the buttons, or `?debug=particles|tets|strain`): the jelly; the particles (ParticleMesh); every tet's edges
 // (lines between the particles, read at their slots in the vertex shader); and the surface coloured by volume
 // change, J − 1 of one tet at each surface particle (its current volume over its rest volume, computed in the vertex
@@ -24,21 +13,19 @@
 // friction: about 1,000 queue calls for 512 cubes each frame a slider moves, measured headless at 38 to 108 ms an
 // application on an M4 Max under load (tests-gpu/tet-setters-writes.gpu.test.ts), so a drag at 512 cubes may still
 // drop frames; not measured in a browser.
-// A wave is placed after a readback of where the cubes are (the only readback: none is made to draw).
+// A wave is placed after a readback of where the cubes are; picking reads once per press.
 //
-// NOT CHECKED IN A BROWSER. This page was written and changed with no browser, dev server, screenshot or renderer
-// available: it is checked by typecheck, build and the CPU and GPU tests only, and nobody has seen it since the
-// change of 2026-12-06. Look first at: whether it starts at all (shader compile errors in the console), the alpha
-// (sorting between waves), the shadow (acne or peter-panning on the cubes), the rim strength, the tet-edge and
-// volume-change views (both read the body buffer in a page-made shader), and the frame time at 512 cubes.
-
-import { attribute, clamp, color, cross, dot, float, max, mix, normalize, normalView, positionLocal, positionViewDirection, positionWorld, pow, smoothstep, storage, uint, uniform, varying } from 'three/tsl';
+import { attribute, clamp, color, cross, dot, float, length, max, mix, normalize, positionLocal, smoothstep, storage, uint, uniform, uv, varying } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ParticleMesh, recommendedLimits, TET_ATTRIBUTES, TetMesh, World } from 'three-avbd';
+import { jellyDrag } from './jelly-pick.ts';
+import { addHelp, settings, views } from './jelly-controls.ts';
+import { type Target, BodyMesh, ParticleMesh, recommendedLimits, TET_ATTRIBUTES, TetMesh, World } from 'three-avbd';
 import { B_POS, BODY_FLOATS } from 'three-avbd/advanced';
-import { CELL, DEFAULTS, facesHold, FLAVOURS, formatParam, PARAMS, type ParamKey, type ParamSpec, type ParamValues, paramValue, parseParams, parseView, pendingParams, sceneOptions, tetEdges, vertexTets, type View, VIEW_LABELS, VIEWS, writeParams, writeView } from './jelly-pour-params.ts';
-import { COUNTS, JellyPour, LATTICE, PARTICLES_PER_CUBE, POUR, START, worldOptions } from './jelly-pour-scene.ts';
+import { batchDefaults, facesHold, FLAVOURS, formatParam, PARAMS, type ParamKey, type ParamSpec, type ParamValues, paramValue, parseParams, parseView, pendingParams, sceneOptions, tetEdges, vertexTets, type View, VIEWS, writeParams, writeView } from './jelly-pour-params.ts';
+import { advanceTray, COUNTS, JellyPour, LATTICE, PARTICLES_PER_CUBE, POUR, START, TRAY, TRAY_PULSE, readWave, worldOptions } from './jelly-pour-scene.ts';
+import { usesDenseMoulds } from './jelly-mould.ts';
+import { mouldGeometry, mouldMaterial, trayStage } from './jelly-surface.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 type Vec3 = THREE.Node<'vec3'>;
@@ -50,20 +37,24 @@ const presetBox = document.getElementById('presets')!;
 const viewBox = document.getElementById('views')!;
 const paramBox = document.getElementById('params')!;
 const pourButton = document.getElementById('pour') as HTMLButtonElement;
+const shakeButton = document.getElementById('jiggle') as HTMLButtonElement;
+
 const resetButton = document.getElementById('reset') as HTMLButtonElement;
 const startup = startExample(status);
 
-/** Most steps one frame runs (two make a 60 Hz frame at dt 1/120): slower frames run the pour in slow motion. */
-const MAX_STEPS = 2;
+/** Most simulation time a frame runs (four tray steps or two pour steps): slower frames run the pour in slow motion. */
+const MAX_FRAME = 1 / 60;
 const fmt = (n: number) => n.toLocaleString('en-US');
 const query = new URLSearchParams(location.search);
-/** `?cubes=` if it is one of COUNTS, else START. */
+const presets = [TRAY, ...COUNTS];
+
 const requested = (() => {
+  if (!query.has('cubes')) return TRAY;
   const n = Number(query.get('cubes'));
-  return (COUNTS as readonly number[]).includes(n) ? n : START;
+  return presets.includes(n) ? n : START;
 })();
 /** The controls' values, from the URL (`?damping=` in ms as before) and then the sliders. */
-const values: ParamValues = parseParams(query);
+const values: ParamValues = parseParams(query, requested);
 /** What is drawn: `?debug=particles` (as before), `tets` or `strain`, then the buttons. */
 let view: View = parseView(query);
 /** `?shadows=0` leaves the shadow map out (read once, at load). */
@@ -71,7 +62,6 @@ const shadows = query.get('shadows') !== '0';
 
 const EDGES = tetEdges(LATTICE.tets);
 const VERTEX_TETS = vertexTets(LATTICE.positions, LATTICE.tets);
-const TETS_PER_CUBE = LATTICE.tets.length / 4;
 
 interface Wave {
   /** The index of its first cube among all poured. */
@@ -86,6 +76,10 @@ interface Run {
   pour: JellyPour;
   /** The controls' values the World and its cubes were made with. */
   built: ParamValues;
+  compact: boolean;
+  hand: Target;
+  releaseAt: number | null;
+  gravity: [number, number, number];
   /** The box, and everything else drawn (each owns its geometry and material). */
   meshes: Drawn[];
   waves: Wave[];
@@ -114,25 +108,32 @@ function jellyEnvironment(renderer: THREE.WebGPURenderer): THREE.RenderTarget {
     [2.6, 0.7, 5, 3, 2],
     [4.4, 0.35, 8, 2, 1.4],
   ]) {
-    const panel = new THREE.Mesh(new THREE.PlaneGeometry(width, height), new THREE.MeshBasicNodeMaterial({ color: new THREE.Color(0xfff6ea).multiplyScalar(strength), side: THREE.DoubleSide }));
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(width, height), new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide }));
+    const edge = smoothstep(.19, .5, length(uv().sub(.5)));
+    panel.material.colorNode = mix(color(0xfff8ef).mul(strength), sky, edge) as unknown as THREE.Node<'color'>;
     panel.position.set(8 * Math.cos(elevation) * Math.cos(azimuth), 8 * Math.sin(elevation), 8 * Math.cos(elevation) * Math.sin(azimuth));
     panel.lookAt(0, 0, 0);
     env.add(panel);
   }
-  const target = new THREE.PMREMGenerator(renderer).fromScene(env, 0.02);
-  env.traverse((o) => {
-    if (o instanceof THREE.Mesh) {
-      o.geometry.dispose();
-      (o.material as THREE.Material).dispose();
-    }
-  });
-  return target;
+  const generator = new THREE.PMREMGenerator(renderer);
+  try {
+    return generator.fromScene(env, .045);
+  } finally {
+    generator.dispose();
+    env.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        (o.material as THREE.Material).dispose();
+      }
+    });
+  }
 }
 
 try {
   requireWebGpu();
   const renderer = startup.own(new THREE.WebGPURenderer({ antialias: true, requiredLimits: await recommendedLimits() }), releaseRenderer);
   await renderer.init();
+  if (!('isWebGPUBackend' in renderer.backend && renderer.backend.isWebGPUBackend)) throw new Error('WebGPU required');
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
   renderer.shadowMap.enabled = shadows;
@@ -147,8 +148,28 @@ try {
   const controls = startup.own(new OrbitControls(camera, renderer.domElement), c => c.dispose());
   controls.target.set(0, 0.3, 0);
   controls.maxPolarAngle = Math.PI * 0.49;
+  // Centre the tray in the visible area beside (or below) the control panel.
+  function frameTray(tray: boolean) {
+    // Longer lens, same rest framing. A short fall toward the plate should
+    // not look like a uniform shrink as the sweets recede from the camera.
+    camera.fov = tray ? 24 : 45;
+    camera.clearViewOffset();
+    const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
+    const panel = document.querySelector('aside')!.getBoundingClientRect();
+    const left = width > 780 ? panel.right : 0;
+    const top = left ? 0 : panel.bottom;
+    camera.setViewOffset(width, height, -left/2, -top/2, width, height);
+    if (!tray) {
+      const distance = Math.hypot(1.8, 1.3, 2.2) * Math.max(1, height / Math.max(1, Math.min(width-left,height-top)));
+      camera.position.sub(controls.target).setLength(distance).add(controls.target);
+      return;
+    }
+    const distance = .68 * Math.tan(Math.PI / 8) / Math.tan(camera.fov * Math.PI / 360) * Math.max(1, height / Math.max(1, Math.min(width-left, height-top)));
+    camera.position.sub(controls.target).setLength(distance).add(controls.target);
+  }
   // A hemisphere and one directional light with one shadow map (the environment adds the reflections)
-  scene.add(new THREE.HemisphereLight(0xfffaf0, 0x7a6a58, 0.9));
+  const fill = new THREE.HemisphereLight(0xfffaf0, 0x7a6a58, .9);
+  scene.add(fill);
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
   sun.position.set(2, 4, 1.6);
   sun.castShadow = shadows;
@@ -172,21 +193,6 @@ try {
     return new THREE.Color(FLAVOURS[h % FLAVOURS.length]).multiplyScalar(0.85 + 0.25 * ((h >>> 8) % 256) / 255);
   };
 
-  /** The jelly: glossy, a colour per cube, a rim of scattered light, darker near the floor, alpha by view angle. */
-  function jellyMaterial(): THREE.MeshStandardNodeMaterial {
-    const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.16, metalness: 0 });
-    const tint = attribute('jellyColor', 'vec3');
-    const rim = pow(float(1).sub(max(dot(normalView, positionViewDirection), float(0))), float(3));
-    // Ambient darkening where the cubes meet the floor (the shadow map gives the rest)
-    const lit = mix(float(0.6), float(1), smoothstep(0, 0.12, positionWorld.y));
-    material.colorNode = tint.mul(lit) as unknown as THREE.Node<'color'>;
-    material.emissiveNode = tint.mul(rim.mul(0.35).add(0.08)).mul(lit) as unknown as THREE.Node<'color'>;
-    material.opacityNode = mix(opacity, float(1), rim);
-    material.transparent = true;
-    material.depthWrite = true;
-    return material;
-  }
-
   /** The surface coloured by volume change: J − 1 of one tet at each surface particle, over the range, blue to red. */
   function strainMaterial(world: World): THREE.MeshStandardNodeMaterial {
     const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0 });
@@ -200,24 +206,41 @@ try {
     return material;
   }
 
-  /** A wave's surface as one TetMesh, with each vertex's cube colour and its tet for the volume change added. */
+  /** One TetMesh per wave, with a tet at each vertex for the volume inspector. */
   function surface(run: Run, wave: Wave, material: THREE.NodeMaterial): TetMesh {
     const mesh = new TetMesh(run.world, wave.cubes.map((c) => c.tets), { material, offset: run.pour.radius });
     const slots = mesh.geometry.getAttribute(TET_ATTRIBUTES.slot).array;
     // A cube's particles are at consecutive slots
     const firsts = wave.cubes.map((c) => c.set.slot(0));
-    const colours = new Float32Array(3 * slots.length);
+
     const tets = new Float32Array(4 * slots.length);
     for (let v = 0; v < slots.length; v++) {
       const k = firsts.findIndex((first) => slots[v] >= first && slots[v] < first + PARTICLES_PER_CUBE);
       if (k < 0) throw new Error(`jelly pour: slot ${slots[v]} is none of the wave's cubes'`);
       const p = slots[v] - firsts[k];
-      cubeColour(wave.first + k).toArray(colours, 3 * v);
+
       for (let c = 0; c < 3; c++) tets[4 * v + c] = firsts[k] + VERTEX_TETS.others[3 * p + c];
       tets[4 * v + 3] = VERTEX_TETS.inverse[p];
     }
-    mesh.geometry.setAttribute('jellyColor', new THREE.Float32BufferAttribute(colours, 3));
+
     mesh.geometry.setAttribute('jellyTet', new THREE.Float32BufferAttribute(tets, 4));
+    return mesh;
+  }
+
+  function sweets(run: Run, wave: Wave) {
+    const geometry = mouldGeometry(wave.cubes.map(c => c.set.slot(0)), wave.first, run.pour.radius, run.pour.count === TRAY, run.compact);
+    let mesh;
+    try {
+      mesh = new THREE.Mesh(geometry, mouldMaterial(particleAt(run.world), opacity, run.compact));
+    } catch (error) {
+      geometry.dispose();
+      throw error;
+    }
+    mesh.frustumCulled = false;
+    mesh.onBeforeRender = () => {
+      run.world.flushCommands();
+      if (wave.cubes.some(c => !c.tets.holding)) geometry.setDrawRange(0, 0);
+    };
     return mesh;
   }
 
@@ -263,7 +286,9 @@ try {
     } else {
       run.waves.forEach((wave, w) => {
         if (wave.drawn[view as keyof Wave['drawn']]) return;
-        const drawn = view === 'tets' ? edges(run, wave) : surface(run, wave, view === 'strain' ? strainMaterial(run.world) : jellyMaterial());
+        const drawn = view === 'tets' ? edges(run, wave)
+          : view === 'surface' ? sweets(run, wave)
+          : surface(run, wave, strainMaterial(run.world));
         if (view === 'surface') {
           drawn.castShadow = drawn.receiveShadow = shadows;
           // Lower waves first, so the upper ones blend over them; the box's glass after all of them
@@ -279,6 +304,9 @@ try {
   }
 
   const holder = startup.own({ run: null as Run | null }, h => { if (h.run) teardown(h.run); h.run = null; });
+
+  const drag = startup.own(jellyDrag(renderer.domElement, camera, controls,
+    () => rebuilding ? null : holder.run, () => view === 'surface', task => startup.guard(task)), d => d.dispose());
 
   /** The cubes just poured (the last `count`) as a wave, drawn in the current view. */
   function addWave(run: Run, count: number) {
@@ -297,34 +325,69 @@ try {
     for (const mesh of run.meshes) (mesh.material as THREE.Material).dispose();
   }
 
+  let trayCamera = false;
   async function build(count: number) {
+    drag.release();
     if (holder.run) teardown(holder.run);
     holder.run = null;
     const built = { ...values };
-    const options = sceneOptions(built);
-    const world = await World.create({ renderer, ...worldOptions(count, options.world) });
+    const options = sceneOptions(built, count);
+    const world = await World.create({ renderer, maxTargets: 1, ...worldOptions(count, options.world) });
     if (startup.stopped) { world.destroy(); return; }
-    world.maxSubsteps = MAX_STEPS;
+    world.maxSubsteps = Math.round(MAX_FRAME / world.dt);
     // The slider may have moved while the World was made
     if (world.iterations !== values.iterations) world.iterations = values.iterations;
-    const pour = new JellyPour(world, count, options.jelly);
+    let pour;
+    try {
+      pour = new JellyPour(world, count, options.jelly);
+    } catch (error) {
+      world.destroy();
+      throw error;
+    }
+    const hand = world.addTarget({ position: [0,0,0] });
+    if (!hand) { world.destroy(); throw new Error('Cannot reserve a jelly drag target'); }
+    const run: Run = { hand, world, pour, built, meshes: [], compact: !usesDenseMoulds(count), releaseAt: null, gravity: world.gravity, waves: [], particles: null, lastWave: world.stepCount, reading: false, window: { start: performance.now(), frames: 0, steps: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0 } };
+    holder.run = run;
     const first = pour.pourWave(0);
-    const floor = new BodyMesh(world, { bodies: [pour.walls[0]], material: new THREE.MeshStandardNodeMaterial({ color: 0xd8d0c2, roughness: 0.85 }) });
-    floor.receiveShadow = shadows;
-    const glass = new BodyMesh(world, { bodies: pour.walls.slice(1), material: new THREE.MeshStandardNodeMaterial({ color: 0xb9ada0, roughness: 0.4, transparent: true, opacity: 0.22, depthWrite: false }) });
-    glass.renderOrder = 1000;
-    scene.add(floor, glass);
+    const tray = count === TRAY;
+    const meshes = run.meshes;
+    if (tray) {
+      const stage = trayStage();
+      for (const mesh of stage) mesh.receiveShadow = shadows;
+      stage[1].castShadow = shadows;
+      meshes.push(...stage);
+    } else {
+      const floor = new BodyMesh(world, { bodies: [pour.walls[0]], material: new THREE.MeshStandardNodeMaterial({ color: 0xd8d0c2, roughness: 0.85 }) });
+      floor.receiveShadow = shadows;
+      meshes.push(floor);
+      const glass = new BodyMesh(world, { bodies: pour.walls.slice(1), material: new THREE.MeshStandardNodeMaterial({ color: 0xb9ada0, roughness: 0.4, transparent: true, opacity: 0.22, depthWrite: false }) });
+      glass.renderOrder = 1000;
+      meshes.push(glass);
+    }
+    scene.add(...meshes);
+    scene.environmentIntensity = tray ? .40 : .7;
+    fill.intensity = tray ? .36 : .9;
+    sun.intensity = tray ? 2.75 : 2.2;
+    if (tray) sun.position.set(-2.5, 4, 1.2);
+    else sun.position.set(2, 4, 1.6);
+    sun.shadow.normalBias = tray ? .00065 : 0;
+    if (trayCamera !== tray || !camera.view?.enabled) {
+      trayCamera = tray;
+      controls.target.set(0, tray ? .075 : .30, 0);
+      if (tray) camera.position.set(.295, .42, .55);
+      else camera.position.set(1.8, 1.6, 2.2);
+      frameTray(tray);
+      controls.update();
+    }
     // The shadow map covers the box and the pile in it
-    const reach = pour.layout.inner / 2 + 0.9;
+    const reach = tray ? .41 : pour.layout.inner / 2 + .9;
     const s = sun.shadow.camera;
     s.left = s.bottom = -reach;
     s.right = s.top = reach;
     s.near = 0.5;
     s.far = 12;
     s.updateProjectionMatrix();
-    const run: Run = { world, pour, built, meshes: [floor, glass], waves: [], particles: null, lastWave: world.stepCount, reading: false, window: { start: performance.now(), frames: 0, steps: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0 } };
     addWave(run, first);
-    holder.run = run;
   }
 
   // One rebuild at a time: a request made while one runs replaces the waiting one
@@ -343,10 +406,12 @@ try {
       rebuilding = false;
     }
   }
-  const presetButtons = COUNTS.map((count) => {
+  const presetButtons = presets.map((count) => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = fmt(count);
+    button.textContent = count === TRAY ? 'Tray · 4' : fmt(count);
+    addHelp(button, count === TRAY ? 'Four nearly incompressible sweets on a plate. Try Jiggle or drag one up.'
+      : `Pour ${count} sweets in waves into a glass box. ${count > 64 ? 'Lighter glaze and fewer facets. Large pours can run in slow motion.' : 'Full gloss and refraction.'}`);
     button.setAttribute('aria-pressed', 'false');
     button.addEventListener('click', () => request(count));
     presetBox.append(button);
@@ -356,13 +421,20 @@ try {
   const syncUrl = () => {
     const url = new URL(location.href);
     url.searchParams.set('cubes', String(current));
-    writeParams(url.searchParams, values);
+    url.searchParams.delete('skin');
+    writeParams(url.searchParams, values, current);
     writeView(url.searchParams, view);
     history.replaceState(null, '', url);
   };
   const request = (count: number) => {
+    // Follow the preset material when switching batches. Preserve a custom ratio.
+    if (values.poisson === batchDefaults(current).poisson) values.poisson = batchDefaults(count).poisson;
     current = count;
+    for (const slider of sliders) slider.showValue();
     wanted = count;
+
+    shakeButton.hidden = count !== TRAY;
+    shakeButton.disabled = count !== TRAY;
     for (const p of presetButtons) p.button.setAttribute('aria-pressed', String(p.count === count));
     syncUrl();
     if (!rebuilding) startup.guard(drain());
@@ -371,18 +443,22 @@ try {
   const viewButtons = VIEWS.map((name) => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = VIEW_LABELS[name];
+    button.textContent = { surface:'Jelly', particles:'Particles', tets:'Edges', strain:'Volume' }[name];
+    addHelp(button, views[name]);
     button.addEventListener('click', () => setView(name));
     viewBox.append(button);
     return { name, button };
   });
   const setView = (name: View) => {
+    drag.release();
     view = name;
+    document.getElementById('explain')!.textContent = views[name];
+    document.getElementById('viewparams')!.hidden = name !== 'strain';
+    document.getElementById('opacity')!.parentElement!.hidden = name !== 'surface';
     for (const v of viewButtons) v.button.setAttribute('aria-pressed', String(v.name === name));
     syncUrl();
     if (holder.run) show(holder.run);
   };
-  for (const v of viewButtons) v.button.setAttribute('aria-pressed', String(v.name === view));
 
   /** Whether a material slider has moved since the cubes were last given the material (applied once a frame). */
   let materialMoved = false;
@@ -400,13 +476,13 @@ try {
     else if (key === 'strain') strainRange.value = values.strain / 100;
   };
   const unit = (spec: ParamSpec) => (spec.unit ? ` ${spec.unit}` : '');
-  // One row a control: its label and unit, its value, the slider, and its default, when it applies and what it sets
+  // Group by when the change takes effect.
   const sliders = PARAMS.map((spec) => {
     const row = document.createElement('div');
-    row.className = 'row';
+    row.className = 'row param';
     const label = document.createElement('label');
     label.htmlFor = spec.key;
-    label.textContent = spec.unit ? `${spec.label} (${spec.unit})` : spec.label;
+    label.textContent = settings[spec.key][0];
     const output = document.createElement('output');
     output.htmlFor.add(spec.key);
     const input = document.createElement('input');
@@ -415,9 +491,6 @@ try {
     input.min = String(spec.min);
     input.max = String(spec.max);
     input.step = String(spec.step);
-    const note = document.createElement('span');
-    note.className = 'caption hint';
-    note.textContent = `Default ${formatParam(spec, spec.default)}${unit(spec)} · ${spec.apply === 'live' ? 'live' : 'applies on Pour again'} · ${spec.api}`;
     const showValue = () => {
       input.value = String(values[spec.key]);
       output.textContent = `${formatParam(spec, values[spec.key])}${unit(spec)}`;
@@ -429,12 +502,15 @@ try {
       syncUrl();
     });
     showValue();
-    row.append(label, output, input, note);
-    paramBox.append(row);
-    return { spec, showValue };
+    row.append(label, input, output);
+    addHelp(row, settings[spec.key][1] + (spec.apply === 'pour' ? ' Applies on the next pour.' : ' Updates live.'));
+    const group = spec.apply === 'pour' ? document.getElementById('next')!
+      : spec.key === 'strain' ? document.getElementById('viewparams')! : paramBox;
+    group.append(row);
+    return { spec, showValue, row };
   });
   resetButton.addEventListener('click', () => {
-    Object.assign(values, DEFAULTS);
+    Object.assign(values, batchDefaults(current));
     for (const s of sliders) {
       s.showValue();
       applyLive(s.spec.key);
@@ -444,39 +520,43 @@ try {
   resetButton.disabled = false;
   pourButton.addEventListener('click', () => request(current));
   pourButton.disabled = false;
+  addHelp(shakeButton, 'Give the tray a short upward pulse. Wait for the sweets to settle between pulses.');
+  addHelp(pourButton, 'Start over with the selected batch and all current settings.');
+  addHelp(resetButton, 'Restore the settings for this batch. Pour again to apply any pending changes.');
+  document.querySelector('aside')!.addEventListener('scroll', () => { document.getElementById('tooltip')!.hidden = true; });
+  shakeButton.addEventListener('click', () => {
+    const run = holder.run;
+    if (!run || rebuilding || run.pour.count !== TRAY || run.releaseAt !== null) return;
+    // An upward pulse for 1/15 s. Bound the cadence with a
+    // recovery period so repeated clicks cannot launch the jellies off the tray.
+    run.world.gravity = [0, 10, 0];
+    run.releaseAt = run.world.stepCount + TRAY_PULSE;
+    shakeButton.disabled = true;
+  });
+  setView(view);
   request(current);
 
   /** The next wave once POUR.every seconds have passed since the last: read where the cubes are, then place it above them. */
   const nextWave = (run: Run) => {
     if (run.reading || run.pour.remaining === 0 || (run.world.stepCount - run.lastWave) * run.world.dt < POUR.every) return;
-    run.reading = true;
-    startup.guard(run.world.read().then(() => {
-      run.reading = false;
-      if (holder.run !== run) return;
+    startup.guard(readWave(run, () => holder.run === run, () => {
       addWave(run, run.pour.pourWave(run.pour.top()));
       run.lastWave = run.world.stepCount;
     }));
   };
 
-  const DRAWN: Readonly<Record<View, (run: Run) => string>> = {
-    surface: (run) => `the jelly, ${fmt(run.meshes.reduce((n, m) => n + (m instanceof TetMesh && m.visible ? m.triangles : 0), 0))} triangles`,
-    particles: () => 'the particles (spheres of their radius)',
-    tets: (run) => `tet edges, ${fmt(run.pour.cubes.length * EDGES.length / 2)} lines`,
-    strain: () => `volume change of one tet at each surface particle: blue −${values.strain} %, grey 0, red +${values.strain} %`,
-  };
-  const lines = (run: Run): string => {
-    const { pour, world, shown, built } = run;
+  const pending = document.getElementById('pending')!;
+  let lastPending = '';
+  const lines = ({ pour, shown, built }: Run): string => {
     const waiting = pendingParams(built, values);
-    return [
-      `Cubes:        ${fmt(pour.cubes.length)} of ${fmt(pour.count)} poured (${fmt(pour.cubes.length * PARTICLES_PER_CUBE)} particles, ${fmt(pour.cubes.length * TETS_PER_CUBE)} tets)`,
-      `World:        ${(1 / world.dt).toFixed(0)} Hz, ${world.iterations} iterations, particle pair margin ${built.margin.toFixed(2)} of a radius`,
-      `Jelly:        E ${built.youngs.toFixed(0)} kPa, ν ${built.poisson.toFixed(2)}, ρ ${built.density.toFixed(0)} kg/m³, β ${built.damping.toFixed(1)} ms, μ ${built.friction.toFixed(2)}, radius ${(1e3 * built.radius * CELL).toFixed(1)} mm`,
-      ...(waiting.length ? [`Waiting:      ${waiting.map((p) => p.label).join(', ')}: Pour again applies ${waiting.length > 1 ? 'them' : 'it'}`] : []),
-      ...(facesHold(values.radius, values.margin) ? [] : ['Warning:      at this radius and margin two cubes\' particles rest closer than a face is wide: a particle can be pressed through a face']),
-      `Drawn:        ${DRAWN[view](run)}`,
-      `Frame time:   ${shown.frameMs.toFixed(1)} ms (${(shown.frameMs > 0 ? 1000 / shown.frameMs : 0).toFixed(0)} fps), drawing included`,
-      `Steps/s:      ${shown.stepsPerSecond.toFixed(0)} of ${(1 / world.dt).toFixed(0)}: simulation at ×${shown.speed.toFixed(2)} real time`,
-    ].join('\n');
+    const message = waiting.length ? 'Pour again to apply ' + waiting.map(p => settings[p.key as ParamKey][0]).join(', ') + '.'
+      : 'These settings apply when you pour again.';
+    if (lastPending !== message) {
+      pending.textContent = lastPending = message;
+      for (const s of sliders) s.row.classList.toggle('pending', waiting.includes(s.spec));
+    }
+    return `${pour.cubes.length} / ${pour.count} poured · ${shown.stepsPerSecond.toFixed(0)} steps/s · ${shown.speed.toFixed(2)}× speed`
+      + (facesHold(values.radius, values.margin) ? '' : ' · Particles may slip through gaps at these contact settings.');
   };
 
   let shownText = '';
@@ -489,7 +569,16 @@ try {
       if (run.world.error) throw run.world.error;
       if (materialMoved) applyMaterial(run);
       const before = run.world.stepCount;
-      run.world.update(Math.min(real, MAX_STEPS * run.world.dt));
+      const seconds = Math.min(real, MAX_FRAME);
+      drag.advance(seconds);
+      if (run.releaseAt === null) run.world.update(seconds);
+      else {
+        advanceTray(run.world, seconds, run.releaseAt, run.gravity);
+        if (run.world.stepCount >= run.releaseAt + 140) {
+          run.releaseAt = null;
+          shakeButton.disabled = false;
+        }
+      }
       run.window.steps += run.world.stepCount - before;
       run.window.frames++;
       nextWave(run);
@@ -511,6 +600,7 @@ try {
   const resize = () => {
     if (startup.stopped) return;
     camera.aspect = innerWidth / innerHeight;
+    frameTray(trayCamera);
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight);
   };

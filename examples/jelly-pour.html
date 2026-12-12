@@ -8,47 +8,54 @@
     <link rel="stylesheet" href="./example.css" />
     <link rel="stylesheet" href="./showcase.css" />
     <style>
-      .note details summary { cursor: pointer; font-weight: 600; margin: 8px 0 2px; }
-      .note .row .hint { flex: 1 1 100%; }
+      canvas { touch-action: none; cursor: grab; }
+      .note { width: 330px; box-sizing: border-box; padding: 15px 16px; background: #17191ff5; border-radius: 15px; font-size: 13px; }
+      header, .heading { display:flex; align-items:center; justify-content:space-between; }
+      .note h1 { margin:0; display:flex; align-items:center; gap:9px; font-size:19px; }
+      .note h2 { font-size:11px; text-transform:uppercase; letter-spacing:.12em; color:#ffc793; margin:0; }
+      .heading { border-top:1px solid #363940; padding-top:9px; margin:9px 0 5px; }
+      .note button { font:inherit; background:#292d36; color:#edf0f5; border:1px solid #444954; border-radius:7px; margin:0; }
+      .note button:hover:enabled { border-color:#ffbe80; }
+      .note .row { gap:4px; margin:6px 0; }
+      .note .row button { flex:1; padding:5px; white-space:nowrap; }
+      #presets button:first-child { flex:2; }
+      .note .row button[aria-pressed=true] { background:#514032; border-color:#ffbd87; color:#ffdbb9; }
+      .note #pour { background:#ffc18a; color:#24180f; font-weight:650; }
+      #reset { font-size:12px; padding:2px 7px; }
+      .note .param { display:grid; grid-template-columns:99px 1fr 82px; align-items:center; gap:5px; min-height:28px; margin:0; }
+      .note .param[hidden] { display:none; }
+      .note .param label { font-weight:450; cursor:help; }
+      .note .param input { width:100%; accent-color:#ffc18a; margin:0; cursor:ew-resize; }
+      .note .param output { font:12px var(--avbd-font-mono); color:#dfe4eb; }
+      .note .param.pending output { color:#ffbc79; }
+      #tooltip { position:fixed; z-index:3; color:#fff; background:#252934; border:1px solid #535866; border-radius:9px; padding:10px 12px; box-sizing:border-box; max-width:min(258px, 92vw); font-size:13px; box-shadow:0 5px 22px #0005; pointer-events:none; }
+      #status { color:#bac4d0; font-size:11px; margin-top:10px; }
+      .note .intro { color:#ccd1db; }
+      .note .caption { margin:3px 0 6px; }
+      @media(max-width:780px){ .note { max-height:36dvh; width:calc(100vw - 24px); max-width:none; padding:10px 12px; } }
     </style>
   </head>
   <body>
     <aside class="note">
-      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Jelly pour</h1>
-      <p>Soft cubes poured in waves into an open box, 64 to 512 of them (256 to start; <code>?cubes=</code> picks
-      the count). Each cube is 0.1 m of Stable Neo-Hookean tetrahedra, 3 × 3 × 3 cells (64 particles, 135 tets),
-      made with <code>World.addTets</code> and <code>collide: true</code>, so the cubes squash against each other and
-      the box instead of passing through. Each wave is placed just above the cubes already in the box, after reading
-      back where they are. Pour again starts over.</p>
-      <div class="row" id="presets" role="group" aria-label="Cube count"></div>
-      <div class="row"><button type="button" id="pour" disabled>Pour again</button></div>
+      <header><h1><img src="/favicon.svg" width="26" height="26" alt="">Jelly pour</h1><a href="./index.html">Demo gallery</a></header>
+      <p class="intro">Drag a jelly to lift it. Release to drop. Drag the background to orbit.</p>
+      <div class="heading"><h2>Batch size</h2></div>
+      <div class="row" id="presets" role="group" aria-label="Batch size"></div>
+      <div class="row"><button type="button" id="jiggle" disabled>Jiggle</button>
+        <button type="button" id="pour" disabled>Pour again</button></div>
+      <div class="heading"><h2>Jelly settings</h2><button type="button" id="reset" disabled>Defaults</button></div>
+      <div id="params"></div>
+      <div class="heading"><h2>Next pour</h2></div>
+      <p class="caption" id="pending">These settings apply when you pour again.</p>
+      <div id="next"></div>
+      <div class="heading"><h2>Inspect</h2></div>
       <div class="row" id="views" role="group" aria-label="View"></div>
-      <details open>
-        <summary>Jelly parameters</summary>
-        <div id="params"></div>
-        <div class="row"><button type="button" id="reset" disabled>Defaults</button></div>
-        <p class="caption">The sliders marked live change the cubes already poured at once (the first damping above 0
-        pauses for a shader compile); density, radius and margin are fixed when a cube or the World is made and
-        apply on Pour again, which rebuilds the World. Every setting off
-        its default is in the page's address, so the address shares it. Only the defaults are tested: the ranges are
-        what the sliders offer, and a stiff or light jelly may need more iterations.</p>
-      </details>
+      <div id="viewparams"></div>
+      <p class="caption" id="explain"></p>
       <div class="status" id="status" aria-live="off">Starting…</div>
-      <p class="caption">Each cube is drawn as its tets' boundary surface (<code>TetMesh</code>), placed from the
-      particles on the GPU and set out by the particle radius so that touching cubes are drawn touching; its normals
-      are recomputed from the particles every frame. The jelly look is cheap: a glossy material under an environment
-      made in code, a rim of light and alpha by view angle, one shadow map (<code>?shadows=0</code> leaves it out),
-      no refraction. The views (also <code>?debug=particles</code>, <code>tets</code> or <code>strain</code>) draw the
-      particles, every tet's edges, or the surface coloured by how far one tet at each surface particle is from its
-      rest volume, all from the solver's buffers with no readback. Contact is particle against particle, found once
-      a step: a cube must not cross more than about a particle radius (17 mm) a step, which is why waves are placed
-      close above the pile. Cubes spawned inside each other may stay interleaved. Measured headless on an M4 Max at
-      64 cubes released at once (<code>tests-gpu/tet-contact.gpu.test.ts</code>): none lost, no two cubes' particles
-      closer than 30.7 mm at rest, every cube within 2% of its volume. The cost at 256 cubes is not measured yet.
-      <strong>Not checked in a browser since the change of 2026-12-06</strong> (material, views, sliders): typecheck,
-      build and tests only; nobody has seen it.</p>
-      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/jelly-pour.ts">Source</a></p>
+      <p><a href="https://github.com/sbobyn/three-avbd/blob/main/examples/jelly-pour.ts">Source</a></p>
     </aside>
+    <div id="tooltip" role="tooltip" hidden></div>
     <script type="module" src="./jelly-pour.ts"></script>
   </body>
 </html>

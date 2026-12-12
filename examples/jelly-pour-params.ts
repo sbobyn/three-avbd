@@ -4,7 +4,7 @@
 // default is the scene's own (jelly-pour-scene.ts), and a control left at its default gives the scene no option at
 // all, so the page at its defaults builds exactly the scene the GPU tests run.
 
-import { JELLY, WORLD, type JellyOptions } from './jelly-pour-scene.ts';
+import { JELLY, WORLD, TRAY, TRAY_POISSON, type JellyOptions } from './jelly-pour-scene.ts';
 
 export interface ParamSpec {
   /** The URL parameter, and the control's id. */
@@ -54,6 +54,12 @@ export type ParamValues = Record<ParamKey, number>;
 
 export const DEFAULTS: Readonly<ParamValues> = Object.freeze(Object.fromEntries(PARAMS.map((p) => [p.key, p.default])) as ParamValues);
 
+const TRAY_DEFAULTS = Object.freeze({ ...DEFAULTS, poisson: TRAY_POISSON });
+
+export function batchDefaults(count: number): Readonly<ParamValues> {
+  return count === TRAY ? TRAY_DEFAULTS : DEFAULTS;
+}
+
 /** `raw` as that control's value: a finite number held to the control's range (not snapped to its step), else its default. */
 export function paramValue(spec: ParamSpec, raw: unknown): number {
   if (raw === null || raw === undefined || raw === '') return spec.default;
@@ -64,8 +70,9 @@ export function paramValue(spec: ParamSpec, raw: unknown): number {
 }
 
 /** Every control's value from a URL's query: a missing or unreadable one is its default. */
-export function parseParams(search: URLSearchParams): ParamValues {
-  return Object.fromEntries(PARAMS.map((p) => [p.key, paramValue(p, search.get(p.key))])) as ParamValues;
+export function parseParams(search: URLSearchParams, count = 0): ParamValues {
+  const defaults = batchDefaults(count);
+  return Object.fromEntries(PARAMS.map((p) => [p.key, paramValue({ ...p, default: defaults[p.key] }, search.get(p.key))])) as ParamValues;
 }
 
 /** The value as the page shows it and the URL carries it. */
@@ -74,9 +81,10 @@ export function formatParam(spec: ParamSpec, value: number): string {
 }
 
 /** Write `values` into a URL's query: a control at its default is left out (and removed if it was there). */
-export function writeParams(search: URLSearchParams, values: Readonly<ParamValues>): void {
+export function writeParams(search: URLSearchParams, values: Readonly<ParamValues>, count = 0): void {
+  const defaults = batchDefaults(count);
   for (const p of PARAMS) {
-    if (values[p.key] === p.default) search.delete(p.key);
+    if (values[p.key] === defaults[p.key]) search.delete(p.key);
     else search.set(p.key, String(Number(formatParam(p, values[p.key]))));
   }
 }
@@ -90,10 +98,10 @@ export function pendingParams(built: Readonly<ParamValues>, now: Readonly<ParamV
  * What the scene is given for `values`: JellyPour's options and worldOptions' overrides, each holding only what is
  * off its default, so the defaults give two empty objects (the scene the GPU tests run).
  */
-export function sceneOptions(values: Readonly<ParamValues>): { jelly: JellyOptions; world: { iterations?: number; particlePairMarginFraction?: number } } {
+export function sceneOptions(values: Readonly<ParamValues>, count = 0): { jelly: JellyOptions; world: { iterations?: number; particlePairMarginFraction?: number } } {
   const jelly: JellyOptions = {};
   if (values.youngs !== DEFAULTS.youngs) jelly.youngs = values.youngs * 1000;
-  if (values.poisson !== DEFAULTS.poisson) jelly.poisson = values.poisson;
+  if (values.poisson !== batchDefaults(count).poisson) jelly.poisson = values.poisson;
   if (values.density !== DEFAULTS.density) jelly.density = values.density;
   if (values.damping > 0) jelly.damping = values.damping / 1000;
   if (values.friction !== DEFAULTS.friction) jelly.friction = values.friction;

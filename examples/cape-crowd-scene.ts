@@ -8,6 +8,7 @@
 // figure's proxies. Crates and balls stand in the figures' path, so cloth, kinematic proxies and
 // rigid bodies share one solve. Public API only (three-avbd, not three-avbd/advanced).
 
+import { alignStudio, type CrowdFits } from './studio-contact.ts';
 import * as THREE from 'three/webgpu';
 import type { Body, ParticleSet, ProxySpec, SkeletonBinding, Vec3, World } from 'three-avbd';
 
@@ -320,7 +321,7 @@ export function capePairs(): { cloth: [number, number][]; bend: [number, number]
  * Build `count` figures, their capes, the props and the ground in `world` (made with
  * worldOptions(count)). Throws if the World runs out of room (it was made too small).
  */
-export function buildCrowd(world: World, count: number, gaitOrName: GaitName | Gait = 'walk'): CapeCrowd {
+export function buildCrowd(world: World, count: number, gaitOrName: GaitName | Gait = 'walk', fits?: CrowdFits): CapeCrowd {
   const layout = crowdLayout(count);
   const gait: Gait = typeof gaitOrName === 'string' ? GAITS[gaitOrName] : gaitOrName;
   const { half } = layout;
@@ -351,6 +352,8 @@ export function buildCrowd(world: World, count: number, gaitOrName: GaitName | G
       // Every other ring starts half a spacing round, so neighbours on adjacent rings do not line up
       const path: Path = { radius: ring.radius, angle: (2 * Math.PI * (n + 0.5 * (j % 2))) / ring.count, direction: ring.direction, phase: 2 * Math.PI * rand() };
       const { root, bones, skeleton } = makeSkeleton();
+      const fit = fits?.[k % 2];
+      if (fit) alignStudio(bones,fit);
       poseSkeleton(root, bones, path, gait, 0, START);
       // The cape where the rest-pose sheet lands under the root (the figure stands in the rest pose
       // at t = 0: START); the collar is pinned where it is now in the spine's, shoulders' and neck's frames
@@ -360,7 +363,7 @@ export function buildCrowd(world: World, count: number, gaitOrName: GaitName | G
         positions.set([point.x, point.y, point.z], 3 * i);
       }
       const cape = world.addParticles({ positions, mass: CAPE.mass, radius: CAPE.radius, friction: CAPE.friction });
-      const binding = world.bindSkeleton({ skeleton, proxies: PROXIES, friction: PROXY_FRICTION });
+      const binding = world.bindSkeleton({ skeleton, proxies: fit?.compact ?? PROXIES, friction: PROXY_FRICTION });
       if (!cape || !binding) throw new Error(`buildCrowd: the World has no room for figure ${k}`);
       world.addDistanceConstraints(cape, cloth, { stiffness: CAPE.stiffness });
       world.addDistanceConstraints(cape, bend, { stiffness: CAPE.bend });

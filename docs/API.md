@@ -1227,7 +1227,55 @@ Source base `34a8f78a1da40a69ed839bec09e44c32e6194490` plus the gallery topic ov
 
 `/examples/` renders [`src/gallery/catalog.ts`](../src/gallery/catalog.ts), plain data with no imports,
 through DOM-free [`filter.ts`](../src/gallery/filter.ts) and [`main.ts`](../src/gallery/main.ts). It
-never loads the solver, Three.js, Rapier or a GPU device; thumbnails are static SVG illustrations.
+never loads the solver, Three.js, Rapier or a GPU device. On the 2026-12-11 release candidate
+(base `45b7d1a2`), bare `/` forwards to this page before importing the viewer. Explicit
+`/index.html` and viewer query links load the playground. The gallery uses WebP captures. Highlights links to twelve
+live demos. All demos and Compare use the same catalog and share URL filters.
+The `libraryExample` flag preserves the public-import checks across topic changes.
+[Hair panel](../examples/hair-panel.ts) handles framing and queued style changes.
+In the 2026-12-11 review build, [Hair](../examples/hair.ts) loads the CC0 head once,
+uses the gallery scalp boundary for root shading and supplies the shared geometry to both
+solvers. The temple sweep is a render adjustment. Collision still uses a sphere and capsules.
+[Rope](../examples/rope.ts) picks against the last readback. Dragging drives the crate's
+velocity or a particle target. Pulley routes the rope over a low-friction fixed guide.
+The 2026-12-11 review uses a 2 m beam axis with 3.42 m of clear width.
+[Portrait fitting](../examples/hair-portrait.ts) reshapes the gallery head once at load.
+The visible hair follows that narrower contour in head space. Guide collisions retain the reference sphere.
+The public hair page uses [gesture curves](../examples/hair-scene.ts) for Shake and Nod.
+The [high and low ponytails](../examples/hair-tied.ts) fit a fixed crown to the skull and anchor
+the dynamic guides at a disc inside the elastic. Both solvers step the free tail. The strand shader
+adds volume at the tie and styles the waves. Show guides displays the underlying simulation.
+In the December 11 portrait pass, Shake and Nod accentuate the captured head angle by 14%
+before the transition blend. Drag release is underdamped. The sweater and sleeves close independently
+at the waist. Crop and Shoulder keep wider ribbons through the ends without adding simulated guides.
+The gallery renderer follows a single guide across divergent locks and fits drawn strands around
+the cheeks, neck and sweater. Eight added neck rings blend toward the stationary collar on the CC0
+upper-body mesh. Both simulation paths keep the neck capsule aligned to the chest during a nod.
+In the local gallery (2026-12-11), the strand kernel runs neighbour repulsion (hair-volume.ts) and optional Grab, Comb or Wind impulses (hair-tools.ts → hair-brush.ts) before integration on the same GPU buffers. Grab selects the front layer of free guide particles once per stroke. Fixed root neighbours approximate volume and can miss crossing locks. Library rods and evaluation runs omit both passes.
+
+The gallery strand kernel uses 0.06 contact friction on Crop and Shoulder to reduce sticking after turns, and 0.16 on the other styles. The evaluation retains its 0.5 default.
+The [jelly tray](../examples/jelly-pour-scene.ts) uses 240 Hz, Poisson ratio 0.46 and
+a rigid contact margin of 2% of particle radius. Larger pours retain 120 Hz.
+The 2D renderer gives thin cards a two-pixel minimum on screen only. Solver dimensions stay unchanged.
+The five humanoid examples load [Blender Studio GLBs](../public/mannequins/) through
+[studio-skin](../examples/studio-skin.ts). [Studio contact](../examples/studio-contact.ts) estimates limb
+sections from the weighted vertices. The runway uses the same posed skeleton for
+[direct skinning](../examples/runway-skin.ts) and 44 collision shapes. [Pattern clearance](../examples/posed-capsules.ts)
+runs before cloth creation. The procedural walk drives the public runway. The 2026-12-11 local
+review uses a matte mannequin lofted from reference proportions. The
+[linen shirt](../examples/runway-tailoring.ts) uses this skeleton for its collar, sleeves,
+placket and buttons. The linen trousers and silk dress use the existing one-layer
+cloth solver. Shirt-to-trousers contact is not simulated. The two walking crowds retain 11 shapes per figure and instanced
+body-buffer skinning. Ragdolls retain their existing physical shapes.
+[Jelly moulds](../examples/jelly-mould.ts) map visual vertices to eight particle slots each.
+[Surface rendering](../examples/jelly-surface.ts) reads those positions on the GPU. Contacts still use the cube lattice.
+In the December 11 review build, batches above 64 retain the moulds with fewer facets and alpha blending.
+The old `skin=classic` switch is retired. Volume inspection shows the underlying tet surface.
+[Picking](../examples/jelly-pick.ts) reads once per press and intersects the deformed surface in Jelly view
+(or approximate bounds in diagnostic views). Eight nearby particles follow one damped target via finite
+stiffness attachments until release. Drawing and dragging require no per-frame pose readback.
+The [offline exporter](../tools/studio-mannequins.py) creates the three levels of detail.
+The procedural model remains a fallback. These changes are confined to examples and their scene settings. The library interface is unchanged.
 Scene links use only existing `?scene=` handling (3D `/`, `/2d.html`, `/compare-side.html`).
 [`tests/gallery.test.ts`](../tests/gallery.test.ts) reads the real registries, menu and Vite inputs,
 so a new listed scene, comparison case or page without a gallery entry fails CPU tests.

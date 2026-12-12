@@ -164,13 +164,22 @@ function resize(): void {
 }
 /** Frame the dynamic bodies and the ground point under them; kept across resets of one scene. */
 function fit(scene: Scene): void {
-  const box = new THREE.Box3().expandByPoint(new THREE.Vector3(scene.bodies[0].position[0], scene.bodies[0].position[1], scene.groundTop));
+  // Spin and impact fixtures have no gravity. Their floor can be 100 m from a 1 m subject.
+  // Suspended chains are also constrained high above the ground.
+  const box = new THREE.Box3();
+  if (scene.gravity !== 0 && !scene.name.startsWith('chain-')) {
+    box.expandByPoint(new THREE.Vector3(scene.bodies[0].position[0], scene.bodies[0].position[1], scene.groundTop));
+  }
   for (const b of scene.bodies.slice(1)) box.expandByPoint(new THREE.Vector3(...b.position as [number, number, number]));
-  const center = box.getCenter(new THREE.Vector3()), radius = Math.max(4, box.getSize(new THREE.Vector3()).length() / 2 + 2);
-  const direction = new THREE.Vector3(0.45, -0.8, 0.5).normalize();
+  const center = box.getCenter(new THREE.Vector3());
+  const massRatio = /^impact-\d+$/.test(scene.name);
+  // See the 4 m radius sphere side-on so it cannot hide the brick along its travel axis.
+  const radius = massRatio ? 9 : scene.name === 'spin' ? 1.8
+    : Math.max(4, box.getSize(new THREE.Vector3()).length() / 2 + 2);
+  const direction = (massRatio ? new THREE.Vector3(1, 0, .28) : new THREE.Vector3(.45, -.8, .5)).normalize();
   for (const s of sides) {
     s.controls.target.copy(center);
-    s.camera.position.copy(center).addScaledVector(direction, radius / Math.tan(THREE.MathUtils.degToRad(25)) * 0.9);
+    s.camera.position.copy(center).addScaledVector(direction, radius / Math.tan(THREE.MathUtils.degToRad(25)) * (scene.name.startsWith('chain-') ? 1.2 : 0.9));
     s.camera.far = Math.max(2000, radius * 20);
     s.camera.updateProjectionMatrix();
     s.controls.update();

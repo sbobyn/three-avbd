@@ -3,12 +3,14 @@
 // draws it and handles the controls. The cloth is a ClothMesh and the ragdolls, rim and floor BodyMeshes (drawn from
 // the solver's buffers, nothing read back). A count button and Drop again rebuild the World (the old one and its
 // meshes are destroyed first). Not yet checked in a browser: its scene runs headless in
-// tests-gpu/ragdoll-cloth.gpu.test.ts and scripts/ragdoll-cloth.ts.
+// tests-gpu/ragdoll-cloth.gpu.test.ts and scripts/ragdoll-cloth.ts. The CC0 studio skin follows the collision proxies, which can also be drawn directly.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, ClothMesh, recommendedLimits, World } from 'three-avbd';
 import { buildRagdollCloth, COUNTS, type RagdollCloth, START, worldOptions } from './ragdoll-cloth-scene.ts';
+import { addBodyToggle, HumanoidMeshes, loadBodyModels } from './smpl-bodies.ts';
+import { capsuleRagdollRig } from './smpl-retarget.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -26,6 +28,9 @@ interface Run {
   scene: RagdollCloth;
   meshes: THREE.Mesh[];
   materials: THREE.Material[];
+  /** The ragdolls as capsules and spheres, and as body meshes (null without the local files). */
+  capsules: THREE.Mesh[];
+  bodies: HumanoidMeshes | null;
   window: { start: number; frames: number; steps: number; cpu: number };
   shown: { frameMs: number; stepsPerSecond: number; speed: number; cpuMs: number };
 }
@@ -51,6 +56,15 @@ try {
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
   sun.position.set(0.5, 1, 0.4);
   scene.add(sun);
+  // Body meshes where the local files are served (null elsewhere: capsules only, no toggle)
+  const models = await loadBodyModels('crowd');
+  const rig = capsuleRagdollRig();
+  let drawMeshes = models !== null;
+  const showBodies = (run: Run | null) => {
+    if (!run?.bodies) return;
+    run.bodies.visible = drawMeshes;
+    for (const m of run.capsules) m.visible = !drawMeshes;
+  };
 
   /** The one world on show (null while rebuilding); released before the renderer at shutdown. */
   const holder = startup.own({ run: null as Run | null }, h => { if (h.run) teardown(h.run); h.run = null; });
@@ -88,9 +102,15 @@ try {
     const walls = new BodyMesh(world, { bodies: setup.walls, material: material({ color: 0x8a5a3b, roughness: 0.7, transparent: true, opacity: 0.35 }) });
     const floor = new BodyMesh(world, { bodies: [setup.floor], material: material({ color: 0xb9ada0, roughness: 1 }) });
     const meshes: THREE.Mesh[] = [floor, walls, cloth, limbMesh, headMesh];
+    const bodies = models ? new HumanoidMeshes(world, models, rig, setup.ragdolls.map((d) => d.bodies)) : null;
+    if (bodies) {
+      meshes.push(...bodies.meshes);
+      materials.push(...bodies.materials);
+    }
     scene.add(...meshes);
-    holder.run = { world, scene: setup, meshes, materials,
+    holder.run = { world, scene: setup, meshes, materials, capsules: [limbMesh, headMesh], bodies,
       window: { start: performance.now(), frames: 0, steps: 0, cpu: 0 }, shown: { frameMs: 0, stepsPerSecond: 0, speed: 0, cpuMs: 0 } };
+    showBodies(holder.run);
   }
 
   // One rebuild at a time: a request made while one runs replaces the waiting one
@@ -126,6 +146,7 @@ try {
   };
   dropButton.addEventListener('click', () => request(current));
   dropButton.disabled = false;
+  if (models) addBodyToggle(status, drawMeshes, (on) => { drawMeshes = on; showBodies(holder.run); });
   request(START);
 
   const lines = (run: Run): string => {
@@ -135,9 +156,12 @@ try {
       `Frame time:   ${shown.frameMs.toFixed(1)} ms (${(shown.frameMs > 0 ? 1000 / shown.frameMs : 0).toFixed(0)} fps), drawing included`,
       `Steps/s:      ${shown.stepsPerSecond.toFixed(0)} of ${(1 / world.dt).toFixed(0)}: simulation at ×${shown.speed.toFixed(2)} real time`,
       `update() CPU: ${shown.cpuMs.toFixed(2)} ms (encode and submit)`,
+      ...(run.bodies ? [`Drawn as:     ${drawMeshes ? `body meshes (${run.bodies.detail}, ${run.bodies.trianglesPerFigure.map(fmt).join(' / ')} triangles)` : 'capsules'}, ${fmt(lastDraws)} draws last frame`] : []),
     ].join('\n');
   };
 
+  /** Draw calls of the last frame (the renderer's count resets at each frame's start). */
+  let lastDraws = 0;
   let shownText = '';
   let previous: number | null = null; // seconds between frames, from the timestamp the loop passes
   await startup.animate(renderer, (now) => {
@@ -165,6 +189,7 @@ try {
     }
     controls.update();
     renderer.render(scene, camera);
+    lastDraws = renderer.info.render.drawCalls;
   });
 
   const resize = () => {

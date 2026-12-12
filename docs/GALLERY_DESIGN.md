@@ -5,6 +5,41 @@ Prepared 2026-11-09 on branch `feat/ste-3288-demo-gallery-20261109`, base
 **Status: implemented source candidate, lead-reviewed; not Steven-approved.** Routine spacing and copy
 can change without another design round; structural changes should come back here.
 
+## Local review revision, 2026-12-11
+
+On the combined review checkout at `4f6f8f82`, the front page opens the gallery.
+Highlights offers twelve live scenes. All demos (`?view=all`) includes 57 entries, and
+Compare (`?group=rapier`) narrows them to four comparison entries. Search spans the
+entire catalog from every view. Filters start collapsed on small screens.
+The staircase is the current ragdoll example. Tablecloth pull still misses its fast pull.
+The copyable examples keep a separate `libraryExample` flag so changing a topic
+does not remove coverage from the package import test.
+ Every listed playable card uses a 720 × 405
+WebP cropped from its own running page. Pose playback shows a generated motion fixture,
+not a simulation recording. Jelly pour shows the four-piece tasting tray. The unlisted tablecloth
+stays unlisted. Tools without a scene are text cards. The original SVGs remain design sources.
+The November Paper reference and historical notes below predate this revision.
+
+The default bodies are skinned Blender Studio mannequins. The runway loads one
+30k-triangle body. Switch with the Female and Male links (reloads). Cape and garment
+crowds have 9.5k bodies up to 40 figures and 3k above that. Ragdolls load only the 3k
+models. Each vertex has at most four of the eleven body transforms. The body toggle
+shows the collision proxies. `?body=proxy` selects the old procedural fallback.
+The studio runway draws the complete skin. The public page uses the procedural walk. The GPU contact test accepts a local
+`AVBD_RUNWAY_MOTION` path and `AVBD_CHECK_WARDROBE=1` for the full set.
+The studio runway starts in a bias-draped silk dress or linen-style trousers with
+a short-sleeve button shirt. The shirt is skinned and follows the rig. Only the
+trousers consume simulated cloth particles in that look. The materials are art-directed.
+Pause and enable the wireframe to compare
+44 collision shapes with the mannequin. The sleeve and waist attachments help the cloth
+follow the gait. Contact is approximate, especially near moving joints and hems.
+
+To rebuild, extract human_base_meshes_bundle.blend from Blender Studio Human Base Meshes
+1.4.1 (see [notices](../THIRD_PARTY_NOTICES.md)). In Blender 5.3 background mode run
+`blender -b --factory-startup --disable-autoexec --python-exit-code 1 --python tools/studio-mannequins.py -- /path/to/bundle.blend /new/output`.
+Keep the editable Mannequins.blend outside the web root. Only the six GLBs go into
+`public/mannequins/`.
+
 ## Paper
 
 The Opus authoring session could not discover Paper tools; its original local design was

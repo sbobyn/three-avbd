@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rope and crate · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+    <style>
+      .note { width: 304px; box-sizing: border-box; background: #10141bea; border-radius: 14px; }
+      .note button { flex: auto; border: 1px solid #454f5d; background: #282f39; border-radius: 7px; min-height: 34px; }
+      .note button:hover { border-color: #ffbb69; }
+      #toss { background: #ffbd75; color: #25190b; font-weight: 600; }
+      summary { cursor: pointer; color: #bbcbdd; }
+      .note .status { margin: 8px 0; }
+      canvas { touch-action: none; }
+      @media(max-width: 720px) { .note { max-height: 36dvh; width: calc(100vw - 24px); } }
+    </style>
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Rope and crate</h1>
+      <p id="hint">Drag the crate and flick to throw. Grab any part of the rope or pull its red end.</p>
+      <div class="row"><button id="free" aria-pressed="true">Playground</button><button id="hoist" aria-pressed="false">Pulley</button></div>
+      <div class="row"><button id="toss" disabled>Toss crate</button><button id="reset" disabled>Reset (R)</button>
+        <button id="pause" disabled>Pause (P)</button></div>
+      <details><summary>Rope settings &amp; physics</summary>
+      <div class="row" id="segments" role="group" aria-label="Rope segments"><label>Segments</label></div>
+      <div class="row" id="ratios" role="group" aria-label="Crate mass over rope mass"><label>Crate mass</label></div>
+      <div class="row"><label for="self">Self-contact (the rope piles on itself)</label><input type="checkbox" id="self" disabled /></div>
+      <p class="caption" id="caption"></p>
+      <a href="https://graphics.cs.utah.edu/research/projects/avbd/">AVBD · SIGGRAPH 2025</a>
+      </details>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/rope.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./rope.ts"></script>
+  </body>
+</html>

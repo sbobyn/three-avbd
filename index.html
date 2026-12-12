@@ -132,6 +132,12 @@
     <div id="hud" class="panel"></div>
     <div id="notice" class="panel notice" role="status" hidden></div>
     <div id="keys" class="panel"><kbd>Space</kbd> fire a cannonball &nbsp;·&nbsp; drag a block to pull it</div>
-    <script type="module" src="/src/app3d/main.ts"></script>
+    <script type="module">
+      // Keep /index.html and existing viewer links intact. Skip GPU calibration on gallery visits.
+      const params = new URLSearchParams(location.search);
+      const viewer = ['scene', 'backend', 'paused', 'shadows', 'ao', 'clashFallback'].some(key => params.has(key));
+      if (location.pathname === '/' && !viewer) location.replace('/examples/' + location.search + location.hash);
+      else await import('/src/app3d/main.ts');
+    </script>
   </body>
 </html>
