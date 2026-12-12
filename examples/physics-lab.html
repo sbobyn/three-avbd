@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mesh physics lab · three-avbd</title>
+  <link rel="stylesheet" href="./example.css">
+  <style>
+    .note { box-sizing:border-box; width:340px; padding:18px; }
+    .note h1 { margin-top:12px; font-size:21px }
+    .note p { color:#c6cdd7; margin:10px 0 }
+    .note button,.note select { background:#28323e; border:1px solid #495464; border-radius:6px; padding:7px 10px; font:inherit }
+    .note button:first-child { background:#ffd49e; color:#242220 }
+    .note input { max-width:100% }
+    #parts { max-height:25vh; overflow:auto }
+    #parts label { display:flex; align-items:center; gap:6px; justify-content:space-between; margin:6px 0; overflow-wrap:anywhere }
+    #status { margin-top:12px }
+    @media(max-width:680px){.note { top:auto; bottom:8px; max-height:40dvh; width:calc(100vw - 24px) }}
+  </style>
+</head>
+<body>
+  <aside class="note">
+    <a href="./">Demo gallery</a> &nbsp; / &nbsp; <a id="switch" href="?mode=mesh">Try your own mesh</a>
+    <h1 id="title">Towel fold</h1>
+    <section id="fold">
+      <p>Two kinematic arms lift the front edge. Six temporary pins hold the grips and rear corners, then release together. The arms are visual guides. They don’t squeeze the fabric.</p>
+      <label><input id="wire" type="checkbox"> Show simulation triangles</label>
+    </section>
+    <section id="mesh" hidden>
+      <p>Choose how each part moves, then drop the assembly. Parts move independently. Overlapping shapes may push apart.</p>
+      <input type="file" id="file" accept=".glb" aria-label="Local GLB">
+      <p>Local geometry only · uncompressed GLB up to 16 MiB. No skins, textures or animation. Scaled to a 1.5 m diagonal. Soft mode takes closed convex cages up to 512 triangles. Contacts sample vertices, so coarse cages can clip.</p>
+      <div id="parts"></div>
+    </section>
+    <div><button id="play" disabled>Fold towel</button> <button id="restart" disabled>Reset</button></div>
+    <div class="status" id="status" role="status">Starting WebGPU…</div>
+    <p>Drag to orbit · Scroll to zoom</p>
+  </aside>
+  <script type="module" src="./physics-lab.ts"></script>
+</body>
+</html>

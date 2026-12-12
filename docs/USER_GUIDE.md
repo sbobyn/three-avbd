@@ -618,3 +618,40 @@ changing loads, timestep, iterations, collisions or adding constraints is a new 
 The app loop's capped delta/catch-up can drop time (`world.droppedTime`); use direct `step()` for a
 fixed count offline. This study does not use `world.save()`; no resumable or reproducible bake is implied here.
 See [API limits and metadata migration](API.md#world-point-ball-joints-current-source-2026-11-11-utc).
+
+### Mesh physics lab
+
+With the dev server running, open [Mesh physics lab](http://localhost:5317/examples/physics-lab.html?mode=mesh).
+Start with the sample block and sheet. Change the block from **box** to **soft** and
+press **Drop parts**. Use **Reset** to rebuild the starting arrangement. Drag to orbit.
+
+For a local model, use a trusted uncompressed GLB 2.0 with one embedded buffer,
+positive transforms and triangle geometry. The example strips textures, materials,
+cameras and animation. It refuses skins, morph targets and external geometry. It
+scales the whole arrangement to a 1.5 m diagonal and preserves relative transforms.
+Each primitive becomes a separate part, including material splits. Merge material
+groups in the source if the object should move as one body. Separate overlapping
+parts before export. The lab never uploads the file.
+
+- Choose **box**, **sphere**, **capsule** or **hull** for a dynamic rigid part.
+  Capsules and hulls cannot share one World. **static** keeps a fixed triangle mesh.
+- **cloth** makes a free sheet. **soft** needs a closed convex cage of at most
+  512 triangles. **skip** leaves a part out. The budget is 16 MiB, 32 parts,
+  100,000 vertices and triangles, and 8,192 combined particle slots before welding.
+- To carry assignments from Blender, add a string custom property named `avbdMode`
+  to each mesh object, using one lowercase choice above. Include custom properties
+  when exporting GLB. The lab reads the corresponding glTF node extras. Missing
+  values default to box. This interchange has been checked with synthetic GLBs.
+  A Blender round trip is still pending. The properties are example-local.
+
+In [Towel fold](http://localhost:5317/examples/physics-lab.html), press **Fold towel**.
+The arms follow a prescribed path with two-link inverse kinematics. Four particles
+follow the grippers and two are clamped at the far edge. All release after three
+seconds. The final measurement compares 25 paired edge points after one more second
+and counts edge-through-triangle crossings. It cannot detect every intervening
+crossing. The hands have no physical gripping force. The detailed surface switches
+to coarse geometry past 6 m and returns inside 5 m. Only drawing changes.
+**Show simulation triangles** shows the 625-particle simulation mesh at any distance.
+
+See [mesh physics authoring](API.md#mesh-physics-authoring-ste-3790-2026-12-12)
+for the separate character, volume and cloth APIs.

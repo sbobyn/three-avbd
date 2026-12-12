@@ -60,6 +60,7 @@ export default defineConfig({
         exampleCompounds: 'examples/compounds.html',
         exampleKinematicMeshes: 'examples/kinematic-meshes.html',
         exampleCookedProps: 'examples/cooked-props.html',
+        examplePhysicsLab: 'examples/physics-lab.html',
         exampleFlagField: 'examples/flag-field.html',
         exampleRopeField: 'examples/rope-field.html',
         exampleRope: 'examples/rope.html',
