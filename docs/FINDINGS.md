@@ -2,6 +2,29 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-12 — First crossing versus later penetration (STE-3760)
+
+Run `node --experimental-transform-types scripts/deep-arrivals.ts arrivals`. One seeded
+2,000-box pour per configuration, four seconds at each rate, sampled every step on M4 Max
+Metal, Node 25.2.1, solver at `da5e5bc7`. All runs had zero held and overflow steps.
+The floor test uses the existing centre footprint and y cutoff. "First" means the first
+sampled corner below the top plane for that body. An escape is a sampled centre below
+the underside within that observation region. Neither measure detects an unsampled crossing.
+
+| Hz | CCD | Bodies deeper than 25 cm | Of those, deep at first crossing | Escaped | Worst sampled depth |
+|---|---|---:|---:|---:|---:|
+| 30 | off | 39 | 12 | 1 | 203.6 cm (escaped) |
+| 30 | on | 0 | 0 | 0 | 11.8 cm |
+| 60 | off | 1 | 0 | 0 | 25.4 cm |
+| 60 | on | 0 | 0 | 0 | 8.0 cm |
+| 120 | on | 0 | 0 | 0 | 9.3 cm |
+
+At 30 Hz with CCD, slot 180 first crossed at step 63 and peaked at 67. On the last
+step the centre descended 5.59 mm and the change in vertical support added 5.31 mm.
+The corner was already 107.15 mm deep. Investigate continuing contact under load alongside
+initial impact. Changing the timestep changes the pile, so these runs do not establish
+a monotone accuracy benefit or an optimal rate.
+
 ## 2026-12-12 — Flag stability, dense arrivals and CCD sphere rebounds
 
 Headless Dawn, Apple M4 Max, Metal, Node 25.2.1. Source `d07aefd0` and the stabilization

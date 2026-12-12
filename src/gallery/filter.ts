@@ -22,6 +22,7 @@ export function normalize(text: string): string {
 /** Everything a search can match for an entry: its words, labels, and every named scene it contains. */
 export function searchText(e: Entry): string {
   return normalize([
+    FEATURED.find(f => f.id === e.id)?.why ?? '', GROUPS.find(g => g.id === e.group)?.title ?? '',
     e.title, FEATURED.find(f => f.id === e.id)?.title ?? '', e.description, e.libraryExample ? 'library example' : '', KIND_LABELS[e.kind], REQUIREMENT_LABELS[e.requires], e.dimension ?? '',
     ...e.engines.map(x => ENGINE_LABELS[x]), e.experimental ? 'experimental' : '', e.command ?? '', e.source ?? '',
     ...(e.items ?? []).flatMap(i => [i.label, ...(i.covers ?? [])]), ...(e.links ?? []).map(l => l.label),
@@ -51,9 +52,15 @@ export function matchedItems(e: Entry, query: string): Set<string> {
   const words = normalize(query).split(' ').filter(Boolean);
   const hit = new Set<string>();
   if (!words.length) return hit;
-  for (const i of e.items ?? []) {
+  // A qualifier like "Rapier" can match the card, while "110k" matches
+  // just one scene. Only require words which actually occur in the scene list.
+  const items = e.items ?? [];
+  const list = ' ' + normalize(items.flatMap(i => [i.label, ...(i.covers ?? [])]).join(' '));
+  const terms = words.filter(w => list.includes(' ' + w));
+  if (!terms.length || !matchesQuery(e, query)) return hit;
+  for (const i of items) {
     const hay = ` ${normalize([i.label, ...(i.covers ?? [])].join(' '))}`;
-    if (words.every(w => hay.includes(` ${w}`))) hit.add(i.label);
+    if (terms.every(w => hay.includes(` ${w}`))) hit.add(i.label);
   }
   return hit;
 }

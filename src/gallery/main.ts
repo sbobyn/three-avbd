@@ -68,9 +68,9 @@ function card(e: Entry) {
   }
   if (e.limits) body.append(el('details', { class: 'limits' }, el('summary', {}, 'Limits'), el('p', {}, e.limits)));
   const foot = el('p', { class: 'foot' });
-  if (e.href && !e.pair) foot.append(el('a', { class: 'open', href: e.href }, 'Open', el('span', { 'aria-hidden': 'true' }, ' →')));
+  if (e.href && !e.pair) foot.append(el('a', { class: 'open', href: e.href, 'aria-label': 'Open ' + e.title }, 'Open', el('span', { 'aria-hidden': 'true' }, ' →')));
   for (const l of e.links ?? []) foot.append(el('a', l.note ? { href: l.href, title: l.note } : { href: l.href }, l.label));
-  if (e.source) foot.append(el('a', { class: 'muted', href: sourceUrl(e.source) }, 'Source'));
+  if (e.source) foot.append(el('a', { class: 'muted', href: sourceUrl(e.source), 'aria-label': 'Source for ' + e.title }, 'Source'));
   body.append(foot);
   return el('article', { class: 'card', 'aria-labelledby': `t-${e.id}`, id: e.id }, thumb(e, 'card'), body);
 }
@@ -177,9 +177,13 @@ function render() {
 
 buildToolbar();
 search.addEventListener('input', () => {
-  const pinned = toolbar.getBoundingClientRect().top <= 0;
+  const pinned = getComputedStyle(toolbar).position === 'sticky' && toolbar.getBoundingClientRect().top <= 0;
   update(searchFilters(filters, search.value, fromCompare));
-  if (pinned) toolbar.scrollIntoView();
+  if (pinned) {
+    // A sticky element already appears at the top even when the user is many
+    // rows down. Scroll to the results themselves, respecting their top margin.
+    document.getElementById('results')!.scrollIntoView();
+  }
 });
 search.addEventListener('keydown', e => { if (!e.isComposing && e.key === 'Escape' && search.value) { e.preventDefault(); update({ query: '' }); } });
 clear.addEventListener('click', () => { update(NO_FILTERS); search.focus(); });

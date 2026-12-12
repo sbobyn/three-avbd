@@ -13,6 +13,17 @@ The second produces `three-avbd-0.5.0-rc.1.tgz` locally and skips lifecycle scri
 Keep the archive's SHA-256 with the commit you tested. The version alone cannot distinguish
 local builds. See [Fresh Three.js consumer](SETUP.md#fresh-threejs-consumer) for an example.
 
+### Local integration check, December 12
+
+The local pack from `da5e5bc7` had SHA-256
+`b1fd7ee782d82e759266e5d146cddf8342d80e26770dcbf3d25b4a457e22a18e`.
+All six entry points imported and typechecked in an isolated consumer using existing dependencies.
+The standalone example built, and a moving parent drove strands for 120 steps on Apple Metal.
+Three Destruction `8b944f88` typechecked against the extracted declarations and passed 216 tests
+across 31 consumer files with GPU tests enabled. Its peer range accepts this exact RC and excludes
+stable 0.5.0. Coordinate that change and retest the final archive before a stable release.
+A registry install and browser validation remain outstanding.
+
 ## What's new
 
 - **Rods and hair.** Use [`world.addRods`](API.md#cosserat-rods-2026-12-08-ste-3657) for
@@ -107,7 +118,7 @@ quality target.
 Open the site root for twelve highlights. Try grabbing a rope or throwing the crate,
 dragging a jelly mould, knocking down a pre-cut marble block, or switching between
 cloth and collision proxies on the runway. Hair includes six styles and brush tools.
-All demos exposes the searchable catalog, and Compare opens the Rapier comparisons.
+The All demos tab exposes the searchable catalog, and Compare opens the Rapier comparisons.
 Existing 3D links with a scene parameter still open that scene. Use `/index.html` for the playground.
 
 - **Start a project.** The [standalone example](SETUP.md#fresh-threejs-consumer) uses the

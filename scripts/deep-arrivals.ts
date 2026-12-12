@@ -77,12 +77,12 @@
 //     (alpha 0.9, 0.5, deepContacts) changes either count little, the deepest being reached before it acts (right);
 //     alpha 0.5 may keep the pile from sleeping by step 1,200 (wrong).
 //
-//   node --experimental-transform-types --no-warnings scripts/deep-arrivals.ts [trace,variants,low,cost,switch,first-contact]
+//   node --experimental-transform-types --no-warnings scripts/deep-arrivals.ts [arrivals,trace,variants,low,cost,switch,first-contact]
 //     [variant names, or first-contact row prefixes]
-import { B_POS, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
+import { B_ANGVEL, B_POS, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import type { GpuCounters3D, GpuSolver3D, StepProfile } from '../src/avbd3d/gpu/solver.ts';
 import { type Body, World, type WorldOptions } from '../src/lib/index.ts';
-import { boxSpecs, HALF_FLOOR, lowest, N, SPACING } from '../tests/helpers/deep-arrivals.ts';
+import { cornerMotion, boxSpecs, HALF_FLOOR, lowest, N, SPACING } from '../tests/helpers/deep-arrivals.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
 if (!device) {
@@ -177,6 +177,55 @@ const counts = (deepest: Map<number, number>) => {
   const deep = [...deepest].filter(([, d]) => d > 0.25).sort((a, c) => c[1] - a[1]);
   return `boxes ever > 0.25 m deep: ${deep.length} (${deep.slice(0, 6).map(([i, d]) => `#${i} ${f(d)}`).join(', ') || '-'}); > 0.10 m: ${[...deepest].filter(([, d]) => d > 0.1).length}; deepest ${f(Math.max(0, ...deepest.values()))}`;
 };
+
+// Opt-in, continuous per-step observations for the first four seconds. Separate
+// a first crossing from a later push-through without inferring solver causes.
+if (parts.includes('arrivals')) {
+  for (const [name, options, k] of [['none', {}, 1], ['ccd', { ccd: true }, 1], ['60Hz', { dt: 1 / 60 }, 2], ['60Hz+ccd', { dt: 1 / 60, ccd: true }, 2], ['120Hz+ccd', { dt: 1 / 120, ccd: true }, 4]] as const) {
+    const { world, boxes } = await pour(options);
+    try {
+      const slots = boxes.map(b => b.index);
+      const first = new Map<number, number>();
+      const deep = new Map<number, number>();
+      const escaped = new Map<number, number>();
+      function sample(before: Float32Array, after: Float32Array, slot: number, step: number) {
+        const o = slot * BODY_FLOATS;
+        return { slot, step, ...cornerMotion(before, after, slot), vy: before[o + B_VEL + 1],
+          omega: Math.hypot(...before.subarray(o + B_ANGVEL, o + B_ANGVEL + 3)) };
+      }
+      const peaks = new Map<number, ReturnType<typeof sample>>();
+      // All authored starting boxes clear the floor. Capture the first simulated
+      // state before comparing subsequent steps, and verify that premise.
+      world.step();
+      let before = await world.solver.readBodies();
+      if (slots.some(i => !(lowest(before, i) > 0))) throw new Error('Unexpected contact on step 1');
+      for (let step = 2; step <= 120 * k; step++) {
+        world.step();
+        if (step % (10 * k) === 0) await world.readSleep();
+        const after = await world.solver.readBodies();
+        for (const i of slots) {
+          const y = after[i * BODY_FLOATS + B_POS + 1];
+          const depth = -lowest(after, i);
+          if (!Number.isFinite(depth)) throw new Error('Non-finite pose at step ' + step);
+          if (!overFloor(after, i) || depth <= 0) continue;
+          if (!first.has(i)) first.set(i, step);
+          if (depth > .25 && !deep.has(i)) deep.set(i, step);
+          if (y < -1 && !escaped.has(i)) escaped.set(i, step);
+          if (depth > (peaks.get(i)?.depth ?? 0)) peaks.set(i, sample(before, after, i, step));
+        }
+        before = after;
+      }
+      const rows = [...peaks.values()].sort((a, b) => b.depth - a.depth);
+      const { heldSteps, overflowSteps } = await world.readContactStorage();
+      console.log(JSON.stringify({ name, heldSteps, overflowSteps, deep: deep.size, escaped: escaped.size,
+        deepOnFirst: [...deep].filter(([i, step]) => first.get(i) === step).length,
+        rows: rows.filter((r, i) => i === 0 || deep.has(r.slot) || escaped.has(r.slot)).map(r =>
+          ({ ...r, first: first.get(r.slot), firstDeep: deep.get(r.slot), escaped: escaped.get(r.slot) })) }));
+    } finally {
+      world.destroy();
+    }
+  }
+}
 
 if (parts.includes('variants')) {
   const probe = await pour({});
