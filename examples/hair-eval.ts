@@ -16,11 +16,14 @@
 // sample, weighted as the script's draw() weights them. Each mesh is made the first time it is shown (2026-12-10: every
 // build made all three, 0.4–1.0 s of weighting and 32 MB of attributes an arm for A, for a view that is off by default).
 //
-// Encoding (2026-12-10, scripts/hair-viewer-probe.ts cost, M4 Max, headless Dawn). The page's Worlds turn on four
-// library opt-ins, VIEWER_WORLD below: a B small step encoded 575 dispatches, 515 of them indirect (8 µs each on the
-// host) and 371 of them empty, 4.8 ms of host time a step; now 229 and 5, 0.47 ms. The three dispatch options leave the
-// positions at step 1,200 the same to the bit (both arms, both sizes); colour compaction does too except for B large,
-// which it colours differently. `?encode=default` builds the Worlds as the scored script does, to compare.
+// Encoding (2026-12-10, scripts/hair-viewer-probe.ts cost, M4 Max, headless Dawn). The page's Worlds turn on library
+// opt-ins, ENCODINGS below: a B small step encoded 575 dispatches, 515 of them indirect (8 µs each on the host) and
+// 371 of them empty, 4.6 ms of host time a step and 4.3 ms on the GPU. With `?encode=viewer` it is 229 and 5,
+// 0.44 ms and 3.2 ms: the three dispatch options leave the positions at step 1,200 the same to the bit (both arms,
+// both sizes), and colour compaction does too except for B large. The page's own encoding ('fast') also freezes the
+// colouring, which the host makes itself (4 colours for the hair mesh, where the GPU's needs 12): 102 dispatches,
+// 0.24 ms and 1.4 ms. It solves the particles in another order, so its hair is not the scored run's hair to the bit
+// (docs/FINDINGS.md 2026-12-10). `?encode=default` builds the Worlds as the scored script does.
 //
 // Rebuilds (2026-12-10, scripts/hair-viewer-probe.ts, M4 Max): a build was 1–29 s of main-thread work, most of it the
 // library measuring rest lengths (World.endPosition copies the whole set per end); the scene now passes them, and a build
@@ -84,15 +87,25 @@ const LIMITS = { stretch: 0.02, speed: 0.05 } as const; // M3's gates (§8.6)
 /** Most frames of steps submitted and not yet finished by the GPU (hair-eval-pacing.ts). */
 const MAX_IN_FLIGHT = 2;
 /**
- * What the page's Worlds add to the scene's options: library opt-ins that change what a step encodes, not what it
- * computes. The scene has no rigid body with mass, so the rigid primal is skipped; the primal and dual are dispatched
- * directly, sized from the World's counters readback (an indirect dispatch costs 8 µs of host time in Dawn, a direct one
- * 0.4); and colour compaction keeps one stray particle from holding 10 spare colours open in arm B (cap 25 → 15).
- * The first three are bit-identical by design, and measured so here. Compaction is not: it is another valid colouring.
- * At step 1,200 the positions are the same to the bit for A small, A large and B small, and differ for B large.
- * The scored script uses none of them.
+ * What the page's Worlds add to the scene's options, by `?encode=`: library opt-ins that change what a step encodes.
+ * - 'viewer': the scene has no rigid body with mass, so the rigid primal is skipped; the primal and dual are
+ *   dispatched directly, sized from the World's counters readback (an indirect dispatch costs 8 µs of host time in
+ *   Dawn, a direct one 0.4); and colour compaction keeps one stray particle from holding 10 spare colours open in arm
+ *   B (cap 25 → 15). The first three are bit-identical by design, and measured so here. Compaction is another valid
+ *   colouring: at step 1,200 the positions are the same to the bit for A small, A large and B small, and differ for
+ *   B large.
+ * - 'fast' (the page's own): also the colouring frozen (no colouring pass, no empty colour) on the host's slot-order
+ *   colouring (2 colours for the guides, 4 for the hair mesh), and the guides solved one dispatch an iteration (the
+ *   library leaves the hair mesh's tets on the default primal). Another order of the same solve.
+ * - 'default': none. The scored script uses none of them.
  */
-const VIEWER_WORLD: Pick<WorldOptions, 'dispatch' | 'rotatingCompaction'> = { dispatch: { directPrimal: true, directDual: true, skipRigidPrimal: true }, rotatingCompaction: true };
+type Encoding = 'fast' | 'viewer' | 'default';
+const VIEWER_DISPATCH = { directPrimal: true, directDual: true, skipRigidPrimal: true } as const;
+const ENCODINGS: Record<Encoding, Pick<WorldOptions, 'dispatch' | 'rotatingCompaction'>> = {
+  fast: { dispatch: { ...VIEWER_DISPATCH, staticColors: true, greedyColors: true, blockPrimal: true }, rotatingCompaction: true },
+  viewer: { dispatch: VIEWER_DISPATCH, rotatingCompaction: true },
+  default: {},
+};
 /** The step timer holds drawing at most this long (ms); past it the page draws again and the reading is dropped. */
 const TIMER_HOLD = 1000;
 const fmt = (n: number) => n.toLocaleString('en-US');
@@ -107,11 +120,11 @@ const STAGES: Record<BuildStage | StrandStage | 'drawing', string> = {
 
 /**
  * The settings a build is made from (coarse: arm B on the coarse scalp-extruded hair mesh, hair-look-mesh.ts; encode:
- * VIEWER_WORLD's opt-ins, or the scored script's Worlds with `?encode=default`; guides, substeps, iterations, guess:
+ * ENCODINGS, or the scored script's Worlds with `?encode=default`; guides, substeps, iterations, guess:
  * arm S's; aGuess: arm A's World particleGuess).
  */
 interface Settings {
-  view: View; size: Size; damping: number | null; coarse: boolean; encode: 'viewer' | 'default';
+  view: View; size: Size; damping: number | null; coarse: boolean; encode: Encoding;
   guides: number; substeps: number; iterations: number; guess: 'inertial' | 'adaptive'; aGuess: 'adaptive' | 'inertial';
 }
 
@@ -286,7 +299,7 @@ function drawnLines(built: Built, strands: DrawWeights[], root: number, tip: num
 
 /**
  * The URL's settings (?arm=A|B|S|AB|AS|BS, ?size=small|large, ?damping=<rate>; damping=0 or absent: off;
- * ?encode=default; arm S: ?guides=<2,000–100,000>, ?steps=<substeps>x<iterations>, ?guess=adaptive; ?aguess=inertial).
+ * ?encode=viewer|default; arm S: ?guides=<2,000–100,000>, ?steps=<substeps>x<iterations>, ?guess=adaptive; ?aguess=inertial).
  */
 function fromUrl(): Settings {
   const q = new URLSearchParams(location.search);
@@ -296,7 +309,7 @@ function fromUrl(): Settings {
   const guides = Math.round(Number(q.get('guides')) / STRAND_GUIDES.step) * STRAND_GUIDES.step;
   const [substeps, iterations] = STRAND_CHOICES.find(([k, n]) => q.get('steps') === `${k}x${n}`) ?? [STRAND_SETTINGS.paper.substeps, STRAND_SETTINGS.paper.iterations];
   return {
-    view, size, damping: Number.isFinite(rate) && rate > 0 ? rate : null, coarse: q.get('mesh') === 'coarse', encode: q.get('encode') === 'default' ? 'default' : 'viewer',
+    view, size, damping: Number.isFinite(rate) && rate > 0 ? rate : null, coarse: q.get('mesh') === 'coarse', encode: q.get('encode') === 'default' ? 'default' : q.get('encode') === 'viewer' ? 'viewer' : 'fast',
     guides: guides >= STRAND_GUIDES.min && guides <= STRAND_GUIDES.max ? guides : GUIDE_COUNTS.small, substeps, iterations,
     guess: q.get('guess') === 'adaptive' ? 'adaptive' : 'inertial', aGuess: q.get('aguess') === 'inertial' ? 'inertial' : 'adaptive',
   };
@@ -387,7 +400,7 @@ try {
       } else {
         // Arm A's World with the opt-in inertial particle guess when asked (?aguess=inertial; the scored scene does not use it)
         const guess = arm === 'A' && settings.aGuess === 'inertial' ? { particleGuess: 'inertial' as const } : {};
-        built = await buildHairEval((options) => World.create({ renderer, ...options, ...(settings.encode === 'viewer' ? VIEWER_WORLD : {}), ...guess }), spec!, coarse ? coarseGroom(COARSE_GRIDS[settings.size]) : null, stage);
+        built = await buildHairEval((options) => World.create({ renderer, ...options, ...ENCODINGS[settings.encode], ...guess }), spec!, coarse ? coarseGroom(COARSE_GRIDS[settings.size]) : null, stage);
         if (startup.stopped) { built.world.destroy(); return null; }
         input = worldHairInput(built);
         sim = worldSim(built);
@@ -500,7 +513,7 @@ try {
     url.searchParams.set('size', settings.size);
     if (settings.coarse) url.searchParams.set('mesh', 'coarse');
     else url.searchParams.delete('mesh');
-    if (settings.encode === 'default') url.searchParams.set('encode', 'default');
+    if (settings.encode !== 'fast') url.searchParams.set('encode', settings.encode);
     else url.searchParams.delete('encode');
     if (settings.damping === null) url.searchParams.delete('damping');
     else url.searchParams.set('damping', String(settings.damping));
@@ -748,7 +761,7 @@ try {
       const damping = settings.damping === null ? 'off (scored)' : `${settings.damping} /s`;
       const waiting = busy && performance.now() - probeStarted > 2000 ? ` · waiting ${((performance.now() - probeStarted) / 1000).toFixed(0)} s for the GPU` : '';
       const text = [
-        `${paused ? 'Paused' : 'Running'} · damping ${damping} · frame ${rate.frameMs.toFixed(1)} ms · ×${rate.speed.toFixed(2)} real time · update CPU ${rate.cpuMs.toFixed(2)} ms${settings.encode === 'default' ? ' · default encoding (?encode=default)' : ''}${waiting}`,
+        `${paused ? 'Paused' : 'Running'} · damping ${damping} · frame ${rate.frameMs.toFixed(1)} ms · ×${rate.speed.toFixed(2)} real time · update CPU ${rate.cpuMs.toFixed(2)} ms${settings.encode !== 'fast' ? ` · ${settings.encode} encoding (?encode=${settings.encode})` : ''}${waiting}`,
         ...holder.runs.flatMap(lines),
         lookLine(),
       ].join('\n');

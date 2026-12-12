@@ -827,6 +827,32 @@ frames: ×0.5, whatever the step cost (the browser showed ×0.51 for B small and
   not. Without it, B small is 325 dispatches, 0.63 ms host and 7.77 ms a frame.
 - Arm A's large size is bound by the GPU's work, not by dispatches: 125,000 particles in 3 colours.
 
+**The page's own encoding, 'fast' (2026-12-10, branch `ste-3657-hair-encode`: this branch plus the library's
+`ste-3288-encode-cost`).** Three more library opt-ins, for a scene whose particles touch only bodies without mass:
+`staticColors` freezes the colouring (no colouring pass, no empty colour), `greedyColors` has the host colour the
+particles in slot order first, and `blockPrimal` solves the guides one dispatch an iteration (the library keeps a tet
+mesh on the default primal: blocks were 12 times slower on the GPU there). `?encode=viewer` gives the table above;
+`?encode=default` the scored Worlds. Same measurement, a new session (GPU utilization 8% at the start, controls
+within 3%):
+
+| Case | Encoding | Dispatches (indirect) | Colours | Host, ms a step | GPU, ms a step | 2-step frame, ms |
+|---|---|---|---|---|---|---|
+| A small | viewer | 139 (5) | 3 | 0.29 | 2.14 | 4.63 |
+| A small | fast | 72 (5) | 2 | 0.20 | 1.79 | 3.85 |
+| B small | viewer | 229 (5) | 12 | 0.44 | 3.18 | 6.81 |
+| B small | fast | 102 (5) | 4 | 0.24 | 1.39 | 3.06 |
+| A large | viewer | 141 (5) | 3 | 0.34 | 7.47 | 15.42 |
+| A large | fast | 74 (5) | 2 | 0.22 | 6.70 | 13.70 |
+| B large | viewer | 229 (5) | 12 | 0.47 | 5.58 | 11.64 |
+| B large | fast | 102 (5) | 4 | 0.26 | 4.02 | 8.39 |
+
+- The hair mesh takes 4 colours in slot order where the GPU's colouring gives it 12. That is most of B's gain.
+- 'fast' solves the particles in another order, so its hair is not the scored run's hair to the bit. B small stays
+  within 0.03% of the hair length of the viewer encoding for the 3 s at rest. Once the head shakes the runs part, as
+  any two orders do: 1 to 2% of the length (rms), with the same stretch (at step 1,200: maximum 8.4% against 8.9%,
+  mean 1.17% against 1.23%). The scored metrics were not rerun with it.
+- What is left, and why under 0.1 ms of host time a step is not on this path: [FINDINGS](FINDINGS.md) 2026-12-10.
+
 **Build time.** Every build also made the old line meshes, which are off by default: 0.41 s (A small) to 0.98 s
 (A large) of weighting, and 32 MB of vertex attributes an arm. Each is now made the first time it is shown.
 `World.attach` is 0.1–2.3 ms a build since `main`'s d93848bb (it was 0.17–1.1 s).
