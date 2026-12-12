@@ -11,6 +11,7 @@
 // (layered garments need cloth-on-cloth contact between garments, a known gap). Hair is not built; the
 // accessory list is where it would go. Public API only.
 
+import { capeDrape } from './cape-drape.ts';
 import { clearPattern, posedCapsules } from './posed-capsules.ts';
 import { alignStudio, type StudioContact } from './studio-contact.ts';
 import * as THREE from 'three/webgpu';
@@ -450,24 +451,19 @@ export const OUTFITS = {
     },
   },
   cape: {
-    label: 'Cape', about: 'a long cape: a sheet from a collar over the shoulders to the calves, flaring out, pinned along the collar',
+    label: 'Cape', about: 'a long cape that wraps around the nape, rests on both shoulders and flares out to the calves',
     build(g) {
       const nx = 21;
       const rows: number[][] = [];
-      const top = 1.48;
-      const bottom = 0.3;
-      const ny = Math.round((top - bottom) / 0.03) + 1;
-      for (let j = 0; j < ny; j++) {
-        const s = j / (ny - 1);
-        const half = g.fit ? .155 + .265 * s : .25 + .17 * s;
-        const z = (g.fit ? -.135 : -.12) - (g.fit ? .13 : .08) * Math.min(1, j / (g.fit ? 6 : 4));
-        rows.push(Array.from({ length: nx }, (_, i) => g.vertex([(2 * i / (nx - 1) - 1) * half, top - j * 0.03, z])));
+      const drape = capeDrape(g.fit, true);
+      for (let j = 0; j < 40; j++) {
+        rows.push(Array.from({ length: nx }, (_, i) => g.vertex(drape.point(2 * i / (nx - 1) - 1, j * .03))));
       }
       g.grid(rows, false);
-      g.pin(rows[0], (v) => collarSkinAt(g.localX(v), 0.25));
-      // A short shoulder yoke keeps the cape clear of the swinging elbows.
-      if (g.fit) for (const row of rows.slice(1,10)) {
-        g.follow(row, 70, v => collarSkinAt(g.localX(v), .25));
+      g.pin(rows[0], v => collarSkinAt(g.localX(v), drape.half));
+      // Soft support only at the shoulder turn. Leave the lower back free to swing.
+      if (g.fit) for (const row of rows.slice(1, 6)) {
+        g.follow(row, 70, v => collarSkinAt(g.localX(v), drape.half));
       }
     },
   },

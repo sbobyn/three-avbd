@@ -7516,6 +7516,11 @@ the step's warm start wrote, so the body is drawn blended across that step, as W
   64 towers of a heavy slab on 16 piers of light blocks hold at 10:1 to 10,000:1 within stated
   drifts and a pulled tower falls without disturbing the rest. `FINDINGS.md` (2026-12-03) has the
   numbers and the `maxBodies` finding. Neither page was viewed in a browser when added.
+- Cape fit (STE-3655, 2026-12-12, based on `6704d14f`): `examples/cape-drape.ts` turns the
+  mannequin's shoulder pivots (or reference rig dimensions) into a rest pattern before skin binding.
+  Both crowds use ten weighted collar pins. The runway uses 21 pins and, on fitted models, five
+  softly supported rows before the free drape. The garment crowd now uses a 1.5% strain limit
+  for its shared cape and skirt cloth. Earlier measurements below describe the previous patterns.
 - The cape crowd's scene through `World` only (STE-3655, D2-8, 2026-12-03;
   `tests-gpu/cape-crowd.gpu.test.ts`, with the layout, slider and pose purity in
   `tests/cape-crowd.test.ts`): 16 walking figures bound with `bindSkeleton` keep their skinned collar

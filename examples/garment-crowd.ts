@@ -1,6 +1,6 @@
 // Garment crowd (STE-3653 D3-10, docs/CLOTH_DESIGN.md §7 row 3): the cape crowd's figures (Three.js
 // skeletons built in code, bound with bindSkeleton) in garments made as triangle meshes, every garment
-// one cloth (World.addCloth) with quadratic bending and a 2% strain limit: capes, and every fourth
+// one cloth (World.addCloth) with quadratic bending and a 1.5% strain limit: capes, and every fourth
 // figure a skirt, pinned through skin weights. The scene is garment-crowd-scene.ts; this file draws it
 // and handles the controls. Figures are drawn as their collision proxies (BodyMesh) and the garments
 // as one ClothMesh read from the solver's records: nothing is read back to draw. The count control
@@ -218,7 +218,7 @@ try {
   if (models) addBodyToggle(status, drawMeshes, (on) => { drawMeshes = on; showBodies(holder.run); });
   slider.disabled = gaitButton.disabled = pauseButton.disabled = resetButton.disabled = false;
   choose(COUNTS.start);
-  caption.textContent = `Figures are drawn as their collision proxies. Every garment is a triangle mesh of ${CAPE.nx * CAPE.ny} particles, all of them one cloth (addCloth) ` +
+  caption.textContent = `Every garment is a triangle mesh of ${CAPE.nx * CAPE.ny} particles, all of them one cloth (addCloth) ` +
     `with quadratic bending (${GARMENT.bending} N·m) and a ${100 * GARMENT.strainLimit}% strain limit: capes of ${CAPE.nx} × ${CAPE.ny}, and on every ${SKIRT_EVERY === 4 ? 'fourth' : `${SKIRT_EVERY}th`} figure a skirt of ${SKIRT.around} × ${SKIRT.rings} round the hips. ` +
     'A cape\'s collar is pinned to the spine and shoulder bones, a skirt\'s waistband to the hips, through skin weights. ' +
     `Two steps of 1/120 s a 60 Hz frame, ${WORLD.iterations} iterations, at most ${MAX_STEPS} a frame: a slower frame plays in slow motion. Positions are compensated (positionPrecision), as the crowd reaches 20 m from the origin. ` +

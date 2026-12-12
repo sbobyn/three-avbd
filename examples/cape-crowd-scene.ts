@@ -8,6 +8,7 @@
 // figure's proxies. Crates and balls stand in the figures' path, so cloth, kinematic proxies and
 // rigid bodies share one solve. Public API only (three-avbd, not three-avbd/advanced).
 
+import { capeDrape } from './cape-drape.ts';
 import { alignStudio, type CrowdFits } from './studio-contact.ts';
 import * as THREE from 'three/webgpu';
 import type { Body, ParticleSet, ProxySpec, SkeletonBinding, Vec3, World } from 'three-avbd';
@@ -45,11 +46,10 @@ export const PROXIES: readonly ProxySpec[] = [
 ];
 
 /**
- * The cape: nx × ny particles `spacing` apart, hung flat behind the back at `back` m (z) with its
- * collar row at `collar` m up; `mass` kg and `radius` m each. Structural and shear elements at
+ * The cape: a fitted shoulder arc and a free, flared hem. Structural and shear elements at
  * `stiffness` N/m, bend elements (two apart) at `bend`.
  */
-export const CAPE = { nx: 10, ny: 16, spacing: 0.055, collar: 1.44, back: -0.19, mass: 0.002, radius: 0.025, friction: 0.4, stiffness: 2e4, bend: 1e3 } as const;
+export const CAPE = { nx: 10, ny: 16, spacing: 0.055, mass: 0.002, radius: 0.025, friction: 0.4, stiffness: 2e4, bend: 1e3 } as const;
 export const CAPE_PARTICLES = CAPE.nx * CAPE.ny;
 /** Distance elements per cape: structural, shear, bend. */
 export const CAPE_CONSTRAINTS = (CAPE.nx - 1) * CAPE.ny + CAPE.nx * (CAPE.ny - 1) + 2 * (CAPE.nx - 1) * (CAPE.ny - 1) + (CAPE.nx - 2) * CAPE.ny + CAPE.nx * (CAPE.ny - 2);
@@ -283,22 +283,19 @@ export function collarSkin(): { bones: number[]; weights: number[] } {
   const weights: number[] = [];
   for (let i = 0; i < CAPE.nx; i++) {
     const u = (2 * i) / (CAPE.nx - 1) - 1; // -1 at the figure's right (-x), +1 at its left
-    const shoulder = 0.65 * Math.abs(u);
+    const shoulder = 0.55 * Math.abs(u);
     bones.push(boneIndex('spine'), boneIndex(u >= 0 ? 'shoulderL' : 'shoulderR'), boneIndex('neck'), 0);
     weights.push(1 - shoulder - 0.1, shoulder, 0.1, 0);
   }
   return { bones, weights };
 }
 
-/** The cape's particles in the figure's frame (rest pose): a flat sheet behind the back, collar row first. */
-export function capeLocal(): Float64Array {
+export function capeLocal(fit?: CrowdFits[number]): Float64Array {
   const out = new Float64Array(3 * CAPE_PARTICLES);
-  const { nx, ny, spacing, collar, back } = CAPE;
+  const { nx, ny, spacing } = CAPE;
+  const drape = capeDrape(fit, false);
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    const k = 3 * capeAt(i, j);
-    out[k] = (i - (nx - 1) / 2) * spacing;
-    out[k + 1] = collar - j * spacing;
-    out[k + 2] = back;
+    out.set(drape.point(2 * i / (nx - 1) - 1, j * spacing), 3 * capeAt(i, j));
   }
   return out;
 }
@@ -339,7 +336,7 @@ export function buildCrowd(world: World, count: number, gaitOrName: GaitName | G
     walls.push(wall);
   }
   const rand = random(count * 7919 + 17);
-  const local = capeLocal();
+  const patterns = fits ? fits.map(capeLocal) : [capeLocal()];
   const { cloth, bend } = capePairs();
   const skin = collarSkin();
   const collar = Array.from({ length: CAPE.nx }, (_, i) => capeAt(i, 0));
@@ -357,6 +354,7 @@ export function buildCrowd(world: World, count: number, gaitOrName: GaitName | G
       poseSkeleton(root, bones, path, gait, 0, START);
       // The cape where the rest-pose sheet lands under the root (the figure stands in the rest pose
       // at t = 0: START); the collar is pinned where it is now in the spine's, shoulders' and neck's frames
+      const local = patterns[k % patterns.length];
       const positions = new Float32Array(3 * CAPE_PARTICLES);
       for (let i = 0; i < CAPE_PARTICLES; i++) {
         point.set(local[3 * i], local[3 * i + 1], local[3 * i + 2]).applyMatrix4(root.matrixWorld);

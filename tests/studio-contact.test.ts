@@ -5,7 +5,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Vector3 } from 'three/webgpu';
 import { readStudio } from '../examples/studio-skin.ts';
 import { studioContact, alignStudio } from '../examples/studio-contact.ts';
-import { makeSkeleton, PROXIES as crowd } from '../examples/cape-crowd-scene.ts';
+import { CAPE, capeLocal, makeSkeleton, PROXIES as crowd } from '../examples/cape-crowd-scene.ts';
 import { makeMannequin, poseMannequin, walkerStart, gaitAt, PACE, OUTFITS, garmentShape, THICKNESS, type OutfitName } from '../examples/fashion-runway-scene.ts';
 import { nearestGap, proxyShapes } from '../examples/fashion-runway-shapes.ts';
 import { runwaySkin } from '../examples/runway-skin.ts';
@@ -30,6 +30,19 @@ for (const sex of ['male','female']) {
     for (const s of [...fit.proxies,...fit.compact]) {
       assert.ok('capsule' in s ? s.capsule.radius>0 && s.capsule.radius<.13 : 'sphere' in s);
     }
+    function checkShoulders(points: Vector3[]) {
+      const middle = points[Math.floor(points.length / 2)];
+      for (const side of ['R', 'L']) {
+        const end = points[side === 'R' ? 0 : points.length - 1];
+        const [x, y] = fit.pivots.get('upperArm' + side)!;
+        assert.ok(Math.abs(end.x - x) < .01 && Math.abs(end.z) < .03, 'collar reaches shoulder');
+        assert.ok(end.y - y > .04 && end.y - y < .08, 'cloth sits above the arm joint');
+        assert.ok(middle.y > end.y && middle.z < end.z - .07, 'collar wraps behind the nape');
+      }
+    }
+    const cape = capeLocal(fit);
+    checkShoulders(Array.from({ length: CAPE.nx }, (_, i) => new Vector3().fromArray(cape, 3 * i)));
+    assert.ok(cape[cape.length - 1] < cape[2] && cape[cape.length - 3] > Math.abs(cape[0]));
     if (detail!=='hero') return;
     const {root,bones,skeleton} = makeMannequin(fit);
     const mesh = runwaySkin(model,skeleton).meshes[0];
@@ -41,6 +54,10 @@ for (const sex of ['male','female']) {
     const shapes = proxyShapes(bones,fit.proxies);
     for (const name of Object.keys(OUTFITS) as OutfitName[]) {
       const s = garmentShape(name,root,bones,fit);
+      if (name === 'cape') {
+        assert.equal(s.pins.vertices.length, 21);
+        checkShoulders(s.pins.vertices.map(i => root.worldToLocal(new Vector3().fromArray(s.positions, 3 * i))));
+      }
       for (let i=0;i<s.positions.length;i+=3) {
         assert.ok(nearestGap(s.positions.slice(i,i+3),THICKNESS,shapes).gap>.001,name);
       }
