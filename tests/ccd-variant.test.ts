@@ -145,9 +145,20 @@ test('a rewrite whose anchor is missing throws instead of compiling the default 
  */
 const CCD_TEXT = ['dbf51aba44a44008396377e242e3aee6f747ad4dde1f4728b5aa79b49332cebd', 59];
 
-test('the CCD variants alone are the text they were before particleMarginFraction was merged (but for ccdMover\'s compounds)', () => {
+test('CCD variants preserve the pinned modules outside the sphere impact change', () => {
   const texts = [...broadphases().map(([, code]) => ccdBroadphaseWGSL(code)), ...contacts().map(([, code]) => ccdContactsWGSL(code)), hullVertexContactsWGSL(ccdContactsWGSL(contactsHullWGSL), true)];
-  assert.deepEqual([createHash('sha256').update(texts.join('\n')).digest('hex'), texts.length], CCD_TEXT);
+  // Restore only the three native sphere marker sites, then compare all 59
+  // modules with the original pin. The broadphase has none of these edits.
+  const prior = texts.map(code => code
+    .replace(' & ~select(0u, SDF_ROLLING_BIT, found.feature[i] == SPHERE_FEATURE)', '')
+    .replace('0x40000000u | select(0u, SDF_ROLLING_BIT, found.feature[i] == SPHERE_FEATURE), ccd > 0.0 && dot(basis[0], d) <= 0.0)',
+      '0x40000000u, ccd > 0.0 && dot(basis[0], d) <= 0.0 && found.feature[i] != SPHERE_FEATURE)')
+    .replace(`    let sphereKey = (k.key & ~(STICK_BIT | SDF_ROLLING_BIT | 0x40000000u)) == SPHERE_FEATURE;
+    let rolling = select(0u, SDF_ROLLING_BIT, sphereKey);
+    k.key = (k.key & ~(0x40000000u | rolling)) | select(0u, 0x40000000u | rolling, max(ccdPad(a, b), ccdPad(b, a)) > 0.0 && dot(basis[0], d) <= 0.0);`,
+      '    k.key = (k.key & ~0x40000000u) | select(0u, 0x40000000u, max(ccdPad(a, b), ccdPad(b, a)) > 0.0 && dot(basis[0], d) <= 0.0 && (k.key & ~STICK_BIT) != SPHERE_FEATURE);'));
+  assert.equal(texts.filter((code, i) => code !== prior[i]).length, 49);
+  assert.deepEqual([createHash('sha256').update(prior.join('\n')).digest('hex'), texts.length], CCD_TEXT);
 });
 
 test('ccd and particleMarginFraction compose: CCD rewrites first, the margin rewrite over it holds both', () => {

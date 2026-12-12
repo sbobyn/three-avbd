@@ -68,7 +68,9 @@ export const CCD_FIXED_REACH_MASK = 0xf << CCD_FIXED_REACH_SHIFT;
  * Contact key bit 30 (STE-3732): a closed contact of a padded (sweeping) pair, set in the step that stops it. The next
  * step warm-starts its λ at 0, not at α·γ of the impact's push (which, with nothing left to stop, pushed the body back
  * out: the rebound). Free under CCD: only SDF vertex ids use it, and CCD refuses SDF backends. Key matching ignores it.
- * Sphere contacts (and rolling ones against meshes) are not marked: the solve tells them by their whole key.
+ * A marked SPHERE_FEATURE also carries the rolling bit so evalContact still takes step-start
+ * arms. Strip that companion bit only when matching this exact native sphere feature.
+ * Mesh sphere keys already carry their own rolling bit.
  */
 export const CCD_IMPACT_BIT = 2 ** 30;
 const IMPACT = `0x${CCD_IMPACT_BIT.toString(16)}u`;
@@ -346,12 +348,12 @@ export function ccdContactsWGSL(code: string): string {
     m,
   );
   s = rewrite(s, '      if (stick != 0u && !anySphere', '      if (stick != 0u && ccd == 0.0 && !anySphere', 'the static-friction anchors', m);
-  s = rewrite(s, 'if ((prevContacts[c].key & ', `if ((prevContacts[c].key & ~${IMPACT} & `, 'the warm start\'s key match', m);
+  s = rewrite(s, 'if ((prevContacts[c].key & ', `if ((prevContacts[c].key & ~${IMPACT} & ~select(0u, SDF_ROLLING_BIT, found.feature[i] == SPHERE_FEATURE) & `, 'the warm start\'s key match', m);
   s = rewrite(s, '      lam = prev.lam;\n', IMPACT_COMMENT + `      lam = select(prev.lam, vec3f(0.0), (prev.key & ${IMPACT}) != 0u);\n`, 'the warm start', m);
   s = rewrite(
     s,
     'Contact(rA, found.feature[i] | stick, rB,',
-    `Contact(rA, found.feature[i] | stick | select(0u, ${IMPACT}, ccd > 0.0 && dot(basis[0], d) <= 0.0 && found.feature[i] != SPHERE_FEATURE), rB,`,
+    `Contact(rA, found.feature[i] | stick | select(0u, ${IMPACT} | select(0u, SDF_ROLLING_BIT, found.feature[i] == SPHERE_FEATURE), ccd > 0.0 && dot(basis[0], d) <= 0.0), rB,`,
     'the contact\'s key',
     m,
   );
@@ -360,7 +362,9 @@ export function ccdContactsWGSL(code: string): string {
     '    k.lam = k.lam * params.alpha * params.gamma;\n',
     '    // CCD (STE-3732): an impact\'s push is not carried into the step after it; this step\'s impact marked\n' +
       `    k.lam = select(k.lam, vec3f(0.0), (k.key & ${IMPACT}) != 0u) * params.alpha * params.gamma;\n` +
-      `    k.key = (k.key & ~${IMPACT}) | select(0u, ${IMPACT}, max(ccdPad(a, b), ccdPad(b, a)) > 0.0 && dot(basis[0], d) <= 0.0 && (k.key & ~STICK_BIT) != SPHERE_FEATURE);\n`,
+      `    let sphereKey = (k.key & ~(STICK_BIT | SDF_ROLLING_BIT | ${IMPACT})) == SPHERE_FEATURE;\n` +
+      `    let rolling = select(0u, SDF_ROLLING_BIT, sphereKey);\n` +
+      `    k.key = (k.key & ~(${IMPACT} | rolling)) | select(0u, ${IMPACT} | rolling, max(ccdPad(a, b), ccdPad(b, a)) > 0.0 && dot(basis[0], d) <= 0.0);\n`,
     'copyContacts\' warm start',
     m,
   );
@@ -784,7 +788,7 @@ export function ccdEmitStagedWGSL(code: string): string {
   s = rewrite(
     s,
     'Contact(rA, key | stick, rB,',
-    `Contact(rA, key | stick | select(0u, ${IMPACT}, speculative && dot(basis[0], d) <= 0.0 && (key & SDF_ROLLING_BIT) == 0u), rB,`,
+    `Contact(rA, key | stick | select(0u, ${IMPACT}, speculative && dot(basis[0], d) <= 0.0 && ((key & SDF_ROLLING_BIT) == 0u || bodies[other].angVel.w == SHAPE_SPHERE)), rB,`,
     'the contact\'s key',
     m,
   );
