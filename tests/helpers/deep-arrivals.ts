@@ -23,3 +23,15 @@ export function boxSpecs(): { size: [number, number, number]; rotation: Quat; x:
   }
   return out;
 }
+
+/** Split corner descent into translation and change of vertical support.
+ * Positive values move the lowest corner down. The latter includes rotation. */
+export function cornerMotion(before: Float32Array, after: Float32Array, slot: number) {
+  const y = slot * BODY_FLOATS + B_POS + 1;
+  const clearance = lowest(before, slot);
+  const depth = -lowest(after, slot);
+  const descent = before[y] - after[y];
+  const supportChange = clearance + depth - descent;
+  if (![clearance, depth, descent, supportChange].every(Number.isFinite)) throw new Error('Invalid arrival at slot ' + slot);
+  return { clearance, depth, descent, supportChange };
+}
