@@ -113,6 +113,17 @@ try {
   camera.position.set(7.5, 4.5, 9);
   const controls = startup.own(new OrbitControls(camera, renderer.domElement), c => c.dispose());
   controls.target.set(0, BLOCK[1] * 0.4, 0);
+  // Keep the whole block available for picking alongside the controls.
+  const panel = document.querySelector<HTMLElement>('.note')!;
+  function frameBlock() {
+    const narrow = innerWidth < 760;
+    const left = narrow ? 0 : panel.getBoundingClientRect().right;
+    const top = narrow ? panel.getBoundingClientRect().bottom : 0;
+    const aspect = (innerWidth - left) / innerHeight;
+    camera.fov = 2 * Math.atan(Math.tan(Math.PI / 8) * Math.max(1, .68 / aspect)) * 180 / Math.PI;
+    camera.setViewOffset(innerWidth, innerHeight, -left / 2, -top / 2, innerWidth, innerHeight);
+  }
+  frameBlock();
   // Cheap lighting for old GPUs: a hemisphere and one directional light, no shadow map
   view.add(new THREE.HemisphereLight(0xf2f4ff, 0x3a342c, 1.6));
   const sun = new THREE.DirectionalLight(0xffffff, 2.4);
@@ -323,8 +334,7 @@ try {
 
   const resize = () => {
     if (startup.stopped) return;
-    camera.aspect = innerWidth / innerHeight;
-    camera.updateProjectionMatrix();
+    frameBlock();
     renderer.setSize(innerWidth, innerHeight);
   };
   addEventListener('resize', resize);

@@ -109,6 +109,11 @@ Existing 3D links with a scene parameter still open that scene. Use `/index.html
 
 ## Known limits
 
+- **Wall smash can lose a body.** In one M4 Max full-suite run on the 0.5 candidate,
+  one body ended over a metre below the floor at step 120 with parallel colour fallback
+  and forced direct dispatch. Three isolated reruns passed. The cause remains open.
+  This limits confidence in high-impact, densely connected scenes.
+
 - **Independent strands require adaptive storage.** Remove live strand sets before saving,
   restoring or describing the World. Rod elements also lack a scene description format.
 - **Cloth self-contact is opt-in and incomplete.**

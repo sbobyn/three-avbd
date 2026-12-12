@@ -20,7 +20,7 @@ export const MODE_LABELS: Record<Mode, string> = { loose: 'Loose shards', glued:
 
 /** Piece counts offered (the grid is rounded to the block's proportions, so the count built is close to these). */
 export const COUNTS: readonly number[] = [1_000, 4_000, 10_000];
-export const START = { count: 4_000, mode: 'loose' as Mode };
+export const START = { count: 1_000, mode: 'loose' as Mode };
 
 /**
  * The block: full widths (m) along x, y (up) and z, standing on the floor (its bottom at y = 0). Squat on purpose: a
