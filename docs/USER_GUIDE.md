@@ -392,6 +392,10 @@ according to Three.js ownership. GPU device loss requires recreating app-owned G
 
 Continuous collision (`ccd: true`) and island sleeping (`sleep: true`) are opt-in, off by default and
 newer than a mature CPU engine's (measured on an M4 Max only); without `ccd`, small fast bodies can tunnel.
+For a tall pour onto a fixed floor, start with `World.create({ device, ccd: true })`.
+In the [2,000-box experiment](FINDINGS.md), even a metre-thick floor lost a box at 30 Hz
+with CCD off. With CCD on, the worst corner penetration was 11.8 cm. Use smaller steps
+if that matters for your scene. Moving pairs need separate consideration (`ccdDynamic`).
 Restitution is not supported. Cross-device bitwise determinism is not promised. The SDF interface is
 experimental, fixed storage pools use standard collisions, and a dynamic convex hull is not an arbitrary
 concave mesh (concave static geometry: `addStaticMesh`, `addHeightfield`; a dynamic concave body:
