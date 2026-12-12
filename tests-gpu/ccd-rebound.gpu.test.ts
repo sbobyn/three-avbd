@@ -12,9 +12,9 @@
 // - A resting stack of 10 boxes (0.5 m) for 2 s: with `ccd` on it is the same, bit for bit, as with it off (no pair
 //   sweeps, so no contact is marked).
 //
-// Not asserted (the report's numbers, M4 Max): spheres are not marked (the solve tells a sphere's contact by its whole
-// key, and a CCD variant of the solve is not built), so they rebound as before (1.37-1.40 m/s at density 1000 at
-// 50 m/s). Dense boxes and hulls at 100-200 m/s either pass or are spun in the impact step itself by its uneven pushes
+// - A sphere against either wall at 50 m/s, both densities, with and without gravity: same stop and rebound limits.
+//   Before the rolling impact marker, density 1000 rebounded at 1.37-1.40 m/s on the M4 Max.
+// Not asserted: Dense boxes and hulls at 100-200 m/s either pass or are spun in the impact step itself by its uneven pushes
 // and leave the wall at 7.6-7.8 m/s (cause 3, not the warm start).
 
 import assert from 'node:assert/strict';
@@ -26,14 +26,14 @@ const R = 0.05, S = Math.SQRT1_2, DT = 1 / 60;
 const CUBE: number[] = [];
 for (let k = 0; k < 8; k++) CUBE.push(k & 1 ? R : -R, k & 2 ? R : -R, k & 4 ? R : -R);
 
-async function shot(device: GPUDevice, wall: 'box' | 'mesh', kind: 'box' | 'hull', speed: number, density: number, gravity: boolean) {
+async function shot(device: GPUDevice, wall: 'box' | 'mesh', kind: 'box' | 'hull' | 'sphere', speed: number, density: number, gravity: boolean) {
   const world = await World.create({ device, maxBodies: 8, ccd: true, ...(gravity ? {} : { gravity: [0, 0, 0] as Vec3 }) });
   try {
     world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
     if (wall === 'box') world.addBox({ size: [0.02, 4, 4], position: [0, 2, 0], fixed: true });
     else world.addStaticMesh(gridMesh(4, 4, 1), { position: [0, 2, 0], rotation: [0, 0, -S, S] as Quat });
     const common = { position: [2 + 0.5 * speed * DT, 2, 0] as Vec3, velocity: [-speed, 0, 0] as Vec3, density };
-    const b: Body = kind === 'box' ? world.addBox({ size: [2 * R, 2 * R, 2 * R], ...common })! : world.addHull({ points: CUBE, ...common })!;
+    const b: Body = kind === 'sphere' ? world.addSphere({ radius: R, ...common })! : kind === 'box' ? world.addBox({ size: [2 * R, 2 * R, 2 * R], ...common })! : world.addHull({ points: CUBE, ...common })!;
     let hit = 0, passed = false, rebound = 0;
     for (let s = 1; hit === 0 ? s <= 12 : s <= hit + 12; s++) {
       world.step();
@@ -63,6 +63,13 @@ gpuTest('ccd rebound: boxes and hulls stopped by a wall (light at 50-200 m/s, de
   }
   console.log(`ccd rebound: the fastest back out ${worst.toFixed(3)} m/s (${rows.join(', ')})`);
   assert.deepEqual(failed, []);
+});
+
+gpuTest('ccd rebound: a sphere stopped by a box or mesh wall does not inherit the impact push', async device => {
+  for (const wall of ['box', 'mesh'] as const) for (const gravity of [true, false]) for (const density of [1, 1000]) {
+    const { hit, passed, rebound } = await shot(device, wall, 'sphere', 50, density, gravity);
+    assert.ok(hit && !passed && rebound < 0.1, `${wall} gravity=${gravity} density=${density}: hit=${hit} passed=${passed} rebound=${rebound}`);
+  }
 });
 
 gpuTest('ccd rebound: a resting stack is the same with ccd on as off, bit for bit', async (device) => {

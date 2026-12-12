@@ -6,7 +6,7 @@
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, ParticleMesh, recommendedLimits, type Vec3, World } from 'three-avbd';
-import { buildFlagPole, WORLD } from './flag-pole-scene.ts';
+import { buildFlagPole, PAGE_WORLD } from './flag-pole-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -35,8 +35,8 @@ try {
   sun.shadow.camera.right = sun.shadow.camera.top = 4;
   scene.add(sun);
 
-  // A particle region (maxParticles) and a target record for the base; two steps per 60 Hz frame
-  const world = startup.own(await World.create({ renderer, ...WORLD }), w => w.destroy());
+  // A particle region (maxParticles) and a target record for the base; four steps per 60 Hz frame
+  const world = startup.own(await World.create({ renderer, ...PAGE_WORLD }), w => w.destroy());
   const flagPole = buildFlagPole(world);
 
   const boxes = new BodyMesh(world, { bodies: 'box', material: new THREE.MeshStandardNodeMaterial({ color: 0xd9c9a8, roughness: 0.7 }) });
@@ -47,8 +47,7 @@ try {
   scene.add(boxes, balls, flag);
 
   // Aim: where the pointer's ray meets the plane of the pole and the flag (z = 0), else the flag:
-  // with no wind it hangs beside the pole from its two points (its particles' mean is near
-  // (0.1, 2.5, 0.1) m after 2 s, measured headless), so a little out from the pole there
+  // with no wind it hangs beside the pole, so aim a little out from the pole there
   const pointer = new THREE.Vector2();
   let pointed = false;
   const onPointer = (event: PointerEvent) => {

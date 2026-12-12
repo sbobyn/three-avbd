@@ -26,14 +26,14 @@ export const POLE = { width: 0.08, length: 0.6, segments: 3, density: 400, lever
 export const SWAY = { amplitude: 0.15, rate: 0.5 } as const;
 /** Thrown balls: radius (m), density (kg/m³), speed (m/s); the oldest goes beyond `keep`. */
 export const BALL = { radius: 0.15, density: 150, speed: 9, keep: 6 } as const;
-/**
- * The World options the scene needs: two steps per 60 Hz frame, 10 iterations.
- * `clashFallback: 'serial'` (STE-3768, 2026-12-06) is what this scene ran before 'parallel' became the default: the flag
- * and pole have an instability of their own (a swing that grows with no ball thrown, in 2 of 12 serial runs nudged by
- * 1 µm), and 'parallel', which changes steps 1-10 here, lands on it more often. Open; docs/FINDINGS.md 2026-12-06 "Is
- * `clashFallback: 'parallel'` safe as the default?". Remove it once that is traced and fixed.
- */
+/** Historical 120 Hz control for the measurement scripts and strain-limit comparisons. */
 export const WORLD = { maxBodies: 16, maxParticles: FLAG.nx * FLAG.ny, maxTargets: 1, dt: 1 / 120, iterations: 10, clashFallback: 'serial' } as const;
+
+/**
+ * Four steps per 60 Hz frame. At 120 Hz the stiff flag can gain energy without a throw.
+ * Keep the page's serial fallback for repeatable impacts (STE-3771, docs/FINDINGS.md 2026-12-08).
+ */
+export const PAGE_WORLD = { ...WORLD, dt: 1 / 240 } as const;
 
 /** The top segment's length (m). */
 export const TOP_SEGMENT = FLAG.ny * FLAG.spacing + 0.1;
@@ -64,6 +64,8 @@ export interface FlagPole {
 export const at = (i: number, j: number): number => j * FLAG.nx + i;
 
 export function buildFlagPole(world: World): FlagPole {
+  // Preserve the original catch-up window (four 120 Hz steps) down to 30 fps.
+  if (world.dt === PAGE_WORLD.dt) world.maxSubsteps = 8;
   const { nx, ny, spacing, mass, radius } = FLAG;
   const { width, length, density, lever, reach, stiffness } = POLE;
   world.addBox({ size: [12, 1, 12], position: [0, -0.5, 0], fixed: true, friction: 0.6 });

@@ -1,9 +1,9 @@
 # three-avbd 0.5.0-rc.1
 
 **Unreleased candidate.** This follows 0.4.0-rc.1 and includes the work planned for 0.4.0-rc.2.
-The library changes below cover source through `45b7d1a2` (2026-12-11). See the
-[changelog](../CHANGELOG.md) for migration details. The measurements here come from one Apple
-M4 Max, mostly using headless Dawn under Node.
+These notes cover #477, #478 and the stabilization changes based on `d07aefd0`
+(2026-12-12). See the [changelog](../CHANGELOG.md) for migration details. Measurements come
+from one Apple M4 Max, mostly using headless Dawn under Node.
 
 ## Try the candidate locally
 
@@ -31,24 +31,32 @@ local builds. See [Fresh Three.js consumer](SETUP.md#fresh-threejs-consumer) for
 
 ## Upgrading a World
 
-**Sleeping and CCD still default to off.** Existing scenes can see these changes even when
-their options stay the same.
+Coming from 0.3.0? First review the [0.4 breaking changes](RELEASE_0.4.md#breaking-changes-and-migration).
+From 0.4.0-rc.1, check the following settings in both `World.create` and `World.load`.
+Scene files omit solver settings, so pass them again when loading. **Sleeping and CCD still
+default to off.**
 
 - **Direct dispatch is on by default.** The GPU solver uses direct primal and dual dispatches.
   Particle worlds with no massive rigid bodies skip the rigid primal pass. To restore the
   previous encoding for a World without sleeping, use
   `dispatch: { directPrimal: false, directDual: false, skipRigidPrimal: false }`.
-- **`startAtRestMovingSupport` is on.** A rider on a reversing platform ends 0.086 m from a Coulomb block instead of
-  1.56 m behind (docs/FINDINGS.md 2026-12-08). The way back: `startAtRestMovingSupport: false`.
-- **`clashFallback` is `'parallel'`.** Brick Ring 110k's worst step falls from 410–412 ms to 39–41 ms on a quiet GPU
-  (FINDINGS 2026-12-06). Runs that leave bodies clashing no longer repeat bit for bit. The way back:
-  `clashFallback: 'serial'`.
-- **With `ccd: true`, a turn check runs.** It pushes back out corners that a step's spin took through a fixed body.
-  The way back: `ccd` off, or `ccdTurnCompounds: false` for compounds.
+- **`startAtRestMovingSupport` is on.** Riders retain motion when a supporting platform
+  reverses. Set `startAtRestMovingSupport: false` for the previous behaviour.
+- **`clashFallback` defaults to `'parallel'`.** Since #478, the solver processes conflicting
+  rigid groups of up to 256 bodies in order. Larger groups and particle conflicts can still
+  produce different results between runs. For repeatable comparisons, set
+  `clashFallback: 'serial'` on both the original and restored Worlds. Restoring a snapshot
+  keeps the receiving World's setting. Large groups can take longer in serial mode.
+- **`ccd: true` also checks rotation.** The solver corrects corners that rotate through a
+  fixed body. Set `ccdTurnCompounds: false` to disable the check for compounds. Boxes and
+  hulls always use it with CCD enabled.
+- **Contact callbacks have a defined order.** Within each step, `onContact` delivers ends
+  before begins, then sorts each group by `a.id` and `b.id`. Check any logic that acts on
+  the first event.
 
 ## Scenes after papers
 
-- **AVBD and VBD (since rc.1).** The playground's large scenes follow the AVBD paper's figures. "Paper cases" runs
+- **AVBD and VBD.** The playground's large scenes follow the AVBD paper's figures. "Paper cases" runs
   Fig. 2 and Fig. 4's spring-ratio cases on the CPU reference, with a switch to plain VBD. The papers' timings are not
   a claim about your device.
 - **NeDO (new):** four scenes rebuilt from NeDO's published parameters (github.com/zhojyu/nedo).
@@ -102,16 +110,16 @@ cloth and collision proxies on the runway. Hair includes six styles and brush to
 All demos exposes the searchable catalog, and Compare opens the Rapier comparisons.
 Existing 3D links with a scene parameter still open that scene. Use `/index.html` for the playground.
 
-- **Copy an example:** the gallery's library examples import `three-avbd` by name, so a copied example runs in a
-  project with the package installed.
+- **Start a project.** The [standalone example](SETUP.md#fresh-threejs-consumer) uses the
+  installed package. When adapting a gallery scene, also copy its local helpers and assets.
 - **Edit a scene file:** `examples/scene-file.html` loads a scene file with `World.load`, lets you edit it, and saves
   the running World with `world.describe()`. docs/USER_GUIDE.md has "Make your own scene file".
 
 ## Known limits
 
 - **Wall Smash.** One brick passed through the floor in the original parallel solver.
-  Small conflicting rigid groups now run in a fixed order. The 2k wall held in 80 M4 Max
-  trials. Large groups and particles can still diverge. This does not enable CCD.
+  After #478, the 2k wall held in [80 M4 Max trials](FINDINGS.md#2026-12-12--wall-smash-2k-order-small-clashing-rigid-colours-ste-3768).
+  This result covers one fixture and does not rule out tunnelling in other scenes.
 
 - **Independent strands require adaptive storage.** Remove live strand sets before saving,
   restoring or describing the World. Rod elements also lack a scene description format.
@@ -120,13 +128,16 @@ Existing 3D links with a scene parameter still open that scene. Use `/index.html
   - Edge–edge runs can diverge under `clashFallback: 'parallel'` when colour clashes remain.
     With `'serial'`, all five recorded runs matched on each tested pad (FINDINGS 2026-12-09, #445).
   - It is refused with CCD, sleep, islands and fixed storage.
-- **The flag-pole page still runs at 120 Hz.** It can gain energy without an impact. At 240 Hz
-  it settled in the recorded trials ([findings](FINDINGS.md), 2026-12-08).
+- **Stiff cloth needs small steps.** The flag-pole example now takes four steps per 60 Hz frame.
+  It settled in eight headless trials at 240 Hz. At 120 Hz it can gain energy without a throw.
+- **Fast impacts.** In a 2,000-box pour at 30 Hz, one box passed through the floor with CCD off.
+  With `ccd: true` the deepest corner still reached 11.8 cm below the surface. CCD reduces
+  tunnelling but does not guarantee shallow contacts.
 - **Hardware coverage.** These measurements do not establish browser performance or results on
   the M1 or GTX 1080.
 - **Open issues from 0.4.0-rc.1:**
   - Hinge flips (opt-in `joints.alignHinges`).
   - Fast CCD tumbles at 60 Hz (the turn check now runs with `ccd`).
   - Thin compound parts sinking into heightfields (opt-in `solidHeightfields: 'columns'`).
-  - CCD sphere rebounds.
+  - Dense boxes and hulls can still spin and rebound at high speeds. The 50 m/s sphere case is fixed.
   - A roughly 3% impact rebound.

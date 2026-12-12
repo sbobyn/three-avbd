@@ -79,9 +79,10 @@
 //
 //   node --experimental-transform-types --no-warnings scripts/deep-arrivals.ts [trace,variants,low,cost,switch,first-contact]
 //     [variant names, or first-contact row prefixes]
-import { B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
+import { B_POS, B_SIZE, B_VEL, BODY_FLOATS, CONTACT_WORDS, K_LAM, K_RB, M_GEO, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import type { GpuCounters3D, GpuSolver3D, StepProfile } from '../src/avbd3d/gpu/solver.ts';
-import { type Body, type Quat, World, type WorldOptions } from '../src/lib/index.ts';
+import { type Body, World, type WorldOptions } from '../src/lib/index.ts';
+import { boxSpecs, HALF_FLOOR, lowest, N, SPACING } from '../tests/helpers/deep-arrivals.ts';
 import { device, skip } from '../tests-gpu/device.ts';
 
 if (!device) {
@@ -94,34 +95,13 @@ const onlyVariants = process.argv[3]?.split(',');
 const info = gpu.adapterInfo;
 console.log(`adapter: ${[info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' · ') || 'unknown'}`);
 const TARGET = 1804;
-const N = 10, SPACING = 1.6, HALF_FLOOR = 24;
 const f = (x: number, d = 3) => x.toFixed(d);
 
-/** Lowest y of box slot i's corners: centre y − Σ_k |R_yk| h_k. */
-function lowest(b: Float32Array, i: number): number {
-  const o = i * BODY_FLOATS;
-  const [x, y, z, w] = [b[o + B_ROT], b[o + B_ROT + 1], b[o + B_ROT + 2], b[o + B_ROT + 3]];
-  const r = [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)];
-  return b[o + B_POS + 1] - (Math.abs(r[0]) * b[o + B_SIZE] + Math.abs(r[1]) * b[o + B_SIZE + 1] + Math.abs(r[2]) * b[o + B_SIZE + 2]) / 2;
-}
 /** Centre over the floor and not yet through it. */
 const overFloor = (b: Float32Array, i: number) => {
   const o = i * BODY_FLOATS;
   return Math.abs(b[o + B_POS]) <= HALF_FLOOR && Math.abs(b[o + B_POS + 2]) <= HALF_FLOOR && b[o + B_POS + 1] >= -1.7;
 };
-
-/** The 2,000 boxes' sizes and rotations, in rest-depth.ts's order (layer y, then x, then z). */
-function boxSpecs(): { size: [number, number, number]; rotation: Quat; x: number; z: number; layer: number }[] {
-  let seed = 12345;
-  const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
-  const out: ReturnType<typeof boxSpecs> = [];
-  for (let y = 0; y < 20; y++) for (let x = 0; x < N; x++) for (let z = 0; z < N; z++) {
-    const q = [rand() - 0.5, rand() - 0.5, rand() - 0.5, rand() - 0.5];
-    const l = Math.hypot(...q);
-    out.push({ rotation: q.map((c) => c / l) as Quat, size: [0.5 + rand() * 0.7, 0.5 + rand() * 0.7, 0.5 + rand() * 0.7], x: (x - N / 2) * SPACING, z: (z - N / 2) * SPACING, layer: y });
-  }
-  return out;
-}
 
 async function makeWorld(options: Partial<WorldOptions>): Promise<World> {
   const world = await World.create({ device: gpu, maxBodies: 2100, dt: 1 / 30, sleep: true, ...options } as WorldOptions);

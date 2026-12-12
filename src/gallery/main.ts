@@ -2,7 +2,7 @@
 // it never imports the solver, Three.js or Rapier and never requests a GPU device.
 
 import { ENGINE_LABELS, type Engine, type Entry, FEATURED, LISTED, GROUPS, type GroupId, HEAVY_NOTE, type Kind, KIND_LABELS, REQUIREMENT_LABELS, sourceUrl } from './catalog.ts';
-import { filterEntries, type Filters, formatFilters, isFiltered, matchedItems, NO_FILTERS, parseFilters } from './filter.ts';
+import { filterEntries, type Filters, formatFilters, isFiltered, matchedItems, NO_FILTERS, parseFilters, searchFilters } from './filter.ts';
 import './gallery.css';
 
 const THUMBS = '/captures/';
@@ -15,10 +15,10 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
   return node;
 }
 
-function thumb(e: Entry, size: 'card' | 'feature') {
+function thumb(e: Entry, size: 'card' | 'feature', eager = false) {
   if (e.thumbKind !== 'capture') return null;
-  const img = el('img', { src: THUMBS + e.id + '.webp', alt: '', width: '720', height: '405',
-    loading: size === 'feature' ? 'eager' : 'lazy', decoding: 'async' });
+  const img = el('img', { alt: '', width: '720', height: '405',
+    loading: eager ? 'eager' : 'lazy', decoding: 'async', src: THUMBS + e.id + '.webp' });
   const href = e.pair?.rapier ?? e.href;
   return el('figure', { class: `thumb thumb-${size}` },
     size === 'card' && href ? el('a', { href, 'aria-label': e.title, tabindex: '-1' }, img) : img);
@@ -82,7 +82,7 @@ function featured() {
     const scene = f.scene && e.items?.find(i => i.label === f.scene);
     const href = (scene && scene.href) || e.href!;
     row.append(el('li', {}, el('a', { class: 'feature', href },
-      thumb(e, 'feature'), el('span', { class: 'why' }, f.why),
+      thumb(e, 'feature', row.childElementCount < 3), el('span', { class: 'why' }, f.why),
       el('span', { class: 'feature-title' }, f.title),
       el('span', { class: 'feature-copy' }, f.scene ? 'Pull a card from the stack and watch the balance shift in the 2D reference solver.' : e.description))));
   }
@@ -111,11 +111,14 @@ const start = document.getElementById('start')!;
 
 const params = new URLSearchParams(location.search);
 const all = params.get('view') === 'all' || LISTED.some(e => location.hash === '#' + e.id) || isFiltered(filters);
+// The Compare shortcut is a starting view. Explicit topic choices narrow subsequent searches.
+let fromCompare = filters.group === 'rapier' && !filters.kind && !filters.engine && !filters.query.trim();
 const refine = document.getElementById('refine') as HTMLDetailsElement;
 refine.open = matchMedia('(min-width: 760px)').matches;
 
 function update(next: Partial<Filters>) {
   filters = { ...filters, ...next };
+  if (filters.group !== 'rapier' || filters.kind || filters.engine) fromCompare = false;
   history.replaceState(null, '', location.pathname + (formatFilters(filters) || (all ? '?view=all' : '')));
   render();
 }
@@ -147,12 +150,13 @@ function render() {
     if (view === a.id) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  count.textContent = active ? `${shown.length} of ${LISTED.length} entries` : `${LISTED.length} entries`;
   results.replaceChildren();
   if (!index) {
+    if (!start.hasChildNodes()) start.append(featured());
     count.textContent = FEATURED.length + ' picks';
     return;
   }
+  count.textContent = active ? `${shown.length} of ${LISTED.length} entries` : `${LISTED.length} entries`;
   if (!shown.length) {
     const reset = el('button', { type: 'button', class: 'btn primary' }, 'Clear filters');
     reset.addEventListener('click', () => { update(NO_FILTERS); search.focus(); });
@@ -171,17 +175,17 @@ function render() {
   }
 }
 
-start.replaceChildren(featured());
 buildToolbar();
 search.addEventListener('input', () => {
-  update({ query: search.value });
-  if (toolbar.getBoundingClientRect().top <= 0) toolbar.scrollIntoView();
+  const pinned = toolbar.getBoundingClientRect().top <= 0;
+  update(searchFilters(filters, search.value, fromCompare));
+  if (pinned) toolbar.scrollIntoView();
 });
-search.addEventListener('keydown', e => { if (e.key === 'Escape' && search.value) { e.preventDefault(); update({ query: '' }); } });
+search.addEventListener('keydown', e => { if (!e.isComposing && e.key === 'Escape' && search.value) { e.preventDefault(); update({ query: '' }); } });
 clear.addEventListener('click', () => { update(NO_FILTERS); search.focus(); });
 document.addEventListener('keydown', e => {
   const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-  if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); search.focus(); }
+  if (e.key === '/' && !typing && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); search.focus(); }
 });
 toolbar.hidden = false;
 render();

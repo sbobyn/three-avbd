@@ -10,6 +10,10 @@ export interface Filters {
 }
 export const NO_FILTERS: Filters = { query: '', group: null, kind: null, engine: null };
 
+export function searchFilters(filters: Filters, query: string, fromCompare: boolean): Filters {
+  return { ...filters, query, group: fromCompare && query.trim() ? null : filters.group };
+}
+
 /** Lower case, accents and punctuation folded to spaces, so "Brick-Ring (28k)" matches "brick ring 28k". */
 export function normalize(text: string): string {
   return text.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
