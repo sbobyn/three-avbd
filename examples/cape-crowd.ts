@@ -265,7 +265,7 @@ try {
   if (models) addBodyToggle(status, drawMeshes, (on) => { drawMeshes = on; showBodies(holder.run); });
   slider.disabled = gaitButton.disabled = pauseButton.disabled = resetButton.disabled = false;
   choose(COUNTS.start);
-  caption.textContent = `Figures are drawn as their collision proxies. Each cape is ${CAPE.nx} × ${CAPE.ny} particles; ` +
+  caption.textContent = `Each cape is ${CAPE.nx} × ${CAPE.ny} particles; ` +
     `its collar is pinned to the spine and shoulder bones through skin weights. Two steps of 1/120 s a 60 Hz frame, at most ${MAX_STEPS} a frame: a slower frame plays in slow motion. ` +
     'The public World API has no GPU step timer: frame time includes drawing, update() is encoding and submitting only, and "pose" is posing every skeleton and handing it to its binding. ' +
     `Speculative particle contacts (particleContactDistance) are sized to the fastest limb's travel in one step: ${worldOptions(1, 'walk').particleContactDistance} m walking, ${worldOptions(1, 'run').particleContactDistance} m running. ` +

@@ -16,9 +16,10 @@
 //          inside a proxy, and the largest edge strain, in the first second (the start) and after.
 //
 // Run: node --experimental-transform-types --no-warnings scripts/crowd-start.ts [start,steps] [--json <file>]
+import { capeStretch } from '../tests-gpu/cape-stretch.ts';
 import { writeFileSync } from 'node:fs';
 import * as THREE from 'three/webgpu';
-import { BONES, buildCrowd, CAPE, CAPE_PARTICLES, capeAt, type GaitName, PROXIES, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';
+import { BONES, buildCrowd, CAPE, CAPE_PARTICLES, type GaitName, PROXIES, worldOptions as capeOptions } from '../examples/cape-crowd-scene.ts';
 import { buildGarmentCrowd, worldOptions as garmentOptions } from '../examples/garment-crowd-scene.ts';
 import { type Body, World } from '../src/lib/index.ts';
 import { device, skip } from '../tests-gpu/device.ts';
@@ -172,11 +173,7 @@ if (parts.includes('steps')) {
               if (d < s.r) inside++;
             }
           }
-          for (let j = 0; j < CAPE.ny; j++) for (let i = 0; i < CAPE.nx; i++) for (const [k, l] of [[i + 1, j], [i, j + 1]]) {
-            if (k >= CAPE.nx || l >= CAPE.ny) continue;
-            const [a, b] = [3 * capeAt(i, j), 3 * capeAt(k, l)];
-            stretch = Math.max(stretch, Math.hypot(p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2]) / CAPE.spacing - 1);
-          }
+          stretch = Math.max(stretch, capeStretch(f.cape));
         }
         return { depth, inside, stretch };
       };

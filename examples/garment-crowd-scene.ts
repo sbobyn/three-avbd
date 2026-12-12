@@ -3,7 +3,7 @@
 // crowd's figures (examples/cape-crowd-scene.ts: Three.js skeletons built in code, bound with
 // `world.bindSkeleton`, capsule and sphere proxies, walk and run cycles, crates and balls on the
 // rings) wearing garments made as triangle meshes. Every garment is one cloth (World.addCloth on one
-// geometry of many separate pieces) with quadratic bending and a 2% strain limit: most figures wear a
+// geometry of many separate pieces) with quadratic bending and a 1.5% strain limit: most figures wear a
 // cape (the cape crowd's sheet, the same particles), every fourth a skirt (an open cone round the hips).
 // A cape's collar and a skirt's waistband are pinned through skin weights. The World keeps positions
 // compensated (World positionPrecision): the crowd reaches 22 m from the origin and bending is used
@@ -39,9 +39,9 @@ export const positionOf = (count: number): number =>
 
 /**
  * The garments' cloth: the cape crowd's cape particle (2 g, radius 2.5 cm, friction 0.4) and edge
- * stiffness (2e4 N/m), with a 2% strain limit and quadratic bending (N·m) in place of its bend springs.
+ * stiffness (2e4 N/m), with a 1.5% strain limit and quadratic bending (N·m) in place of its bend springs.
  */
-export const GARMENT = { mass: CAPE.mass, thickness: CAPE.radius, friction: CAPE.friction, stretch: CAPE.stiffness, strainLimit: 0.02, bending: 1e-4 } as const;
+export const GARMENT = { mass: CAPE.mass, thickness: CAPE.radius, friction: CAPE.friction, stretch: CAPE.stiffness, strainLimit: 0.015, bending: 1e-4 } as const;
 /** A skirt: `around` × `rings` particles (as many as a cape), a cone from the waist (radius m, `drop` m under the hips bone) out to the hem. */
 export const SKIRT = { around: 20, rings: 8, waist: 0.21, hem: 0.33, drop: 0.13, length: 0.34 } as const;
 export const GARMENT_PARTICLES = CAPE_PARTICLES;
@@ -183,7 +183,7 @@ export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitN
     walls.push(wall);
   }
   const rand = random(count * 7919 + 17);
-  const locals = { cape: capeLocal(), skirt: skirtLocal() };
+  const locals = { capes: fits ? fits.map(capeLocal) : [capeLocal()], skirt: skirtLocal() };
   const skins = { cape: collarSkin(), skirt: waistSkin() };
   const triangles = { cape: garmentTriangles(false), skirt: garmentTriangles(true) };
   const n = count * GARMENT_PARTICLES;
@@ -203,7 +203,7 @@ export function buildGarmentCrowd(world: World, count: number, gaitOrName: GaitN
       if (fit) alignStudio(bones,fit);
       poseSkeleton(root, bones, path, gait, 0, START);
       const skirt = wearsSkirt(k);
-      const local = skirt ? locals.skirt : locals.cape;
+      const local = skirt ? locals.skirt : locals.capes[k % locals.capes.length];
       const first = k * GARMENT_PARTICLES;
       color.setHex(COLORS[k % COLORS.length]);
       for (let i = 0; i < GARMENT_PARTICLES; i++) {

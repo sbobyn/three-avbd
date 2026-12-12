@@ -13,8 +13,13 @@
 //    step stays under 16.6 ms; the numbers are logged, not asserted: other jobs share the GPU).
 
 import assert from 'node:assert/strict';
+import { capeStretch } from './cape-stretch.ts';
 import { Matrix4, Quaternion, Vector3 } from 'three/webgpu';
-import { buildCrowd, CAPE, CAPE_PARTICLES, type CapeCrowd, capeAt, contactDistanceFor, type Gait, GAITS, gaitAt, PROPS, peakLimbSpeed, WORLD, worldOptions } from '../examples/cape-crowd-scene.ts';
+import { readFile } from 'node:fs/promises';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { readStudio } from '../examples/studio-skin.ts';
+import { studioContact, type CrowdFits } from '../examples/studio-contact.ts';
+import { buildCrowd, CAPE, CAPE_PARTICLES, type CapeCrowd, contactDistanceFor, type Gait, GAITS, gaitAt, PROPS, peakLimbSpeed, WORLD, worldOptions } from '../examples/cape-crowd-scene.ts';
 import { type Body, World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
@@ -85,7 +90,7 @@ interface Worst { pin: number; depth: number; inside: number; stretch: number; l
 /** The scene's invariants at one readback, folded into `worst`. */
 function check(crowd: CapeCrowd, collars: Collar[][] | null, worst: Worst): void {
   const shapes = crowd.figures.flatMap((f) => f.binding.proxies.map(shapeOf));
-  const { nx, ny, spacing } = CAPE;
+  const { nx } = CAPE;
   crowd.figures.forEach((f, n) => {
     const p = f.cape.positions;
     const v = f.cape.velocities;
@@ -105,12 +110,7 @@ function check(crowd: CapeCrowd, collars: Collar[][] | null, worst: Worst): void
         if (d < s.r) worst.inside++;
       }
     }
-    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) for (const [k, l] of [[i + 1, j], [i, j + 1]]) {
-      if (k >= nx || l >= ny) continue;
-      const a = 3 * capeAt(i, j);
-      const b = 3 * capeAt(k, l);
-      worst.stretch = Math.max(worst.stretch, Math.hypot(p[a] - p[b], p[a + 1] - p[b + 1], p[a + 2] - p[b + 2]) / spacing - 1);
-    }
+    worst.stretch = Math.max(worst.stretch, capeStretch(f.cape));
   });
   for (const body of crowd.props) {
     if (![...body.position, ...body.rotation, ...body.velocity].every(Number.isFinite)) worst.bad++;
@@ -126,10 +126,10 @@ const worstStart = (): Worst => ({ pin: 0, depth: -Infinity, inside: 0, stretch:
  * `count` figures in `gait` for `frames` 60 Hz frames, read back every `every` frames; with the
  * page's speculative contact distance for that gait and step (worldOptions), or none.
  */
-async function run(device: GPUDevice, count: number, gait: Gait, frames: number, options: { dt?: number; every?: number; pins?: boolean; speculative?: boolean } = {}): Promise<Run> {
+async function run(device: GPUDevice, count: number, gait: Gait, frames: number, options: { dt?: number; every?: number; pins?: boolean; fits?: CrowdFits; speculative?: boolean } = {}): Promise<Run> {
   const sized = worldOptions(count, gait, options.dt ?? WORLD.dt);
   const world = await World.create({ device, ...sized, particleContactDistance: options.speculative === false ? 0 : sized.particleContactDistance });
-  const crowd = buildCrowd(world, count, gait);
+  const crowd = buildCrowd(world, count, gait, options.fits);
   const collars = options.pins ? collarLocals(crowd) : null;
   const start = crowd.props.map((b) => [...b.position]);
   // As built, before the first step (the figures stand in the rest pose the capes hang from: START)
@@ -152,6 +152,20 @@ async function run(device: GPUDevice, count: number, gait: Gait, frames: number,
 }
 
 const cm = (m: number) => `${(100 * m).toFixed(2)} cm`;
+
+gpuTest('cape crowd: fitted shoulder arcs follow both walking mannequins', async (device) => {
+  async function load(sex: string) {
+    const file = await readFile(new URL(`../public/mannequins/${sex}-crowd.glb`, import.meta.url));
+    return studioContact(readStudio((await new GLTFLoader().parseAsync(Uint8Array.from(file).buffer, '')).scene));
+  }
+  const fits: CrowdFits = [await load('male'), await load('female')];
+  const { worst, held, overflow } = await run(device, 2, GAITS.walk, 120, { pins: true, fits });
+  assert.equal(worst.bad, 0);
+  assert.ok(worst.pin < 1e-5);
+  assert.equal(worst.inside, 0);
+  assert.equal(held, 0);
+  assert.equal(overflow, 0);
+});
 
 gpuTest('cape crowd: 16 walking figures for 4 s keep collars on the skin, capes out of the proxies and in one piece, props pushed and on the ground, no contact overflow', async (device) => {
   const count = 16;
