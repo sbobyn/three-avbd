@@ -1,3 +1,4 @@
+import { createStrands, validateStrandDt, type StrandGroup, type StrandOptions, type StrandSet } from './strands.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy } from '../avbd3d/gpu/world-anchor-policy.ts';
 import type { SdfBroadphaseOptions } from '../avbd3d/gpu/sdf-broadphase.ts';
 import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
@@ -1882,6 +1883,9 @@ export class World {
   private readonly sliding = new Map<Body, number>();
   /** Steps the current update is running (moveTo spreads a move over them). */
   private stepsThisUpdate = 1;
+  private strandGroups?: Set<StrandGroup>;
+  private strandStepsLeft = 1;
+
   /** Impulses for the next step, and forces for every step (per body, summed). */
   private readonly impulses = new Map<Body, Pushes>();
   private readonly forces = new Map<Body, Pushes>();
@@ -2124,6 +2128,7 @@ export class World {
   describe(options: DescribeOptions = {}): SceneSpec3D {
     // Not assertLive: after a GPU error (world.error) the host's last readback is what a rebuild starts from
     if (this.destroyed) throw new Error('World destroyed: World.describe after destroy()');
+    if (this.strandGroups?.size) throw new WorldDescribeError([{ at: 'strands', why: 'independent strands have no scene representation' }]);
     return describeWorld(this.describeParts(), options);
   }
 
@@ -2370,6 +2375,7 @@ export class World {
   }
   set dt(dt: number) {
     checkDt(dt);
+    if (this.strandGroups?.size) validateStrandDt(dt);
     // Every damped body's (and pooled template's) decay exponent stays finite as f32, or nothing changes
     checkEffectiveDamping(this.maxDampingRate(), dt, 'World.dt');
     for (const j of [...this.worldJoints, ...this.pendingWorldJoints]) if (j.policy === 'inertial-hard') this.validateWorldAnchor(j.body, j.anchorWorld, j.anchorBody, dt);
@@ -3181,6 +3187,7 @@ export class World {
     body.target = null;
     this.impulses.delete(body);
     this.forces.delete(body);
+    if (this.strandGroups) for (const group of this.strandGroups) if (group.parent === body) group.handle.remove();
     this.slots[body.index] = null;
     // A slot the World kept awake for it is let go (the next occupant's allowSleep is its own)
     this.wakes.delete(body);
@@ -3989,6 +3996,17 @@ export class World {
     if (collide) this.setSelfCollision(set, true);
     this.pendingTets.push(elements);
     return elements;
+  }
+
+  /** Independent GPU strands with animated roots and one-way sphere/capsule contacts. */
+  addStrands(options: StrandOptions): StrandSet {
+    this.assertLive('addStrands');
+    if (this.snapshotting) throw new Error('World.addStrands: save or restore in progress');
+    if (this.fixed) throw new Error('World.addStrands needs adaptive storage');
+    const parent = options.parent;
+    if (parent !== undefined && (!parent || this.slots[parent.index] !== parent || !parent.enabled))
+      throw new Error('World.addStrands needs a live, enabled parent in this World');
+    return createStrands(this, options, this.strandGroups ??= new Set());
   }
 
   /**
@@ -5162,6 +5180,7 @@ export class World {
     const fail = (why: string): never => {
       throw new Error(`World.${what}: ${why} (docs/API.md "Save and restore")`);
     };
+    if (this.strandGroups?.size) fail('independent strands are not saved');
     if (this.sdfState !== 'off') fail('SDF collisions are not saved');
     if (this.retiredWatch) fail('a contact watch replaced at the last step still holds unread events; step once more, then save');
   }
@@ -5339,15 +5358,20 @@ export class World {
     this.stepsThisUpdate = Math.max(1, Math.min(this.maxSubsteps, Math.floor(this.owed / this.dt)));
     // With targets, step k of the n this call runs ends (k + 1) / n through the frame (the same arithmetic as the loop counts them)
     let steps = 0;
-    if (this.maxTargets > 0) for (let owed = this.owed; owed >= this.dt && steps < this.maxSubsteps; owed -= this.dt) steps++;
+    if (this.maxTargets > 0 || this.strandGroups?.size) for (let owed = this.owed; owed >= this.dt && steps < this.maxSubsteps; owed -= this.dt) steps++;
     let n = 0;
-    while (this.owed >= this.dt && n < this.maxSubsteps) {
-      if (this.maxTargets > 0) this.step({ targetFraction: Math.min(1, (n + 1) / steps) });
-      else this.step();
-      this.owed -= this.dt;
-      n++;
+    try {
+      while (this.owed >= this.dt && n < this.maxSubsteps) {
+        if (this.strandGroups?.size) this.strandStepsLeft = steps - n;
+        if (this.maxTargets > 0) this.step({ targetFraction: Math.min(1, (n + 1) / steps) });
+        else this.step();
+        this.owed -= this.dt;
+        n++;
+      }
+    } finally {
+      this.strandStepsLeft = 1;
+      this.stepsThisUpdate = 1;
     }
-    this.stepsThisUpdate = 1;
     // Behind by more than maxSubsteps allow: let the rest go rather than fall further behind
     const carried = Math.min(this.owed, this.dt);
     this.dropped += this.owed - carried;
@@ -5383,6 +5407,15 @@ export class World {
     }
     this.arrive();
     this.steps++;
+    if (this.strandGroups?.size) {
+      try {
+        for (const group of this.strandGroups) group.step(this.strandStepsLeft);
+      } catch (error) {
+        // Rigid work is already submitted. Do not let later steps silently diverge.
+        this.gpuError = error instanceof Error ? error : new Error(String(error));
+        throw this.gpuError;
+      }
+    }
     if (this.contactGrowTo && !this.reading && !this.retiredWatch) this.growContactWatch();
     if (this.contactWatch && (this.reporting.size || this.contactsLive)) {
       // With CCD on, a speculative contact touches once a step finds its gap closed (WC-13 slice 3)
@@ -5753,8 +5786,10 @@ export class World {
       body.state = { ...body.state, ...patch } as Required<BodyState>;
       // With `interpolate` the arrival is the end of the slide the step performed, not a teleport: the step-start
       // pose this step's warm start wrote stays, so BodyMesh blends it across the step as it does what rides on it
-      // (STE-3757, 2026-12-05). Without it the record is written as it always was.
-      this.solver.patchBody(body.index, fields, this.rigid(body), { freshContacts: false, writeStart: !this.interpolate });
+      // (STE-3757, 2026-12-05). A strand parent needs that same history for interpolation inside its kernel.
+      let preserveStart = this.interpolate;
+      if (this.strandGroups) for (const group of this.strandGroups) if (group.parent === body) preserveStart = true;
+      this.solver.patchBody(body.index, fields, this.rigid(body), { freshContacts: false, writeStart: !preserveStart });
       body.written = ++this.writes;
       for (const field of fields) body.revisions[field] = body.written;
       body.target = null;
@@ -6088,6 +6123,7 @@ export class World {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed=true;
+    if (this.strandGroups) for (const group of this.strandGroups) group.handle.remove();
     this.pendingWorldJoints = [];
     this.worldJoints.clear();
     this.worldRetargets.clear();

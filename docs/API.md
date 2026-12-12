@@ -593,22 +593,21 @@ flowchart TD
   sleep and custom solve shaders. Without a rod every module, buffer and the encoding are as before (the rod code is
   added only by text rewrite and a separate module; the existing pins are unedited and pass). World side:
   `World.addRods` ([Cosserat rods](#cosserat-rods-2026-12-08-ste-3657)).
-  Beside it, not part of `World` or the package (2026-12-11, STE-3657, source: branch `ste-3657-strand-solver`, stacked on
-  `ste-3657-hair-viewer`): a standalone **per-strand Stable Cosserat Rods kernel** in [`src/hair/`](../src/hair/strand-solver.ts),
-  a bake-off prototype ([RODS_DESIGN §8.12](RODS_DESIGN.md)). `StrandSolver` owns its own six storage buffers and one
+  [Independent strands](#independent-strands-2026-12-11-ste-3657) use the **per-strand Stable Cosserat Rods kernel**
+  in [src/hair](../src/hair/strand-solver.ts) ([RODS_DESIGN §8.12](RODS_DESIGN.md)). `StrandSolver` owns its own six storage buffers and one
   uniform (positions, velocities, orientations, rest quaternions, segment records, roots) and one pipeline
   ([`strand-wgsl.ts`](../src/hair/strand-wgsl.ts)): one workgroup a strand, the strand in workgroup memory, K substeps × N
   iterations in one dispatch a frame, the root driven by a head pose and collisions against analytic spheres and capsules.
-  Its frames and rests come from `chainRest` ([`ref/rod.ts`](../src/avbd3d/ref/rod.ts)); nothing in `src/lib` imports it,
-  and no existing module, buffer or encoding changes. Since 2026-12-11 (branch `ste-3657-strand-viewer`, stacked on
+  Its frames and rests come from `chainRest` ([`ref/rod.ts`](../src/avbd3d/ref/rod.ts)); the path is
+  `World.addStrands → src/lib/strands.ts → StrandSolver → positionBuffer / StrandSet.read`. Since 2026-12-11 (branch `ste-3657-strand-viewer`, stacked on
   `ste-3657-hair-perf` and `ste-3657-strand-solver`) it takes an optional caller-made positions buffer
   (`StrandSolverOptions.positions`: the hair viewer passes a three.js storage attribute's buffer, which its render-time
   hair reads directly, with no copy or readback) and `configure()` changes substeps, iterations, damping and the
   initial guess between frames. The viewer's arm S ([`examples/hair-strand-arm.ts`](../examples/hair-strand-arm.ts),
-  RODS_DESIGN §8.13) is its only other user; the render-time hair reads either arm through a `HairInput`
+  RODS_DESIGN §8.13) uses it directly; the render-time hair reads either arm through a `HairInput`
   ([`examples/hair-look-strands.ts`](../examples/hair-look-strands.ts)).
   Since 2026-12-11 (branch `ste-3657-hair-gallery`, stacked on `ste-3657-strand-viewer`; RODS_DESIGN §8.14) the
-  **Hair gallery page** ([`examples/hair.ts`](../examples/hair.ts)) is its second user, and three host-side changes
+  **Hair gallery page** ([`examples/hair.ts`](../examples/hair.ts)) also runs it directly, and three host-side changes
   came with it; no WGSL changes, and the viewer's shaders dump byte-identical:
   - `configure()` also takes `gravity` (the page's wind) and `colliders` (the bust moves under the hair), each checked
     finite, with at most `MAX_STRAND_COLLIDERS` colliders.
@@ -4487,6 +4486,61 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   edges X_l − X_0, l = 1..3, 9 numbers; required since slice 3; `damping` β in s, since 2026-12-05), `setTetsEnabled`,
   `enableTets(damped?)`, `tetCode`, `enableTetDamping`, `tetDampingCode`; a reference holding `TetElement`s compiles
   them at construction (and the damping rows if any has β above 0).
+
+#### Independent strands (2026-12-11, STE-3657)
+
+Source branch `ste-3657-world-strands`, based on the hair gallery. The main package
+exports `StrandOptions`, `StrandSet`, `StrandRead`, `StrandPose` and `StrandObstacle` as types.
+
+```ts
+// One four-vertex guide on a moving head. World coordinates in metres.
+const head = world.addSphere({ radius: .1, fixed: true })!;
+const hair = world.addStrands({
+  parent: head, verts: 4,
+  positions: new Float32Array([0,.103,0, .02,.106,0, .04,.104,0, .06,.099,0]),
+  masses: new Float32Array([0, 1e-6, 1e-6, 1e-6]),
+  stretchShear: 38, bendTwist: 3.5e-8,
+  contactRadius: .003, friction: .06,
+  colliders: [{ a: [0,0,0], radius: .1, attached: true }],
+});
+head.moveTo([.002,0,0]);
+world.step();
+const frame = await hair.read(); // optional for inspection or baking
+hair.remove();                    // also removed with head or World
+```
+
+- Use this path for hair or fibres driven by a common frame. The rigid solver still uses AVBD.
+  After each submitted rigid step, each set runs one independent Stable Cosserat Rods dispatch
+  (VBD position sweeps, orientation updates and projected contacts). There is no reaction on
+  bodies. Use `addRods` and particle constraints for coupled ropes. No strand GPU resources or
+  dispatches are added to Worlds without sets.
+- Supply strand-major xyz positions and one mass in kg per vertex. Each of 2–64 vertices per
+  strand belongs to one chain. Its first mass is ignored and all others must be positive.
+  Material values are scalar or one float32 per strand (N and N·m²). This API accepts masses
+  and material values from 1e-15 to 1e6, segment lengths at least 1e-6 m and absolute
+  coordinates up to 1e6 m. These are input checks, not a numerical accuracy envelope.
+- Optional `pose` is the rest frame for the supplied positions, with xyzw rotation. It defaults
+  to identity or the parent's last host pose. Pass an explicit matching rest pose when the
+  parent has moved since its last read. One enabled parent in the same World drives the
+  whole set via GPU copies of the start and end pose. Disabling it freezes the set. Removing
+  it removes the set before slot reuse. Without a parent, call `hair.moveTo(pose)` before
+  step/update. The last command wins and spans the fixed steps run by the next update with work.
+- Up to four explicit spheres (`a`, `radius`) or capsules (add endpoint `b`), in world
+  coordinates or local to the moving frame with `attached: true`. Replace them with
+  `setColliders([...])`. No implicit World colliders, self-contact, events or scene queries.
+  Damping (1/s), friction and contact radius default to zero. Each set uses World gravity
+  and dt (1e-6 to 1 s), with 8 iterations and ceil(dt × 960) substeps capped at 64 by default.
+  Both counts are set at creation (1–64) and stay fixed if dt changes.
+- Render directly from `hair.positionBuffer`, a borrowed vec4f (xyz, mass) per vertex.
+  Optionally supply exclusive, unmapped, same-device `positionBuffer` storage of exactly
+  16 bytes per vertex with STORAGE, COPY_SRC and COPY_DST. That buffer remains caller-owned.
+  `read()` copies the set at its submitted World step into independent float arrays. Positions
+  and velocities use four floats per vertex (ignore velocity w). Segment orientations are xyzw
+  with the last slot per strand unused. Removal invalidates pending reads.
+- Adaptive storage only. World save, restore and describe refuse live sets. They have
+  no particle slots and are outside World.read, rigid overflow rewinds and rigid step timers.
+  Tests cover CPU admission and GPU parity, pose transfer and teardown in
+  `tests/world-strands.test.ts` and `tests-gpu/world-strands.gpu.test.ts`.
 
 #### Cosserat rods (2026-12-08, STE-3657)
 

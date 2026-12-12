@@ -1,5 +1,5 @@
-// The per-strand Stable Cosserat Rods kernel (STE-3657, docs/RODS_DESIGN.md §8.12): a bake-off prototype, not a library
-// feature. Nothing in World or the AVBD solver uses it.
+// The per-strand Stable Cosserat Rods kernel (STE-3657, docs/RODS_DESIGN.md §8.12): shared by World.addStrands
+// and the standalone evaluation. The AVBD constraint passes are separate.
 //
 // One workgroup per strand. Thread t owns vertex t and segment t (between vertices t and t + 1); the strand's positions
 // and orientations sit in workgroup memory for the whole dispatch, which runs K substeps of N iterations with no global

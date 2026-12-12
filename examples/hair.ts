@@ -297,7 +297,7 @@ try {
     windInput.value = String(Math.round(settings.wind * 100));
     showWind();
     caption.textContent = settings.method === 'S'
-      ? `Strand kernel: ${STRAND_STEPS.substeps} substeps × ${STRAND_STEPS.iterations} iterations a 1/120 s step in one dispatch; collisions with the head, neck, shoulders and torso, one-way. Not part of the three-avbd package: a prototype (src/hair).`
+      ? `Strand kernel: ${STRAND_STEPS.substeps} substeps × ${STRAND_STEPS.iterations} iterations a 1/120 s step in one dispatch; collisions with the head, neck, shoulders and torso, one-way. Uses the World.addStrands kernel directly for isolated timing.`
       : `Library rods: World particles with hard stretch rows and rod elements, one 1/120 s step of ${WORLD_ITERATIONS} iterations. At this step the hair holds its shape stiffly and stretches several percent (docs/RODS_DESIGN.md §8.12); its World holds about 100 MB a 1,000 guides, so it stops at ${fmt(A_MAX_GUIDES)}.`;
     history.replaceState(null, '', `${location.pathname}${formatSettings(settings)}`);
   };

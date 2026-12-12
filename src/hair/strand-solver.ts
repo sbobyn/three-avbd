@@ -1,11 +1,12 @@
 // Host side of the per-strand Stable Cosserat Rods kernel (./strand-wgsl.ts; STE-3657, docs/RODS_DESIGN.md §8.12). A
-// standalone bake-off prototype: it owns its own buffers and pipeline, takes a head pose a frame, and runs every strand's
-// K substeps × N iterations in one dispatch. It is not wired to World or the AVBD solver, and nothing in src/lib reaches it.
+// kernel shared by World.addStrands and the standalone evaluation: it owns its own buffers and pipeline, takes a head pose a frame, and runs every strand's
+// K substeps × N iterations in one dispatch. It runs independently of the AVBD constraint passes.
 //
 // Buffers (6 storage, 1 uniform; never ±Infinity): positions and masses, velocities, orientations, rest Darboux
 // quaternions, segment records, roots. The groom's frames and rest quaternions come from the library rod element's own
 // construction (chainRest, ../avbd3d/ref/rod.ts), so a strand starts exactly as World.addRods would build it.
 
+import { BODY_FLOATS, B_POS, B_ROT, B_INITIAL_POS, B_INITIAL_ROT } from '../avbd3d/gpu/layout.ts';
 import { chainRest } from '../avbd3d/ref/rod.ts';
 import { MAX_STRAND_COLLIDERS, STRAND_PARAMS_FLOATS, strandWGSL } from './strand-wgsl.ts';
 
@@ -98,6 +99,8 @@ export interface StrandSolverOptions {
    * STORAGE, COPY_DST and COPY_SRC usage. The solver writes the groom into it and never destroys it. Default: its own.
    */
   positions?: GPUBuffer;
+  /** Internal one-way root attachment. Read only after the rigid solve. */
+  parent?: { buffer: GPUBuffer; index: number };
 }
 
 /**
@@ -105,7 +108,7 @@ export interface StrandSolverOptions {
  * gallery page: wind as a uniform acceleration added to gravity, and shoulders that move with the bust): both are read
  * into each frame's uniform block, so changing them changes no shader or buffer.
  */
-export type StrandSettings = Partial<Pick<StrandSolverOptions, 'substeps' | 'iterations' | 'damping' | 'initialGuess' | 'gravity' | 'colliders'>>;
+export type StrandSettings = Partial<Pick<StrandSolverOptions, 'frameDt' | 'substeps' | 'iterations' | 'damping' | 'initialGuess' | 'gravity' | 'colliders'>>;
 
 /** The host records for `groom`: every strand's frames and rests made as the library's rod element makes them. */
 export function strandBuffers(groom: StrandGroom): StrandBuffers {
@@ -157,6 +160,7 @@ export function tileStrandBuffers(base: StrandBuffers, verts: number, strands: n
 }
 
 function checkSettings(o: StrandSettings): void {
+  if (o.frameDt !== undefined && !(o.frameDt > 0 && Number.isFinite(o.frameDt))) throw new RangeError('StrandSolver: invalid frameDt');
   if (!(Number.isInteger(o.substeps) && o.substeps! >= 1 && Number.isInteger(o.iterations) && o.iterations! >= 1)) throw new RangeError('StrandSolver: substeps and iterations are whole numbers, at least 1');
   if (o.damping !== undefined && !(o.damping >= 0 && Number.isFinite(o.damping))) throw new RangeError('StrandSolver: damping is finite and at least 0');
   if (o.initialGuess !== undefined && o.initialGuess !== 'inertial' && o.initialGuess !== 'adaptive') throw new RangeError("StrandSolver: initialGuess is 'inertial' or 'adaptive'");
@@ -211,36 +215,48 @@ export class StrandSolver {
     this.head = { position: [...groom.head.position], rotation: [...groom.head.rotation] };
     for (const v of Object.values(data)) if (!(v as Float32Array).every(Number.isFinite)) throw new RangeError('StrandSolver: every record is finite');
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    const make = (label: string, src: Float32Array) => {
-      const b = device.createBuffer({ label, size: Math.max(16, src.byteLength), usage, mappedAtCreation: true });
-      new Float32Array(b.getMappedRange()).set(src);
-      b.unmap();
-      return b;
+    const allocated: GPUBuffer[] = [];
+    const allocate = (descriptor: GPUBufferDescriptor) => {
+      const buffer = device.createBuffer(descriptor);
+      allocated.push(buffer);
+      return buffer;
     };
-    const given = options.positions;
-    if (given) {
-      if (given.size < data.pos.byteLength) throw new RangeError(`StrandSolver: the positions buffer holds ${given.size} bytes, not ${data.pos.byteLength}`);
-      device.queue.writeBuffer(given, 0, data.pos as Float32Array<ArrayBuffer>);
-    }
-    this.buffers = { pos: given ?? make('strand pos', data.pos), vel: make('strand vel', data.vel), quat: make('strand quat', data.quat), restQ: make('strand restQ', data.restQ), seg: make('strand seg', data.seg), roots: make('strand roots', data.roots) };
-    this.uniform = device.createBuffer({ label: 'strand params', size: this.params.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const module = device.createShaderModule({ label: `strand solver ${this.workgroup}`, code: strandWGSL(this.workgroup) });
-    this.pipeline = device.createComputePipeline({ label: 'strand solver', layout: 'auto', compute: { module, entryPoint: 'solveStrands' } });
-    this.bindGroup = device.createBindGroup({
-      layout: this.pipeline.getBindGroupLayout(0),
-      entries: [this.uniform, this.buffers.pos, this.buffers.vel, this.buffers.quat, this.buffers.restQ, this.buffers.seg, this.buffers.roots].map((buffer, binding) => ({ binding, resource: { buffer } })),
-    });
-    const x = Math.min(this.strands, 32768);
-    this.dispatch = [x, Math.ceil(this.strands / x)];
-    this.timestamped = options.timestamps !== false && device.features.has('timestamp-query');
-    if (this.timestamped) {
-      this.query = device.createQuerySet({ type: 'timestamp', count: 2 * this.queryCapacity });
-      this.queryResolve = device.createBuffer({ size: 16 * this.queryCapacity, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
-      this.queryRead = device.createBuffer({ size: 16 * this.queryCapacity, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    try {
+      const make = (label: string, src: Float32Array) => {
+        const b = allocate({ label, size: Math.max(16, src.byteLength), usage, mappedAtCreation: true });
+        new Float32Array(b.getMappedRange()).set(src);
+        b.unmap();
+        return b;
+      };
+      const given = options.positions;
+      if (given && given.size < data.pos.byteLength) throw new RangeError(`StrandSolver: the positions buffer holds ${given.size} bytes, not ${data.pos.byteLength}`);
+      this.buffers = { pos: given ?? make('strand pos', data.pos), vel: make('strand vel', data.vel), quat: make('strand quat', data.quat), restQ: make('strand restQ', data.restQ), seg: make('strand seg', data.seg), roots: make('strand roots', data.roots) };
+      this.uniform = allocate({ label: 'strand params', size: this.params.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const module = device.createShaderModule({ label: `strand solver ${this.workgroup}`, code: strandWGSL(this.workgroup) });
+      this.pipeline = device.createComputePipeline({ label: 'strand solver', layout: 'auto', compute: { module, entryPoint: 'solveStrands' } });
+      this.bindGroup = device.createBindGroup({
+        layout: this.pipeline.getBindGroupLayout(0),
+        entries: [this.uniform, this.buffers.pos, this.buffers.vel, this.buffers.quat, this.buffers.restQ, this.buffers.seg, this.buffers.roots].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      });
+      const x = Math.min(this.strands, 32768);
+      this.dispatch = [x, Math.ceil(this.strands / x)];
+      this.timestamped = options.timestamps !== false && device.features.has('timestamp-query');
+      if (this.timestamped) {
+        this.query = device.createQuerySet({ type: 'timestamp', count: 2 * this.queryCapacity });
+        this.queryResolve = allocate({ size: 16 * this.queryCapacity, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+        this.queryRead = allocate({ size: 16 * this.queryCapacity, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      }
+      if (given) device.queue.writeBuffer(given, 0, data.pos as Float32Array<ArrayBuffer>);
+    } catch (error) {
+      for (const buffer of allocated) buffer.destroy();
+      this.query?.destroy();
+      throw error;
     }
   }
 
-  /** Change substeps, iterations, damping, the initial guess, gravity or the colliders from the next frame on (the state carries over). */
+  get positionBuffer(): GPUBuffer { return this.buffers.pos; }
+
+  /** Change frame duration, substeps, iterations, damping, the initial guess, gravity or the colliders from the next frame on (the state carries over). */
   configure(change: StrandSettings): void {
     const next = { ...this.options, ...change };
     checkSettings(next);
@@ -273,6 +289,16 @@ export class StrandSolver {
     });
     this.device.queue.writeBuffer(this.uniform, 0, f);
     const encoder = this.device.createCommandEncoder({ label: 'strand frame' });
+    // The copies overwrite the two frame poses on the GPU. xyz ignores
+    // friction and lifecycle bits in w. No readback or extra shader binding.
+    const parent = this.options.parent;
+    if (parent) {
+      const base = parent.index * BODY_FLOATS;
+      encoder.copyBufferToBuffer(parent.buffer, (base+B_INITIAL_POS)*4, this.uniform, 12*4, 12);
+      encoder.copyBufferToBuffer(parent.buffer, (base+B_INITIAL_ROT)*4, this.uniform, 16*4, 16);
+      encoder.copyBufferToBuffer(parent.buffer, (base+B_POS)*4, this.uniform, 20*4, 12);
+      encoder.copyBufferToBuffer(parent.buffer, (base+B_ROT)*4, this.uniform, 24*4, 16);
+    }
     const stamp = this.query && this.queryCount < this.queryCapacity ? this.queryCount++ : -1;
     const pass = encoder.beginComputePass(stamp >= 0 ? { timestampWrites: { querySet: this.query!, beginningOfPassWriteIndex: 2 * stamp, endOfPassWriteIndex: 2 * stamp + 1 } } : {});
     pass.setPipeline(this.pipeline);
@@ -303,19 +329,22 @@ export class StrandSolver {
 
   /** The current records (positions with masses, velocities, orientations). */
   async read(): Promise<{ pos: Float32Array; vel: Float32Array; quat: Float32Array }> {
-    const size = this.buffers.pos.size;
-    const staging = ['pos', 'vel', 'quat'].map(() => this.device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }));
-    const encoder = this.device.createCommandEncoder();
-    (['pos', 'vel', 'quat'] as const).forEach((k, i) => encoder.copyBufferToBuffer(this.buffers[k], 0, staging[i], 0, size));
-    this.device.queue.submit([encoder.finish()]);
-    await Promise.all(staging.map((b) => b.mapAsync(GPUMapMode.READ)));
-    const [pos, vel, quat] = staging.map((b) => {
-      const a = new Float32Array(b.getMappedRange().slice(0));
-      b.unmap();
-      b.destroy();
-      return a;
-    });
-    return { pos, vel, quat };
+    const size = this.verts * this.strands * 16;
+    const staging: GPUBuffer[] = [];
+    try {
+      const encoder = this.device.createCommandEncoder();
+      for (const key of ['pos', 'vel', 'quat'] as const) {
+        const buffer = this.device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        staging.push(buffer);
+        encoder.copyBufferToBuffer(this.buffers[key], 0, buffer, 0, size);
+      }
+      this.device.queue.submit([encoder.finish()]);
+      await Promise.all(staging.map(b => b.mapAsync(GPUMapMode.READ)));
+      const [pos, vel, quat] = staging.map(b => new Float32Array(b.getMappedRange().slice(0)));
+      return { pos, vel, quat };
+    } finally {
+      for (const b of staging) b.destroy();
+    }
   }
 
   /** Bytes of every GPU buffer this solver holds. */
