@@ -1,5 +1,5 @@
 // clashFallback 'parallel' (STE-3768, src/avbd3d/gpu/wgsl-clash-parallel.ts) on a device: a colour holding pending
-// bodies is launched and solved like any other, as before STE-2858. The fixtures force pending bodies (a round budget
+// bodies is launched and solved like any other, with ordered chunks for small conflicting rigid buckets. The fixtures force pending bodies (a round budget
 // too small for a priority path, 65 joined bodies under 64 colours, a colour cap of 2 on a particle lattice, the wall
 // smash's first step), as tests-gpu/pending-colors.gpu.test.ts, particles.gpu.test.ts and direct-primal.gpu.test.ts do.
 //   - the clashing colours get their bucket's ordinary arguments and every state stays finite over many steps;
@@ -147,6 +147,7 @@ gpuTest('clashFallback parallel: clashing particle colours get their ordinary ar
 
 gpuTest('clashFallback parallel: the wall smash (176 bodies pending at step 1) stays finite, indirect and direct', async (device) => {
   const c = BENCH_CASES.find((x) => x.name === 'Wall smash 2k')!;
+  let ordered: Uint32Array | undefined;
   for (const direct of [false, true]) {
     const ref = new Solver();
     c.build(ref);
@@ -158,6 +159,14 @@ gpuTest('clashFallback parallel: the wall smash (176 bodies pending at step 1) s
       gpu.step();
       const first = await gpu.readCounters();
       assert.ok(first.clashes > 0, 'step 1 has pending bodies');
+      // The first colour conflict spans multiple workgroups. The ordered control
+      // must agree before impact, even with an oversized direct launch.
+      const serial = new GpuSolver3D(device, ref, { bodyCapacity: n + 64, capacity: { pairs: 16 * n, manifolds: 8 * n, contacts: 32 * n, colors: 24 }, clashFallback: 'serial' });
+      try {
+        serial.step();
+        const expected = bits(await serial.readBodies());
+        assert.deepEqual(bits(await gpu.readBodies()), expected, 'ordered first step');
+      } finally { serial.destroy(); }
       for (let i = 1; i < 120; i++) {
         gpu.step();
         if (i % 10 === 9) gpu.adapt(await gpu.readCounters());
@@ -167,6 +176,8 @@ gpuTest('clashFallback parallel: the wall smash (176 bodies pending at step 1) s
       let low = 0;
       for (let i = 0; i < gpu.bodyCount; i++) if (body[i * BODY_FLOATS + B_POS + 2] < -1) low++;
       assert.equal(low, 0, `${direct ? 'direct' : 'indirect'}: no body a metre under the floor`);
+      if (ordered) assert.deepEqual(bits(body), ordered, 'same trajectory endpoint for direct and indirect');
+      else ordered = bits(body);
     } finally { gpu.destroy(); }
   }
 });

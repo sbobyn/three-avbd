@@ -416,8 +416,8 @@ export interface WorldOptions {
   stepStartArms?: boolean;
   /**
    * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768). `'parallel'` (the
-   * default since 2026-12-06): as any other colour, as before STE-2858; clashing neighbours then race within their
-   * colour's pass, so a run with pending bodies is not repeatable bit for bit. `'serial'` (the default until
+   * default since 2026-12-06): clashing rigid buckets of up to 256 bodies use ordered chunks. Larger buckets
+   * and particles can still race across workgroups and give different results on repeated runs. `'serial'` (the default until
    * 2026-12-06): one workgroup, chunk after chunk, repeatable, at a cost that grows with the colour's size (stalled
    * steps); pass it where a run must repeat bit for bit (a replay, a `save` / `restore` compared bit for bit).
    * `World.load` takes the same default (a spec records no solver setting): a loaded scene repeats only with 'serial' in

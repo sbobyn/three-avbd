@@ -1,9 +1,9 @@
 // clashFallback 'parallel' (STE-3768, src/avbd3d/gpu/wgsl-clash-parallel.ts, World `clashFallback`), as text on a
 // recording fake device (no GPU, no shader compilation):
-//   - every built-in solve module and the particle module hold clashingColor once; the variant replaces its body and
-//     nothing else changes; off, it returns the module itself; a missing anchor throws;
-//   - a World without the option (or with 'serial') compiles none of it, and exactly the modules main compiled
-//     (pinned below); with 'parallel', the same modules with only clashingColor's body and the colours' dispatch
+//   - every built-in solve module and the particle module hold clashingColor once; the rigid variant also guards
+//     workgroup ownership; off, it returns the module itself; a missing anchor throws;
+//   - a World with 'serial' compiles none of it, and exactly the modules main compiled
+//     (pinned below); with 'parallel', the same modules with the clash policy, rigid workgroup owner and the colours' dispatch
 //     arguments changed, in every module that holds them (the solve, particle and direct modules); no layout changes;
 //   - what the option refuses.
 // GPU behaviour is tests-gpu/clash-parallel.gpu.test.ts.
@@ -21,14 +21,14 @@ import { fakeDevice } from './helpers/fake-gpu-log.ts';
 import { INDIRECT } from './helpers/dispatch.ts';
 
 const count = (code: string, s: string) => code.split(s).length - 1;
-const { from: CLASHING, to: NEVER_SERIAL } = CLASH_PARALLEL_REWRITE;
+const { from: CLASHING, to: NEVER_SERIAL, bounded: BOUNDED, chunks: CHUNKS, owner: OWNER } = CLASH_PARALLEL_REWRITE;
 const SERIAL_ARGS = 'setArgs(IA_COLOR + 3u * c, select(n, 64u, clashing));';
 const PARALLEL_ARGS = 'setArgs(IA_COLOR + 3u * c, n);';
 const SERIAL_PARTICLE_ARGS = 'select(colorThreads(pn), 64u, clashing && pn > 0u));';
 const PARALLEL_PARTICLE_ARGS = 'colorThreads(pn));';
-const undo = (code: string) => code.replace(NEVER_SERIAL, CLASHING).replace(PARALLEL_ARGS, SERIAL_ARGS).replace(PARALLEL_PARTICLE_ARGS, SERIAL_PARTICLE_ARGS);
+const undo = (code: string) => code.replace(NEVER_SERIAL, CLASHING).replace(BOUNDED, CLASHING).replace(OWNER, CHUNKS).replace(PARALLEL_ARGS, SERIAL_ARGS).replace(PARALLEL_PARTICLE_ARGS, SERIAL_PARTICLE_ARGS);
 
-test('every solve and particle module holds clashingColor once; the variant replaces only its body', () => {
+test('every solve and particle module holds clashingColor once; the variant replaces its policy and the rigid workgroup owner', () => {
   const modules: [string, string][] = [['solveWGSL', solveWGSL], ['solveBodyAuxWGSL', solveBodyAuxWGSL], ['sensorProofSolveWGSL', sensorProofSolveWGSL], ['particles', makeParticleSolveWGSL(false)], ['particles, sensors', makeParticleSolveWGSL(true)]];
   for (const distance of ['none', 'particles', 'rigid'] as DistanceCode[]) for (const hinge of [false, true]) for (const sensors of [false, true]) for (const swingTwist of [false, true]) {
     modules.push([`solveWGSLFor ${distance} hinge ${hinge} sensors ${sensors} swingTwist ${swingTwist}`, solveWGSLFor(distance, hinge, sensors, swingTwist)]);
@@ -37,10 +37,15 @@ test('every solve and particle module holds clashingColor once; the variant repl
     assert.equal(count(code, CLASHING), 1, name);
     assert.equal(clashParallelWGSL(code, false), code, `${name}: off is the module itself`);
     const v = clashParallelWGSL(code, true);
-    assert.equal(count(v, NEVER_SERIAL), 1, name);
-    assert.equal(count(v, 'C_CLASHING_COLORS +'), 0, `${name}: no kernel reads the clashing-colour mask`);
-    assert.equal(v.replace(NEVER_SERIAL, CLASHING), code, `${name}: nothing else changed`);
+    const particle = name.startsWith('particles');
+    assert.equal(count(v, NEVER_SERIAL), particle ? 1 : 0, name);
+    assert.equal(count(v, BOUNDED), particle ? 0 : 1, name);
+    assert.equal(count(v, OWNER), particle ? 0 : 1, name);
+    assert.equal(count(v, 'C_CLASHING_COLORS +'), particle ? 0 : 1, name);
+    assert.equal(undo(v), code, `${name}: nothing else changed`);
   }
+  assert.match(BOUNDED, /count <= 256u/);
+  assert.throws(() => clashParallelWGSL(solveWGSL.replace(CHUNKS, ''), true), /indirect primal owner/);
   assert.throws(() => clashParallelWGSL('fn main() {}', true), /clashParallelWGSL: the module holds clashingColor 0 times/);
 });
 
@@ -89,13 +94,13 @@ test("a World without the option compiles main's modules, byte for byte, and non
   }
 });
 
-test("with 'parallel', the same modules with only clashingColor's body and the colour arguments changed", async () => {
+test("with 'parallel', the same modules with the clash policy, rigid workgroup owner and the colour arguments changed", async () => {
   for (const [name, extra] of Object.entries(SCENES)) {
     const off = await scene(extra);
     const on = await scene({ ...extra, clashFallback: 'parallel' });
     const holders = off.modules.filter((code) => code.includes(CLASHING)).length;
     assert.ok(holders >= 1, `${name}: some module holds clashingColor`);
-    assert.equal(on.modules.filter((code) => code.includes(NEVER_SERIAL)).length, holders, `${name}: every module holding clashingColor is rewritten`);
+    assert.equal(on.modules.filter((code) => code.includes(NEVER_SERIAL) || code.includes(BOUNDED)).length, holders, `${name}: every module holding clashingColor is rewritten`);
     assert.ok(on.modules.every((code) => !code.includes(CLASHING)), `${name}: no module keeps the serial test`);
     assert.equal(on.modules.filter((code) => code.includes(PARALLEL_ARGS)).length, 1, `${name}: the rigid colours' arguments`);
     assert.ok(on.modules.every((code) => !code.includes(SERIAL_ARGS) && !code.includes(SERIAL_PARTICLE_ARGS)), `${name}: no colour launched as one workgroup`);

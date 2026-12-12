@@ -69,6 +69,11 @@ performance on the M1 or GTX 1080.
   2026-12-06). Which events are delivered and their contents are unchanged; the sort is CPU-side at the read. **Way
   back:** no option; revert #392.
 
+### Fixed
+
+- **Wall Smash** (STE-3768). Order conflicting rigid buckets of up to 256 bodies
+  even in parallel mode. Larger buckets and particle colours retain the parallel path.
+
 ### Added
 
 - **Demo gallery** (STE-3785). The front page opens curated highlights, with captures,

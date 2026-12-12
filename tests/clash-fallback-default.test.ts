@@ -23,11 +23,11 @@ import { worldFactory } from '../tools/world-determinism.ts';
 import { worldSetupFor } from '../tools/world-determinism-core.ts';
 import { fakeDevice, type FakeDevice } from './helpers/fake-gpu-log.ts';
 
-const { from: SERIAL_TEST, to: NEVER_SERIAL } = CLASH_PARALLEL_REWRITE;
+const { from: SERIAL_TEST, to: NEVER_SERIAL, bounded: BOUNDED } = CLASH_PARALLEL_REWRITE;
 /** 'parallel' if the modules compiled on `f` hold the rewrite, 'serial' if they hold the serial test; both or neither fails. */
 function compiled(f: FakeDevice): 'serial' | 'parallel' {
   const modules = f.log.filter((l) => l.startsWith('module '));
-  const parallel = modules.some((m) => m.includes(NEVER_SERIAL)), serial = modules.some((m) => m.includes(SERIAL_TEST));
+  const parallel = modules.some((m) => m.includes(NEVER_SERIAL) || m.includes(BOUNDED)), serial = modules.some((m) => m.includes(SERIAL_TEST));
   assert.notEqual(parallel, serial, 'the modules hold one form of clashingColor');
   return parallel ? 'parallel' : 'serial';
 }
