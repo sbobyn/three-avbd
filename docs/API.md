@@ -1414,6 +1414,7 @@ device, settings and provenance must accompany performance claims.
 | `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `avbd-world-3d` (D2-7, 2026-12-03, STE-3655): the backend that loads a scene spec into a `World` (`src/scene/world3d.ts`) and steps it on the spec's track clock, for the version 3 features `avbd-gpu-3d` refuses. `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
 | `src/interaction/` | Dev-only pick, drag and shoot for a running 3D scene, written once (2026-12-03, STE-3648). `interaction3d.ts`: `Interaction3D` over any `Interactive3D` (poses, body sizes and masses, `Commands3D`), `pickBodies`, `ball`, `box`; no solver imports. `commands3d.ts`: `Commands3D` on the CPU reference and the GPU solver, shared by the harness's backends and the playground's sims. Moved out of `src/harness/` so the playground's sims (in `src/avbd3d/`) do not import the harness |
 | `src/queries/` | Independent CPU triangle BVH and shape queries |
+| `examples/physics-lab.ts`, `src/cook/{surface-binding,bone-proxies,soft-volume}.ts` | [Mesh physics authoring](#mesh-physics-authoring-ste-3790-2026-12-12), 2026-12-12, STE-3790. GLB part assignments, character and volume recipes, detailed cloth. |
 | `src/cook/` | `three-avbd/cook` (2026-12-06, STE-3770): a collider cooked from a triangle mesh on the CPU, its mass, error report, preview and sidecar; reaches the World only through its public `add*` calls ([Colliders from a mesh](#colliders-from-a-mesh-three-avbdcook-mi-1-2026-12-06-ste-3770)) |
 | `src/bake/` | Internal CPU pose-cache draft; no public export or emitted library entry yet |
 | `src/app3d/`, `src/app2d/`, `src/ui/` | Interactive solver demos and shared controls/calibration. The 3D playground loads every scene from its spec and looks, made in one build (`src/avbd3d/sim.ts` `sceneData3D`), into its live sims (`RefSim3D`, `GpuSim3D`: live settings, adaptive GPU storage, HUD stats, cuts, debug geometry), and picks, drags and shoots through `src/interaction/` (2026-12-03). The 2D playground's solver menu is the reference and the WebGPU solver (`PLAYGROUND_BACKENDS`, `playgroundBackend` in `src/avbd2d/sim.ts`); without WebGPU it runs the reference; the SoA solvers are not reachable from it (2026-12-03, STE-3648) |
@@ -7633,3 +7634,85 @@ comparison CLI forwards these as `gitChanges`; interlocking JSON embeds the obje
 Unavailable metadata stays unknown/null with a controlled reason. An untracked directory is one
 entry, ignored files are not included, and counts do not identify the cause of hosted changes or
 certify a pristine artifact. No build/CI settings, source-cleanliness exemptions or ignore rules change.
+
+### Mesh physics authoring (STE-3790, 2026-12-12)
+
+Source on `ste-3790-mesh-physics`, based on `29d814e7`. These additions are for
+the next development cycle. The earlier 0.5 RC package record does not cover them.
+
+```mermaid
+flowchart LR
+  Skin[Three SkinnedMesh] --> Fit[fitBoneProxies]
+  Fit --> Binding[World.bindSkeleton]
+  Fit --> Recipe[cookRagdoll]
+  Recipe --> Review[Review bodies and joints]
+  Review --> Rigid[World.addCapsule / addSphere / addJoint]
+  Cage[Closed convex geometry] --> Cook[cookConvexVolume]
+  Cook --> Tets[World.addParticles and addTets]
+  Coarse[Coarse cloth geometry] --> Cloth[World.addCloth]
+  Cloth --> Map[bindSurface]
+  Detailed[Detailed rest geometry] --> Map
+  Map --> Draw[ClothMesh surface attributes]
+  Cloth --> GPU[Particle slots on GPU]
+  GPU --> Draw
+```
+
+The four preparation functions live in [three-avbd/cook](../src/lib/cook.ts). They
+run on the CPU during setup. No solver record, dispatch or World default changes.
+
+- [fitBoneProxies and cookRagdoll](../src/cook/bone-proxies.ts) take an attached
+  Three.js SkinnedMesh and an optional radius multiplier in (0, 1], default 0.85.
+  Update world matrices first. Bind scales must be uniform, positive and stay constant.
+  Four normalized influences per vertex are required. The largest weight must be at
+  least 0.5 to contribute. A bone with fewer than four selected points or no usable
+  thickness is listed in `skipped`. The longest bone-local bounding-box dimension
+  sets the capsule axis. Short bones use a sphere. Always inspect the result, since
+  a local bounding box cannot ensure containment inside a curved limb.
+- The ragdoll recipe places bodies at the current pose and joins each to its closest
+  fitted ancestor at the child's origin. Each joint's `a` and `b` index the recipe
+  bodies. Ball joints start unrestricted. Replace them with appropriate hinges or
+  limits before use. The recipe leaves World creation, pose blending and bone
+  writeback to the application. Do not put live animation proxies on top of
+  colliding dynamic copies.
+- [cookConvexVolume](../src/cook/soft-volume.ts) takes a CookSource and positive
+  density in kg/m³. Supply a clean closed convex triangle cage, at most 512 triangles.
+  The welded centroid fan has one tet per face and a quarter of each tet's mass at
+  each of its vertices. Thin, open and concave inputs can be refused. Self-intersection
+  is not checked. Keep cages small because every tet touches the centre particle.
+  The lab draws the boundary with TetMesh. Collision samples particle spheres.
+- [bindSurface](../src/cook/surface-binding.ts) takes the cloth topology, packed render
+  xyz positions and a maximum distance in metres. It builds a triangle BVH, projects
+  to the nearest triangle within tolerance and returns `particles`, `weights` (three
+  per vertex) and `worstDistance`. Ties use the first triangle. Use the same world
+  rest frame for both geometries. Bind separate layers separately. Projection loses
+  normal offsets and does not add wrinkles or physical detail.
+- [ClothMesh](../src/lib/mesh.ts) accepts `surface: { geometry, maxDistance }`.
+  The detailed path clones the geometry, keeps its index and UVs and reads three
+  live particle positions per vertex. Normals come from simulation face normals.
+  Remove and dispose the draw geometry and material before retiring a World.
+
+```ts
+import { ClothMesh } from 'three-avbd'
+import { fitBoneProxies, cookConvexVolume } from 'three-avbd/cook'
+
+// For an animated character, allocate maxTargets for the skeleton and
+// maxBodies for its proxies. Inspect skipped bones before relying on the fit.
+root.updateMatrixWorld(true)
+const { proxies, skipped } = fitBoneProxies(character)
+const binding = world.bindSkeleton({ skeleton: character.skeleton, proxies })
+if (!binding) throw new Error('Increase target or body capacity')
+// Each frame after animation and updating world matrices, call binding.update().
+
+// For a separate cloth, give both geometries in the same rest frame.
+const cloth = world.addCloth(coarse)
+if (!cloth) throw new Error('Increase maxParticles')
+scene.add(new ClothMesh(world, cloth, { surface: { geometry: detailed, maxDistance: 0.005 } }))
+
+const cage = cookConvexVolume(convexGeometry, 500)
+const set = world.addParticles({ positions: cage.positions, masses: cage.masses, radius: 0.01 })
+if (!set) throw new Error('Increase maxParticles')
+world.addTets(set, cage.tets, { youngs: 80000, poisson: 0.35 })
+```
+
+See the [lab workflow](USER_GUIDE.md#mesh-physics-lab) and
+[assisted fold scene](../examples/towel-fold-scene.ts).

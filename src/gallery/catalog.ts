@@ -361,6 +361,7 @@ export const ENTRIES: Entry[] = [
   },
   {
     id: 'cooked-props', libraryExample: true, title: 'Cooked props', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    links: [{ label: 'Try your GLB', href: './physics-lab.html?mode=mesh' }],
     description: 'Compare the simple colliders fitted by three-avbd/cook to rocks, cups, rings and other props.',
     href: './cooked-props.html', source: 'examples/cooked-props.ts', thumb: 'cooked-props.svg', thumbKind: 'capture',
     thumbAlt: 'Grey rocks, orange brackets, blue rings and green cups heaped in a walled yard, some drawn with their wireframe hull colliders',
@@ -397,6 +398,7 @@ export const ENTRIES: Entry[] = [
   },
   {
     id: 'cloth-pile', libraryExample: true, title: 'Cloth pile', group: 'fabric', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    links: [{ label: 'Robot towel fold', href: './physics-lab.html' }],
     description: 'Drop sheets onto a sphere and a box. Toggle self-contact mid-fall to inspect how the folds stack.',
     href: './cloth-pile.html', source: 'examples/cloth-pile.ts', thumb: 'cloth-pile.svg', thumbKind: 'capture',
     thumbAlt: 'Coloured sheets of cloth folded in a heap over a blue sphere and a brown box',

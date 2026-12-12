@@ -1,0 +1,279 @@
+import * as T from 'three/webgpu';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { BodyMesh, ClothMesh, TetMesh, World } from 'three-avbd';
+import { addCollider, bodyMeshGeometry, cookCollider, cookConvexVolume } from 'three-avbd/cook';
+import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
+import { armPose, buildFold, finishStep, foldOptions, releaseStep } from './towel-fold-scene.ts';
+import { maxBytes, modes as choices, readProps, type Mode } from './mesh-import.ts';
+
+const el = (id: string) => document.getElementById(id)!;
+const play = el('play') as HTMLButtonElement, reset = el('restart') as HTMLButtonElement;
+const file = el('file') as HTMLInputElement, wire = el('wire') as HTMLInputElement;
+const status = el('status'), startup = startExample(status);
+const folding = new URLSearchParams(location.search).get('mode') !== 'mesh';
+type Part = Awaited<ReturnType<typeof readProps>>[number];
+const material = (color: number) => new T.MeshStandardNodeMaterial({ color, roughness: .71 });
+
+function robot(group: T.Group, side: -1 | 1) {
+  const add = (geometry: T.BufferGeometry, color: number) => {
+    const m = new T.Mesh(geometry, material(color));
+    group.add(m);
+    return m;
+  };
+  const joint = () => add(new T.SphereGeometry(.065, 24, 16), 0x293241);
+  const base = add(new T.CylinderGeometry(.085, .115, .18), 0x293241);
+  base.position.set(.86 * side, .09, 0);
+  const shoulder = joint(), elbow = joint();
+  const link = () => add(new T.CylinderGeometry(.036, .05, .51), 0xf4aa52);
+  const upper = link(), lower = link();
+  const grip = add(new T.BoxGeometry(.10, .055, .055), 0x293241);
+  const up = new T.Vector3(0, 1, 0), end = new T.Vector3(), delta = new T.Vector3();
+  function connect(m: T.Mesh, a: T.Vector3, b: T.Vector3) {
+    m.position.lerpVectors(a, b, .5);
+    m.quaternion.setFromUnitVectors(up, delta.subVectors(b, a).normalize());
+  }
+  return (step: number) => {
+    const pose = armPose(side, step);
+    shoulder.position.fromArray(pose.base);
+    elbow.position.fromArray(pose.elbow);
+    end.fromArray(pose.hand);
+    grip.position.copy(end);
+    grip.position.y += .026;
+    connect(upper, shoulder.position, elbow.position);
+    connect(lower, elbow.position, end);
+  };
+}
+
+try {
+  requireWebGpu();
+  const adapter = await navigator.gpu.requestAdapter();
+  const info = adapter?.info;
+  if (!adapter || !info || info.isFallbackAdapter || ![info.vendor, info.architecture, info.device, info.description].some(Boolean) ||
+      /swiftshader|llvmpipe|softpipe|software|lavapipe/i.test([info.vendor, info.architecture, info.device, info.description].join(' '))) {
+    throw new Error('A recognized hardware WebGPU adapter is required');
+  }
+  const device = startup.own(await adapter.requestDevice({
+    requiredLimits: { maxStorageBuffersPerShaderStage: adapter.limits.maxStorageBuffersPerShaderStage },
+  }), d => d.destroy());
+  const renderer = startup.own(new T.WebGPURenderer({ antialias: true, device }), releaseRenderer);
+  await renderer.init();
+  if (!(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend) throw new Error('Hardware WebGPU required');
+  document.body.append(renderer.domElement);
+  startup.guard(device.lost.then(loss => {
+    if (!startup.stopped) throw new Error('Graphics device lost: ' + loss.message);
+  }));
+  const scene = new T.Scene();
+  scene.background = new T.Color(0x121923);
+  const camera = new T.PerspectiveCamera(42, 1, .02, 100);
+  const controls = startup.own(new OrbitControls(camera, renderer.domElement), c => c.dispose());
+  const resize = () => {
+    renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+    renderer.setSize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    camera.setViewOffset(innerWidth, innerHeight, innerWidth > 850 ? -160 : 0, innerWidth <= 680 ? innerHeight * .16 : 0, innerWidth, innerHeight);
+  };
+  resize();
+  addEventListener('resize', resize);
+  startup.own(resize, fn => removeEventListener('resize', fn));
+  camera.position.set(1.35, 1.95, 2.65).multiplyScalar(Math.max(1, 1 / camera.aspect));
+  controls.target.y = folding ? .23 : .65;
+  controls.update();
+  const sun = new T.DirectionalLight(0xffeedc, 2.6);
+  sun.position.set(3, 6, 2);
+  scene.add(sun, new T.HemisphereLight(0xe9f4ff, 0xb9b0ca, 1.65));
+  const start = folding ? 'Fold towel' : 'Drop parts';
+  let parts: Part[] = [], selectors: HTMLSelectElement[] = [];
+  let active: ReturnType<typeof createRun> | undefined, busy = false, playing = false, previous = 0;
+  let reading = false, dirty = false;
+  function createRun(world: World, models: Part[], modes: Mode[]) {
+    const group = new T.Group();
+    let fold: ReturnType<typeof buildFold> | undefined;
+    const dispose = () => {
+      scene.remove(group);
+      group.traverse(m => { if (m instanceof T.Mesh) { m.geometry.dispose(); m.material.dispose(); } });
+      fold?.geometry.dispose();
+      world.destroy();
+    };
+    try {
+      const table = new T.Mesh(new T.BoxGeometry(folding ? 2.1 : 4, .1, folding ? 1.5 : 4), material(0x435564));
+      table.position.y = -.05;
+      group.add(table);
+      if (folding) {
+        fold = buildFold(world);
+        const arms = [robot(group, -1), robot(group, 1)];
+        const fabric = material(0x45c8bf);
+        const cloth = new ClothMesh(world, fold.cloth, { material: fabric });
+        group.add(cloth);
+        const detail = new T.PlaneGeometry(.96, .96, 96, 96).rotateX(-Math.PI / 2).translate(0, .025, 0);
+        const fine = new ClothMesh(world, fold.cloth, {
+          material: material(0x45c8bf), surface: { geometry: detail, maxDistance: .00001 },
+        });
+        detail.dispose();
+        group.add(fine);
+        const clamps = [-1, 1].map(s => {
+          const m = new T.Mesh(new T.BoxGeometry(.06, .045, .06), material(0xffce70));
+          m.position.set(s * .48, .05, -.48);
+          group.add(m);
+          return m;
+        });
+        let owed = 0, detailed = true;
+        const run = fold;
+        return { group, dispose, tick(dt: number) {
+          owed += dt;
+          while (owed >= world.dt && run.step < finishStep) { run.advance(); owed -= world.dt; }
+          for (const arm of arms) arm(run.step);
+          for (const m of clamps) m.visible = run.step <= releaseStep;
+          // Render LOD only. The same particle slots and pins stay live at any distance.
+          const distance = camera.position.distanceTo(group.position);
+          if (distance > 6) detailed = false;
+          if (distance < 5) detailed = true;
+          fine.visible = detailed && !wire.checked;
+          cloth.visible = !fine.visible;
+          if (fabric.wireframe !== wire.checked) {
+            fabric.wireframe = wire.checked;
+            fabric.needsUpdate = true;
+          }
+          if (run.step === finishStep && playing) {
+            playing = false;
+            play.disabled = true;
+            play.textContent = 'Complete';
+            status.textContent = 'Reading released edge…';
+            reading = reset.disabled = true;
+            startup.guard(world.read().then(() => {
+              reading = reset.disabled = false;
+              if (active?.group === group) status.textContent = 'Maximum edge gap · ' + (100 * Math.max(...run.edgeGaps())).toFixed(1) + ' cm · final crossings ' + run.crossings();
+            }));
+          } else if (playing) status.textContent = (run.step <= releaseStep ? 'Assisted fold' : 'Released') + ' · step ' + run.step;
+        } };
+      }
+      world.addBox({ fixed: true, size: [4, .1, 4], position: [0, -.05, 0] });
+      models.forEach(({ geometry }, i) => {
+        const mode = modes[i], color = [0xffbc68, 0x45c8bf, 0xec846f, 0xb9a1ef][i % 4];
+        if (mode === 'skip') return;
+        if (mode === 'static') {
+          if (!world.addStaticMesh(geometry)) throw new Error('Static mesh capacity exceeded');
+          group.add(new T.Mesh(geometry.clone(), material(color)));
+        } else if (mode === 'soft') {
+          const cage = cookConvexVolume(geometry, 500);
+          geometry.computeBoundingSphere();
+          const radius = Math.min(.015, geometry.boundingSphere!.radius * .08);
+          const set = world.addParticles({ positions: cage.positions, masses: cage.masses, radius });
+          if (!set) throw new Error('Soft cage capacity exceeded');
+          const elements = world.addTets(set, cage.tets, { youngs: 80000, poisson: .35, damping: .003, collide: true });
+          group.add(new TetMesh(world, elements, { material: material(color) }));
+        } else if (mode === 'cloth') {
+          const cloth = world.addCloth(geometry, { density: .3, bending: .0001, selfCollision: true });
+          if (!cloth) throw new Error('Cloth capacity exceeded');
+          group.add(new ClothMesh(world, cloth, { material: material(color) }));
+        } else {
+          const collider = cookCollider(geometry, { level: mode });
+          const body = addCollider(world, collider);
+          if (!body) throw new Error('Rigid capacity exceeded');
+          const render = bodyMeshGeometry(collider, geometry);
+          group.add(new BodyMesh(world, { bodies: [body], geometry: render, material: material(color) }));
+        }
+      });
+      return { group, dispose, tick(dt: number) { if (dt > 0) world.update(dt); } };
+    } catch (e) { dispose(); throw e; }
+  }
+
+  const lock = (yes: boolean) => {
+    busy = yes;
+    play.disabled = reset.disabled = file.disabled = yes;
+    for (const input of selectors) input.disabled = yes;
+  };
+  async function rebuild(drop: boolean) {
+    if (busy || reading || startup.stopped) return;
+    lock(true);
+    playing = false;
+    status.textContent = 'Preparing physics…';
+    try {
+      const modes = selectors.map(s => s.value as Mode);
+      if (!folding && modes.every(m => m === 'skip')) throw new Error('Choose a physics mode for at least one part');
+      if (modes.includes('hull') && modes.includes('capsule')) throw new Error('Choose hulls or capsules in one world');
+      const particles = parts.reduce((n, p, i) => {
+        const count = p.geometry.attributes.position.count;
+        return n + (modes[i] === 'cloth' ? count : modes[i] === 'soft' ? count + 1 : 0);
+      }, 0);
+      if (particles > 8192) throw new Error('Use coarser soft or cloth meshes (8,192 vertices total)');
+      const world = await World.create({ renderer, ...(folding ? foldOptions : { maxBodies: 40, maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) }) });
+      if (startup.stopped) { world.destroy(); return; }
+      const next = createRun(world, parts, modes);
+      active?.dispose();
+      active = next;
+      dirty = false;
+      scene.add(next.group);
+      playing = drop;
+      play.textContent = drop ? 'Pause' : start;
+      status.textContent = folding ? '625 particles · 120 Hz' : parts.length + ' parts · ' + particles + ' particle slots';
+    } catch (e) {
+      status.textContent = String(e);
+      play.textContent = start;
+    } finally { if (!startup.stopped) lock(false); }
+  }
+  function setParts(models: Part[]) {
+    active?.dispose();
+    active = undefined;
+    dirty = true;
+    parts.forEach(p => p.geometry.dispose());
+    parts = models;
+    el('parts').replaceChildren();
+    selectors = parts.map(({ name, geometry, mode: initial }) => {
+      const s = document.createElement('select');
+      for (const mode of choices) s.add(new Option(mode, mode));
+      s.value = initial;
+      const label = document.createElement('label');
+      label.append(name + ' · ' + geometry.attributes.position.count, s);
+      s.onchange = () => { dirty = true; playing = false; play.textContent = start; status.textContent = 'Drop parts to apply changes'; };
+      el('parts').append(label);
+      return s;
+    });
+  }
+  startup.own(scene, () => { active?.dispose(); parts.forEach(p => p.geometry.dispose()); });
+  if (!folding) {
+    el('fold').hidden = true;
+    el('mesh').hidden = false;
+    el('title').textContent = 'Mesh physics lab';
+    el('switch').textContent = 'Try the towel fold';
+    el('switch').setAttribute('href', './physics-lab.html');
+    setParts([{ name: 'Block', mode: 'box', geometry: new T.BoxGeometry(.55, .35, .45).translate(0, .5, 0) },
+      { name: 'Fabric', mode: 'cloth', geometry: new T.PlaneGeometry(1.2, 1.2, 20, 20).rotateX(-Math.PI / 2).translate(0, 1.15, 0) }]);
+  }
+  file.onchange = async () => {
+    const f = file.files?.[0];
+    if (!f || busy || startup.stopped) return;
+    lock(true);
+    playing = false;
+    play.textContent = start;
+    file.value = '';
+    try {
+      if (f.size > maxBytes) throw new Error('Choose a file up to 16 MiB');
+      const next = await readProps(await f.arrayBuffer());
+      if (startup.stopped) { next.forEach(p => p.geometry.dispose()); return; }
+      setParts(next);
+      lock(false);
+      await rebuild(false);
+    } catch (e) { status.textContent = String(e); lock(false); }
+  };
+  startup.own(file, () => {
+    play.disabled = reset.disabled = file.disabled = true;
+    for (const input of selectors) input.disabled = true;
+    file.onchange = play.onclick = reset.onclick = null;
+  });
+  reset.onclick = () => void rebuild(false);
+  play.textContent = start;
+  play.onclick = () => {
+    if (!folding && dirty) { void rebuild(true); return; }
+    if (!active) { void rebuild(true); return; }
+    playing = !playing;
+    play.textContent = playing ? 'Pause' : 'Resume';
+  };
+  await rebuild(false);
+  await startup.animate(renderer, now => {
+    const dt = previous && !document.hidden && !busy && playing ? Math.min(.05, (now - previous) / 1000) : 0;
+    previous = now;
+    active?.tick(dt);
+    renderer.render(scene, camera);
+  });
+} catch (e) { await startup.fail(e); }
