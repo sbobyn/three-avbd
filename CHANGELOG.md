@@ -1,103 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.5.0-rc.1 (unreleased)
 
-Entries merged after the 0.5.0 draft below go here until 0.5.0 is cut.
+This candidate follows 0.4.0-rc.1 and includes the changes originally planned for 0.4.0-rc.2.
+The comparison starts at the 0.4.0-rc.1 preparation commit (`f6d8fd5`, #287). The exact cutoff of
+the published archive is unconfirmed for #288–#301, which merged later that day.
 
-### Added
-
-- **Rods and hair** (STE-3657). Use `World.addRods` for particle chains with bend and twist in the
-  coupled solve. `World.addStrands` runs independent GPU strands with animated or body-driven roots
-  and up to four one-way sphere or capsule contacts. It requires adaptive storage. Save, restore and
-  scene descriptions refuse live strand sets. The Hair gallery adds six styles and interactive brushes.
-  See [Independent strands](docs/API.md#independent-strands-2026-12-11-ste-3657).
-
-- **`DebugColliders`, a debug render** (STE-3288): `new DebugColliders(world, { color?, include?, includeDisabled?,
-  segments? })` is a `THREE.LineSegments` of every collider's outline (box, sphere, capsule, hull, compound parts,
-  static mesh and heightfield triangle edges), placed by `update()` from each body's last observed pose. It starts no
-  readback and changes nothing in the solver or any default; `dispose()` frees its geometry and material. Additive
-  export from `three-avbd`. docs/API.md "Debug render"; `tests/debug-colliders.test.ts` (CPU). Not checked in a
-  browser.
-- **Cylinders and cones** (STE-3288): `world.addCylinder({ radius, halfHeight, segments? })` and
-  `world.addCone({ radius, halfHeight, segments? })`, with the shape builders `cylinderHull` and `coneHull`. They are
-  **faceted** convex hulls (default 16 segments; at most 16 for a cylinder and 31 for a cone, the 32-vertex hull
-  limit) added through `addHull`, so they are hull bodies: mass and inertia are the faceted solid's own, and they
-  inherit the hull limits (native collision needs the ninth storage buffer, capsule–hull pairs are refused). Local y is
-  the axis, as three.js `CylinderGeometry` and `ConeGeometry`; the body keeps the rotation given, and a cone's sits at
-  its centre of mass. Nothing changes for existing scenes ([API](docs/API.md#bodies)).
-- **`minContactImpulse`: a begin-impulse threshold on contact events** (opt-in, STE-3288). A body option (also on
-  pool templates, `addStaticMesh` and `addHeightfield`) and `body.minContactImpulse`, in N·s, default 0. A begin
-  below its pair's threshold (the lower one of its reporting bodies) is not delivered, and neither is that pair's
-  end. Filtered on the host as events are delivered: no GPU change and no new readback, so held-back events still
-  take room in `maxContactEvents`. Not kept by `World.save`: after a restore, a pair held back earlier reports its
-  end. Tests: `tests/contact-min-impulse.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` (headless Dawn, M4
-  Max). Default 0 delivers every event as before.
-- **`frictionCombine`: a friction combine rule** (opt-in World option, STE-3288). It sets how a contact's friction
-  comes from its two bodies': `'geometric'` (default, sqrt(μa · μb) as before), `'min'`, `'max'`, `'average'` or
-  `'multiply'`. The rule is one per World, fixed at creation. It applies on the GPU at every site that combines
-  friction (the narrowphase, the geometry path, compounds, cloth self-contact, the SDF bridge) and in the reference
-  (`Solver.frictionCombine`). With a 30° ramp (μ 0.4) and a box (μ 0.1), every rule slides within 1.9 % of the
-  analytic distance in 1 s (M4 Max, headless Dawn).
-  - **The default is unchanged:** without the option, or with `'geometric'`, every module compiles byte for byte as
-    before, pinned to hashes from main. The way back is to omit the option.
-  - **Not with** a custom contacts module.
-
-Examples (repository only, not in the package; not checked in a browser)
-- `examples/self-contact.html`, "Triangle self-contact" (STE-3288): stacks of three cloth sheets fold over turning
-  spheres, 1 to 4 stacks, with cloth self-contact off, on (`addCloth({ selfContact: 'triangles' })`), or on with the
-  `'directional'` pad (`world.solver.meshPad`), at 120 Hz or the measured 300 Hz. Once a second it counts the first
-  stack's edges through triangles. The page states the known limits: folds still cross, and runs repeat exactly only
-  with `clashFallback: 'serial'`. `scripts/self-contact-page.ts` steps it as the page does (M4 Max only). No library
-  change.
-
-## 0.5.0 (unreleased draft)
-
-**Draft, not released.** `package.json` still reads `0.4.0-rc.1`; nothing is tagged or published. 0.4.0-rc.2 was
-skipped, so this section covers everything merged to `main` after the 0.4.0-rc.1 prep commit (#287, `f6d8fd5`) up to
-`e8c544a` (#445, 2026-12-09). Release date, version bump and install line: TODO(Steven).
-
-This release adds soft bodies (Stable Neo-Hookean tets), cloth self-contact against triangles and edges (opt-in), a
-`three-avbd/cook` entry point that turns meshes into colliders, particle damping, drawing between steps, and a set of
-opt-in contact, friction and CCD options. Three defaults changed in `World` (`startAtRestMovingSupport`,
-`clashFallback`, and with `ccd` on the turn check), and three shader or delivery changes give the same results or the
-same events in a fixed order; each entry below names the way back. Every measurement here was taken on an Apple M4 Max
-(headless Dawn unless stated), not on the M1 or GTX 1080 targets, and no page was checked in a browser.
-
-### Draft review notes (remove before release)
-
-Problems found while checking the old Unreleased section against the merged PRs:
-
-1. **Self-contact repeatability was overstated.** The Unreleased "Fixed" entry (#438) said edge–edge self-contact
-   "now repeats bit for bit". #445 (docs/FINDINGS.md 2026-12-09, "Edge–edge self-contact runs that do not repeat")
-   found that this holds only when the colouring leaves no clash: edge–edge rows need 17–19 colours against a cap of
-   16, and under the default `clashFallback: 'parallel'` 3 of 3 `'directional'` runs and 1 of 3 `'relative'` runs
-   differed. The entry below is qualified.
-2. **A duplicated entry, half of it reversed.** `addParticles({ damping })` was listed twice. The second copy said
-   "`World.describe` refuses a damped set (no scene spec field yet)", which #409 reversed (`particleSets[i].damping`).
-   It is now one entry.
-3. **An "Added" entry a later default reversed.** `startAtRestMovingSupport` (#336) was listed as opt-in with
-   "defaults ... unchanged byte for byte"; #427 made it the `World` default. It is now under Changed only.
-4. **The S1 self-contact entry was stale.** It said "edge–edge rows are the next slice"; S2 (#434) shipped them. S1
-   and S2 are now one entry.
-5. **The twist page does not turn on the measured self-contact.** The S2 entry cited `examples/nedo-twist-scene.ts`
-   with τ 4 mm. The page itself still uses vertex-against-vertex `selfCollision`; the τ 4 mm figures come from
-   `scripts/self-contact-measure.ts` building that scene with `selfContact: 'triangles'`. Its gallery card still
-   says "vertex against vertex only (no vertex–triangle or edge–edge)", which describes the page correctly.
-6. **A count that FINDINGS does not hold.** The `clashFallback` entry said stalls of "6-44 times the median step in
-   11 of 47 shipped scenes". docs/FINDINGS.md 2026-12-05 ("How often the shipped scenes leave bodies pending") has 11
-   of 47 scenes leaving some body pending, of which five stall at 6–44 times the median and two sit at the cap at
-   20–32 times. Reworded below.
-7. **Library changes with no CHANGELOG entry**, now added: `World` options `startAtRest` (`true | false | 'rigid'`,
-   #404), `stickByForce` and `stickSlipLimit` (#372, #386; reference #370), `ccdDynamic` (#407, whose PR title says
-   "measurement only"), `ccdInertOpenRows` (#418), `gridLevels: 'median'` (#325), `rotatingCompaction` (#297),
-   `joints.alignHinges` (#295) and `solidHeightfields: 'columns'` (#303, #313); and the CCD turn check for boxes and
-   hulls (#293, #296), which changes what `ccd: true` does and has no option of its own.
-8. **Not confirmed:** whether the published 0.4.0-rc.1 package was built at #287 or later the same day. #288–#301 merged
-   on 2026-12-04 after #287; this section assumes they were not in rc.1.
+The main additions are soft bodies, cloth self-contact, collider cooking, rods and independent
+strands. **Sleeping and continuous collision detection (CCD) remain opt-in.** Measurements below
+are from an Apple M4 Max using headless Dawn unless otherwise noted. They do not establish
+performance on the M1 or GTX 1080.
 
 ### Changed (defaults)
 
-Each of these changes what an unchanged program computes or receives. The way back is given in each entry.
+- **GPU dispatch** (#461, #462, #465, STE-3690). `World` now defaults to direct primal and dual
+  dispatches even with sleeping off. Particle worlds skip the rigid primal pass while no rigid
+  body has mass. The tested results matched bit for bit. For the previous non-sleeping encoding,
+  set `dispatch: { directPrimal: false, directDual: false, skipRigidPrimal: false }`. Worlds with
+  sleeping already used both direct passes. See [dispatch measurements](docs/FINDINGS.md)
+  from 2026-12-11 for host encoding costs and GPU load limitations.
 
 - **Default change: `startAtRestMovingSupport` is on in `World.create` and `World.load`** (2026-12-08, #427, STE-3773;
   the option itself was added opt-in in #336, STE-3761). A dynamic body touching a fixed body that moves this step (a
@@ -150,6 +71,53 @@ Each of these changes what an unchanged program computes or receives. The way ba
 
 ### Added
 
+- **Demo gallery** (STE-3785). The front page opens curated highlights, with captures,
+  search and comparison filters. New examples include Rope and crate, Marble collapse
+  and Fashion runway. The jelly tray supports spring dragging. The humanoid examples
+  use CC0 Blender Studio meshes with an option to inspect their collision proxies.
+
+- **Rods and hair** (STE-3657). Use `World.addRods` for particle chains with bend and twist in the
+  coupled solve. `World.addStrands` runs independent GPU strands with animated or body-driven roots
+  and up to four one-way sphere or capsule contacts. It requires adaptive storage. Save, restore and
+  scene descriptions refuse live strand sets. The Hair gallery adds six styles and interactive brushes.
+  See [Independent strands](docs/API.md#independent-strands-2026-12-11-ste-3657).
+
+- **`DebugColliders`, a debug render** (STE-3288): `new DebugColliders(world, { color?, include?, includeDisabled?,
+  segments? })` is a `THREE.LineSegments` of every collider's outline (box, sphere, capsule, hull, compound parts,
+  static mesh and heightfield triangle edges), placed by `update()` from each body's last observed pose. It starts no
+  readback and changes nothing in the solver or any default; `dispose()` frees its geometry and material. Additive
+  export from `three-avbd`. docs/API.md "Debug render"; `tests/debug-colliders.test.ts` (CPU). Not checked in a
+  browser.
+- **Cylinders and cones** (STE-3288): `world.addCylinder({ radius, halfHeight, segments? })` and
+  `world.addCone({ radius, halfHeight, segments? })`, with the shape builders `cylinderHull` and `coneHull`. They are
+  **faceted** convex hulls (default 16 segments; at most 16 for a cylinder and 31 for a cone, the 32-vertex hull
+  limit) added through `addHull`, so they are hull bodies: mass and inertia are the faceted solid's own, and they
+  inherit the hull limits (native collision needs the ninth storage buffer, capsule–hull pairs are refused). Local y is
+  the axis, as three.js `CylinderGeometry` and `ConeGeometry`; the body keeps the rotation given, and a cone's sits at
+  its centre of mass. Nothing changes for existing scenes ([API](docs/API.md#bodies)).
+- **`minContactImpulse`: a begin-impulse threshold on contact events** (opt-in, STE-3288). A body option (also on
+  pool templates, `addStaticMesh` and `addHeightfield`) and `body.minContactImpulse`, in N·s, default 0. A begin
+  below its pair's threshold (the lower one of its reporting bodies) is not delivered, and neither is that pair's
+  end. Filtered on the host as events are delivered: no GPU change and no new readback, so held-back events still
+  take room in `maxContactEvents`. Not kept by `World.save`: after a restore, a pair held back earlier reports its
+  end. Tests: `tests/contact-min-impulse.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` (headless Dawn, M4
+  Max). Default 0 delivers every event as before.
+- **`frictionCombine`: a friction combine rule** (opt-in World option, STE-3288). It sets how a contact's friction
+  comes from its two bodies': `'geometric'` (default, sqrt(μa · μb) as before), `'min'`, `'max'`, `'average'` or
+  `'multiply'`. The rule is one per World, fixed at creation. It applies on the GPU at every site that combines
+  friction (the narrowphase, the geometry path, compounds, cloth self-contact, the SDF bridge) and in the reference
+  (`Solver.frictionCombine`). With a 30° ramp (μ 0.4) and a box (μ 0.1), every rule slides within 1.9 % of the
+  analytic distance in 1 s (M4 Max, headless Dawn).
+  - **The default is unchanged:** without the option, or with `'geometric'`, every module compiles byte for byte as
+    before, pinned to hashes from main. The way back is to omit the option.
+  - **Not with** a custom contacts module.
+
+- **Particle prediction and scheduling** (#459, #476). `particleGuess: 'inertial'` starts particles
+  with the full gravity prediction, which can help stiff rods sag. The default stays `'adaptive'`.
+  For eligible particle worlds without sleeping, `dispatch.staticColors` reuses the colouring of
+  a fixed constraint graph. `dispatch.greedyColors` and `dispatch.blockPrimal` can change the
+  solve order and results. All three options default to false.
+
 Soft bodies and particles
 - `world.addTets(set, tets, { youngs, poisson, rest? })`: Stable Neo-Hookean tetrahedra on a particle set, with the
   `TetElements` handle, `latticeTets(nx, ny, nz, cell)` and `snhParameters(youngs, poisson)` (#307, #312; CPU reference
@@ -182,7 +150,7 @@ Cloth self-contact (opt-in; STE-3691)
     at 2 s (326 without edge–edge rows), most of them two edges through each other. Later rounds (#437, #440–#442,
     #444, all 2026-12-09) found that most remaining crossings go through a vertex–triangle row the vertex held; no
     option tried met the aim of 30 crossings at 2 s.
-  - **Caveat: runs repeat only under `clashFallback: 'serial'`.** See Fixed.
+  - **Caveat.** Edge–edge runs can diverge when colour clashes remain. See Fixed.
   - Cost on a flat cloth with nothing to hold: the edge hash adds 4.5 ms a step over vertex–triangle rows on a 10K
     hanging cloth and 6.0 ms on a 100K one (docs/FINDINGS.md 2026-12-09, S2).
   - Not with `sleep`, islands, fixed storage, vertex spheres on the same set, or CCD (`World.ccd`, `ccdMinSpeed`):
@@ -270,7 +238,7 @@ Drawing, save and solver API
   solver or shader change.
 - `convexHull(points, maxVertices)`: an optional vertex budget from 4 to 32 (default 32, unchanged output) (#393).
 
-Examples (repository only, not in the package; none checked in a browser)
+Examples included in the source repository
 - The gallery's library examples import `three-avbd` and its subpaths by name, so a copied example runs in a project
   with the package installed (#430, STE-3288). In this repository the names resolve to `src/lib` (Vite alias,
   `tsconfig.json` `paths`, and `--import ./scripts/use-source.ts` for Node, which `pnpm test` and `pnpm test:gpu`
@@ -284,9 +252,18 @@ Examples (repository only, not in the package; none checked in a browser)
   with a side-by-side harness `scripts/nedo-bench.ts` (#423).
 - `examples/jelly-pour.html` (#319, #381), `examples/rope-field.html` (#398, #409), `examples/cooked-props.html`
   (#393); the cloth pile page gains a 60 Hz rate and a self-collision toggle (#288).
+- `examples/self-contact.html`, "Triangle self-contact" (STE-3288): stacks of three cloth sheets fold over turning
+  spheres, 1 to 4 stacks, with cloth self-contact off, on (`addCloth({ selfContact: 'triangles' })`), or on with the
+  `'directional'` pad (`world.solver.meshPad`), at 120 Hz or the measured 300 Hz. Once a second it counts the first
+  stack's edges through triangles. The page states the known limits: folds still cross, and clashes can break repeatability
+  with `clashFallback: 'parallel'`. `scripts/self-contact-page.ts` steps it as the page does (M4 Max only). No library
+  change.
 
 ### Fixed
 
+- **Particle setup** (#454). Computing default distance rests and attachment offsets now reads
+  just the required particle positions instead of copying the whole set for each endpoint.
+  Row values and order are unchanged.
 - **Edge–edge self-contact runs repeat bit for bit when the colouring leaves no clash** (#438, STE-3691): two of a
   particle's edge–edge rows tied in the adjacency sort, so the solve summed them in atomic order; the mesh sort key
   now names all four particles. No cost, and no change to vertex–triangle-only or no-self-contact runs. **Caveat**
@@ -315,7 +292,7 @@ Also in 0.4.0-rc.1 but missing from its notes
 - Design notes: cloth self-contact (docs/SELF_CONTACT_DESIGN.md, #424), mesh ingest (docs/MESH_INGEST_DESIGN.md,
   #380), materials (docs/MATERIALS_DESIGN.md, #426, #429), soft bodies (#292), rods and hair (#394), and Brick Ring
   110k's worst step (#408).
-- docs/RELEASE_0.5.0.md: a draft announcement for this release.
+- [0.5.0-rc.1 candidate notes](docs/RELEASE_0.5.0.md) cover the new APIs, measurements and known limits.
 
 ## 0.4.0-rc.1 (2026-12-04, pre-release)
 
