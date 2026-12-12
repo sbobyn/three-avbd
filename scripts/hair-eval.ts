@@ -20,7 +20,8 @@
 //        [--bend s] [--shear s] [--lateral s] [--volume s] [--rest-start rigid|default] [--margin fraction|default] [--damped | --damping rate] [--json <file>]
 import { execSync } from 'node:child_process';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
-import { loadavg } from 'node:os';
+import { loadavg, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { J_ROD_Q, JOINT_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { World } from '../src/lib/index.ts';
 import { add, APPROVED_DAMPING, type Built, buildHairEval, CONTACT, cross, dot, HEAD, HZ, L, NECK, norm, PIVOT, R, rotate, round, SAMPLES, SEGMENTS, SHOULDER, scale, stepTo, sub, type HairEvalSpec, type V3, VERTS } from '../examples/hair-eval-scene.ts';
@@ -226,7 +227,7 @@ if (mode === 'memory') {
 
 if (mode === 'timing') {
   // The GPU quiet lock (shared by workers on this machine) and no other node GPU process
-  const LOCK = '/private/tmp/claude-501/-Users-stevenbobyn--t3-worktrees-three-avbd-night-ste-3282-quality-20261108/050cef09-a2a2-426a-b726-b65454c61460/scratchpad/gpu-quiet.lock';
+  const LOCK = join(tmpdir(), 'three-avbd-gpu-quiet.lock');
   const others = () => execSync('ps -axo pid=,command=').toString().split('\n').filter((l) => /\bnode\b/.test(l) && /(tests-gpu|scripts\/|vitest|playwright)/.test(l) && !l.trim().startsWith(String(process.pid))).length;
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   for (;;) {
@@ -234,7 +235,8 @@ if (mode === 'timing') {
     try {
       writeFileSync(LOCK, `STE-3657 hair-eval ${arm} ${size} timing, pid ${process.pid}, taken ${new Date().toTimeString().slice(0, 8)}; about 5 minutes\n`, { flag: 'wx' });
       break;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       // Someone took it first: wait again
     }
   }
