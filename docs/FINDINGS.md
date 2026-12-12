@@ -561,6 +561,69 @@ What it means:
   contact would have been solved as a mesh row. Found here; S2 refuses the pair (`7e4b817`). Bits 25 to 31 are all
   taken, so the two cannot share a solver until one of them moves off the key.
 
+## 2026-12-08 — Hair, guide strands against a hair mesh (STE-3657): neither passes the M3 gate, so the plan's rule recommends nothing; the scene needs damping, and at the physical shear stiffness the rods lock
+
+Source: branch `ste-3657-hair-eval` (stacked on the rod element, PR #417). Plan fixed beforehand in
+docs/RODS_DESIGN.md §8 (PR #412). Results, tuning log and deviations are in its §8.8. Script `scripts/hair-eval.ts`;
+JSON in `docs/measurements/hair-eval-2026-12-08/` (dates in the JSON are UTC). Headless Dawn, **M4 Max only**. A at
+2,000 guides was timed under the shared GPU quiet lock; no other timing could be taken (below).
+
+- **Gates.**
+  - G1 (M3, 36,000 steps) failed for both arms on every try (3 an arm). Both stayed finite with ‖q‖ error 1.5e-7,
+    but stretch reached 6.2% (A) and 9.9% (B) against 2%. The tips were still at 0.44 and 0.39 m/s after the final
+    4 s hold, against 0.05.
+  - G2: A takes 2.97 ms a step median, 3.30 p95, at 50,000 particles: a pass. B was never timed.
+  - G3: both pass (0.72 and 2.82 mm) once the contact margin is set (below).
+- **Two World settings decide the metrics whatever the arm.**
+  - The default rest start holds released hair up.
+  - The default 1 cm contact margin puts every resting particle 10 mm deep, against a 3 mm gate.
+  - Both arms then ran with `startAtRest: 'rigid'` and `particleMarginFraction: 0.25`.
+- **At k̃_ss = n·3.8 N the rods lock the positions.** k_ss/l² is about 3,000 N/m against an inertia m/h² of about
+  0.09 N/m, so at 10 iterations a particle barely follows gravity: A sags 0.00005 mm and does not return after the
+  shake (99 mm RMS drift). At shear ×1e-3 the hair moves (A sags 29 mm, B 10 mm), but M3's stretch worsens.
+- **Damping, non-scoring (2 /s on every particle, both arms).**
+  - A nearly passes M3 (2.20%, 0.009 m/s).
+  - B does not (4.55%, 0.24 m/s), but keeps the better style and layer order:
+    - drawn drift 11.5 mm against 39.1 mm;
+    - layer inversions 0 against 5.2%.
+- **Memory.** B holds 5.2× less GPU memory than A at the small sizes (40.2 against 208.4 MB) and 3.1× less at the
+  large ones (158.3 against 493.7 MB).
+- **Undetermined.**
+  - M1 for B, and for A at 5,000 guides. About 6 hours (19:40 to 01:40 UTC) without a window that had both the lock
+    free and no other node GPU process.
+  - H; the M1 and GTX 1080 numbers.
+  - Whether the gates pass once §8.3's damping or iteration count changes. That is the owner's and lead's call.
+
+## 2026-12-08 — Cosserat rod element (STE-3657): the GPU matches the reference to 3.7e-7 m a step and keeps |q| to 1e-7 in f32 over 60 s; at 10 iterations a stiff-shear cantilever is 21% short of converged
+
+Source: branch `ste-3657-rod-element` from `main` at `a420556`. CPU reference `src/avbd3d/ref/rod.ts`
+(`tests/rod-ref.test.ts`), GPU `src/avbd3d/gpu/wgsl-rod.ts` (`tests-gpu/rod.gpu.test.ts`). Stable Cosserat Rods
+(Hsu, Wang, Wu and Yuksel 2025, CC BY 4.0) read from the public PDF only; its code was not read. Headless Dawn on the
+**M4 Max only**, the machine busy with another worker's GPU suite (no timing is claimed here). Bounds were written in
+the test headers before the first run.
+
+| Check | Bound | Measured |
+|---|---|---|
+| Orientation update never raises a segment's local energy (50 random strained rods) | ≤ 1e-12 relative | 0 (never rose) |
+| Helix made at rest, 600 steps (CPU, f64) | drift ≤ 1e-9 m, ‖q‖ error ≤ 1e-12 | 1.7e-16 m, 1.1e-16 |
+| Cantilever, 16 segments, L 0.3 m, 50 iterations | within 2% of the discrete chain + wL²/(2GA) | 4.5223 mm against 4.5153 mm (+0.16%) |
+| L-shaped rod, root turned 90° about the first leg, read at 20 s | tip within 2% of L of the turned tip | 0.058 mm (0.014% of L) |
+| GPU against the reference, one seeded step (12-segment curved rod, soft and stiff, frames 0, 5, 40) | pose < 1e-5 m, q < 1e-4 a component | 3.7e-7 m, 6.7e-6 |
+| GPU f32, 8 hair-like strands × 24 segments on a head, 7,200 steps (60 s) | finite, ‖q‖ error ≤ 1e-4, stretch ≤ 2%, < 0.05 m/s at the end | 8.6e-8, 0.002%, 2.0e-5 m/s |
+
+**Two bounds missed on the first run and were restated (recorded in `tests/rod-ref.test.ts`'s header).**
+- The cantilever was first held to Euler-Bernoulli's wL⁴/(8EI) within 5% at 10 iterations: it drooped 3.56 mm
+  against 4.00 (−10.9%). Two causes: 16 lumped segments are not the continuum (the discrete chain's own small-angle
+  droop is 4.51 mm, +12.9%), and 10 iterations had not converged (the tip still crept at 1.2e-4 m/s after 10 s). At
+  50 iterations it droops 4.522 mm. So with stiff shear (here k_ss l² far above k_bt) the alternating
+  position/orientation scheme needs many iterations; the 10-iteration result is 21% short of converged. The hair
+  evaluation (RODS_DESIGN §8) runs at 10 iterations and measures sag (M4) as it comes; it does not assume convergence.
+- The L-rod was first read at 3 s, mid-swing (undamped): 61.6° of 90°. Read at 20 s it is within 0.014% of L.
+
+**What it adds.** An energy record (`T_ROD`): no λ, no penalty, no warm start. One particle-primal rewrite and one
+orientation module, two dispatches an iteration (even segments, then odd). No new buffer or binding; the orientation
+pass binds the solve stage's 8 storage buffers. Without a rod nothing compiles differently and every existing test
+passes unedited.
 ## 2026-12-08 — Vertex–triangle self-contact (S1): three 31 × 31 sheets settling on a sphere end with 363 edges through triangles at 2 s, against 4,595 without; 329 of them are two edges through each other, which vertex–triangle rows do not hold; no vertex is left within 3 mm of a triangle it crosses. P1 and P2 missed; the cost (P5, P8) is not measured, the GPU had no quiet window (STE-3691 S1, opt-in, default unchanged)
 
 Source: branch `ste-3691-vt-contact` (from `main` at `ab63c49`, `main` at `e67df48` merged in). Headless Dawn on the

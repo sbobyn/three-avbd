@@ -1,3 +1,4 @@
+import { createStrands, validateStrandDt, type StrandGroup, type StrandOptions, type StrandSet } from './strands.ts';
 import { checkWorldAnchorPolicy, checkWorldAnchorCoordinates, worldAnchorFloor, type WorldAnchorPolicy } from '../avbd3d/gpu/world-anchor-policy.ts';
 import type { SdfBroadphaseOptions } from '../avbd3d/gpu/sdf-broadphase.ts';
 import type { SdfCollisionBridge } from '../avbd3d/gpu/sdf-bridge.ts';
@@ -23,6 +24,7 @@ import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkDeepContacts, type DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
 import { checkParticleMarginFraction, checkParticlePairMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
+import { chainRest } from '../avbd3d/ref/rod.ts';
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
@@ -58,7 +60,7 @@ import { describeWorld, WorldDescribeError, type DescribeOptions, type DescribeP
 import type { SceneSpec3D } from '../scene/spec.ts';
 import { checkFrictionCombine, type FrictionCombine } from '../avbd3d/ref/friction-combine.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
-import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, Target, TargetGroup, TetElements, type TetOptions, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
+import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, RodElements, Target, TargetGroup, TetElements, type RodOptions, type TetOptions, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
 
 export type Vec3 = [number, number, number];
 /** A unit quaternion, x y z w (as THREE.Quaternion's toArray). */
@@ -293,6 +295,16 @@ export interface WorldOptions {
    * Measured on an M4 Max only; docs/API.md "Start at rest".
    */
   startAtRest?: boolean | 'rigid';
+  /**
+   * Opt-in, default `'adaptive'`: what the World did (STE-3657, 2026-12-11; absent or `'adaptive'`: the World compiles
+   * exactly what it did). Where each step's solve starts a particle: `'adaptive'` is VBD's guess, x + v·dt + w·g·dt², with
+   * w the last step's acceleration along gravity as a fraction of g (0 for a particle at rest); `'inertial'` is the full
+   * prediction, w = 1 (GpuSolverOptions.inertialParticleGuess; only the warm start is compiled anew). Rigid bodies keep
+   * the adaptive guess. Held by stiff rows, a resting particle under the adaptive guess barely moves towards where
+   * gravity would carry it: hair on rods neither sags nor returns after a shake (docs/RODS_DESIGN.md §8.12, §8.13).
+   * GPU only. Measured on an M4 Max only; docs/API.md "Particle initial guess".
+   */
+  particleGuess?: 'adaptive' | 'inertial';
   /**
    * Opt-in, default false (STE-3757, 2026-12-05; absent or false: the World draws exactly what it did). BodyMesh then
    * draws each body at a blend of where it was at the start of the last step and where it is now, at `world.alpha`,
@@ -1877,6 +1889,9 @@ export class World {
   private readonly sliding = new Map<Body, number>();
   /** Steps the current update is running (moveTo spreads a move over them). */
   private stepsThisUpdate = 1;
+  private strandGroups?: Set<StrandGroup>;
+  private strandStepsLeft = 1;
+
   /** Impulses for the next step, and forces for every step (per body, summed). */
   private readonly impulses = new Map<Body, Pushes>();
   private readonly forces = new Map<Body, Pushes>();
@@ -1950,6 +1965,8 @@ export class World {
   private readonly aeros = new Set<AeroElements>();
   private pendingTets: TetElements[] = [];
   private readonly tetSets = new Set<TetElements>();
+  private pendingRods: RodElements[] = [];
+  private readonly rodSets = new Set<RodElements>();
   /**
    * Particle pairs kept apart while a distance constraint holds (excludeWhileHeld, D3-7), placed with it at the next
    * step and kept after (describe writes them, STE-3737); dropped with their constraint or set.
@@ -2037,6 +2054,7 @@ export class World {
       // On unless asked off (default since 2026-12-08, STE-3773; `false` restores what the World compiled before)
       ...(options.startAtRestMovingSupport !== false ? { startAtRestMovingSupport: true } : {}),
       ...(options.startAtRest === 'rigid' ? { startAtRestRigidOnly: true } : {}),
+      ...(options.particleGuess === 'inertial' ? { inertialParticleGuess: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
       ...(options.positionPrecision ? { positionPrecision: options.positionPrecision } : {}),
@@ -2122,6 +2140,7 @@ export class World {
   describe(options: DescribeOptions = {}): SceneSpec3D {
     // Not assertLive: after a GPU error (world.error) the host's last readback is what a rebuild starts from
     if (this.destroyed) throw new Error('World destroyed: World.describe after destroy()');
+    if (this.strandGroups?.size) throw new WorldDescribeError([{ at: 'strands', why: 'independent strands have no scene representation' }]);
     return describeWorld(this.describeParts(), options);
   }
 
@@ -2146,6 +2165,7 @@ export class World {
       bends: [...this.bends, ...this.pendingBends],
       aeros: [...this.aeros, ...this.pendingAeros],
       tets: [...this.tetSets, ...this.pendingTets],
+      rods: [...this.rodSets, ...this.pendingRods],
       wind: this.wind,
       selfColliding: [...this.selfColliding],
       ...(this.selfContacting.size ? { selfContacting: this.selfContacting.size } : {}),
@@ -2195,6 +2215,7 @@ export class World {
     if (options.stickSlipLimit !== undefined && !options.stickByForce) throw new TypeError('World.create: stickSlipLimit needs stickByForce');
     if (options.startAtRest !== undefined && typeof options.startAtRest !== 'boolean' && options.startAtRest !== 'rigid') throw new TypeError(`World.create: startAtRest must be true, false or 'rigid', not ${String(options.startAtRest)}`);
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
+    if (options.particleGuess !== undefined && options.particleGuess !== 'adaptive' && options.particleGuess !== 'inertial') throw new TypeError(`World.create: particleGuess must be 'adaptive' or 'inertial', not ${String(options.particleGuess)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new TypeError(`World.create: rotatingCompaction must be true or false, not ${String(options.rotatingCompaction)}`);
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new TypeError(`World.create: gyroscopicMidpoint must be true or false, not ${String(options.gyroscopicMidpoint)}`);
@@ -2366,6 +2387,7 @@ export class World {
   }
   set dt(dt: number) {
     checkDt(dt);
+    if (this.strandGroups?.size) validateStrandDt(dt);
     // Every damped body's (and pooled template's) decay exponent stays finite as f32, or nothing changes
     checkEffectiveDamping(this.maxDampingRate(), dt, 'World.dt');
     for (const j of [...this.worldJoints, ...this.pendingWorldJoints]) if (j.policy === 'inertial-hard') this.validateWorldAnchor(j.body, j.anchorWorld, j.anchorBody, dt);
@@ -3177,6 +3199,7 @@ export class World {
     body.target = null;
     this.impulses.delete(body);
     this.forces.delete(body);
+    if (this.strandGroups) for (const group of this.strandGroups) if (group.parent === body) group.handle.remove();
     this.slots[body.index] = null;
     // A slot the World kept awake for it is let go (the next occupant's allowSleep is its own)
     this.wakes.delete(body);
@@ -3727,6 +3750,7 @@ export class World {
     for (const b of [...this.bends, ...this.pendingBends]) if (b.set === set) b.remove();
     for (const e of [...this.aeros, ...this.pendingAeros]) if (e.set === set) e.remove();
     for (const t of [...this.tetSets, ...this.pendingTets]) if (t.set === set) t.remove();
+    for (const r of [...this.rodSets, ...this.pendingRods]) if (r.set === set) r.remove();
     for (const a of [...this.attachments, ...this.pendingAttachments]) if (a.set === set) a.remove();
     if (this.selfColliding.delete(set)) this.updateSelfRanges();
     if (this.selfContacting.delete(set)) this.updateSelfContacts();
@@ -3984,6 +4008,83 @@ export class World {
     if (collide) this.setSelfCollision(set, true);
     this.pendingTets.push(elements);
     return elements;
+  }
+
+  /** Independent GPU strands with animated roots and one-way sphere/capsule contacts. */
+  addStrands(options: StrandOptions): StrandSet {
+    this.assertLive('addStrands');
+    if (this.snapshotting) throw new Error('World.addStrands: save or restore in progress');
+    if (this.fixed) throw new Error('World.addStrands needs adaptive storage');
+    const parent = options.parent;
+    if (parent !== undefined && (!parent || this.slots[parent.index] !== parent || !parent.enabled))
+      throw new Error('World.addStrands needs a live, enabled parent in this World');
+    return createStrands(this, options, this.strandGroups ??= new Set());
+  }
+
+  /**
+   * Cosserat rods (2026-12-08, STE-3657, docs/RODS_DESIGN.md §8; Stable Cosserat Rods): one element per segment of
+   * each chain of `set`'s particles (two or more indices each, in order), each with a frame the solver turns in
+   * closed form after every iteration (bend and twist between neighbouring frames, stretch-shear between a frame
+   * and its edge). The rest shape is where the particles are now. Stretch is not held here: give each segment a hard
+   * distance constraint (addDistances) as well. With `parent` every chain's first frame is joined to that body.
+   * Opt-in: the World compiles the rod variants (the particle primal's rows and the orientation pass) at the first
+   * call; refused with islands or sleep. Placed at the next step. Not described (World.describe reports them) or
+   * saved. Measured on the M4 Max only.
+   */
+  addRods(set: ParticleSet, chains: readonly ArrayLike<number>[], options: RodOptions): RodElements {
+    const what = 'addRods';
+    this.assertLive(what);
+    if (!this.maxParticles) throw new Error(`World.${what}: this World has no particle region: create it with maxParticles`);
+    if (!(set instanceof ParticleSet)) throw new TypeError(`${what}: set is a ParticleSet`);
+    if (chains == null || typeof chains.length !== 'number' || !chains.length) throw new TypeError(`${what}: chains are one or more arrays of particle indices`);
+    if (options === null || typeof options !== 'object') throw new TypeError(`${what}: options are { stretchShear, bendTwist, parent? }`);
+    const { stretchShear, bendTwist, parent } = options;
+    for (const [name, v] of [['stretchShear', stretchShear], ['bendTwist', bendTwist]] as const) {
+      if (typeof v !== 'number' || !(v >= 0) || !Number.isFinite(Math.fround(v))) throw new RangeError(`${what}: ${name} is a number, finite as f32 and at least 0`);
+    }
+    if (parent !== undefined) {
+      if (!(parent instanceof Body) || parent.world !== this || !parent.alive || this.slots[parent.index] !== parent) throw new Error(`${what}: parent must be a live body owned by this World`);
+    }
+    const positions = this.particleState(set, 'positions');
+    const lists: Uint32Array[] = [];
+    const rest = [];
+    for (const [n, chain] of Array.from(chains).entries()) {
+      if (chain == null || typeof chain.length !== 'number' || chain.length < 2) throw new TypeError(`${what}: chain ${n} is two or more particle indices`);
+      const list = Array.from(chain);
+      for (const i of list) this.checkParticle(set, i, what);
+      if (new Set(list).size !== list.length) throw new Error(`${what}: chain ${n} repeats a particle`);
+      const points = list.map((i) => positions.subarray(3 * i, 3 * i + 3));
+      let segments;
+      try {
+        segments = chainRest(points, { stretchShear, bendTwist }, parent ? parent.rotation : null);
+      } catch {
+        throw new Error(`${what}: chain ${n} has a segment of length 0`);
+      }
+      for (const r of segments) if (!(Math.fround(r.length) > 0 && Number.isFinite(Math.fround(r.kSS)) && Number.isFinite(Math.fround(r.kPrev)) && Number.isFinite(Math.fround(r.kNext)))) throw new RangeError(`${what}: chain ${n}: a segment's length or stiffness is not finite and above 0 as f32`);
+      lists.push(Uint32Array.from(list));
+      rest.push(...segments);
+    }
+    // The variant now, so a World that cannot hold rods says so at the call
+    this.solver.enableRods();
+    const rods = new RodElements(this, set, lists, rest, { stretchShear, bendTwist }, parent ?? null);
+    this.pendingRods.push(rods);
+    return rods;
+  }
+
+  /** @internal RodElements.setEnabled. */
+  enableRods(rods: RodElements, on: boolean): void {
+    this.assertLive('RodElements.setEnabled');
+    if (!rods.holding || rods.world !== this) throw new Error('RodElements.setEnabled: they were removed');
+    rods.setOn(on);
+    if (rods.slots.length) this.solver.setRodsEnabled(rods.slots, on);
+  }
+
+  /** @internal RodElements.remove. */
+  removeRods(rods: RodElements): void {
+    this.assertLive('RodElements.remove');
+    rods.markRemoved();
+    this.pendingRods = this.pendingRods.filter((r) => r !== rods);
+    if (this.rodSets.delete(rods)) this.solver.releaseJoints(rods.slots);
   }
 
   /** @internal TetElements.setEnabled. */
@@ -4728,6 +4829,22 @@ export class World {
         if (t.collide) this.solver.excludeParticlePairs(tetExclusions(t.tets, t.slots).map(({ a, b, slot: k }) => ({ a: t.set.offset + a, b: t.set.offset + b, slot: k })));
       }
     }
+    if (this.pendingRods.length) {
+      const pending = this.pendingRods;
+      this.pendingRods = [];
+      for (const r of pending) {
+        const parent = r.parent && r.parent.alive ? r.parent.index : -1;
+        const specs: Parameters<GpuSolver3D['appendRods']>[0] = [];
+        for (const chain of r.chains) {
+          for (let k = 0; k + 1 < chain.length; k++) {
+            const s = r.rest[specs.length];
+            specs.push({ a: slot(r.set, chain[k]), b: slot(r.set, chain[k + 1]), q: s.q, restPrev: s.restPrev, restNext: s.restNext, prev: k > 0 ? specs.length - 1 : -1, next: k + 2 < chain.length ? specs.length + 1 : -1, parent: k === 0 ? parent : -1, parity: s.parity, length: s.length, kSS: s.kSS, kPrev: k === 0 && parent < 0 ? 0 : s.kPrev, kNext: s.kNext, on: r.enabled });
+          }
+        }
+        r.slots = this.solver.appendRods(specs);
+        this.rodSets.add(r);
+      }
+    }
     if (this.exclusions.some((e) => !e.placed)) {
       for (const e of this.exclusions) {
         if (e.placed) continue;
@@ -5075,6 +5192,7 @@ export class World {
     const fail = (why: string): never => {
       throw new Error(`World.${what}: ${why} (docs/API.md "Save and restore")`);
     };
+    if (this.strandGroups?.size) fail('independent strands are not saved');
     if (this.sdfState !== 'off') fail('SDF collisions are not saved');
     if (this.retiredWatch) fail('a contact watch replaced at the last step still holds unread events; step once more, then save');
   }
@@ -5252,15 +5370,20 @@ export class World {
     this.stepsThisUpdate = Math.max(1, Math.min(this.maxSubsteps, Math.floor(this.owed / this.dt)));
     // With targets, step k of the n this call runs ends (k + 1) / n through the frame (the same arithmetic as the loop counts them)
     let steps = 0;
-    if (this.maxTargets > 0) for (let owed = this.owed; owed >= this.dt && steps < this.maxSubsteps; owed -= this.dt) steps++;
+    if (this.maxTargets > 0 || this.strandGroups?.size) for (let owed = this.owed; owed >= this.dt && steps < this.maxSubsteps; owed -= this.dt) steps++;
     let n = 0;
-    while (this.owed >= this.dt && n < this.maxSubsteps) {
-      if (this.maxTargets > 0) this.step({ targetFraction: Math.min(1, (n + 1) / steps) });
-      else this.step();
-      this.owed -= this.dt;
-      n++;
+    try {
+      while (this.owed >= this.dt && n < this.maxSubsteps) {
+        if (this.strandGroups?.size) this.strandStepsLeft = steps - n;
+        if (this.maxTargets > 0) this.step({ targetFraction: Math.min(1, (n + 1) / steps) });
+        else this.step();
+        this.owed -= this.dt;
+        n++;
+      }
+    } finally {
+      this.strandStepsLeft = 1;
+      this.stepsThisUpdate = 1;
     }
-    this.stepsThisUpdate = 1;
     // Behind by more than maxSubsteps allow: let the rest go rather than fall further behind
     const carried = Math.min(this.owed, this.dt);
     this.dropped += this.owed - carried;
@@ -5296,6 +5419,15 @@ export class World {
     }
     this.arrive();
     this.steps++;
+    if (this.strandGroups?.size) {
+      try {
+        for (const group of this.strandGroups) group.step(this.strandStepsLeft);
+      } catch (error) {
+        // Rigid work is already submitted. Do not let later steps silently diverge.
+        this.gpuError = error instanceof Error ? error : new Error(String(error));
+        throw this.gpuError;
+      }
+    }
     if (this.contactGrowTo && !this.reading && !this.retiredWatch) this.growContactWatch();
     if (this.contactWatch && (this.reporting.size || this.contactsLive)) {
       // With CCD on, a speculative contact touches once a step finds its gap closed (WC-13 slice 3)
@@ -5666,8 +5798,10 @@ export class World {
       body.state = { ...body.state, ...patch } as Required<BodyState>;
       // With `interpolate` the arrival is the end of the slide the step performed, not a teleport: the step-start
       // pose this step's warm start wrote stays, so BodyMesh blends it across the step as it does what rides on it
-      // (STE-3757, 2026-12-05). Without it the record is written as it always was.
-      this.solver.patchBody(body.index, fields, this.rigid(body), { freshContacts: false, writeStart: !this.interpolate });
+      // (STE-3757, 2026-12-05). A strand parent needs that same history for interpolation inside its kernel.
+      let preserveStart = this.interpolate;
+      if (this.strandGroups) for (const group of this.strandGroups) if (group.parent === body) preserveStart = true;
+      this.solver.patchBody(body.index, fields, this.rigid(body), { freshContacts: false, writeStart: !preserveStart });
       body.written = ++this.writes;
       for (const field of fields) body.revisions[field] = body.written;
       body.target = null;
@@ -6001,6 +6135,7 @@ export class World {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed=true;
+    if (this.strandGroups) for (const group of this.strandGroups) group.handle.remove();
     this.pendingWorldJoints = [];
     this.worldJoints.clear();
     this.worldRetargets.clear();
@@ -6008,6 +6143,7 @@ export class World {
     this.pendingBends = [];
     this.pendingAeros = [];
     this.pendingTets = [];
+    this.pendingRods = [];
     this.exclusions = [];
     this.pendingAttachments = [];
     this.particleWrites.clear();

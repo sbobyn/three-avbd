@@ -1,0 +1,50 @@
+{
+  "arm": "A",
+  "size": "small",
+  "mode": "quality",
+  "tune": {
+    "bend": 1,
+    "shear": 0.00001,
+    "lateral": 1,
+    "volume": 1
+  },
+  "restStart": "rigid",
+  "date": "2026-12-08",
+  "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "params": {
+    "curves": 2000,
+    "particles": 50000,
+    "bendScale": 1,
+    "shearScale": 0.00001
+  },
+  "M4_naive": {
+    "meanMm": 38.02,
+    "maxMm": 155.5,
+    "tipDropMeanMm": 31.9
+  },
+  "M5": {
+    "simRmsMm": 50.93,
+    "simMaxMm": 347.1,
+    "drawnRmsMm": 36.52,
+    "drawnMaxMm": 230.7,
+    "drawnRmsPctL": 12.17
+  },
+  "M6": {
+    "simMaxMm": 9.963,
+    "simP99Mm": 9.379,
+    "drawnMaxMm": 95.36,
+    "drawnP99Mm": 14.63
+  },
+  "M7": {
+    "inversions5s": 0.4211,
+    "inversions10s": 0.361
+  },
+  "counters": {
+    "overflowSteps": 0,
+    "heldSteps": 0
+  },
+  "M4_settled": {
+    "creepMeanMm": 3.753,
+    "creepMaxMm": 197.8
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "arm": "B",
+  "size": "large",
+  "mode": "memory",
+  "tune": {
+    "bend": 1,
+    "shear": 1,
+    "lateral": 1,
+    "volume": 1
+  },
+  "restStart": "rigid",
+  "margin": "0.25",
+  "damping": 0,
+  "date": "2026-12-09",
+  "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "params": {
+    "curves": 768,
+    "particles": 19200,
+    "bendScale": 1,
+    "shearScale": 1,
+    "lateralScale": 1,
+    "volumeScale": 1,
+    "lateralRows": 69168,
+    "lateralStiffness": 0.04667,
+    "tets": 135360,
+    "tetsSkipped": 0,
+    "youngs": 105.8,
+    "poisson": 0.45
+  },
+  "M2": {
+    "gpuBytes": 158327500,
+    "drawBytes": 2820,
+    "totalBytes": 158330320
+  }
+}

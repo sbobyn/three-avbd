@@ -1,0 +1,57 @@
+{
+  "arm": "A",
+  "size": "small",
+  "mode": "stability",
+  "tune": {
+    "bend": 1,
+    "shear": 1,
+    "lateral": 1,
+    "volume": 1
+  },
+  "restStart": "rigid",
+  "margin": "0.25",
+  "damping": 2,
+  "date": "2026-12-09",
+  "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "params": {
+    "curves": 2000,
+    "particles": 50000,
+    "bendScale": 1,
+    "shearScale": 1
+  },
+  "M3": {
+    "pass": false,
+    "finite": true,
+    "farthestM": 0.2942,
+    "stretchPct": 2.196,
+    "qNormErr": 1.415e-7,
+    "fastestEndMs": 0.009474,
+    "fastestVertex": 18,
+    "stretchPctBySegment": [
+      1.91,
+      1.35,
+      1.37,
+      1.71,
+      2.2,
+      2.19,
+      2.09,
+      2.05,
+      1.88,
+      1.87,
+      1.76,
+      1.38,
+      1.38,
+      1.16,
+      1.17,
+      1.17,
+      1.12,
+      1.02,
+      1.02,
+      0.752,
+      0.659,
+      0.573,
+      0.42,
+      0.284
+    ]
+  }
+}

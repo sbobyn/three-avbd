@@ -88,6 +88,11 @@ export class Solver implements SolverParams {
   vbd = false;
   vbdStiffness = 1000000;
   /**
+   * Cosserat rods (STE-3657, ./rod.ts), not in the demo: null (the default) runs the ported loop; the first
+   * CosseratRod sets it to the closed-form orientation pass, which then runs after each iteration's dual update.
+   */
+  rodOrientation: ((solver: Solver) => void) | null = null;
+  /**
    * Island sleeping, not in the demo (./sleep.ts, docs/SLEEPING_AND_DISPATCH_DESIGN.md §6.1): null
    * (the default) runs the ported code; a rule (defaultSleep(), S2b's recommended one, or s2Sleep())
    * lets still islands fall asleep.
@@ -505,6 +510,9 @@ export class Solver implements SolverParams {
           forces[f].updateDual(alpha);
         }
       } else for (const force of this.forces) force.updateDual(alpha);
+
+      // Opt-in (./rod.ts): the rods' orientations, quasi-static, with the positions fixed
+      if (this.rodOrientation) this.rodOrientation(this);
     }
 
     // Velocities (BDF1) after the final iteration

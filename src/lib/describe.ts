@@ -27,7 +27,7 @@
 // joints a step makes), with `worldAnchorPolicy` for 'inertial-hard'. Bending and aero elements follow the
 // distance elements and attachments, each kind in the order placed (a step places each kind together).
 
-import { Target, type TetElements, type AeroElements, type Attachment, type BendingElements, type DistanceConstraints, type ParticleSet, type PlacedEnd } from './particles.ts';
+import { Target, type RodElements, type TetElements, type AeroElements, type Attachment, type BendingElements, type DistanceConstraints, type ParticleSet, type PlacedEnd } from './particles.ts';
 import type { Body, Joint, Vec3, WorldJoint } from './world.ts';
 import { QuadraticBending } from '../avbd3d/ref/bending.ts';
 import type { HullShape } from '../avbd3d/hull.ts';
@@ -74,6 +74,8 @@ export interface DescribeParts {
   bends: readonly BendingElements[];
   aeros: readonly AeroElements[];
   tets: readonly TetElements[];
+  /** Rod elements (STE-3657): not described yet, reported as a gap. Optional for callers made before them. */
+  rods?: readonly RodElements[];
   wind: { velocity: Vec3; gust: number; pressure: number; up: Vec3 };
   /** Self-colliding sets (setSelfCollision). */
   selfColliding: readonly ParticleSet[];
@@ -502,6 +504,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
   }
   // Tet elements (STE-3658 slice 2) have no scene spec element yet
   for (const t of parts.tets) if (t.holding) gap(`tet elements (${t.count} on particles[${base.get(t.set)}..])`, 'have no scene spec element yet');
+  for (const r of parts.rods ?? []) if (r.holding) gap(`rod elements (${r.count} on particles[${base.get(r.set)}..])`, 'have no scene spec element yet');
   const aero = elements.some((e) => e.type === 'aero');
   let wind: WindSpec | undefined;
   if (aero) {

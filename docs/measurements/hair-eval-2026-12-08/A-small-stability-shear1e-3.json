@@ -1,0 +1,29 @@
+{
+  "arm": "A",
+  "size": "small",
+  "mode": "stability",
+  "tune": {
+    "bend": 1,
+    "shear": 0.001,
+    "lateral": 1,
+    "volume": 1
+  },
+  "restStart": "rigid",
+  "margin": "0.25",
+  "date": "2026-12-08",
+  "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "params": {
+    "curves": 2000,
+    "particles": 50000,
+    "bendScale": 1,
+    "shearScale": 0.001
+  },
+  "M3": {
+    "pass": false,
+    "finite": true,
+    "farthestM": 0.3669,
+    "stretchPct": 18.95,
+    "qNormErr": 1.491e-7,
+    "fastestEndMs": 0.3481
+  }
+}

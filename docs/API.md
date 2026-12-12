@@ -402,6 +402,12 @@ flowchart TD
   from a module of its own, [`wgsl-rest-start.ts`](../src/avbd3d/gpu/wgsl-rest-start.ts)'s rewrite of its slow test
   (the line before the rest test, so the two rewrites compose into one module); layout and group are the default's.
   Without it every module, layout and group is unchanged ([Start at rest](#start-at-rest-world-option--2026-12-06-ste-3773)).
+  Since STE-3657 (2026-12-11, branch `ste-3657-strand-viewer`) World `particleGuess: 'inertial'`
+  (`GpuSolverOptions.inertialParticleGuess`) likewise makes the `warmStartBodies` pipeline alone from a module of its
+  own, [`wgsl-particle-guess.ts`](../src/avbd3d/gpu/wgsl-particle-guess.ts)'s added line after its adaptive weight (the
+  line before the rest-start and moving-support rewrites, so all three compose into one module; with the World's default
+  moving support, that module gains the line); layout and group are the default's. Without it every module, layout and
+  group is unchanged ([Particle initial guess](#particle-initial-guess-world-option--2026-12-11-ste-3657)).
   Since STE-3748 (2026-12-04, source `main` at `fcccd86` plus the `ste-3748-rotating-compaction` branch) an opt-in
   `rotatingCompaction` compiles the topology module with colour compaction's priority re-hashed by the step number
   (`makeTopologyWGSL`'s eighth argument) and keeps the colour adaptation at 8 Jones-Plassmann rounds or more; without
@@ -574,6 +580,44 @@ flowchart TD
   variant rewrites its `tetStep` to add lo's change. No new buffer, binding or dispatch. Without a damped tet every
   module is byte-identical (pinned on `9b440a5` in `tests/tet-damping-variant.test.ts`); with one, β 0 tets step bit for
   bit as in an undamped build (`tests-gpu/tet-damping.gpu.test.ts`).
+  Since 2026-12-08 (STE-3657, source: branch `ste-3657-rod-element` from `main` at `a420556`) a record may be a
+  **Cosserat rod segment** (`T_ROD`, [`layout.ts`](../src/avbd3d/gpu/layout.ts); Stable Cosserat Rods, the CPU
+  reference [`ref/rod.ts`](../src/avbd3d/ref/rod.ts) `CosseratRod`): two particles (info's two), its orientation q in
+  `rA`, the bend-twist rests to the previous and next segment in `rest` and `rB`, the links (previous and next
+  segment's slots, the parent body's slot, parity; floats, −1 for none) in `restStart`, and length, k_ss, the previous
+  joint's k_bt and an on flag in `penLin`, the next joint's k_bt in `penAng.x`. It is an energy: no λ, no penalty;
+  warm start and dual skip it. A solver whose reference holds a `CosseratRod`, or at its first `appendRods`
+  (`enableRods`), compiles one rewrite of the particle primal from [`wgsl-rod.ts`](../src/avbd3d/gpu/wgsl-rod.ts) (the
+  stretch-shear rows, after the tet rows and before position precision) and one more module on the solve stage's
+  layouts: the orientation pass (`rodOrientEven`, `rodOrientOdd`, one thread a record), dispatched after each
+  iteration's dual. No new buffer or binding; the pass binds the solve stage's 8 storage buffers. Refused with islands,
+  sleep and custom solve shaders. Without a rod every module, buffer and the encoding are as before (the rod code is
+  added only by text rewrite and a separate module; the existing pins are unedited and pass). World side:
+  `World.addRods` ([Cosserat rods](#cosserat-rods-2026-12-08-ste-3657)).
+  [Independent strands](#independent-strands-2026-12-11-ste-3657) use the **per-strand Stable Cosserat Rods kernel**
+  in [src/hair](../src/hair/strand-solver.ts) ([RODS_DESIGN §8.12](RODS_DESIGN.md)). `StrandSolver` owns its own six storage buffers and one
+  uniform (positions, velocities, orientations, rest quaternions, segment records, roots) and one pipeline
+  ([`strand-wgsl.ts`](../src/hair/strand-wgsl.ts)): one workgroup a strand, the strand in workgroup memory, K substeps × N
+  iterations in one dispatch a frame, the root driven by a head pose and collisions against analytic spheres and capsules.
+  Its frames and rests come from `chainRest` ([`ref/rod.ts`](../src/avbd3d/ref/rod.ts)); the path is
+  `World.addStrands → src/lib/strands.ts → StrandSolver → positionBuffer / StrandSet.read`. Since 2026-12-11 (branch `ste-3657-strand-viewer`, stacked on
+  `ste-3657-hair-perf` and `ste-3657-strand-solver`) it takes an optional caller-made positions buffer
+  (`StrandSolverOptions.positions`: the hair viewer passes a three.js storage attribute's buffer, which its render-time
+  hair reads directly, with no copy or readback) and `configure()` changes substeps, iterations, damping and the
+  initial guess between frames. The viewer's arm S ([`examples/hair-strand-arm.ts`](../examples/hair-strand-arm.ts),
+  RODS_DESIGN §8.13) uses it directly; the render-time hair reads either arm through a `HairInput`
+  ([`examples/hair-look-strands.ts`](../examples/hair-look-strands.ts)).
+  Since 2026-12-11 (branch `ste-3657-hair-gallery`, stacked on `ste-3657-strand-viewer`; RODS_DESIGN §8.14) the
+  **Hair gallery page** ([`examples/hair.ts`](../examples/hair.ts)) also runs it directly, and three host-side changes
+  came with it; no WGSL changes, and the viewer's shaders dump byte-identical:
+  - `configure()` also takes `gravity` (the page's wind) and `colliders` (the bust moves under the hair), each checked
+    finite, with at most `MAX_STRAND_COLLIDERS` colliders.
+  - The kernel's setup moved out of the viewer's arm into `buildStrandKernel` (`examples/hair-strand-arm.ts`), which
+    both pages call. Given a bare device it lets the solver own its positions buffer and makes no `HairInput`.
+  - `HairInput` takes an optional vertex count a guide (`verts`, default the viewer's) and an optional `collide`, a TSL
+    function each drawn point passes through (the page pushes drawn hairs out of the head and bust). The hair mesh's
+    face blend (arm B) moved from `hair-look-strands.ts` to `meshSource()` in `hair-look-mesh.ts`, so a page that uses
+    only guides does not import it.
   The 2D GPU solver (`GpuSolver2D`, not exported from the package) took the first
   parts of the same shape in PR 7 (2026-12-03, see the structure map below): its buffers are rows of
   [`avbd2d/gpu/buffer-descriptor.ts`](../src/avbd2d/gpu/buffer-descriptor.ts), made and grown by a
@@ -1303,11 +1347,13 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/tet.ts` | Tetrahedral soft bodies, CPU reference (D5 slice 1, STE-3658, 2026-12-04): `TetElement` (Stable Neo-Hookean, Smith et al. 2018 Eqn. 11 without the log term; per-particle gradient and exact PSD 3 × 3 block in the particle solve; no dual), `snhParameters`/`lame`, `latticeTets` (5 tets a cell) and the test-only `ParticlePlane`; opt-in, so the oracle's forces and solver are untouched; validated by `tests/tet-reference.test.ts`. Since slice 2 (2026-12-04) the reference the GPU element is validated against; `latticeTets` and `snhParameters` are exported from the package. Since 2026-12-05 (branch `ste-3658-tet-damping`) opt-in `TetElement.damping` β: strain-rate (Kelvin–Voigt) damping, the reference for the GPU's since 2026-12-05 (branch `ste-3658-tet-damping-gpu`), validated by `tests/tet-damping-ref.test.ts` (SOFT_BODY_DESIGN §8 item 2); β finite and at least 0, a RangeError otherwise (2026-12-05, branch `ste-3658-tet-damping-check`); the stamp's geometric term, the magnitude of γ until then, is clamped since 2026-12-05 (branch `ste-3658-tet-damping-clamp`): max(wγ, −λ_min(P)), λ_min by Jacobi (FINDINGS 2026-12-05, the A-against-D comparison) |
 | `src/avbd3d/gpu/wgsl-tet.ts`, `src/lib/particles.ts` `TetElements`, `World.addTets` | Tet elements on the GPU (D5 slice 2, STE-3658, 2026-12-04): the `T_TET` record (`layout.ts`), the particle-primal and topology rewrites compiled at the first tet (`GpuSolver3D.enableTets`, `appendTets`, `setTetsEnabled`), and the World's handle; validated by `tests-gpu/tet.gpu.test.ts` (single steps against `TetElement`, World envelopes); measurements in `scripts/tet-measure.ts`, the lone-tet drift and its fix (the displacement-gradient form, slice 3) emulated in `scripts/tet-rest-drift.ts`. Since 2026-12-05 (STE-3658 roadmap item 2, branch `ste-3658-tet-damping-gpu`) the opt-in damping rows (`TetOptions.damping`, `appendTets`' `damping`, `enableTetDamping`; β in `J_TET_DAMPING`), validated by `tests/tet-damping-variant.test.ts` (texts) and `tests-gpu/tet-damping.gpu.test.ts`; the jelly pour's `?damping=` (ms) |
 | `World.addTets({ collide })`, `tetExclusions` (`src/lib/world.ts`), `particlePairMarginFraction` (`wgsl-particle-margin.ts`) | Tet contact (D5 slice 3, STE-3658, 2026-12-05): colliding tet bodies through the self-collision broadphase, the pairs sharing a tet kept apart through `excludeParticlePairs` (tied to the tet's slot), and the opt-in pair margin; validated by `tests/tet-contact.test.ts`, `tests-gpu/tet-contact.gpu.test.ts` and `tests/particle-margin-variant.test.ts`; the exclusions' cost in `scripts/tet-measure.ts exclusions`; page `examples/jelly-pour.html` (`jelly-pour-scene.ts`) |
+| `src/avbd3d/ref/rod.ts`, `src/avbd3d/gpu/wgsl-rod.ts`, `src/lib/particles.ts` `RodElements`, `World.addRods` | Cosserat rods (STE-3657, 2026-12-08): the CPU reference element and orientation pass (`CosseratRod`, `Solver.rodOrientation`), the `T_ROD` record and its GPU variants (`GpuSolver3D.enableRods`, `appendRods`, `setRodsEnabled`), and the World's handle; validated by `tests/rod-ref.test.ts` (energy descent, a helix at rest, a cantilever against the discrete chain, a twist carried into position) and `tests-gpu/rod.gpu.test.ts` (single steps against the reference, a 60 s f32 run) |
 | `src/lib/tet-surface.ts`, `src/lib/mesh.ts` `TetMesh`, `tetGeometry` | Tet bodies drawn (STE-3658, 2026-12-05, soft-body roadmap item 1 step one): `tetSurface` (boundary faces of any tet list, wound outward) and `TetMesh` (one mesh for any number of `TetElements`, each surface particle placed at its slot in the vertex shader, one-ring normals as `ClothMesh`'s, optional `offset` along the normal); validated by `tests/tet-mesh.test.ts`; used by `examples/jelly-pour.html` |
 | `src/avbd3d/gpu/wgsl-joint-pull.ts` | A fixed joint's pull threshold apart from its fracture word (STE-3338, 2026-12-04): the rewrite of the fixed joint's fracture test that reads `J_PULL` (`rA.w`), compiled at the first joint with `JointSpec.breakPull`; the reference is `Joint.fracturePull`; validated by `tests-gpu/joint-pull.gpu.test.ts`, host side in `tests/joint-pull.test.ts` |
 | `src/avbd3d/gpu/wgsl-gyroscopic-midpoint.ts` | Gyroscopic midpoint (STE-3696 follow-on, 2026-12-04): the opt-in rewrite of `warmStartBodies`' `gyroscopicSpin` call to `gyroscopicMidpoint` (implicit midpoint rule, three Newton steps), applied right after the body-frame inertia rewrite with `gyroscopicMidpoint`; the reference is `gyroscopicMidpoint()` in `src/avbd3d/ref/solver.ts`; validated by `tests/gyroscopic-midpoint.test.ts` and `tests-gpu/gyroscopic-midpoint.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-exact-spin.ts` | Exact spin (STE-3698, 2026-12-04): the opt-in rewrite of `updateVelocities`' angular velocity line, the exact inverse of `qadd` (`2 vec(Δq) / (Δq.w h)`, `Δq.w` floored at ½), applied last to every built-in solve module with `exactSpin`; the reference is `exactSpin()` in `src/avbd3d/ref/solver.ts`; validated by `tests/exact-spin.test.ts` and `tests-gpu/exact-spin.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05; the World default since 2026-12-08, STE-3773, opt-in on `GpuSolver3D`): the rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
+| `src/avbd3d/gpu/wgsl-particle-guess.ts` | Inertial initial guess for particles (STE-3657, 2026-12-11): the opt-in line after `warmStartBodies`' adaptive weight with World `particleGuess: 'inertial'` (`inertialParticleGuess`: a particle starts from the full prediction, w = 1; rigid bodies keep the adaptive guess), compiled into `warmStartBodies`' own module on the default's group; composes with the rest-start and moving-support rewrites; GPU only (the CPU reference keeps the adaptive guess); validated by `tests/particle-guess-variant.test.ts` and `tests-gpu/particle-guess.gpu.test.ts`, the hair scene in `scripts/strand-eval.ts` (RODS_DESIGN §8.13) |
 | `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
@@ -2207,6 +2253,36 @@ fraction of g·dt² a step, stays under 0.1 m/s, and is started at rest again.
 - `'rigid'` composes with `startAtRestMovingSupport` (one `warmStartBodies` module with both rewrites). It is GPU
   only: the CPU reference has no `startAtRest`. `'rigid'` is refused with custom solve shaders at the solver.
 - The default is unchanged. FINDINGS lists what a change of default would touch.
+
+### Particle initial guess (World option) — 2026-12-11, STE-3657
+
+```ts
+const world = await World.create({ device, maxBodies, maxParticles, particleGuess: 'inertial' }); // default 'adaptive'
+// on the solver: new GpuSolver3D(device, ref, { inertialParticleGuess: true }), fixed at construction
+```
+
+Source: branch `ste-3657-strand-viewer` (stacked on `ste-3657-hair-perf` and `ste-3657-strand-solver`); measured
+headless on an M4 Max only ([RODS_DESIGN](RODS_DESIGN.md) §8.13). Each step's solve starts a body from x + v·dt + w·g·dt²,
+VBD's adaptive guess, with w the last step's acceleration along gravity as a fraction of g, clamped to [0, 1]. A particle
+at rest has w = 0 and starts where it was. Held by stiff rows, one sweep moves it a vanishing fraction of the way to
+where gravity would carry it, so a resting particle under stiff elements barely sags: arm A's hair (rods on hard
+stretch rows) neither sagged (0.00005 mm) nor returned after a shake (RODS_DESIGN §8.12).
+
+| `particleGuess` | Rigid bodies | Particles | What is compiled |
+|---|---|---|---|
+| `'adaptive'` (default, or absent) | adaptive | adaptive | exactly what the World compiled before |
+| `'inertial'` | adaptive | the full prediction, w = 1 | `warmStartBodies` alone from its own module (one line added after a named line that fails loudly if moved); same layout and group |
+
+- **Measured** (`scripts/strand-eval.ts --guess inertial`, arm A on the hair scene; RODS_DESIGN §8.13). At 8 steps of
+  1/960 s and 8 iterations a 1/120 s frame, arm A sags 30.4 mm (the per-strand kernel 29.7), its drawn strands drift
+  12.2 mm RMS (40.1 adaptive) and it passes M3 over 5 minutes (stretch 0.24%, 0.0016 m/s at the end; adaptive fails at
+  0.051 m/s). At the scored dt 1/120 and 10 iterations it sags 27.0 mm and drifts 4.6 mm, but its stretch rows hold
+  only 25.7% (8.3% adaptive), and M3 fails (27.2%, 0.25 m/s).
+- `tests-gpu/particle-guess.gpu.test.ts`: at 0 iterations a resting particle takes v_y = −k·g·dt after step k with
+  `'inertial'` (bound 1e-4, measured within 1e-6), and 0 with `'adaptive'`; a box keeps 0 in both.
+- It composes with `startAtRest: 'rigid'` and the moving-support rewrite (one `warmStartBodies` module). It is GPU only:
+  the CPU reference keeps the adaptive guess. It is refused with custom solve shaders at the solver.
+- The default is unchanged. No scored hair run uses it (§8.6); a default change is not proposed here.
 
 ### Moving support (opt-in) — 2026-12-05, STE-3761
 
@@ -4436,6 +4512,98 @@ Opt-in, absent everywhere by default. Design and plan: [SOFT_BODY_DESIGN](SOFT_B
   edges X_l − X_0, l = 1..3, 9 numbers; required since slice 3; `damping` β in s, since 2026-12-05), `setTetsEnabled`,
   `enableTets(damped?)`, `tetCode`, `enableTetDamping`, `tetDampingCode`; a reference holding `TetElement`s compiles
   them at construction (and the damping rows if any has β above 0).
+
+The gallery integration (STE-3657, 2026-12-11) uses the same kernel directly for isolated timing.
+In the strand arm, `hair-volume.ts` adds local repulsion between neighbouring guides, then
+`hair-tools.ts → hair-brush.ts` applies optional GPU impulses before the kernel runs.
+Grab keeps its initial front-layer selection. Comb follows pointer velocity and Wind applies
+a directional force. Fixed neighbours can miss crossing strands. These are demo features.
+The CC0 head and bust use `hair-portrait.ts` and `hair-look-strands.ts` for fitting and shading.
+`hair-tied.ts` supplies the two tied grooms. Production uses built-in gestures, with no bundled motion clips.
+
+#### Independent strands (2026-12-11, STE-3657)
+
+Source branch `ste-3657-world-strands`, based on the hair gallery. The main package
+exports `StrandOptions`, `StrandSet`, `StrandRead`, `StrandPose` and `StrandObstacle` as types.
+
+```ts
+// One four-vertex guide on a moving head. World coordinates in metres.
+const head = world.addSphere({ radius: .1, fixed: true })!;
+const hair = world.addStrands({
+  parent: head, verts: 4,
+  positions: new Float32Array([0,.103,0, .02,.106,0, .04,.104,0, .06,.099,0]),
+  masses: new Float32Array([0, 1e-6, 1e-6, 1e-6]),
+  stretchShear: 38, bendTwist: 3.5e-8,
+  contactRadius: .003, friction: .06,
+  colliders: [{ a: [0,0,0], radius: .1, attached: true }],
+});
+head.moveTo([.002,0,0]);
+world.step();
+const frame = await hair.read(); // optional for inspection or baking
+hair.remove();                    // also removed with head or World
+```
+
+- Use this path for hair or fibres driven by a common frame. The rigid solver still uses AVBD.
+  After each submitted rigid step, each set runs one independent Stable Cosserat Rods dispatch
+  (VBD position sweeps, orientation updates and projected contacts). There is no reaction on
+  bodies. Use `addRods` and particle constraints for coupled ropes. No strand GPU resources or
+  dispatches are added to Worlds without sets.
+- Supply strand-major xyz positions and one mass in kg per vertex. Each of 2–64 vertices per
+  strand belongs to one chain. Its first mass is ignored and all others must be positive.
+  Material values are scalar or one float32 per strand (N and N·m²). This API accepts masses
+  and material values from 1e-15 to 1e6, segment lengths at least 1e-6 m and absolute
+  coordinates up to 1e6 m. These are input checks, not a numerical accuracy envelope.
+- Optional `pose` is the rest frame for the supplied positions, with xyzw rotation. It defaults
+  to identity or the parent's last host pose. Pass an explicit matching rest pose when the
+  parent has moved since its last read. One enabled parent in the same World drives the
+  whole set via GPU copies of the start and end pose. Disabling it freezes the set. Removing
+  it removes the set before slot reuse. Without a parent, call `hair.moveTo(pose)` before
+  step/update. The last command wins and spans the fixed steps run by the next update with work.
+- Up to four explicit spheres (`a`, `radius`) or capsules (add endpoint `b`), in world
+  coordinates or local to the moving frame with `attached: true`. Replace them with
+  `setColliders([...])`. No implicit World colliders, self-contact, events or scene queries.
+  Damping (1/s), friction and contact radius default to zero. Each set uses World gravity
+  and dt (1e-6 to 1 s), with 8 iterations and ceil(dt × 960) substeps capped at 64 by default.
+  Both counts are set at creation (1–64) and stay fixed if dt changes.
+- Render directly from `hair.positionBuffer`, a borrowed vec4f (xyz, mass) per vertex.
+  Optionally supply exclusive, unmapped, same-device `positionBuffer` storage of exactly
+  16 bytes per vertex with STORAGE, COPY_SRC and COPY_DST. That buffer remains caller-owned.
+  `read()` copies the set at its submitted World step into independent float arrays. Positions
+  and velocities use four floats per vertex (ignore velocity w). Segment orientations are xyzw
+  with the last slot per strand unused. Removal invalidates pending reads.
+- Adaptive storage only. World save, restore and describe refuse live sets. They have
+  no particle slots and are outside World.read, rigid overflow rewinds and rigid step timers.
+  Tests cover CPU admission and GPU parity, pose transfer and teardown in
+  `tests/world-strands.test.ts` and `tests-gpu/world-strands.gpu.test.ts`.
+
+#### Cosserat rods (2026-12-08, STE-3657)
+
+```ts
+const strands = world.addParticles({ positions, masses, radius: 0.003 })!; // the first particle of each chain pinned (mass 0)
+world.addDistanceConstraints(strands, segments, { stiffness: 'hard' });   // stretch: a hard row a segment
+const rods = world.addRods(strands, chains, { stretchShear: 38, bendTwist: 3.5e-8, parent: head });
+```
+
+Opt-in, absent everywhere by default. Design: [RODS_DESIGN](RODS_DESIGN.md) §3 c and §8 (the hair evaluation);
+measurements: [FINDINGS](FINDINGS.md) (M4 Max only). No hair builder or renderer in the library. A viewer page,
+`examples/hair-eval.html`, draws render-time strands from the particle buffer: v0.6 review work, reached by URL only
+(2026-12-10, RODS_DESIGN §8.9–8.10).
+
+- `world.addRods(set, chains, { stretchShear, bendTwist, parent? }) → RodElements`: one Stable Cosserat Rods element
+  per segment of each chain (two or more particle indices of `set`, in order, none repeated). `stretchShear` k̃_ss (N)
+  and `bendTwist` k̃_bt (N·m²) are finite and at least 0; per segment k_ss = k̃_ss l and per joint k_bt = 4 k̃_bt / l.
+  The rest shape (frames transported along each chain without twist, and the rest Darboux quaternions) is where the
+  particles are now. With `parent` (a live body of this World) each chain's first frame is joined to the body at a
+  bend-twist joint, so a root follows the body's turns; keep the body while the rods hold. Stretch is not held by
+  the rods: add a hard distance constraint a segment. The first call compiles the rod variants (one particle-primal
+  compile and the orientation module); refused with islands and sleep. Placed at the next step.
+- `RodElements`: `count` (segments), `chains`, `stretchShear`, `bendTwist`, `parent`, `holding`, `enabled`;
+  `setEnabled(on)` (from the next step; a disabled segment adds no rows and its frame stays where it is), `remove()`.
+  Removing the set removes them. `World.describe` reports them as a gap; `save` refuses particles already.
+- The orientations run quasi-static (no rotational inertia), updated in closed form after each iteration's dual, even
+  segments then odd. At 10 iterations a rod whose k_ss is far above its bending stiffness converges slowly (a
+  16-segment cantilever droops 3.56 mm against a converged 4.52 mm, [FINDINGS](FINDINGS.md) 2026-12-08). Hair-like
+  strands (`tests-gpu/rod.gpu.test.ts`, the §8.3 groom's segment, stiffness and mass) settle to 2e-5 m/s in 60 s.
 
 #### Tet contact (D5 slice 3, 2026-12-05, STE-3658)
 

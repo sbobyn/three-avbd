@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hair evaluation viewer · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+  </head>
+  <body>
+    <aside class="note">
+      <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Hair evaluation viewer</h1>
+      <p>The hair evaluation's scene (STE-3657, <code>docs/RODS_DESIGN.md</code> §8.3), live: a head that holds still
+      for 3 s, yaws ±45° for 2 s, pitches ±20° for 1 s and holds for 4 s, over and over. Arm A is guide strands,
+      arm B a hair mesh's columns. Both are built by <code>examples/hair-eval-scene.ts</code>, the builder that
+      <code>scripts/hair-eval.ts</code> measured with, so this is the scene the §8.8 numbers came from. Arm S is
+      arm A's guides run by the per-strand Stable Cosserat Rods kernel (§8.12, §8.13): no World, one dispatch a
+      step.</p>
+      <p><strong>Review page, not a demo.</strong> It is reached by URL only and is not in the gallery: hair is
+      v0.6 work. Arm B is shown for the owner's review only (§8.7: the hair-mesh method carries a patent notice).
+      Checked in a browser on 2026-12-10 (Apple metal-3, 120 Hz).</p>
+      <div class="row" id="arms" role="group" aria-label="Arm">
+        <label>Arm</label>
+        <button type="button" data-arm="A" aria-pressed="false" disabled>A: guides</button>
+        <button type="button" data-arm="B" aria-pressed="false" disabled>B: hair mesh</button>
+        <button type="button" data-arm="S" aria-pressed="false" disabled>S: strand kernel</button>
+        <button type="button" data-arm="AB" aria-pressed="false" disabled>A | B</button>
+        <button type="button" data-arm="AS" aria-pressed="false" disabled>A | S</button>
+        <button type="button" data-arm="BS" aria-pressed="false" disabled>B | S</button>
+      </div>
+      <div class="row" id="sizes" role="group" aria-label="Size">
+        <label>Size</label>
+        <button type="button" data-size="small" aria-pressed="false" disabled>Small (scored)</button>
+        <button type="button" data-size="large" aria-pressed="false" disabled>Large</button>
+      </div>
+      <div class="row"><label for="damping">Damping</label><input type="checkbox" id="damping" disabled />
+        <input type="number" id="dampingRate" min="0" max="50" step="0.5" style="width:4.5em" disabled /> /s
+        <output id="dampingText" for="damping"></output></div>
+      <div class="row"><label for="strandSetting">S steps</label>
+        <select id="strandSetting" disabled></select>
+        <label for="strandGuess">guess</label>
+        <select id="strandGuess" disabled><option value="inertial">inertial (the paper's)</option><option value="adaptive">adaptive (AVBD's)</option></select></div>
+      <div class="row"><label for="strandGuides">S guides</label>
+        <input type="range" id="strandGuides" disabled /><output id="strandGuidesText" for="strandGuides"></output></div>
+      <div class="row"><label for="aGuess">A: inertial particle guess</label><input type="checkbox" id="aGuess" disabled />
+        <span class="caption">opt-in World <code>particleGuess</code>, unscored</span></div>
+      <div class="row"><label for="show">Draw</label>
+        <select id="show" disabled>
+          <option value="all">All 20,000 drawn strands</option>
+          <option value="curves-samples">Simulated curves and the 1,000 sampled strands</option>
+          <option value="curves">Simulated curves only</option>
+          <option value="samples">The 1,000 sampled strands only (M5, M6)</option>
+        </select></div>
+      <div id="look" aria-label="Hair look"></div>
+      <div class="row"><button type="button" id="pause" aria-pressed="false" disabled>Pause (P)</button>
+        <button type="button" id="restart" disabled>Restart (R)</button>
+        <label for="metrics">Live metrics</label><input type="checkbox" id="metrics" disabled />
+        <label for="timing">Step timer</label><input type="checkbox" id="timing" disabled /></div>
+      <div class="status" id="status" aria-live="off">Starting…</div>
+      <p class="caption">Both readings are off by default. Live metrics read every particle back once a second, and at
+      each 10 s mark (the end of a final hold), while stepping goes on. Stretch is M3's: the longest segment against its
+      authored length, gate ≤ 2% over the whole run. Speed is M3's settle speed: the fastest particle, gate &lt; 0.05 m/s
+      at the end of the last hold. The step timer is M1's method for one block of 10 steps every 3 s, with the queue
+      drained before and after and drawing held: a browser reading, not a measurement, and a visible hitch. At most two
+      frames of steps are on the GPU at a time: when the GPU cannot keep up the scene runs in slow motion (the status
+      line's ×real time). The page's Worlds use library opt-ins that cut what a step encodes, and solve
+      the hair in another order than the scored script (<code>?encode=viewer</code> keeps its order for all but the large
+      hair mesh; <code>?encode=default</code> builds the Worlds as the scored script does). Switching arm or size rebuilds: the status line names each stage; a build takes
+      0.3–1.5 s on an M4 Max (A at 5,000 guides the longest), more on older machines. Damping off is the scored scene; on is the
+      setting approved on 2026-12-10, whose rerun is pending review. Settings in the URL: <code>?arm=AB&amp;size=small&amp;damping=2</code>.</p>
+      <p class="caption">Hair: by default, 20,000 strands an arm made at draw time from the simulated particles (no
+      readback). For B, inside the hair mesh's faces; for A, between neighbouring guides. They are styled (clump, curl,
+      frizz, length) and shaded with Marschner lobes and dual scattering, lit through light-space hair and head maps.
+      Cage draws the simulated hair mesh in cyan. Coarse hair mesh rebuilds B on a 5 × 12 scalp-extruded mesh with
+      aligned layers: unscored. The head mesh is drawing only: the head that collides is still the sphere. Written
+      from the papers (RODS_DESIGN §8.10). The old line meshes (the Hair control's last entry) are made the first
+      time they are shown: all 20,000 strands take up to a second for arm A. Settings in the URL also take
+      <code>mesh=coarse</code>.</p>
+      <p class="caption">Arm S (RODS_DESIGN §8.13): the kernel drives arm A's guides (same roots, groom, material,
+      head timeline and proxies) and the render-time hair reads its positions buffer directly. Its steps and guess
+      change on the running kernel; its guide count (2,000 to 100,000: the same scalp, each guide standing for fewer
+      hairs) and damping rebuild it, and 100,000 guides take several seconds to build. Its default is the paper's
+      setting, 8 substeps × 8 iterations a 1/120 s step (h = 1/960 s); 1 × 10 is the scored setting, where it
+      stretches. Each arm's cost line is its GPU time a step (timestamps) and the host time of its encode. Arm S has been measured headless (<code>scripts/hair-viewer-frame.ts</code>) and has not yet been
+      checked in a browser. The old
+      line meshes draw S's simulated curves for every Draw setting. Settings in the URL also take
+      <code>arm=AS</code>, <code>guides=20000</code>, <code>steps=1x10</code>, <code>guess=adaptive</code> and
+      <code>aguess=inertial</code>.</p>
+      <p><a href="https://github.com/sbobyn/three-avbd/blob/main/examples/hair-eval.ts">Source</a></p>
+    </aside>
+    <script type="module" src="./hair-eval.ts"></script>
+  </body>
+</html>

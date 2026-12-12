@@ -1,0 +1,52 @@
+{
+  "mode": "timing",
+  "solver": "kernel",
+  "setting": "scored",
+  "substeps": 1,
+  "iterations": 10,
+  "initialGuess": "adaptive",
+  "h": 0.00833333,
+  "damping": 0,
+  "date": "2026-12-11",
+  "adapter": "Metal driver on macOS Version 26.6.2 (Build 25G83)",
+  "loadBefore": [
+    8.13,
+    23.2,
+    23.4
+  ],
+  "timing": {
+    "strands": 2000,
+    "verts": 25,
+    "runs": 5,
+    "wallMsPerFrame": {
+      "median": 0.1312,
+      "p95": 0.1824,
+      "runMedians": [
+        0.1312,
+        0.1359,
+        0.1327,
+        0.1302,
+        0.1329
+      ]
+    },
+    "wallMsPerSimSecond": 15.74,
+    "gpuMsPerFrame": {
+      "median": 0.1311,
+      "p95": 0.1966,
+      "frames": 1800
+    },
+    "gpuMsPerSimSecond": 15.73,
+    "cpuEncodeMsPerFrame": {
+      "median": 0.02167,
+      "p95": 0.03329
+    },
+    "vertexSubstepsPerSecond": 381500000,
+    "vertexSubstepsPerSecondWall": 381200000,
+    "gpuBytes": 4097792
+  },
+  "loadAfter": [
+    8.13,
+    23.2,
+    23.4
+  ]
+}

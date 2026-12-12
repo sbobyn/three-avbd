@@ -28,6 +28,7 @@ import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/force
 import { Hinge } from '../ref/hinge.ts';
 import { Aero } from '../ref/aero.ts';
 import { TetElement } from '../ref/tet.ts';
+import { CosseratRod } from '../ref/rod.ts';
 import { QuadraticBending } from '../ref/bending.ts';
 import { SwingTwist } from '../ref/swing-twist.ts';
 import { Manifold } from '../ref/manifold.ts';
@@ -36,7 +37,7 @@ import { defaultParams, type Solver, type SolverParams } from '../ref/solver.ts'
 import {
   BODY_DIRTY, BODY_DISABLED, BODY_COLD, ARGS_ITEMS_3D, B_ANGVEL, B_INERTIAL_POS, B_INERTIAL_ROT, B_INITIAL_POS, B_INITIAL_ROT, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS,
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_STEP_HELD, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
-  J_AERO_DRAG, J_AERO_ENDS, J_TET_B0, J_TET_B1, J_TET_B2, J_TET_DAMPING, J_TET_E1, J_TET_E2, J_TET_E3, J_TET_ENDS, J_TET_LAMBDA, J_TET_MU, J_TET_ON, J_TET_VOLUME, T_TET, J_BEND_C, J_BEND_DAMPING, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_DAMPING, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_PULL, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
+  J_AERO_DRAG, J_AERO_ENDS, J_TET_B0, J_TET_B1, J_TET_B2, J_TET_DAMPING, J_TET_E1, J_TET_E2, J_TET_E3, J_TET_ENDS, J_TET_LAMBDA, J_TET_MU, J_TET_ON, J_TET_VOLUME, T_TET, J_ROD_KBT_NEXT, J_ROD_KBT_PREV, J_ROD_KSS, J_ROD_LENGTH, J_ROD_LINKS, J_ROD_ON, J_ROD_Q, J_ROD_REST_NEXT, J_ROD_REST_PREV, T_ROD, J_BEND_C, J_BEND_DAMPING, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_DAMPING, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_PULL, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
   T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
@@ -359,9 +360,28 @@ function writeTetWords(o: Float32Array, inverse: ArrayLike<number>, edges: Array
   o[J_TET_LAMBDA] = lambda;
 }
 
-type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist | QuadraticBending | Aero | TetElement;
+type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist | QuadraticBending | Aero | TetElement | CosseratRod;
 const tableForce = (f: unknown): f is TableForce =>
-  f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist || f instanceof QuadraticBending || f instanceof Aero || f instanceof TetElement;
+  f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist || f instanceof QuadraticBending || f instanceof Aero || f instanceof TetElement || f instanceof CosseratRod;
+
+/**
+ * A rod record's words (layout.ts T_ROD) other than its ends: orientation, rests, links (slots as floats, -1:
+ * none), parity, length, stiffnesses, acting.
+ */
+export function writeRodWords(o: Float32Array, r: { q: ArrayLike<number>; restPrev: ArrayLike<number>; restNext: ArrayLike<number>; prev: number; next: number; parent: number; parity: number; length: number; kSS: number; kPrev: number; kNext: number; on: boolean }): void {
+  o.set(r.q, J_ROD_Q);
+  o.set(r.restPrev, J_ROD_REST_PREV);
+  o.set(r.restNext, J_ROD_REST_NEXT);
+  o[J_ROD_LINKS] = r.prev;
+  o[J_ROD_LINKS + 1] = r.next;
+  o[J_ROD_LINKS + 2] = r.parent;
+  o[J_ROD_LINKS + 3] = r.parity;
+  o[J_ROD_LENGTH] = r.length;
+  o[J_ROD_KSS] = r.kSS;
+  o[J_ROD_KBT_PREV] = r.kPrev;
+  o[J_ROD_KBT_NEXT] = r.kNext;
+  o[J_ROD_ON] = r.on ? 1 : 0;
+}
 
 /**
  * The distance-element code the solve module needs for `ref` (./wgsl-solve.ts DistanceCode): the
@@ -987,6 +1007,14 @@ export interface GpuSolverOptions {
    */
   startAtRestRigidOnly?: boolean;
   /**
+   * Opt-in, default false (STE-3657, 2026-12-11; ./wgsl-particle-guess.ts, docs/RODS_DESIGN.md §8.13): every particle
+   * starts each step's solve from the full inertial prediction x- + v·dt + g·dt² instead of VBD's adaptive guess (w g in
+   * place of g, w the last step's acceleration along gravity as a fraction of it). Rigid bodies keep the adaptive guess.
+   * Absent or false, the solver compiles and binds exactly what it did; when true only warmStartBodies is compiled anew.
+   * GPU only: the reference keeps the adaptive guess. Not with a custom solve module.
+   */
+  inertialParticleGuess?: boolean;
+  /**
    * Opt-in, default false (STE-3748, docs/API.md "Colour compaction"): colour compaction's test of whether a body
    * beats all its neighbours uses a priority re-hashed with the step number (makeTopologyWGSL rotatingCompaction), so
    * every body passes it now and then and drops to its lowest free colour. With the fixed priority a resting scene
@@ -1436,6 +1464,14 @@ export class GpuSolver3D {
    */
   private tetDamping = false;
   /**
+   * Whether the particle primal holds the rods' stretch-shear rows and the stage runs their orientation pass
+   * (T_ROD, ./wgsl-rod.ts, STE-3657): from the reference at construction, or since the first appendRods
+   * (enableRods). Without one every module and the encoding are as before.
+   */
+  private rod = false;
+  /** Joint slots of a reference's table forces, for rod links (writeJoint); rebuilt when the reference's list changes. */
+  private refSlots: { forces: unknown[]; count: number; slots: Map<unknown, number> } | null = null;
+  /**
    * Whether the particle module holds the damping rows (./wgsl-damping.ts, STE-3653 D3-6): from the
    * reference at construction, or since the first damped appendDistances or appendBends
    * (enableDamping). Without one every module is as before.
@@ -1479,6 +1515,8 @@ export class GpuSolver3D {
   readonly startAtRestMovingSupport: boolean;
   /** GpuSolverOptions.startAtRestRigidOnly. */
   readonly startAtRestRigidOnly: boolean;
+  /** GpuSolverOptions.inertialParticleGuess. */
+  readonly inertialParticleGuess: boolean;
   /** GpuSolverOptions.rotatingCompaction. */
   readonly rotatingCompaction: boolean;
   /** GpuSolverOptions.gyroscopicMidpoint. */
@@ -1869,6 +1907,9 @@ export class GpuSolver3D {
     if (options.startAtRestRigidOnly !== undefined && typeof options.startAtRestRigidOnly !== 'boolean') throw new Error('GpuSolver3D: startAtRestRigidOnly must be boolean');
     if (options.startAtRestRigidOnly && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: startAtRestRigidOnly needs the built-in solve shaders');
     this.startAtRestRigidOnly = options.startAtRestRigidOnly ?? false;
+    if (options.inertialParticleGuess !== undefined && typeof options.inertialParticleGuess !== 'boolean') throw new Error('GpuSolver3D: inertialParticleGuess must be boolean');
+    if (options.inertialParticleGuess && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: inertialParticleGuess needs the built-in solve shaders');
+    this.inertialParticleGuess = options.inertialParticleGuess ?? false;
     if (options.rotatingCompaction !== undefined && typeof options.rotatingCompaction !== 'boolean') throw new Error('GpuSolver3D: rotatingCompaction must be boolean');
     this.rotatingCompaction = options.rotatingCompaction ?? false;
     if (options.gyroscopicMidpoint !== undefined && typeof options.gyroscopicMidpoint !== 'boolean') throw new Error('GpuSolver3D: gyroscopicMidpoint must be boolean');
@@ -1919,6 +1960,8 @@ export class GpuSolver3D {
     this.tetDamping = ref.forces.some((f) => f instanceof TetElement && f.damping > 0);
     this.bending = this.aero || this.tet || ref.forces.some((f) => f instanceof QuadraticBending);
     if (this.bending) GpuSolver3D.checkBendingOptions(options, 'GpuSolver3D');
+    this.rod = ref.forces.some((f) => f instanceof CosseratRod);
+    if (this.rod) GpuSolver3D.checkRodOptions(options, 'GpuSolver3D');
     this.precision = this.precisionFor(this.bending);
     this.damping = dampingCode(ref, 'GpuSolver3D');
     if (this.damping && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no damping rows: use the built-in solve shaders');
@@ -2191,7 +2234,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.rod ? { rod: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}), ...(this.inertialParticleGuess ? { inertialParticles: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2704,6 +2747,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       o[J_AERO_DRAG] = f.drag;
       o[J_AERO_ENDS] = index.get(f.bodyC)!;
       o[J_AERO_ENDS + 1] = -1;
+    } else if (f instanceof CosseratRod) {
+      // T_ROD (layout.ts): links as the joint slots the reference's table forces take, in order
+      const slotOf = (r: CosseratRod | null) => (r ? this.refSlotOf(r) : -1);
+      writeRodWords(o, { q: f.q, restPrev: f.restPrev, restNext: f.restNext, prev: slotOf(f.prev), next: slotOf(f.next), parent: f.parent ? index.get(f.parent)! : -1, parity: f.parity, length: f.length, kSS: f.kSS, kPrev: f.kPrev, kNext: f.kNext, on: f.on });
     } else if (f instanceof TetElement) {
       // T_TET (layout.ts): the third and fourth particles as floats of their slots, D_m⁻¹'s rows, V₀, μ, λ
       writeTetWords(o, f.restInverse, f.restEdges, f.restVolume, f.mu, f.lambda, f.damping);
@@ -2715,7 +2762,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       o[J_RA + 3] = f.rest;
       o.set(f.rB, J_RB);
     }
-    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : f instanceof QuadraticBending ? T_BEND : f instanceof Aero ? T_AERO : f instanceof TetElement ? T_TET : T_SPRING, a, b, 0], slot * 4);
+    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : f instanceof QuadraticBending ? T_BEND : f instanceof Aero ? T_AERO : f instanceof TetElement ? T_TET : f instanceof CosseratRod ? T_ROD : T_SPRING, a, b, 0], slot * 4);
     this.noteEnds(slot, this.info[slot * 4], o);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
@@ -2815,6 +2862,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (ref.forces.some((f) => f instanceof QuadraticBending) && !this.bending) throw new Error('seedFrom: the reference has bending elements this solver was not made with');
     if (ref.forces.some((f) => f instanceof Aero) && !this.aero) throw new Error('seedFrom: the reference has aero elements this solver was not made with');
     if (ref.forces.some((f) => f instanceof TetElement) && !this.tet) throw new Error('seedFrom: the reference has tet elements this solver was not made with');
+    if (ref.forces.some((f) => f instanceof CosseratRod) && !this.rod) throw new Error('seedFrom: the reference has rod elements this solver was not made with');
     if (dampingCode(ref, 'seedFrom') && !this.damping) throw new Error('seedFrom: the reference has damped elements this solver was not made with');
     if (ref.forces.some((f) => f instanceof TetElement && f.damping > 0) && !this.tetDamping) throw new Error('seedFrom: the reference has damped tets this solver was not made with');
     const rigid = ref.bodies.filter((b) => !b.particle);
@@ -3604,6 +3652,83 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     return this.tetDamping;
   }
 
+  /** The joint slot reference rod `r` takes: its index among its solver's table forces. */
+  private refSlotOf(r: CosseratRod): number {
+    const forces = r.solver.forces;
+    if (!this.refSlots || this.refSlots.forces !== forces || this.refSlots.count !== forces.length) {
+      const slots = new Map<unknown, number>();
+      let slot = 0;
+      for (const f of forces) if (tableForce(f)) slots.set(f, slot++);
+      this.refSlots = { forces, count: forces.length, slots };
+    }
+    const slot = this.refSlots.slots.get(r);
+    if (slot === undefined) throw new Error('GpuSolver3D: a rod links to a segment its reference does not hold');
+    return slot;
+  }
+
+  /** Throws (naming `what`) unless a solver with `options` can hold rod elements: built-in solve shaders, no islands or sleep. */
+  private static checkRodOptions(options: GpuSolverOptions, what: string): void {
+    if (options.shaders?.solve !== undefined) throw new Error(`${what}: a custom solve module (shaders.solve) has no rod orientation pass: use the built-in solve shaders`);
+    if (options.islands) throw new Error(`${what}: rod elements are refused with islands (a rod's orientation reads its neighbours')`);
+    if (options.sleep !== undefined) throw new Error(`${what}: rod elements are refused with sleep (a rod's orientation reads its neighbours')`);
+  }
+
+  /**
+   * Compile the rod variants (STE-3657, ./wgsl-rod.ts): the particle primal with the stretch-shear rows and the
+   * orientation pass, once; appendRods does on its first element. Needs a particle region and the built-in solve
+   * shaders; refused with islands or sleep. A failure leaves the solver as it was.
+   */
+  enableRods(): void {
+    if (this.rod) return;
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (!this.particleCapacity) throw new Error('GpuSolver3D: rod elements need a particle region (maxParticles)');
+    if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no rod orientation pass: use the built-in solve shaders');
+    if (this.islands) throw new Error("GpuSolver3D: rod elements are refused with islands (a rod's orientation reads its neighbours')");
+    if (this.sleepStage) throw new Error("GpuSolver3D: rod elements are refused with sleep (a rod's orientation reads its neighbours')");
+    this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit), this.hinge, this.nativeSensors, this.swingTwist, this.strainLimit, this.bending, this.aero, this.damping, this.precision, this.tet, this.tetDamping, undefined, true);
+    this.rod = true;
+  }
+
+  /** Whether the particle primal and the stage hold the rod elements (enableRods). */
+  get rodCode(): boolean {
+    return this.rod;
+  }
+
+  /**
+   * @internal World (STE-3657): Cosserat rod segments (T_ROD, ./layout.ts; ../ref/rod.ts CosseratRod), one per
+   * spec on particle slots `a` (x_i) and `b` (x_{i+1}), in one upload. `prev` and `next` name other specs of the
+   * same call by index (-1: none), `parent` a rigid body slot (-1: none); `q` is the orientation, `restPrev` and
+   * `restNext` the joints' rests, `kSS`, `kPrev`, `kNext` the stiffnesses (J), `parity` 0 or 1. The first one compiles
+   * the rod variants (enableRods). Checked before any slot is taken. Returns their slots.
+   */
+  appendRods(specs: { a: number; b: number; q: ArrayLike<number>; restPrev: ArrayLike<number>; restNext: ArrayLike<number>; prev: number; next: number; parent: number; parity: number; length: number; kSS: number; kPrev: number; kNext: number; on?: boolean }[]): number[] {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    const particle = (i: number) => this.particleCapacity > 0 && Number.isInteger(i) && i >= this.particleBase && this.isBlock(i) && i < 2 ** 24;
+    const finite4 = (q: ArrayLike<number>) => q?.length === 4 && Array.from(q).every((v) => Number.isFinite(Math.fround(v)));
+    for (const [k, r] of specs.entries()) {
+      if (!(particle(r.a) && particle(r.b) && r.a !== r.b)) throw new Error(`appendRods: spec ${k}: a and b are two different particle slots`);
+      if (!(finite4(r.q) && finite4(r.restPrev) && finite4(r.restNext))) throw new RangeError(`appendRods: spec ${k}: q, restPrev and restNext are four numbers each, finite as f32`);
+      for (const [name, i] of [['prev', r.prev], ['next', r.next]] as const) if (!(i === -1 || (Number.isInteger(i) && i >= 0 && i < specs.length && i !== k))) throw new RangeError(`appendRods: spec ${k}: ${name} is another spec's index or -1`);
+      if (!(r.parent === -1 || (Number.isInteger(r.parent) && r.parent >= 0 && r.parent < this.bodyCount && !(this.particleCapacity > 0 && r.parent >= this.particleBase)))) throw new RangeError(`appendRods: spec ${k}: parent is a rigid body slot or -1`);
+      if (!(r.parity === 0 || r.parity === 1)) throw new RangeError(`appendRods: spec ${k}: parity is 0 or 1`);
+      if (!(r.length > 0 && Number.isFinite(Math.fround(r.length)) && Math.fround(r.length) > 0)) throw new RangeError(`appendRods: spec ${k}: length is finite and above 0 as f32`);
+      for (const [name, v] of [['kSS', r.kSS], ['kPrev', r.kPrev], ['kNext', r.kNext]] as const) if (!(v >= 0 && Number.isFinite(Math.fround(v)))) throw new RangeError(`appendRods: spec ${k}: ${name} is finite and at least 0 as f32`);
+    }
+    if (specs.length) this.enableRods();
+    return this.appendConstraints(specs.length, (k, o, slots) => {
+      const r = specs[k];
+      writeRodWords(o, { ...r, prev: r.prev >= 0 ? slots[r.prev] : -1, next: r.next >= 0 ? slots[r.next] : -1, on: r.on !== false });
+      return [T_ROD, r.a, r.b];
+    });
+  }
+
+  /** @internal World: rod elements on (acting) or off from the next step. */
+  setRodsEnabled(slots: readonly number[], on: boolean): void {
+    for (const slot of slots) if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_ROD)) throw new Error(`setRodsEnabled: joint slot ${slot} is not a rod element`);
+    const word = new Float32Array([on ? 1 : 0]);
+    for (const slot of slots) this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_ROD_ON) * 4, word);
+  }
+
   /**
    * @internal World (STE-3658 D5): Stable Neo-Hookean tet elements (T_TET, ./layout.ts; ../ref/tet.ts
    * TetElement), one per tet on four particle slots `x` (positively oriented at rest), with `inverse` its rest
@@ -4217,7 +4342,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
    * record filled by `fill` (it returns the type and the two bodies), uploaded in a write per
    * run of slots.
    */
-  private appendConstraints(n: number, fill: (k: number, record: Float32Array) => [number, number, number], metadata = 0): number[] {
+  private appendConstraints(n: number, fill: (k: number, record: Float32Array, slots: readonly number[]) => [number, number, number], metadata = 0): number[] {
     // Fixed storage: refused before a slot is taken, a count changes or anything is written
     if (this.fixed && n > this.freeSlots.length + this.storage.jointCapacity - this.jointCount) {
       throw new StorageCapacityError('joints', this.jointCount - this.freeSlots.length + n, this.storage.jointCapacity);
@@ -4235,7 +4360,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     this.directEpoch++;
     const o = new Float32Array(n * JOINT_FLOATS);
     for (let k = 0; k < n; k++) {
-      const [type, a, b] = fill(k, o.subarray(k * JOINT_FLOATS, (k + 1) * JOINT_FLOATS));
+      const [type, a, b] = fill(k, o.subarray(k * JOINT_FLOATS, (k + 1) * JOINT_FLOATS), slots);
       this.info.set([type, a, b, metadata], slots[k] * 4);
       this.noteEnds(slots[k], type, o.subarray(k * JOINT_FLOATS, (k + 1) * JOINT_FLOATS));
       this.noCollide(a, b, slots[k]);

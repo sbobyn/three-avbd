@@ -148,6 +148,13 @@ export const ENTRIES: Entry[] = [
     limits: 'Scene layouts follow the paper; its reported timings are not a claim about your device. See Results vs the paper. The "cloth" in Ragdolls on Cloth and Flag in the Wind is a grid of thin rigid plates on ball joints, not a cloth simulation.',
   },
   {
+    id: 'hair', title: 'Hair', group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu', experimental: true, dimension: '3D',
+    description: 'Grab a lock, comb the hair or blow it sideways. Try six styles and compare two solvers with the same head shake.',
+    href: './hair.html', source: 'examples/hair.ts', thumb: 'hair.svg', thumbKind: 'illustration',
+    thumbAlt: 'A head with brown shoulder-length hair swinging out to one side as the head turns, above dark shoulders',
+    limits: 'The demo runs the World.addStrands kernel directly. Neighbouring guides repel, but crossing locks can pass through each other. Brushes require the strand kernel.',
+  },
+  {
     id: 'paintings-3d', title: 'Paintings made of blocks', group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Knock down Starry Night built from 20,000 coloured blocks, or the 50,000-block Mona Lisa Tower.',
     href: '../index.html?scene=Starry%20Night%20(20k)', source: 'src/avbd3d/painting.ts', thumb: 'paintings-3d.svg', thumbKind: 'illustration',

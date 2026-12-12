@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hair · three-avbd</title>
+    <link rel="stylesheet" href="./example.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+    <style>
+      canvas { touch-action: none; }
+      #hair-tool-cursor {
+        position: fixed; box-sizing: border-box; transform: translate(-50%, -50%);
+        border: 1px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgb(0 0 0 / .65);
+        pointer-events: none;
+      }
+      #hair-tool-cursor[data-active] { border-color: var(--avbd-dark-link); background: rgb(255 255 255 / .1); }
+      .note { box-sizing: border-box; width: 352px; background: rgb(16 18 22 / .93); }
+      .note header, .note footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .note h1, .note header button { margin: 0; }
+      .note button, .note select { font: inherit; color: inherit; background: #242930; border: 1px solid #434a54; border-radius: 6px; padding: 4px 7px; }
+      .note button:hover:enabled, .note select:hover:enabled { border-color: var(--avbd-dark-link); }
+      .note :disabled { opacity: .5; cursor: default; }
+      .note .row { gap: 5px; }
+      .note #styles { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
+      #styles label { grid-column: 1 / -1; }
+      #styles button { padding: 6px 2px; }
+      .note .row button { flex: auto; }
+      .note .row > :first-child:not(button) { min-width: 58px; }
+      .note #guides, .note #colour { flex: auto; min-width: 0; }
+      .note #wind { flex: 1; }
+      .note #windText { min-width: 40px; text-align: right; }
+      .note summary { cursor: pointer; color: var(--avbd-dark-link); }
+      .note footer, .note details { margin-top: 10px; }
+      .note footer { font-size: 13px; border-top: 1px solid #343a43; padding-top: 9px; }
+      .note .status { margin-top: 9px; }
+      .note.compact { width: auto; padding: 6px 9px; }
+      .note.compact h1 { display: none; }
+      @media (max-width: 780px) {
+        .note { width: calc(100vw - 24px); max-width: none; max-height: 40dvh; padding: 9px 10px; }
+        .note header { position: sticky; top: -9px; padding: 5px 0; background: #101216; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="hair-tool-cursor" aria-hidden="true" hidden></div>
+    <aside class="note">
+      <header>
+        <h1><img src="/favicon.svg" width="28" height="28" alt="" style="vertical-align:middle;margin-right:8px">Hair</h1>
+        <button type="button" id="toggle" aria-controls="panel" aria-expanded="true">Hide controls</button>
+      </header>
+      <div id="panel">
+        <div class="row" role="group" aria-label="Interaction tool" aria-describedby="hair-tool-help">
+          <button type="button" id="hair-tool-head" aria-pressed="true">Head</button>
+          <button type="button" id="hair-tool-grab" aria-pressed="false" disabled>Grab</button>
+          <button type="button" id="hair-tool-comb" aria-pressed="false" disabled>Comb</button>
+          <button type="button" id="hair-tool-wind" aria-pressed="false" disabled>Wind</button>
+        </div>
+        <p class="caption" id="hair-tool-help" aria-live="polite">Drag the head to swing the hair. Drag the background to orbit or scroll to zoom.</p>
+        <div class="row"><button type="button" id="shake" disabled>Shake (S)</button>
+          <button type="button" id="nod" disabled>Nod (N)</button>
+          <button type="button" id="pause" disabled>Pause (P)</button></div>
+        <div class="row" id="styles" role="group" aria-label="Hairstyle"><label>Style</label></div>
+        <div class="row"><label for="colour">Colour</label><select id="colour" disabled></select>
+          <label><input type="checkbox" id="cage" disabled /> Show guides</label></div>
+        <div class="row"><label for="wind">Ambient wind</label>
+          <input type="range" id="wind" min="0" max="100" step="5" value="0" disabled />
+          <output id="windText" for="wind"></output></div>
+        <div class="row"><button type="button" id="front" disabled>Front</button>
+          <button type="button" id="crown" disabled>Crown</button><button type="button" id="back" disabled>Back</button>
+          <button type="button" id="reset" disabled>Reset (R)</button></div>
+        <div class="row" id="methods" role="group" aria-label="Method"><label>Solver</label></div>
+        <div class="row"><label for="guides">Guides</label><select id="guides" disabled></select></div>
+        <div class="status" id="status" aria-live="off">Starting…</div>
+        <details>
+          <summary>Physics, timing and papers</summary>
+          <div class="status" id="timing"></div>
+          <p class="caption" id="caption"></p>
+          <p class="caption">The guides drive 20,000 shaded hairs. Only guides collide with the bust. The drawn hairs are pushed out of its surface and do not collide with each other.</p>
+          <p class="caption"><a href="https://graphics.cs.utah.edu/research/projects/stable-cosserat-rods/">Stable Cosserat Rods</a>
+          · <a href="https://graphics.cs.utah.edu/research/projects/avbd/">Augmented Vertex Block Descent</a>
+          · <a href="https://www.cs.cornell.edu/~srm/publications/SG03-hair-abstract.html">Light Scattering from Human Hair Fibers</a></p>
+        </details>
+        <footer><a href="./index.html">Demo gallery</a><a href="https://github.com/sbobyn/three-avbd/blob/main/examples/hair.ts">Source</a></footer>
+      </div>
+    </aside>
+    <script type="module" src="./hair.ts"></script>
+  </body>
+</html>
