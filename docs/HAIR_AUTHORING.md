@@ -4,6 +4,39 @@ Experimental source workflow, 2026-12-13. Start with a small set of root-first c
 Simulate the guides once and let them drive the denser visible hair. The character,
 material, renderer and clock stay in your application.
 
+## Try a generated hair shell
+
+Open [the hair viewer](../examples/hair.html?groom=men-medium-straight).
+Men and Women each offer short, medium and long cuts in straight and curly
+textures on the same bust. Choose the closest silhouette before importing.
+Showcase returns to the original styles.
+
+1. Start with a hair-only mesh or make a single reference sheet with matching
+   front, left and rear views of a hollow wig. Use a consistent scale, a clear
+   hairline and an unobstructed nape. Keep the face, shoulders and stand out.
+2. For the Comfy Cloud trial, each view was 724 px square. Crop the 2172 × 724
+   sheet at x = 0, 724 and 1448. Connect the three crops to the corresponding
+   Tripo P1 multiview inputs and save an uncompressed GLB with a target of
+   5,000 triangles. Cloud generation is a separate paid operation. The viewer
+   never sends files to that service.
+3. Under **Rig a local GLB**, select the local static Y-up GLB (16 MiB maximum).
+   Use **Rotate 90°** if the nape estimate points the wrong way. The face
+   should point along +Z. Inspect the hairline, ears and silhouette from both
+   sides, then try Shake and Nod. **Remove mesh** restores the procedural look.
+
+The importer retains triangle topology and uses the viewer colour. Textures,
+skin weights and animation are outside this workflow. Fitting scales each axis
+independently and rejects degenerate shells, excessive interior geometry and
+vertices more than 55 mm from the nearest guide. Try a better matched preset
+or clean up the shell in a modelling tool if fitting fails.
+
+The lining follows the head. Over 24 mm the outer layers gain up to 65% guide
+motion. The final vertex projection uses a spherical head proxy with 1 mm of
+clearance. This does not test triangle interiors, garment contact or self
+intersection. The rig exists in memory and rebinds on a cut change. A shared
+URL records the preset only. For precise strand flow or a reusable cooked
+asset, author the curves below.
+
 ## Make the guides
 
 Author a centreline down each lock. Put roots on the scalp, split the part into

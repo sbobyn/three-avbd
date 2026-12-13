@@ -14,6 +14,18 @@ were subsequently covered by the November 6 gate (255 CPU and 260 GPU tests; no 
 See [review verification](REVIEW_20261106.md) for the exact snapshot and tooling-update limits. Package metadata
 says 0.4.0; that is not evidence of registry publication or downstream compatibility.
 
+### 2026-12-13 haircut collections and shell preview on 3a00ccf7
+
+[Collection paths](../examples/hair-collection.ts) → layered guide cooking →
+World.addStrands. In [the preview](../examples/hair.ts), an optional
+[local GLB](../examples/hair-glb.ts) replaces the visible ribbons and fibres.
+Its triangle vertices are fitted to the selected guide bounds and bound with
+bindHairMesh. The [internal mesh bridge](../src/lib/hair-mesh.ts) lends
+the output to a [scalp pass](../examples/hair-shell.ts) after guide deformation
+and before rendering. The pass owns its rest data and pose uniform. The bridge
+owns the output and releases it after the pass is disposed. No public API change.
+See [hair authoring](HAIR_AUTHORING.md) for the input contract.
+
 ### 2026-12-13 layered styles on 8a3fdd14
 
 The gallery's `?groom=` parameter selects a [guide path and camera](../examples/hair-layered.ts).

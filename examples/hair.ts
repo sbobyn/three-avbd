@@ -18,7 +18,10 @@ import { clamp, dot, float, length, max, mix, select, smoothstep, uniform, vec3 
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { layeredCuts, selectedCut } from './hair-layered.ts';
+import { hairTurn, readHairShape, type HairShape } from './hair-glb.ts';
+import { maxBytes } from '../src/cook/glb.ts';
+import { collections, textures, salonCuts } from './hair-collection.ts';
+import { layeredCuts, selectedCut, type LayeredCut } from './hair-layered.ts';
 import { buildLayeredRun, type LayeredRun } from './hair-quiff-run.ts';
 import { recommendedLimits } from '../src/lib/index.ts';
 import { StepPacer } from './hair-eval-pacing.ts';
@@ -360,7 +363,7 @@ try {
   canvas.addEventListener('pointerleave', tools.hide, { signal });
   window.addEventListener('blur', releaseGrab, { signal });
   controls = startup.own(new OrbitControls(camera, canvas), (c) => c.dispose());
-  controls.target.set(0, cut ? 1.59 : 1.50, startTied ? -.052 : 0);
+  controls.target.set(0, cut ? ('collection' in cut ? 1.58-.025*cut.length : 1.59) : 1.50, startTied ? -.052 : 0);
   controls.update();
   const frame = () => {
     const { w, h, left, top, zoom } = hairFrame(innerWidth, innerHeight, card.getBoundingClientRect(), !panel.hidden);
@@ -397,6 +400,7 @@ try {
   let settings: Settings = parseSettings(location.search);
   if (cut) settings = { ...settings, method: 'S', style: 'swept' };
   let layer: LayeredRun | undefined;
+  let shape: HairShape | undefined, turn = 0, fileGeneration = 0;
   const url = () => {
     const params = new URLSearchParams(formatSettings(settings));
     if (cut) params.set('groom',cut.id);
@@ -445,7 +449,7 @@ try {
       await nextPaint();
       if (startup.stopped) throw new Error('Hair viewer stopped');
     };
-    const run = cut ? await buildLayeredRun(renderer, cut) : await buildHairRun(renderer, { method: settings.method, style: settings.style, guides: settings.guides }, stage);
+    const run = cut ? await buildLayeredRun(renderer, cut, shape, turn) : await buildHairRun(renderer, { method: settings.method, style: settings.style, guides: settings.guides }, stage);
     if (startup.stopped) { run.destroy(); return; }
     // Own resources as soon as each one exists, including when look setup fails.
     holder.run = run;
@@ -474,7 +478,7 @@ try {
     const look = createHairLook(input, { kind: 'guides' }, lookShared.look, lookShared.rig, lookShared.noise, head);
     holder.look = look;
     look.setCage(cage.checked);
-    look.setStrands(DRAWN_STRANDS, true);
+    look.setStrands(shape ? 0 : DRAWN_STRANDS, true);
     look.setHead(true);
     scene.add(...bust.objects, ...look.objects);
     rate = { frameMs: 0, speed: 0 };
@@ -526,25 +530,85 @@ try {
         controls!.target.set(0,1.50,tied(style) ? -.052 : 0);
         controls!.update();
       }
+      clearShape();
       cut = undefined;
       request({ style });
     });
     stylesRow.append(b);
     return [style, b] as const;
   });
+  const chooseCut = (preset: LayeredCut) => {
+    cut = preset;
+    camera.position.fromArray(preset.camera);
+    controls!.target.set(0,'collection' in preset ? 1.58-.025*preset.length : 1.59,0);
+    controls!.update();
+    request({ style: 'swept', method: 'S' });
+  };
+  const salon = () => cut && 'collection' in cut ? cut : undefined;
+  const chooseVariant = (collection: string, texture: string) => {
+    const length = salon()?.length ?? 1;
+    chooseCut(salonCuts.find(c => c.collection === collection && c.texture === texture && c.length === length)!);
+  };
+  function choices(id: string, names: readonly string[], choose: (name: string) => void) {
+    const row = document.getElementById(id)!;
+    return names.map(name => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = name;
+      b.addEventListener('click', () => choose(name));
+      row.append(b);
+      return b;
+    });
+  }
+  const collectionButtons = choices('collection',['Showcase', ...collections],name => {
+    if (name === 'Showcase') chooseCut(layeredCuts[0]);
+    else chooseVariant(name,salon()?.texture ?? 'Straight');
+  });
+  const textureButtons = choices('texture',textures,name => chooseVariant(salon()?.collection ?? "Men",name));
   const layeredButtons = layeredCuts.map(preset => {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = preset.label;
-    button.addEventListener('click', () => {
-      cut = preset;
-      camera.position.fromArray(preset.camera);
-      controls!.target.set(0,1.59,0);
-      controls!.update();
-      request({ style: 'swept', method: 'S' });
-    });
+    button.addEventListener('click', () => chooseCut(preset));
     stylesRow.append(button);
     return button;
+  });
+  const file = document.getElementById('hair-file') as HTMLInputElement;
+  const clear = document.getElementById('clear-hair') as HTMLButtonElement;
+  const rotateHair = document.getElementById('turn-hair') as HTMLButtonElement;
+  const meshNote = document.getElementById('mesh-note')!;
+  function clearShape() {
+    fileGeneration++;
+    shape = undefined;
+    turn = 0;
+    file.value = '';
+    meshNote.textContent = '';
+    clear.disabled = rotateHair.disabled = true;
+  }
+  file.onchange = () => startup.guard((async () => {
+    const input = file.files?.[0];
+    if (!input) return;
+    const generation = ++fileGeneration;
+    meshNote.textContent = 'Reading geometry…';
+    try {
+      if (input.size > maxBytes) throw new Error('Choose a GLB up to 16 MiB');
+      const imported = await readHairShape(await input.arrayBuffer());
+      if (generation !== fileGeneration || startup.stopped) return;
+      shape = imported;
+      turn = hairTurn(imported);
+      clear.disabled = rotateHair.disabled = false;
+      meshNote.textContent = input.name+' · fitted by nape direction. Rotate if needed.';
+      chooseCut(cut ?? salonCuts[1]);
+    } catch (error) {
+      if (generation === fileGeneration && !startup.stopped) meshNote.textContent = message(error);
+    }
+  })());
+  clear.onclick = () => { clearShape(); request({}); };
+  rotateHair.onclick = () => { turn = (turn+Math.PI/2)%(2*Math.PI); request({}); };
+  startup.own(file, () => {
+    clearShape();
+    file.disabled = true;
+    file.onchange = clear.onclick = rotateHair.onclick = null;
   });
   const methodButtons = (['S', 'A'] as Method[]).map((method) => {
     const b = document.createElement('button');
@@ -567,7 +631,16 @@ try {
   });
   const reflect = () => {
     tools.setEnabled(!cut && settings.method === 'S');
-    layeredButtons.forEach((b,i) => b.setAttribute('aria-pressed', String(cut === layeredCuts[i])));
+    const active = salon();
+    collectionButtons.forEach(b => b.setAttribute('aria-pressed',String(b.textContent === (active?.collection ?? 'Showcase'))));
+    document.getElementById('texture')!.hidden = !active;
+    textureButtons.forEach(b => b.setAttribute('aria-pressed',String(b.textContent === active?.texture)));
+    for (const [,b] of styleButtons) b.hidden = !!active;
+    layeredButtons.forEach((b,i) => {
+      const preset = layeredCuts[i];
+      b.hidden = 'collection' in preset ? preset.collection !== active?.collection || preset.texture !== active.texture : !!active;
+      b.setAttribute('aria-pressed', String(cut === preset));
+    });
     guidesSelect.disabled = !!cut;
     for (const [, b] of methodButtons) b.disabled = !!cut;
     if (cut) document.getElementById('hair-tool-help')!.textContent = `Drag to turn the head. ${cut.label} uses 864 guides. Choose a loose cut for brush tools.`;
@@ -583,7 +656,7 @@ try {
     }
     windInput.value = String(Math.round(settings.wind * 100));
     showWind();
-    caption.textContent = cut ? `${cut.label} · Ribbons and fine fibres share simulated guides. No brush or mutual strand collision.` : settings.method === 'S'
+    caption.textContent = shape ? 'Local mesh follows the selected guides. Inspect the fit from all sides. Removing the mesh restores the procedural fibres.' : cut ? `${cut.label} · Ribbons and fine fibres share simulated guides. No brush or mutual strand collision.` : settings.method === 'S'
       ? `Strand kernel: ${STRAND_STEPS.substeps} substeps × ${STRAND_STEPS.iterations} iterations per 1/120 s step. Nearby guides repel gently. One-way collisions with the head, neck, shoulders and torso. Runs the World.addStrands kernel directly.`
       : `Library rods: World particles with hard stretch rows and rod elements, one 1/120 s step of ${WORLD_ITERATIONS} iterations. At this step the hair holds its shape stiffly and stretches several percent (docs/RODS_DESIGN.md §8.12); its World holds about 100 MB a 1,000 guides, so it stops at ${fmt(A_MAX_GUIDES)}.`;
     history.replaceState(null, '', url());
@@ -628,7 +701,7 @@ try {
   addEventListener('keydown', onKey);
   startup.own(onKey, (callback) => removeEventListener('keydown', callback));
   reflect();
-  const inputs = [...layeredButtons, ...takeButtons, guidesSelect, windInput, shakeButton, nodButton, resetButton, pauseButton, front, crown, back, colour, cage,
+  const inputs = [...collectionButtons, ...textureButtons, ...layeredButtons, ...takeButtons, guidesSelect, windInput, shakeButton, nodButton, resetButton, pauseButton, front, crown, back, colour, cage,
     ...styleButtons.map(([, b]) => b), ...methodButtons.map(([, b]) => b)];
   for (const el of inputs) el.disabled = false;
   startup.own(inputs, buttons => {
@@ -694,12 +767,12 @@ try {
       const draw = !drawTimed ? 'drawing GPU – (no timestamp-query)' : `drawing ${costs.drawMs === null ? '–' : costs.drawMs.toFixed(2)} ms GPU a frame`;
       const text = [
         `${METHOD_LABEL[settings.method]} · ${holder.note}`,
-        layer ? `${fmt(r.guides)} guides × ${r.verts} · ${fmt(layer.ribbons)} ribbons + ${fmt(DRAWN_STRANDS)} fibres` : `${fmt(r.guides)} guides × ${preset.verts} vertices (${preset.length.toFixed(2)} m) · ${fmt(DRAWN_STRANDS)} hairs drawn`,
+        layer ? `${fmt(r.guides)} guides × ${r.verts} · ${layer.detail}${shape ? '' : ' + '+fmt(DRAWN_STRANDS)+' fibres'}` : `${fmt(r.guides)} guides × ${preset.verts} vertices (${preset.length.toFixed(2)} m) · ${fmt(DRAWN_STRANDS)} hairs drawn`,
         `${physics} (CPU ${costs.encodeMs === null ? '–' : costs.encodeMs.toFixed(2)} ms) · ${draw}`,
         `frame ${rate.frameMs.toFixed(1)} ms · ×${rate.speed.toFixed(2)} real time${settings.wind > 0 ? ` · wind ${Math.round(settings.wind * 100)}%` : ''}`,
       ].join('\n');
       const state = paused ? 'Paused' : grab ? 'Dragging' : takes?.playing ? takeLabels[takes.playing] : motion.playing ? (motion.playing === 'shake' ? 'Shaking' : 'Nodding') : 'Running';
-      const summary = `${state} · ${fmt(r.guides)} guides · ${fmt(DRAWN_STRANDS)} hairs`;
+      const summary = `${state} · ${fmt(r.guides)} guides · ${shape ? "Imported mesh" : fmt(DRAWN_STRANDS)+" hairs"}`;
       if (status.textContent !== summary) status.textContent = summary;
       if (text !== shownText) timing.textContent = shownText = text;
     }

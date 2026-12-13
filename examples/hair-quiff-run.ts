@@ -1,7 +1,10 @@
+import { buildHairMesh } from '../src/lib/hair-mesh.ts';
+import { createShellFit } from './hair-shell.ts';
+import { fitHairShape, type HairShape } from './hair-glb.ts';
 import type { LayeredCut } from './hair-layered.ts';
 import * as T from 'three/webgpu';
 import { storage, uniform, uint } from 'three/tsl';
-import { World, createHairMesh } from 'three-avbd';
+import { World } from 'three-avbd';
 import { createHairFollowers } from 'three-avbd/cook';
 import { releaseStorageAttribute } from '../src/lib/storage.ts';
 import { DAMPING, DT, HEAD, headCentreAt, pivotAt, REST_POSE, strandColliders } from './hair-scene.ts';
@@ -11,12 +14,12 @@ import { HAIR_COLOURS } from './hair-look-shading.ts';
 
 export interface LayeredRun extends HairRun {
   layer: T.Mesh;
-  ribbons: number;
+  detail: string;
   colour(name: string): void;
   update(): void;
 }
 
-export async function buildLayeredRun(renderer: T.WebGPURenderer, cut: LayeredCut): Promise<LayeredRun> {
+export async function buildLayeredRun(renderer: T.WebGPURenderer, cut: LayeredCut, shape?: HairShape, turn = 0): Promise<LayeredRun> {
   const { rest, groups, pairs } = layeredGroom(cut);
   const count = guideCount*guideVerts;
   const backend = renderer.backend as unknown as {
@@ -25,11 +28,13 @@ export async function buildLayeredRun(renderer: T.WebGPURenderer, cut: LayeredCu
   };
   const attr = new T.StorageInstancedBufferAttribute(new Float32Array(count*4),4);
   const world = await World.create({ renderer, maxBodies: 1, dt: DT });
-  let view: ReturnType<typeof createHairMesh> | undefined, geometry: T.BufferGeometry | undefined;
+  let view: ReturnType<typeof buildHairMesh> | undefined, geometry: T.BufferGeometry | undefined;
+  let shell: ReturnType<typeof createShellFit> | undefined;
   let dead = false;
   function destroy() {
     if (dead) return;
     dead = true;
+    shell?.dispose();
     view?.dispose();
     geometry?.dispose();
     world.destroy();
@@ -41,19 +46,34 @@ export async function buildLayeredRun(renderer: T.WebGPURenderer, cut: LayeredCu
     if (!positionBuffer) throw new Error('Missing guide storage');
     const set = world.addStrands({ ...rest, positionBuffer, damping: DAMPING, contactRadius: .003,
       friction: .06, colliders: strandColliders(REST_POSE) });
-    const rig = createHairFollowers({ ...rest, orientations: (await set.read()).orientations }, groups,
-      { followersPerPair: 4, width: .0018, seed: 21, clumping: .68, densityVariation: .25 });
-    geometry = rig.geometry;
-    // Darker at the root with subtle, coherent variation across each lock.
-    const colors = new Float32Array(rig.blend.length*3);
-    const uv = geometry.attributes.uv;
-    for (let i = 0; i < uv.count; i++) {
-      const value = (.52 + .48*(1-uv.getY(i))) * (.9+.1*Math.sin(Math.floor(i/(2*guideVerts))*17));
-      colors.fill(value,i*3,i*3+3);
+    const guides = { ...rest, orientations: (await set.read()).orientations };
+    let binding, detail;
+    if (shape) {
+      const fit = fitHairShape(shape,guides,turn);
+      geometry = fit.geometry;
+      binding = fit.binding;
+      detail = `${shape.xyz.length/3} imported vertices · max offset ${(binding.worstDistance*1000).toFixed(1)} mm`;
+    } else {
+      const rig = createHairFollowers(guides, groups,
+        { followersPerPair: 4, width: .0018, seed: 21, clumping: .68, densityVariation: .25 });
+      geometry = rig.geometry;
+      // Darker at the root with subtle, coherent variation across each lock.
+      const colors = new Float32Array(rig.blend.length*3);
+      const uv = geometry.attributes.uv;
+      for (let i = 0; i < uv.count; i++) {
+        const value = (.52 + .48*(1-uv.getY(i))) * (.9+.1*Math.sin(Math.floor(i/(2*guideVerts))*17));
+        colors.fill(value,i*3,i*3+3);
+      }
+      geometry.setAttribute('color',new T.BufferAttribute(colors,3));
+      binding = rig;
+      detail = `${uv.count/(guideVerts*2)} ribbons`;
     }
-    geometry.setAttribute('color',new T.BufferAttribute(colors,3));
-    const base = new T.MeshStandardNodeMaterial({ vertexColors: true, side: T.DoubleSide, roughness: .77 });
-    try { view = createHairMesh(renderer,set,geometry,rig,base); } finally { base.dispose(); }
+    const base = new T.MeshStandardNodeMaterial({ vertexColors: !shape, side: T.DoubleSide, roughness: .77 });
+    try { view = buildHairMesh(renderer,set,geometry,binding,base); } finally { base.dispose(); }
+    if (shape) {
+      shell = createShellFit(world.device,view.output,geometry.attributes.position.array);
+      shell.update(HEAD,REST_POSE.rotation);
+    }
     const layer = view.mesh;
     const points = storage(attr,'vec4',count).toReadOnly();
     const centre = uniform(new T.Vector3(...HEAD)), rotation = uniform(new T.Vector4(0,0,0,1));
@@ -61,7 +81,11 @@ export async function buildLayeredRun(renderer: T.WebGPURenderer, cut: LayeredCu
       method: 'S', style: 'swept', guides: guideCount, verts: guideVerts, rest: rest.positions,
       input: { authoredSweep: true, curves: guideCount, verts: guideVerts, pairs, rest: rest.positions,
         point: index => points.element(uint(index)).xyz, headPos: () => centre, headRot: () => rotation },
-      layer, ribbons: uv.count/(guideVerts*2), update: view.update,
+      layer, detail,
+      update() {
+        view!.update();
+        shell?.update(centre.value.toArray(),rotation.value.toArray());
+      },
       colour(name) { layer.material.color.setRGB(...HAIR_COLOURS[name].fibre).multiplyScalar(.36); },
       get error() { return world.error; },
       timestamped: false, queue: world.device.queue, encodeMs: 0, timeSteps() {},
