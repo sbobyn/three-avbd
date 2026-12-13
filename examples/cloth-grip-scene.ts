@@ -58,3 +58,30 @@ export function buildGrip(world: World, mode: GripMode) {
     throw error;
   }
 }
+
+// Stop at each measurement even if one display frame spans several physics steps.
+// The caller waits for the returned read before advancing or disposing the run.
+export function gripPlayback(world: World, run: ReturnType<typeof buildGrip>) {
+  let owed = 0, pending = false;
+  const samples = new Map<number, number>();
+  return {
+    samples: samples as ReadonlyMap<number, number>,
+    tick(dt: number) {
+      if (pending || dt <= 0 || run.step >= gripSteps.end) return;
+      owed += dt;
+      while (owed >= world.dt) {
+        run.advance();
+        owed -= world.dt;
+        const step = run.step;
+        if (step !== gripSteps.lifted && step !== gripSteps.release && step !== gripSteps.end) continue;
+        pending = true;
+        return world.read().then(frame => {
+          if (frame.step !== step) throw new Error('Unexpected grip sample step');
+          const height = run.height();
+          if (!Number.isFinite(height)) throw new Error('Invalid cloth height');
+          samples.set(step, height);
+        }).finally(() => { pending = false; });
+      }
+    },
+  };
+}

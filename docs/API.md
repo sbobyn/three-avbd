@@ -7722,7 +7722,10 @@ The separate [swatch scene](../examples/cloth-grip-scene.ts) drives two fixed
 boxes with `Body.moveTo`. Particle–box contacts carry the cloth. It uses no
 attachment targets. Call `advance()` once per 120 Hz step and await `world.read()`
 before sampling `height()`. The owner disposes the geometry and destroys the
-dedicated World. See the [grip controls](../tests-gpu/cloth-grip.gpu.test.ts).
+dedicated World. The [lab](../examples/physics-lab.ts) uses `gripPlayback` to
+pause advancement at steps 84, 150 and 240 until the matching read returns.
+The pad meshes follow the same prescribed poses as the physics boxes. ClothMesh
+draws the particle centres directly from GPU storage. See the [grip controls](../tests-gpu/cloth-grip.gpu.test.ts).
 
 ### Three.js rigid mesh binding and offline cooking (STE-3790, 2026-12-12, current source)
 

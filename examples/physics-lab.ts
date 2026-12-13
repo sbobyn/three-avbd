@@ -4,13 +4,17 @@ import { BodyMesh, ClothMesh, TetMesh, World } from 'three-avbd';
 import { addCollider, bodyMeshGeometry, cookCollider, cookConvexVolume } from 'three-avbd/cook';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 import { armPose, buildFold, finishStep, foldOptions, releaseStep } from './towel-fold-scene.ts';
+import { buildGrip, gripOptions, gripPlayback, gripSteps, padPose, padSize, type GripMode } from './cloth-grip-scene.ts';
 import { maxBytes, modes as choices, readProps, type Mode } from './mesh-import.ts';
 
 const el = (id: string) => document.getElementById(id)!;
 const play = el('play') as HTMLButtonElement, reset = el('restart') as HTMLButtonElement;
 const file = el('file') as HTMLInputElement, wire = el('wire') as HTMLInputElement;
 const status = el('status'), startup = startExample(status);
-const folding = new URLSearchParams(location.search).get('mode') !== 'mesh';
+const mode = new URLSearchParams(location.search).get('mode');
+const gripping = mode === 'grip', folding = !gripping && mode !== 'mesh';
+const conditions = el('conditions') as HTMLFieldSetElement;
+const trial = () => conditions.querySelector<HTMLInputElement>('input:checked')!.value as GripMode;
 type Part = Awaited<ReturnType<typeof readProps>>[number];
 const material = (color: number) => new T.MeshStandardNodeMaterial({ color, roughness: .71 });
 
@@ -70,32 +74,77 @@ try {
     renderer.setPixelRatio(Math.min(2, devicePixelRatio));
     renderer.setSize(innerWidth, innerHeight);
     camera.aspect = innerWidth / innerHeight;
+    if (gripping) camera.zoom = innerWidth <= 680 ? .72 : 1;
     camera.updateProjectionMatrix();
-    camera.setViewOffset(innerWidth, innerHeight, innerWidth > 850 ? -160 : 0, innerWidth <= 680 ? innerHeight * .16 : 0, innerWidth, innerHeight);
+    camera.setViewOffset(innerWidth, innerHeight, innerWidth > 850 || (gripping && innerWidth > 680) ? -160 : 0, innerWidth <= 680 ? innerHeight * (gripping ? .20 : .16) : 0, innerWidth, innerHeight);
   };
   resize();
   addEventListener('resize', resize);
   startup.own(resize, fn => removeEventListener('resize', fn));
   camera.position.set(1.35, 1.95, 2.65).multiplyScalar(Math.max(1, 1 / camera.aspect));
   controls.target.y = folding ? .23 : .65;
+  if (gripping) {
+    camera.position.set(.55, .78, .56);
+    controls.target.y = .59;
+  }
   controls.update();
   const sun = new T.DirectionalLight(0xffeedc, 2.6);
   sun.position.set(3, 6, 2);
   scene.add(sun, new T.HemisphereLight(0xe9f4ff, 0xb9b0ca, 1.65));
-  const start = folding ? 'Fold towel' : 'Drop parts';
+  const start = gripping ? 'Run trial' : folding ? 'Fold towel' : 'Drop parts';
   let parts: Part[] = [], selectors: HTMLSelectElement[] = [];
   let active: ReturnType<typeof createRun> | undefined, busy = false, playing = false, previous = 0;
   let reading = false, dirty = false;
   function createRun(world: World, models: Part[], modes: Mode[]) {
     const group = new T.Group();
+    let grip: ReturnType<typeof buildGrip> | undefined;
     let fold: ReturnType<typeof buildFold> | undefined;
     const dispose = () => {
       scene.remove(group);
       group.traverse(m => { if (m instanceof T.Mesh) { m.geometry.dispose(); m.material.dispose(); } });
+      grip?.geometry.dispose();
       fold?.geometry.dispose();
       world.destroy();
     };
     try {
+      if (gripping) {
+        const choice = trial();
+        grip = buildGrip(world, choice);
+        const run = grip;
+        const playback = gripPlayback(world, run);
+        group.add(new ClothMesh(world, run.cloth, { material: material(0x45c8bf) }));
+        const pads = ([-1, 1] as const).map(side => {
+          const pad = new T.Mesh(new T.BoxGeometry(...padSize), material(side === 1 ? 0xffb451 : 0xe18035));
+          group.add(pad);
+          return () => pad.position.fromArray(padPose(choice, run.step, side));
+        });
+        const cm = (m: number) => (100 * m).toFixed(1) + ' cm';
+        return { group, dispose, tick(dt: number) {
+          if (reading) return;
+          const sample = playback.tick(dt);
+          for (const update of pads) update();
+          if (!sample) return;
+          reading = play.disabled = reset.disabled = conditions.disabled = true;
+          startup.guard(sample.then(() => {
+            if (startup.stopped || active?.group !== group) return;
+            reading = play.disabled = reset.disabled = conditions.disabled = false;
+            const value = playback.samples.get(run.step)!;
+            if (run.step === gripSteps.lifted) {
+              el('lift').textContent = cm(value - .5);
+              status.textContent = 'Holding · pads stationary';
+            } else if (run.step === gripSteps.release) {
+              el('hold').textContent = cm(value - .5);
+              status.textContent = 'Opening pads';
+            } else {
+              el('drop').textContent = cm(playback.samples.get(gripSteps.release)! - value);
+              playing = false;
+              play.disabled = true;
+              play.textContent = 'Complete';
+              status.textContent = 'Trial complete · reset or choose another trial';
+            }
+          }));
+        } };
+      }
       const table = new T.Mesh(new T.BoxGeometry(folding ? 2.1 : 4, .1, folding ? 1.5 : 4), material(0x435564));
       table.position.y = -.05;
       group.add(table);
@@ -180,6 +229,7 @@ try {
 
   const lock = (yes: boolean) => {
     busy = yes;
+    conditions.disabled = yes;
     play.disabled = reset.disabled = file.disabled = yes;
     for (const input of selectors) input.disabled = yes;
   };
@@ -187,17 +237,18 @@ try {
     if (busy || reading || startup.stopped) return;
     lock(true);
     playing = false;
+    if (gripping) for (const id of ['lift', 'hold', 'drop']) el(id).textContent = '—';
     status.textContent = 'Preparing physics…';
     try {
       const modes = selectors.map(s => s.value as Mode);
-      if (!folding && modes.every(m => m === 'skip')) throw new Error('Choose a physics mode for at least one part');
+      if (mode === 'mesh' && modes.every(m => m === 'skip')) throw new Error('Choose a physics mode for at least one part');
       if (modes.includes('hull') && modes.includes('capsule')) throw new Error('Choose hulls or capsules in one world');
       const particles = parts.reduce((n, p, i) => {
         const count = p.geometry.attributes.position.count;
         return n + (modes[i] === 'cloth' ? count : modes[i] === 'soft' ? count + 1 : 0);
       }, 0);
       if (particles > 8192) throw new Error('Use coarser soft or cloth meshes (8,192 vertices total)');
-      const world = await World.create({ renderer, ...(folding ? foldOptions : { maxBodies: 40, maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) }) });
+      const world = await World.create({ renderer, ...(gripping ? gripOptions : folding ? foldOptions : { maxBodies: 40, maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) }) });
       if (startup.stopped) { world.destroy(); return; }
       const next = createRun(world, parts, modes);
       active?.dispose();
@@ -206,8 +257,9 @@ try {
       scene.add(next.group);
       playing = drop;
       play.textContent = drop ? 'Pause' : start;
-      status.textContent = folding ? '625 particles · 120 Hz' : parts.length + ' parts · ' + particles + ' particle slots';
+      status.textContent = gripping ? 'Ready · 91 particles · 120 Hz' : folding ? '625 particles · 120 Hz' : parts.length + ' parts · ' + particles + ' particle slots';
     } catch (e) {
+      if (gripping) { active?.dispose(); active = undefined; }
       status.textContent = String(e);
       play.textContent = start;
     } finally { if (!startup.stopped) lock(false); }
@@ -231,7 +283,15 @@ try {
     });
   }
   startup.own(scene, () => { active?.dispose(); parts.forEach(p => p.geometry.dispose()); });
-  if (!folding) {
+  if (gripping) {
+    el('fold').hidden = el('grip-link').hidden = true;
+    el('grip').hidden = false;
+    el('title').textContent = 'Friction grip';
+    el('switch').textContent = 'Try the towel fold';
+    el('switch').setAttribute('href', './physics-lab.html');
+    conditions.onchange = () => void rebuild(false);
+    startup.own(conditions, field => { field.disabled = true; field.onchange = null; });
+  } else if (!folding) {
     el('fold').hidden = true;
     el('mesh').hidden = false;
     el('title').textContent = 'Mesh physics lab';
@@ -267,6 +327,7 @@ try {
     if (!folding && dirty) { void rebuild(true); return; }
     if (!active) { void rebuild(true); return; }
     playing = !playing;
+    if (gripping) status.textContent = playing ? 'Running · 120 Hz' : 'Paused';
     play.textContent = playing ? 'Pause' : 'Resume';
   };
   await rebuild(false);
