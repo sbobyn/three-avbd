@@ -320,6 +320,7 @@ export const ENTRIES: Entry[] = [
   {
     id: 'cape-crowd', libraryExample: true, title: 'Cape crowd', group: 'fabric', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Follow a marching crowd as capes swing behind each figure. Scale from one walker to 4,096.',
+    links: [{ label: 'Character physics editor', href: './character-editor.html' }],
     href: './cape-crowd.html', source: 'examples/cape-crowd.ts', thumb: 'cape-crowd.svg', thumbKind: 'capture',
     thumbAlt: 'Three capsule figures walking in a row, each with a cape trailing from its shoulders, a crate and a ball ahead of them',
     limits: 'Starts at 16 figures. Toggle between fitted mannequins and collision proxies. Particles touch shapes at their centres only, never each other; fast limbs can push cape particles into a proxy.',

@@ -801,3 +801,33 @@ contacts around joints. The adapter never changes source visibility or owns
 your renderer. On despawn remove the two draws, dispose their owned geometry
 and materials, and call `actor.remove()` before destroying the World. Restore
 the original meshes' visibility if you reuse the model.
+
+### Edit a character in the browser
+
+Open the [character physics editor](https://three-avbd.vercel.app/examples/character-editor.html)
+from Cape crowd in the gallery on a hardware WebGPU browser. The sample suit
+starts with a cloth cape, a driven badge and a soft shoulder pad. For your own
+model, choose **Open GLB**. The file stays local. Use an uncompressed rig up to
+16 MiB with a named skin and separate, uniquely named simulation meshes.
+
+1. Select the skin and adjust **Proxy fit**. Inspect the turquoise wireframes
+   from several angles. Skipped bones have no fitted shape.
+2. Select a region, its physics type and a material. Numeric edits override
+   preset values. Switching presets resets the numeric edits.
+3. For a rigid piece, select its bone. For cloth or a soft cage, pick a bone,
+   select **Paint** and drag over the selected mesh. Gold marks the current
+   bone, blue the others. A full weight pins exactly. Lower weights follow
+   with a spring. **Erase** frees vertices. Use a small radius near thin layers.
+   When a brush covers no vertex, it picks the closest one and its duplicates.
+   Undo retains up to 20 strokes for the current selection.
+4. Choose **Simulate** to check gravity on the stationary skeleton, then
+   **Stop & reset** to edit again. The preview accepts up to 8,192 simulation
+   vertices. It does not play animations or reproduce the original materials.
+5. Use **Save JSON** for an editable recipe and **Export physics** for the
+   runtime asset. Both validate the recipe. Reopen the same model before
+   loading a saved recipe. Keep the exact vertex order when updating art.
+   The editor does not autosave.
+
+The editor only assigns existing mesh regions. Prepare separate garment and
+convex cage geometry in your modelling tool. Always test the cooked asset
+with your real animation and inspect its contact and attachment behavior.

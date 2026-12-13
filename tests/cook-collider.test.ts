@@ -407,7 +407,7 @@ test('sidecar: name.collider.json holds the scene spec\'s records, round-trips, 
 });
 
 test('the cook entry exports these names, and the main entry none of them', async () => {
-  assert.deepEqual(Object.keys(cook).sort(), ['COOKER_VERSION', 'COOK_LEVELS', 'ColliderSidecarError', 'SIDECAR_FORMAT', 'SIDECAR_VERSION', 'addCharacterPhysics', 'addCollider', 'addPhysicsMesh', 'bindSurface', 'bodyMeshGeometry', 'bodyPose', 'bodySize', 'colliderBody', 'colliderGeometry', 'colliderMass', 'colliderPreview', 'colliderSidecar', 'cookCharacter', 'cookCharacterGLB', 'cookCollider', 'cookConvexVolume', 'cookPhysicsGLB', 'cookRagdoll', 'fitBoneProxies', 'meshMassProperties', 'poolTemplate', 'preparePhysicsMesh', 'readColliderSidecar', 'readPhysicsMesh', 'sidecarName', 'sidecarToJSON']);
+  assert.deepEqual(Object.keys(cook).sort(), ['COOKER_VERSION', 'COOK_LEVELS', 'ColliderSidecarError', 'SIDECAR_FORMAT', 'SIDECAR_VERSION', 'addCharacterPhysics', 'addCollider', 'addPhysicsMesh', 'bindSurface', 'bodyMeshGeometry', 'bodyPose', 'bodySize', 'characterMaterial', 'colliderBody', 'colliderGeometry', 'colliderMass', 'colliderPreview', 'colliderSidecar', 'cookCharacter', 'cookCharacterGLB', 'cookCollider', 'cookConvexVolume', 'cookPhysicsGLB', 'cookRagdoll', 'fitBoneProxies', 'meshMassProperties', 'poolTemplate', 'preparePhysicsMesh', 'readColliderSidecar', 'readPhysicsMesh', 'sidecarName', 'sidecarToJSON']);
   const main = await import('../src/lib/index.ts');
   for (const name of Object.keys(cook)) assert.equal(name in main, false, `${name} is on the main entry`);
   // The package declares the entry beside the others, and the library build emits it

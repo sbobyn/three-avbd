@@ -7810,3 +7810,40 @@ constant unit world scale and a complete rig under one root. It does not split
 a single skinned surface, repair intersections, infer pin groups or blend poses.
 If region creation fails the adapter releases its own sets, bodies and binding
 in reverse order. Existing World capacity and topology restrictions apply.
+
+### Character editor and weighted attachments (STE-3790, 2026-12-12, current source)
+
+```mermaid
+flowchart LR
+  Rig[Sample or local rig] --> Editor[Character editor]
+  Paint[Rest-space brush] --> Editor
+  Recipe[CharacterRecipe JSON] <--> Editor
+  Editor --> Cook[cookCharacter]
+  Cook --> File[CharacterAsset v1 or v2]
+  Cook --> Live[Preview World]
+  Live --> Draw[ClothMesh and TetMesh]
+  File --> Game[addCharacterPhysics]
+```
+
+[Editor](../examples/character-editor.ts) and [CLI](../bin/three-avbd-cook.mjs)
+use the same [character adapter](../src/cook/character.ts).
+`characterMaterial(region)` returns a fresh copy of the preset with optional
+`material` overrides applied. Rigid regions accept density and friction,
+cloth density, bending and stretch, soft cages density, youngs, poisson
+and damping. Rigid accessories are driven fixed bodies, so changing density
+does not change their motion. Material values are illustrative.
+
+Each pin group may supply one `weight` in (0, 1]. Omission or 1 pins exactly.
+A partial weight makes a SkeletonBinding attachment with stiffness
+20,000 × weight N/m. This is a follow spring, independent of fabric stiffness.
+Omit a vertex entirely to free it. A vertex follows one bone. This is separate
+from visual skin weights. Soft attachments consume solver constraint slots.
+Assets with partial weights require version 2 to prevent earlier readers
+treating them as hard pins. Version 1 assets remain readable. Keep the
+editor, CLI and runtime on the same build when using recipe overrides.
+
+The [brush](../examples/character-paint.ts) tests render vertices against
+a local sphere at the hit and replaces previous ownership. It includes
+coincident vertices, and nearby layers of the same region may be affected.
+The application owns preview resources. Stopping drops the preview World
+and restores the original draws. No renderer or editor code enters World.

@@ -14,11 +14,11 @@ import { preparePhysicsMesh, readPhysicsMesh, type PhysicsMesh } from './physics
 import type { ColliderSidecar } from './sidecar.ts';
 import { readGeometryGLB } from './glb.ts';
 
-type Pin = { bone: string; vertices: number[] };
+type Pin = { bone: string; vertices: number[]; weight?: number };
 export type CharacterRegion =
-  | { mesh: string; kind: 'rigid'; bone: string; preset: 'leather' | 'metal' }
-  | { mesh: string; kind: 'cloth'; pins: Pin[]; preset: 'silk' | 'canvas' }
-  | { mesh: string; kind: 'soft'; pins: Pin[]; preset: 'foam' | 'rubber' };
+  | { mesh: string; kind: 'rigid'; bone: string; preset: 'leather' | 'metal'; material?: Partial<typeof materials.leather> }
+  | { mesh: string; kind: 'cloth'; pins: Pin[]; preset: 'silk' | 'canvas'; material?: Partial<typeof materials.silk> }
+  | { mesh: string; kind: 'soft'; pins: Pin[]; preset: 'foam' | 'rubber'; material?: Partial<typeof materials.foam> };
 
 export interface CharacterRecipe {
   skin: string;
@@ -34,6 +34,20 @@ const materials = {
   rubber: { density: 950, youngs: 120000, poisson: .4, damping: .003 },
 };
 
+export function characterMaterial(spec: CharacterRegion) {
+  const preset = materials[spec.preset];
+  if (!Object.hasOwn(materials, spec.preset)) throw new Error('Unknown material preset');
+  if (spec.material !== undefined && (!spec.material || typeof spec.material !== 'object' || Array.isArray(spec.material)))
+    throw new Error('Expected material parameters');
+  const values = { ...preset, ...spec.material };
+  for (const [key, value] of Object.entries(values)) {
+    if (!Object.hasOwn(preset, key) || typeof value !== 'number' || !Number.isFinite(Math.fround(value)) ||
+        value < 0 || (['density', 'stretch', 'youngs'].includes(key) && Math.fround(value) === 0) ||
+        (key === 'poisson' && Math.fround(value) >= .5)) throw new Error('Invalid material parameter: ' + key);
+  }
+  return values;
+}
+
 type Region = { mesh: string; hash: string } & (
   | { kind: 'rigid'; bone: string; sidecar: ColliderSidecar }
   | { kind: 'cloth'; pins: Pin[]; material: typeof materials.silk }
@@ -42,7 +56,7 @@ type Region = { mesh: string; hash: string } & (
 
 export interface CharacterAsset {
   format: 'three-avbd-character';
-  version: 1;
+  version: 1 | 2;
   skin: string;
   hash: string;
   proxies: ProxySpec[];
@@ -136,7 +150,10 @@ function pins(input: Pin[], map: ArrayLike<number>, bone: (name: string) => Obje
       if (used.has(i)) throw new Error('Conflicting attachments at welded vertex');
       used.add(i);
     }
-    return { bone: pin.bone, vertices };
+    const w = pin.weight;
+    if (w !== undefined && !(typeof w === 'number' && Math.fround(w * 20000) > 0 && w <= 1))
+      throw new Error('Attachment weight must be in (0, 1]');
+    return w === undefined ? { bone: pin.bone, vertices } : { bone: pin.bone, vertices, weight: w };
   });
 }
 
@@ -150,23 +167,24 @@ export function cookCharacter(root: Object3D, recipe: CharacterRecipe): Characte
     const base = { mesh: spec.mesh, hash: geometryHash(mesh) };
     if (spec.kind === 'rigid' && (spec.preset === 'leather' || spec.preset === 'metal')) {
       r.bone(spec.bone);
-      const sidecar = preparePhysicsMesh(mesh, { level: 'box', ...materials[spec.preset] }).toJSON();
+      const sidecar = preparePhysicsMesh(mesh, { level: 'box', ...characterMaterial(spec) }).toJSON();
       return { ...base, kind: spec.kind, bone: spec.bone, sidecar };
     }
     if (spec.kind === 'cloth' && (spec.preset === 'silk' || spec.preset === 'canvas')) {
       const { positions, indices } = sourceArrays(mesh.geometry);
       const topology = buildClothTopology(positions, indices, { weld: 0 });
-      return { ...base, kind: spec.kind, material: { ...materials[spec.preset] }, pins: pins(spec.pins, topology.renderToParticle, r.bone) };
+      return { ...base, kind: spec.kind, material: characterMaterial(spec) as typeof materials.silk, pins: pins(spec.pins, topology.renderToParticle, r.bone) };
     }
     if (spec.kind === 'soft' && (spec.preset === 'foam' || spec.preset === 'rubber')) {
-      const material = { ...materials[spec.preset] };
+      const material = characterMaterial(spec) as typeof materials.foam;
       const { volumeData: cage, remap: map } = cookCage(mesh.geometry, material.density);
       return { ...base, kind: spec.kind, material, pins: pins(spec.pins, map, r.bone),
         positions: Array.from(cage.positions), tets: Array.from(cage.tets), masses: Array.from(cage.masses) };
     }
     throw new Error('Unknown character region or incompatible material preset');
   });
-  return { format: 'three-avbd-character', version: 1, skin: recipe.skin, hash: r.hash, proxies, skipped, regions };
+  const weighted = regions.some(r => r.kind !== 'rigid' && r.pins.some(p => p.weight !== undefined && p.weight !== 1));
+  return { format: 'three-avbd-character', version: weighted ? 2 : 1, skin: recipe.skin, hash: r.hash, proxies, skipped, regions };
 }
 
 export async function cookCharacterGLB(bytes: ArrayBuffer, recipe: CharacterRecipe) {
@@ -176,19 +194,29 @@ export async function cookCharacterGLB(bytes: ArrayBuffer, recipe: CharacterReci
 
 /** Instantiate a trusted build artifact on a separately loaded rig. No render objects are replaced. */
 export function addCharacterPhysics(world: World, root: Object3D, asset: CharacterAsset): CharacterPhysics {
-  if (asset.format !== 'three-avbd-character' || asset.version !== 1) throw new Error('Unsupported character asset');
+  if (asset.format !== 'three-avbd-character' || (asset.version !== 1 && asset.version !== 2)) throw new Error('Unsupported character asset');
   const r = rig(root, asset.skin);
   if (r.hash !== asset.hash) throw new Error('Character skin or bind data changed');
   const entries = asset.regions.map(spec => {
     const node = r.region(spec.mesh);
     if (geometryHash(node) !== spec.hash) throw new Error('Character geometry changed: ' + spec.mesh);
     if (spec.kind === 'rigid') r.bone(spec.bone);
-    else for (const pin of spec.pins) r.bone(pin.bone);
+    else for (const pin of spec.pins) {
+      r.bone(pin.bone);
+      const w = pin.weight;
+      if (w !== undefined && !(typeof w === 'number' && Math.fround(w * 20000) > 0 && w <= 1 && (w === 1 || asset.version === 2)))
+        throw new Error('Invalid attachment weight or character version');
+    }
     return { spec, node };
   });
-  const binding = world.bindSkeleton({ skeleton: r.mesh.skeleton, proxies: asset.proxies });
-  if (!binding) throw new Error('Character target or proxy capacity exceeded');
+  const acquired = world.bindSkeleton({ skeleton: r.mesh.skeleton, proxies: asset.proxies });
+  if (!acquired) throw new Error('Character target or proxy capacity exceeded');
+  const binding = acquired;
   const rigid = new Map<string, PhysicsMesh>(), cloth = new Map<string, Cloth>(), soft = new Map<string, TetElements>();
+  function attach(set: Cloth['set'], pin: Pin) {
+    if (pin.weight === undefined || pin.weight === 1) binding.pin(set, pin.vertices, { bone: pin.bone });
+    else binding.attach(set, pin.vertices, { bone: pin.bone }, { stiffness: pin.weight * 20000 });
+  }
   const releases: (() => void)[] = [() => binding.remove()];
   function remove() {
     while (releases.length) {
@@ -217,7 +245,7 @@ export function addCharacterPhysics(world: World, root: Object3D, asset: Charact
         if (!fabric) throw new Error('Cloth capacity exceeded');
         releases.push(() => fabric.remove());
         cloth.set(spec.mesh, fabric);
-        for (const pin of spec.pins) binding.pin(fabric.set, pin.vertices, { bone: pin.bone });
+        for (const pin of spec.pins) attach(fabric.set, pin);
       } else if (spec.kind === 'soft') {
         const positions = Float64Array.from(spec.positions);
         const v = new Vector3();
@@ -227,7 +255,7 @@ export function addCharacterPhysics(world: World, root: Object3D, asset: Charact
         releases.push(() => set.remove());
         const { youngs, poisson, damping } = spec.material;
         soft.set(spec.mesh, world.addTets(set, spec.tets, { youngs, poisson, damping, collide: true }));
-        for (const pin of spec.pins) binding.pin(set, pin.vertices, { bone: pin.bone });
+        for (const pin of spec.pins) attach(set, pin);
       } else throw new Error('Unknown character region');
     }
     return { binding, rigid, cloth, soft, update: options => binding.update(options), remove };

@@ -39,3 +39,26 @@ gpuTest('one animated rig drives a proxy, rigid accessory, cloth and tet pins, t
     }
   } finally { world.destroy(); }
 });
+
+gpuTest('editor sample runs with a painted spring and hard shoulder pins at the preview budget', async device => {
+  const { sampleRig } = await import('../examples/character-sample.ts');
+  const { root, recipe } = sampleRig();
+  const cape = recipe.regions[0];
+  assert.ok(cape.kind === 'cloth');
+  cape.pins[1].weight = .4;
+  const asset = JSON.parse(JSON.stringify(cookCharacter(root, recipe)));
+  const world = await World.create({ device, dt: 1 / 120, maxBodies: 14, maxTargets: 10, maxParticles: 610, particlePairMarginFraction: .1 });
+  try {
+    const actor = addCharacterPhysics(world, root, asset);
+    assert.deepEqual(actor.binding.attachments.map(a => a.stiffness), ['pin', 8000, 'pin', 'pin']);
+    for (let i = 0; i < 120; i++) world.step();
+    await world.read();
+    const cloth = actor.cloth.get('Cape')!.set, soft = actor.soft.get('Shoulder pad')!.set;
+    assert.ok(cloth.positions.every(x => Number.isFinite(x) && Math.abs(x) < 3));
+    assert.ok(soft.positions.every(x => Number.isFinite(x) && Math.abs(x) < 3));
+    const counts = await world.readContactStorage();
+    assert.equal(counts.overflowSteps, 0);
+    assert.equal(counts.heldSteps, 0);
+    actor.remove();
+  } finally { world.destroy(); }
+});

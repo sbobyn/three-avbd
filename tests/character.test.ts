@@ -99,3 +99,44 @@ test('character command input matches the ordinary Three loader and keeps the pr
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), expected);
 });
+
+test('editor strokes reassign seams, erase and preserve prior state for undo', async () => {
+  const { paint } = await import('../examples/character-paint.ts');
+  const { Vector3 } = await import('three');
+  const { pad } = character();
+  const p = new Vector3().fromBufferAttribute(pad.geometry.attributes.position, 0);
+  const before = paint(pad, [], p, .001, 'A', 1);
+  assert.equal(before[0].vertices.length, 3);
+  const after = paint(pad, before, p, .001, 'B', .5);
+  assert.deepEqual(after, [{ ...before[0], bone: 'B', weight: .5 }]);
+  assert.equal(before[0].bone, 'A');
+  assert.deepEqual(paint(pad, after, p, .001, 'B', 0), []);
+});
+
+test('partial weights require v2 and material overrides survive recipe export', () => {
+  const { root, recipe } = character();
+  const [badge, cape, pad] = recipe.regions;
+  assert.ok(badge.kind === 'rigid' && cape.kind === 'cloth' && pad.kind === 'soft');
+  assert.equal(cookCharacter(root, recipe).version, 1);
+  badge.material = { friction: 0 };
+  cape.material = { density: .7, bending: 0 };
+  pad.material = { youngs: 48000, density: 300 };
+  cape.pins[0].weight = .5;
+  const asset = cookCharacter(root, JSON.parse(JSON.stringify(recipe)));
+  assert.equal(asset.version, 2);
+  const [a, b, c] = asset.regions;
+  assert.ok(a.kind === 'rigid' && b.kind === 'cloth' && c.kind === 'soft');
+  assert.equal(a.sidecar.colliders.Badge.parts[0].friction, 0);
+  assert.equal(b.pins[0].weight, .5);
+  assert.equal(b.material.bending, 0);
+  assert.equal(c.material.youngs, 48000);
+  assert.ok(Math.abs(c.masses.reduce((x, y) => x + y) - .15 ** 3 * 300) < 1e-6);
+  assert.throws(() => addCharacterPhysics({} as World, root, { ...asset, version: 1 }), /weight/);
+  for (const w of [0, NaN, 2, -1]) {
+    cape.pins[0].weight = w;
+    assert.throws(() => cookCharacter(root, recipe), /weight/);
+  }
+  cape.pins[0].weight = 1;
+  pad.material = { poisson: .5 };
+  assert.throws(() => cookCharacter(root, recipe), /poisson/);
+});
