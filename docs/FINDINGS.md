@@ -2,6 +2,30 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-13 — Lifting cloth with friction (STE-3790)
+
+[Swatch experiment](../examples/cloth-grip-scene.ts) on 1c23cf61, Apple Metal
+via Dawn, 10 iterations. Two kinematic boxes close on a vertical 12 × 24 cm
+swatch, lift 18 cm, hold from 0.70 to 1.25 s and open. Gravity acts throughout.
+No pins or floor. Heights below average all 91 vertices. The 16 mm closed
+gap deliberately squeezes 20 mm diameter particle spheres by 2 mm per side.
+This tests a pre-positioned grasp, not finding or picking up a flat towel.
+
+At 120 Hz with friction 0.8, `particleMarginFraction: .05`,
+`startAtRest: 'rigid'` and `particleGuess: 'inertial'`, the swatch rose
+180.1 mm and ended the hold 182.5 mm above its starting height. It fell
+2.746 m by 2 s. Both a 28 mm open gap and zero friction at 16 mm let
+it fall before lift completion. Per-step reads showed at most 2.0 mm
+overlap and no held or overflow steps. The [GPU regression](../tests-gpu/cloth-grip.gpu.test.ts)
+checks these three cases. It does not establish continuous contact or force accuracy.
+
+Changing only the guess to adaptive retained the grip but reduced the
+post-release drop to 1.115 m. At 60 Hz that drop was 0.258 m and the inertial
+variant lost the grasp. At 240 Hz the inertial variant lifted 179.9 mm and
+dropped 2.723 m. With the original World defaults at 120 Hz the pads moved
+away while the swatch barely moved. Keep this configuration local to the
+experiment. The assisted towel demo still uses six pins.
+
 ## 2026-12-12 — Assisted towel placement (STE-3790)
 
 On Apple M4 Max Metal with Node 25.2.1 and Dawn, the [two-arm fold](../examples/towel-fold-scene.ts)

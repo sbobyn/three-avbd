@@ -7717,6 +7717,13 @@ world.addTets(set, cage.tets, { youngs: 80000, poisson: 0.35 })
 See the [lab workflow](USER_GUIDE.md#mesh-physics-lab) and
 [assisted fold scene](../examples/towel-fold-scene.ts).
 
+**Unpinned grip experiment (2026-12-13, STE-3790, based on 1c23cf61).**
+The separate [swatch scene](../examples/cloth-grip-scene.ts) drives two fixed
+boxes with `Body.moveTo`. Particle–box contacts carry the cloth. It uses no
+attachment targets. Call `advance()` once per 120 Hz step and await `world.read()`
+before sampling `height()`. The owner disposes the geometry and destroys the
+dedicated World. See the [grip controls](../tests-gpu/cloth-grip.gpu.test.ts).
+
 ### Three.js rigid mesh binding and offline cooking (STE-3790, 2026-12-12, current source)
 
 ```mermaid
