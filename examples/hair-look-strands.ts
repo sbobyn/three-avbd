@@ -93,6 +93,8 @@ export interface HairInput {
   cutLength?: number;
   /** Preserve authored guide paths when fibres share them with a bound mesh. */
   authoredSweep?: boolean;
+  male?: boolean;
+  scalpRadii?: Float32Array;
 }
 
 /** A World arm's input: its particles in the body buffer (their slots in one run), and the head body's pose. */
@@ -321,7 +323,7 @@ function strandGenerator(input: HairInput, source: StrandSource, look: LookUnifo
     const tris = guideTriangles(input);
     const rest = input.rest;
     const roots = new Float32Array(4 * input.curves);
-    for (let c = 0; c < input.curves; c++) roots.set([rest[3 * c * VERTS], rest[3 * c * VERTS + 1], rest[3 * c * VERTS + 2], rest[3 * (c+1) * VERTS - 1] > .005 ? 1 : -1], 4 * c);
+    for (let c = 0; c < input.curves; c++) roots.set([rest[3 * c * VERTS], rest[3 * c * VERTS + 1], rest[3 * c * VERTS + 2], (input.scalpRadii?.[c] ?? 1) * (rest[3 * (c+1) * VERTS - 1] > .005 ? 1 : -1)], 4 * c);
     triangles = {
       tris: vec4Buffer(tris),
       roots: vec4Buffer(roots),
@@ -344,7 +346,7 @@ function strandGenerator(input: HairInput, source: StrandSource, look: LookUnifo
     // Corners (as column numbers) and their weights at the root, then clumped along the strand
     let corners: F[], rootW: F[], clumpedW: (a: F) => F[], depth: F;
     let offset: V = vec3(0, 0, 0);
-    let tieOffset: V | undefined;
+    let tieOffset: V | undefined, scalp: V | undefined;
     let partSide: F | undefined, lock: F | undefined, fallSide: F | undefined;
     let layers: F | undefined;
     const crop = input.collide && input.cutLength === .12;
@@ -367,10 +369,16 @@ function strandGenerator(input: HairInput, source: StrandSource, look: LookUnifo
       const rest = (m: number) => (g.roots.element(uint(corners[m])) as unknown as V4).xyz;
       const blend = rest(0).mul(b0).add(rest(1).mul(b1)).add(rest(2).mul(b2));
       const dir = normalize(blend.sub(vec3(...HEAD)));
+      if (input.scalpRadii) {
+        // The sign still selects the front/back fall. Its magnitude holds
+        // the measured radius of each guide on this portrait.
+        const radius = (m: number) => abs((g.roots.element(uint(corners[m])) as unknown as V4).w);
+        scalp = dir.mul(radius(0).mul(b0).add(radius(1).mul(b1)).add(radius(2).mul(b2)));
+      }
       if (input.collide && !input.tied && !input.authoredSweep) {
         if (VERTS === 32 || input.waves) {
           const fall = (m: number) => (g.roots.element(uint(corners[m])) as unknown as V4).w;
-          fallSide = select(first,fall(0),select(second,fall(1),fall(2)));
+          fallSide = select(select(first,fall(0),select(second,fall(1),fall(2))).lessThan(0),float(-1),float(1));
         }
         const lead = select(first,rest(0),select(second,rest(1),rest(2))).sub(vec3(...HEAD)).div(R);
         const part = mix(dir,lead,tri.w);
@@ -499,6 +507,10 @@ function strandGenerator(input: HairInput, source: StrandSource, look: LookUnifo
         lateral = lateral.add(body.mul(fall).mul(partSide));
       }
       final = final.add(turn(rot,vec3(lateral.sub(local.x),0,0)));
+    }
+    if (scalp) {
+      const anchor = input.headPos().add(turn(input.headRot(),scalp));
+      final = mix(anchor,final,smoothstep(0,.17,t));
     }
     if (ribbon) {
       const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
@@ -666,8 +678,8 @@ export function createHairLook(input: HairInput, source: StrandSource, look: Loo
       // Softly tapered brows in local space, unaffected by the moving light.
       const x = abs(portrait.x).mul(1000), y = portrait.y.mul(1000);
       const u = x.sub(35).div(23);
-      const arch = float(14).sub(u.mul(u).mul(3.8)).sub(smoothstep(40,55,x).mul(4));
-      const width = mix(float(3.8),float(1.1),smoothstep(27,54,x));
+      const arch = float(input.male ? 12.7 : 14).sub(u.mul(u).mul(input.male ? 2.5 : 3.8)).sub(smoothstep(40,55,x).mul(4));
+      const width = mix(float(input.male ? 4.8 : 3.8),float(1.1),smoothstep(27,54,x));
       const taper = smoothstep(11,20,x).mul(smoothstep(46,55,x).oneMinus());
       const brow = smoothstep(.18,1,abs(y.sub(arch)).div(width)).oneMinus().mul(taper).mul(smoothstep(.055,.074,portrait.z));
       skin = mix(skin,vec3(.068,.034,.021),brow.mul(.84));

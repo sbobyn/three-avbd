@@ -62,6 +62,10 @@
         <div class="row"><button type="button" id="shake" disabled>Shake (S)</button>
           <button type="button" id="nod" disabled>Nod (N)</button>
           <button type="button" id="pause" disabled>Pause (P)</button></div>
+        <div class="row"><label for="portrait">Model</label>
+          <select id="portrait" disabled><option value="auto">Match haircut</option>
+            <option value="male">Male</option><option value="female">Female</option></select>
+          <button type="button" id="spin" aria-pressed="false" disabled>Turntable</button></div>
         <div class="row" id="collection" role="group" aria-label="Hair collection"></div>
         <div class="row" id="texture" role="group" aria-label="Hair texture"></div>
         <div class="row" id="styles" role="group" aria-label="Hairstyle"><label>Style</label></div>
@@ -71,6 +75,7 @@
           <input type="range" id="wind" min="0" max="100" step="5" value="0" disabled />
           <output id="windText" for="wind"></output></div>
         <div class="row"><button type="button" id="front" disabled>Front</button>
+          <button type="button" id="left" disabled>Left</button><button type="button" id="right" disabled>Right</button>
           <button type="button" id="crown" disabled>Crown</button><button type="button" id="back" disabled>Back</button>
           <button type="button" id="reset" disabled>Reset (R)</button></div>
         <div class="row" id="methods" role="group" aria-label="Method"><label>Solver</label></div>

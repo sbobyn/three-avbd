@@ -32,6 +32,7 @@ import type { HairBrush } from './hair-brush.ts';
 import { hairFrame, nextHairSettings } from './hair-panel.ts';
 import { hairMotion, takeLabels, type Take } from './hair-motion.ts';
 import { tied, tiedCrown } from './hair-tied.ts';
+import { portraitScalp } from './hair-scalp.ts';
 import { fitPortrait } from './hair-portrait.ts';
 import { createHairLook, createLookShared, type HairInput, type HairLook } from './hair-look-strands.ts';
 import { A_MAX_GUIDES, BustMotion, DRAWN_STRANDS, DT, formatSettings, gravityWith, GUIDE_CHOICES, HEAD, PIVOT, headCentreAt, type Method, NECK_CAPSULE, parseSettings, type Pose, R, REST_POSE, scalpEdge, type Settings, SHOULDERS, STRAND_STEPS, CUTS, STYLES, TORSO, type V3, windAt, worldShapes, WORLD_ITERATIONS } from './hair-scene.ts';
@@ -235,33 +236,44 @@ try {
     lookShared.look.toLight.value.set(Math.cos(e) * Math.sin(a), Math.sin(e), Math.cos(e) * Math.cos(a)).normalize();
     sun.position.copy(lookShared.look.toLight.value);
   }
-  // The gallery owns a single CC0 head across all groom rebuilds.
+  const portrait = document.getElementById('portrait') as HTMLSelectElement;
+  const requested = new URLSearchParams(location.search).get('model');
+  if (requested === 'male' || requested === 'female') portrait.value = requested;
+  const modelName = () => portrait.value === 'male' || portrait.value === 'female' ? portrait.value :
+    cut && 'collection' in cut && cut.collection === 'Men' ? 'male' : 'female';
   const avatar = await new GLTFLoader().loadAsync('/mannequins/hair-head.glb');
   const face = avatar.scene.children[0] as THREE.Mesh;
   for (const material of [face.material].flat()) material.dispose();
-  const head = startup.own(face.geometry, geometry => geometry.dispose());
-  // Fit the Blender Studio head independently of the spherical guide collider.
-  // The exported skull flares abruptly from 67 to 88 mm above the ears.
-  fitPortrait(head);
-  // Shade the scalp underneath the guide roots. Feather inside the hairline.
-  const pos = head.getAttribute('position'), colours = head.getAttribute('color');
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const edge = scalpEdge(Math.atan2(x, -z)) - Math.atan2(Math.hypot(x, z), y);
-    const shade = 1 - .965 * THREE.MathUtils.smoothstep(edge, .015, .115);
-    colours.setXYZ(i, colours.getX(i) * shade, colours.getY(i) * shade, colours.getZ(i) * shade);
+  const template = startup.own(face.geometry, geometry => geometry.dispose());
+  async function makePortrait(name: 'male' | 'female') {
+    const base = await new GLTFLoader().loadAsync('/mannequins/'+name+'-hero.glb');
+    const body = base.scene.getObjectByProperty('isMesh', true) as THREE.SkinnedMesh;
+    try {
+      if (startup.stopped) throw new Error('Hair viewer stopped');
+      const bust = startup.own(bustMeshes(body.geometry), b => { for (const d of b.disposables) d.dispose(); });
+      const head = startup.own(template.clone(), g => g.dispose());
+      fitPortrait(head,name);
+      const pos = head.getAttribute('position'), colours = head.getAttribute('color');
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        const edge = scalpEdge(Math.atan2(x, -z)) - Math.atan2(Math.hypot(x, z), y);
+        const shade = 1 - .965 * THREE.MathUtils.smoothstep(edge, .015, .115);
+        colours.setXYZ(i, colours.getX(i) * shade, colours.getY(i) * shade, colours.getZ(i) * shade);
+      }
+      return { bust, head, scalp: portraitScalp(head) };
+    } finally {
+      body.geometry.dispose();
+      body.skeleton.dispose();
+      for (const m of [body.material].flat()) m.dispose();
+    }
   }
+  const portraits: Partial<Record<'male' | 'female', Awaited<ReturnType<typeof makePortrait>>>> = {};
+  let bust: ReturnType<typeof bustMeshes> | undefined;
   lookShared.look.sky.value.set(.52, .53, .59);
   lookShared.look.light.value.set(2.7, 2.55, 2.4);
   lookShared.look.curl.value = .008;
   lookShared.look.lengthVar.value = .24;
   const push = pushOut();
-  const base = await new GLTFLoader().loadAsync('/mannequins/female-hero.glb');
-  const model = base.scene.getObjectByProperty('isMesh', true) as THREE.SkinnedMesh;
-  const bust = startup.own(bustMeshes(model.geometry), (b) => { for (const d of b.disposables) d.dispose(); });
-  model.geometry.dispose();
-  model.skeleton.dispose();
-  for (const m of [model.material].flat()) m.dispose();
   // Show the torso only when the matching head and groom are ready.
 
   // ---- dragging the bust (registered before the camera controls, so a grab can turn them off first) ----
@@ -381,18 +393,34 @@ try {
   observer.observe(card);
   frame();
   toggle.addEventListener('click', () => setPanel(panel.hidden));
-  const view = (direction: number) => {
-    controls!.target.set(0, 1.49, 0);
-    camera.position.set(0, 1.55, direction * 1.23);
+  const spin = document.getElementById('spin') as HTMLButtonElement;
+  const left = document.getElementById('left') as HTMLButtonElement;
+  const right = document.getElementById('right') as HTMLButtonElement;
+  function turntable(on: boolean) {
+    controls!.autoRotate = on;
+    spin.setAttribute('aria-pressed',String(on));
+  }
+  controls.autoRotateSpeed = 4;
+  controls.addEventListener('start', () => turntable(false));
+  spin.onclick = () => turntable(!controls!.autoRotate);
+  const view = (x: number,z: number) => {
+    turntable(false);
+    const distance = cut ? Math.hypot(cut.camera[0],cut.camera[2]) : 1.12;
+    const y = cut ? ('collection' in cut ? 1.58-.025*cut.length : 1.59) : 1.49;
+    controls!.target.set(0,y,0);
+    camera.position.set(x*distance,y+.015,z*distance);
     controls!.update();
   };
   crown.addEventListener('click', () => {
+    turntable(false);
     controls!.target.set(0, 1.585, 0);
     camera.position.set(.04, 2.23, .10);
     controls!.update();
   });
-  front.addEventListener('click', () => view(1));
-  back.addEventListener('click', () => view(-1));
+  front.onclick = () => view(0,1);
+  left.onclick = () => view(-1,0);
+  right.onclick = () => view(1,0);
+  back.onclick = () => view(0,-1);
   controls.minDistance = 0.4;
   controls.maxDistance = 4;
 
@@ -404,6 +432,7 @@ try {
   const url = () => {
     const params = new URLSearchParams(formatSettings(settings));
     if (cut) params.set('groom',cut.id);
+    if (portrait.value !== 'auto') params.set('model',portrait.value);
     return location.pathname + (params.size ? '?' + params : '');
   };
   let paused = false;
@@ -430,13 +459,18 @@ try {
   async function build() {
     generation++;
     pacer.reset();
-    scene.remove(...bust.objects);
+    if (bust) scene.remove(...bust.objects);
     teardown(holder);
     motion.reset();
     takes?.reset();
     neckRotation.value.set(0,0,0,1);
     pose = REST_POSE;
     push.set(pose);
+    const name = modelName();
+    const character = portraits[name] ??= await makePortrait(name);
+    if (startup.stopped || wanted) return;
+    const { head, scalp } = character;
+    bust = character.bust;
     bust.update(pose);
     steps = 0;
     costs.physicsMs = costs.drawMs = costs.encodeMs = null;
@@ -449,7 +483,7 @@ try {
       await nextPaint();
       if (startup.stopped) throw new Error('Hair viewer stopped');
     };
-    const run = cut ? await buildLayeredRun(renderer, cut, shape, turn) : await buildHairRun(renderer, { method: settings.method, style: settings.style, guides: settings.guides }, stage);
+    const run = cut ? await buildLayeredRun(renderer, cut, scalp, shape, turn) : await buildHairRun(renderer, { method: settings.method, style: settings.style, guides: settings.guides }, stage);
     if (startup.stopped) { run.destroy(); return; }
     // Own resources as soon as each one exists, including when look setup fails.
     holder.run = run;
@@ -461,7 +495,7 @@ try {
     const style = settings.style;
     const waves = style === 'waves', swept = style === 'swept';
     if (tied(style)) {
-      crownMesh = tiedCrown(style);
+      crownMesh = tiedCrown(style,scalp);
       crownMesh.colour(colour.value);
       crownMesh.update(pose);
       scene.add(crownMesh.group);
@@ -474,7 +508,8 @@ try {
     const dense = swept || style==='short' || style==='shoulder';
     params.width.value = layer ? .00048 : swept ? .00083 : dense ? .00105 : .00052;
     params.clumpShare.value = swept ? .73 : dense ? .58 : .85;
-    const input: HairInput = { ...run.input!, dense, tied:tied(style), waves, cutLength:STYLES[style].length, collide: push.collide, skullOffset: HEAD[1]-PIVOT[1], neckRotation: takes ? neckRotation : undefined };
+    const scalpRadii = tied(style) || layer ? run.input!.scalpRadii : scalp(run.rest,run.verts);
+    const input: HairInput = { ...run.input!, male: name === 'male', scalpRadii, dense, tied:tied(style), waves, cutLength:STYLES[style].length, collide: push.collide, skullOffset: HEAD[1]-PIVOT[1], neckRotation: takes ? neckRotation : undefined };
     const look = createHairLook(input, { kind: 'guides' }, lookShared.look, lookShared.rig, lookShared.noise, head);
     holder.look = look;
     look.setCage(cage.checked);
@@ -515,6 +550,7 @@ try {
   };
 
   // ---- controls ----
+  portrait.onchange = () => request({});
   for (const [key, preset] of Object.entries(HAIR_COLOURS)) colour.add(new Option(preset.label, key));
   colour.value = 'brown';
   colour.addEventListener('change', () => { lookShared.look.hair.load(colour.value); crownMesh?.colour(colour.value); layer?.colour(colour.value); });
@@ -701,7 +737,7 @@ try {
   addEventListener('keydown', onKey);
   startup.own(onKey, (callback) => removeEventListener('keydown', callback));
   reflect();
-  const inputs = [...collectionButtons, ...textureButtons, ...layeredButtons, ...takeButtons, guidesSelect, windInput, shakeButton, nodButton, resetButton, pauseButton, front, crown, back, colour, cage,
+  const inputs = [portrait,spin,left,right,...collectionButtons, ...textureButtons, ...layeredButtons, ...takeButtons, guidesSelect, windInput, shakeButton, nodButton, resetButton, pauseButton, front, crown, back, colour, cage,
     ...styleButtons.map(([, b]) => b), ...methodButtons.map(([, b]) => b)];
   for (const el of inputs) el.disabled = false;
   startup.own(inputs, buttons => {
@@ -744,7 +780,7 @@ try {
         if (due > 0) {
           window_.steps += due;
           push.set(pose);
-          bust.update(pose);
+          bust?.update(pose);
           crownMesh?.update(pose);
           layer?.update();
           pacer.submitted();
@@ -776,7 +812,7 @@ try {
       if (status.textContent !== summary) status.textContent = summary;
       if (text !== shownText) timing.textContent = shownText = text;
     }
-    controls!.update();
+    controls!.update(dt);
     if (holder.look) {
       // The light's hair depth and head maps first, round the bust as it stands
       lookShared.rig.render(renderer, scene, new THREE.Vector3(pose.offset[0], 1.38 + pose.offset[1], pose.offset[2]), 0.5);

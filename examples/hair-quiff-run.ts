@@ -1,9 +1,10 @@
+import type { PortraitScalp } from './hair-scalp.ts';
 import { buildHairMesh } from '../src/lib/hair-mesh.ts';
 import { createShellFit } from './hair-shell.ts';
 import { fitHairShape, type HairShape } from './hair-glb.ts';
 import type { LayeredCut } from './hair-layered.ts';
 import * as T from 'three/webgpu';
-import { storage, uniform, uint } from 'three/tsl';
+import { attribute, cross, mix, storage, uniform, uint } from 'three/tsl';
 import { World } from 'three-avbd';
 import { createHairFollowers } from 'three-avbd/cook';
 import { releaseStorageAttribute } from '../src/lib/storage.ts';
@@ -19,8 +20,9 @@ export interface LayeredRun extends HairRun {
   update(): void;
 }
 
-export async function buildLayeredRun(renderer: T.WebGPURenderer, cut: LayeredCut, shape?: HairShape, turn = 0): Promise<LayeredRun> {
+export async function buildLayeredRun(renderer: T.WebGPURenderer, cut: LayeredCut, scalp: PortraitScalp, shape?: HairShape, turn = 0): Promise<LayeredRun> {
   const { rest, groups, pairs } = layeredGroom(cut);
+  const scalpRadii = scalp(rest.positions,guideVerts);
   const count = guideCount*guideVerts;
   const backend = renderer.backend as unknown as {
     createStorageAttribute(a: T.BufferAttribute): void;
@@ -58,12 +60,20 @@ export async function buildLayeredRun(renderer: T.WebGPURenderer, cut: LayeredCu
         { followersPerPair: 4, width: .0018, seed: 21, clumping: .68, densityVariation: .25 });
       geometry = rig.geometry;
       // Darker at the root with subtle, coherent variation across each lock.
+      const anchors = new Float32Array(rig.blend.length*4);
+      const root = new T.Vector3(), centreAtRest = new T.Vector3(...HEAD);
       const colors = new Float32Array(rig.blend.length*3);
       const uv = geometry.attributes.uv;
       for (let i = 0; i < uv.count; i++) {
+        const first = i - i%(2*guideVerts) + i%2;
+        const a = rig.bindingA.starts[first]/guideVerts, b = rig.bindingB.starts[first]/guideVerts;
+        const radius = T.MathUtils.lerp(scalpRadii[a],scalpRadii[b],rig.blend[first]);
+        root.fromBufferAttribute(geometry.attributes.position,first).sub(centreAtRest).setLength(radius).toArray(anchors,i*4);
+        anchors[i*4+3] = T.MathUtils.smoothstep(1-uv.getY(i),0,.17);
         const value = (.52 + .48*(1-uv.getY(i))) * (.9+.1*Math.sin(Math.floor(i/(2*guideVerts))*17));
         colors.fill(value,i*3,i*3+3);
       }
+      geometry.setAttribute('anchor',new T.BufferAttribute(anchors,4));
       geometry.setAttribute('color',new T.BufferAttribute(colors,3));
       binding = rig;
       detail = `${uv.count/(guideVerts*2)} ribbons`;
@@ -77,9 +87,17 @@ export async function buildLayeredRun(renderer: T.WebGPURenderer, cut: LayeredCu
     const layer = view.mesh;
     const points = storage(attr,'vec4',count).toReadOnly();
     const centre = uniform(new T.Vector3(...HEAD)), rotation = uniform(new T.Vector4(0,0,0,1));
+    if (!shape) {
+      const anchor = attribute('anchor','vec4');
+      const r = anchor.xyz, q = rotation.xyz;
+      const offset = cross(q,r).mul(2);
+      const fixed = centre.add(r).add(offset.mul(rotation.w)).add(cross(q,offset));
+      const simulated = layer.material.positionNode as T.Node<'vec3'>;
+      layer.material.positionNode = mix(fixed,simulated,anchor.w);
+    }
     return {
       method: 'S', style: 'swept', guides: guideCount, verts: guideVerts, rest: rest.positions,
-      input: { authoredSweep: true, curves: guideCount, verts: guideVerts, pairs, rest: rest.positions,
+      input: { scalpRadii, authoredSweep: true, curves: guideCount, verts: guideVerts, pairs, rest: rest.positions,
         point: index => points.element(uint(index)).xyz, headPos: () => centre, headRot: () => rotation },
       layer, detail,
       update() {

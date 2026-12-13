@@ -1,3 +1,10 @@
+import { tiedCrown } from '../examples/hair-tied.ts';
+import { portraitScalp } from '../examples/hair-scalp.ts';
+import { layeredGroom } from '../examples/hair-quiff.ts';
+import { layeredCuts } from '../examples/hair-layered.ts';
+import { groom, STYLE_ORDER, STYLES, HEAD } from '../examples/hair-scene.ts';
+import { DoubleSide, Raycaster, Vector3, type Material } from 'three';
+
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -50,4 +57,52 @@ test('CC0 portrait has continuous temple widths, unchanged eye positions and a n
   assert.ok(Math.max(...widths)-Math.min(...widths)<.009);
   assert.ok(g.boundingBox!.min.y < -.18);
   for (const a of [p,c,g.attributes.normal]) assert.ok(a.array.every(Number.isFinite));
+});
+
+test('the two portraits have distinct jaw profiles and root anchors on the actual scalp', async () => {
+  const bytes = readFileSync(new URL('../public/mannequins/hair-head.glb', import.meta.url));
+  const asset = await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, '');
+  const source = asset.scene.children[0] as Mesh;
+  const widths: number[] = [];
+  for (const name of ['female','male'] as const) {
+    const mesh = source.clone();
+    const g = mesh.geometry = source.geometry.clone();
+    (mesh.material as Material).side = DoubleSide;
+    fitPortrait(g,name);
+    const p = g.attributes.position;
+    let jaw = 0;
+    for (let i=0;i<p.count;i++) {
+      if (p.getY(i)<-.05 && p.getY(i)>-.07 && p.getZ(i)>.02) jaw = Math.max(jaw,Math.abs(p.getX(i)));
+      if (g.attributes.eyeMask.getX(i)) {
+        assert.deepEqual(new Vector3().fromBufferAttribute(p,i),new Vector3().fromBufferAttribute(source.geometry.attributes.position,i));
+      }
+    }
+    widths.push(jaw);
+    const project = portraitScalp(g);
+    const check = (positions:Float32Array,verts:number) => {
+      const radii = project(positions,verts);
+      assert.equal(radii.length,positions.length/(3*verts));
+      assert.ok(radii.every(r=>r>.065 && r<.1));
+      for(let i=0;i<radii.length;i+=97) {
+        const dir = new Vector3().fromArray(positions,i*3*verts).sub(new Vector3(...HEAD)).normalize();
+        const ray = new Raycaster(dir.clone().multiplyScalar(.2),dir.negate());
+        const surface = .2-ray.intersectObject(mesh)[0].distance;
+        assert.ok(Math.abs(surface-radii[i]-.001)<.0001);
+      }
+    };
+    for (const style of STYLE_ORDER) check(groom(style,500).positions,STYLES[style].verts);
+    for (const cut of layeredCuts) {
+      const { rest } = layeredGroom(cut);
+      check(rest.positions,rest.verts);
+    }
+    for (const style of ['low','ponytail'] as const) {
+      const crown = tiedCrown(style,project);
+      const hair = crown.group.children[0] as Mesh;
+      assert.ok(hair.geometry.attributes.position.array.every(Number.isFinite));
+      assert.ok(hair.geometry.attributes.normal.array.every(Number.isFinite));
+      crown.dispose();
+    }
+    g.dispose();
+  }
+  assert.ok(widths[1] > widths[0]+.004);
 });
