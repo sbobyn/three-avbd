@@ -6,6 +6,7 @@ import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 import { armPose, buildFold, finishStep, foldOptions, releaseStep } from './towel-fold-scene.ts';
 import { buildGrip, gripOptions, gripPlayback, gripSteps, padPose, padSize, type GripMode } from './cloth-grip-scene.ts';
 import { buildTableGrip, tableGripSteps, tableGripStartHeight, tablePadPose, tablePadSize, tablePosition, tableSize } from './table-grip-scene.ts';
+import { armClothOptions, armClothSteps, buildArmCloth } from './arm-cloth-scene.ts';
 import { buildPickPlace, pickPlaceOptions, pickPlaceSteps } from './pick-place-scene.ts';
 import { buildReach, reachOptions } from './reach-scene.ts';
 import { maxBytes, modes as choices, readProps, type Mode } from './mesh-import.ts';
@@ -16,7 +17,8 @@ const file = el('file') as HTMLInputElement, wire = el('wire') as HTMLInputEleme
 const status = el('status'), startup = startExample(status);
 const mode = new URLSearchParams(location.search).get('mode');
 const pickup = mode === 'pickup', reaching = mode === 'reach', placing = mode === 'pick-place';
-const gripping = mode === 'grip' || pickup, folding = !placing && !gripping && !reaching && mode !== 'mesh';
+const armCloth = mode === 'arm-cloth';
+const gripping = mode === 'grip' || pickup || armCloth, folding = !placing && !gripping && !reaching && mode !== 'mesh';
 const goal = el('goal') as HTMLSelectElement;
 const targets = [[.45,.5], [.25,.28], [.5,.22]] as const;
 const conditions = el(placing ? 'place-conditions' : 'conditions') as HTMLFieldSetElement;
@@ -80,8 +82,8 @@ try {
     renderer.setPixelRatio(Math.min(2, devicePixelRatio));
     renderer.setSize(innerWidth, innerHeight);
     camera.aspect = innerWidth / innerHeight;
-    if (placing) camera.zoom = innerWidth <= 680 ? Math.min(.61, camera.aspect) : Math.min(1, (innerWidth-360)/innerHeight);
-    if (gripping) camera.zoom = innerWidth <= 680 ? .72 : 1;
+    if (placing || armCloth) camera.zoom = innerWidth <= 680 ? Math.min(.61, camera.aspect) : Math.min(1, (innerWidth-360)/innerHeight);
+    else if (gripping) camera.zoom = innerWidth <= 680 ? .72 : 1;
     camera.updateProjectionMatrix();
     camera.setViewOffset(innerWidth, innerHeight, innerWidth > 850 || ((gripping || placing) && innerWidth > 680) ? -160 : 0, innerWidth <= 680 ? innerHeight * (gripping || placing ? .20 : .16) : 0, innerWidth, innerHeight);
   };
@@ -97,6 +99,9 @@ try {
   if (pickup) {
     camera.position.set(.36,.32,.52);
     controls.target.set(.04,.14,0);
+  } else if (armCloth) {
+    controls.target.set(.36,.25,0);
+    camera.position.set(.95,.63,1.2);
   } else if (placing) {
     controls.target.set(.36,.29,0);
     camera.position.set(1.06,.71,.85);
@@ -114,7 +119,7 @@ try {
   let reading = false, dirty = false;
   function createRun(world: World, models: Part[], modes: Mode[]) {
     const group = new T.Group();
-    let grip: ReturnType<typeof buildGrip | typeof buildTableGrip> | undefined;
+    let grip: ReturnType<typeof buildGrip | typeof buildTableGrip | typeof buildArmCloth> | undefined;
     let fold: ReturnType<typeof buildFold> | undefined;
     const dispose = () => {
       scene.remove(group);
@@ -186,22 +191,36 @@ try {
       }
       if (gripping) {
         const choice = trial();
-        const steps = pickup ? tableGripSteps : gripSteps;
-        const initial = pickup ? tableGripStartHeight : .5;
-        if (pickup) {
-          const bench = new T.Mesh(new T.BoxGeometry(...tableSize), material(0x435564));
-          bench.position.fromArray(tablePosition);
-          group.add(bench);
+        const steps = armCloth ? armClothSteps : pickup ? tableGripSteps : gripSteps;
+        const pads: (() => void)[] = [];
+        let initial: number;
+        if (armCloth) {
+          const run = grip = buildArmCloth(world, choice);
+          initial = run.height();
+          const { arm, beam, fingers, table } = run;
+          for (const [body, color] of [
+            [arm.base,0x617688], [arm.upper,0xffcc75], [arm.fore,0xe58034], [beam,0x849bad],
+            [fingers[0].jaw,0xe18035], [fingers[1].jaw,0xffb451], [table,0x435564],
+          ] as const) {
+            group.add(new BodyMesh(world, { bodies: [body], material: material(color) }));
+          }
+        } else {
+          if (pickup) {
+            const bench = new T.Mesh(new T.BoxGeometry(...tableSize), material(0x435564));
+            bench.position.fromArray(tablePosition);
+            group.add(bench);
+          }
+          const run = grip = pickup ? buildTableGrip(world, choice) : buildGrip(world, choice);
+          initial = pickup ? tableGripStartHeight : .5;
+          for (const side of [-1, 1] as const) {
+            const pad = new T.Mesh(new T.BoxGeometry(...(pickup ? tablePadSize : padSize)), material(side === 1 ? 0xffb451 : 0xe18035));
+            group.add(pad);
+            pads.push(() => pad.position.fromArray((pickup ? tablePadPose : padPose)(choice, run.step, side)));
+          }
         }
-        grip = pickup ? buildTableGrip(world, choice) : buildGrip(world, choice);
         const run = grip;
         const playback = gripPlayback(world, run, steps);
         group.add(new ClothMesh(world, run.cloth, { material: material(0x45c8bf) }));
-        const pads = ([-1, 1] as const).map(side => {
-          const pad = new T.Mesh(new T.BoxGeometry(...(pickup ? tablePadSize : padSize)), material(side === 1 ? 0xffb451 : 0xe18035));
-          group.add(pad);
-          return () => pad.position.fromArray((pickup ? tablePadPose : padPose)(choice, run.step, side));
-        });
         const cm = (m: number) => (100 * m).toFixed(1) + ' cm';
         return { group, dispose, tick(dt: number) {
           if (reading) return;
@@ -215,10 +234,10 @@ try {
             const value = playback.samples.get(run.step)!;
             if (run.step === steps.lifted) {
               el('lift').textContent = cm(value - initial);
-              status.textContent = 'Holding · pads stationary';
+              status.textContent = armCloth ? 'Holding arm at lift height' : 'Holding · pads stationary';
             } else if (run.step === steps.release) {
               el('hold').textContent = cm(value - initial);
-              status.textContent = 'Opening pads';
+              status.textContent = armCloth ? 'Opening jaws' : 'Opening pads';
             } else {
               el('drop').textContent = cm(playback.samples.get(steps.release)! - value);
               playing = false;
@@ -333,7 +352,7 @@ try {
         return n + (modes[i] === 'cloth' ? count : modes[i] === 'soft' ? count + 1 : 0);
       }, 0);
       if (particles > 8192) throw new Error('Use coarser soft or cloth meshes (8,192 vertices total)');
-      const world = await World.create({ renderer, ...(placing ? pickPlaceOptions : reaching ? reachOptions : gripping ? gripOptions : folding ? foldOptions : { maxBodies: 40, maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) }) });
+      const world = await World.create({ renderer, ...(placing ? pickPlaceOptions : reaching ? reachOptions : armCloth ? armClothOptions : gripping ? gripOptions : folding ? foldOptions : { maxBodies: 40, maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) }) });
       if (startup.stopped) { world.destroy(); return; }
       const next = createRun(world, parts, modes);
       active?.dispose();
@@ -342,7 +361,7 @@ try {
       scene.add(next.group);
       playing = drop;
       play.textContent = drop ? 'Pause' : start;
-      status.textContent = placing ? 'Ready · five motors · 120 Hz' : reaching ? 'Ready · two position motors' : pickup ? 'Ready · 77 particles · 120 Hz' : gripping ? 'Ready · 91 particles · 120 Hz' : folding ? '625 particles · 120 Hz' : parts.length + ' parts · ' + particles + ' particle slots';
+      status.textContent = placing || armCloth ? 'Ready · five motors · 120 Hz' : reaching ? 'Ready · two position motors' : pickup ? 'Ready · 77 particles · 120 Hz' : gripping ? 'Ready · 91 particles · 120 Hz' : folding ? '625 particles · 120 Hz' : parts.length + ' parts · ' + particles + ' particle slots';
     } catch (e) {
       if (gripping || placing) { active?.dispose(); active = undefined; }
       status.textContent = String(e);
@@ -370,10 +389,20 @@ try {
   startup.own(scene, () => { active?.dispose(); parts.forEach(p => p.geometry.dispose()); });
   if (gripping || placing) {
     el('fold').hidden = true;
-    el(placing ? 'place-link' : pickup ? 'pickup-link' : 'grip-link').hidden = true;
+    el(placing ? 'place-link' : armCloth ? 'arm-cloth-link' : pickup ? 'pickup-link' : 'grip-link').hidden = true;
     el(placing ? 'place' : 'grip').hidden = false;
-    el('title').textContent = placing ? 'Pick and place' : pickup ? 'Table pickup' : 'Friction grip';
-    if (pickup) {
+    el('title').textContent = placing ? 'Pick and place' : armCloth ? 'Arm cloth pickup' : pickup ? 'Table pickup' : 'Friction grip';
+    if (armCloth) {
+      el('grip-intro').textContent = 'Five torque-limited motors move the arm, wrist and jaws. Run the programmed lift and release with a grip, open jaws or zero jaw friction.';
+      el('grip-choice').textContent = 'Grip and lift';
+      el('open-choice').textContent = 'Keep jaws open during lift';
+      el('frictionless-choice').textContent = 'Close without jaw friction';
+      const seconds = (steps: number) => (steps * armClothOptions.dt).toFixed(2) + ' s';
+      el('lift-label').textContent = 'Lift · ' + seconds(armClothSteps.lifted);
+      el('release-label').textContent = 'Before release · ' + seconds(armClothSteps.release);
+      el('drop-label').textContent = 'Drop after release · ' + seconds(armClothSteps.end);
+      el('grip-limit').textContent = '120 Hz · no pins. The swatch starts on the table with a prepared edge between the jaws. The programmed motion has no slip feedback. Pickup from a flat swatch is untested. The surface shows particle centres.';
+    } else if (pickup) {
       el('grip-intro').textContent = 'The teal cloth rests on the table with an 8 cm edge folded up. Squeeze that edge, lift and release. Try open pads or zero pad friction.';
       el('release-label').textContent = 'Before release · 1.5 s';
       el('drop-label').textContent = 'Drop after release · 2.5 s';

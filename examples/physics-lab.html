@@ -34,6 +34,7 @@
       <a id="pickup-link" href="?mode=pickup">Table pickup</a>
       <a id="reach-link" href="?mode=reach">Servo arm</a>
       <a id="place-link" href="?mode=pick-place">Pick and place</a>
+      <a id="arm-cloth-link" href="?mode=arm-cloth">Arm cloth pickup</a>
     </nav>
     <h1 id="title">Towel fold</h1>
     <section id="fold">
@@ -64,12 +65,12 @@
       <p id="grip-intro">Lift a hanging swatch 18 cm using friction alone. Watch the teal cloth as the pads open. With no floor, it falls out of view.</p>
       <fieldset id="conditions" disabled>
         <legend>Choose a trial · resets the swatch</legend>
-        <label><input type="radio" name="trial" value="grip" checked> Grip · 16 mm gap</label>
-        <label><input type="radio" name="trial" value="open"> Open pads · 28 mm gap</label>
-        <label><input type="radio" name="trial" value="frictionless"> No friction · 16 mm gap</label>
+        <label><input type="radio" name="trial" value="grip" checked> <span id="grip-choice">Grip · 16 mm gap</span></label>
+        <label><input type="radio" name="trial" value="open"> <span id="open-choice">Open pads · 28 mm gap</span></label>
+        <label><input type="radio" name="trial" value="frictionless"> <span id="frictionless-choice">No friction · 16 mm gap</span></label>
       </fieldset>
       <dl id="samples" class="samples">
-        <dt>Lift · 0.70 s</dt><dd id="lift">—</dd>
+        <dt id="lift-label">Lift · 0.70 s</dt><dd id="lift">—</dd>
         <dt id="release-label">Before release · 1.25 s</dt><dd id="hold">—</dd>
         <dt id="drop-label">Drop after release · 2 s</dt><dd id="drop">—</dd>
       </dl>

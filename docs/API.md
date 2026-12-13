@@ -14,6 +14,20 @@ were subsequently covered by the November 6 gate (255 CPU and 260 GPU tests; no 
 See [review verification](REVIEW_20261106.md) for the exact snapshot and tooling-update limits. Package metadata
 says 0.4.0; that is not evidence of registry publication or downstream compatibility.
 
+### 2026-12-13 source additions on 59739a6a
+
+- [Guide authoring](HAIR_AUTHORING.md) now includes the [Blender sidebar](BLENDER_GROOM.md).
+  `three-avbd/cook` adds [createHairFollowers](../src/cook/hair-followers.ts).
+  This produces ribbon geometry and paired bindings. The main entry accepts either this
+  rig or one HairBinding. StrandSet → borrowed positions and orientations →
+  [createHairDeformer](../src/lib/hair-deformation.ts) → world-space vec4 storage.
+  [createHairMesh](../src/lib/hair-mesh.ts) connects that storage to a Three position node.
+  Strand removal releases the dependent GPU resources.
+- [URDF World](../examples/urdf-world.ts) maps parsed serial chains and explicit boxes
+  to World bodies and joints. [Arm cloth](../examples/arm-cloth-scene.ts) drives
+  torque-limited hinges, with the lab reading the unpinned swatch at three steps.
+  Both remain example code.
+
 ### 2026-12-13 source additions on a2aa38e6
 
 - [Hair authoring](HAIR_AUTHORING.md) in `three-avbd/cook` runs from
