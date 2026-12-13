@@ -74,10 +74,16 @@ try {
   const controls = startup.own(new OrbitControls(camera, renderer.domElement), c => c.dispose());
   controls.target.set(0, RUNWAY.height + 1, 0);
   const frame = () => {
-    const inset = innerWidth > 900 ? document.querySelector('aside')!.offsetWidth : 0;
-    camera.setViewOffset(innerWidth, innerHeight, -inset/2, 0, innerWidth, innerHeight);
+    const panel = document.querySelector('aside')!;
+    const inset = innerWidth > 900 ? panel.offsetWidth : 0;
+    const top = innerWidth <= 600 ? panel.getBoundingClientRect().bottom : 0;
+    camera.zoom = Math.max(0.1, 1 - top / innerHeight);
+    camera.setViewOffset(innerWidth, innerHeight, -inset/2, -top/2, innerWidth, innerHeight);
   };
   frame();
+  const panelSize = new ResizeObserver(frame);
+  panelSize.observe(document.querySelector('aside')!);
+  startup.own(panelSize, observer => observer.disconnect());
   // One hero asset per page. The extra torso collision proxies remain undrawn.
   const sex = new URLSearchParams(location.search).get('model') === 'male' ? 'male' : 'female';
   const models = await loadBodyModels(sex === 'male' ? 'hero-male' : 'hero');

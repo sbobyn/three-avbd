@@ -6,6 +6,11 @@ This candidate follows 0.4.0-rc.1 and includes the changes originally planned fo
 The comparison starts at the 0.4.0-rc.1 preparation commit (`f6d8fd5`, #287). The exact cutoff of
 the published archive is unconfirmed for #288–#301, which merged later that day.
 
+Experimental additions through #486 include `addPhysicsMesh` in `three-avbd/cook`,
+the offline `three-avbd-cook` GLB command, `ClothMeshOptions.surface`, and character
+recipes with materials and weighted attachments. See the [0.5 notes](docs/RELEASE_0.5.0.md)
+before reusing an older RC archive. The package version is unchanged.
+
 The main additions are soft bodies, cloth self-contact, collider cooking, rods and independent
 strands. **Sleeping and continuous collision detection (CCD) remain opt-in.** Measurements below
 are from an Apple M4 Max using headless Dawn unless otherwise noted. They do not establish

@@ -175,7 +175,7 @@ try {
     const r = current();
     if (r && r.kind !== 'rigid') { remember(); r.pins = []; dots(); }
   };
-  function settings() {
+  function settings(keepBone = false) {
     const r = current();
     kind.value = r?.kind ?? 'off';
     el('enabled').hidden = !r;
@@ -184,7 +184,7 @@ try {
     choices(preset, presets[r.kind]);
     preset.value = r.preset;
     el('brush').hidden = r.kind === 'rigid';
-    bone.value = r.kind === 'rigid' ? r.bone : r.pins[0]?.bone ?? bone.options[0].value;
+    if (!keepBone) bone.value = r.kind === 'rigid' ? r.bone : r.pins[0]?.bone ?? bone.options[0].value;
     const fields = el('params');
     fields.replaceChildren();
     for (const [key, value] of Object.entries(characterMaterial(r))) {
@@ -221,6 +221,11 @@ try {
     const mesh = selected!.name;
     const prev = current();
     const pins = prev && prev.kind !== 'rigid' ? prev.pins : [];
+    if (prev && pins.length && (kind.value === 'off' || kind.value === 'rigid') &&
+        !confirm('Changing this region will discard its painted attachments. Continue?')) {
+      kind.value = prev.kind;
+      return;
+    }
     updateRegion(kind.value === 'rigid' ? { mesh, kind: 'rigid', bone: bone.value, preset: 'metal' } :
       kind.value === 'cloth' ? { mesh, kind: 'cloth', pins, preset: 'canvas' } :
       kind.value === 'soft' ? { mesh, kind: 'soft', pins, preset: 'foam' } : undefined);
@@ -230,7 +235,7 @@ try {
     const r = current()!;
     r.preset = preset.value as CharacterRegion['preset'];
     delete r.material;
-    settings(); dots();
+    settings(true); dots();
   };
   bone.onchange = () => {
     const r = current()!;
