@@ -53,8 +53,35 @@ function origin(el: Element) {
   return { xyz, rpy };
 }
 
-function readLink(el: Element) {
-  inspect(el, ['name'], ['inertial']);
+function readCollision(el: Element) {
+  const node = one(el, 'collision');
+  if (!node) return null;
+  inspect(node, ['name'], ['geometry', 'origin']);
+  const { xyz, rpy } = origin(node);
+  check(rpy.toArray().every(v => v === 0), 'rotated collision frame');
+  const geometry = one(node, 'geometry');
+  check(geometry && geometry.children.length === 1, 'expected one collision shape');
+  inspect(geometry, [], ['box', 'sphere', 'cylinder']);
+  const primitive = geometry.children[0];
+  const center = xyz.toArray();
+  if (primitive.tagName === 'box') {
+    inspect(primitive, ['size']);
+    const size = vector(primitive.getAttribute('size') ?? '').toArray();
+    check(size.every(x => x > 0), 'box dimensions');
+    return { shape: 'box' as const, center, size };
+  }
+  const sphere = primitive.tagName === 'sphere';
+  inspect(primitive, sphere ? ['radius'] : ['radius', 'length']);
+  const radius = scalar(primitive.getAttribute('radius'));
+  check(radius > 0, 'radius');
+  if (sphere) return { shape: 'sphere' as const, center, radius };
+  const length = scalar(primitive.getAttribute('length'));
+  check(length > 0, 'cylinder length');
+  return { shape: 'cylinder' as const, center, radius, length };
+}
+
+function readLink(el: Element, tree: boolean) {
+  inspect(el, ['name'], tree ? ['inertial','collision'] : ['inertial']);
   const link = name(el);
   const inertial = one(el, 'inertial');
   if (!inertial) return { name: link, inertia: null };
@@ -98,48 +125,58 @@ function readJoint(el: Element) {
 
 type Joint = ReturnType<typeof readJoint>;
 
-/** For pre-parsed XML, use a trusted parser with external entities disabled. */
-export function readUrdfChain(doc: Document) {
+function readGraph(doc: Document, tree: boolean) {
   const robot = doc.documentElement;
   check(!doc.doctype && robot?.tagName === 'robot', 'expected robot document without doctype');
   check(robot.children.length <= 129, 'at most 64 joints');
   inspect(robot, ['name','version'], ['link','joint']);
   check((robot.getAttribute('version') ?? '1.0') === '1.0', 'unsupported version');
   const links = new Map<string, ReturnType<typeof readLink>>();
-  const edges = new Map<string, Joint>();
+  const collisions = new Map<string, NonNullable<ReturnType<typeof readCollision>>>();
+  const edges = new Map<string, Joint[]>();
   const children = new Set<string>(), names = new Set<string>();
   for (const el of robot.children) {
     if (el.tagName === 'link') {
-      const link = readLink(el);
+      const link = readLink(el, tree);
+      const shape = tree && readCollision(el);
+      if (shape) collisions.set(link.name, shape);
       check(!links.has(link.name), 'duplicate link');
       links.set(link.name, link);
     } else {
       const joint = readJoint(el);
       check(!names.has(joint.name), 'duplicate joint');
-      check(!edges.has(joint.parent) && !children.has(joint.child), 'branch or multiple parents');
+      check((tree || !edges.has(joint.parent)) && !children.has(joint.child), 'branch or multiple parents');
       names.add(joint.name);
-      edges.set(joint.parent, joint);
+      const siblings = edges.get(joint.parent) ?? [];
+      siblings.push(joint);
+      edges.set(joint.parent, siblings);
       children.add(joint.child);
     }
   }
   const roots = [...links.keys()].filter(k => !children.has(k));
-  check(roots.length === 1 && links.size === edges.size + 1 && edges.size > 0, 'expected one serial chain');
+  check(roots.length === 1 && links.size === names.size + 1 && names.size > 0, 'expected one rooted robot');
   const root = roots[0];
   const joints: Joint[] = [];
-  const movable = new Set<string>(), inputs = new Set<string>();
-  let cursor = root;
-  while (edges.has(cursor)) {
-    const joint = edges.get(cursor)!;
-    check(links.has(joint.child), 'missing child link');
-    if (joint.type === 'revolute') {
-      if (joint.mimic) check(movable.has(joint.mimic.joint), 'expected upstream revolute mimic source');
-      else inputs.add(joint.name);
-      movable.add(joint.name);
+  const inputs = new Set<string>(), tips: string[] = [];
+  const ancestors = new Set<string>();
+  function visit(link: string) {
+    const outgoing = edges.get(link);
+    if (!outgoing) tips.push(link);
+    for (const joint of outgoing ?? []) {
+      check(links.has(joint.child), 'missing child link');
+      if (joint.type === 'revolute') {
+        if (joint.mimic) check(ancestors.has(joint.mimic.joint), 'expected upstream revolute mimic source');
+        else inputs.add(joint.name);
+        ancestors.add(joint.name);
+      }
+      joints.push(joint);
+      visit(joint.child);
+      ancestors.delete(joint.name);
     }
-    joints.push(joint);
-    cursor = joint.child;
   }
-  check(joints.length === edges.size, 'disconnected or cyclic chain');
+  // A unique root and single-parent children rule out any reachable cycle.
+  visit(root);
+  check(joints.length === names.size, 'disconnected or cyclic graph');
 
   // Every independent position is explicit. Effort/velocity are metadata only.
   function forward(positions: ReadonlyMap<string, number>) {
@@ -163,12 +200,26 @@ export function readUrdfChain(doc: Document) {
     return frames;
   }
 
-  return { name: name(robot), root, tip: cursor, links: [links.get(root)!, ...joints.map(j => links.get(j.child)!)],
+  return { name: name(robot), root, tips, collisions, links: [links.get(root)!, ...joints.map(j => links.get(j.child)!)],
     joints: structuredClone(joints), inputs: [...inputs], forward };
 }
 
-/** Browser convenience entry. Reject DTDs before parsing. No referenced assets are fetched by this importer. */
-export function parseUrdfChain(xml: string) {
-  check(xml.length <= 256 * 1024 && !/<!DOCTYPE|<!ENTITY/i.test(xml), 'oversize document or DTD');
-  return readUrdfChain(new DOMParser().parseFromString(xml, 'application/xml'));
+/** For pre-parsed XML use a trusted parser with external entities disabled. */
+export function readUrdfChain(doc: Document) {
+  const { name, root, tips, links, joints, inputs, forward } = readGraph(doc, false);
+  return { name, root, tip: tips[0], links, joints, inputs, forward };
 }
+
+/** Parent-first traversal, one optional link-aligned collision primitive per link. */
+export function readUrdfTree(doc: Document) {
+  return readGraph(doc, true);
+}
+
+function parse(xml: string) {
+  check(xml.length <= 256 * 1024 && !/<!DOCTYPE|<!ENTITY/i.test(xml), 'oversize document or DTD');
+  return new DOMParser().parseFromString(xml, 'application/xml');
+}
+
+/** Browser convenience entries. No referenced assets are fetched by this importer. */
+export function parseUrdfChain(xml: string) { return readUrdfChain(parse(xml)); }
+export function parseUrdfTree(xml: string) { return readUrdfTree(parse(xml)); }

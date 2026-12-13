@@ -2,10 +2,12 @@
 // Fixed base, zero initial joint angles. No XML mesh loading or inferred collisions.
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import type { Body, Joint, Vec3, World } from 'three-avbd';
-import type { readUrdfChain } from './urdf-chain.ts';
+import type { readUrdfChain, readUrdfTree } from './urdf-chain.ts';
 
-type Chain = ReturnType<typeof readUrdfChain>;
+type Tree = ReturnType<typeof readUrdfTree>;
+type Chain = ReturnType<typeof readUrdfChain> | Tree;
 export interface LinkBox {
+  shape?: 'box';
   /** Link-aligned box centred on the COM. Sizes in metres. */
   size: Vec3;
   /** Required without URDF inertia. The fixed base also defaults to the link origin. */
@@ -14,17 +16,36 @@ export interface LinkBox {
   density?: number;
 }
 
+export type LinkProxy = LinkBox | (Pick<LinkBox, 'center' | 'density'> &
+  ({ shape: 'sphere'; radius: number } | { shape: 'cylinder'; radius: number; length: number }));
+
+/** Use the collision tags as supplied. Moving links without inertia need a density.
+ * World stores one body per link, so collision and inertial centres must agree. */
+export function collisionProxies(tree: Tree, density?: number) {
+  const proxies = new Map<string, LinkProxy>();
+  for (const { name, inertia } of tree.links) {
+    const shape = tree.collisions.get(name);
+    check(shape, 'missing collision for ' + name);
+    if (inertia) check(inertia.center.every((x,i) => x === shape.center[i]), 'collision off COM for ' + name);
+    const moving = name !== tree.root && !inertia;
+    if (moving) check(density !== undefined && positive(density), 'expected density for ' + name);
+    proxies.set(name, { ...structuredClone(shape), center: inertia ? undefined : [...shape.center],
+      density: moving ? density : undefined });
+  }
+  return proxies;
+}
+
 function check(ok: unknown, why: string): asserts ok {
   if (!ok) throw new Error('URDF World: ' + why);
 }
 const finite = (n: number) => Number.isFinite(n) && Number.isFinite(Math.fround(n));
 const positive = (n: number) => finite(n) && Math.fround(n) > 0;
 
-/** One box per link. Use the chain as parsed, before editing any of its metadata. */
-export function buildUrdfWorld(world: World, chain: Chain, boxes: ReadonlyMap<string, LinkBox>) {
+/** One COM-centred primitive per link. Cylinders use URDF local Z. Use the chain as parsed, before editing any of its metadata. */
+export function buildUrdfWorld(world: World, chain: Chain, proxies: ReadonlyMap<string, LinkProxy>) {
   check(world.capabilities.hinges && world.capabilities.bodyActivation, 'requires the standard backend');
-  check(boxes.size === chain.links.length, 'expected one box per link');
-  check(world.bodyStats.available >= boxes.size, 'not enough body slots');
+  check(proxies.size === chain.links.length, 'expected one proxy per link');
+  check(world.bodyStats.available >= proxies.size, 'not enough body slots');
   const joints = structuredClone(chain.joints);
   const drives = joints.filter(j => j.type === 'revolute');
   for (const j of drives) {
@@ -35,9 +56,23 @@ export function buildUrdfWorld(world: World, chain: Chain, boxes: ReadonlyMap<st
   }
   const frames = chain.forward(new Map(drives.map(j => [j.name, 0])));
   const centers = new Map<string, Vector3>();
+  // World cylinders are along local Y. This rotation maps body vectors into URDF link coordinates.
+  const cylinderFrame = new Quaternion().setFromAxisAngle(new Vector3(1,0,0), Math.PI/2);
+  const toBody = new Map<string, Quaternion>();
   const plans = chain.links.map(({ name, inertia }) => {
-    const fixed = name === chain.root, box = boxes.get(name);
-    check(box && box.size.length === 3 && box.size.every(positive), 'missing or invalid box for ' + name);
+    const fixed = name === chain.root, box = proxies.get(name);
+    check(box, 'missing proxy for ' + name);
+    const cylinder = box.shape === 'cylinder';
+    if (cylinder || box.shape === 'sphere') {
+      check(positive(box.radius) && finite(2*box.radius), 'invalid radius for ' + name);
+      if (cylinder) {
+        check(positive(box.length/2) && finite(box.length), 'invalid cylinder length for ' + name);
+        check(world.capabilities.hullCollisions === 'native', 'cylinders require native hulls');
+      }
+    } else {
+      check((box.shape === undefined || box.shape === 'box') && box.size?.length === 3 && box.size.every(positive),
+        'invalid box for ' + name);
+    }
     check(!inertia || box.center === undefined, 'inertial origin already defines the COM for ' + name);
     if (fixed || inertia) check(box.density === undefined, 'redundant density for ' + name);
     else check(box.density !== undefined && positive(box.density), 'missing or invalid density for ' + name);
@@ -49,9 +84,16 @@ export function buildUrdfWorld(world: World, chain: Chain, boxes: ReadonlyMap<st
     const frame = frames.get(name)!;
     const position = center.clone().applyMatrix4(frame).toArray();
     check(position.every(finite), 'position overflow for ' + name);
-    const rotation = new Quaternion().setFromRotationMatrix(frame).normalize().toArray();
+    const bodyFrame = cylinder ? cylinderFrame : new Quaternion();
+    toBody.set(name, bodyFrame.clone().invert());
+    const rotation = new Quaternion().setFromRotationMatrix(frame).multiply(bodyFrame).normalize().toArray();
     const massProperties = !fixed && inertia ? { mass: inertia.mass, moments: [...inertia.diagonal] as Vec3 } : undefined;
-    return { name, options: { fixed, size: box.size, position, rotation, density: box.density, massProperties } };
+    if (massProperties && cylinder) {
+      const [x,y,z] = massProperties.moments;
+      massProperties.moments = [x,z,y];
+    }
+    const options = { fixed, position, rotation, density: box.density, massProperties };
+    return { name, box, options };
   });
 
   const bodies = new Map<string, Body>(), constraints = new Map<string, Joint>();
@@ -59,21 +101,23 @@ export function buildUrdfWorld(world: World, chain: Chain, boxes: ReadonlyMap<st
     if (!world.isDestroyed) for (const body of bodies.values()) body.remove();
   }
   try {
-    for (const { name, options } of plans) {
-      const body = world.addBox(options);
+    for (const { name, box, options } of plans) {
+      const body = box.shape === 'cylinder' ? world.addCylinder({ ...options, radius: box.radius, halfHeight: box.length/2 })
+        : box.shape === 'sphere' ? world.addSphere({ ...options, radius: box.radius })
+        : world.addBox({ ...options, size: box.size });
       check(body, 'could not create ' + name);
       bodies.set(name, body);
     }
     for (const j of joints) {
       // The child origin is the pivot. Body-local anchors are measured from each COM.
-      const anchorA = new Vector3(...j.xyz).sub(centers.get(j.parent)!).toArray();
-      const anchorB = centers.get(j.child)!.clone().negate().toArray();
+      const anchorA = new Vector3(...j.xyz).sub(centers.get(j.parent)!).applyQuaternion(toBody.get(j.parent)!).toArray();
+      const anchorB = centers.get(j.child)!.clone().negate().applyQuaternion(toBody.get(j.child)!).toArray();
       check(anchorA.every(finite), 'anchor overflow for ' + j.name);
       const a = bodies.get(j.parent)!, b = bodies.get(j.child)!;
       if (j.type === 'fixed') {
         constraints.set(j.name, world.addJoint(a,b,{ type: 'fixed', rest: 'current', anchorA, anchorB }));
       } else {
-        const axisA = new Vector3(...j.axis).applyEuler(new Euler(...j.rpy, 'ZYX')).toArray();
+        const axisA = new Vector3(...j.axis).applyEuler(new Euler(...j.rpy, 'ZYX')).applyQuaternion(toBody.get(j.parent)!).toArray();
         constraints.set(j.name, world.addJoint(a,b,{ type: 'hinge', anchorA, anchorB, axisA, rest: 'current',
           limits: [j.lower,j.upper], motor: { type: 'position', targetAngle: 0, maxTorque: j.effort } }));
       }
@@ -108,7 +152,7 @@ export function buildUrdfWorld(world: World, chain: Chain, boxes: ReadonlyMap<st
     linkFrame(name: string) {
       const body = bodies.get(name);
       check(body?.alive && !world.isDestroyed, 'missing link ' + name);
-      return new Matrix4().makeRotationFromQuaternion(new Quaternion(...body.rotation))
+      return new Matrix4().makeRotationFromQuaternion(new Quaternion(...body.rotation).multiply(toBody.get(name)!))
         .setPosition(...body.position).multiply(new Matrix4().makeTranslation(...centers.get(name)!.clone().negate().toArray()));
     },
   };
