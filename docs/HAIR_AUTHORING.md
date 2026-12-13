@@ -170,3 +170,17 @@ first use and after stepping. It submits one compute pass. The GPU uses 48 bytes
 per vertex per influence plus 16 bytes per output vertex, excluding geometry and
 guide buffers. Removing strands also disposes attached deformers. Rebuild bindings
 when the guide order, topology or rest pose changes.
+
+## Layered quiff example
+
+Open [Quiff](../examples/hair.html?groom=quiff) or choose Quiff in the hair
+viewer. Try Shake, Nod and Ambient wind. Choose another cut for brush tools.
+
+[Authored sections](../examples/hair-quiff.ts) keep the two sides of the part
+in separate groups, so ribbons never interpolate across it. The 864 guides
+use 17 samples each. For a Blender groom, preserve section membership and
+order neighbouring roots within each section before generating followers.
+The [viewer adapter](../examples/hair-quiff-run.ts) drives 3,317 ribbons and
+20,000 fine fibres from the same guides. Only guides simulate contacts.
+Followers can intersect the scalp or one another. The example uses generated
+curves and does not require Blender.
