@@ -18,3 +18,5 @@ export { cookConvexVolume } from '../cook/soft-volume.ts';
 export { addPhysicsMesh, preparePhysicsMesh, readPhysicsMesh } from '../cook/physics-mesh.ts';
 export type { PhysicsMesh, PhysicsMeshRecipe, PhysicsMeshOptions, PreparedPhysicsMesh } from '../cook/physics-mesh.ts';
 export { cookPhysicsGLB } from '../cook/glb.ts';
+export { cookCharacter, cookCharacterGLB, addCharacterPhysics } from '../cook/character.ts';
+export type { CharacterAsset, CharacterRecipe, CharacterRegion, CharacterPhysics } from '../cook/character.ts';

@@ -730,3 +730,74 @@ to coarse geometry past 6 m and returns inside 5 m. Only drawing changes.
 
 See [mesh physics authoring](API.md#mesh-physics-authoring-ste-3790-2026-12-12)
 for the separate character, volume and cloth APIs.
+
+## Character physics from a recipe
+
+Use a rig with a named skinned body and separate plain simulation meshes.
+For example, put a badge, a cape and a convex shoulder pad alongside the
+body. Apply scale in your authoring tool, use metres and give every bone a
+unique name. Export an uncompressed GLB. Keep a copy of your recipe in source
+control. Use the names Three.js sees and pick attachment vertices on the
+exported geometry. These sample numbers assume four vertices on the cape's
+top edge and one on the pad near the shoulder.
+
+```json
+{
+  "skin": "Body",
+  "inset": 0.85,
+  "regions": [
+    { "mesh": "Badge", "kind": "rigid", "bone": "Chest", "preset": "metal" },
+    { "mesh": "Cape", "kind": "cloth", "preset": "silk",
+      "pins": [{ "bone": "Chest", "vertices": [0, 1, 2, 3] }] },
+    { "mesh": "Pad", "kind": "soft", "preset": "foam",
+      "pins": [{ "bone": "Chest", "vertices": [0] }] }
+  ]
+}
+```
+
+Choose leather or metal for rigid accessories, silk or canvas for cloth, foam
+or rubber for soft cages. These are starting values. Inspect proxy fit and
+the skipped bone list. Reduce inset to shrink fitted radii. Split pins into
+multiple groups for a cape spanning the left and right shoulders.
+
+```sh
+three-avbd-cook rig.glb --character recipe.json --out rig.physics.json
+```
+
+For an in-memory build, use `cookCharacter(root, recipe)` from `three-avbd/cook`.
+At runtime load the GLB as usual. Reserve `maxTargets` for all skeleton bones,
+`maxBodies` for collision proxies and rigid pieces, and `maxParticles` for
+cloth and cage particles. Use adaptive storage and set
+`particlePairMarginFraction` for tet contact, for example 0.1.
+
+```ts
+import { ClothMesh, TetMesh } from 'three-avbd'
+import { addCharacterPhysics } from 'three-avbd/cook'
+
+const response = await fetch('/rig.physics.json')
+if (!response.ok) throw new Error('Missing character physics')
+const actor = addCharacterPhysics(world, root, await response.json())
+const cape = new ClothMesh(world, actor.cloth.get('Cape')!)
+const pad = new TetMesh(world, actor.soft.get('Pad')!)
+scene.add(cape, pad) // identity transforms, outside the animated hierarchy
+root.getObjectByName('Cape')!.visible = false
+root.getObjectByName('Pad')!.visible = false
+
+function animate(seconds: number) {
+  mixer.update(seconds)
+  root.updateMatrixWorld(true)
+  actor.update()
+  world.update(seconds) // once after all actors have updated
+  renderer.render(scene, camera)
+}
+```
+
+The two draws above use GPU positions. Parent the visible badge to its bone in
+the art file so it follows animation without readback. Otherwise call its
+`actor.rigid.get('Badge')!.sync()` after a shared `await world.read()`.
+Start in the authored pose so pins capture the intended offsets. Animation
+drives the collision bodies. Test with your own motions and inspect the
+contacts around joints. The adapter never changes source visibility or owns
+your renderer. On despawn remove the two draws, dispose their owned geometry
+and materials, and call `actor.remove()` before destroying the World. Restore
+the original meshes' visibility if you reuse the model.

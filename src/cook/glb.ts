@@ -7,7 +7,7 @@ export const modes = ['box', 'sphere', 'capsule', 'hull', 'static', 'cloth', 'so
 export type Mode = typeof modes[number];
 export const maxBytes = 16 * 1024 * 1024;
 
-export async function readGeometryGLB(bytes: ArrayBuffer) {
+export async function readGeometryGLB(bytes: ArrayBuffer, character = false) {
   const data = new DataView(bytes);
   const word = (i: number) => data.getUint32(i, true);
   if (bytes.byteLength > maxBytes || bytes.byteLength < 28 || word(0) !== 0x46546c67 || word(4) !== 2 ||
@@ -15,8 +15,8 @@ export async function readGeometryGLB(bytes: ArrayBuffer) {
   const end = 20 + word(12);
   if (end + 8 > bytes.byteLength || word(end + 4) !== 0x004e4942 || end + 8 + word(end) !== bytes.byteLength) throw new Error('Expected one embedded binary buffer');
   const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 20, word(12))));
-  if (doc.buffers?.length !== 1 || doc.buffers[0].uri !== undefined || doc.extensionsRequired?.length || doc.skins?.length ||
-      doc.nodes.length > 512 || doc.meshes.length > 64) throw new Error('Use an uncompressed, unskinned GLB with at most 64 meshes');
+  if (doc.buffers?.length !== 1 || doc.buffers[0].uri !== undefined || doc.extensionsRequired?.length || (!character && doc.skins?.length) ||
+      doc.nodes.length > 512 || doc.meshes.length > 64) throw new Error(character ? 'Use an uncompressed GLB with at most 64 meshes' : 'Use an uncompressed, unskinned GLB with at most 64 meshes');
   // Refuse sparse and compressed resources before a loader can allocate expanded data.
   let count = 0;
   for (const a of doc.accessors) {
@@ -25,7 +25,10 @@ export async function readGeometryGLB(bytes: ArrayBuffer) {
   for (const view of doc.bufferViews) if (view.extensions || view.buffer !== 0) throw new Error('Expected plain buffer views');
   for (const mesh of doc.meshes) for (const part of mesh.primitives) {
     if ((part.mode ?? 4) !== 4 || part.targets || part.extensions || doc.accessors[part.attributes.POSITION]?.type !== 'VEC3') throw new Error('Only plain triangle meshes are supported');
-    part.attributes = { POSITION: part.attributes.POSITION };
+    const { POSITION, JOINTS_0, WEIGHTS_0 } = part.attributes;
+    if (character && (part.attributes.JOINTS_1 !== undefined || part.attributes.WEIGHTS_1 !== undefined))
+      throw new Error('At most four skin influences per vertex');
+    part.attributes = character ? { POSITION, JOINTS_0, WEIGHTS_0 } : { POSITION };
     delete part.material;
     delete part.extras;
   }
@@ -34,7 +37,9 @@ export async function readGeometryGLB(bytes: ArrayBuffer) {
   let draws = 0;
   function visit(index: number, depth: number) {
     const node = doc.nodes[index];
-    if (!Number.isInteger(index) || !node || seen.has(index) || depth > 64 || node.extensions || node.skin != null) throw new Error('Invalid or unsupported scene tree');
+    if (!Number.isInteger(index) || !node || seen.has(index) || depth > 64 || node.extensions || (!character && node.skin != null)) throw new Error('Invalid or unsupported scene tree');
+    if (character && node.skin != null && (!Number.isInteger(node.skin) || !doc.skins?.[node.skin] || node.mesh == null))
+      throw new Error('Invalid skin reference');
     seen.add(index);
     delete node.camera;
     // Blender custom properties on the mesh object. Keep only the supported enum.
@@ -48,9 +53,15 @@ export async function readGeometryGLB(bytes: ArrayBuffer) {
   const scene = doc.scenes[doc.scene ?? 0];
   for (const id of scene.nodes) visit(id, 0);
   if (!draws || draws > 32) throw new Error('Choose a scene with 1–32 triangle parts');
+  if (character) for (const skin of doc.skins ?? []) {
+    if (!Array.isArray(skin.joints) || !skin.joints.length || skin.joints.length > 512 ||
+        new Set(skin.joints).size !== skin.joints.length || skin.joints.some((id: number) => !seen.has(id)) ||
+        (skin.inverseBindMatrices !== undefined && (doc.accessors[skin.inverseBindMatrices]?.type !== 'MAT4' ||
+          doc.accessors[skin.inverseBindMatrices].count !== skin.joints.length))) throw new Error('Invalid skin');
+  }
   const json = new TextEncoder().encode(JSON.stringify({
     asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: scene.nodes }], nodes: doc.nodes, meshes: doc.meshes,
-    buffers: doc.buffers, bufferViews: doc.bufferViews, accessors: doc.accessors,
+    skins: character ? doc.skins : undefined, buffers: doc.buffers, bufferViews: doc.bufferViews, accessors: doc.accessors,
   }));
   const padded = Math.ceil(json.length / 4) * 4;
   const clean = new Uint8Array(20 + padded + bytes.byteLength - end);
@@ -81,7 +92,7 @@ export async function readGeometryGLB(bytes: ArrayBuffer) {
           index.array.some((i: number) => !Number.isSafeInteger(i) || i < 0 || i >= p.count))) throw new Error('Invalid triangle index');
       meshes.push(node);
     });
-    return { meshes, dispose, parser: asset.parser };
+    return { root: asset.scene, meshes, dispose, parser: asset.parser };
   } catch (e) {
     dispose();
     throw e;

@@ -7759,3 +7759,54 @@ No morphs, external buffers, sparse data or required extensions. Materials and
 textures are discarded before loading. The lab alone normalizes the assembly.
 The tool emits the existing one-part sidecar. The hash checks source freshness,
 so use trusted build outputs. See the [game loop](USER_GUIDE.md#physics-for-a-loaded-mesh).
+
+### Named character regions (STE-3790, 2026-12-12, current source)
+
+```mermaid
+flowchart LR
+  GLB[Embedded GLB and recipe] --> CLI[three-avbd-cook --character]
+  CLI --> Cook[cookCharacter]
+  Root[Three.js rig] --> Cook
+  Cook --> Asset[CharacterAsset v1]
+  Asset --> Add[addCharacterPhysics]
+  Root --> Add
+  Add --> Bind[SkeletonBinding]
+  Bind --> Targets[Bone targets]
+  Targets --> Proxies[Fitted capsules and spheres]
+  Targets --> Drive[Driven rigid boxes]
+  Targets --> Pins[Particle pins]
+  Pins --> Cloth[Cloth]
+  Pins --> Soft[TetElements]
+  Cloth --> Draw[ClothMesh and TetMesh]
+  Soft --> Draw
+```
+
+[Character adapter](../src/cook/character.ts) in `three-avbd/cook`.
+[Example and ownership](USER_GUIDE.md#character-physics-from-a-recipe).
+The recipe selects one attached skin and separately named mesh nodes. Authoring pins
+use zero-based position attribute indices. Cooking maps them to welded particle
+indices in the output. Within one group duplicate seam vertices collapse. Across
+groups a second claim on the same particle is an error. Cloth welds exactly
+coincident vertices. The soft cage reuses the volume cook's weld map. Cages must be
+clean, closed and convex with at most 512 triangles. The soft particle radius is
+0.015 m. Cloth and tet constraints are created in world coordinates at spawn.
+Density is kg/m² for fabric and kg/m³ for solids. All presets are illustrative.
+
+The [GLB adapter](../src/cook/glb.ts) accepts an embedded skin in character mode only.
+It retains joint indices, weights and inverse binds, with four influences per
+vertex and at most 512 joints. Other geometry reader limits still apply.
+The file stores fitted primitives, skipped bone indices, resolved materials,
+attachment indices, rigid sidecars and tet arrays. Keep the recipe alongside
+the asset. Treat generated data as trusted build input. The source checks cover
+positions, topology, skin influences, bone order and names, inverse binds and
+bind matrix. They do not authenticate the file or lock the spawn pose.
+Character addition hashes geometry per instance. It avoids refitting proxies
+and rebuilding tet connectivity. Cloth topology is still built at spawn.
+
+The binding owns a target per bone and a body per proxy. Each rigid attachment
+adds a driven fixed box. No inertia is fed back into animation. Use the existing
+`cookRagdoll` recipe separately for dynamic articulation. This path assumes a
+constant unit world scale and a complete rig under one root. It does not split
+a single skinned surface, repair intersections, infer pin groups or blend poses.
+If region creation fails the adapter releases its own sets, bodies and binding
+in reverse order. Existing World capacity and topology restrictions apply.

@@ -66,6 +66,7 @@ export function sourceArrays(source: CookSource, what = 'cookCollider'): { posit
 
 /** A welded mesh: one vertex a position, its triangles (none degenerate), and what the weld found. */
 export interface WeldedMesh {
+  remap: Uint32Array;
   positions: Float64Array;
   indices: Uint32Array;
   /** Vertices and triangles given. */
@@ -141,7 +142,7 @@ export function weldMesh(positions: Float64Array, indices: Uint32Array | null, t
     if (!(Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) > 0)) { degenerate++; continue; }
     tris.push(a, b, c);
   }
-  return { positions: Float64Array.from(kept), indices: Uint32Array.from(tris), sourceVertices: count, sourceTriangles: corners / 3, degenerateTriangles: degenerate, min, max, diagonal, tolerance: tol };
+  return { remap, positions: Float64Array.from(kept), indices: Uint32Array.from(tris), sourceVertices: count, sourceTriangles: corners / 3, degenerateTriangles: degenerate, min, max, diagonal, tolerance: tol };
 }
 
 export interface MeshTopology {
