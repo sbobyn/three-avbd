@@ -9,9 +9,12 @@ a { color: var(--avbd-dark-link); }
 :focus-visible { outline: 2px solid var(--avbd-dark-focus); outline-offset: 2px; }
 button { font: inherit; min-height: 28px; padding: 3px 12px; cursor: pointer; }
 /* Never wider or taller than the window; a long note scrolls inside the card */
-.note { position: fixed; top: 12px; left: 12px; max-width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
+.note { box-sizing: border-box; position: fixed; top: 12px; left: 12px; max-width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
   overflow: auto; padding: 12px 14px; border-radius: 8px;
   background: rgb(16 18 22 / .82); border: 1px solid rgb(255 255 255 / .12); backdrop-filter: blur(6px); }
+@media (max-width: 600px) {
+  .note { max-height: 36vh; max-height: 36dvh; }
+}
 .note h1 { margin: 0 0 6px; font-size: 16px; }
 .note p, .note ul { margin: 6px 0; }
 .note ul { padding-left: 18px; }
