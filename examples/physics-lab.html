@@ -14,6 +14,12 @@
     .note input { max-width:100% }
     #parts { max-height:25vh; overflow:auto }
     #parts label { display:flex; align-items:center; gap:6px; justify-content:space-between; margin:6px 0; overflow-wrap:anywhere }
+    #grip fieldset { border:0; padding:0; margin:12px 0 }
+    #grip legend { font-weight:600; margin-bottom:4px }
+    #grip label { display:block; padding:5px 0; cursor:pointer }
+    #grip input { accent-color:#ffd49e }
+    #samples { display:grid; grid-template-columns:1fr auto; gap:5px; font-variant-numeric:tabular-nums }
+    #samples dd { color:#77e0d4; text-align:right; margin:0 }
     #status { margin-top:12px }
     @media(max-width:680px){.note { top:auto; bottom:8px; max-height:40dvh; width:calc(100vw - 24px) }}
   </style>
@@ -21,10 +27,27 @@
 <body>
   <aside class="note">
     <a href="./">Demo gallery</a> &nbsp; / &nbsp; <a id="switch" href="?mode=mesh">Try your own mesh</a>
+    <a id="grip-link" href="?mode=grip">Try the friction grip</a>
     <h1 id="title">Towel fold</h1>
     <section id="fold">
       <p>Two kinematic arms lift the front edge. Six temporary pins hold the grips and rear corners, then release together. The arms are visual guides. They don’t squeeze the fabric.</p>
       <label><input id="wire" type="checkbox"> Show simulation triangles</label>
+    </section>
+    <section id="grip" hidden>
+      <p>Lift a hanging swatch 18 cm using friction alone. Watch the teal cloth as the pads open. With no floor, it falls out of view.</p>
+      <fieldset id="conditions" disabled>
+        <legend>Choose a trial · resets the swatch</legend>
+        <label><input type="radio" name="trial" value="grip" checked> Grip · 16 mm gap</label>
+        <label><input type="radio" name="trial" value="open"> Open pads · 28 mm gap</label>
+        <label><input type="radio" name="trial" value="frictionless"> No friction · 16 mm gap</label>
+      </fieldset>
+      <dl id="samples">
+        <dt>Lift · 0.70 s</dt><dd id="lift">—</dd>
+        <dt>Before release · 1.25 s</dt><dd id="hold">—</dd>
+        <dt>Drop after release · 2 s</dt><dd id="drop">—</dd>
+      </dl>
+      <p>Mean vertex height relative to the start, then distance fallen since release. Negative lift means the swatch fell.</p>
+      <details><summary>Experiment limits</summary><p>120 Hz · no pins. The swatch starts between the pads. Each pad squeezes the 10 mm particle radius by 2 mm when closed. The surface shows particle centres. The same grip failed at 60 Hz. This does not test pickup from a table.</p></details>
     </section>
     <section id="mesh" hidden>
       <p>Choose how each part moves, then drop the assembly. Parts move independently. Overlapping shapes may push apart.</p>

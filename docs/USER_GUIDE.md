@@ -719,6 +719,15 @@ parts before export. The lab never uploads the file.
   values default to box. This interchange has been checked with synthetic GLBs.
   A Blender round trip is still pending. The properties are example-local.
 
+In [Friction grip](http://localhost:5317/examples/physics-lab.html?mode=grip),
+press **Run trial**. Two pads squeeze a pre-positioned swatch and lift it
+18 cm without pins. Compare **Open pads** and **No friction**. Selecting a
+trial resets the simulation. The first two readings show how far the mean
+vertex height moved from the start. The last shows how far it fell after
+release. There is no floor. This experiment uses 120 Hz and 2 mm of squeeze
+per side. It failed to hold at 60 Hz on the test device. See the
+[measurements](FINDINGS.md#2026-12-13--lifting-cloth-with-friction-ste-3790).
+
 In [Towel fold](http://localhost:5317/examples/physics-lab.html), press **Fold towel**.
 The arms follow a prescribed path with two-link inverse kinematics. Four particles
 follow the grippers and two are clamped at the far edge. All release after three
