@@ -20,6 +20,10 @@ The experimental [groom pipeline](docs/HAIR_AUTHORING.md) adds offline guide
 cooking, tapered cards and hair mesh binding to the cook entry. The December 12
 archives predate these additions.
 
+The experimental groom path also includes seeded interpolated ribbons,
+GPU mesh deformation and a Blender export panel. The physics lab adds
+motorized cloth pickup. Serial URDF dynamics are an example-level adapter.
+
 ### Changed (defaults)
 
 - **GPU dispatch** (#461, #462, #465, STE-3690). `World` now defaults to direct primal and dual

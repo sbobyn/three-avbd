@@ -2,6 +2,27 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-13 — Hair skinning and motorized cloth
+
+M4 Max Metal via Dawn, 59739a6a plus these changes. Numerical tests only.
+
+- [GPU deformation](../tests-gpu/hair-deformation.gpu.test.ts) after 30 moving-root
+  steps agreed with CPU positions to within 5 nm for two guides driving tangent
+  cards and orientation-aware followers. The renderer bridge used a fake backend
+  with real compute buffers. No raster or speed result follows.
+- [Arm pickup](../tests-gpu/arm-cloth.gpu.test.ts) uses 77 unpinned points at 120 Hz.
+  Mean centre height reached 178 mm before release and 19 mm after. Open and
+  frictionless controls stayed below 12 mm before release. Initial 35-iteration
+  trials exceeded the 4 mm screens, reaching 6.07 mm table undershoot and
+  4.42 mm jaw overlap. Combining 45 iterations, 30 mm contact distance, particle
+  CCD and a slower 0.024 rad closure passed, with at most 2.88 mm sampled jaw
+  overlap across trials. Individual effects remain unknown.
+- [Dynamic URDF arm](../tests-gpu/urdf-world.gpu.test.ts) reached three targets
+  under gravity. Worst sampled late tip error across all holds was 0.057 mm
+  or less. This uses structured input, without a browser XML parser.
+- [Relative storage](audits/relative-storage.md) passed six replay cases after
+  splitting arithmetic across dispatches. The production solver is unchanged.
+
 ## 2026-12-13 — Guide rigging, pickup and pad readout
 
 Focused numerical checks on a2aa38e6 plus the new examples and cook changes,
