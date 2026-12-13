@@ -18,6 +18,7 @@ import { clamp, dot, float, length, max, mix, select, smoothstep, uniform, vec3 
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { buildQuiff, type QuiffRun } from './hair-quiff-run.ts';
 import { recommendedLimits } from '../src/lib/index.ts';
 import { StepPacer } from './hair-eval-pacing.ts';
 import { buildHairRun, type HairRun, type HairStage } from './hair-arms.ts';
@@ -215,8 +216,10 @@ try {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x15181d);
   const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.02, 50);
-  const startTied = tied(parseSettings(location.search).style);
-  if (startTied) camera.position.set(-.84,1.64,.34);
+  let quiff = new URLSearchParams(location.search).get('groom') === 'quiff';
+  const startTied = !quiff && tied(parseSettings(location.search).style);
+  if (quiff) camera.position.set(-.33,1.68,.59);
+  else if (startTied) camera.position.set(-.84,1.64,.34);
   else camera.position.set(-.46,1.62,.83);
   scene.add(new THREE.HemisphereLight(0xe8eeff, 0x3a3228, 1.4));
   const sun = new THREE.DirectionalLight(0xffffff, 2);
@@ -356,7 +359,7 @@ try {
   canvas.addEventListener('pointerleave', tools.hide, { signal });
   window.addEventListener('blur', releaseGrab, { signal });
   controls = startup.own(new OrbitControls(camera, canvas), (c) => c.dispose());
-  controls.target.set(0, 1.50, startTied ? -.052 : 0);
+  controls.target.set(0, quiff ? 1.59 : 1.50, startTied ? -.052 : 0);
   controls.update();
   const frame = () => {
     const { w, h, left, top, zoom } = hairFrame(innerWidth, innerHeight, card.getBoundingClientRect(), !panel.hidden);
@@ -391,6 +394,13 @@ try {
 
   // ---- the run: one method's simulation and its hair ----
   let settings: Settings = parseSettings(location.search);
+  if (quiff) settings = { ...settings, method: 'S', style: 'swept' };
+  let layer: QuiffRun | undefined;
+  const url = () => {
+    const params = new URLSearchParams(formatSettings(settings));
+    if (quiff) params.set('groom','quiff');
+    return location.pathname + (params.size ? '?' + params : '');
+  };
   let paused = false;
   let generation = 0;
   /** The run on show, released before the renderer at shutdown. */
@@ -398,6 +408,7 @@ try {
   const holder = startup.own({ run: null as HairRun | null, look: null as HairLook | null, note: '' }, (h) => teardown(h));
   function teardown(h: { run: HairRun | null; look: HairLook | null }) {
     releaseGrab();
+    if (layer) { scene.remove(layer.layer); layer = undefined; }
     if (crownMesh) { scene.remove(crownMesh.group); crownMesh.dispose(); crownMesh = undefined; }
     const { look, run } = h;
     h.run = null;
@@ -425,7 +436,7 @@ try {
     steps = 0;
     costs.physicsMs = costs.drawMs = costs.encodeMs = null;
     costs.encode = costs.encodes = 0;
-    const label = `Building ${STYLES[settings.style].label.toLowerCase()} hair, ${fmt(settings.guides)} guides (${METHOD_LABEL[settings.method]})`;
+    const label = quiff ? 'Building layered quiff' : `Building ${STYLES[settings.style].label.toLowerCase()} hair, ${fmt(settings.guides)} guides (${METHOD_LABEL[settings.method]})`;
     const started = performance.now();
     const stage = async (name: HairStage, detail = '') => {
       if (startup.stopped) throw new Error('Hair viewer stopped');
@@ -433,10 +444,15 @@ try {
       await nextPaint();
       if (startup.stopped) throw new Error('Hair viewer stopped');
     };
-    const run = await buildHairRun(renderer, { method: settings.method, style: settings.style, guides: settings.guides }, stage);
+    const run = quiff ? await buildQuiff(renderer) : await buildHairRun(renderer, { method: settings.method, style: settings.style, guides: settings.guides }, stage);
     if (startup.stopped) { run.destroy(); return; }
     // Own resources as soon as each one exists, including when look setup fails.
     holder.run = run;
+    if ('layer' in run) {
+      layer = run as QuiffRun;
+      layer.colour(colour.value);
+      scene.add(layer.layer);
+    }
     const style = settings.style;
     const waves = style === 'waves', swept = style === 'swept';
     if (tied(style)) {
@@ -496,7 +512,7 @@ try {
   // ---- controls ----
   for (const [key, preset] of Object.entries(HAIR_COLOURS)) colour.add(new Option(preset.label, key));
   colour.value = 'brown';
-  colour.addEventListener('change', () => { lookShared.look.hair.load(colour.value); crownMesh?.colour(colour.value); });
+  colour.addEventListener('change', () => { lookShared.look.hair.load(colour.value); crownMesh?.colour(colour.value); layer?.colour(colour.value); });
   cage.checked = false;
   cage.addEventListener('change', () => holder.look?.setCage(cage.checked));
   const styleButtons = CUTS.map((style) => {
@@ -504,16 +520,28 @@ try {
     b.type = 'button';
     b.textContent = STYLES[style].label;
     b.addEventListener('click', () => {
-      if (tied(style) !== tied(settings.style)) {
+      if (quiff || tied(style) !== tied(settings.style)) {
         camera.position.set(...(tied(style) ? [-.84,1.64,.34] : [-.46,1.62,.83]) as V3);
         controls!.target.set(0,1.50,tied(style) ? -.052 : 0);
         controls!.update();
       }
+      quiff = false;
       request({ style });
     });
     stylesRow.append(b);
     return [style, b] as const;
   });
+  const hero = document.createElement('button');
+  hero.type = 'button';
+  hero.textContent = 'Quiff';
+  hero.addEventListener('click', () => {
+    quiff = true;
+    camera.position.set(-.33,1.68,.59);
+    controls!.target.set(0,1.59,0);
+    controls!.update();
+    request({ style: 'swept', method: 'S' });
+  });
+  stylesRow.append(hero);
   const methodButtons = (['S', 'A'] as Method[]).map((method) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -523,30 +551,38 @@ try {
     return [method, b] as const;
   });
   for (const g of GUIDE_CHOICES) guidesSelect.add(new Option(fmt(g), String(g)));
+  const fixedGuides = new Option('864 · authored','864');
+  fixedGuides.disabled = true;
   guidesSelect.addEventListener('change', () => request({ guides: Number(guidesSelect.value) }));
   const showWind = () => { windText.value = settings.wind > 0 ? `${Math.round(settings.wind * 100)}%, gusting` : 'off'; };
   windInput.addEventListener('input', () => {
     settings = { ...settings, wind: Number(windInput.value) / 100 };
     if (wanted) wanted = { ...wanted, wind: settings.wind };
     showWind();
-    history.replaceState(null, '', `${location.pathname}${formatSettings(settings)}`);
+    history.replaceState(null, '', url());
   });
   const reflect = () => {
-    tools.setEnabled(settings.method === 'S');
-    for (const [style, b] of styleButtons) b.setAttribute('aria-pressed', String(style === settings.style));
+    tools.setEnabled(!quiff && settings.method === 'S');
+    hero.setAttribute('aria-pressed',String(quiff));
+    guidesSelect.disabled = quiff;
+    for (const [, b] of methodButtons) b.disabled = quiff;
+    if (quiff) document.getElementById('hair-tool-help')!.textContent = 'Drag to turn the head. Quiff uses a fixed set of 864 guides. Choose another cut for brush tools.';
+    for (const [style, b] of styleButtons) b.setAttribute('aria-pressed', String(!quiff && style === settings.style));
     for (const [method, b] of methodButtons) b.setAttribute('aria-pressed', String(method === settings.method));
-    guidesSelect.value = String(settings.guides);
+    if (quiff) guidesSelect.add(fixedGuides); else fixedGuides.remove();
+    guidesSelect.value = quiff ? '864' : String(settings.guides);
     for (const option of guidesSelect.options) {
+      if (option === fixedGuides) continue;
       const over = settings.method === 'A' && Number(option.value) > A_MAX_GUIDES;
       option.disabled = over;
       option.textContent = `${fmt(Number(option.value))}${over ? ' (strand kernel only)' : ''}`;
     }
     windInput.value = String(Math.round(settings.wind * 100));
     showWind();
-    caption.textContent = settings.method === 'S'
+    caption.textContent = quiff ? 'Layered quiff · World.addStrands and GPU-interpolated ribbons. The ribbons share the guides with the fine fibres. No brush or mutual strand collision.' : settings.method === 'S'
       ? `Strand kernel: ${STRAND_STEPS.substeps} substeps × ${STRAND_STEPS.iterations} iterations per 1/120 s step. Nearby guides repel gently. One-way collisions with the head, neck, shoulders and torso. Runs the World.addStrands kernel directly.`
       : `Library rods: World particles with hard stretch rows and rod elements, one 1/120 s step of ${WORLD_ITERATIONS} iterations. At this step the hair holds its shape stiffly and stretches several percent (docs/RODS_DESIGN.md §8.12); its World holds about 100 MB a 1,000 guides, so it stops at ${fmt(A_MAX_GUIDES)}.`;
-    history.replaceState(null, '', `${location.pathname}${formatSettings(settings)}`);
+    history.replaceState(null, '', url());
   };
   const setPaused = (on: boolean) => {
     paused = on;
@@ -588,7 +624,7 @@ try {
   addEventListener('keydown', onKey);
   startup.own(onKey, (callback) => removeEventListener('keydown', callback));
   reflect();
-  const inputs = [...takeButtons, guidesSelect, windInput, shakeButton, nodButton, resetButton, pauseButton, front, crown, back, colour, cage,
+  const inputs = [hero, ...takeButtons, guidesSelect, windInput, shakeButton, nodButton, resetButton, pauseButton, front, crown, back, colour, cage,
     ...styleButtons.map(([, b]) => b), ...methodButtons.map(([, b]) => b)];
   for (const el of inputs) el.disabled = false;
   startup.own(inputs, buttons => {
@@ -633,6 +669,7 @@ try {
           push.set(pose);
           bust.update(pose);
           crownMesh?.update(pose);
+          layer?.update();
           pacer.submitted();
           const gen = generation;
           r.queue.onSubmittedWorkDone().then(() => { if (gen === generation) pacer.landed(); }, () => undefined);
@@ -649,11 +686,11 @@ try {
         costs.encode = costs.encodes = 0;
       }
       const preset = STYLES[settings.style];
-      const physics = !r.timestamped ? 'physics GPU – (no timestamp-query)' : `physics ${costs.physicsMs === null ? '–' : costs.physicsMs.toFixed(2)} ms GPU a step`;
+      const physics = layer ? 'physics GPU – (untimed)' : !r.timestamped ? 'physics GPU – (no timestamp-query)' : `physics ${costs.physicsMs === null ? '–' : costs.physicsMs.toFixed(2)} ms GPU a step`;
       const draw = !drawTimed ? 'drawing GPU – (no timestamp-query)' : `drawing ${costs.drawMs === null ? '–' : costs.drawMs.toFixed(2)} ms GPU a frame`;
       const text = [
         `${METHOD_LABEL[settings.method]} · ${holder.note}`,
-        `${fmt(r.guides)} guides × ${preset.verts} vertices (${preset.length.toFixed(2)} m) · ${fmt(DRAWN_STRANDS)} hairs drawn`,
+        layer ? `${fmt(r.guides)} guides × ${r.verts} · ${fmt(layer.ribbons)} ribbons + ${fmt(DRAWN_STRANDS)} fibres` : `${fmt(r.guides)} guides × ${preset.verts} vertices (${preset.length.toFixed(2)} m) · ${fmt(DRAWN_STRANDS)} hairs drawn`,
         `${physics} (CPU ${costs.encodeMs === null ? '–' : costs.encodeMs.toFixed(2)} ms) · ${draw}`,
         `frame ${rate.frameMs.toFixed(1)} ms · ×${rate.speed.toFixed(2)} real time${settings.wind > 0 ? ` · wind ${Math.round(settings.wind * 100)}%` : ''}`,
       ].join('\n');

@@ -12,7 +12,7 @@ are needed to run the local controls. No Newton example is claimed equivalent.
   It has no payload, imported robot, joint-limit planner or obstacle avoidance.
 - [Table pickup](../examples/table-grip-scene.ts) uses contact on a prepared upright edge.
   [Test](../tests-gpu/table-grip.gpu.test.ts) compares open pads and zero pad friction. The pads are
-  kinematic. No motor coupling or flat pickup yet. The [towel fold](../examples/towel-fold-scene.ts)
+  kinematic. For motor coupling and flat pickup see below. The [towel fold](../examples/towel-fold-scene.ts)
   still uses temporary pins.
 
 ## December 13 controls
@@ -23,7 +23,7 @@ are needed to run the local controls. No Newton example is claimed equivalent.
 - [URDF](../examples/urdf-chain.ts) parses a serial kinematic subset. Call
   `parseUrdfChain(xml).forward(new Map([['elbow', radians]]))` with every independent
   joint. Up to 64 fixed/revolute joints, XYZ/RPY, limits, upstream mimic and translated
-  diagonal inertia. No geometry or dynamic body import. Outputs use the original root frame.
+  diagonal inertia. Use the tree reader below to include collision geometry. Outputs use the original root frame.
 - [Tactile pad](../examples/tactile-pad.ts) projects normal forces onto a fixed horizontal
   8 × 6 grid. Await sample after stepping and before advancing again. Missing data retains
   a reason. Cell pressure is an average over the cell, without a compliant skin model.
@@ -46,12 +46,30 @@ Call `robot.advance(targets)` once per step with all independent joint angles.
 Effort caps motor torque and velocity limits command slew. After world.read(),
 `robot.linkFrame(name)` reports the simulated link transform. Call robot.remove()
 when finished. See the [two-link example](../tests-gpu/urdf-world.gpu.test.ts).
-Geometry inference, branched robots and general inverse kinematics remain open.
+For branches, use `parseUrdfTree(xml)` and pass the tree to
+`buildUrdfWorld(world, tree, collisionProxies(tree, 500))`. The density in kg/m³
+applies to moving links lacking inertial data. Supply one link-aligned box,
+sphere or Z-axis cylinder per link, centred at its centre of mass. Cylinders
+require native hulls. See the [branch test](../tests-gpu/urdf-tree.gpu.test.ts).
+
+[Position IK](../examples/urdf-ik.ts) accepts serial and branched models.
+Call `solveUrdfIk(tree, tipName, localOffset, rootTarget)` with Three Vector3
+points in metres. Only drives affecting the selected tip are adjusted. Inspect
+`distance` before sending `positions` to the motors. A result of `unreachable`
+means the bounded search missed tolerance. It returns the closest candidate it
+found. Kinematic mimic limits apply during search. Dynamic mimic, orientation
+targets and obstacle planning remain unsupported.
+
+[Flat pickup](../examples/physics-lab.html?mode=flat-cloth) starts with a flat
+swatch entirely above the table. The jaws gather a crease, pinch, lift and
+release on a fixed schedule. Compare open jaws and zero friction at the same
+timestep. [Regression](../tests-gpu/flat-cloth.gpu.test.ts). No pins, slip
+feedback or folding motion are used in this scene.
 
 ## Development order
 
-1. Move from prepared cloth edges to flat pickup, slip feedback and a pin-free fold.
-2. Add a portable robot description with explicit frame conventions, inertia and joint limits. Test URDF
+1. Extend flat pickup with slip feedback and a pin-free fold.
+2. Test URDF
    import and multi-link IK on the same chain before increasing degrees of freedom. Reuse the tabletop
    controls for cloth, cable and soft objects.
 3. Add sensor feedback, tendons and dexterous grasping. Validate mobile and legged tasks against recorded
