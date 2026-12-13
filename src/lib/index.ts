@@ -51,3 +51,6 @@ export { BodyLifecycleError, BodyDisabledError, UnsupportedLifecycleError } from
 
 export { StorageCapacityError, StorageLimitError, STORAGE_FLOORS } from '../avbd3d/gpu/storage-budget.ts';
 export type { WorldStorageOptions, AdaptiveStoragePerBody, FixedStoragePlan, StorageResource } from '../avbd3d/gpu/storage-budget.ts';
+export { createHairDeformer } from './hair-deformation.ts';
+export type { HairRig } from './hair-deformation.ts';
+export { createHairMesh } from './hair-mesh.ts';

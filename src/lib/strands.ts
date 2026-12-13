@@ -123,6 +123,10 @@ export function prepareStrands(o: StrandOptions, dt: number, limit: number) {
   };
 }
 
+// Only the library renderer may borrow segment orientations. A removed handle
+// cannot be rebound, even if another set later occupies the same World.
+export const strandSources = new WeakMap<StrandSet, { device: GPUDevice; solver: StrandSolver; releases: Set<() => void> }>();
+
 export interface StrandGroup {
   handle: StrandSet;
   parent?: Body;
@@ -145,6 +149,7 @@ export function createStrands(world: World, o: StrandOptions, groups: Set<Strand
     world.assertLive('strands');
     if (!alive) throw new Error('Strands removed');
   }
+  const releases = new Set<() => void>();
   const handle: StrandSet = {
     get alive() { return alive; },
     count: solver.strands,
@@ -167,6 +172,8 @@ export function createStrands(world: World, o: StrandOptions, groups: Set<Strand
       if (!alive) return;
       alive = false;
       groups.delete(group);
+      strandSources.delete(handle);
+      for (const release of releases) release();
       solver.destroy();
     },
   };
@@ -188,6 +195,7 @@ export function createStrands(world: World, o: StrandOptions, groups: Set<Strand
       solver.step(current);
     },
   };
+  strandSources.set(handle, { device, solver, releases });
   groups.add(group);
   return group.handle;
 }

@@ -1,9 +1,10 @@
 """Run from the repository root with python3 -B tools/test_export_hair_guides.py."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import runpy
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as Mock
@@ -89,7 +90,7 @@ class HairGuideExportTest(unittest.TestCase):
 
     def test_rejects_non_poly_legacy_splines(self):
         for spline_type in ("BEZIER", "NURBS"):
-            with self.subTest(spline_type=spline_type), self.assertRaisesRegex(ValueError, "only legacy POLY"):
+            with self.subTest(spline_type=spline_type), self.assertRaisesRegex(ValueError, "Only legacy POLY"):
                 collect_guides(context(legacy_object(spline_type=spline_type)))
 
     def test_rejects_cyclic_guides_in_both_formats(self):
@@ -135,6 +136,109 @@ class HairGuideExportTest(unittest.TestCase):
             with patch.object(sys, "argv", argv), patch.dict(sys.modules, {"bpy": bpy}), redirect_stdout(StringIO()):
                 main()
             self.assertEqual(json.loads(output.read_text(encoding="utf-8")), [[0, 0, 0, 0, -0.1, 0]])
+
+    def test_command_reports_invalid_units_without_writing_output(self):
+        obj = hair_object(hair_curve((0, 0, 0), (0, 0, -10)))
+        bpy = Mock(context=context(obj, system="NONE"))
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "guides.json"
+            argv = ["blender", "--background", "--", str(output)]
+            stderr = StringIO()
+            with patch.object(sys, "argv", argv), patch.dict(sys.modules, {"bpy": bpy}), redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as result:
+                    main()
+            self.assertEqual(result.exception.code, 1)
+            self.assertIn("--metres-per-unit", stderr.getvalue())
+            self.assertFalse(output.exists())
+
+
+class HairGuideAddonTest(unittest.TestCase):
+    def setUp(self):
+        class Operator:
+            def report(self, kinds, message):
+                self.reports.append((kinds, message))
+
+        class ExportHelper:
+            pass
+
+        self.registered = []
+        self.export_menu = []
+        self.bpy = Mock(
+            types=Mock(
+                Operator=Operator, Panel=type("Panel", (), {}),
+                PropertyGroup=type("PropertyGroup", (), {}), Scene=type("Scene", (), {}),
+                TOPBAR_MT_file_export=self.export_menu,
+            ),
+            utils=Mock(register_class=self.registered.append, unregister_class=self.registered.remove),
+            path=Mock(abspath=lambda filepath: filepath, ensure_ext=self.ensure_ext),
+        )
+
+        def property_factory(**kwargs):
+            return kwargs
+
+        props = Mock(**{
+            name: property_factory for name in
+            ("BoolProperty", "FloatProperty", "PointerProperty", "StringProperty")
+        })
+        with patch.dict(sys.modules, {
+            "bpy": self.bpy, "bpy.props": props,
+            "bpy_extras.io_utils": Mock(ExportHelper=ExportHelper),
+        }):
+            self.addon = runpy.run_path(str(Path(__file__).with_name("export_hair_guides.py")))
+
+    @staticmethod
+    def ensure_ext(filepath, extension):
+        return filepath if filepath.endswith(extension) else filepath + extension
+
+    def test_registration_can_be_reversed(self):
+        self.addon["register"]()
+        self.assertEqual(self.registered, list(self.addon["CLASSES"]))
+        self.assertTrue(hasattr(self.bpy.types.Scene, "avbd_hair_guides"))
+        self.assertEqual(self.export_menu, [self.addon["draw_export_menu"]])
+        self.addon["unregister"]()
+        self.assertEqual(self.registered, [])
+        self.assertEqual(self.export_menu, [])
+        self.assertFalse(hasattr(self.bpy.types.Scene, "avbd_hair_guides"))
+
+    def test_validate_and_export_share_units_and_keep_existing_files(self):
+        obj = hair_object(
+            hair_curve((0, 0, 0), (0, 0, -10)),
+            hair_curve((0, 0, 0), (0, -3, 0), (0, -3, -4)),
+        )
+        scene_context = context(obj, system="NONE")
+        settings = self.addon["AVBDHairGuideSettings"]()
+        settings.use_custom_scale = False
+        settings.custom_scale = 0.01
+        scene_context.scene.avbd_hair_guides = settings
+        lines = []
+        menu = Mock(layout=Mock(label=lambda *, text: lines.append(text)))
+        scene_context.window_manager = Mock(popup_menu=lambda draw, **_: draw(menu, scene_context))
+
+        validate = self.addon["AVBD_OT_validate_hair_guides"]()
+        validate.reports = []
+        self.assertEqual(validate.execute(scene_context), {"CANCELLED"})
+        self.assertIn("Custom Scale", validate.reports[-1][1])
+        self.assertEqual(lines, [])
+        settings.use_custom_scale = True
+        self.assertEqual(validate.execute(scene_context), {"FINISHED"})
+        self.assertEqual(lines, [
+            "2 guides, 5 control points", "2–3 points per guide", "Guide lengths 0.07–0.1 m",
+        ])
+
+        export = self.addon["AVBD_OT_export_hair_guides"]()
+        export.reports = []
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "guides.json"
+            export.filepath = str(output.with_suffix(""))
+            self.assertEqual(export.execute(scene_context), {"FINISHED"})
+            original_bytes = output.read_bytes()
+            self.assertEqual(json.loads(original_bytes), [
+                [0, 0, 0, 0, -0.1, 0], [0, 0, 0, 0, 0, 0.03, 0, -0.04, 0.03],
+            ])
+            settings.custom_scale = 1
+            self.assertEqual(export.execute(scene_context), {"CANCELLED"})
+            self.assertIn("Choose a new filename", export.reports[-1][1])
+            self.assertEqual(output.read_bytes(), original_bytes)
 
 
 if __name__ == "__main__":

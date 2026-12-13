@@ -25,3 +25,5 @@ export type { HairAsset, HairOptions } from '../cook/hair.ts';
 export { bindHairMesh, deformHairMesh } from '../cook/hair-binding.ts';
 export type { HairBinding } from '../cook/hair-binding.ts';
 export { createHairCards } from '../cook/hair-cards.ts';
+export { createHairFollowers } from '../cook/hair-followers.ts';
+export type { HairFollowerOptions } from '../cook/hair-followers.ts';

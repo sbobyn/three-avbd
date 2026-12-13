@@ -256,6 +256,7 @@ export class StrandSolver {
     }
   }
 
+  get orientationBuffer(): GPUBuffer { return this.buffers.quat; }
   get positionBuffer(): GPUBuffer { return this.buffers.pos; }
 
   /** Change frame duration, substeps, iterations, damping, the initial guess, gravity or the colliders from the next frame on (the state carries over). */

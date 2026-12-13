@@ -114,5 +114,59 @@ Generated cards are tapered UV ribbons for blocking out a style. Finish with an
 artist's strand texture and cutout material or authored mesh. The CPU path reads
 back the guide state and updates vertices. For dense crowds, measure that cost
 before scaling up. The solver also exposes a borrowed GPU position buffer for
-custom rendering. GPU-resident card deformation and automatic strand extraction
-from an arbitrary solid hairstyle remain future work.
+custom rendering. For GPU-resident deformation see below. Automatic strand extraction
+from an arbitrary solid hairstyle remains future work.
+
+## Dense hair with GPU deformation
+
+Source addition, December 13. The [Blender sidebar](BLENDER_GROOM.md) validates
+guide lengths and units. Export in group order, keeping the two sides of a part
+separate. For example, with four guides use `[[0,1],[2,3]]` to avoid generating
+ribbons between guides 1 and 2. Each group has at least two indices.
+
+The following replaces the CPU rendering loop above. Use a WebGPU renderer
+shared with the World. Take one initial read for twist before the first step.
+The CPU does no per-frame vertex deformation or readback.
+
+```ts
+import { createHairMesh } from 'three-avbd';
+import { createHairFollowers } from 'three-avbd/cook';
+
+const followers = createHairFollowers(guides, [[0,1]], {
+  followersPerPair: 10, width: .0015, seed: 27,
+  densityVariation: .25, clumping: .6, taper: .95, taperVariation: .1,
+});
+const view = createHairMesh(renderer, strands, followers.geometry, followers);
+scene.add(view.mesh);
+
+// After animating the head and stepping the world, once per displayed frame
+view.update();
+renderer.render(scene, camera);
+
+// On teardown
+scene.remove(view.mesh);
+view.dispose();
+followers.geometry.dispose();
+strands.remove();
+```
+
+For a finished mesh, pass its world-space geometry and a single HairBinding
+instead of the follower geometry and pair. A fifth argument may supply a
+MeshStandardNodeMaterial. The bridge clones it, sets flat shading for moving
+triangles and replaces its position node. Use a double-sided material for cards.
+Keep the returned mesh at identity. Its CPU geometry remains in the rest pose,
+so ordinary Three raycasts do not track deformed hair. Dispose the view before
+disposing the renderer. Geometry and the original material remain yours.
+
+Each extra follower adds vertices without adding simulation guides. Start with
+a few ribbons per gap. Increase density where the scalp shows through. Strong
+clumping pulls tips toward the nearer guide. Do not interpolate across a part or
+between disconnected lengths. The followers have no independent collisions.
+Rendering quality and real-time budgets require checking on the target device.
+
+For custom renderers, `createHairDeformer(strands, rig)` exposes `output`, a borrowed
+GPU buffer of world-space float32 XYZW vertices with W = 1. Call update before
+first use and after stepping. It submits one compute pass. The GPU uses 48 bytes
+per vertex per influence plus 16 bytes per output vertex, excluding geometry and
+guide buffers. Removing strands also disposes attached deformers. Rebuild bindings
+when the guide order, topology or rest pose changes.
