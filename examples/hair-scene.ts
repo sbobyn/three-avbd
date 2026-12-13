@@ -5,7 +5,7 @@
 // It reuses the hair evaluation's head, root sequence and per-hair material (examples/hair-eval-scene.ts, §8.3 of
 // docs/RODS_DESIGN.md): the head sphere of radius R about HEAD on a neck pivot PIVOT, the gallery's own continuous crown
 // and swept side part using rootAt, V = 20,000 hairs of 0.03 kg at 0.3 m, and each hair's GA and EI. What is this page's own:
-// - four loose cuts plus two tail lengths (hair-tied.ts); shoulder is §8.3's 0.3 m in 25 vertices;
+// - five loose cuts plus two tail lengths (hair-tied.ts); shoulder is §8.3's 0.3 m in 25 vertices;
 // - a torso capsule under the shoulders (long hair rests on the back), so the bust has four colliders, the kernel's most;
 // - a groom that drapes: below the head each root's path falls, and where it would enter the shoulders or the torso it
 //   slides over them, outwards and down the front or back, so no vertex starts inside a collider;
@@ -20,12 +20,13 @@ export { DT, HEAD, R };
 export const PIVOT: V3 = [0, 1.557, 0];
 export type { Q, V3 };
 
-export type Style = 'short' | 'shoulder' | 'long' | 'waves' | 'ponytail' | 'low';
+export type Style = 'swept' | 'short' | 'shoulder' | 'long' | 'waves' | 'ponytail' | 'low';
 export type Method = 'S' | 'A';
 
 /** A hairstyle: its length (m), vertices a guide, and the lift off the scalp at the nape and at the crown (m). */
-export interface StylePreset { label: string; length: number; verts: number; lift: readonly [number, number] }
+export interface StylePreset { label: string; length: number; verts: number; lift: readonly [number, number]; swept?: boolean }
 export const STYLES: Record<Style, StylePreset> = {
+  swept: { label: 'Swept back', swept: true, length: .12, verts: 13, lift: [.003, .044] },
   short: { label: 'Crop', length: 0.12, verts: 13, lift: [0.003, 0.018] },
   waves: { label: 'Waves', length: .375, verts: 29, lift: [.005,.029] },
   ponytail: { label: 'Ponytail', length: .345, verts: 25, lift: [0,0] },
@@ -35,7 +36,7 @@ export const STYLES: Record<Style, StylePreset> = {
   // 32 vertices: the strand kernel's workgroup is 32 threads up to 32 vertices, 64 above
   long: { label: 'Long', length: 0.5, verts: 32, lift: [0.004, 0.04] },
 };
-export const STYLE_ORDER: Style[] = ['short', 'shoulder', 'long', 'waves'];
+export const STYLE_ORDER: Style[] = ['short', 'swept', 'shoulder', 'long', 'waves'];
 export const CUTS: Style[] = [...STYLE_ORDER, 'ponytail', 'low'];
 
 /** Guide counts offered. Arm A (World particles) is offered up to A_MAX_GUIDES: at 2,000 guides its World holds about 200 MB. */
@@ -155,13 +156,19 @@ export function styleStrand(style: StylePreset, theta0: number, psi: number): V3
   // Sweep the fringe towards either temple rather than laying it over the eyes.
   const part = n[0] + 0.14 + 0.09 * n[2];
   const back = Math.min(1, Math.max(0, -n[2] * 2));
-  const z = (0.64 * n[2] - 0.12) * (1 - back) + n[2] * back;
+  // Short swept locks share a direction within a patch of scalp. Roll the
+  // forelock away from the face and flatten the sides around the ears.
+  const swept = style.swept;
+  const roll = Math.sin(14 * n[0] + 9 * n[2]) * Math.cos(7 * n[2]);
+  const z = swept ? -.58 + .12 * roll : (0.64 * n[2] - 0.12) * (1 - back) + n[2] * back;
   const sweep: V3 = [Math.sign(part || 1) * Math.sqrt(1 - z * z), 0, z];
   const toward = add(scale(sweep, 1 - back), scale(normalAt(Math.PI / 2, psi), back));
   const radial = scale(toward, 1 / norm(toward));
   const dot = n[0] * radial[0] + n[2] * radial[2];
   const tangent = scale(sub(radial, scale(n, dot)), 1 / Math.sqrt(1 - dot * dot));
-  const h = liftNape + (liftCrown - liftNape) * (1 - theta0 / THETA[1]) * (part > 0 ? 1 : 0.8);
+  const crest = Math.max(0, n[1]) * Math.min(1, Math.max(0, .6 + n[2]));
+  const h = swept ? liftNape + (liftCrown - liftNape) * crest * (1 + .18 * roll)
+    : liftNape + (liftCrown - liftNape) * (1 - theta0 / THETA[1]) * (part > 0 ? 1 : 0.8);
   const arc = (R + h) * Math.acos(dot);
   const seg = style.length / (style.verts - 1);
   const side = radial[2] * (R + h) > SHOULDER_RIDGE ? 1 : -1;
@@ -238,7 +245,10 @@ export function groom(style: Style, guides: number, first = 0, end = guides, out
 export function material(style: Style, guides: number): { mass: number; stretchShear: number; bendTwist: number } {
   const preset = STYLES[style];
   const n = V / guides;
-  return { mass: (MASS * (n / V) * (preset.length / 0.3)) / (preset.verts - 1), stretchShear: n * GA, bendTwist: n * EI };
+  // Treat set locks as bundles resisting bend, not as independent loose fibres.
+  // Gallery art direction only. Keep the evaluation material unchanged.
+  const hold = preset.swept ? 1200 : 1;
+  return { mass: (MASS * (n / V) * (preset.length / 0.3)) / (preset.verts - 1), stretchShear: n * GA, bendTwist: n * EI * hold };
 }
 
 // ---- the bust's motion ----

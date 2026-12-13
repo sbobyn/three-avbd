@@ -74,7 +74,7 @@ async function strandRun(target: THREE.WebGPURenderer | GPUDevice, options: Hair
   const verts = STYLES[style].verts;
   const kernel: StrandKernel = await buildStrandKernel(target, { verts, positions: laid.positions, dirs: laid.dirs, ...material(style, guides), head: { position: PIVOT, rotation: [0, 0, 0, 1] } },
     // Smooth gallery scalp: avoid locking swept locks to the sphere after a turn.
-    { ...STRAND_STEPS, friction: style === 'short' || style === 'shoulder' ? .06 : .16, damping: DAMPING, initialGuess: 'inertial', colliders: strandColliders(REST_POSE) }, stage);
+    { ...STRAND_STEPS, friction: style === 'swept' || style === 'short' || style === 'shoulder' ? .06 : .16, damping: DAMPING, initialGuess: 'inertial', colliders: strandColliders(REST_POSE) }, stage);
   kernel.setHead(headCentreAt(REST_POSE), REST_POSE.rotation);
   const solver = kernel.solver;
   let volume: ReturnType<typeof buildHairVolume> | undefined;
