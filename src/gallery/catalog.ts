@@ -156,10 +156,14 @@ export const ENTRIES: Entry[] = [
   {
     id: 'hair', title: 'Hair', group: 'fabric', kind: 'playable', engines: ['avbd'], requires: 'webgpu', experimental: true, dimension: '3D',
     description: 'Grab a lock, brush the hair or blow it sideways. Compare two solvers with the same head shake.',
-    links: [{ label: 'Swept back', href: './hair.html?style=swept' }],
+    links: [{ label: 'Swept back', href: './hair.html?style=swept' },
+      { label: 'Coils', href: './hair.html?groom=coils' },
+      { label: 'Double buns', href: './hair.html?groom=buns' },
+      { label: 'Mohawk', href: './hair.html?groom=mohawk' },
+      { label: 'Pixie', href: './hair.html?groom=pixie' }],
     href: './hair.html', source: 'examples/hair.ts', thumb: 'hair.svg', thumbKind: 'capture',
     thumbAlt: 'A side part and shoulder-length waves on a moving mannequin',
-    limits: 'The demo runs the experimental World.addStrands kernel directly. Unlike AVBD rods, strands do not push the head back. Nearby guides repel in the strand kernel. Only guides collide with the head and bust, and drawn hairs are pushed out of them when drawn. The procedural bust uses capsule colliders.',
+    limits: 'The demo runs the experimental World.addStrands kernel directly. Unlike AVBD rods, strands do not push the head back. Layered cuts use fixed guides without brushes or mutual collision. Only guides collide with the head and bust, and drawn hairs are pushed out of them when drawn. The procedural bust uses capsule colliders.',
   },
   {
     id: 'paintings-3d', title: 'Paintings made of blocks', group: 'large', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',

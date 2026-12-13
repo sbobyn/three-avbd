@@ -14,6 +14,14 @@ were subsequently covered by the November 6 gate (255 CPU and 260 GPU tests; no 
 See [review verification](REVIEW_20261106.md) for the exact snapshot and tooling-update limits. Package metadata
 says 0.4.0; that is not evidence of registry publication or downstream compatibility.
 
+### 2026-12-13 layered styles on 8a3fdd14
+
+The gallery's `?groom=` parameter selects a [guide path and camera](../examples/hair-layered.ts).
+[Layered guide cooking](../examples/hair-quiff.ts) samples each path and builds
+separate interpolation groups on either side of the part. The [viewer adapter](../examples/hair-quiff-run.ts)
+passes the cooked guides to World.addStrands and drives both the fine fibres
+and the ribbon mesh. These presets are example data. No library defaults change.
+
 ### 2026-12-13 Quiff viewer adjustment on 0489a297
 
 [Quiff](../examples/hair-quiff-run.ts) marks its guide paths as already styled.

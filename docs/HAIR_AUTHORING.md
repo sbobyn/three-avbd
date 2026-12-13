@@ -171,10 +171,17 @@ per vertex per influence plus 16 bytes per output vertex, excluding geometry and
 guide buffers. Removing strands also disposes attached deformers. Rebuild bindings
 when the guide order, topology or rest pose changes.
 
-## Layered quiff example
+## Layered hairstyles
 
-Open [Quiff](../examples/hair.html?groom=quiff) or choose Quiff in the hair
-viewer. Try Shake, Nod and Ambient wind. Choose another cut for brush tools.
+Choose a cut and try Shake, Nod and Ambient wind. Use Crop or Waves for brush tools.
+
+| Cut | Guide construction |
+| --- | --- |
+| [Quiff](../examples/hair.html?groom=quiff) | Swept crest with a narrow side part |
+| [Coils](../examples/hair.html?groom=coils) | Helices expand away from the scalp with varying phase and radius |
+| [Mohawk](../examples/hair.html?groom=mohawk) | A central ridge tapers into close sides |
+| [Pixie](../examples/hair.html?groom=pixie) | Short layers sweep across the crown and taper around the ears |
+| [Double buns](../examples/hair.html?groom=buns) | Two banks of guides wind around raised centres. Rest curvature holds the shape without simulated elastics |
 
 [Authored sections](../examples/hair-quiff.ts) keep the two sides of the part
 in separate groups, so ribbons never interpolate across it. The 864 guides
