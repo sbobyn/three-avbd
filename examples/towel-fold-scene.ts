@@ -13,7 +13,10 @@ export function armPose(side: -1 | 1, step: number) {
   const u = Math.max(0, Math.min(1, (step - 36) / (releaseStep - 96)));
   const a = Math.PI * (u * u * (3 - 2 * u));
   const base: Vec3 = [side * .86, .18, 0];
-  const hand: Vec3 = [side * .46, .025 + .35 * Math.sin(a) + .025 * (1 - Math.cos(a)) + .26 * Math.min(1, Math.max(0, (step - releaseStep) / 60)), .02 + .46 * Math.cos(a)];
+  // Leave 6 cm for the two layers to settle after release. The path
+  // runs from z = +.48 to −.42 before the grippers retract vertically.
+  const retract = Math.min(1, Math.max(0, (step - releaseStep) / 60));
+  const hand: Vec3 = [side * .46, .025 + .31 * Math.sin(a) + .025 * (1 - Math.cos(a)) + .26 * retract, .03 + .45 * Math.cos(a)];
   // Equal links: raise the midpoint in the plane spanned by reach and vertical.
   const dx = hand[0] - base[0], dy = hand[1] - base[1], dz = hand[2];
   const r = Math.hypot(dx, dz), d = Math.hypot(r, dy);

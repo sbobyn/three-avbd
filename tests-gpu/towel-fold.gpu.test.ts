@@ -25,7 +25,18 @@ gpuTest('assisted towel fold: release both edges and bring opposite corners toge
     console.log('Crossings every 30 steps', crossings);
     assert.deepEqual(crossings, Array(16).fill(0));
     console.log('Released edge gaps (m)', gaps.map(g => g.toFixed(3)));
-    assert.ok(Math.max(...gaps) < .15);
+    assert.ok(Math.max(...gaps) < .03);
+    // A compressed heap can also put the edges close together. Check that
+    // the fold retains its width, half-depth and layer order across the towel.
+    const { topology, set } = run.cloth;
+    const at = (row: number, col: number, axis: number) =>
+      set.positions[3 * topology.renderToParticle[25 * row + col] + axis];
+    for (const row of [0, 12, 24]) assert.ok(at(row, 24, 0) - at(row, 0, 0) > .9);
+    for (let col = 0; col < 25; col++) {
+      assert.ok(at(12, col, 2) - at(0, col, 2) > .43);
+      assert.ok(at(18, col, 1) > at(6, col, 1));
+      assert.ok(at(24, col, 1) > at(0, col, 1));
+    }
     run.geometry.dispose();
   } finally { world.destroy(); }
 });
