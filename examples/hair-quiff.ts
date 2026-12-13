@@ -13,21 +13,26 @@ export function quiffGroom() {
   const guides: number[][] = [], groups: number[][] = [], pairs: [number,number][] = [];
   const north = new Vector3(0,1,0);
   for (let row = 0; row < quiffRows; row++) {
-    const band = (row+.5)/quiffRows;
+    // Sample in angle so the first ring covers the pole. Equal-area
+    // sampling left an empty cap nearly 40 mm across with this row count.
+    const band = ((row+.32)/(quiffRows-.68)) ** .8;
     const part = -.18 + .13*band;
     let group: number[] = [];
     for (let col = 0; col < quiffColumns; col++) {
       // Azimuth from the face. The seam at the nape is hidden by the next layer.
-      const u = (col+.5)/quiffColumns;
-      const a = (2*u-1)*Math.PI + part + .014*Math.sin(17*row+col);
-      const psi = Math.atan2(Math.sin(a),-Math.cos(a));
-      const theta = Math.acos(1-band*(1-Math.cos(scalpEdge(psi))));
-      const n = new Vector3(...normalAt(theta,psi));
       const flank = col < quiffColumns/2 ? -1 : 1;
+      const section = Math.abs(col+.5-quiffColumns/2)-.5;
+      const u = section/(quiffColumns/2-1);
+      // Keep the two edges close without bridging the part with a ribbon.
+      const jitter = .012*Math.sin(17*row+col)*Math.sin(Math.PI*u);
+      const a = part + flank*(.013+(Math.PI-.026)*u) + jitter;
+      const psi = Math.atan2(Math.sin(a),-Math.cos(a));
+      const theta = band*scalpEdge(psi);
+      const n = new Vector3(...normalAt(theta,psi));
       const front = Math.max(0,n.z);
       const crest = Math.pow(n.y,1.5) * Math.min(1,.67+front);
       const wave = Math.sin(col*1.34+.33*row);
-      const sweep = new Vector3(flank*(.22+.32*front)+.11*wave,-.25-.9*(1-n.y),-1);
+      const sweep = new Vector3(flank*(.10+.30*front)*Math.min(1,1+n.z)+.07*wave,-.25-.9*(1-n.y),-1);
       sweep.addScaledVector(n,-sweep.dot(n)).normalize();
       const side = new Vector3().crossVectors(n,sweep);
       const length = .047+.072*crest+.036*front+.006*wave;
@@ -47,14 +52,14 @@ export function quiffGroom() {
       if (group.length) pairs.push([index-1,index]);
       if (row) {
         pairs.push([index-quiffColumns,index]);
-        if (group.length) pairs.push([index-quiffColumns-1,index]);
+        if (group.length) pairs.push(flank < 0 ? [index-quiffColumns-1,index] : [index-quiffColumns,index-1]);
       }
       group.push(index);
       guides.push(curve);
     }
     groups.push(group);
   }
-  const asset = cookHairGuides(guides, { verts: quiffVerts, linearDensity: .00011, stretchShear: 82, bendTwist: .000085 });
+  const asset = cookHairGuides(guides, { verts: quiffVerts, linearDensity: .00011, stretchShear: 82, bendTwist: .001 });
   const rest = hairStrands(asset,{ position: [...PIVOT], rotation: [0,0,0,1] });
   return { rest, groups, pairs };
 }

@@ -1,3 +1,4 @@
+import { Quaternion, Vector3 } from 'three';
 import assert from 'node:assert/strict';
 import { World, createHairDeformer } from 'three-avbd';
 import { createHairFollowers } from 'three-avbd/cook';
@@ -6,7 +7,7 @@ import { DT, DAMPING, pivotAt, REST_POSE, strandColliders, BustMotion, headCentr
 import { gpuTest } from './device.ts';
 
 gpuTest('layered quiff follows the moving head with finite guides and followers', async device => {
-  const { rest, groups } = quiffGroom();
+  const { rest, groups, pairs } = quiffGroom();
   const world = await World.create({ device, maxBodies: 1, dt: DT });
   try {
     const set = world.addStrands({ ...rest, damping: DAMPING, contactRadius: .003,
@@ -17,9 +18,21 @@ gpuTest('layered quiff follows the moving head with finite guides and followers'
     const read = device.createBuffer({ size: view.output.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     try {
       const motion = new BustMotion();
+      // Catch the settled collapse before testing the moving head.
+      for (let i = 0; i < 360; i++) world.step();
+      const { positions } = await set.read();
+      for (const [a,b] of pairs) {
+        for (let j = 0; j < rest.verts; j++) {
+          const k = 4*(a*rest.verts+j), l = 4*(b*rest.verts+j);
+          assert.ok(Math.hypot(positions[k]-positions[l], positions[k+1]-positions[l+1],
+            positions[k+2]-positions[l+2]) < .045, 'neighbouring locks separate');
+        }
+      }
+      const local = new Vector3();
       motion.play('shake');
       let peak = 0, min = Infinity;
-      for (let i = 1; i <= 100; i++) {
+      for (let i = 1; i <= 240; i++) {
+        if (i === 121) motion.play('nod');
         const pose = motion.advance(DT);
         set.moveTo({ position: pivotAt(pose), rotation: pose.rotation });
         set.setColliders(strandColliders(pose));
@@ -31,12 +44,18 @@ gpuTest('layered quiff follows the moving head with finite guides and followers'
         device.queue.submit([encoder.finish()]);
         await read.mapAsync(GPUMapMode.READ);
         const p = new Float32Array(read.getMappedRange()), c = headCentreAt(pose);
+        const inverse = new Quaternion(...pose.rotation).invert();
+        let crest = 0;
         for (let k = 0; k < p.length; k += 4) {
           const d = Math.hypot(p[k]-c[0],p[k+1]-c[1],p[k+2]-c[2]);
+          local.set(p[k]-c[0],p[k+1]-c[1],p[k+2]-c[2]).applyQuaternion(inverse);
+          crest = Math.max(crest,local.y);
+          assert.ok(Math.abs(local.x) >= .055 || local.z <= .06 || local.y > .04, 'ribbon across the face');
           min = Math.min(min,d);
           peak = Math.max(peak,d);
         }
         read.unmap();
+        assert.ok(crest > .115, 'quiff flattened against the skull');
       }
       console.log({ min, peak, vertices: rig.blend.length });
       assert.ok(min > R-.005 && peak < .3);

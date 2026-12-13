@@ -91,6 +91,8 @@ export interface HairInput {
   tied?: boolean;
   waves?: boolean;
   cutLength?: number;
+  /** Preserve authored guide paths when fibres share them with a bound mesh. */
+  authoredSweep?: boolean;
 }
 
 /** A World arm's input: its particles in the body buffer (their slots in one run), and the head body's pose. */
@@ -365,7 +367,7 @@ function strandGenerator(input: HairInput, source: StrandSource, look: LookUnifo
       const rest = (m: number) => (g.roots.element(uint(corners[m])) as unknown as V4).xyz;
       const blend = rest(0).mul(b0).add(rest(1).mul(b1)).add(rest(2).mul(b2));
       const dir = normalize(blend.sub(vec3(...HEAD)));
-      if (input.collide && !input.tied) {
+      if (input.collide && !input.tied && !input.authoredSweep) {
         if (VERTS === 32 || input.waves) {
           const fall = (m: number) => (g.roots.element(uint(corners[m])) as unknown as V4).w;
           fallSide = select(first,fall(0),select(second,fall(1),fall(2)));

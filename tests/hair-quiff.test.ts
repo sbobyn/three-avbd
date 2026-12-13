@@ -18,3 +18,17 @@ test('quiff keeps sections separated and lifted off the scalp', () => {
   assert.ok(cards.blend.length > 90000);
   cards.geometry.dispose();
 });
+
+test('quiff covers the crown and keeps the part narrow without connecting its banks', () => {
+  const { rest, groups } = quiffGroom();
+  const p = rest.positions;
+  for (let row = 0; row < groups.length; row += 2) {
+    const left = groups[row], right = groups[row+1];
+    const a = left[left.length-1]*3*quiffVerts, b = right[0]*3*quiffVerts;
+    assert.ok(Math.hypot(p[a]-p[b], p[a+1]-p[b+1], p[a+2]-p[b+2]) < .003);
+  }
+  for (const i of [...groups[0], ...groups[1]]) {
+    const k = i*3*quiffVerts;
+    assert.ok(Math.hypot(p[k], p[k+2]) < .006);
+  }
+});

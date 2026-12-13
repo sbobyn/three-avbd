@@ -462,12 +462,12 @@ try {
       scene.add(crownMesh.group);
     }
     const params = lookShared.look;
-    params.curl.value = swept ? .0045 : waves ? .009 : tied(style) ? .006 : .0035;
+    params.curl.value = layer ? .0015 : swept ? .0045 : waves ? .009 : tied(style) ? .006 : .0035;
     params.curlFreq.value = waves ? 15 : 10;
-    params.frizz.value = swept ? .0018 : .0012;
+    params.frizz.value = layer ? .00065 : swept ? .0018 : .0012;
     params.lengthVar.value = swept ? .29 : waves ? .18 : style==='short' ? .2 : tied(style) ? .26 : .18;
     const dense = swept || style==='short' || style==='shoulder';
-    params.width.value = swept ? .00083 : dense ? .00105 : .00052;
+    params.width.value = layer ? .00048 : swept ? .00083 : dense ? .00105 : .00052;
     params.clumpShare.value = swept ? .73 : dense ? .58 : .85;
     const input: HairInput = { ...run.input!, dense, tied:tied(style), waves, cutLength:STYLES[style].length, collide: push.collide, skullOffset: HEAD[1]-PIVOT[1], neckRotation: takes ? neckRotation : undefined };
     const look = createHairLook(input, { kind: 'guides' }, lookShared.look, lookShared.rig, lookShared.noise, head);
