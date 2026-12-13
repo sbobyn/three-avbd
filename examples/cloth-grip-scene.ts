@@ -61,19 +61,20 @@ export function buildGrip(world: World, mode: GripMode) {
 
 // Stop at each measurement even if one display frame spans several physics steps.
 // The caller waits for the returned read before advancing or disposing the run.
-export function gripPlayback(world: World, run: ReturnType<typeof buildGrip>) {
+export function gripPlayback(world: World, run: Pick<ReturnType<typeof buildGrip>, 'advance' | 'height' | 'step'>,
+  steps: { lifted: number; release: number; end: number } = gripSteps) {
   let owed = 0, pending = false;
   const samples = new Map<number, number>();
   return {
     samples: samples as ReadonlyMap<number, number>,
     tick(dt: number) {
-      if (pending || dt <= 0 || run.step >= gripSteps.end) return;
+      if (pending || dt <= 0 || run.step >= steps.end) return;
       owed += dt;
       while (owed >= world.dt) {
         run.advance();
         owed -= world.dt;
         const step = run.step;
-        if (step !== gripSteps.lifted && step !== gripSteps.release && step !== gripSteps.end) continue;
+        if (step !== steps.lifted && step !== steps.release && step !== steps.end) continue;
         pending = true;
         return world.read().then(frame => {
           if (frame.step !== step) throw new Error('Unexpected grip sample step');
