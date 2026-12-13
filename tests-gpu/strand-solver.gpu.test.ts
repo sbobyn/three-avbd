@@ -56,8 +56,8 @@ gpuTest('strand kernel: one frame matches the f64 CPU mirror (both initial guess
     if (k === 1) buffers.pos[o + 1] -= 0.002;
     buffers.vel.set([0.3 * Math.sin(s + k), -0.2, 0.1 * Math.cos(s), 0.2 + 0.01 * k], o);
   }
-  for (const initialGuess of ['inertial', 'adaptive'] as const) {
-    const solver = new StrandSolver({ ...options(device, 4, 4, 2), initialGuess }, { verts: 25, buffers: copy(buffers), head: g.head });
+  for (const refineContacts of [false, true]) for (const initialGuess of ['inertial', 'adaptive'] as const) {
+    const solver = new StrandSolver({ ...options(device, 4, 4, 2), initialGuess, refineContacts }, { verts: 25, buffers: copy(buffers), head: g.head });
     const head = { position: PIVOT, rotation: qaxis([0, 1, 0], 0.05) };
     const ref = copy(buffers);
     strandFrameRef(ref, solver.frameParams(head));
@@ -68,7 +68,7 @@ gpuTest('strand kernel: one frame matches the f64 CPU mirror (both initial guess
     for (let i = 0; i < got.pos.length; i++) if (i % 4 !== 3) dx = Math.max(dx, Math.abs(got.pos[i] - ref.pos[i]));
     for (let i = 0; i < got.vel.length; i++) dv = Math.max(dv, Math.abs(got.vel[i] - ref.vel[i]));
     for (let s = 0; s < 12; s++) for (let k = 0; k < 24; k++) for (let c = 0; c < 4; c++) dq = Math.max(dq, Math.abs(got.quat[4 * (s * 25 + k) + c] - ref.quat[4 * (s * 25 + k) + c]));
-    console.log(`${initialGuess}: one frame against the f64 mirror: largest position difference ${dx.toExponential(2)} m, velocity record ${dv.toExponential(2)}, quaternion ${dq.toExponential(2)}`);
+    console.log(`${initialGuess}: refineContacts=${refineContacts}, one frame against the f64 mirror: largest position difference ${dx.toExponential(2)} m, velocity record ${dv.toExponential(2)}, quaternion ${dq.toExponential(2)}`);
     assert.ok(dx <= 1e-5, `${initialGuess}: positions within 1e-5 m of the mirror (${dx})`);
     assert.ok(dq <= 1e-3, `${initialGuess}: quaternions within 1e-3 of the mirror (${dq})`);
   }

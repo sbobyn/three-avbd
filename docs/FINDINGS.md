@@ -2,6 +2,23 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-13 — Strand contact at overlapping obstacles (STE-3657)
+
+[Moving pair regression](../tests-gpu/world-strands.gpu.test.ts), Apple M4 Max Metal
+via Dawn, Node 25.2.1, against 4bc2ced6 plus the contact option. Two 40 mm spheres
+68 mm apart rise 18 mm and return over one second, then rest for one second.
+At 120 Hz we replaced the pair each step and read all 12 free vertices of a
+13-vertex strand. The last projection could put the tip back into the first sphere.
+The ordinary solver repeats the unconstrained update before projecting again.
+
+With three extra normal-only passes after the last position update per substep,
+peak sampled depth fell from 102.64 to 0.303 µm in both orders. Peak speed went
+from 0.529 to 0.466 m/s and maximum absolute segment strain from 2.31% to 2.37%.
+Peak speed over the final 30 steps was 0.003 m/s with refinement. In a second
+control (60 mm separation, 12 mm travel) depth fell from 35.77 to under 0.01 µm
+but peak speed **rose** from 0.351 to 0.397 m/s. Refinement stays opt-in.
+These are vertex samples at step boundaries only. No browser or timing claim.
+
 ## 2026-12-13 — Lifting cloth with friction (STE-3790)
 
 [Swatch experiment](../examples/cloth-grip-scene.ts) on 1c23cf61, Apple Metal

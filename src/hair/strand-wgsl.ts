@@ -32,7 +32,7 @@ export const MAX_STRAND_COLLIDERS = 4;
 export const STRAND_PARAMS_FLOATS = 4 * (8 + 2 * MAX_STRAND_COLLIDERS);
 
 /** The kernel's WGSL for strands of at most `wg` vertices (one of STRAND_WORKGROUPS). */
-export function strandWGSL(wg: number): string {
+export function strandWGSL(wg: number, refineContacts = false): string {
   if (!(STRAND_WORKGROUPS as readonly number[]).includes(wg)) throw new RangeError(`strandWGSL: workgroup ${wg} is not one of ${STRAND_WORKGROUPS.join(', ')}`);
   return /* wgsl */ `
 const WG = ${wg}u;
@@ -94,7 +94,7 @@ fn headRot(u: f32) -> vec4f {
 }
 
 /** Push x out of every collider at the head pose (p1, r1), with friction against the surface's motion since (p0, r0). */
-fn collide(xIn: vec3f, xStart: vec3f, p0: vec3f, r0: vec4f, p1: vec3f, r1: vec4f) -> vec3f {
+fn collide(xIn: vec3f, xStart: vec3f, p0: vec3f, r0: vec4f, p1: vec3f, r1: vec4f${refineContacts ? ', normalOnly: bool' : ''}) -> vec3f {
   var x = xIn;
   for (var c = 0u; c < params.misc.x; c++) {
     let A = params.colA[c];
@@ -112,7 +112,7 @@ fn collide(xIn: vec3f, xStart: vec3f, p0: vec3f, r0: vec4f, p1: vec3f, r1: vec4f
     if (dist >= r) { continue; }
     let n = select(vec3f(0.0, 1.0, 0.0), d / dist, dist > 1e-12);
     let depth = r - dist;
-    x += depth * n;
+    x += depth * n;${refineContacts ? '\n    if (normalOnly) { continue; }' : ''}
     // The surface point under x, and where it was at the substep's start
     var was = x;
     if (attached) { was = p0 + qrotate(r0, qrotate(qconj(r1), x - p1)); }
@@ -227,7 +227,13 @@ fn solveStrands(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_ind
             f += (kss / l) * c1;
             H += kss / (l * l);
           }
-          x = collide(x + f / H, xStart, p0, r0, p1, r1);
+          x = collide(x + f / H, xStart, p0, r0, p1, r1${refineContacts ? ', false' : ''});${refineContacts ? `
+          // A later projection can violate an earlier contact. Revisit normals only, once per substep.
+          if (it + 1u == N && params.misc.x > 1u) {
+            for (var passIndex = 0u; passIndex < 3u; passIndex++) {
+              x = collide(x, xStart, p0, r0, p1, r1, true);
+            }
+          }` : ''}
           sx[t] = vec4f(x, 0.0);
         }
         workgroupBarrier();

@@ -51,6 +51,7 @@ export interface StrandFrameParams {
   gravity: V3;
   /** The iterations' start: VBD's adaptive guess (true) or the full inertial prediction (false). */
   adaptive: boolean;
+  refineContacts?: boolean;
   headPos0: V3;
   headRot0: Q;
   headPos1: V3;
@@ -74,6 +75,7 @@ export interface StrandGroom {
 
 export interface StrandSolverOptions {
   device: GPUDevice;
+  refineContacts?: boolean;
   /** Seconds a frame (one dispatch). */
   frameDt: number;
   substeps: number;
@@ -232,7 +234,7 @@ export class StrandSolver {
       if (given && given.size < data.pos.byteLength) throw new RangeError(`StrandSolver: the positions buffer holds ${given.size} bytes, not ${data.pos.byteLength}`);
       this.buffers = { pos: given ?? make('strand pos', data.pos), vel: make('strand vel', data.vel), quat: make('strand quat', data.quat), restQ: make('strand restQ', data.restQ), seg: make('strand seg', data.seg), roots: make('strand roots', data.roots) };
       this.uniform = allocate({ label: 'strand params', size: this.params.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      const module = device.createShaderModule({ label: `strand solver ${this.workgroup}`, code: strandWGSL(this.workgroup) });
+      const module = device.createShaderModule({ label: `strand solver ${this.workgroup}`, code: strandWGSL(this.workgroup, options.refineContacts) });
       this.pipeline = device.createComputePipeline({ label: 'strand solver', layout: 'auto', compute: { module, entryPoint: 'solveStrands' } });
       this.bindGroup = device.createBindGroup({
         layout: this.pipeline.getBindGroupLayout(0),
@@ -267,7 +269,7 @@ export class StrandSolver {
   frameParams(head: { position: V3; rotation: Q }): StrandFrameParams {
     const o = this.options;
     const h = o.frameDt / o.substeps;
-    return { strands: this.strands, verts: this.verts, substeps: o.substeps, iterations: o.iterations, h, damp: Math.exp(-(o.damping ?? 0) * h), adaptive: o.initialGuess === 'adaptive', contact: o.contactRadius, friction: o.friction, gravity: o.gravity ?? [0, -9.81, 0], headPos0: this.head.position, headRot0: this.head.rotation, headPos1: head.position, headRot1: head.rotation, colliders: o.colliders };
+    return { strands: this.strands, verts: this.verts, substeps: o.substeps, iterations: o.iterations, h, damp: Math.exp(-(o.damping ?? 0) * h), refineContacts: o.refineContacts, adaptive: o.initialGuess === 'adaptive', contact: o.contactRadius, friction: o.friction, gravity: o.gravity ?? [0, -9.81, 0], headPos0: this.head.position, headRot0: this.head.rotation, headPos1: head.position, headRot1: head.rotation, colliders: o.colliders };
   }
 
   /** Borrowed vec4 records for pre-step GPU forces. Keep the mass and velocity history in w intact. */

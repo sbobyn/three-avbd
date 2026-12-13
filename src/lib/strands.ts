@@ -21,6 +21,8 @@ export interface StrandOptions extends Omit<StrandGroom, 'head'> {
   colliders?: readonly StrandObstacle[];
   contactRadius?: number;
   friction?: number;
+  /** Revisit overlapping obstacles after friction on the last iteration of each substep. Default false. */
+  refineContacts?: boolean;
   damping?: number;
   substeps?: number;
   iterations?: number;
@@ -106,13 +108,14 @@ export function prepareStrands(o: StrandOptions, dt: number, limit: number) {
     }
   }
   const substeps = o.substeps === undefined ? Math.min(64, Math.ceil(dt * 960)) : o.substeps;
+  check(o.refineContacts === undefined || typeof o.refineContacts === 'boolean', 'refineContacts');
   const iterations = o.iterations === undefined ? 8 : o.iterations;
   check(Number.isInteger(substeps) && substeps >= 1 && substeps <= 64, 'substeps (1–64)');
   check(Number.isInteger(iterations) && iterations >= 1 && iterations <= 64, 'iterations');
   const head = copyPose(o.pose === undefined ? { position: [0,0,0], rotation: [0,0,0,1] } : o.pose);
   return {
     groom: { positions, masses, verts, stretchShear, bendTwist, head },
-    options: { frameDt: dt, substeps, iterations, timestamps: false, positions: positionBuffer,
+    options: { refineContacts: o.refineContacts, frameDt: dt, substeps, iterations, timestamps: false, positions: positionBuffer,
       contactRadius: scalar(o.contactRadius === undefined ? 0 : o.contactRadius, 'contactRadius'),
       friction: scalar(o.friction === undefined ? 0 : o.friction, 'friction'),
       damping: scalar(o.damping === undefined ? 0 : o.damping, 'damping'),

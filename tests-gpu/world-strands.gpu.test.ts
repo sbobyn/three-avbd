@@ -133,3 +133,47 @@ gpuTest('strands reject fixed storage, foreign parents and partial snapshots', a
     await world.restore(snapshot);
   } finally { fixed.destroy(); world.destroy(); }
 });
+
+gpuTest('overlapping moving spheres: refine both normals without destabilizing the strand', async device => {
+  // The second projection can move the tip back into the first sphere.
+  // Advance the pair 18 mm and back in one second, then let the strand settle.
+  for (const order of [1, -1]) {
+    const world = await World.create({ device, maxBodies: 1, dt: 1/120 });
+    try {
+      const verts = 13;
+      const positions = new Float32Array(verts * 3);
+      for (let i = 0; i < verts; i++) positions[3*i+1] = .15 - i*.01;
+      const masses = new Float32Array(verts).fill(1e-6);
+      masses[0] = 0;
+      const options = { verts, positions, masses, stretchShear: 38, bendTwist: 3.5e-8, damping: 12, friction: .2 };
+      const control = world.addStrands(options);
+      const refined = world.addStrands({ ...options, refineContacts: true });
+      let baseline = 0, depth = 0, speed = 0, strain = 0, settled = 0;
+      for (let step = 1; step <= 240; step++) {
+        const y = .009 * (1 - Math.cos(2*Math.PI*Math.min(step,120)/120));
+        const obstacles = [order, -order].map(k => ({ a: [k*.034, y, 0] as [number,number,number], radius: .04 }));
+        control.setColliders(obstacles);
+        refined.setColliders(obstacles);
+        world.step();
+        for (const set of [control, refined]) {
+          const { positions: p, velocities: v, orientations } = await set.read();
+          assert.ok(p.every(Number.isFinite) && v.every(Number.isFinite) && orientations.every(Number.isFinite));
+          near(p[0], 0); near(p[1], .15); near(p[2], 0);
+          for (let j = 4; j < p.length; j += 4) {
+            const overlap = .04 - Math.hypot(Math.abs(p[j]) - .034, p[j+1] - y, p[j+2]);
+            if (set === control) { baseline = Math.max(baseline, overlap); continue; }
+            depth = Math.max(depth, overlap);
+            const length = Math.hypot(p[j]-p[j-4], p[j+1]-p[j-3], p[j+2]-p[j-2]);
+            strain = Math.max(strain, Math.abs(length/.01 - 1));
+            const u = Math.hypot(v[j], v[j+1], v[j+2]);
+            speed = Math.max(speed, u);
+            if (step > 210) settled = Math.max(settled, u);
+          }
+        }
+      }
+      console.log({ order, baseline, depth, speed, strain, settled });
+      assert.ok(depth < 1e-5 && depth < baseline / 5, 'reduce sampled penetration below 10 micrometres');
+      assert.ok(strain < .03 && speed < .6 && settled < .01, 'bounded stretch and speed through settling');
+    } finally { world.destroy(); }
+  }
+});
