@@ -138,7 +138,7 @@ export function readColliderSidecar(input: string | unknown, options: { source?:
   if (!Array.isArray(doc.hulls)) throw new ColliderSidecarError('invalid', 'collider sidecar: hulls must be an array');
   if (!doc.colliders || typeof doc.colliders !== 'object' || Array.isArray(doc.colliders)) throw new ColliderSidecarError('invalid', 'collider sidecar: colliders must be an object of colliders by name');
   const hulls = doc.hulls.map((h, i) => hullShape(h, `hulls[${i}]`));
-  const colliders: Record<string, CookedCollider> = {};
+  const colliders: Record<string, CookedCollider> = Object.create(null);
   for (const [name, c] of Object.entries(doc.colliders)) {
     const at = `colliders[${JSON.stringify(name)}]`;
     if (!c || typeof c !== 'object' || !Array.isArray(c.parts) || c.parts.length !== 1) throw new ColliderSidecarError('invalid', `collider sidecar: ${at}.parts must hold one part (this build reads one-part colliders)`);

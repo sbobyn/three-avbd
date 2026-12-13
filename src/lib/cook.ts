@@ -1,7 +1,7 @@
 // three-avbd/cook (docs/MESH_INGEST_DESIGN.md, STE-3770): from a render mesh to a collider the World already
 // collides, cheapest first: a fitted box, the smallest sphere, a fitted capsule or a convex hull, each with the
 // mesh's own mass properties and a report of what it lost. Plain CPU code with no dependency beyond three.js (the
-// preview helpers only); nothing here touches a GPU, so it runs the same in Node, a page or a worker.
+// preview and mesh adapters); nothing here touches a GPU, so it runs the same in Node, a page or a worker.
 
 export { cookCollider, colliderBody, addCollider, poolTemplate, bodyPose, bodySize, colliderMass, COOK_LEVELS } from '../cook/collider.ts';
 export type { CookLevel, CookFit, CookOptions, ResolvedCookOptions, CookedCollider, ColliderReport, ColliderBody, ColliderBodyOptions, ColliderWorld, UnitMass } from '../cook/collider.ts';
@@ -15,3 +15,6 @@ export type { ColliderSidecar, SidecarCollider } from '../cook/sidecar.ts';
 export { bindSurface } from '../cook/surface-binding.ts';
 export { cookRagdoll, fitBoneProxies } from '../cook/bone-proxies.ts';
 export { cookConvexVolume } from '../cook/soft-volume.ts';
+export { addPhysicsMesh, preparePhysicsMesh, readPhysicsMesh } from '../cook/physics-mesh.ts';
+export type { PhysicsMesh, PhysicsMeshRecipe, PhysicsMeshOptions, PreparedPhysicsMesh } from '../cook/physics-mesh.ts';
+export { cookPhysicsGLB } from '../cook/glb.ts';
