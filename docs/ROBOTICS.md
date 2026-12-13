@@ -31,9 +31,26 @@ are needed to run the local controls. No Newton example is claimed equivalent.
   drive motor commands. The [tests](../tests/wheel-policy.test.ts) use ideal rolling.
   Tyre contact, slip, locomotion on terrain and trained policies remain open.
 
+## Motorized cloth and dynamic chains
+
+[Arm cloth pickup](../examples/physics-lab.html?mode=arm-cloth) closes five motorized
+hinges around a prepared upright edge, lifts and releases without pins. Compare
+the open and frictionless controls. [GPU test](../tests-gpu/arm-cloth.gpu.test.ts).
+
+[buildUrdfWorld](../examples/urdf-world.ts) takes the parsed chain and a Map of
+explicit link-aligned boxes centred on each centre of mass. Use a fixed base,
+zero initial angles, limits containing zero strictly inside (−π, π), no mimic.
+Use URDF mass and diagonal inertia or provide density and centre for each
+moving box. The root frame is the simulation frame. Set gravity accordingly.
+Call `robot.advance(targets)` once per step with all independent joint angles.
+Effort caps motor torque and velocity limits command slew. After world.read(),
+`robot.linkFrame(name)` reports the simulated link transform. Call robot.remove()
+when finished. See the [two-link example](../tests-gpu/urdf-world.gpu.test.ts).
+Geometry inference, branched robots and general inverse kinematics remain open.
+
 ## Development order
 
-1. Extend the loaded wrist to cloth. Measure slip and release against the kinematic pickup control.
+1. Move from prepared cloth edges to flat pickup, slip feedback and a pin-free fold.
 2. Add a portable robot description with explicit frame conventions, inertia and joint limits. Test URDF
    import and multi-link IK on the same chain before increasing degrees of freedom. Reuse the tabletop
    controls for cloth, cable and soft objects.
