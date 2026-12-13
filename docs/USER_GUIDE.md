@@ -728,6 +728,14 @@ release. There is no floor. This experiment uses 120 Hz and 2 mm of squeeze
 per side. It failed to hold at 60 Hz on the test device. See the
 [measurements](FINDINGS.md#2026-12-13--lifting-cloth-with-friction-ste-3790).
 
+In [Table pickup](http://localhost:5317/examples/physics-lab.html?mode=pickup),
+the cloth starts with one edge upright. Run all three pad settings and compare
+the mean lift and release readings. The two pads follow prescribed paths.
+In [Servo arm](http://localhost:5317/examples/physics-lab.html?mode=reach),
+choose a target and press **Start**. Change the target while running.
+The teal ring marks the goal. The end of the orange link follows under motor
+torque. This arm has no gripper yet.
+
 In [Towel fold](http://localhost:5317/examples/physics-lab.html), press **Fold towel**.
 The arms follow a prescribed path with two-link inverse kinematics. Four particles
 follow the grippers and two are clamped at the far edge. All release after three

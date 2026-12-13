@@ -156,6 +156,7 @@ export const ENTRIES: Entry[] = [
   {
     id: 'hair', title: 'Hair', group: 'fabric', kind: 'playable', engines: ['avbd'], requires: 'webgpu', experimental: true, dimension: '3D',
     description: 'Grab a lock, brush the hair or blow it sideways. Compare two solvers with the same head shake.',
+    links: [{ label: 'Swept back', href: './hair.html?style=swept' }],
     href: './hair.html', source: 'examples/hair.ts', thumb: 'hair.svg', thumbKind: 'capture',
     thumbAlt: 'A side part and shoulder-length waves on a moving mannequin',
     limits: 'The demo runs the experimental World.addStrands kernel directly. Unlike AVBD rods, strands do not push the head back. Nearby guides repel in the strand kernel. Only guides collide with the head and bust, and drawn hairs are pushed out of them when drawn. The procedural bust uses capsule colliders.',
@@ -399,7 +400,8 @@ export const ENTRIES: Entry[] = [
   },
   {
     id: 'cloth-pile', libraryExample: true, title: 'Cloth pile', group: 'fabric', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
-    links: [{ label: 'Robot towel fold', href: './physics-lab.html' }, { label: 'Friction grip', href: './physics-lab.html?mode=grip' }],
+    links: [{ label: 'Robot towel fold', href: './physics-lab.html' }, { label: 'Friction grip', href: './physics-lab.html?mode=grip' },
+      { label: 'Table pickup', href: './physics-lab.html?mode=pickup' }, { label: 'Servo arm', href: './physics-lab.html?mode=reach' }],
     description: 'Drop sheets onto a sphere and a box. Toggle self-contact mid-fall to inspect how the folds stack.',
     href: './cloth-pile.html', source: 'examples/cloth-pile.ts', thumb: 'cloth-pile.svg', thumbKind: 'capture',
     thumbAlt: 'Coloured sheets of cloth folded in a heap over a blue sphere and a brown box',

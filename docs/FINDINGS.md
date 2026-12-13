@@ -2,6 +2,26 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-13 — Robot controls and swept hair (STE-3792, STE-3790, STE-3657)
+
+M4 Max Metal, headless Dawn, 79c347aa with the example changes. No visual check.
+
+- [Planar reach](../tests-gpu/reach.gpu.test.ts) used 20 iterations at 120 Hz,
+  shoulder and elbow torque caps of 20 and 10 N·m and three unloaded holds.
+  Worst sampled tip errors during the last half second were 0.044, 0.035 and
+  0.056 mm. No claim for loaded trajectories.
+- [Table pickup](../tests-gpu/table-grip.gpu.test.ts) with an 8 cm upright edge
+  held the swatch at 182.2 mm mean height (29.2 mm initially). After release
+  it returned to 9.6 mm. Open and zero pad friction controls stayed down.
+  Peak pad overlap was 3.06 mm. Particle centres dipped 2.70 mm into the table.
+  A flat side squeeze buckled the fabric and failed to lift it.
+- [Swept back](../tests-gpu/hair-gallery.gpu.test.ts) uses a stylised bundle
+  stiffness of 1,200 times the loose guide bend value. The 2,000-guide
+  kernel's RMS tip displacement between seconds 2 and 10 after drag, shake
+  and nod fell from 20.8 to 4.2 mm. Maximum displacement fell from 185 to
+  34 mm. The 50 mm regression bound was chosen after that measurement.
+  This tests return to rest, not visual quality or calibrated hair mechanics.
+
 ## 2026-12-13 — Strand contact at overlapping obstacles (STE-3657)
 
 [Moving pair regression](../tests-gpu/world-strands.gpu.test.ts), Apple M4 Max Metal
