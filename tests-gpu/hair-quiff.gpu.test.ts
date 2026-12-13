@@ -2,12 +2,13 @@ import { Quaternion, Vector3 } from 'three';
 import assert from 'node:assert/strict';
 import { World, createHairDeformer } from 'three-avbd';
 import { createHairFollowers } from 'three-avbd/cook';
-import { quiffGroom } from '../examples/hair-quiff.ts';
+import { layeredCuts } from '../examples/hair-layered.ts';
+import { layeredGroom } from '../examples/hair-quiff.ts';
 import { DT, DAMPING, pivotAt, REST_POSE, strandColliders, BustMotion, headCentreAt, R } from '../examples/hair-scene.ts';
 import { gpuTest } from './device.ts';
 
-gpuTest('layered quiff follows the moving head with finite guides and followers', async device => {
-  const { rest, groups, pairs } = quiffGroom();
+for (const cut of layeredCuts) gpuTest(cut.label + ' follows the moving head with finite guides and followers', async device => {
+  const { rest, groups, pairs } = layeredGroom(cut);
   const world = await World.create({ device, maxBodies: 1, dt: DT });
   try {
     const set = world.addStrands({ ...rest, damping: DAMPING, contactRadius: .003,
@@ -45,17 +46,25 @@ gpuTest('layered quiff follows the moving head with finite guides and followers'
         await read.mapAsync(GPUMapMode.READ);
         const p = new Float32Array(read.getMappedRange()), c = headCentreAt(pose);
         const inverse = new Quaternion(...pose.rotation).invert();
-        let crest = 0;
+        let crest = 0, width = 0, left = 0, right = 0, centre = 0;
         for (let k = 0; k < p.length; k += 4) {
           const d = Math.hypot(p[k]-c[0],p[k+1]-c[1],p[k+2]-c[2]);
           local.set(p[k]-c[0],p[k+1]-c[1],p[k+2]-c[2]).applyQuaternion(inverse);
           crest = Math.max(crest,local.y);
+          width = Math.max(width,Math.abs(local.x));
+          if (local.x < -.06) left = Math.max(left,local.y);
+          if (local.x > .06) right = Math.max(right,local.y);
+          if (Math.abs(local.x) < .025) centre = Math.max(centre,local.y);
           assert.ok(Math.abs(local.x) >= .055 || local.z <= .06 || local.y > .04, 'ribbon across the face');
           min = Math.min(min,d);
           peak = Math.max(peak,d);
         }
         read.unmap();
-        assert.ok(crest > .115, 'quiff flattened against the skull');
+        if (cut.id === 'quiff') assert.ok(crest > .115, 'quiff flattened against the skull');
+        if (cut.id === 'coils') assert.ok(width > .14 && crest > .15, 'coils lost volume');
+        if (cut.id === 'mohawk') assert.ok(centre > .16 && width < .13, 'lost central ridge');
+        if (cut.id === 'pixie') assert.ok(width < .125 && crest < .13, 'crop expanded');
+        if (cut.id === 'buns') assert.ok(Math.min(left,right) > centre+.012, 'ties collapsed');
       }
       console.log({ min, peak, vertices: rig.blend.length });
       assert.ok(min > R-.005 && peak < .3);
