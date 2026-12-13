@@ -16,6 +16,10 @@ strands. **Sleeping and continuous collision detection (CCD) remain opt-in.** Me
 are from an Apple M4 Max using headless Dawn unless otherwise noted. They do not establish
 performance on the M1 or GTX 1080.
 
+The experimental [groom pipeline](docs/HAIR_AUTHORING.md) adds offline guide
+cooking, tapered cards and hair mesh binding to the cook entry. The December 12
+archives predate these additions.
+
 ### Changed (defaults)
 
 - **GPU dispatch** (#461, #462, #465, STE-3690). `World` now defaults to direct primal and dual
