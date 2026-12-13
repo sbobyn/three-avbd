@@ -40,7 +40,7 @@ function rootError(run: HairRun, x: Float32Array): number {
 }
 
 gpuTest('hair page: the strand kernel runs 10 s of drag, shake and nod finite and the hair returns, every style', async (device) => {
-  for (const style of ['short', 'shoulder', 'long'] as Style[]) {
+  for (const style of ['short', 'swept', 'shoulder', 'long'] as Style[]) {
     const run = await buildHairRun(device, { method: 'S', style, guides: 2000 });
     try {
       const { rest, end } = await script(run);
@@ -49,6 +49,7 @@ gpuTest('hair page: the strand kernel runs 10 s of drag, shake and nod finite an
       assert.ok(roots < 1e-4, `${style}: roots ${roots} m from the scalp`);
       const d = tipDrift(rest, end, STYLES[style].verts);
       console.log(`hair page S ${style}: tips' return at 10 s against 2 s: RMS ${(d.rms * 1000).toFixed(1)} mm, largest ${(d.max * 1000).toFixed(1)} mm`);
+      if (style === 'swept') assert.ok(d.max < .05, 'swept locks return within 5 cm');
       if (style !== 'long') assert.ok(d.rms < 0.025, `${style}: RMS ${d.rms} m`);
     } finally {
       run.destroy();
@@ -76,14 +77,16 @@ gpuTest('hair page: full wind keeps the strand kernel finite and carries the tip
 });
 
 gpuTest('hair page: the library rods (arm A) run the same 10 s finite', async (device) => {
-  const run = await buildHairRun(device, { method: 'A', style: 'shoulder', guides: 500 });
-  try {
-    const { rest, end } = await script(run);
-    assert.ok(allFinite(end));
-    const d = tipDrift(rest, end, run.verts);
-    console.log(`hair page A shoulder (500 guides): tips' return at 10 s against 2 s: RMS ${(d.rms * 1000).toFixed(1)} mm, largest ${(d.max * 1000).toFixed(1)} mm`);
-  } finally {
-    run.destroy();
+  for (const style of ['shoulder', 'swept'] as const) {
+    const run = await buildHairRun(device, { method: 'A', style, guides: 500 });
+    try {
+      const { rest, end } = await script(run);
+      assert.ok(allFinite(end));
+      const d = tipDrift(rest, end, run.verts);
+      console.log(`hair page A ${style} (500 guides): tips' return at 10 s against 2 s: RMS ${(d.rms * 1000).toFixed(1)} mm, largest ${(d.max * 1000).toFixed(1)} mm`);
+    } finally {
+      run.destroy();
+    }
   }
 });
 

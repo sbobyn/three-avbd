@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="./example.css">
   <style>
     .note { box-sizing:border-box; width:340px; padding:18px; }
+    .note nav { display:flex; flex-wrap:wrap; gap:6px 14px }
     .note h1 { margin-top:12px; font-size:21px }
     .note p { color:#c6cdd7; margin:10px 0 }
     .note button,.note select { background:#28323e; border:1px solid #495464; border-radius:6px; padding:7px 10px; font:inherit }
@@ -26,15 +27,25 @@
 </head>
 <body>
   <aside class="note">
-    <a href="./">Demo gallery</a> &nbsp; / &nbsp; <a id="switch" href="?mode=mesh">Try your own mesh</a>
-    <a id="grip-link" href="?mode=grip">Try the friction grip</a>
+    <nav aria-label="Physics lab">
+      <a href="./">Demo gallery</a>
+      <a id="switch" href="?mode=mesh">Try your own mesh</a>
+      <a id="grip-link" href="?mode=grip">Friction grip</a>
+      <a id="pickup-link" href="?mode=pickup">Table pickup</a>
+      <a id="reach-link" href="?mode=reach">Servo arm</a>
+    </nav>
     <h1 id="title">Towel fold</h1>
     <section id="fold">
       <p>Two kinematic arms lift the front edge. Six temporary pins hold the grips and rear corners, then release together. The arms are visual guides. They don’t squeeze the fabric.</p>
       <label><input id="wire" type="checkbox"> Show simulation triangles</label>
     </section>
+    <section id="reach" hidden>
+      <p>Choose a target and press Start. Two hinge motors aim the end of the orange link at the teal ring under gravity.</p>
+      <label>Target <select id="goal"><option>High shelf</option><option>Close reach</option><option>Low shelf</option></select></label>
+      <p>Planar arm · 120 Hz · no gripper or payload</p>
+    </section>
     <section id="grip" hidden>
-      <p>Lift a hanging swatch 18 cm using friction alone. Watch the teal cloth as the pads open. With no floor, it falls out of view.</p>
+      <p id="grip-intro">Lift a hanging swatch 18 cm using friction alone. Watch the teal cloth as the pads open. With no floor, it falls out of view.</p>
       <fieldset id="conditions" disabled>
         <legend>Choose a trial · resets the swatch</legend>
         <label><input type="radio" name="trial" value="grip" checked> Grip · 16 mm gap</label>
@@ -43,11 +54,11 @@
       </fieldset>
       <dl id="samples">
         <dt>Lift · 0.70 s</dt><dd id="lift">—</dd>
-        <dt>Before release · 1.25 s</dt><dd id="hold">—</dd>
-        <dt>Drop after release · 2 s</dt><dd id="drop">—</dd>
+        <dt id="release-label">Before release · 1.25 s</dt><dd id="hold">—</dd>
+        <dt id="drop-label">Drop after release · 2 s</dt><dd id="drop">—</dd>
       </dl>
       <p>Mean vertex height relative to the start, then distance fallen since release. Negative lift means the swatch fell.</p>
-      <details><summary>Experiment limits</summary><p>120 Hz · no pins. The swatch starts between the pads. Each pad squeezes the 10 mm particle radius by 2 mm when closed. The surface shows particle centres. The same grip failed at 60 Hz. This does not test pickup from a table.</p></details>
+      <details><summary>Experiment limits</summary><p id="grip-limit">120 Hz · no pins. The swatch starts between the pads. Each pad squeezes the 10 mm particle radius by 2 mm when closed. The surface shows particle centres. The same grip failed at 60 Hz. This does not test pickup from a table.</p></details>
     </section>
     <section id="mesh" hidden>
       <p>Choose how each part moves, then drop the assembly. Parts move independently. Overlapping shapes may push apart.</p>

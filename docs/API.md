@@ -594,6 +594,10 @@ flowchart TD
   sleep and custom solve shaders. Without a rod every module, buffer and the encoding are as before (the rod code is
   added only by text rewrite and a separate module; the existing pins are unedited and pass). World side:
   `World.addRods` ([Cosserat rods](#cosserat-rods-2026-12-08-ste-3657)).
+  The gallery's swept style (STE-3657, 2026-12-13, based on 79c347aa) uses
+  [procedural guides and a bundle bend multiplier](../examples/hair-scene.ts)
+  with either solver. This is an example material only.
+
   [Independent strands](#independent-strands-2026-12-11-ste-3657) use the **per-strand Stable Cosserat Rods kernel**
   in [src/hair](../src/hair/strand-solver.ts) ([RODS_DESIGN §8.12](RODS_DESIGN.md)). `StrandSolver` owns its own six storage buffers and one
   uniform (positions, velocities, orientations, rest quaternions, segment records, roots) and one pipeline
@@ -7732,6 +7736,13 @@ dedicated World. The [lab](../examples/physics-lab.ts) uses `gripPlayback` to
 pause advancement at steps 84, 150 and 240 until the matching read returns.
 The pad meshes follow the same prescribed poses as the physics boxes. ClothMesh
 draws the particle centres directly from GPU storage. See the [grip controls](../tests-gpu/cloth-grip.gpu.test.ts).
+
+**Physics lab additions (2026-12-13, STE-3790 and STE-3792, based on 79c347aa).**
+[Table pickup](../examples/table-grip-scene.ts) supplies its own measurement steps
+84, 180 and 300 to the same playback helper. [Servo arm](../examples/reach-scene.ts)
+maps an XY goal to two hinge targets, rate limits the commands and steps a dedicated
+120 Hz World. BodyMesh reads the solved transforms. The arm and the pad trials are
+independent. See the [robotics task inventory](ROBOTICS.md).
 
 ### Three.js rigid mesh binding and offline cooking (STE-3790, 2026-12-12, current source)
 
