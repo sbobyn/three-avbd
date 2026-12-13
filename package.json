@@ -46,7 +46,9 @@
       "import": "./build/lib/cook.js"
     }
   },
+  "bin": { "three-avbd-cook": "./bin/three-avbd-cook.mjs" },
   "files": [
+    "bin/three-avbd-cook.mjs",
     "build",
     "README.md",
     "CHANGELOG.md",

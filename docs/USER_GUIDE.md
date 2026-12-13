@@ -224,6 +224,81 @@ SDF integrators have focused M4 Max checks; custom solve shaders do not support 
 See [API/units/limits](API.md#per-body-velocity-damping). Rebuild/repack current source using
 [setup](SETUP.md#fresh-threejs-consumer); registry0.3.0 does not contain this API.
 
+## Physics for a loaded mesh
+
+In current source, place a rigid Three.js Mesh in its parent first. Use metres.
+For a one-off prop, supply its physical properties when adding it.
+
+```ts
+import { addPhysicsMesh } from 'three-avbd/cook'
+
+const prop = addPhysicsMesh(world, crate, {
+  level: 'box', density: 650, friction: 0.45, damping: { angular: 0.2 },
+})
+if (!prop) throw new Error('World is full')
+```
+
+For repeated props, fit a collider once in your asset build. With a package built
+from this source installed locally, run the included command from a package script.
+
+```sh
+three-avbd-cook props.glb --mesh Crate --level box --density 650 --friction 0.45 --out crate.collider.json
+```
+
+Omit `--mesh` for a single mesh. The command prints the fit report and refuses
+to overwrite files. Save the JSON alongside the art. The original mesh supplies
+the appearance. Choose box, sphere, capsule or hull for collision. A closed
+mesh supplies volume and inertia by default, an open one uses the fitted shape.
+Density is kg/m³ and defaults to 1. Friction defaults to 0.5. Check the fit
+and resulting mass, especially for hollow objects. Use `fixed: true` for scenery.
+
+```ts
+import { readPhysicsMesh } from 'three-avbd/cook'
+import type { PhysicsMesh } from 'three-avbd/cook'
+
+// crate is the Mesh from GLTFLoader. Load and validate once.
+const response = await fetch('/crate.collider.json')
+if (!response.ok) throw new Error('Missing crate collider')
+const asset = readPhysicsMesh(crate, await response.json())
+const active = new Set<PhysicsMesh>()
+
+function spawn(x: number) {
+  const mesh = crate.clone()
+  mesh.position.x = x
+  crate.parent!.add(mesh)
+  const binding = asset.add(world, mesh, { velocity: [0, 0, 1] })
+  if (!binding) { mesh.removeFromParent(); return null }
+  active.add(binding)
+  return { body: binding.body, despawn() {
+    binding.remove()
+    active.delete(binding)
+    mesh.removeFromParent()
+  } }
+}
+
+// Await each tick before the next. One read for the whole scene.
+async function tick(seconds: number) {
+  world.update(seconds)
+  await world.read()
+  for (const binding of active) binding.sync()
+  renderer.render(scene, camera)
+}
+```
+
+For procedural assets, replace the fetch and read with
+`preparePhysicsMesh(crate, { level: 'box', density: 650, friction: 0.45 })`.
+Clones share immutable geometry and must keep the same effective scale.
+Keep parents uniformly scaled. Changing the art or scale requires recooking.
+Do not dispose shared geometry or materials on despawn. For large crowds use
+`asset.collider` with `poolTemplate` and GPU-driven BodyMesh to avoid a blocking
+read each frame. Apply the baked scale to a geometry copy before converting
+with `bodyMeshGeometry`. Pools exclude capsules.
+
+This adapter moves one rigid object. For character parts use `fitBoneProxies`
+or `cookRagdoll`, for a garment use `world.addCloth` and `bindSurface`, and for
+a convex soft cage use `cookConvexVolume`. Those require their own constraints,
+bindings and collision decisions. See the [API](API.md) for limits.
+
 ## See every collider (debug render)
 
 `DebugColliders` draws every body's collider as lines, as Rapier's debug render does: boxes, spheres, capsules,

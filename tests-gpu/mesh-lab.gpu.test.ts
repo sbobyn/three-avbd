@@ -51,3 +51,26 @@ gpuTest('bone fit drives a live capsule through a skeleton binding', async devic
     assert.ok(Math.abs(world.bodies[0].position[0] - .3) < 1e-5);
   } finally { world.destroy(); }
 });
+
+gpuTest('physics mesh sidecar: one read drives original pivot and a moving clone', async device => {
+  const { preparePhysicsMesh, readPhysicsMesh } = await import('../src/lib/cook.ts');
+  const world = await World.create({ device, maxBodies: 4, gravity: [0, 0, 0] });
+  try {
+    const mesh = new T.Mesh(new T.BoxGeometry(.5, 1, .25).translate(1, 0, 0));
+    const clone = mesh.clone();
+    clone.position.z = 4;
+    const asset = readPhysicsMesh(mesh, JSON.stringify(preparePhysicsMesh(mesh, { level: 'box', density: 50 })));
+    const a = asset.add(world, mesh, { fixed: true })!;
+    const b = asset.add(world, clone, { velocity: [2, 0, 0] })!;
+    for (let i = 0; i < 10; i++) world.step();
+    await world.read();
+    a.sync();
+    b.sync();
+    assert.ok(mesh.position.length() < 1e-5);
+    assert.ok(Math.abs(clone.position.x - 20 * world.dt) < 1e-4);
+    assert.ok(Math.abs(clone.position.z - 4) < 1e-5);
+    b.remove();
+    assert.equal(b.body.alive, false);
+    assert.equal(a.body.alive, true);
+  } finally { world.destroy(); }
+});

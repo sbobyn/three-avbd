@@ -7716,3 +7716,46 @@ world.addTets(set, cage.tets, { youngs: 80000, poisson: 0.35 })
 
 See the [lab workflow](USER_GUIDE.md#mesh-physics-lab) and
 [assisted fold scene](../examples/towel-fold-scene.ts).
+
+### Three.js rigid mesh binding and offline cooking (STE-3790, 2026-12-12, current source)
+
+```mermaid
+flowchart LR
+  GLB[GLB geometry in metres] --> CLI[three-avbd-cook / cookPhysicsGLB]
+  CLI --> File[ColliderSidecar v1]
+  File --> Read[readPhysicsMesh]
+  Mesh[Three.js Mesh] --> Read
+  Mesh --> Fit[preparePhysicsMesh]
+  Fit --> Asset[PreparedPhysicsMesh]
+  Read --> Asset
+  Asset --> Add[add per clone]
+  Add --> Body[World body]
+  Body -->|World.read then sync| Mesh
+```
+
+[three-avbd/cook](../src/lib/cook.ts) exposes [the binding](../src/cook/physics-mesh.ts).
+`addPhysicsMesh(world, mesh, options)` combines preparation and one add. A recipe
+takes CookOptions plus density and friction. A prepared asset exposes its collider,
+`toJSON()` and `add(world, mesh, options?)`. Spawn options are ColliderBodyOptions
+except position and rotation, taken from the Mesh. Null means World capacity.
+The asset retains geometry by reference. An instance owns a Body and borrows the mesh.
+Use one live binding per object. Removal follows Body.remove, including topology
+restrictions. Dispose bindings before destroying their World.
+
+Effective scale is rounded to f32 and baked into local positions before hashing and fitting.
+The source hash includes index order. A body pose equals the rigid world pose of
+the mesh times the fitted collider frame. Sync reads the last published body pose,
+undoes the fit and converts through the current parent, retaining local scale.
+It updates the local matrix. Render normally or update world matrices before
+using them for queries. Reparenting must preserve effective scale. Mesh transforms
+must auto-update. Use positive local scales and rigid, uniformly scaled parents.
+Do not mutate shared geometry. Attribute replacement and version changes are
+checked at add and sync, raw in-place array edits without needsUpdate are invisible.
+
+[CLI](../bin/three-avbd-cook.mjs) and [GLB adapter](../src/cook/glb.ts) read one
+plain unskinned triangle primitive by its Three.js mesh name from the default scene.
+Limits include 16 MiB, 32 draws, 100k vertices and 100k triangles in the scene.
+No morphs, external buffers, sparse data or required extensions. Materials and
+textures are discarded before loading. The lab alone normalizes the assembly.
+The tool emits the existing one-part sidecar. The hash checks source freshness,
+so use trusted build outputs. See the [game loop](USER_GUIDE.md#physics-for-a-loaded-mesh).
