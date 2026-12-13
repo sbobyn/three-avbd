@@ -14,6 +14,18 @@ were subsequently covered by the November 6 gate (255 CPU and 260 GPU tests; no 
 See [review verification](REVIEW_20261106.md) for the exact snapshot and tooling-update limits. Package metadata
 says 0.4.0; that is not evidence of registry publication or downstream compatibility.
 
+### 2026-12-13 example and experiment paths on e2090fcd
+
+- [Quiff](../examples/hair-quiff-run.ts) connects ordered guide sections to
+  World.addStrands. One position buffer feeds fine fibres and the simulation.
+  The follower mesh reads guide positions and orientations after stepping.
+- [Robot import](ROBOTICS.md) takes URDF trees through forward kinematics and
+  [position IK](../examples/urdf-ik.ts) to motor targets. Collision proxies
+  build the dynamics separately. [Flat pickup](../examples/flat-cloth-scene.ts)
+  uses a hand-built arm and a programmed gather, pinch and release.
+- [Retained contacts](audits/live-gap.md) run from fixed inputs through an isolated
+  WGSL kernel to an independent force check. No package entry or World state changes.
+
 ### 2026-12-13 source additions on 59739a6a
 
 - [Guide authoring](HAIR_AUTHORING.md) now includes the [Blender sidebar](BLENDER_GROOM.md).

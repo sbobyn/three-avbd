@@ -2,6 +2,32 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-13 — Flat pickup, branched arms and layered hair
+
+M4 Max via Dawn Metal on e2090fcd plus this change. These are numerical checks.
+
+- [Flat pickup](../tests-gpu/flat-cloth.gpu.test.ts) at 120 Hz, 45 iterations,
+  77 free particles. A 0.16 rad first closure produced 4.74 mm jaw overlap in
+  a control. Gathering by 0.14 rad before the final pinch kept peak sampled
+  overlap below 1.82 mm across all three modes. Mean height above the table at
+  step 160 was 186.03 mm with grip, 9.50 mm open and 9.54 mm without pad friction.
+  The lowest particle during the grip hold was 142.97 mm high. Mean height after
+  release was 9.59 mm at step 300. Zero sampled self crossings does not rule out
+  crossings between steps.
+- A separate fold trial lowered the raised wrist 138 mm from steps 114 to
+  170, opened at 180 and retracted after 205. Mean distance between matching
+  free-edge points went from 200 mm to 63 mm during lift, then back to 140 mm
+  by step 360. The worst pair reached 166 mm against a 40 mm limit. Open and
+  frictionless controls stayed spread. The lab keeps the pickup motion.
+- [Branched arm](../tests-gpu/urdf-tree.gpu.test.ts) measured up to 2.67 mm
+  tip error in the late samples of two motor commands under gravity. This checks
+  independent hinge tracking. The IK search has separate CPU tests.
+- [Quiff](../tests-gpu/hair-quiff.gpu.test.ts) read 112,778 deformed vertices
+  every 20 steps during a 100-step shake. Radii were 99.02–118.72 mm around the
+  100 mm proxy. Some vertices dip inside it. Visual coverage remains unverified.
+- [Retained contact](audits/live-gap.md) passed the six planar residual screens
+  only when the solve retained relative motion through the final observation.
+
 ## 2026-12-13 — Hair skinning and motorized cloth
 
 M4 Max Metal via Dawn, 59739a6a plus these changes. Numerical tests only.
