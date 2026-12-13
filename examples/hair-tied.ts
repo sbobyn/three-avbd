@@ -1,4 +1,5 @@
 // The knot moves with the skull. Only the free length below the elastic is simulated.
+import type { PortraitScalp } from './hair-scalp.ts';
 import * as THREE from 'three/webgpu';
 import { HEAD, headCentreAt, type Pose, type Style, type V3 } from './hair-scene.ts';
 import { HAIR_COLOURS } from './hair-look-shading.ts';
@@ -36,7 +37,7 @@ export function tailGroom(style:Tied, count:number, verts:number, length:number,
 
 // Interpolate the hairline to the tie along the skull. Preserve a small band
 // of irregular baby hairs, and gather the nape upward under the knot.
-export function tiedCrown(style:Tied) {
+export function tiedCrown(style:Tied, scalp?: PortraitScalp) {
   const group = new THREE.Group();
   const tie = new THREE.Vector3(...tiePoint(style));
   const axis = tie.clone().normalize();
@@ -79,6 +80,25 @@ export function tiedCrown(style:Tied) {
       if (j) {
         const next=((i+1)%count)*(rows+1)+j;
         shell.push(k-1,k,next,next,next-1,k-1);
+      }
+    }
+  }
+  if (scalp) {
+    // The gathered crown is modelled around the tie, so only fit the front
+    // edge and the temples. The nape runs down onto the neck.
+    const roots = new Float32Array(3*count);
+    for (let i=0; i<count; i++) {
+      point.fromArray(positions,3*i*(rows+1));
+      roots.set([point.x,point.y+HEAD[1],point.z],3*i);
+    }
+    const radii = scalp(roots,1);
+    for (let i=0; i<count; i++) {
+      edge.fromArray(positions,3*i*(rows+1));
+      const blend = THREE.MathUtils.smoothstep(edge.y,-.012,.009);
+      edge.multiplyScalar(blend*(radii[i]/edge.length()-1));
+      for (let j=0; j<rows*.15; j++) {
+        const k = 3*(i*(rows+1)+j);
+        point.fromArray(positions,k).addScaledVector(edge,1-THREE.MathUtils.smoothstep(j/rows,0,.15)).toArray(positions,k);
       }
     }
   }

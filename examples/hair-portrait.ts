@@ -2,7 +2,7 @@
 // The separate eyeballs and the guides' reference collision sphere stay intact.
 import { MathUtils, BufferGeometry, Float32BufferAttribute } from 'three/webgpu';
 
-export function fitPortrait(head: BufferGeometry) {
+export function fitPortrait(head: BufferGeometry, model: 'male' | 'female' = 'female') {
   const p = head.getAttribute('position'), colour = head.getAttribute('color');
   const smooth = MathUtils.smoothstep;
   const eyes = new Float32Array(p.count);
@@ -72,6 +72,24 @@ export function fitPortrait(head: BufferGeometry) {
     const factor=1+weight*(radius/Math.max(.001,Math.hypot(x,z))-1);
     p.setX(i,x*factor);
     p.setZ(i,z*factor);
+  }
+  // A second sculpt on the same CC0 topology. Work in millimetres and
+  // preserve the eyelid socket, the neck seam and the upper guide surface.
+  if (model === 'male') for (let i=0; i<p.count; i++) {
+    if (eyes[i]) continue;
+    const x=p.getX(i)*1000, y=p.getY(i)*1000, z=p.getZ(i)*1000;
+    const a=Math.abs(x), front=smooth(z,14,70);
+    const zone=(cx:number,cy:number,w:number,h:number) => Math.exp(-(((a-cx)/w)**2+((y-cy)/h)**2));
+    const jaw=zone(50,-62,30,27)*smooth(y,-102,-73)*smooth(z,-30,16);
+    const chin=zone(0,-84,34,19)*front;
+    const brow=zone(24,14,24,8)*smooth(y,6,12)*front;
+    const bridge=zone(0,-14,9,23)*front;
+    const nose=zone(11,-29,7,7)*front;
+    const dx=6.8*jaw + 3*zone(22,-82,12,17)*front + 1.4*nose + 1.7*zone(61,-16,18,14);
+    const beard=front*smooth(-y,43,78)*(1-smooth(-y,87,104));
+    p.setXYZ(i,(x+Math.sign(x)*smooth(a,0,17)*dx)*.001,
+      (y-4.8*chin-1.6*jaw)*.001,(z+4.2*chin+3.4*brow+2.6*bridge+1.2*nose)*.001);
+    colour.setXYZ(i,colour.getX(i)*(1-.135*beard),colour.getY(i)*(1-.082*beard),colour.getZ(i)*(1-.048*beard));
   }
   // Extend the 21-vertex cut with intermediate rings. With only one long
   // triangle strip, a turn collapses the throat and leaves a hard hinge.

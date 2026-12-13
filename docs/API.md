@@ -14,6 +14,16 @@ were subsequently covered by the November 6 gate (255 CPU and 260 GPU tests; no 
 See [review verification](REVIEW_20261106.md) for the exact snapshot and tooling-update limits. Package metadata
 says 0.4.0; that is not evidence of registry publication or downstream compatibility.
 
+### 2026-12-13 portrait fitting on 1cae609d
+
+The [viewer](../examples/hair.ts) chooses a portrait by collection or explicit
+`?model=male` / `?model=female`. Each lazily loaded torso is paired with a
+[sculpt](../examples/hair-portrait.ts) of the CC0 head. A cached
+[triangle tree](../examples/hair-scalp.ts) measures root radii once per groom.
+The fibre shader and layered ribbons blend from the moving scalp into the
+simulation. Tied crowns use the measured hairline and retain the original tie.
+Solver colliders and the imported GLB lining still use the shared sphere.
+
 ### 2026-12-13 haircut collections and shell preview on 3a00ccf7
 
 [Collection paths](../examples/hair-collection.ts) → layered guide cooking →

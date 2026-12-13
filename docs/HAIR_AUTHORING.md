@@ -8,7 +8,10 @@ material, renderer and clock stay in your application.
 
 Open [the hair viewer](../examples/hair.html?groom=men-medium-straight).
 Men and Women each offer short, medium and long cuts in straight and curly
-textures on the same bust. Choose the closest silhouette before importing.
+textures. **Match haircut** switches to the male portrait for Men and the
+female portrait otherwise. The Model menu overrides that choice for any cut.
+Use Left, Right and Crown to check the hairline, or start Turntable for
+a continuous orbit. Choose the closest silhouette before importing.
 Showcase returns to the original styles.
 
 1. Start with a hair-only mesh or make a single reference sheet with matching
