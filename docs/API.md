@@ -4614,6 +4614,12 @@ hair.remove();                    // also removed with head or World
 - Up to four explicit spheres (`a`, `radius`) or capsules (add endpoint `b`), in world
   coordinates or local to the moving frame with `attached: true`. Replace them with
   `setColliders([...])`. No implicit World colliders, self-contact, events or scene queries.
+  With `refineContacts: true` at creation (STE-3657, 2026-12-13, `src/hair/strand-wgsl.ts`),
+  two or more obstacles trigger three extra passes over contact normals at the end of each
+  substep's last position iteration. These passes apply no extra friction. This costs extra
+  contact work and can change speed and stretch. It reduces some overlaps at vertices but
+  does not guarantee separation, test segment interiors or sweep between updates.
+  The default is false. World-space obstacles supplied by `setColliders` stay fixed within a step.
   Damping (1/s), friction and contact radius default to zero. Each set uses World gravity
   and dt (1e-6 to 1 s), with 8 iterations and ceil(dt × 960) substeps capped at 64 by default.
   Both counts are set at creation (1–64) and stay fixed if dt changes.

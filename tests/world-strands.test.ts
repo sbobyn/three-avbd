@@ -12,6 +12,7 @@ const prepare = (patch: Partial<StrandOptions>) => prepareStrands({ ...groom(), 
 
 test('strand records validate shape, material, work bounds and device capacity before allocation', () => {
   for (const patch of [
+    { refineContacts: null }, { refineContacts: 1 },
     { verts: 1 }, { verts: 2.5 }, { verts: 65 }, { masses: [0,1,1] },
     { masses: new Float32Array([0,0,1]) }, { masses: new Float32Array(2) },
     { positions: new Float32Array(9) }, { positions: groom().positions.fill(NaN) },

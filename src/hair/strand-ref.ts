@@ -36,7 +36,7 @@ export function strandFrameRef(b: StrandBuffers, p: StrandFrameParams): void {
     const l = Math.hypot(...m);
     return m.map((c) => c / l) as Q;
   };
-  const collide = (xIn: V3, xStart: V3, p0: V3, r0: Q, p1: V3, r1: Q): V3 => {
+  const collide = (xIn: V3, xStart: V3, p0: V3, r0: Q, p1: V3, r1: Q, normalOnly = false): V3 => {
     let x = xIn;
     for (const c of p.colliders) {
       const a = c.attached ? add(p1, qrotate(r1, c.a)) : c.a;
@@ -52,6 +52,7 @@ export function strandFrameRef(b: StrandBuffers, p: StrandFrameParams): void {
       const nrm: V3 = dist > 1e-12 ? scale(d, 1 / dist) : [0, 1, 0];
       const depth = r - dist;
       x = add(x, scale(nrm, depth));
+      if (normalOnly) continue;
       const was = c.attached ? add(p0, qrotate(r0, qrotate(qconj(r1), sub(x, p1)))) : x;
       const rel = sub(sub(x, xStart), sub(x, was));
       const tang = sub(rel, scale(nrm, dot(rel, nrm)));
@@ -115,6 +116,9 @@ export function strandFrameRef(b: StrandBuffers, p: StrandFrameParams): void {
               H += kss / (l * l);
             }
             x[t] = collide(add(x[t], scale(f, 1 / H)), xStart[t], p0, r0, p1, r1);
+            if (p.refineContacts && it + 1 === N && p.colliders.length > 1) {
+              for (let pass = 0; pass < 3; pass++) x[t] = collide(x[t], xStart[t], p0, r0, p1, r1, true);
+            }
           }
         }
         for (let parity = 0; parity < 2; parity++) {
