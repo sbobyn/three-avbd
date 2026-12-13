@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { open, writeFile } from 'node:fs/promises';
-import { cookPhysicsGLB, sidecarToJSON } from 'three-avbd/cook';
+import { open, writeFile, readFile } from 'node:fs/promises';
+import { cookCharacterGLB, cookPhysicsGLB, sidecarToJSON } from 'three-avbd/cook';
 
-const usage = 'three-avbd-cook model.glb --out model.collider.json [--mesh Name] [--level box|sphere|capsule|hull] [--density kg/m³] [--friction number]';
+const usage = 'three-avbd-cook rig.glb --character recipe.json --out rig.physics.json\nthree-avbd-cook model.glb --out model.collider.json [--mesh Name] [--level box|sphere|capsule|hull] [--density kg/m³] [--friction number]';
 
 async function run([input, ...args]) {
   if (input === '--help') return console.log(usage);
@@ -10,7 +10,7 @@ async function run([input, ...args]) {
   const flags = new Map();
   for (let i = 0; i < args.length; i += 2) {
     const key = args[i], value = args[i + 1];
-    if (!['--mesh', '--out', '--level', '--density', '--friction'].includes(key) ||
+    if (!['--character', '--mesh', '--out', '--level', '--density', '--friction'].includes(key) ||
         flags.has(key) || !value.trim() || value.startsWith('--')) throw new Error(usage);
     flags.set(key, value);
   }
@@ -29,6 +29,15 @@ async function run([input, ...args]) {
     }
   } finally {
     await file.close();
+  }
+  if (flags.has('--character')) {
+    if (flags.size !== 2) throw new Error(usage);
+    const recipe = JSON.parse(await readFile(flags.get('--character'), 'utf8'));
+    const asset = await cookCharacterGLB(bytes.buffer, recipe);
+    await writeFile(output, JSON.stringify(asset) + '\n', { flag: 'wx' });
+    console.log(JSON.stringify({ skin: asset.skin, proxies: asset.proxies.length, skipped: asset.skipped,
+      regions: asset.regions.map(r => r.mesh) }));
+    return;
   }
   const asset = await cookPhysicsGLB(bytes.buffer, {
     mesh: flags.get('--mesh'), level: flags.get('--level') ?? 'box',

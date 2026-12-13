@@ -7,6 +7,11 @@ import { cross, dot, length, sub, type Vec3 } from '../queries/geometry.ts';
  * Use clean triangulated input without self-intersections. No remeshing or repair.
  */
 export function cookConvexVolume(source: CookSource, density: number) {
+  return cookCage(source, density).volumeData;
+}
+
+/** @internal Keep the weld map for attachments without welding the cage a second time. */
+export function cookCage(source: CookSource, density: number) {
   if (!(density > 0 && Number.isFinite(density))) throw new RangeError('Expected positive density');
   const { positions: xyz, indices } = sourceArrays(source);
   if ((indices?.length ?? xyz.length / 3) > 3 * 512) throw new RangeError('Use a coarse soft cage with at most 512 triangles');
@@ -39,5 +44,5 @@ export function cookConvexVolume(source: CookSource, density: number) {
   }
   if (Math.abs(volume - report.mass.volume) > report.mass.volume * 1e-4 ||
       !masses.every(m => Math.fround(m) > 0 && Number.isFinite(Math.fround(m)))) throw new RangeError('Volume or mass lost at float32 precision');
-  return { positions, tets, masses, volume };
+  return { volumeData: { positions, tets, masses, volume }, remap: mesh.remap };
 }
