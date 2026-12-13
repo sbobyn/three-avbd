@@ -7,6 +7,7 @@ import { armPose, buildFold, finishStep, foldOptions, releaseStep } from './towe
 import { buildGrip, gripOptions, gripPlayback, gripSteps, padPose, padSize, type GripMode } from './cloth-grip-scene.ts';
 import { buildTableGrip, tableGripSteps, tableGripStartHeight, tablePadPose, tablePadSize, tablePosition, tableSize } from './table-grip-scene.ts';
 import { armClothOptions, armClothSteps, buildArmCloth } from './arm-cloth-scene.ts';
+import { buildFlatCloth, flatClothOptions, flatClothSteps } from './flat-cloth-scene.ts';
 import { buildPickPlace, pickPlaceOptions, pickPlaceSteps } from './pick-place-scene.ts';
 import { buildReach, reachOptions } from './reach-scene.ts';
 import { maxBytes, modes as choices, readProps, type Mode } from './mesh-import.ts';
@@ -17,8 +18,10 @@ const file = el('file') as HTMLInputElement, wire = el('wire') as HTMLInputEleme
 const status = el('status'), startup = startExample(status);
 const mode = new URLSearchParams(location.search).get('mode');
 const pickup = mode === 'pickup', reaching = mode === 'reach', placing = mode === 'pick-place';
-const armCloth = mode === 'arm-cloth';
-const gripping = mode === 'grip' || pickup || armCloth, folding = !placing && !gripping && !reaching && mode !== 'mesh';
+const flatCloth = mode === 'flat-cloth';
+const armCloth = flatCloth ? { build: buildFlatCloth, options: flatClothOptions, steps: flatClothSteps }
+  : mode === 'arm-cloth' ? { build: buildArmCloth, options: armClothOptions, steps: armClothSteps } : undefined;
+const gripping = mode === 'grip' || pickup || armCloth !== undefined, folding = !placing && !gripping && !reaching && mode !== 'mesh';
 const goal = el('goal') as HTMLSelectElement;
 const targets = [[.45,.5], [.25,.28], [.5,.22]] as const;
 const conditions = el(placing ? 'place-conditions' : 'conditions') as HTMLFieldSetElement;
@@ -119,7 +122,7 @@ try {
   let reading = false, dirty = false;
   function createRun(world: World, models: Part[], modes: Mode[]) {
     const group = new T.Group();
-    let grip: ReturnType<typeof buildGrip | typeof buildTableGrip | typeof buildArmCloth> | undefined;
+    let grip: ReturnType<typeof buildGrip | typeof buildTableGrip | typeof buildArmCloth | typeof buildFlatCloth> | undefined;
     let fold: ReturnType<typeof buildFold> | undefined;
     const dispose = () => {
       scene.remove(group);
@@ -191,11 +194,11 @@ try {
       }
       if (gripping) {
         const choice = trial();
-        const steps = armCloth ? armClothSteps : pickup ? tableGripSteps : gripSteps;
+        const steps = armCloth?.steps ?? (pickup ? tableGripSteps : gripSteps);
         const pads: (() => void)[] = [];
         let initial: number;
         if (armCloth) {
-          const run = grip = buildArmCloth(world, choice);
+          const run = grip = armCloth.build(world, choice);
           initial = run.height();
           const { arm, beam, fingers, table } = run;
           for (const [body, color] of [
@@ -352,7 +355,10 @@ try {
         return n + (modes[i] === 'cloth' ? count : modes[i] === 'soft' ? count + 1 : 0);
       }, 0);
       if (particles > 8192) throw new Error('Use coarser soft or cloth meshes (8,192 vertices total)');
-      const world = await World.create({ renderer, ...(placing ? pickPlaceOptions : reaching ? reachOptions : armCloth ? armClothOptions : gripping ? gripOptions : folding ? foldOptions : { maxBodies: 40, maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) }) });
+      const options = placing ? pickPlaceOptions : reaching ? reachOptions : armCloth ? armCloth.options
+        : gripping ? gripOptions : folding ? foldOptions
+        : { maxBodies: 40, maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) };
+      const world = await World.create({ renderer, ...options });
       if (startup.stopped) { world.destroy(); return; }
       const next = createRun(world, parts, modes);
       active?.dispose();
@@ -389,24 +395,28 @@ try {
   startup.own(scene, () => { active?.dispose(); parts.forEach(p => p.geometry.dispose()); });
   if (gripping || placing) {
     el('fold').hidden = true;
-    el(placing ? 'place-link' : armCloth ? 'arm-cloth-link' : pickup ? 'pickup-link' : 'grip-link').hidden = true;
+    el(placing ? 'place-link' : flatCloth ? 'flat-cloth-link' : armCloth ? 'arm-cloth-link' : pickup ? 'pickup-link' : 'grip-link').hidden = true;
     el(placing ? 'place' : 'grip').hidden = false;
-    el('title').textContent = placing ? 'Pick and place' : armCloth ? 'Arm cloth pickup' : pickup ? 'Table pickup' : 'Friction grip';
+    el('title').textContent = placing ? 'Pick and place' : flatCloth ? 'Flat cloth pickup' : armCloth ? 'Arm cloth pickup' : pickup ? 'Table pickup' : 'Friction grip';
     if (armCloth) {
-      el('grip-intro').textContent = 'Five torque-limited motors move the arm, wrist and jaws. Run the programmed lift and release with a grip, open jaws or zero jaw friction.';
+      el('grip-intro').textContent = flatCloth
+        ? 'The swatch starts flat on the table. Run the programmed pickup, lift and release, then compare open jaws and zero jaw friction.'
+        : 'Five torque-limited motors move the arm, wrist and jaws. Run the programmed lift and release with a grip, open jaws or zero jaw friction.';
       el('grip-choice').textContent = 'Grip and lift';
       el('open-choice').textContent = 'Keep jaws open during lift';
       el('frictionless-choice').textContent = 'Close without jaw friction';
-      const seconds = (steps: number) => (steps * armClothOptions.dt).toFixed(2) + ' s';
-      el('lift-label').textContent = 'Lift · ' + seconds(armClothSteps.lifted);
-      el('release-label').textContent = 'Before release · ' + seconds(armClothSteps.release);
-      el('drop-label').textContent = 'Drop after release · ' + seconds(armClothSteps.end);
-      el('grip-limit').textContent = '120 Hz · no pins. The swatch starts on the table with a prepared edge between the jaws. The programmed motion has no slip feedback. Pickup from a flat swatch is untested. The surface shows particle centres.';
+      const seconds = (steps: number) => (steps * armCloth.options.dt).toFixed(2) + ' s';
+      el('lift-label').textContent = 'Lift · ' + seconds(armCloth.steps.lifted);
+      el('release-label').textContent = 'Before release · ' + seconds(armCloth.steps.release);
+      el('drop-label').textContent = 'Drop after release · ' + seconds(armCloth.steps.end);
+      el('grip-limit').textContent = flatCloth
+        ? '120 Hz · programmed motion. The surface shows particle centres.'
+        : '120 Hz · no pins. The swatch starts on the table with a prepared edge between the jaws. The programmed motion has no slip feedback. The surface shows particle centres.';
     } else if (pickup) {
       el('grip-intro').textContent = 'The teal cloth rests on the table with an 8 cm edge folded up. Squeeze that edge, lift and release. Try open pads or zero pad friction.';
       el('release-label').textContent = 'Before release · 1.5 s';
       el('drop-label').textContent = 'Drop after release · 2.5 s';
-      el('grip-limit').textContent = 'Prescribed pad motion, no pins. The edge starts upright between the pads. Flat pickup remains unsolved. Cloth centres can dip below the surface on landing.';
+      el('grip-limit').textContent = 'Prescribed pad motion, no pins. The edge starts upright between the pads. A flat side squeeze buckled the cloth in this setup. Cloth centres can dip below the surface on landing.';
     }
     el('switch').textContent = 'Try the towel fold';
     el('switch').setAttribute('href', './physics-lab.html');
