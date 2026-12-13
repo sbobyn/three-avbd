@@ -2,6 +2,23 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-12 — Assisted towel placement (STE-3790)
+
+On Apple M4 Max Metal with Node 25.2.1 and Dawn, the [two-arm fold](../examples/towel-fold-scene.ts)
+at `c592ae2a` left a maximum horizontal gap of 81.9 mm across 25 corresponding
+edge pairs (mean 33.7 mm). Moving directly to the far edge instead left 216 mm
+and crossings. After exploring arc heights and landing points, reducing the
+vertical sine amplitude from 35 to 31 cm and stopping 6 cm short instead of
+4 cm gave a maximum of 2.46 mm (mean 1.63 mm). The six pins, 625 particles,
+120 Hz rate, 360 held steps and 120 released steps stayed the same.
+
+Three repeats with reads every 30 steps, one with every step and one with only
+the final read agreed. No sampled crossings, storage overflows or held solver
+steps were observed. This is a tuned trajectory for one towel. It does not
+establish continuous collision safety or contact-based grasping. The
+[hardware test](../tests-gpu/towel-fold.gpu.test.ts) also checks layer order,
+width and fold depth to reject collapsed shapes.
+
 ## 2026-12-12 — Fewer deep floor contacts in a dense pour (STE-3760)
 
 Run `node --experimental-transform-types --no-warnings scripts/deep-arrivals.ts support`.
