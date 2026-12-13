@@ -14,6 +14,13 @@ were subsequently covered by the November 6 gate (255 CPU and 260 GPU tests; no 
 See [review verification](REVIEW_20261106.md) for the exact snapshot and tooling-update limits. Package metadata
 says 0.4.0; that is not evidence of registry publication or downstream compatibility.
 
+### 2026-12-13 Quiff viewer adjustment on 0489a297
+
+[Quiff](../examples/hair-quiff-run.ts) marks its guide paths as already styled.
+The [fibre generator](../examples/hair-look-strands.ts) retains collision push-out
+but skips the generic temple sweep and crop applied to other gallery cuts.
+The ribbon and fibre layers follow the same simulated part.
+
 ### 2026-12-13 example and experiment paths on e2090fcd
 
 - [Quiff](../examples/hair-quiff-run.ts) connects ordered guide sections to

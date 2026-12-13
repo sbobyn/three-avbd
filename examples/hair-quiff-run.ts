@@ -58,7 +58,7 @@ export async function buildQuiff(renderer: T.WebGPURenderer): Promise<QuiffRun> 
     const centre = uniform(new T.Vector3(...HEAD)), rotation = uniform(new T.Vector4(0,0,0,1));
     return {
       method: 'S', style: 'swept', guides: quiffCount, verts: quiffVerts, rest: rest.positions,
-      input: { curves: quiffCount, verts: quiffVerts, pairs, rest: rest.positions,
+      input: { authoredSweep: true, curves: quiffCount, verts: quiffVerts, pairs, rest: rest.positions,
         point: index => points.element(uint(index)).xyz, headPos: () => centre, headRot: () => rotation },
       layer, ribbons: uv.count/(quiffVerts*2), update: view.update,
       colour(name) { layer.material.color.setRGB(...HAIR_COLOURS[name].fibre).multiplyScalar(.36); },
