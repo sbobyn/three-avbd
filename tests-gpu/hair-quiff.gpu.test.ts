@@ -1,13 +1,14 @@
+import { createShellFit } from '../examples/hair-shell.ts';
 import { Quaternion, Vector3 } from 'three';
 import assert from 'node:assert/strict';
 import { World, createHairDeformer } from 'three-avbd';
 import { createHairFollowers } from 'three-avbd/cook';
 import { layeredCuts } from '../examples/hair-layered.ts';
 import { layeredGroom } from '../examples/hair-quiff.ts';
-import { DT, DAMPING, pivotAt, REST_POSE, strandColliders, BustMotion, headCentreAt, R } from '../examples/hair-scene.ts';
+import { DT, DAMPING, HEAD, pivotAt, REST_POSE, strandColliders, BustMotion, headCentreAt, R } from '../examples/hair-scene.ts';
 import { gpuTest } from './device.ts';
 
-for (const cut of layeredCuts) gpuTest(cut.label + ' follows the moving head with finite guides and followers', async device => {
+for (const cut of layeredCuts) gpuTest(cut.id + ' follows the moving head with finite guides and followers', async device => {
   const { rest, groups, pairs } = layeredGroom(cut);
   const world = await World.create({ device, maxBodies: 1, dt: DT });
   try {
@@ -70,4 +71,23 @@ for (const cut of layeredCuts) gpuTest(cut.label + ' follows the moving head wit
       assert.ok(min > R-.005 && peak < .3);
     } finally { rig.geometry.dispose(); read.destroy(); view.dispose(); }
   } finally { world.destroy(); }
+});
+
+gpuTest('imported hair lining follows the head while outer locks retain guide motion', async device => {
+  const output = device.createBuffer({ size: 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  const read = device.createBuffer({ size: 48, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const shell = createShellFit(device,output,[.101,HEAD[1],HEAD[2],.14,HEAD[1],HEAD[2],.14,HEAD[1],HEAD[2]]);
+  try {
+    device.queue.writeBuffer(output,0,new Float32Array([1,2,3,1, .86,2.02,3,1, .95,2,3,1]));
+    shell.update([1,2,3],[0,0,1,0]);
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(output,0,read,0,48);
+    device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const p = new Float32Array(read.getMappedRange());
+    assert.ok(Math.abs(p[0]-.899)<1e-6);
+    assert.ok(p[5]>2 && p[5]<2.02);
+    assert.ok(Math.abs(p[8]-.899)<1e-6);
+    read.unmap();
+  } finally { shell.dispose(); output.destroy(); read.destroy(); }
 });

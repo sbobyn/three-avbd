@@ -79,7 +79,17 @@ export function bindHairMesh(
       const g = guideIndices[i];
       check(Number.isInteger(g) && g >= 0 && g < guideVertices / verts, 'guide index');
       for (let j = 0; j < verts - 1; j++) test(g * (verts - 1) + j);
-    } else tree!.visit(p, [0, 0, 0], maxDistance, () => 0, test);
+    } else {
+      // Most fitted hair vertices sit close to a segment, even when the
+      // permitted offset is large. A hit only certifies the nearest segment
+      // once the search radius contains its full Euclidean distance.
+      let radius = Math.min(.004,maxDistance);
+      for (;;) {
+        tree!.visit(p, [0, 0, 0], radius, () => 0, test);
+        if (best <= radius || radius === maxDistance) break;
+        radius = Math.min(radius*3,maxDistance);
+      }
+    }
     if (!Number.isFinite(best)) throw new RangeError(`Hair vertex ${i} outside binding distance`);
     worstDistance = Math.max(worstDistance, best);
     starts[i] = chosen + Math.floor(chosen / (verts - 1));

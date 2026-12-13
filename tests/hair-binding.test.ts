@@ -90,3 +90,15 @@ test('invalid read, aliasing and damaged binding cannot silently cross guide bou
   binding.t[0] = NaN;
   assert.throws(() => deformHairMesh(binding, read(groom.positions)), /segment binding/);
 });
+
+test('a near bounding box cannot hide a closer segment outside the first search radius', () => {
+  const positions: number[] = [];
+  for (let i=0;i<16;i++) {
+    // First group is inside the 4 mm cube but farther than 5 mm diagonally.
+    const x = i < 8 ? .0039 : -.0045, z = i < 8 ? .0039 : 0;
+    positions.push(x,0,z,x,1,z);
+  }
+  const binding = bindHairMesh({ verts: 2, positions: new Float32Array(positions) },[0,.5,0],.055);
+  assert.equal(binding.starts[0],16);
+  assert.ok(Math.abs(binding.worstDistance-.0045)<1e-8);
+});

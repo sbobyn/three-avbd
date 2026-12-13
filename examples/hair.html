@@ -22,6 +22,8 @@
       .note button:hover:enabled, .note select:hover:enabled { border-color: var(--avbd-dark-link); }
       .note :disabled { opacity: .5; cursor: default; }
       .note .row { gap: 5px; }
+      .note [hidden] { display: none !important; }
+      #hair-file { max-width: 100%; }
       .note #styles { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
       #styles label { grid-column: 1 / -1; }
       #styles button { padding: 6px 2px; }
@@ -60,6 +62,8 @@
         <div class="row"><button type="button" id="shake" disabled>Shake (S)</button>
           <button type="button" id="nod" disabled>Nod (N)</button>
           <button type="button" id="pause" disabled>Pause (P)</button></div>
+        <div class="row" id="collection" role="group" aria-label="Hair collection"></div>
+        <div class="row" id="texture" role="group" aria-label="Hair texture"></div>
         <div class="row" id="styles" role="group" aria-label="Hairstyle"><label>Style</label></div>
         <div class="row"><label for="colour">Colour</label><select id="colour" disabled></select>
           <label><input type="checkbox" id="cage" disabled /> Show guides</label></div>
@@ -71,6 +75,14 @@
           <button type="button" id="reset" disabled>Reset (R)</button></div>
         <div class="row" id="methods" role="group" aria-label="Method"><label>Solver</label></div>
         <div class="row"><label for="guides">Guides</label><select id="guides" disabled></select></div>
+        <details>
+          <summary>Rig a local GLB</summary>
+          <p class="caption">Choose a matching cut, then load a hair-only GLB facing +Z, Y up. Geometry only, up to 16 MiB. The mesh stays on this device.</p>
+          <input id="hair-file" type="file" accept=".glb" aria-label="Hair GLB" />
+          <div class="row"><button id="turn-hair" type="button" disabled>Rotate 90°</button>
+            <button id="clear-hair" type="button" disabled>Remove mesh</button></div>
+          <p class="caption" id="mesh-note" role="status"></p>
+        </details>
         <div class="status" id="status" aria-live="off">Starting…</div>
         <details>
           <summary>Physics, timing and papers</summary>

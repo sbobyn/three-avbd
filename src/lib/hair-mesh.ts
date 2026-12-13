@@ -8,6 +8,13 @@ import { strandSources, type StrandSet } from './strands.ts';
  * strands. Attach at identity and call update after the final step each frame. */
 export function createHairMesh(renderer: THREE.WebGPURenderer, strands: StrandSet,
   geometry: THREE.BufferGeometry, rig: HairRig, source?: THREE.MeshStandardNodeMaterial) {
+  const { mesh, update, dispose } = buildHairMesh(renderer,strands,geometry,rig,source);
+  return { mesh, update, dispose };
+}
+
+// Internal bridge for postprocessing the borrowed output before drawing.
+export function buildHairMesh(renderer: THREE.WebGPURenderer, strands: StrandSet,
+  geometry: THREE.BufferGeometry, rig: HairRig, source?: THREE.MeshStandardNodeMaterial) {
   const backend = renderer.backend as unknown as {
     device?: GPUDevice;
     createStorageAttribute(attribute: THREE.BufferAttribute): void;
@@ -40,6 +47,6 @@ export function createHairMesh(renderer: THREE.WebGPURenderer, strands: StrandSe
     mesh.frustumCulled = false;
     kernel.update();
     state.releases.add(dispose);
-    return { mesh, update: kernel.update, dispose };
+    return { mesh, update: kernel.update, dispose, output: buffer };
   } catch (e) { dispose(); throw e; }
 }

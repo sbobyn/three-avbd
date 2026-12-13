@@ -30,7 +30,7 @@ export function layeredGroom(cut: LayeredCut = layeredCuts[0]) {
       const psi = Math.atan2(Math.sin(a),-Math.cos(a));
       const theta = band*scalpEdge(psi);
       const n = new Vector3(...normalAt(theta,psi));
-      const path = guidePath(cut.id,n,flank,Math.sin(col*1.34+.33*row),band,u);
+      const path = guidePath(cut,n,flank,Math.sin(col*1.34+.33*row),band,u);
       const curve: number[] = [];
       for (let j = 0; j <= 32; j++) {
         const p = path(j/32);

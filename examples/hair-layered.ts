@@ -1,22 +1,26 @@
 // Local guide paths for the gallery's layered cuts. The section layout and
 // follower bindings are shared, so changing cuts does not change draw density.
 import { Vector3 } from 'three';
+import { salonCuts, salonPath } from './hair-collection.ts';
 import { R } from './hair-scene.ts';
 
-export const layeredCuts = [
+export const showcaseCuts = [
   { id: 'quiff', label: 'Quiff', camera: [-.33,1.68,.59], curl: .0015, frizz: .00065, bend: .001 },
   { id: 'coils', label: 'Coils', camera: [-.23,1.65,.78], curl: .0038, frizz: .0017, bend: .0012 },
   { id: 'mohawk', label: 'Mohawk', camera: [-.61,1.68,.47], curl: .0013, frizz: .001, bend: .001 },
   { id: 'pixie', label: 'Pixie', camera: [-.32,1.66,.60], curl: .0014, frizz: .0007, bend: .0013 },
   { id: 'buns', label: 'Double buns', camera: [-.16,1.67,.78], curl: .001, frizz: .0005, bend: .002 },
 ] as const;
+export const layeredCuts = [...showcaseCuts, ...salonCuts];
 export type LayeredCut = typeof layeredCuts[number];
 export function selectedCut(search: string) {
   const id = new URLSearchParams(search).get('groom');
   return layeredCuts.find(cut => cut.id === id);
 }
 
-export function guidePath(id: LayeredCut['id'], n: Vector3, flank: number, wave: number, band: number, section: number) {
+export function guidePath(cut: LayeredCut, n: Vector3, flank: number, wave: number, band: number, section: number) {
+  if ('collection' in cut) return salonPath(cut,n,flank,wave,band,section);
+  const id = cut.id;
   const front = Math.max(0,n.z);
   const crest = Math.pow(n.y,1.5) * Math.min(1,.67+front);
   const tangent = (v: Vector3) => v.addScaledVector(n,-v.dot(n)).normalize();
