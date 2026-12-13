@@ -2,6 +2,9 @@
 
 ## Status
 
+For the December 12 candidate, start with the [0.5 release notes](RELEASE_0.5.0.md).
+The milestones below record earlier development.
+
 Current source map (2026-11-05): [architecture, data flow and repository boundaries](API.md#architecture-and-repository-map).
 Older paths and checkpoints below are retained history. See that map's source qualification and [0.4 release notes](RELEASE_0.4.md)
 before treating an earlier stage as current publication or acceptance status.

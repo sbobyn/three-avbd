@@ -2,7 +2,7 @@
 
 ![three-avbd — GPU rigid-body physics for Three.js](public/brand-banner.svg)
 
-GPU rigid-body physics for Three.js, implemented in TypeScript and WebGPU using
+GPU physics for Three.js, from rigid bodies to cloth, soft bodies and hair. The core solver is implemented in TypeScript and WebGPU using
 [Augmented Vertex Block Descent](https://graphics.cs.utah.edu/research/projects/avbd/).
 For developers building scenes with boxes, spheres, capsules, convex hulls, compounds, static
 triangle meshes and heightfields, friction, joints and breakable structures, plus particles, cloth
@@ -110,6 +110,8 @@ Those studies are proposals; the gallery lists implemented demos only.
  and registry 0.3.0 lacks the new subpaths.
 - [API and editable architecture/map](docs/API.md), [static queries](docs/QUERIES.md),
  [experimental SDF API](docs/SDF_WORLD.md), [SDF baking](docs/SDF_BAKING.md).
+- [0.5 candidate and known limits](docs/RELEASE_0.5.0.md), [loaded mesh workflow](docs/USER_GUIDE.md#physics-for-a-loaded-mesh)
+ and [character recipes](docs/USER_GUIDE.md#character-physics-from-a-recipe).
 - [0.4 release/migration notes](docs/RELEASE_0.4.md), [measured findings](docs/FINDINGS.md),
  [plan/status](docs/PLAN.md), [Rapier comparison](docs/COMPARISON.md),
  [feature coverage against Rapier](docs/COVERAGE.md).

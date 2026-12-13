@@ -1,7 +1,7 @@
 # three-avbd 0.5.0-rc.1
 
 **Unreleased candidate.** This follows 0.4.0-rc.1 and includes the work planned for 0.4.0-rc.2.
-These notes cover #477, #478 and the stabilization changes based on `d07aefd0`
+The feature freeze includes changes through #486 at `39fb92fe`
 (2026-12-12). See the [changelog](../CHANGELOG.md) for migration details. Measurements come
 from one Apple M4 Max, mostly using headless Dawn under Node.
 
@@ -13,15 +13,39 @@ The second produces `three-avbd-0.5.0-rc.1.tgz` locally and skips lifecycle scri
 Keep the archive's SHA-256 with the commit you tested. The version alone cannot distinguish
 local builds. See [Fresh Three.js consumer](SETUP.md#fresh-threejs-consumer) for an example.
 
-### Local integration check, December 12
+### Frozen feature set, December 12
+
+The RC from #486 with the release README and changelog updates has SHA-256
+`72af7480abe9a42884c6a43e1ac2209b17077d74f2acea5b849b7ffc2880e994`.
+Fresh offline npm installs with strict peer resolution loaded all six entry points
+on Three 0.186.0 and 0.187.0. On both, the installed CLI cooked a sample rig with
+weighted pins and its JSON matched the in-memory GLTFLoader workflow.
+On 0.187.0 the consumer also passed strict TypeScript checks, built with Vite
+and followed a moving strand root for 120 steps on Apple Metal. These checks
+reused local type packages, build tooling and Dawn.
+
+A separate offline install with Three 0.187.0 and Three Destruction built from
+`bb1679de` resolved one copy of the RC and loaded `three-destruction/avbd`.
+This checks the RC peer range only. Repeat on the stable archive before publication.
+
+Browser review is open. Check a bare root visit and a direct scene link, then all
+12 gallery picks on desktop and mobile. On a narrow screen, verify that the runway
+model clears the controls. In the character editor, paint a second bone, switch
+material presets and continue painting. Cancel a switch to Rigid and check the
+weights in the export. Also exercise both hair solvers and the fresh consumer.
+
+### Earlier integration checks, December 12
+
+Both archives below predate the mesh and character tools. Their checks do not cover the
+frozen feature set. Retest the exact archive, including its installed CLI and peer resolution.
 
 The local pack from `da5e5bc7` had SHA-256
 `b1fd7ee782d82e759266e5d146cddf8342d80e26770dcbf3d25b4a457e22a18e`.
 All six entry points imported and typechecked in an isolated consumer using existing dependencies.
 The standalone example built, and a moving parent drove strands for 120 steps on Apple Metal.
 Three Destruction `8b944f88` typechecked against the extracted declarations and passed 216 tests
-across 31 consumer files with GPU tests enabled. Its peer range accepts this exact RC and excludes
-stable 0.5.0. Coordinate that change and retest the final archive before a stable release.
+across 31 consumer files with GPU tests enabled. Its peer range at that commit accepted this exact RC and excluded
+stable 0.5.0.
 A registry install and browser validation remain outstanding.
 
 A local stable-version rehearsal from `bf619495` changed only the packed manifest
@@ -29,11 +53,20 @@ version to `0.5.0` (archive SHA-256
 `a4536700437c146ba947c11ee7d89472e3d2444f10aeccd05d6f45d4a182c7bb`).
 The six imports, strict types, standalone build, 120-step strand check and all
 216 Destruction consumer tests passed again. Direct extraction bypassed peer resolution.
-[Destruction #223](https://github.com/sbobyn/three-destruction/pull/223) adds exact
-stable compatibility. Recheck peer resolution and the actual final package before release.
+[Destruction #223](https://github.com/sbobyn/three-destruction/pull/223) merged at `7bf0448` and accepts both exact versions without changing the development pin. Recheck peer resolution and the actual final package before release.
 This rehearsal left the source version at the RC.
 
 ## What's new
+
+- **Experimental mesh and character tools (#483–486).** Use
+  [addPhysicsMesh](USER_GUIDE.md#physics-for-a-loaded-mesh) from `three-avbd/cook` for a
+  rigid prop. Run `three-avbd-cook` on a GLB offline to reuse the collider at spawn time.
+  Recook after changing geometry or scale. `ClothMeshOptions.surface` lets a coarse simulation
+  drive a detailed surface.
+- **Character authoring.** The [editor and recipe workflow](USER_GUIDE.md#character-physics-from-a-recipe)
+  binds regions to a shared animated skeleton. Version 2 assets carry material settings and
+  weighted cloth pins. Check the fit through the full animation before shipping a garment.
+  The folding lab is a demo. It does not establish general cloth manipulation accuracy.
 
 - **Rods and hair.** Use [`world.addRods`](API.md#cosserat-rods-2026-12-08-ste-3657) for
   coupled particle chains that bend and twist in the AVBD solver. For hair driven by a moving
