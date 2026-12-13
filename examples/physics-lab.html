@@ -15,12 +15,12 @@
     .note input { max-width:100% }
     #parts { max-height:25vh; overflow:auto }
     #parts label { display:flex; align-items:center; gap:6px; justify-content:space-between; margin:6px 0; overflow-wrap:anywhere }
-    #grip fieldset { border:0; padding:0; margin:12px 0 }
-    #grip legend { font-weight:600; margin-bottom:4px }
-    #grip label { display:block; padding:5px 0; cursor:pointer }
-    #grip input { accent-color:#ffd49e }
-    #samples { display:grid; grid-template-columns:1fr auto; gap:5px; font-variant-numeric:tabular-nums }
-    #samples dd { color:#77e0d4; text-align:right; margin:0 }
+    :is(#grip,#place) fieldset { border:0; padding:0; margin:12px 0 }
+    :is(#grip,#place) legend { font-weight:600; margin-bottom:4px }
+    :is(#grip,#place) label { display:block; padding:5px 0; cursor:pointer }
+    :is(#grip,#place) input { accent-color:#ffd49e }
+    .samples { display:grid; grid-template-columns:1fr auto; gap:5px; font-variant-numeric:tabular-nums }
+    .samples dd { color:#77e0d4; text-align:right; margin:0 }
     #status { margin-top:12px }
     @media(max-width:680px){.note { top:auto; bottom:8px; max-height:40dvh; width:calc(100vw - 24px) }}
   </style>
@@ -33,6 +33,7 @@
       <a id="grip-link" href="?mode=grip">Friction grip</a>
       <a id="pickup-link" href="?mode=pickup">Table pickup</a>
       <a id="reach-link" href="?mode=reach">Servo arm</a>
+      <a id="place-link" href="?mode=pick-place">Pick and place</a>
     </nav>
     <h1 id="title">Towel fold</h1>
     <section id="fold">
@@ -44,6 +45,21 @@
       <label>Target <select id="goal"><option>High shelf</option><option>Close reach</option><option>Low shelf</option></select></label>
       <p>Planar arm · 120 Hz · no gripper or payload</p>
     </section>
+    <section id="place" hidden>
+      <p>Move the teal box 14 cm along the rail to the gold mark. Five motors drive the arm, wrist and jaws. Only contact moves the box.</p>
+      <fieldset id="place-conditions" disabled>
+        <legend>Choose a trial · resets the arm</legend>
+        <label><input type="radio" name="place" value="grip" checked> Grip and carry</label>
+        <label><input type="radio" name="place" value="open"> Keep jaws open</label>
+        <label><input type="radio" name="place" value="frictionless"> Close without jaw friction</label>
+      </fieldset>
+      <dl class="samples">
+        <dt>Box lift · 1.2 s</dt><dd id="box-lift">—</dd>
+        <dt>Travel along rail · 2.5 s</dt><dd id="travel">—</dd>
+        <dt>Final horizontal error</dt><dd id="miss">—</dd>
+      </dl>
+      <details><summary>Experiment limits</summary><p>120 Hz · 72 g box. The jaws start around the box and follow a programmed cycle without sensing slip. The 1 cm contact allowance lets the box settle slightly into the rail.</p></details>
+    </section>
     <section id="grip" hidden>
       <p id="grip-intro">Lift a hanging swatch 18 cm using friction alone. Watch the teal cloth as the pads open. With no floor, it falls out of view.</p>
       <fieldset id="conditions" disabled>
@@ -52,7 +68,7 @@
         <label><input type="radio" name="trial" value="open"> Open pads · 28 mm gap</label>
         <label><input type="radio" name="trial" value="frictionless"> No friction · 16 mm gap</label>
       </fieldset>
-      <dl id="samples">
+      <dl id="samples" class="samples">
         <dt>Lift · 0.70 s</dt><dd id="lift">—</dd>
         <dt id="release-label">Before release · 1.25 s</dt><dd id="hold">—</dd>
         <dt id="drop-label">Drop after release · 2 s</dt><dd id="drop">—</dd>

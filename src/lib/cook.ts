@@ -20,3 +20,8 @@ export type { PhysicsMesh, PhysicsMeshRecipe, PhysicsMeshOptions, PreparedPhysic
 export { cookPhysicsGLB } from '../cook/glb.ts';
 export { characterMaterial, cookCharacter, cookCharacterGLB, addCharacterPhysics } from '../cook/character.ts';
 export type { CharacterAsset, CharacterRecipe, CharacterRegion, CharacterPhysics } from '../cook/character.ts';
+export { cookHairGuides, hairStrands } from '../cook/hair.ts';
+export type { HairAsset, HairOptions } from '../cook/hair.ts';
+export { bindHairMesh, deformHairMesh } from '../cook/hair-binding.ts';
+export type { HairBinding } from '../cook/hair-binding.ts';
+export { createHairCards } from '../cook/hair-cards.ts';

@@ -4,6 +4,11 @@
 candidate source; 0.3.0 on npm lacks the new APIs. Historical measurements below retain
 their original scope and are not release or cross-device acceptance.
 
+## Hair for a character
+
+[Author guides, generate cards or rig a mesh](HAIR_AUTHORING.md) with the experimental
+cook entry and World.addStrands. The guide format is independent of Blender.
+
 ## What's new in 0.4
 
 Partial body writes that keep the GPU state you didn't set, GPU kinematic targets, lifetime body

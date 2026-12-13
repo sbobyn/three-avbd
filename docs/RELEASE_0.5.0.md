@@ -1,8 +1,9 @@
 # three-avbd 0.5.0-rc.1
 
 **Unreleased candidate.** This follows 0.4.0-rc.1 and includes the work planned for 0.4.0-rc.2.
-The feature freeze includes changes through #486 at `39fb92fe`
-(2026-12-12). See the [changelog](../CHANGELOG.md) for migration details. Measurements come
+The December 12 snapshot covers changes through #486 at `39fb92fe`. Development continued
+after that snapshot, including [hair authoring](HAIR_AUTHORING.md) and
+[robotics examples](ROBOTICS.md). Recheck the exact archive before release. See the [changelog](../CHANGELOG.md) for migration details. Measurements come
 from one Apple M4 Max, mostly using headless Dawn under Node.
 
 ## Try the candidate locally

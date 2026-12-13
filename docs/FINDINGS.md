@@ -2,6 +2,26 @@
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-13 — Guide rigging, pickup and pad readout
+
+Focused numerical checks on a2aa38e6 plus the new examples and cook changes,
+Apple M4 Max Metal via Dawn. No rendering or timing qualification.
+
+- A [twist-aware ribbon](../tests-gpu/hair-cook.gpu.test.ts) retained its 10 mm
+  root width and tracked a 24 mm root displacement within 2 µm over 24 steps
+  at 120 Hz. This covers one lock and a rotating frame.
+- [Five motors](../tests-gpu/pick-place.gpu.test.ts) at 120 Hz and 35 iterations
+  carried a free 72 g box. Peak sampled lift was 156 mm. The box left the rail at
+  step 69, released at 212 and landed at 216. Final X error was 0.11 mm after
+  140 mm commanded travel. The centre settled 6.2 mm below nominal height.
+  Open jaws and zero jaw friction both left the box on the rail. An earlier
+  short-jaw configuration brushed the forearm. The longer jaws and lowered rail
+  kept payload contact confined to the rail and jaws.
+- An [offset 1 kg load](../tests-gpu/tactile-pad.gpu.test.ts) at step 240 gave
+  9.81088 N and a centre of pressure at (25, −18) mm on a stationary pad.
+  This validates the static sum and moment for one load. It does not validate
+  the spatial distribution against a real sensor.
+
 ## 2026-12-13 — Robot controls and swept hair (STE-3792, STE-3790, STE-3657)
 
 M4 Max Metal, headless Dawn, 79c347aa with the example changes. No visual check.

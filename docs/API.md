@@ -14,6 +14,18 @@ were subsequently covered by the November 6 gate (255 CPU and 260 GPU tests; no 
 See [review verification](REVIEW_20261106.md) for the exact snapshot and tooling-update limits. Package metadata
 says 0.4.0; that is not evidence of registry publication or downstream compatibility.
 
+### 2026-12-13 source additions on a2aa38e6
+
+- [Hair authoring](HAIR_AUTHORING.md) in `three-avbd/cook` runs from
+  [Blender](../tools/export_hair_guides.py) or root-first polylines through
+  [cookHairGuides → HairAsset → hairStrands](../src/cook/hair.ts) to World.addStrands.
+  [createHairCards](../src/cook/hair-cards.ts) or [bindHairMesh](../src/cook/hair-binding.ts)
+  supplies a HairBinding. StrandSet.read → deformHairMesh → caller-owned world-space XYZ.
+  No new GPU pass. The CLI accepts `--hair <samples per guide>`.
+- [Robotics](ROBOTICS.md) adds example-level data paths for motorised pickup, serial
+  URDF transforms, wheel speed targets and contact forces to a pad pressure grid.
+  These examples add no robot types to World.
+
 ### Boundaries and data flow
 
 The primary product is an in-process TypeScript/WebGPU physics library. Three.js supplies
