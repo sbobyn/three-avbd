@@ -3,7 +3,7 @@
 Reference inventory on 2026-12-13 from [Newton at 94cec307](https://github.com/newton-physics/newton/tree/94cec307f6b4cd62a1dc563bdb2e22cc6a559ccb/newton/examples).
 All 133 Python example entry points are linked by directory below. This includes adjacent physics research,
 validation and viewer tools. The links identify tasks to investigate. No Newton code, assets or weights
-are needed to run the two local controls. No Newton example is claimed equivalent.
+are needed to run the local controls. No Newton example is claimed equivalent.
 
 ## First playable controls
 
@@ -15,10 +15,25 @@ are needed to run the two local controls. No Newton example is claimed equivalen
   kinematic. No motor coupling or flat pickup yet. The [towel fold](../examples/towel-fold-scene.ts)
   still uses temporary pins.
 
+## December 13 controls
+
+- [Pick and place](../examples/physics-lab.html?mode=pick-place) runs a
+  [five-hinge arm](../examples/pick-place-scene.ts) with a free box. Compare open jaws
+  and zero jaw friction. [Regression](../tests-gpu/pick-place.gpu.test.ts).
+- [URDF](../examples/urdf-chain.ts) parses a serial kinematic subset. Call
+  `parseUrdfChain(xml).forward(new Map([['elbow', radians]]))` with every independent
+  joint. Up to 64 fixed/revolute joints, XYZ/RPY, limits, upstream mimic and translated
+  diagonal inertia. No geometry or dynamic body import. Outputs use the original root frame.
+- [Tactile pad](../examples/tactile-pad.ts) projects normal forces onto a fixed horizontal
+  8 × 6 grid. Await sample after stepping and before advancing again. Missing data retains
+  a reason. Cell pressure is an average over the cell, without a compliant skin model.
+- [Wheel controller](../examples/wheel-policy.ts) maps measured poses to bounded differential
+  drive motor commands. The [tests](../tests/wheel-policy.test.ts) use ideal rolling.
+  Tyre contact, slip, locomotion on terrain and trained policies remain open.
+
 ## Development order
 
-1. Connect the arm and pads through a physical wrist. Verify reach under load, then pick, carry and
-   release a rigid block. Record target error, slip and final resting pose alongside a zero-friction control.
+1. Extend the loaded wrist to cloth. Measure slip and release against the kinematic pickup control.
 2. Add a portable robot description with explicit frame conventions, inertia and joint limits. Test URDF
    import and multi-link IK on the same chain before increasing degrees of freedom. Reuse the tabletop
    controls for cloth, cable and soft objects.

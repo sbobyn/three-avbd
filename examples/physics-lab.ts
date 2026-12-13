@@ -6,6 +6,7 @@ import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 import { armPose, buildFold, finishStep, foldOptions, releaseStep } from './towel-fold-scene.ts';
 import { buildGrip, gripOptions, gripPlayback, gripSteps, padPose, padSize, type GripMode } from './cloth-grip-scene.ts';
 import { buildTableGrip, tableGripSteps, tableGripStartHeight, tablePadPose, tablePadSize, tablePosition, tableSize } from './table-grip-scene.ts';
+import { buildPickPlace, pickPlaceOptions, pickPlaceSteps } from './pick-place-scene.ts';
 import { buildReach, reachOptions } from './reach-scene.ts';
 import { maxBytes, modes as choices, readProps, type Mode } from './mesh-import.ts';
 
@@ -14,11 +15,11 @@ const play = el('play') as HTMLButtonElement, reset = el('restart') as HTMLButto
 const file = el('file') as HTMLInputElement, wire = el('wire') as HTMLInputElement;
 const status = el('status'), startup = startExample(status);
 const mode = new URLSearchParams(location.search).get('mode');
-const pickup = mode === 'pickup', reaching = mode === 'reach';
-const gripping = mode === 'grip' || pickup, folding = !gripping && !reaching && mode !== 'mesh';
+const pickup = mode === 'pickup', reaching = mode === 'reach', placing = mode === 'pick-place';
+const gripping = mode === 'grip' || pickup, folding = !placing && !gripping && !reaching && mode !== 'mesh';
 const goal = el('goal') as HTMLSelectElement;
 const targets = [[.45,.5], [.25,.28], [.5,.22]] as const;
-const conditions = el('conditions') as HTMLFieldSetElement;
+const conditions = el(placing ? 'place-conditions' : 'conditions') as HTMLFieldSetElement;
 const trial = () => conditions.querySelector<HTMLInputElement>('input:checked')!.value as GripMode;
 type Part = Awaited<ReturnType<typeof readProps>>[number];
 const material = (color: number) => new T.MeshStandardNodeMaterial({ color, roughness: .71 });
@@ -79,9 +80,10 @@ try {
     renderer.setPixelRatio(Math.min(2, devicePixelRatio));
     renderer.setSize(innerWidth, innerHeight);
     camera.aspect = innerWidth / innerHeight;
+    if (placing) camera.zoom = innerWidth <= 680 ? Math.min(.61, camera.aspect) : Math.min(1, (innerWidth-360)/innerHeight);
     if (gripping) camera.zoom = innerWidth <= 680 ? .72 : 1;
     camera.updateProjectionMatrix();
-    camera.setViewOffset(innerWidth, innerHeight, innerWidth > 850 || (gripping && innerWidth > 680) ? -160 : 0, innerWidth <= 680 ? innerHeight * (gripping ? .20 : .16) : 0, innerWidth, innerHeight);
+    camera.setViewOffset(innerWidth, innerHeight, innerWidth > 850 || ((gripping || placing) && innerWidth > 680) ? -160 : 0, innerWidth <= 680 ? innerHeight * (gripping || placing ? .20 : .16) : 0, innerWidth, innerHeight);
   };
   resize();
   addEventListener('resize', resize);
@@ -95,6 +97,9 @@ try {
   if (pickup) {
     camera.position.set(.36,.32,.52);
     controls.target.set(.04,.14,0);
+  } else if (placing) {
+    controls.target.set(.36,.29,0);
+    camera.position.set(1.06,.71,.85);
   } else if (reaching) {
     controls.target.set(.3,.32,0);
     camera.position.set(.3,.32,1.1 * Math.max(1,1/camera.aspect));
@@ -103,7 +108,7 @@ try {
   const sun = new T.DirectionalLight(0xffeedc, 2.6);
   sun.position.set(3, 6, 2);
   scene.add(sun, new T.HemisphereLight(0xe9f4ff, 0xb9b0ca, 1.65));
-  const start = reaching ? 'Start' : gripping ? 'Run trial' : folding ? 'Fold towel' : 'Drop parts';
+  const start = reaching ? 'Start' : gripping || placing ? 'Run trial' : folding ? 'Fold towel' : 'Drop parts';
   let parts: Part[] = [], selectors: HTMLSelectElement[] = [];
   let active: ReturnType<typeof createRun> | undefined, busy = false, playing = false, previous = 0;
   let reading = false, dirty = false;
@@ -119,6 +124,48 @@ try {
       world.destroy();
     };
     try {
+      if (placing) {
+        const { arm, beam, fingers, payload, rail, advance } = buildPickPlace(world, trial());
+        for (const [body,color] of [
+          [arm.base,0x617688], [arm.upper,0xffcc75], [arm.fore,0xe58034], [beam,0x849bad],
+          [fingers[0].jaw,0xe18035], [fingers[1].jaw,0xffb451], [payload,0x45c8bf], [rail,0x435564],
+        ] as const) {
+          group.add(new BodyMesh(world, { bodies: [body], material: material(color) }));
+        }
+        const marker = new T.Mesh(new T.BoxGeometry(.006,.19,.046), material(0xffcc75));
+        marker.position.set(.5,.095,0);
+        group.add(marker);
+        let owed = 0;
+        return { group, dispose, tick(dt: number) {
+          if (!dt || reading || world.stepCount >= pickPlaceSteps) return;
+          owed += dt;
+          // Stop exactly on each measurement, even when a frame spans several steps.
+          while (owed >= world.dt) {
+            advance();
+            owed -= world.dt;
+            const step = world.stepCount;
+            if (step !== 144 && step !== pickPlaceSteps) continue;
+            reading = play.disabled = reset.disabled = conditions.disabled = true;
+            startup.guard(world.read().then(() => {
+              if (startup.stopped || active?.group !== group) return;
+              reading = play.disabled = reset.disabled = conditions.disabled = false;
+              const [x,y,z] = payload.position;
+              if (step === 144) {
+                el('box-lift').textContent = ((y-.23)*100).toFixed(1) + ' cm';
+                status.textContent = 'Lowering and opening jaws';
+              } else {
+                el('travel').textContent = ((.64-x)*100).toFixed(1) + ' cm';
+                el('miss').textContent = (Math.hypot(x-.5,z)*1000).toFixed(1) + ' mm';
+                playing = false;
+                play.disabled = true;
+                play.textContent = 'Complete';
+                status.textContent = 'Trial complete · reset or choose another trial';
+              }
+            }));
+            break;
+          }
+        } };
+      }
       if (reaching) {
         const arm = buildReach(world);
         for (const [body, color] of [[arm.base,0x617688],[arm.upper,0xffcc75],[arm.fore,0xe58034]] as const) {
@@ -274,6 +321,7 @@ try {
     if (busy || reading || startup.stopped) return;
     lock(true);
     playing = false;
+    if (placing) for (const id of ['box-lift', 'travel', 'miss']) el(id).textContent = '—';
     if (gripping) for (const id of ['lift', 'hold', 'drop']) el(id).textContent = '—';
     status.textContent = 'Preparing physics…';
     try {
@@ -285,7 +333,7 @@ try {
         return n + (modes[i] === 'cloth' ? count : modes[i] === 'soft' ? count + 1 : 0);
       }, 0);
       if (particles > 8192) throw new Error('Use coarser soft or cloth meshes (8,192 vertices total)');
-      const world = await World.create({ renderer, ...(reaching ? reachOptions : gripping ? gripOptions : folding ? foldOptions : { maxBodies: 40, maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) }) });
+      const world = await World.create({ renderer, ...(placing ? pickPlaceOptions : reaching ? reachOptions : gripping ? gripOptions : folding ? foldOptions : { maxBodies: 40, maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) }) });
       if (startup.stopped) { world.destroy(); return; }
       const next = createRun(world, parts, modes);
       active?.dispose();
@@ -294,9 +342,9 @@ try {
       scene.add(next.group);
       playing = drop;
       play.textContent = drop ? 'Pause' : start;
-      status.textContent = reaching ? 'Ready · two position motors' : pickup ? 'Ready · 77 particles · 120 Hz' : gripping ? 'Ready · 91 particles · 120 Hz' : folding ? '625 particles · 120 Hz' : parts.length + ' parts · ' + particles + ' particle slots';
+      status.textContent = placing ? 'Ready · five motors · 120 Hz' : reaching ? 'Ready · two position motors' : pickup ? 'Ready · 77 particles · 120 Hz' : gripping ? 'Ready · 91 particles · 120 Hz' : folding ? '625 particles · 120 Hz' : parts.length + ' parts · ' + particles + ' particle slots';
     } catch (e) {
-      if (gripping) { active?.dispose(); active = undefined; }
+      if (gripping || placing) { active?.dispose(); active = undefined; }
       status.textContent = String(e);
       play.textContent = start;
     } finally { if (!startup.stopped) lock(false); }
@@ -320,11 +368,11 @@ try {
     });
   }
   startup.own(scene, () => { active?.dispose(); parts.forEach(p => p.geometry.dispose()); });
-  if (gripping) {
+  if (gripping || placing) {
     el('fold').hidden = true;
-    el(pickup ? 'pickup-link' : 'grip-link').hidden = true;
-    el('grip').hidden = false;
-    el('title').textContent = pickup ? 'Table pickup' : 'Friction grip';
+    el(placing ? 'place-link' : pickup ? 'pickup-link' : 'grip-link').hidden = true;
+    el(placing ? 'place' : 'grip').hidden = false;
+    el('title').textContent = placing ? 'Pick and place' : pickup ? 'Table pickup' : 'Friction grip';
     if (pickup) {
       el('grip-intro').textContent = 'The teal cloth rests on the table with an 8 cm edge folded up. Squeeze that edge, lift and release. Try open pads or zero pad friction.';
       el('release-label').textContent = 'Before release · 1.5 s';
@@ -376,7 +424,7 @@ try {
     if (!folding && dirty) { void rebuild(true); return; }
     if (!active) { void rebuild(true); return; }
     playing = !playing;
-    if (gripping || reaching) status.textContent = playing ? 'Running · 120 Hz' : 'Paused';
+    if (gripping || reaching || placing) status.textContent = playing ? 'Running · 120 Hz' : 'Paused';
     play.textContent = playing ? 'Pause' : 'Resume';
   };
   await rebuild(false);
