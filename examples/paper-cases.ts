@@ -8,7 +8,7 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Rigid } from '../src/avbd3d/ref/body.ts';
 import type { Solver } from '../src/avbd3d/ref/solver.ts';
-import { CASES, type CaseId, type CaseRun, SETTLE, WINDOW } from './paper-cases-scene.ts';
+import { compareCase, CASES, type CaseId, type CaseRun, SETTLE, WINDOW } from './paper-cases-scene.ts';
 import { releaseRenderer, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -135,9 +135,34 @@ try {
   let skipping = false;
   let carry = 0; // seconds not yet stepped
   const mode = () => modeInputs.find(i => i.checked)?.value === 'vbd';
-  const restart = () => {
+  const pairButton = document.querySelector<HTMLButtonElement>('#pair')!;
+  const saveButton = document.querySelector<HTMLButtonElement>('#save-pair')!;
+  const paired = document.getElementById('paired')!;
+  let pair: ReturnType<typeof compareCase> | undefined;
+  const setPaused = (value: boolean) => {
+    paused = value;
+    pauseButton.textContent = paused ? 'Play' : 'Pause';
+    pauseButton.setAttribute('aria-pressed', String(paused));
+  };
+  const startCase = (compare: boolean) => {
+    if (pair) {
+      setPaused(false);
+      status.textContent = 'Running on the CPU reference. Drag to orbit, scroll to zoom.';
+    }
+    pairButton.disabled = false;
+    pair = undefined;
+    paired.textContent = '';
+    saveButton.disabled = true;
+    skipButton.disabled = pauseButton.disabled = false;
     const info = CASES.find(c => c.id === caseSelect.value) ?? CASES[0];
-    run = info.build(mode());
+    if (compare) {
+      pair = compareCase(info.id);
+      run = mode() ? pair.vbd : pair.avbd;
+      paired.textContent = 'Comparing both solvers…';
+      skipButton.disabled = pauseButton.disabled = pairButton.disabled = true;
+    } else {
+      run = info.build(mode());
+    }
     measure.textContent = info.measure;
     skipping = false;
     carry = 0;
@@ -145,18 +170,25 @@ try {
     sync(run);
     show(run);
   };
+  const restart = () => startCase(false);
   for (const c of CASES) caseSelect.append(new Option(c.title, c.id));
   caseSelect.addEventListener('change', restart);
   for (const input of modeInputs) input.addEventListener('change', restart);
   restartButton.addEventListener('click', restart);
   skipButton.addEventListener('click', () => { skipping = true; });
-  pauseButton.addEventListener('click', () => {
-    paused = !paused;
-    pauseButton.textContent = paused ? 'Play' : 'Pause';
-    pauseButton.setAttribute('aria-pressed', String(paused));
+  pauseButton.addEventListener('click', () => setPaused(!paused));
+  pairButton.addEventListener('click', () => startCase(true));
+  saveButton.addEventListener('click', () => {
+    if (!pair) return;
+    const report = pair.report();
+    const a = document.createElement('a');
+    a.download = 'three-avbd-' + report.case + '.json';
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
   restart();
-  for (const control of [caseSelect, restartButton, skipButton, pauseButton, ...modeInputs]) control.disabled = false;
+  for (const control of [caseSelect, restartButton, skipButton, pauseButton, pairButton, ...modeInputs]) control.disabled = false;
   status.textContent = 'Running on the CPU reference. Drag to orbit, scroll to zoom.';
 
   let previous: number | null = null;
@@ -164,7 +196,18 @@ try {
   await startup.animate(renderer, (now) => {
     const dt = previous === null || !Number.isFinite(now) ? 0 : Math.min((now - previous) / 1000, 0.1);
     previous = Number.isFinite(now) ? now : null;
-    if (skipping) {
+    if (pair && run.steps < SETTLE) {
+      for (let k = 0; k < 12; k++) pair.advance();
+      paired.textContent = `Comparing both solvers · ${run.steps} / ${SETTLE} steps`;
+      if (run.steps === SETTLE) {
+        const r = pair.report();
+        paired.textContent = `Largest error at 20 s (${r.errorUnit}) · AVBD ${fmt(r.avbd.maxError)} · VBD ${fmt(r.vbd.maxError)}`;
+        saveButton.disabled = false;
+        setPaused(true);
+        status.textContent = 'Comparison complete. Restart to resume the selected solver.';
+        show(run);
+      }
+    } else if (skipping) {
       // 60 steps a frame (Fig. 4 steps its 100-iteration reference too) until the tests' 20 s
       for (let k = 0; k < 60 && run.steps < SETTLE; k++) run.step();
       if (run.steps >= SETTLE) skipping = false;

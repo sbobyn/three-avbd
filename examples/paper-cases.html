@@ -25,13 +25,16 @@
         <label><input type="radio" name="mode" value="avbd" checked disabled /> AVBD</label>
         <label><input type="radio" name="mode" value="vbd" disabled /> VBD</label>
       </fieldset>
+      <button type="button" id="pair" disabled>Compare both at 20 s</button>
+      <button type="button" id="save-pair" disabled>Save JSON</button>
+      <p id="paired" role="status"></p>
       <p id="measure"></p>
       <pre id="readout"></pre>
       <p><button type="button" id="restart" disabled>Restart</button>
       <button type="button" id="skip" disabled>Skip to 20 s</button>
       <button type="button" id="pause" aria-pressed="false" disabled>Pause</button></p>
       <div class="status" id="status">Starting…</div>
-      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/paper-cases.ts">Source</a></p>
+      <p><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/paper-cases.ts">Source</a> · <a href="../results.html">GPU measurements</a></p>
     </aside>
     <script type="module" src="./paper-cases.ts"></script>
   </body>
