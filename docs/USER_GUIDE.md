@@ -705,6 +705,20 @@ With the dev server running, open [Mesh physics lab](http://localhost:5317/examp
 Start with the sample block and sheet. Change the block from **box** to **soft** and
 press **Drop parts**. Use **Reset** to rebuild the starting arrangement. Drag to orbit.
 
+**Sample cargo** loads a [small GLB](../public/samples/cargo.glb) through the same importer.
+It has three nodes with `avbdMode` metadata. The ramp is a static triangle mesh, the
+ball uses a sphere and the rounded crate uses a box. The lab lifts everything by
+0.5 m, so the fixed ramp remains elevated while the crate falls to the floor.
+
+1. Choose **Drop parts**. Compare the crate's starting and final positions on the 10 cm grid.
+2. Select **Crate**, change density from 1 to 4 kg/m³ and reset. Drop again. The ball should
+   move the heavier crate less. These densities illustrate a mass ratio.
+3. Check **Show collider outlines** to inspect the box around the rounded corners.
+4. Under **Save or load settings**, save JSON after applying edits. Load the same asset
+   before restoring the JSON. This example preset describes modes, densities and friction
+   in part order. It checks normalized geometry hashes and contains no geometry, textures,
+   solver state or cooked shapes. Use the offline cooker for runtime sidecars.
+
 For a local model, use a trusted uncompressed GLB 2.0 with one embedded buffer,
 positive transforms and triangle geometry. The example strips textures, materials,
 cameras and animation. It refuses skins, morph targets and external geometry. It

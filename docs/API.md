@@ -1315,6 +1315,12 @@ On the 2026-12-14 topic based on `b961a55d`, `?path=play|build|study` selects a 
 The [paper cases page](../examples/paper-cases.ts) runs two fresh [CPU cases](../examples/paper-cases-scene.ts)
 in lockstep for 1,200 steps. It displays the selected case and exports both sets of final-second means
 to JSON on request. No GPU World or timing comparison is involved in the solve.
+The 2026-12-14 update based on `40e4db87` adds `?case=fig2&mode=both&iterations=5`
+to the paper cases page. A single camera and renderer draw synchronized viewports.
+The paired JSON includes the largest error across the trailing means at step zero
+and every six steps through 1,200. The log plot clips values below 1e-8 for display.
+The [gallery displacement preview](../src/gallery/trace.ts) instead records the
+middle block’s drop every ten steps at the original Figure 2 settings.
 The `libraryExample` flag preserves the public-import checks across topic changes.
 [Hair panel](../examples/hair-panel.ts) handles framing and queued style changes.
 In the 2026-12-11 review build, [Hair](../examples/hair.ts) loads the CC0 head once,
@@ -7804,6 +7810,18 @@ const set = world.addParticles({ positions: cage.positions, masses: cage.masses,
 if (!set) throw new Error('Increase maxParticles')
 world.addTets(set, cage.tets, { youngs: 80000, poisson: 0.35 })
 ```
+
+On the 2026-12-14 demo branch based on `40e4db87`, [mesh settings](../examples/mesh-settings.ts)
+validate part modes, densities and friction against geometry hashes on import. The
+[panel](../examples/mesh-panel.ts) edits a pending recipe. A successful rebuild
+applies the recipe and enables export. The bundled cargo GLB and local files share
+the [geometry reader](../examples/mesh-import.ts). The [gallery replay](../src/gallery/cargo.ts)
+uses recorded XY centres from the same example. It never imports World.
+
+As of 2026-12-14 (based on `acc82915`), the lab owns a ResizeObserver
+on the scene viewport. The renderer and camera follow its content size as
+the controls move below the scene on narrow screens. Startup disposal
+disconnects the observer.
 
 See the [lab workflow](USER_GUIDE.md#mesh-physics-lab) and
 [assisted fold scene](../examples/towel-fold-scene.ts).
