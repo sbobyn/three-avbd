@@ -34,7 +34,8 @@
 //      as last step (k), a new key with its floor-side anchor carried from last step's contacts (c: matched by nearest
 //      or as a lone contact), or fresh (f); with and without the option. Expected (stated before the run): keys change
 //      as its corners cross triangle edges, and without the option every changed key carries its anchor (c), as the
-//      scratch's 6 of 6; with it those are fresh while the L slides.
+//      scratch's 6 of 6; with it those are fresh while the L slides. Its test asserted nothing and was removed from the
+//      gate (STE-3003, 2026-12-14); the same push, asserted, is bound 1's (mesh, L density 1, dt 1/30, 10 iterations).
 // Expected: 1 the default's pull-back on the box and the light L at 1/30 (72-353 mm) and at 1/60 40 iterations (338
 // mm, the light L), none with the option; the heavy L and the box at 1/60 equal in both (the scratch); 2 ≤ 0.02 mm
 // (default 113 / 221 mm); 3 as the default (scratch: deepest 22.0 against 22.2 mm, 0 lost, 0 moving); 6 within 0.01 mm.
@@ -95,8 +96,8 @@ const ofPair = (cs: GpuContact[], i: number) => cs.filter((c) => c.a === i || c.
 const floorAnchor = (c: GpuContact, i: number) => (c.a === i ? c.rB : c.rA);
 const same = (u: number[], v: number[]) => u[0] === v[0] && u[1] === v[1] && u[2] === v[2];
 
-/** Rested 60 steps, pushed 2 m/s with history kept: the stop, the move along and across from it over 300 steps, the stale anchors at the stop, and (with `trace`) each step's key classes. */
-async function push(device: GPUDevice, floor: Floor, shape: Shape, dt: number, iterations: number, release: boolean, trace = false) {
+/** Rested 60 steps, pushed 2 m/s with history kept: the stop, the move along and across from it over 300 steps, the stale anchors at the stop. */
+async function push(device: GPUDevice, floor: Floor, shape: Shape, dt: number, iterations: number, release: boolean) {
   const { world, q, dir, normal, at } = await make(device, floor, dt, iterations, release);
   try {
     const body = place(world, shape, q, at);
@@ -107,8 +108,6 @@ async function push(device: GPUDevice, floor: Floor, shape: Shape, dt: number, i
     const rest = before.map((c) => floorAnchor(c, i));
     pushKeep(world, body, dir.map((x) => 2 * x));
     let stop = 0, from: number[] = [], stale = 0, contacts = 0, along = 0, across = 0;
-    let prev = before;
-    const classes: string[] = [];
     for (let k = 1; k <= 500; k++) {
       world.step();
       await world.read();
@@ -123,15 +122,10 @@ async function push(device: GPUDevice, floor: Floor, shape: Shape, dt: number, i
         along = Math.max(along, Math.abs(dot(d, dir)));
         across = Math.max(across, Math.abs(dot(d, normal)));
       }
-      if (trace && k <= (stop ? stop + 20 : 200)) {
-        const cs = ofPair(await world.solver.readContactList(), i);
-        classes.push(`${k}:${cs.map((c) => (prev.some((p) => p.feature === c.feature) ? 'k' : prev.some((p) => same(floorAnchor(p, i), floorAnchor(c, i))) ? 'c' : 'f')).join('')}`);
-        prev = cs;
-      }
       if (stop && k >= stop + 300) break;
       if (!stop && k >= 200) break;
     }
-    return { stop, along, across, stale, contacts, classes };
+    return { stop, along, across, stale, contacts };
   } finally {
     world.destroy();
   }
@@ -290,15 +284,4 @@ gpuTest('releaseSlidingAnchors, geometry path: resting contacts are untouched: p
   }
   console.log(lines.join('\n'));
   assert.deepEqual(misses, []);
-});
-
-// ---- Item 9: compound-on-mesh keys -----------------------------------------------------------------------------------
-
-gpuTest('releaseSlidingAnchors, geometry path: the L on a mesh, its contacts per step (item 9, logged)', async (device) => {
-  for (const release of [false, true]) {
-    const r = await push(device, 'mesh', 'L, density 1', 1 / 30, 10, release, true);
-    const all = r.classes.join('').replace(/\d+:/g, '');
-    const n = (ch: string) => all.split(ch).length - 1;
-    console.log(`L, density 1, on the mesh, dt 1/30, 10 it, ${release ? 'option' : 'default'} (stop ${r.stop}; k same key, c new key with its anchor carried, f fresh): k ${n('k')}, c ${n('c')}, f ${n('f')}\n  ${r.classes.join(' ')}`);
-  }
 });

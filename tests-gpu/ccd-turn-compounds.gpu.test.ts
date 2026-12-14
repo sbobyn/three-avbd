@@ -7,6 +7,10 @@
 //      storage buffers a stage with no validation error (the compound records are in the hull buffer, bound as for
 //      hulls: six storage buffers). Capsule parts cannot share a World with hull parts; the page's pour (12b) has them;
 //   6. with the option on, boxes and hulls in a scene without compounds step bit for bit as without it (ccd on);
+//      Since the option follows `ccd` (STE-3746, 2026-12-06) 5 and 6 are tests-gpu/ccd-includes-compounds.gpu.test.ts
+//      (its bounds 4 and 3): the same World on the 8-buffer device, and the scene without compounds bit for bit with
+//      the option false as with it absent. Their tests here compared the default with itself and were removed
+//      (STE-3003, 2026-12-14);
 //   12. the check does not fire on resting bodies. "Fires" is counted by its gate, recomputed from the bodies read after
 //      each step (a dynamic compound, box or hull whose turn over the step, 2·acos|w| of rot·initialRot⁻¹, times its
 //      bounding radius is above minSpeed·dt): a push needs the gate, so pushes ≤ the count. Resting: |v| < 0.05 m/s
@@ -16,71 +20,11 @@
 // hundreds pass while the pour falls, none in its last 60 steps (of 600).
 
 import assert from 'node:assert/strict';
-import { create } from 'webgpu';
 import { buildCompounds, COUNTS, groundHeights, KINDS, pileLayout, worldOptions } from '../examples/compounds-scene.ts';
 import { B_ANGVEL, B_INITIAL_ROT, B_MOMENT, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { type Body, type Quat, World } from '../src/lib/index.ts';
 import { axisAngle } from '../tests/helpers/compounds.ts';
 import { gpuTest } from './device.ts';
-
-const TETRA = [0, 0, 0, 0.3, 0, 0, 0, 0.3, 0, 0, 0, 0.3];
-const PARTS = [
-  { shape: 'box' as const, size: [0.6, 0.2, 0.2] as [number, number, number] },
-  { shape: 'sphere' as const, radius: 0.12, position: [0.4, 0, 0] as [number, number, number] },
-  { shape: 'hull' as const, points: TETRA, position: [0, 0.15, 0] as [number, number, number] },
-];
-
-gpuTest('ccdTurnCompounds: a World with ccd, the option and a box, sphere and hull compound steps on an 8-storage-buffer device with no validation error', async () => {
-  // The instance is kept referenced until the end: collected while its device works, Dawn crashes (exit 139)
-  const instance = create([]);
-  const adapter = await instance.requestAdapter();
-  assert.ok(adapter);
-  const device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: 8 } });
-  const errors: string[] = [];
-  device.onuncapturederror = (e) => errors.push(e.error.message);
-  assert.equal(device.limits.maxStorageBuffersPerShaderStage, 8);
-  const world = await World.create({ device, maxBodies: 8, ccd: true, ccdTurnCompounds: true });
-  try {
-    world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
-    world.addCompound({ parts: PARTS, position: [0, 0.6, 0], rotation: axisAngle([0, 0, 1], 0.4) as Quat, velocity: [0, -6, 0], angularVelocity: [0, 0, 30] });
-    for (let s = 1; s <= 60; s++) {
-      world.step();
-      if (s % 10 === 0) await device.queue.onSubmittedWorkDone();
-    }
-    await world.read();
-    await device.queue.onSubmittedWorkDone();
-    assert.equal(world.error, null);
-    assert.deepEqual(errors, []);
-  } finally {
-    world.destroy();
-    device.destroy();
-    assert.ok(instance);
-  }
-});
-
-gpuTest('ccdTurnCompounds: boxes and hulls without compounds step bit for bit as without the option (ccd on)', async (device) => {
-  const runs: Float32Array[][] = [];
-  for (const on of [false, true]) {
-    const world = await World.create({ device, maxBodies: 16, ccd: true, ...(on ? { ccdTurnCompounds: true } : {}) });
-    try {
-      world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true });
-      world.addBox({ size: [0.2, 3, 3], position: [3, 1.5, 0], fixed: true });
-      world.addBox({ size: [0.6, 0.2, 0.2], position: [0, 1, 0], rotation: axisAngle([0, 0, 1], 0.7) as Quat, velocity: [30, -2, 0] });
-      world.addHull({ points: TETRA, position: [-1, 2, 0], velocity: [0, -12, 0], angularVelocity: [20, 0, 10] });
-      world.addBox({ size: [0.3, 0.3, 0.3], position: [-2, 0.5, 1], velocity: [0, -8, 0], angularVelocity: [0, 25, 15] });
-      const frames: Float32Array[] = [];
-      for (let s = 1; s <= 120; s++) {
-        world.step();
-        if (s % 10 === 0) frames.push(await world.solver.readBodies());
-      }
-      assert.equal(world.error, null);
-      runs.push(frames);
-    } finally {
-      world.destroy();
-    }
-  }
-  runs[0].forEach((frame, k) => assert.deepEqual(runs[1][k], frame, `frame ${k}`));
-});
 
 /** Per body slot after a step: whether the turn check's gate passes, and whether it is at rest. */
 function gates(b: Float32Array, bodies: readonly Body[], minSpeed: number, dt: number) {

@@ -6114,7 +6114,8 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
 - **Turn check for compounds** (STE-3746, 2026-12-05; branch `ste-3746-compound-turn` from `main` at `c74f42a`;
   `makeCcdTurnWGSL(hulls, compounds)` in [`wgsl-ccd.ts`](../src/avbd3d/gpu/wgsl-ccd.ts), `GpuSolverOptions` and
   `WorldOptions` `ccdTurnCompounds`; tests in
-  [`tests-gpu/ccd-turn-compounds.gpu.test.ts`](../tests-gpu/ccd-turn-compounds.gpu.test.ts) and
+  [`tests-gpu/ccd-turn-compounds.gpu.test.ts`](../tests-gpu/ccd-turn-compounds.gpu.test.ts),
+  [default and disabled compound CCD checks](../tests-gpu/ccd-includes-compounds.gpu.test.ts) and
   [`tests/ccd-turn-compounds-variant.test.ts`](../tests/ccd-turn-compounds-variant.test.ts)). Boolean, fixed at
   construction. It has no effect while `ccd` is off. As for `stepStartArms`, it is not part of what a
   snapshot checks: a snapshot restores into a World with either setting and continues with that World's.

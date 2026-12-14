@@ -6,7 +6,8 @@
 //      turn check fires (a spinning L landing on a fixed floor): the default is the opt-in path, nothing else;
 //   3. on that scene `ccdTurnCompounds: false` differs from the default (so 2's comparison sees the check), and on the
 //      scene of 1 without the compounds (boxes and a hull only) it steps bit for bit as the default with `ccd: true`
-//      (tests-gpu/ccd-turn-compounds.gpu.test.ts' bound 6, from the other side);
+//      (tests-gpu/ccd-turn-compounds.gpu.test.ts' bound 6, from the other side; that file's test of it and of its
+//      bound 5 were removed with STE-3003, 2026-12-14, the option being on by default there too);
 //   4. a World with `ccd: true`, no `ccdTurnCompounds`, and a box, sphere and hull compound steps on a device limited
 //      to 8 storage buffers a stage with no validation error.
 // The text is tests/ccd-includes-compounds.test.ts.

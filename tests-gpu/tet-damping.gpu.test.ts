@@ -34,7 +34,9 @@
 //      (R2, 400 iterations, logged) First run (2026-12-05): the same 120 steps at 400 iterations took 215 s with the
 //      bound's arm (the seeded solver's sequential colours: 0.87 s a step at 400 iterations), over the 30 s a test
 //      may take; it gave 9.13e-4 (logged). Since then, stated before its run: its own test, 12 steps (0.2 s) at 400
-//      iterations and at 20, damped and undamped, each difference and spin loss logged, nothing asserted.
+//      iterations and at 20, damped and undamped, each difference and spin loss logged, nothing asserted. That test
+//      was removed from the gate (STE-3003, 2026-12-14): it could not fail, and its 20-iteration arm is (R2)'s first
+//      12 steps.
 // (S)  State, the lead's addition: a World whose first cube's tets are undamped steps once with the undamped
 //      variant; its second cube's tets are then added with β 10 ms, compiling the damped one, and it steps 10 more:
 //      at every step the state (both cubes' positions and velocities) bit for bit that of a World built damped from
@@ -497,15 +499,6 @@ gpuTest('tet damping (R2): a spinning cube keeps its angular momentum as the und
   console.log(`tet damping (R2): spinning cube, damped against undamped angular momentum ${at20.gpu.toExponential(2)} relative at worst on the GPU at 20 iterations (bound ${bound.toExponential(2)}: max(2 × the reference's ${at20.ref.toExponential(2)}, 1e-4))`);
   console.log(`tet damping (R2) spin kept over 2 s, |L| end / step 1: GPU damped ${spinKept(d20.gL).toFixed(5)}, undamped ${spinKept(u20.gL).toFixed(5)}; reference damped ${spinKept(d20.rL).toFixed(5)}, undamped ${spinKept(u20.rL).toFixed(5)}; state ${d20.state} ${u20.state}`);
   assert.ok(at20.gpu <= bound, `GPU ${at20.gpu} against ${bound}`);
-});
-
-gpuTest('tet damping (R2, 400 iterations, logged): the spinning cube over 12 steps at 400 iterations and at 20', async (device) => {
-  const lines: string[] = [];
-  for (const iterations of [400, 20]) {
-    const r = await spinRun(device, iterations, 12, false);
-    lines.push(`${iterations} iterations: damped against undamped ${r.gpu.toExponential(2)} relative at worst, spin kept damped ${spinKept(r.out[0].gL).toFixed(5)}, undamped ${spinKept(r.out[1].gL).toFixed(5)} (state ${r.out[0].state} ${r.out[1].state})`);
-  }
-  console.log(`tet damping (R2, logged) spinning cube over 12 steps (0.2 s): ${lines.join('; ')}`);
 });
 
 // (U) ----------------------------------------------------------------------------------------------
