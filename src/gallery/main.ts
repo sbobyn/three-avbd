@@ -119,7 +119,9 @@ refine.open = matchMedia('(min-width: 760px)').matches;
 function update(next: Partial<Filters>) {
   filters = { ...filters, ...next };
   if (filters.group !== 'rapier' || filters.kind || filters.engine) fromCompare = false;
-  history.replaceState(null, '', location.pathname + (formatFilters(filters) || (all ? '?view=all' : '')));
+  const path = showroom.querySelector('[aria-pressed=true]')?.getAttribute('aria-controls');
+  const home = path && path !== 'play' ? '?path=' + path : '';
+  history.replaceState(null, '', location.pathname + (formatFilters(filters) || (all ? '?view=all' : home)));
   render();
 }
 
@@ -130,6 +132,40 @@ function buildToolbar() {
     chipRow('engine', 'Engine', [['avbd', `${ENGINE_LABELS.avbd} only`], ['rapier', 'Includes Rapier']] as [Engine, string][]),
   );
 }
+
+const showroom = document.getElementById('showroom')!;
+const paths = showroom.querySelectorAll<HTMLButtonElement>('.paths button');
+function choosePath(id: string) {
+  document.getElementById('experiments')!.hidden = id !== 'study';
+  for (const button of paths) {
+    const target = button.getAttribute('aria-controls')!;
+    button.setAttribute('aria-pressed', String(target === id));
+    document.getElementById(target)!.hidden = target !== id;
+  }
+}
+for (const button of paths) {
+  const id = button.getAttribute('aria-controls')!;
+  if (params.get('path') === id) choosePath(id);
+  button.addEventListener('click', () => {
+    choosePath(id);
+    const url = new URL(location.href);
+    url.searchParams.set('path', id);
+    history.replaceState(null, '', url);
+  });
+}
+
+document.getElementById('copy-prompt')!.addEventListener('click', async () => {
+  const prompt = document.querySelector<HTMLTextAreaElement>('#prompt')!;
+  const status = document.getElementById('copy-status')!;
+  try {
+    await navigator.clipboard.writeText(prompt.value);
+    status.textContent = 'Prompt copied';
+  } catch {
+    prompt.focus();
+    prompt.select();
+    status.textContent = 'Text selected. Use Copy on your device.';
+  }
+});
 
 function render() {
   for (const b of filterRows.querySelectorAll<HTMLButtonElement>('button.fchip')) {
@@ -142,6 +178,7 @@ function render() {
   clear.hidden = !active;
   const index = all || active;
   start.hidden = index;
+  showroom.hidden = index;
   refine.hidden = !index;
   const selected = Array.from(filterRows.querySelectorAll('button[aria-pressed="true"][data-value]:not([data-value=""])'), b => b.textContent);
   refine.querySelector('summary')!.textContent = selected.length ? 'Filters · ' + selected.join(' · ') : 'Filter by topic, type or engine';

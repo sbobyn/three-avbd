@@ -1311,6 +1311,10 @@ never loads the solver, Three.js, Rapier or a GPU device. On the 2026-12-11 rele
 (base `45b7d1a2`), bare `/` forwards to this page before importing the viewer. Explicit
 `/index.html` and viewer query links load the playground. The gallery uses WebP captures. Highlights links to twelve
 live demos. All demos and Compare use the same catalog and share URL filters.
+On the 2026-12-14 topic based on `b961a55d`, `?path=play|build|study` selects a gallery introduction.
+The [paper cases page](../examples/paper-cases.ts) runs two fresh [CPU cases](../examples/paper-cases-scene.ts)
+in lockstep for 1,200 steps. It displays the selected case and exports both sets of final-second means
+to JSON on request. No GPU World or timing comparison is involved in the solve.
 The `libraryExample` flag preserves the public-import checks across topic changes.
 [Hair panel](../examples/hair-panel.ts) handles framing and queued style changes.
 In the 2026-12-11 review build, [Hair](../examples/hair.ts) loads the CC0 head once,
