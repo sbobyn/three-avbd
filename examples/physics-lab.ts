@@ -74,7 +74,8 @@ try {
   const renderer = startup.own(new T.WebGPURenderer({ antialias: true, device }), releaseRenderer);
   await renderer.init();
   if (!(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend) throw new Error('Hardware WebGPU required');
-  document.body.append(renderer.domElement);
+  const viewport = el('viewport');
+  viewport.append(renderer.domElement);
   startup.guard(device.lost.then(loss => {
     if (!startup.stopped) throw new Error('Graphics device lost: ' + loss.message);
   }));
@@ -84,17 +85,16 @@ try {
   const controls = startup.own(new OrbitControls(camera, renderer.domElement), c => c.dispose());
   const resize = () => {
     renderer.setPixelRatio(Math.min(2, devicePixelRatio));
-    renderer.setSize(innerWidth, innerHeight);
-    camera.aspect = innerWidth / innerHeight;
-    if (placing || armCloth) camera.zoom = innerWidth <= 680 ? Math.min(.61, camera.aspect) : Math.min(1, (innerWidth-360)/innerHeight);
-    else if (gripping) camera.zoom = innerWidth <= 680 ? .72 : 1;
+    const width = Math.max(1, viewport.clientWidth), height = Math.max(1, viewport.clientHeight);
+    renderer.setSize(width, height, false);
+    camera.aspect = width / height;
+    camera.zoom = Math.min(1, camera.aspect * (armCloth || placing ? .87 : 1));
     camera.updateProjectionMatrix();
-    camera.setViewOffset(innerWidth, innerHeight, innerWidth > 850 || ((gripping || placing) && innerWidth > 680) ? -160 : 0, innerWidth <= 680 ? innerHeight * (gripping || placing ? .20 : .16) : 0, innerWidth, innerHeight);
   };
   resize();
-  addEventListener('resize', resize);
-  startup.own(resize, fn => removeEventListener('resize', fn));
-  camera.position.set(1.35, 1.95, 2.65).multiplyScalar(Math.max(1, 1 / camera.aspect));
+  const observer = startup.own(new ResizeObserver(resize), o => o.disconnect());
+  observer.observe(viewport);
+  camera.position.set(1.35, 1.95, 2.65);
   controls.target.y = folding ? .23 : .65;
   if (gripping) {
     camera.position.set(.55, .78, .56);
@@ -111,7 +111,7 @@ try {
     camera.position.set(1.06,.71,.85);
   } else if (reaching) {
     controls.target.set(.3,.32,0);
-    camera.position.set(.3,.32,1.1 * Math.max(1,1/camera.aspect));
+    camera.position.set(.3,.32,1.1);
   }
   controls.update();
   const sun = new T.DirectionalLight(0xffeedc, 2.6);
@@ -413,7 +413,7 @@ try {
       scene.add(next.group);
       playing = drop;
       play.textContent = drop ? 'Pause' : start;
-      status.textContent = placing || armCloth ? 'Ready · five motors · 120 Hz' : reaching ? 'Ready · two position motors' : pickup ? 'Ready · 77 particles · 120 Hz' : gripping ? 'Ready · 91 particles · 120 Hz' : folding ? '625 particles · 120 Hz' : parts.length + ' parts · ' + particles + ' particle slots';
+      status.textContent = placing || armCloth ? 'Ready · five motors · 120 Hz' : reaching ? 'Ready · two position motors' : pickup ? 'Ready · 77 particles · 120 Hz' : gripping ? 'Ready · 91 particles · 120 Hz' : folding ? '625 particles · 120 Hz' : parts.length + ' parts · 120 Hz' + (particles ? ' · ' + particles + ' particle slots' : '');
     } catch (e) {
       if (startup.stopped) return;
       if (gripping || placing) { active?.dispose(); active = undefined; }

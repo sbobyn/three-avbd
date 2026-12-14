@@ -11,7 +11,12 @@
     <a class="skip" href="#results">Skip to the gallery</a>
     <header class="masthead">
       <div class="wrap">
-        <nav class="crumbs" aria-label="Project"><a href="#filters">Gallery</a><a href="../index.html">3D viewer</a><a href="../2d.html">2D viewer</a><a href="https://github.com/sbobyn/three-avbd">GitHub</a></nav>
+        <div class="paths" role="group" aria-label="Choose a starting point">
+          <button aria-controls="play" aria-pressed="true">Play</button>
+          <button aria-controls="build" aria-pressed="false">Build a game</button>
+          <button aria-controls="study" aria-pressed="false">Research</button>
+        </div>
+        <nav class="crumbs" aria-label="Project"><a href="#filters">Browse</a><a href="../index.html">3D</a><a href="../2d.html">2D</a><a href="https://github.com/sbobyn/three-avbd">GitHub ↗</a></nav>
         <div class="brand">
           <img src="/favicon.svg" width="32" height="32" alt="" />
           <div>
@@ -24,31 +29,26 @@
     <main class="wrap">
 
       <section id="showroom" aria-label="Physics for Three.js" hidden>
-        <div class="paths" role="group" aria-label="Choose a starting point">
-          <button aria-controls="play" aria-pressed="true">Play</button>
-          <button aria-controls="build" aria-pressed="false">Build a game</button>
-          <button aria-controls="study" aria-pressed="false">Research</button>
-        </div>
         <article id="play" class="spotlight">
           <div>
-            <p class="eyebrow">Three.js physics / WebGPU</p>
-            <h2 aria-live="polite">Break a block of marble.</h2>
-            <p id="action">Click to launch a ball. Hit the same spot twice, then switch from loose stone to glued shards and watch the crack spread.</p>
-            <a class="btn primary" href="./marble-collapse.html">Play Marble collapse →</a>
+            <p class="eyebrow">WebGPU physics for Three.js</p>
+            <h2 aria-live="polite">Make it wobble.</h2>
+            <p id="action">Grab a jelly, stretch it and let go. Change the firmness and watch how it lands.</p>
+            <a class="btn primary" href="./jelly-pour.html">Play Jelly pour →</a>
             <details>
-              <summary>Remix with a prompt</summary>
+              <summary>Remix with AI</summary>
               <p>Open this repo in your coding assistant. Try this edit, then test it in your local demo.</p>
-              <textarea id="prompt" rows="4" readonly aria-label="Remix prompt">In examples/marble-collapse.ts, add a double-shot button. Reuse the existing throw action twice, 300 ms apart. Cancel the second shot on reset. Keep the solver unchanged.</textarea>
+              <textarea id="prompt" rows="4" readonly aria-label="Remix prompt">In examples/jelly-pour.ts, add a button that triggers three jiggles half a second apart. Reuse the Jiggle action. Cancel pending jiggles on pour or reset.</textarea>
               <button class="btn" id="copy-prompt">Copy prompt</button>
               <span role="status" id="copy-status"></span>
             </details>
           </div>
           <div class="showcase">
-            <a class="shot" href="./marble-collapse.html"><img src="/captures/marble-collapse.webp" alt="Open the marble fracture demo" width="720" height="405" fetchpriority="high" /></a>
+            <a class="shot" href="./jelly-pour.html"><img src="/captures/jelly-pour.webp" alt="Open Jelly pour" width="720" height="405" fetchpriority="high" /></a>
             <div class="picks" role="group" aria-label="Preview a demo">
-              <button aria-pressed="true" data-scene="marble-collapse">Fracture</button>
-              <button aria-pressed="false" data-scene="jelly-pour">Jelly</button>
-              <button aria-pressed="false" data-scene="hair">Hair</button>
+              <button aria-pressed="false" data-scene="marble-collapse"><img src="/captures/marble-collapse.webp" alt="" width="60" height="36" />Fracture</button>
+              <button aria-pressed="true" data-scene="jelly-pour"><img src="/captures/jelly-pour.webp" alt="" width="60" height="36" />Jelly</button>
+              <button aria-pressed="false" data-scene="hair"><img src="/captures/hair.webp" alt="" width="60" height="36" />Hair</button>
             </div>
           </div>
         </article>
@@ -121,7 +121,7 @@
             <a id="compare" href="?group=rapier">Compare</a>
           </nav>
           <label class="sr-only" for="search">Search demos and scenes</label>
-          <input id="search" type="search" placeholder="Search all demos and scenes" autocomplete="off" spellcheck="false" maxlength="200" />
+          <input id="search" type="search" placeholder="Find a demo or scene" autocomplete="off" spellcheck="false" maxlength="200" />
           <kbd class="hint" aria-hidden="true">/</kbd>
           <span id="count" class="count" role="status" aria-live="polite"></span>
           <button id="clear" type="button" class="btn" hidden>Clear</button>

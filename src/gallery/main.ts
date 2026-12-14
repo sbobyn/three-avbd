@@ -81,7 +81,7 @@ function card(e: Entry) {
 
 function featured() {
   const row = el('ol', { class: 'featured' });
-  for (const f of FEATURED) {
+  for (const f of [...FEATURED.slice(3), ...FEATURED.slice(0, 3)]) {
     const e = LISTED.find(x => x.id === f.id)!;
     const scene = f.scene && e.items?.find(i => i.label === f.scene);
     const href = (scene && scene.href) || e.href!;
@@ -118,7 +118,7 @@ const all = params.get('view') === 'all' || LISTED.some(e => location.hash === '
 // The Compare shortcut is a starting view. Explicit topic choices narrow subsequent searches.
 let fromCompare = filters.group === 'rapier' && !filters.kind && !filters.engine && !filters.query.trim();
 const refine = document.getElementById('refine') as HTMLDetailsElement;
-refine.open = matchMedia('(min-width: 760px)').matches;
+refine.open = isFiltered(filters);
 
 function update(next: Partial<Filters>) {
   filters = { ...filters, ...next };
@@ -137,7 +137,7 @@ function buildToolbar() {
 }
 
 const showroom = document.getElementById('showroom')!;
-const paths = showroom.querySelectorAll<HTMLButtonElement>('.paths button');
+const paths = document.querySelectorAll<HTMLButtonElement>('.paths button');
 const picks = showroom.querySelectorAll<HTMLButtonElement>('.picks button');
 const prompt = showroom.querySelector<HTMLTextAreaElement>('#prompt')!;
 const copyStatus = document.getElementById('copy-status')!;
@@ -145,10 +145,10 @@ const playTitle = showroom.querySelector('#play h2')!;
 const action = showroom.querySelector('#action')!;
 const remix = showroom.querySelector<HTMLDetailsElement>('#play details')!;
 const scenes = [
-  { id: 'marble-collapse', title: playTitle.textContent, action: action.textContent, prompt: prompt.value },
-  { id: 'jelly-pour', title: 'Catch a falling jelly.', action: 'Lift a jelly off the tray and let go. Increase Firmness, pour again and compare the landing.',
-    prompt: 'In examples/jelly-pour.ts, add a button that triggers three jiggles half a second apart. Reuse the Jiggle action. Cancel pending jiggles on pour or reset.' },
-  { id: 'hair', title: 'Send a gust through hair.', action: 'Choose a cut, then drag with the Wind tool to push the strands sideways. Switch to Comb and reshape a lock.',
+  { id: 'jelly-pour', title: playTitle.textContent, action: action.textContent, prompt: prompt.value },
+  { id: 'marble-collapse', title: 'Shatter marble.', action: 'Fire a cannonball into a thousand pieces of marble. Switch on glue to see how the impact spreads.',
+    prompt: 'In examples/marble-collapse.ts, add a double-shot button. Reuse the existing throw action twice, 300 ms apart. Cancel the second shot on reset. Keep the solver unchanged.' },
+  { id: 'hair', title: 'Catch the wind.', action: 'Choose a cut, then drag with the Wind tool to push the strands sideways. Switch to Comb and reshape a lock.',
     prompt: 'In examples/hair.ts, add a Gust button that sets Ambient wind to 80 for one second, then restores the previous value. Reuse the slider logic.' },
 ];
 let pick = scenes.find(x => x.id === params.get('demo')) ?? scenes[0];
@@ -171,7 +171,8 @@ function showPick() {
   image.src = THUMBS + demo.id + '.webp';
   image.alt = 'Open ' + demo.title;
   const link = showroom.querySelector<HTMLAnchorElement>('#play .primary')!;
-  link.textContent = 'Play ' + demo.title + ' →';
+  link.textContent = '▶  Play demo';
+  link.setAttribute('aria-label', 'Play ' + demo.title);
   link.href = demo.href!;
   showroom.querySelector<HTMLAnchorElement>('#play .shot')!.href = demo.href!;
 }
@@ -192,6 +193,7 @@ choosePath();
 for (const button of paths) {
   button.addEventListener('click', () => {
     path = button.getAttribute('aria-controls')!;
+    if (showroom.hidden) { location.assign(location.pathname + showroomQuery()); return; }
     choosePath();
     history.replaceState(null, '', location.pathname + showroomQuery());
   });
@@ -230,6 +232,7 @@ function render() {
   const index = all || active;
   start.hidden = index;
   showroom.hidden = index;
+  for (const button of paths) button.setAttribute('aria-pressed', String(!index && button.getAttribute('aria-controls') === path));
   if (index) pauseTrace();
   refine.hidden = !index;
   const selected = Array.from(filterRows.querySelectorAll('button[aria-pressed="true"][data-value]:not([data-value=""])'), b => b.textContent);

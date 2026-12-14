@@ -63,7 +63,7 @@ After stepping, use `await world.read()` then `prop.sync()` to update the origin
 
 [Augmented Vertex Block Descent](https://graphics.cs.utah.edu/research/projects/avbd/) is the rigid-body solver. The independent strand kernel uses [Stable Cosserat Rods](https://graphics.cs.utah.edu/research/projects/stable-cosserat-rods/).
 
-In [Paper cases](https://three-avbd.vercel.app/examples/paper-cases.html?mode=both), pause and step both simulations together. Change the iteration count and share the URL to repeat the setup. Choose **Compare both at 20 s** for a fresh accelerated run, then **Save JSON** for the readings and error history. Both CPU solvers run 1,200 steps at 60 Hz and report means over the final second. The GPU World has no plain VBD switch.
+In [Paper cases](https://three-avbd.vercel.app/examples/paper-cases.html?mode=both), pause and step both simulations together. Change the iteration count and share the URL to repeat the setup. Choose **Run both to 20 s** for a fresh accelerated run, then **Export JSON** for the readings and error history. Both CPU solvers run 1,200 steps at 60 Hz and report means over the final second. The GPU World has no plain VBD switch.
 
 | Case | Iterations | AVBD error | VBD error |
 |---|---:|---:|---:|

@@ -5,21 +5,29 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mesh physics lab · three-avbd</title>
   <link rel="stylesheet" href="./example.css">
+  <link rel="stylesheet" href="./lab.css" />
   <style>
-    .note { box-sizing:border-box; width:340px; padding:18px; }
-    .note nav { display:flex; flex-wrap:wrap; gap:6px 14px }
-    .note h1 { margin-top:12px; font-size:21px }
-    .note p { color:#c6cdd7; margin:10px 0 }
-    .note button,.note select { background:#28323e; border:1px solid #495464; border-radius:6px; padding:7px 10px; font:inherit }
-    .note button:first-child { background:#ffd49e; color:#242220 }
-    .note input { max-width:100% }
+    body { display:grid; grid-template-columns:minmax(0,1fr) 354px; grid-template-rows:auto minmax(0,1fr); }
+    .lab-header { grid-column:1/-1; }
+    .lab-panel { grid-column:2; grid-row:2; overflow:auto; border-left:1px solid var(--line); }
+    .lab-panel p { color:#c6cdd7; margin:10px 0; }
+    .lab-panel .experiments { padding:0 0 16px; margin:0 0 16px; border-top:none; border-bottom:1px solid var(--line); }
+    .experiments nav { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px; }
+    .experiments nav a { text-decoration:none; }
+    .experiments nav a:hover { text-decoration:underline; }
+    #viewport { grid-column:1; grid-row:2; min-height:0; min-width:0; position:relative; }
+    #viewport canvas { position:absolute; inset:0; width:100%; height:100%; }
+    .transport { position:sticky; bottom:-20px; background:var(--panel); display:flex; gap:8px; padding:14px 0; border-top:1px solid var(--line); }
+    #play { flex:1; }
+    .lab-panel .orbit { font-size:12px; color:var(--muted); }
+    #mesh-tools > button { width:calc(50% - 3px); }
     #mesh fieldset { border:0; margin:0 0 10px; min-width:0; padding:0 }
     #mesh label:not([hidden]) { display:flex; align-items:center; justify-content:space-between; gap:6px; margin:9px 0 }
     #mesh select { max-width:70% }
-    #mesh input[type=number] { width:85px; padding:5px; font:inherit }
+    #mesh input[type=number] { width:108px; font-variant-numeric:tabular-nums; }
     #mesh input { accent-color:#76ddcd }
     #mesh output { display:block; color:#84e6d7; font-size:13px; font-variant-numeric:tabular-nums }
-    #mesh .inspect { justify-content:flex-start }
+    #mesh label.inspect:not([hidden]) { justify-content:flex-start; padding:6px 0; }
     #mesh details { margin-top:10px }
     #mesh summary { cursor:pointer; color:var(--avbd-dark-link) }
     #mesh .hint { font-size:13px }
@@ -31,13 +39,23 @@
     .samples { display:grid; grid-template-columns:1fr auto; gap:5px; font-variant-numeric:tabular-nums }
     .samples dd { color:#77e0d4; text-align:right; margin:0 }
     #status { margin-top:12px }
-    @media(max-width:680px){.note { top:auto; bottom:8px; max-height:40dvh; width:calc(100vw - 24px) }}
+    @media(max-width:760px) {
+      body { grid-template-columns:100%; grid-template-rows:auto 42dvh minmax(0,1fr); }
+      .lab-panel { grid-column:1; grid-row:3; border-top:1px solid var(--line); border-left:0; }
+      .transport { bottom:-14px; }
+    }
   </style>
 </head>
 <body>
-  <aside class="note">
+  <header class="lab-header">
+    <img src="/favicon.svg" width="28" height="28" alt="" /><a href="./">Demo gallery</a>
+    <h1 id="title">Towel fold</h1>
+    <span>WebGPU</span>
+  </header>
+  <aside class="lab-panel">
+    <details class="experiments">
+      <summary>Switch experiment</summary>
     <nav aria-label="Physics lab">
-      <a href="./">Demo gallery</a>
       <a id="switch" href="?mode=mesh">Try your own mesh</a>
       <a id="grip-link" href="?mode=grip">Friction grip</a>
       <a id="pickup-link" href="?mode=pickup">Table pickup</a>
@@ -46,7 +64,7 @@
       <a id="arm-cloth-link" href="?mode=arm-cloth">Arm cloth pickup</a>
       <a id="flat-cloth-link" href="?mode=flat-cloth">Flat cloth pickup</a>
     </nav>
-    <h1 id="title">Towel fold</h1>
+    </details>
     <section id="fold">
       <p>Two kinematic arms lift the front edge. Six temporary pins hold the grips and rear corners, then release together. The arms are visual guides. They don’t squeeze the fabric.</p>
       <label><input id="wire" type="checkbox"> Show simulation triangles</label>
@@ -89,7 +107,7 @@
     </section>
     <section id="mesh" hidden>
       <fieldset id="mesh-tools" disabled>
-        <button id="cargo">Try sample cargo</button> <button id="open-glb">Open GLB</button>
+        <button id="cargo">Sample cargo</button> <button id="open-glb">Open GLB</button>
         <input type="file" id="file" accept=".glb" hidden>
         <p class="hint" id="asset-hint">Drop the fabric over the block, or try your own model. Each part moves independently.</p>
         <label class="line">Part <select id="part"></select></label>
@@ -97,9 +115,9 @@
         <label><span id="density-unit">Density · kg/m³</span> <input id="density" type="number" min=".01" max="10000" step="any"></label>
         <label>Friction <input id="friction" type="number" min="0" max="2" step="any"></label>
         <output id="part-stats" for="part model density"></output>
-        <label class="inspect"><input id="colliders" type="checkbox"> Outline rigid and static colliders</label>
+        <label class="inspect"><input id="colliders" type="checkbox"> Show collider outlines</label>
         <details>
-          <summary>Save or restore settings</summary>
+          <summary>Save or load settings</summary>
           <p class="hint">Save applied settings for every part. Open the same asset before loading the JSON. It contains no mesh or playback state.</p>
           <button id="save-settings">Save JSON</button> <button id="read-settings">Load JSON</button>
           <input type="file" id="preset" accept=".json" hidden>
@@ -112,10 +130,11 @@
         </details>
       </fieldset>
     </section>
-    <div><button id="play" disabled>Fold towel</button> <button id="restart" disabled>Reset</button></div>
+    <div class="transport"><button id="play" disabled>Fold towel</button> <button id="restart" disabled>Reset</button></div>
     <div class="status" id="status" role="status">Starting WebGPU…</div>
-    <p>Drag to orbit · Scroll to zoom</p>
+    <p class="orbit">Drag to orbit · Scroll to zoom</p>
   </aside>
+  <div id="viewport"></div>
   <script type="module" src="./physics-lab.ts"></script>
 </body>
 </html>

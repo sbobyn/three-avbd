@@ -52,3 +52,19 @@ polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
   #labels span { padding-top: 4px; }
   #legend { bottom: 4px; }
 }
+
+.plot span { white-space:nowrap; }
+#scores span { background:#10151c; padding:9px; border-radius:8px; }
+fieldset { display:flex; }
+fieldset label { position:relative; padding:0 12px; background:#242b34; cursor:pointer; color:var(--muted); }
+fieldset label:first-of-type { border-radius:8px 0 0 8px; }
+fieldset label:last-of-type { border-radius:0 8px 8px 0; }
+fieldset label:has(:checked) { background:#e8eaed; color:#12161b; font-weight:600; }
+fieldset label:focus-within { outline:2px solid #9cc9ea; z-index:1; }
+fieldset input { position:absolute; opacity:0; inset:0; margin:0; cursor:pointer; }
+.row { align-items:end; margin:14px 0 20px; }
+#stage { background:#101216; }
+#labels span { padding-top:22px; letter-spacing:.08em; font:600 14px var(--avbd-font-mono); }
+#legend { bottom:18px; }
+#analysis { padding-top:18px; }
+#measure { color:var(--muted); font-size:13px; }

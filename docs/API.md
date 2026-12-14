@@ -7818,6 +7818,11 @@ applies the recipe and enables export. The bundled cargo GLB and local files sha
 the [geometry reader](../examples/mesh-import.ts). The [gallery replay](../src/gallery/cargo.ts)
 uses recorded XY centres from the same example. It never imports World.
 
+As of 2026-12-14 (based on `acc82915`), the lab owns a ResizeObserver
+on the scene viewport. The renderer and camera follow its content size as
+the controls move below the scene on narrow screens. Startup disposal
+disconnects the observer.
+
 See the [lab workflow](USER_GUIDE.md#mesh-physics-lab) and
 [assisted fold scene](../examples/towel-fold-scene.ts).
 

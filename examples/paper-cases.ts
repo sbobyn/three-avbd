@@ -241,7 +241,7 @@ try {
     controls.target.set(...view.at);
     baseDistance = camera.position.distanceTo(controls.target);
     resize();
-    measure.textContent = info.measure + ' Default: ' + info.iterations + ' iterations.';
+    measure.textContent = info.title + '. ' + info.measure + ' Default: ' + info.iterations + ' iterations.';
     for (const view of views) sync(view);
     playback(false);
     show();
@@ -260,7 +260,12 @@ try {
     }
   }
   const initial = caseSettings(location.search);
-  for (const c of CASES) caseSelect.append(new Option(c.title, c.id));
+  const caseLabels = {
+    fig2: 'Fig. 2 · Spring chain',
+    fig4: 'Fig. 4 · Suspended chain',
+    chain: 'Hanging particles',
+  };
+  for (const c of CASES) caseSelect.append(new Option(caseLabels[c.id], c.id));
   for (const n of ITERATIONS) iterations.append(new Option(String(n), String(n)));
   caseSelect.value = initial.info.id;
   iterations.value = String(initial.iterations);

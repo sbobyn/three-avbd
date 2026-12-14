@@ -7,9 +7,10 @@
     <title>Paper cases: AVBD and VBD · three-avbd</title>
     <link rel="stylesheet" href="./example.css" />
     <link rel="stylesheet" href="./paper-cases.css" />
+    <link rel="stylesheet" href="./lab.css" />
   </head>
   <body>
-    <header>
+    <header class="lab-header">
       <img src="/favicon.svg" width="28" height="28" alt="" /><a href="./index.html">Demo gallery</a>
       <h1>AVBD vs VBD</h1>
       <span>3D CPU reference</span>
@@ -19,7 +20,7 @@
         <div id="labels" aria-hidden="true"><span>AVBD</span><span>VBD</span></div>
         <div id="legend">Soft spring <i></i> Stiff spring <i></i></div>
       </section>
-      <aside>
+      <aside class="lab-panel">
         <label for="case">Experiment</label>
         <select id="case" disabled></select>
         <div class="row">
@@ -35,11 +36,11 @@
           <button type="button" id="pause" aria-pressed="false" disabled>Pause</button>
           <button type="button" id="step" disabled>Step</button>
           <button type="button" id="restart" disabled>Restart</button>
-          <button type="button" id="skip" disabled>Skip to 20 s</button>
+          <button type="button" id="skip" disabled>Fast-forward</button>
         </div>
         <div class="buttons">
-          <button type="button" id="pair" disabled>Compare both at 20 s</button>
-          <button type="button" id="save-pair" disabled>Save JSON</button>
+          <button type="button" id="pair" disabled>Run both to 20 s</button>
+          <button type="button" id="save-pair" disabled>Export JSON</button>
         </div>
         <p id="status">Starting…</p>
         <section id="analysis" hidden>
@@ -55,11 +56,11 @@
             <span id="floor"></span>
           </div>
           <div class="ticks"><span>0 s</span><span>10 s</span><span>20 s</span></div>
-          <small>Log scale · sampled every 0.1 s · values below the axis floor are drawn at the floor.</small>
+          <small>Log scale · 10 samples/s · minimum shown 10⁻⁸</small>
           <p id="paired" role="status"></p>
         </section>
         <p id="measure"></p>
-        <details open>
+        <details>
           <summary>Measurements</summary>
           <pre id="readout"></pre>
         </details>
