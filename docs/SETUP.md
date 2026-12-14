@@ -8,13 +8,6 @@ npm 11.6.2 and pnpm 10.18.0 on macOS/M4 Max. Minimum-runtime and other-OS instal
 have not been separately verified. Vite 8.3.6 is the current working dependency;
 Three 0.187.0 was tested (declared peer range >=0.186.0 is broader than the tested matrix).
 
-The prepared `review-20261106-1` snapshot includes the standalone consumer below.
-Local documentation revisions made after freezing it are not present in that archive.
-The repository includes the standalone example and the newer setup guides. For the exact
-frozen candidate, extract its supplied source archive into your chosen folder and use
-its own README; the source checkout can also follow the recipe below. [Candidate evidence and outstanding work](REVIEW_20261106.md).
-No bare Git dependency is supported without building: compiled exports are not committed.
-
 ## Fresh Three.js consumer
 
 The 0.5 candidate is not published, and a bare Git dependency (`github:sbobyn/three-avbd`) installs
@@ -34,7 +27,7 @@ archive without running pack lifecycle hooks; it does not publish or run the ver
 The `prepublishOnly` gate runs on `npm publish`. The tarball exposes six entry points: `three-avbd`,
 `/advanced`, `/sdf`, `/queries`, `/pool` and `/cook`. Its version stays `0.5.0-rc.1` for every local build,
 so record the printed SHA-256 and source revision together. Leave the tarball out of Git.
-On December 11, npm `latest` was 0.3.0 and `next` was 0.4.0-rc.1. Neither contains the 0.5 changes.
+On December 14, 2026, npm `latest` was 0.3.0 and `next` was 0.4.0-rc.1. Neither contains the 0.5 changes.
 
 In the same terminal, create a **new empty directory of your choice**, outside any existing
 project. Replace the example path before running it. Keep `AVBD_SOURCE` pointing at the snapshot:

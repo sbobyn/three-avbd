@@ -1,7 +1,7 @@
 {
   "name": "three-avbd",
   "version": "0.5.0-rc.1",
-  "description": "GPU rigid-body physics for Three.js (WebGPU): Augmented Vertex Block Descent with joints, convex shapes and experimental non-convex SDF collisions.",
+  "description": "WebGPU physics for Three.js with AVBD rigid bodies, joints, cloth, soft bodies, strands and mesh cooking.",
   "license": "MIT",
   "type": "module",
   "keywords": [
@@ -64,6 +64,7 @@
     "dev": "vite --host 127.0.0.1 --port 5317 --strictPort",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
+    "test:fast": "node --experimental-transform-types --import ./scripts/use-source.ts --test tests/advanced-exports.test.ts tests/avbd2d-ref.test.ts tests/body-commands.test.ts tests/capabilities.test.ts tests/character.test.ts tests/cloth.test.ts tests/cook-collider.test.ts tests/fresh-project.test.ts tests/hair-binding.test.ts tests/hair-cook.test.ts tests/identity.test.ts tests/joints.test.ts tests/lifecycle.test.ts tests/physics-mesh.test.ts tests/query-snapshot.test.ts tests/sdf-bake.test.ts tests/storage-budget.test.ts tests/tet-mesh.test.ts tests/world-load.test.ts tests/world-particles.test.ts tests/world-strands.test.ts tests/world-validation.test.ts",
     "test": "node --experimental-transform-types --import ./scripts/use-source.ts --test tests/*.test.ts",
     "check": "pnpm typecheck && pnpm test && pnpm test:gpu && pnpm build && pnpm build:lib",
     "bench2d": "node --experimental-transform-types --no-warnings scripts/bench2d.ts",

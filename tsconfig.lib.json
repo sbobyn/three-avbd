@@ -5,8 +5,9 @@
   "compilerOptions": {
     "noEmit": false,
     "declaration": true,
-    "declarationMap": true,
-    "sourceMap": true,
+    // The package ships emitted files only. Maps to omitted TypeScript sources break navigation.
+    "declarationMap": false,
+    "sourceMap": false,
     "rewriteRelativeImportExtensions": true,
     "rootDir": "src",
     "outDir": "build",
