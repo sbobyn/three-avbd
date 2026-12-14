@@ -4,7 +4,7 @@
 // smash's first step), as tests-gpu/pending-colors.gpu.test.ts, particles.gpu.test.ts and direct-primal.gpu.test.ts do.
 //   - the clashing colours get their bucket's ordinary arguments and every state stays finite over many steps;
 //   - where no two clashing neighbours can sit in different workgroups (one chunk, or independent chunks), and
-//     where nothing is pending, the result is the default's bit for bit;
+//     where nothing is pending, the result matches the serial fallback bit for bit;
 //   - the particle colours and the direct primal (forced counts) with pending bodies stay finite.
 // What the option gives up (repeatability of clashing bodies across workgroups) is not asserted: it is a race.
 import assert from 'node:assert/strict';
@@ -86,14 +86,16 @@ for (const [name, f] of [['round budget', chain(96, 4)], ['64-colour exhaustion'
   });
 }
 
-gpuTest('clashFallback parallel equals the default where clashing neighbours share a chunk or nothing is pending', async (device) => {
+gpuTest('clashFallback parallel equals serial where clashing neighbours share a chunk or nothing is pending', async (device) => {
   // pending-colors.gpu.test.ts' fixtures for "the old within-chunk Jacobi": each colour in one workgroup, and two
   // independent chains whose pending bodies never share a constraint across workgroups; then proper colourings
   const two = { count: 24, rounds: 4, cap: 64, edges: [...chain(12, 4).edges, ...chain(12, 4, 64, 12).edges] };
   const cases: [string, Fixture, boolean][] = [['one workgroup', chain(10, 4, 8), true], ['two independent workgroups', two, true], ['proper colouring', chain(12, 16), false], ['no joints', { count: 24, rounds: 4, cap: 64, edges: [] }, false]];
   for (const [name, f, pending] of cases) {
-    const a = make(device, f), b = make(device, f, PARALLEL);
+    const a = make(device, f, { clashFallback: 'serial' }), b = make(device, f, PARALLEL);
     try {
+      assert.equal(a.clashFallback, 'serial');
+      assert.equal(b.clashFallback, 'parallel');
       a.step(); b.step();
       const counters = await words(device, storage(a).counterBuffer);
       assert.equal(counters[C_CLASHES] > 0, pending, `${name}: pending bodies`);

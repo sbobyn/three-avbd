@@ -9,7 +9,6 @@
 // still compared, but the poses are not, since the warm start of those contacts is lost.
 
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 import { BODY_FLOATS, J_PEN_ANG, J_PEN_LIN } from '../src/avbd3d/gpu/layout.ts';
 import { decodeJoint } from '../src/avbd3d/gpu/joints.ts';
 import { createGpuSim3D, GpuSim3D } from '../src/avbd3d/gpu/sim.ts';
@@ -28,7 +27,7 @@ import { sceneByName, scenePyramid } from '../src/avbd3d/ref/scenes.ts';
 import { sphere } from '../src/avbd3d/shapes.ts';
 import { breakableWall, chainMail, heavyPendulum, wallSmash } from '../src/avbd3d/bench-scenes.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
-import { device, gpuTest, skip } from './device.ts';
+import { device, gpuTest } from './device.ts';
 
 const dist = (x: number[], y: ArrayLike<number>) => Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
 
@@ -342,8 +341,6 @@ gpuTest('GPU at scale: an 820-brick pyramid steps without clashes, overflow or N
   for (let i = 0; i < b.length; i++) assert.ok(Number.isFinite(b[i]), `non-finite at ${i}`);
   sim.destroy();
 });
-
-test('3D GPU tests ran on a real adapter', { skip }, () => {});
 
 // --- Stage 8: spheres, face-biased SAT, showcase scenes ---------------------------------------
 

@@ -1,3 +1,4 @@
+// For the speculative contact plane and its ghost collisions see Catto, Continuous Collision (GDC 2013).
 // Continuous collision for rigid bodies, first slice (STE-3343 WC-12, docs/WORLD_COLLIDERS_DESIGN.md §5):
 // speculative contacts between a fast dynamic body and a fixed one, in the D2-5 form (./wgsl-collision.ts
 // speculativeParticle). A solver whose GpuParams3D.ccdMinSpeed has never been above 0 compiles none of this:

@@ -11,6 +11,17 @@ the offline `three-avbd-cook` GLB command, `ClothMeshOptions.surface`, and chara
 recipes with materials and weighted attachments. See the [0.5 notes](docs/RELEASE_0.5.0.md)
 before reusing an older RC archive. The package version is unchanged.
 
+After the December 12 snapshot, #488–#499 added optional strand contact refinement,
+[guide cooking, cards, follower ribbons and mesh binding](docs/HAIR_AUTHORING.md),
+GPU deformation with `createHairDeformer` and `createHairMesh`, and the CLI's
+`--hair` mode. [Robot manipulation](docs/ROBOTICS.md), selectable portraits and
+local GLB fitting are examples. Earlier archives with the same version may
+lack these APIs.
+
+The package omits JavaScript and declaration maps because their TypeScript
+sources were absent from the archive. Debug installed code in emitted JavaScript
+or use the source checkout for TypeScript debugging.
+
 The main additions are soft bodies, cloth self-contact, collider cooking, rods and independent
 strands. **Sleeping and continuous collision detection (CCD) remain opt-in.** Measurements below
 are from an Apple M4 Max using headless Dawn unless otherwise noted. They do not establish

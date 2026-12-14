@@ -1,7 +1,5 @@
 import { AnimationMixer, Quaternion, Vector3, type AnimationClip, type Bone, type Object3D } from 'three/webgpu';
 
-export const motionPath = '/local-assets/studio-1211/rumba.glb';
-
 // The dev-only clip contains world-space rotations relative to Mixamo's T pose.
 // Convert to the mannequin's relaxed rest arms, then into each parent's frame.
 export function runwayDance(source: Object3D, clip: AnimationClip) {

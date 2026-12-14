@@ -515,7 +515,7 @@ particle contacts").
 | Fits the GPU step | Yes: contacts are made before the iterations as now | No: per-body sequential advancement to the first impact, then re-solving the rest of the step | Yes |
 | Cost | Pairs and contacts near fast bodies only; zero when unused | Serial work per impact | Whole step × substeps |
 | What AVBD gives | A contact row is an inequality evaluated at the iterate (`C ≈ C0 + J·Δx`), so a separated contact exerts nothing until the iterate closes it; the `c0/(1 − α)` encoding removes the stabilisation scaling; already working for particles | — | — |
-| Known weaknesses | Rotation not swept; normal fixed at the step's start; a fast body grazing past an edge can be stopped by the contact plane beyond the edge ("ghost" speculative contacts, *as I recall from Catto's talks on speculative contacts, unverified*) | Missed rotational impacts; complexity | Cost |
+| Known weaknesses | Rotation not swept; normal fixed at the step's start; a fast body grazing past an edge can be stopped by the contact plane beyond the edge ("ghost" speculative contacts, [Catto, Continuous Collision, GDC 2013](https://box2d.org/files/ErinCatto_ContinuousCollision_GDC2013.pdf)) | Missed rotational impacts; complexity | Cost |
 
 **Mechanism for rigid bodies.** For a dynamic body flagged for CCD (§5.3) with speed `v`, the pad is
 `s = |v|·dt` (last step's velocity, in the body record), padded by the margin. The broadphase variant

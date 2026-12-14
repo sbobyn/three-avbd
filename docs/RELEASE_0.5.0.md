@@ -14,7 +14,7 @@ The second produces `three-avbd-0.5.0-rc.1.tgz` locally and skips lifecycle scri
 Keep the archive's SHA-256 with the commit you tested. The version alone cannot distinguish
 local builds. See [Fresh Three.js consumer](SETUP.md#fresh-threejs-consumer) for an example.
 
-### Frozen feature set, December 12
+### December 12 archive (historical)
 
 The RC from #486 with the release README and changelog updates has SHA-256
 `72af7480abe9a42884c6a43e1ac2209b17077d74f2acea5b849b7ffc2880e994`.
@@ -54,7 +54,7 @@ version to `0.5.0` (archive SHA-256
 `a4536700437c146ba947c11ee7d89472e3d2444f10aeccd05d6f45d4a182c7bb`).
 The six imports, strict types, standalone build, 120-step strand check and all
 216 Destruction consumer tests passed again. Direct extraction bypassed peer resolution.
-[Destruction #223](https://github.com/sbobyn/three-destruction/pull/223) merged at `7bf0448` and accepts both exact versions without changing the development pin. Recheck peer resolution and the actual final package before release.
+Destruction #223 merged at `7bf0448` and accepts both exact versions without changing the development pin. Recheck peer resolution and the actual final package before release.
 This rehearsal left the source version at the RC.
 
 ## What's new
@@ -74,6 +74,9 @@ This rehearsal left the source version at the RC.
   head, [`world.addStrands`](API.md#independent-strands-2026-12-11-ste-3657) runs a separate
   GPU Cosserat solver on the World's clock. Its contacts with up to four sphere or capsule
   obstacles are one-way. Strands cannot push the character back.
+  Use `refineContacts` for overlapping obstacles. The [hair authoring guide](HAIR_AUTHORING.md)
+  covers the Blender exporter, offline cooking, binding and GPU deformation added
+  after the December 12 archive.
 - **Collider tools.** Draw the collision geometry with `DebugColliders`. Create cylinders and
   cones as faceted convex hulls. Choose a friction combine rule per World and filter contact
   notifications by minimum impulse per body.

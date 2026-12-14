@@ -1,4 +1,41 @@
-# Architecture inventory — 2026-12-01, STE-3648
+# Architecture inventory
+
+## Package boundaries on December 14, 2026
+
+At `a6170608`, following relative imports and package aliases from all six
+entry points reached 196 source modules including type dependencies. The scan
+used TypeScript's `preProcessFile` on tracked sources. These counts describe
+dependencies, not runtime bundle sizes or tree shaking.
+
+```mermaid
+flowchart LR
+  Consumer --> World
+  Consumer --> Cook[Offline cooking]
+  World <--> Scene[Scene description and loading]
+  World --> GPU[3D GPU solver]
+  World --> CPU[CPU geometry and reference helpers]
+  Cook --> CPU
+  GPU --> Hull[Three.js convex hull support]
+  Examples --> World
+  Comparison --> Rapier
+```
+
+The package graph excludes examples, comparison adapters, Rapier, 2D reference
+code and test harnesses. The GPU directory no longer imports the public library.
+Its `sdf-supports.ts` still uses Three.js and the ConvexHull addon.
+
+Priorities for the next structural changes, in order:
+
+1. Keep buffer ownership and failure cleanup explicit as features move out of
+   the [World façade](audits/world-boundaries-20261212.md) and GPU solver.
+   Both files exceed 6,000 lines. Extract one resource lifetime at a time
+   and verify disposal and slot reuse before moving another.
+2. Break the runtime cycle between `scene/world3d.ts` and `lib/world.ts`
+   by separating the scene description from the factory that constructs a World.
+3. Keep the faithful 2D oracle separate from reusable 3D CPU geometry.
+   A directory named `ref` alone does not establish reference equivalence.
+
+## Historical inventory — 2026-12-01, STE-3648
 
 Source: `main` at `f3d8c48cc640b8f29899e43c5655a90cebfbb4d8`. Read-only inspection; nothing was
 run except an import scan. This supports the [target architecture](API.md#target-architecture--2026-12-01-ste-3648-plan-not-yet-implemented).

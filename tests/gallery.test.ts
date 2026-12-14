@@ -76,25 +76,16 @@ test('internal links resolve to built pages and only select scenes those pages a
   for (const e of ENTRIES) if (e.items?.some(i => !i.href)) assert.ok(e.pick && e.items.every(i => !i.href), e.id);
 });
 
-test('catalog entries are unique, grouped, sourced and illustrated by an existing thumbnail', () => {
+test('catalog entries are unique, grouped, sourced and actionable', () => {
   assert.equal(new Set(ENTRIES.map(e => e.id)).size, ENTRIES.length);
   assert.equal(new Set(ENTRIES.map(e => e.title)).size, ENTRIES.length);
   for (const g of GROUPS) assert.ok(ENTRIES.some(e => e.group === g.id), `empty group ${g.id}`);
   for (const f of FEATURED) assert.ok(byId(f.id), f.id);
-  const thumbs = readdirSync(new URL('public/gallery/', root));
   for (const e of ENTRIES) {
     assert.ok(e.href || e.command, `${e.id} has no action`);
     assert.ok(e.description.length > 40 && e.description.length < 220, `${e.id} description length`);
-    assert.ok(thumbs.includes(e.thumb), `${e.id}: missing thumbnail ${e.thumb}`);
     if (e.source) assert.ok(existsSync(new URL(e.source, root)), `${e.id}: missing source ${e.source}`);
     if (e.pair) assert.ok(e.engines.includes('rapier') && e.limits, `${e.id}: a pair must disclose its limits`);
-  }
-  // No orphaned images; each is a static SVG with an accessible title and no external references
-  assert.deepEqual(thumbs.filter(t => !ENTRIES.some(e => e.thumb === t)), []);
-  for (const t of thumbs) {
-    const svg = read(`public/gallery/${t}`);
-    assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 320 180"[^>]*>\n<title>[^<]+<\/title>/, t);
-    assert.doesNotMatch(svg, /<script|<image|href=|url\((?!#)/, t);
   }
 });
 

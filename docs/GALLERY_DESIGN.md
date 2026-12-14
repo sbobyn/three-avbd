@@ -17,7 +17,7 @@ does not remove coverage from the package import test.
  Every listed playable card uses a 720 × 405
 WebP cropped from its own running page. Pose playback shows a generated motion fixture,
 not a simulation recording. Jelly pour shows the four-piece tasting tray. The unlisted tablecloth
-stays unlisted. Tools without a scene are text cards. The original SVGs remain design sources.
+stays unlisted. Tools without a scene are text cards. The [original SVG design sources](https://github.com/sbobyn/three-avbd/tree/a6170608/public/gallery) are archived in Git history.
 The November Paper reference and historical notes below predate this revision.
 
 The default bodies are skinned Blender Studio mannequins. The runway loads one
@@ -160,12 +160,12 @@ Type: system UI stack, 15px base; h1 28px, group h2 20px, card h3 17px. Radius 1
 Layout: 1200px max, 16px gutter, card grid `minmax(320px, 1fr)`, one column under 520px where
 filter rows scroll horizontally and the toolbar stops being sticky; *Start here* is 4 → 2 columns.
 
-## Thumbnails
+## Historical thumbnails (November 2026)
 
 28 original SVG illustrations in `public/gallery/` (320×180, brand palette, each with a `<title>`,
 no scripts, images or external references), lazy-loaded. Drawn for this gallery; no screenshots,
 engine/paper artwork, external images or generated imagery. They were produced once by a scratch
-script and are committed as static files; edit them directly.
+script and are preserved in the historical revision linked above.
 
 ## Verification and limits
 

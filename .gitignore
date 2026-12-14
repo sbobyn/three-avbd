@@ -13,3 +13,6 @@ tools/trailer/*.mp4
 build/
 # Trial records written by pnpm trials (copy one into docs/data/ by hand to keep it)
 /trials/
+# Local editor launch settings and package rehearsals
+/.claude/
+/three-avbd-*.tgz

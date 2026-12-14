@@ -4,7 +4,7 @@
 // describes the record.
 //
 // Rows, in the method's terms (AVBD, Giles et al. 2025):
-// - three linear rows, the ball socket of `Joint` (hard: λ, Eq. 18 stabilization, Eq. 16 ramp),
+// - three linear rows, the ball socket of `Joint` (hard: λ, Eq. 18 stabilization, Eq. 12 ramp),
 //   operation for operation as a ball joint's (`Joint` with stiffnessAng 0), so a limited ball
 //   joint whose limits do not act moves exactly as an unlimited one;
 // - a swing row, C = L·(θ − θlim(φ)), one-sided (its multiplier ≥ 0, as a contact's normal),

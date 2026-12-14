@@ -624,9 +624,3 @@ test('Cloth.repaint replaces the constraints at the new stiffnesses, checked fir
   assert.throws(() => cloth.repaint({ stiffness: 'soft' }), /cloth was removed/);
   w.destroy();
 });
-
-test('the public entry exports Cloth and ClothMesh', async () => {
-  const lib = await import('../src/lib/index.ts');
-  assert.equal(typeof lib.Cloth, 'function');
-  assert.equal(typeof lib.ClothMesh, 'function');
-});

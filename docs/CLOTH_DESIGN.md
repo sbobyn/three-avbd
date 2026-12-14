@@ -47,7 +47,7 @@ saw), so the wall times below carry that load. Strain and colour numbers do not 
   (the material), hard above it (λ), no locking in compression, no new element, no topology change, no
   binding. On the CPU reference it brings a corner-hung sheet's peak from 56.5% to 16.4% (3% limit) at 10 iterations and from 21.5% to 4.0% (1% limit) at 20, but those CPU
   sheets were still moving after 4 s, so its rest behaviour is unproven until the GPU run in D3-2 (§1.2 E, §3.4).
-  StVK triangle membranes (the VBD paper's choice, unverified) are a later opt-in for anisotropic and
+  StVK triangle membranes (used in VBD's tearing-cloth example) are a later opt-in for anisotropic and
   painted materials, not the D3 base.
 - **Recommended bending: the quadratic (isometric) bending element on each interior edge** (four
   particles, constant Hessian, about 25 flops per vertex per element), replacing today's cross springs,
@@ -107,7 +107,7 @@ force" (`examples/flag-pole-scene.ts:4`).
 |---|---|---|
 | AVBD (Giles, Diaz, Yuksel 2025) | **Mass-spring cloth**: Fig. 5, a flag of 1,500 vertices and 6,000 springs hard-attached to a 20-segment jointed pole; Fig. 14, a 10,000-vertex cloth under 35,000 rigid bodies and 72,000 joints (10 iterations, 16 ms a frame including collision detection; the note names an RTX 4090 for Fig. 1, not for this figure). Springs ramp to their stiffness (Eq. 16); attachments are hard. "Deformables are only lightly shown" | Owner's AVBD note; DEFORMABLES §7 (captions extracted 2026-12-03) |
 | VBD (Chen, Liu, Yang, Yuksel 2024) | Vertex blocks with 3×3 Newton steps; collisions as quadratic penalty energies on vertex–triangle and edge–edge pairs, continuous detection every few iterations and discrete in between; smoothed IPC friction; Rayleigh damping in the local system; adaptive initialisation; Chebyshev acceleration | Owner's VBD note |
-| VBD, cloth elements | StVK membrane on triangles and a dihedral-angle bending energy | **From memory, unverified** |
+| VBD, cloth elements | The [VBD results table](https://www.cemyuksel.com/research/papers/vbd-siggraph2024.pdf#page=12) lists StVK for Tearing Cloth (Fig. 10) | Material checked 2026-12-14. Bending energy unverified |
 
 So AVBD's own cloth needs nothing D1 lacks except scale; the VBD paper's cloth demos need triangle and
 bending elements and, above all, self-collision. The VBD note records the paper's own weakness, that
@@ -999,7 +999,7 @@ unedited, `oracle3d` is unchanged, and no existing assertion was edited. Departu
    stiff (50 N·m, its penalty ramping), four seeds each: poses ≤ 3.2e-7 m over two steps (bound 1e-6 a
    step); penalties within 6.5e-4 relative (bound 1e-3).
 9. **§8.3, CPU:** rigid-motion invariance as energy within 1e-9 relative under translation and
-   rotation, and zero energy on any flat placement; the stamped Hessian is exactly `k c K_i² I` (1e-9)
+   rotation, and zero energy on flat rest placements tested; the stamped Hessian is exactly `k c K_i² I` (1e-9)
    and the gradient matches finite differences within 1e-6; the finite-difference Hessian within 1e-5
    (the bound 1e-6 is below the differencing noise at a 1e-6 step).
 10. **The cantilever bound is restated.** "δ·k/L⁴ within 5% over 3 lengths" cannot hold for the discrete

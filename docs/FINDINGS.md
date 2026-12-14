@@ -1,5 +1,13 @@
 # Findings
 
+**Test locations as of December 14, 2026.** Dated records retain their original
+file names. The eight-buffer and non-compound CCD comparisons now live in
+[`ccd-includes-compounds`](../tests-gpu/ccd-includes-compounds.gpu.test.ts).
+The [per-step anchor trace](https://github.com/sbobyn/three-avbd/blob/a6170608/tests-gpu/release-sliding-anchors-geometry.gpu.test.ts)
+and [400-iteration spin log](https://github.com/sbobyn/three-avbd/blob/a6170608/tests-gpu/tet-damping.gpu.test.ts)
+are historical diagnostics. The asserted sliding and damping checks remain in the release suite.
+
+
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
 ## 2026-12-13 — Flat pickup, branched arms and layered hair

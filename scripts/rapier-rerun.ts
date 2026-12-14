@@ -352,7 +352,7 @@ async function orchestrate(args: string[]) {
       rapier: { package: '@dimforge/rapier3d-compat', version: JSON.parse(readFileSync(fileURLToPath(new URL('../node_modules/@dimforge/rapier3d-compat/package.json', import.meta.url)), 'utf8')).version, threads: 1, build: 'compat: WASM inlined as base64, non-SIMD, single-threaded; runs on the Node main thread' } },
     source: { head: git.head, dirty: git.dirty },
     timing: 'runOne: batches of 10 steps waited for completion; ms/step median and p95 are over every batch of every run (batch averages), mean is step-weighted per run then averaged. GPU: Σ in-pass timestamp time over each batch / steps, a separate run with the same lead-in',
-    quietLock: lockPath ?? null, otherGpuWorkSeen: beside, minutes: Math.round((Date.now() - started) / 60000),
+    quietLock: lockPath ? 'shared lock file' : null, otherGpuWorkSeen: beside, minutes: Math.round((Date.now() - started) / 60000),
     rows,
   };
   if (jsonPath) { writeFileSync(jsonPath, JSON.stringify(report, null, 2) + '\n'); try { unlinkSync(`${jsonPath}.partial`); } catch { /* none */ } }

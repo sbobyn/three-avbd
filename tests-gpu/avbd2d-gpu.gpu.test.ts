@@ -8,7 +8,6 @@
 // contacts and chaotic scenes amplify that (docs/FINDINGS.md).
 
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 import { jointLatticeSoa, pyramid } from '../src/avbd2d/bench-scenes.ts';
 import { BODY_FLOATS, CONTACT_WORDS, K_IDS, PRELUDE } from '../src/avbd2d/gpu/layout.ts';
 import { PrefixScan } from '../src/core/scan.ts';
@@ -19,7 +18,7 @@ import { sceneByName } from '../src/avbd2d/sim.ts';
 import { GridBroadphase, PAIR_SHIFT } from '../src/avbd2d/soa/broadphase.ts';
 import { collideBoxes } from '../src/avbd2d/soa/collide.ts';
 import { INFO_STRIDE, SoaSolver2D } from '../src/avbd2d/soa/solver.ts';
-import { device, gpuTest, skip } from './device.ts';
+import { device, gpuTest } from './device.ts';
 
 function soa(scene: string, params: SolverParams): SoaSolver2D {
   const ref = new Solver();
@@ -357,5 +356,3 @@ gpuTest('GPU at scale: 100k-body lattice and a 20k-box pyramid step without clas
     gpu.destroy();
   }
 });
-
-test('GPU tests ran on a real adapter', { skip }, () => {});

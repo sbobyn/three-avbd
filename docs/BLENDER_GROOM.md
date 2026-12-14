@@ -62,3 +62,9 @@ straight guide pointing down, with a tip 10 cm from its root.
 
 For cooker limits, sample counts and binding the cooked guides to the
 character, see [Hair authoring](HAIR_AUTHORING.md).
+
+## Exporter development
+
+Run `python3 -B tools/test_export_hair_guides.py -v` from the repository root.
+These tests use Blender API doubles. Check add-on registration and export in
+Blender separately.
