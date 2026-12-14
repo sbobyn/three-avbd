@@ -8,7 +8,7 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Rigid } from '../src/avbd3d/ref/body.ts';
 import type { Solver } from '../src/avbd3d/ref/solver.ts';
-import { compareCase, CASES, type CaseId, type CaseRun, SETTLE, WINDOW } from './paper-cases-scene.ts';
+import { caseSettings, compareCase, CASES, ITERATIONS, startRun, type CaseId, type CaseRun, SETTLE, WINDOW } from './paper-cases-scene.ts';
 import { releaseRenderer, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -23,7 +23,7 @@ const startup = startExample(status);
 
 /** Where the camera looks from and at for each case (y-up). */
 const VIEWS: Record<CaseId, { from: [number, number, number]; at: [number, number, number] }> = {
-  fig2: { from: [9, 7, 13], at: [0, 6, 0] },
+  fig2: { from: [10, 7, 16], at: [0, 5.4, 0] },
   fig4: { from: [0, 12, 36], at: [0, 10.5, 0] },
   chain: { from: [4, 7.5, 9], at: [0, 6.8, 0] },
 };
@@ -35,12 +35,12 @@ try {
   // Physics is on the CPU: WebGPU draws when the browser has it, else Three.js falls back to WebGL 2
   const renderer = startup.own(new THREE.WebGPURenderer({ antialias: true }), releaseRenderer);
   await renderer.init();
-  renderer.setPixelRatio(devicePixelRatio);
-  renderer.setSize(innerWidth, innerHeight);
-  document.body.append(renderer.domElement);
+  const stage = document.getElementById('stage')!;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  stage.append(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x101216);
+  renderer.setClearColor(0x101216, 1);
   const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 200);
   const controls = startup.own(new OrbitControls(camera, renderer.domElement), c => c.dispose());
   scene.add(new THREE.HemisphereLight(0xdde8ff, 0x302820, 1.6));
@@ -61,18 +61,30 @@ try {
   const unitSphere = new THREE.IcosahedronGeometry(1, 2);
 
   /** What draws one case run: a mesh per body (outlines for the reference), and its springs as lines. */
-  let drawn: { group: THREE.Group; bodies: [Rigid, THREE.Object3D][]; soft: THREE.LineSegments; stiff: THREE.LineSegments } | null = null;
+  const views: { run: CaseRun; group: THREE.Group; bodies: [Rigid, THREE.Object3D][]; soft: THREE.LineSegments; stiff: THREE.LineSegments }[] = [];
+  function clearViews() {
+    for (const view of views) {
+      scene.remove(view.group);
+      view.soft.geometry.dispose();
+      view.stiff.geometry.dispose();
+    }
+    views.length = 0;
+  }
+  startup.own(materials, m => {
+    clearViews();
+    for (const material of Object.values(m)) material.dispose();
+    unitBox.dispose();
+    unitEdges.dispose();
+    unitSphere.dispose();
+  });
   const segments = (material: THREE.LineBasicNodeMaterial, count: number) => {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * Math.max(count, 1)), 3));
-    return new THREE.LineSegments(geometry, material);
+    const lines = new THREE.LineSegments(geometry, material);
+    lines.frustumCulled = false; // Endpoints move outside the first frame's bounds.
+    return lines;
   };
   function draw(run: CaseRun) {
-    if (drawn) {
-      scene.remove(drawn.group);
-      drawn.soft.geometry.dispose();
-      drawn.stiff.geometry.dispose();
-    }
     const group = new THREE.Group();
     const bodies: [Rigid, THREE.Object3D][] = [];
     const add = (solver: Solver, outline: boolean) => {
@@ -93,144 +105,216 @@ try {
     const stiff = segments(materials.stiff, links.filter(l => l.stiff).length);
     group.add(soft, stiff);
     scene.add(group);
-    drawn = { group, bodies, soft, stiff };
-    const view = VIEWS[run.id];
-    camera.position.set(...view.from);
-    controls.target.set(...view.at);
+    views.push({ run, group, bodies, soft, stiff });
   }
   const p = new THREE.Vector3();
-  function sync(run: CaseRun) {
-    for (const [body, object] of drawn!.bodies) {
+  function sync(view: typeof views[number]) {
+    for (const [body, object] of view.bodies) {
       toThree(body.positionLin, object.position);
       toThreeQuat(body.positionAng, object.quaternion);
     }
+    const links = view.run.links();
     const fill = (lines: THREE.LineSegments, stiff: boolean) => {
       const attribute = lines.geometry.getAttribute('position') as THREE.BufferAttribute;
       let k = 0;
-      for (const link of run.links()) {
+      for (const link of links) {
         if (link.stiff !== stiff) continue;
-        attribute.setXYZ(k++, ...toThree(link.a, p).toArray());
-        attribute.setXYZ(k++, ...toThree(link.b, p).toArray());
+        toThree(link.a, p);
+        attribute.setXYZ(k++, p.x, p.y, p.z);
+        toThree(link.b, p);
+        attribute.setXYZ(k++, p.x, p.y, p.z);
       }
       attribute.needsUpdate = true;
     };
-    fill(drawn!.soft, false);
-    fill(drawn!.stiff, true);
+    fill(view.soft, false);
+    fill(view.stiff, true);
   }
 
-  function show(run: CaseRun) {
-    const info = CASES.find(c => c.id === run.id)!;
-    const seconds = run.steps / 60;
-    const lines = [
-      `${run.vbd ? 'VBD' : 'AVBD'}, ${info.iterations} iterations, t = ${seconds.toFixed(1)} s`,
-      `Means over the last ${seconds < WINDOW / 60 ? `${seconds.toFixed(1)} s` : '1 s'}:`,
-      ...run.readings().map(r => `${r.label}\n  ${fmt(r.value)}${r.against === null ? '' : `  (against ${fmt(r.against)}, error ${fmt(r.error!)}${run.id === 'chain' ? ' relative' : ''})`}`),
-    ];
-    if (run.steps < SETTLE) lines.push(`Still settling: the tests read these at ${SETTLE / 60} s.`);
-    readout.textContent = lines.join('\n');
-  }
-
-  let run: CaseRun;
-  let paused = false;
-  let skipping = false;
-  let carry = 0; // seconds not yet stepped
-  const mode = () => modeInputs.find(i => i.checked)?.value === 'vbd';
+  const iterations = document.querySelector<HTMLSelectElement>('#iterations')!;
+  const stepButton = document.querySelector<HTMLButtonElement>('#step')!;
   const pairButton = document.querySelector<HTMLButtonElement>('#pair')!;
   const saveButton = document.querySelector<HTMLButtonElement>('#save-pair')!;
+  const analysis = document.getElementById('analysis')!;
   const paired = document.getElementById('paired')!;
+  const labels = document.getElementById('labels')!;
+  const ui = startup.own(new AbortController(), c => c.abort());
+  const { signal } = ui;
+
+  let run: CaseRun;
   let pair: ReturnType<typeof compareCase> | undefined;
-  const setPaused = (value: boolean) => {
-    paused = value;
+  let paused = false, skipping = false, carry = 0;
+  let width = 0, height = 0;
+  let lastSampleCount = 0;
+  let baseDistance = 0;
+  const chosen = () => CASES.find(c => c.id === caseSelect.value)!;
+  const mode = () => modeInputs.find(i => i.checked)!.value;
+  function resize() {
+    if (startup.stopped) return;
+    width = Math.max(2, stage.clientWidth);
+    height = Math.max(1, stage.clientHeight);
+    renderer.setSize(width, height, false);
+    camera.aspect = width / views.length / height;
+    // Leave room for the horizontal chain in each narrow viewport without changing the orbit.
+    const span = run.id === 'fig4' ? 39 : 4;
+    camera.zoom = Math.min(1, 2 * Math.tan(camera.fov * Math.PI / 360) * baseDistance * camera.aspect / span);
+    camera.updateProjectionMatrix();
+  }
+  function render() {
+    controls.update();
+    // Both passes share one camera, canvas and buffer clear.
+    for (const [i, view] of views.entries()) {
+      for (const other of views) other.group.visible = other === view;
+      renderer.autoClear = i === 0;
+      renderer.setViewport(i * width / views.length, 0, width / views.length, height);
+      renderer.render(scene, camera);
+    }
+  }
+
+  function plot(comparison: ReturnType<typeof compareCase>) {
+    const samples = comparison.history;
+    if (lastSampleCount === samples.length) return;
+    lastSampleCount = samples.length;
+    const bottom = -8;
+    const top = Math.max(0, Math.ceil(Math.log10(Math.max(...samples.map(s => Math.max(s.avbd, s.vbd))))));
+    document.getElementById('peak')!.textContent = String(10 ** top);
+    document.getElementById('floor')!.textContent = '1e-8';
+    for (const method of ['avbd', 'vbd'] as const) {
+      const points = samples.map(s => {
+        const value = Math.max(bottom, Math.log10(s[method]));
+        return (300 * s.step / SETTLE).toFixed(2) + ',' + (100 * (top - value) / (top - bottom)).toFixed(2);
+      });
+      document.getElementById(method + '-trace')!.setAttribute('points', points.join(' '));
+    }
+  }
+  function show() {
+    const lines = [
+      'Step ' + run.steps + ' · ' + (run.steps / 60).toFixed(3) + ' s · ' + run.solver.iterations + ' iterations',
+      'Mean of latest ' + Math.min(run.steps + 1, WINDOW) + ' samples',
+    ];
+    for (const { run: current } of views) {
+      const method = current.vbd ? 'VBD' : 'AVBD';
+      lines.push('', method);
+      for (const r of current.readings()) {
+        lines.push(r.label, '  ' + fmt(r.value) + (r.against === null ? '' : ' vs ' + fmt(r.against) +
+          ' · error ' + fmt(r.error!) + (run.id === 'chain' ? ' relative' : ' m')));
+      }
+      if (pair) document.getElementById(method.toLowerCase())!.textContent = method + ' ' + fmt(current.headline());
+    }
+    readout.textContent = lines.join('\n');
+    if (pair) plot(pair);
+    if (skipping) status.textContent = 'Advancing · ' + run.steps + ' / ' + SETTLE + ' steps';
+  }
+
+  function playback(pause: boolean, fast = false) {
+    paused = pause;
+    skipping = fast;
+    carry = 0;
+    const finished = !!pair && run.steps >= SETTLE;
     pauseButton.textContent = paused ? 'Play' : 'Pause';
     pauseButton.setAttribute('aria-pressed', String(paused));
-  };
-  const startCase = (compare: boolean) => {
-    if (pair) {
-      setPaused(false);
-      status.textContent = 'Running on the CPU reference. Drag to orbit, scroll to zoom.';
-    }
-    pairButton.disabled = false;
-    pair = undefined;
-    paired.textContent = '';
-    saveButton.disabled = true;
-    skipButton.disabled = pauseButton.disabled = false;
-    const info = CASES.find(c => c.id === caseSelect.value) ?? CASES[0];
-    if (compare) {
-      pair = compareCase(info.id);
-      run = mode() ? pair.vbd : pair.avbd;
-      paired.textContent = 'Comparing both solvers…';
-      skipButton.disabled = pauseButton.disabled = pairButton.disabled = true;
-    } else {
-      run = info.build(mode());
-    }
-    measure.textContent = info.measure;
-    skipping = false;
-    carry = 0;
+    stepButton.disabled = pauseButton.disabled = finished;
+    skipButton.disabled = run.steps >= SETTLE || skipping;
+    saveButton.disabled = !finished;
+    status.textContent = finished ? 'Comparison complete. Restart for a fresh run.' :
+      skipping ? 'Advancing to 20 s…' : paused ? 'Paused · Step advances 1/60 s.' : 'Drag to orbit · Scroll to zoom';
+    paired.textContent = finished ? 'Final second · 1,200 steps at 60 Hz' : '';
+  }
+  function restart() {
+    const info = chosen();
+    const n = Number(iterations.value);
+    pair = mode() === 'both' ? compareCase(info.id, n) : undefined;
+    run = pair?.avbd ?? startRun(info, mode() === 'vbd', n);
+    clearViews();
     draw(run);
-    sync(run);
-    show(run);
-  };
-  const restart = () => startCase(false);
+    if (pair) draw(pair.vbd);
+    analysis.hidden = !pair;
+    lastSampleCount = 0;
+    document.getElementById('unit')!.textContent = run.id === 'chain' ? '(relative)' : '(m)';
+    labels.replaceChildren(...views.map(({ run: current }) => {
+      const label = document.createElement('span');
+      label.textContent = current.vbd ? 'VBD' : 'AVBD';
+      label.className = current.vbd ? 'vbd' : 'avbd';
+      return label;
+    }));
+    const view = VIEWS[run.id];
+    camera.position.set(...view.from);
+    controls.target.set(...view.at);
+    baseDistance = camera.position.distanceTo(controls.target);
+    resize();
+    measure.textContent = info.measure + ' Default: ' + info.iterations + ' iterations.';
+    for (const view of views) sync(view);
+    playback(false);
+    show();
+    const url = new URL(location.href);
+    url.searchParams.set('case', info.id);
+    url.searchParams.set('mode', mode());
+    url.searchParams.set('iterations', String(n));
+    history.replaceState(null, '', url);
+  }
+  function advance() {
+    if (pair) pair.advance();
+    else run.step();
+    if (run.steps === SETTLE) {
+      skipButton.disabled = true;
+      if (pair || skipping) playback(true);
+    }
+  }
+  const initial = caseSettings(location.search);
   for (const c of CASES) caseSelect.append(new Option(c.title, c.id));
-  caseSelect.addEventListener('change', restart);
-  for (const input of modeInputs) input.addEventListener('change', restart);
-  restartButton.addEventListener('click', restart);
-  skipButton.addEventListener('click', () => { skipping = true; });
-  pauseButton.addEventListener('click', () => setPaused(!paused));
-  pairButton.addEventListener('click', () => startCase(true));
+  for (const n of ITERATIONS) iterations.append(new Option(String(n), String(n)));
+  caseSelect.value = initial.info.id;
+  iterations.value = String(initial.iterations);
+  for (const input of modeInputs) input.checked = initial.mode === input.value;
+  caseSelect.addEventListener('change', () => {
+    iterations.value = String(chosen().iterations);
+    restart();
+  }, { signal });
+  for (const input of [...modeInputs, iterations]) input.addEventListener('change', restart, { signal });
+  restartButton.addEventListener('click', restart, { signal });
+  skipButton.addEventListener('click', () => playback(false, true), { signal });
+  pauseButton.addEventListener('click', () => { playback(!paused); show(); }, { signal });
+  stepButton.addEventListener('click', () => {
+    playback(true);
+    advance();
+    for (const view of views) sync(view);
+    show();
+  }, { signal });
+  pairButton.addEventListener('click', () => {
+    modeInputs.find(i => i.value === 'both')!.checked = true;
+    restart();
+    playback(false, true);
+  }, { signal });
   saveButton.addEventListener('click', () => {
     if (!pair) return;
     const report = pair.report();
     const a = document.createElement('a');
-    a.download = 'three-avbd-' + report.case + '.json';
+    a.download = 'three-avbd-' + report.case + '-' + report.iterations + 'it.json';
     a.href = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  });
+  }, { signal });
   restart();
-  for (const control of [caseSelect, restartButton, skipButton, pauseButton, pairButton, ...modeInputs]) control.disabled = false;
-  status.textContent = 'Running on the CPU reference. Drag to orbit, scroll to zoom.';
-
+  for (const c of [caseSelect, iterations, restartButton, pairButton, ...modeInputs]) c.disabled = false;
+  const observer = startup.own(new ResizeObserver(resize), ob => ob.disconnect());
+  observer.observe(stage);
   let previous: number | null = null;
   let frames = 0;
   await startup.animate(renderer, (now) => {
     const dt = previous === null || !Number.isFinite(now) ? 0 : Math.min((now - previous) / 1000, 0.1);
     previous = Number.isFinite(now) ? now : null;
-    if (pair && run.steps < SETTLE) {
-      for (let k = 0; k < 12; k++) pair.advance();
-      paired.textContent = `Comparing both solvers · ${run.steps} / ${SETTLE} steps`;
-      if (run.steps === SETTLE) {
-        const r = pair.report();
-        paired.textContent = `Largest error at 20 s (${r.errorUnit}) · AVBD ${fmt(r.avbd.maxError)} · VBD ${fmt(r.vbd.maxError)}`;
-        saveButton.disabled = false;
-        setPaused(true);
-        status.textContent = 'Comparison complete. Restart to resume the selected solver.';
-        show(run);
-      }
-    } else if (skipping) {
-      // 60 steps a frame (Fig. 4 steps its 100-iteration reference too) until the tests' 20 s
-      for (let k = 0; k < 60 && run.steps < SETTLE; k++) run.step();
-      if (run.steps >= SETTLE) skipping = false;
-      carry = 0;
+    const before = run.steps;
+    if (skipping) {
+      for (let k = 0; k < (pair ? 12 : 60) && skipping; k++) advance();
     } else if (!paused) {
-      // One reference step per 1/60 s of real time, at most 4 a frame
       carry = Math.min(carry + dt, 4 / 60);
-      while (carry >= 1 / 60) { run.step(); carry -= 1 / 60; }
+      while (carry >= 1 / 60 && !paused) { carry -= 1 / 60; advance(); }
     }
-    sync(run);
-    if (frames++ % 6 === 0 || skipping) show(run);
-    controls.update();
-    renderer.render(scene, camera);
+    if (run.steps !== before) {
+      for (const view of views) sync(view);
+      if (frames++ % 6 === 0 || paused || skipping) show();
+    }
+    render();
   });
-
-  const resize = () => {
-    if (startup.stopped) return;
-    camera.aspect = innerWidth / innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(innerWidth, innerHeight);
-  };
-  addEventListener('resize', resize);
-  startup.own(resize, callback => removeEventListener('resize', callback));
 } catch (error) {
   await startup.fail(error);
 }

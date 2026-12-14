@@ -197,19 +197,41 @@ export const CASES: CaseInfo[] = [
   },
 ];
 
+export const ITERATIONS = [5, 10, 20] as const;
+export const SAMPLE_STEPS = 6;
+
+export function startRun(info: CaseInfo, vbd: boolean, iterations = info.iterations) {
+  if (!ITERATIONS.some(n => n === iterations)) throw new RangeError('Unsupported iteration count');
+  const run = info.build(vbd);
+  run.solver.iterations = iterations;
+  return run;
+}
+
+export function caseSettings(search: string) {
+  const params = new URLSearchParams(search);
+  const info = CASES.find(c => c.id === params.get('case')) ?? CASES[0];
+  const mode = params.get('mode');
+  const iterations = ITERATIONS.find(n => String(n) === params.get('iterations')) ?? info.iterations;
+  return { info, mode: mode === 'vbd' || mode === 'both' ? mode : 'avbd', iterations };
+}
+
 /** One fixed-window comparison. Both references start fresh and advance in lockstep. */
-export function compareCase(id: CaseId) {
+export function compareCase(id: CaseId, iterations?: number) {
   const info = CASES.find(c => c.id === id)!;
-  const avbd = info.build(false), vbd = info.build(true);
+  const avbd = startRun(info, false, iterations), vbd = startRun(info, true, iterations);
+  const sample = () => ({ step: avbd.steps, avbd: avbd.headline(), vbd: vbd.headline() });
+  const history = [sample()];
   return {
-    avbd, vbd,
+    avbd, vbd, history,
     advance() {
       if (avbd.steps >= SETTLE) return;
       avbd.step();
       vbd.step();
+      if (avbd.steps % SAMPLE_STEPS === 0) history.push(sample());
     },
     report() {
       if (avbd.steps !== SETTLE || vbd.steps !== SETTLE) throw new Error('Comparison is incomplete');
+      if (history.some(h => !Number.isFinite(h.avbd) || !Number.isFinite(h.vbd))) throw new Error('Non-finite error sample');
       const result = (run: CaseRun) => {
         const readings = run.readings();
         if (readings.some(r => [r.value, r.error, r.against].some(x => x !== null && !Number.isFinite(x)))) {
@@ -218,7 +240,9 @@ export function compareCase(id: CaseId) {
         return { maxError: run.headline(), readings };
       };
       return {
-        case: id, title: info.title, backend: '3D CPU reference', iterations: info.iterations,
+        case: id, title: info.title, backend: '3D CPU reference', iterations: avbd.solver.iterations,
+        defaultIterations: info.iterations, history, sampleEverySteps: SAMPLE_STEPS,
+        avbdSettings: { alpha: avbd.solver.alpha, betaLin: avbd.solver.betaLin, betaAng: avbd.solver.betaAng, gamma: avbd.solver.gamma },
         steps: SETTLE, dt: avbd.solver.dt, gravity: avbd.solver.gravity, meanWindowSteps: WINDOW,
         vbdStiffness: vbd.solver.vbdStiffness, referenceIterations: avbd.reference?.iterations ?? null,
         measure: info.measure,
