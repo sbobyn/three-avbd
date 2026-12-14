@@ -196,3 +196,34 @@ export const CASES: CaseInfo[] = [
     measure: 'Element extensions against the analytic hanging-chain equilibrium (error relative). With finite elements only and a ratio of 10, plain VBD settles here too: the difference shows with large ratios (Figs. 2 and 4).',
   },
 ];
+
+/** One fixed-window comparison. Both references start fresh and advance in lockstep. */
+export function compareCase(id: CaseId) {
+  const info = CASES.find(c => c.id === id)!;
+  const avbd = info.build(false), vbd = info.build(true);
+  return {
+    avbd, vbd,
+    advance() {
+      if (avbd.steps >= SETTLE) return;
+      avbd.step();
+      vbd.step();
+    },
+    report() {
+      if (avbd.steps !== SETTLE || vbd.steps !== SETTLE) throw new Error('Comparison is incomplete');
+      const result = (run: CaseRun) => {
+        const readings = run.readings();
+        if (readings.some(r => [r.value, r.error, r.against].some(x => x !== null && !Number.isFinite(x)))) {
+          throw new Error('Non-finite comparison reading');
+        }
+        return { maxError: run.headline(), readings };
+      };
+      return {
+        case: id, title: info.title, backend: '3D CPU reference', iterations: info.iterations,
+        steps: SETTLE, dt: avbd.solver.dt, gravity: avbd.solver.gravity, meanWindowSteps: WINDOW,
+        vbdStiffness: vbd.solver.vbdStiffness, referenceIterations: avbd.reference?.iterations ?? null,
+        measure: info.measure,
+        errorUnit: id === 'chain' ? 'relative' : 'm', avbd: result(avbd), vbd: result(vbd),
+      };
+    },
+  };
+}

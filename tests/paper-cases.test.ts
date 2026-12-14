@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CASES, type CaseId, type CaseRun, SETTLE } from '../examples/paper-cases-scene.ts';
+import { compareCase, CASES, type CaseId, type CaseRun, SETTLE } from '../examples/paper-cases-scene.ts';
 
 function settled(id: CaseId, vbd: boolean): CaseRun {
   const run = CASES.find((c) => c.id === id)!.build(vbd);
@@ -71,4 +71,18 @@ test('paper cases: before a second has passed the readings average what there is
   // The soft link runs from the fixed block's bottom face down to the middle block's top face
   assert.deepEqual(links[0].a, [0, 0, 9.5]);
   assert.ok(links[0].b[2] < 9.5);
+});
+
+test('paired export freezes both CPU readings at the same endpoint and preserves error units', () => {
+  for (const info of CASES) {
+    const pair = compareCase(info.id);
+    assert.throws(() => pair.report(), /incomplete/);
+    for (let i = 0; i <= SETTLE; i++) pair.advance();
+    const r = JSON.parse(JSON.stringify(pair.report()));
+    assert.equal(r.errorUnit, info.id === 'chain' ? 'relative' : 'm');
+    assert.equal(r.steps, 1200);
+    assert.equal(r.meanWindowSteps, 60);
+    assert.deepEqual(r.avbd.readings, settled(info.id, false).readings());
+    assert.deepEqual(r.vbd.readings, settled(info.id, true).readings());
+  }
 });

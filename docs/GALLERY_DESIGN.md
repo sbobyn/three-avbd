@@ -5,6 +5,29 @@ Prepared 2026-11-09 on branch `feat/ste-3288-demo-gallery-20261109`, base
 **Status: implemented source candidate, lead-reviewed; not Steven-approved.** Routine spacing and copy
 can change without another design round; structural changes should come back here.
 
+## Demo-first entry, December 14, 2026
+
+Source exploration based on `b961a55d`, using the existing gallery and
+`src/ui/tokens.css`. No Paper transfer or visual sign-off. The root still
+hands off to the gallery. Highlights has three shareable starting points
+(`?path=play`, `?path=build`, `?path=study`). All demos, active filters and
+direct catalog links bypass the introduction. The gallery displays existing
+captures and leaves renderer initialization to the selected demo.
+
+- Play opens Marble collapse. The optional prompt is text only. Clipboard
+  failure selects the text for manual copy.
+- Build opens the local GLB lab, links the character editor and offers a
+  separate rope tuning exercise.
+- Research opens the CPU spring comparison. Paired runs advance together
+  to step 1,200 and stop. Save JSON exports both sets of readings. Changing
+  case or solver, or restarting, clears the pair. GPU benchmark links lead
+  to a separate method and separate results.
+
+For the next demo, define an action, a visible change and a way to verify
+the outcome. Show the complete source or recipe and state which library
+capability the demo exercises. Measure remix time and token cost on an
+actual coding assistant before advertising either.
+
 ## Local review revision, 2026-12-11
 
 On the combined review checkout at `4f6f8f82`, the front page opens the gallery.

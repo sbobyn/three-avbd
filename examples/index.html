@@ -5,24 +5,73 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Demo gallery · three-avbd</title>
-    <meta name="description" content="Every three-avbd demo, scene collection, Rapier comparison, example and benchmark in one place, with search and filters." />
+    <meta name="description" content="Break marble, drop your own GLB or compare AVBD and VBD. Explore Three.js physics demos, source code and measured results." />
   </head>
   <body>
     <a class="skip" href="#results">Skip to the gallery</a>
     <header class="masthead">
       <div class="wrap">
-        <p class="crumbs"><a href="../index.html">3D playground</a> · <a href="../2d.html">2D demo</a></p>
+        <nav class="crumbs" aria-label="Project"><a href="#filters">Gallery</a><a href="../index.html">3D</a><a href="../2d.html">2D</a><a href="https://github.com/sbobyn/three-avbd">GitHub</a></nav>
         <div class="brand">
-          <img src="/favicon.svg" width="44" height="44" alt="" />
+          <img src="/favicon.svg" width="32" height="32" alt="" />
           <div>
-            <h1>three-avbd <span>Demo gallery</span></h1>
-            <p class="lede">Interactive physics studies for Three.js and WebGPU.</p>
+            <h1>three-avbd</h1>
           </div>
         </div>
       </div>
     </header>
 
     <main class="wrap">
+
+      <section id="showroom" aria-label="Physics for Three.js" hidden>
+        <div class="paths" role="group" aria-label="Choose a starting point">
+          <button aria-controls="play" aria-pressed="true">Play</button>
+          <button aria-controls="build" aria-pressed="false">Build a game</button>
+          <button aria-controls="study" aria-pressed="false">Research</button>
+        </div>
+        <article id="play" class="spotlight">
+          <div>
+            <p class="eyebrow">Three.js physics / WebGPU</p>
+            <h2>Break a block of marble.</h2>
+            <p>Click to launch a ball. Hit the same spot twice, then switch from loose stone to glued shards and watch the crack spread.</p>
+            <a class="btn primary" href="./marble-collapse.html">Play Marble collapse →</a>
+            <details>
+              <summary>Remix with a prompt</summary>
+              <p>Open this repo in your coding assistant. Try this edit, then reset and test both shots.</p>
+              <textarea id="prompt" rows="4" readonly aria-label="Marble remix prompt">In examples/marble-collapse.ts, add a double-shot button. Reuse the existing throw action twice, 300 ms apart. Cancel the second shot on reset. Keep the solver unchanged.</textarea>
+              <button class="btn" id="copy-prompt">Copy prompt</button>
+              <span role="status" id="copy-status"></span>
+            </details>
+          </div>
+          <a class="shot" href="./marble-collapse.html"><img src="/captures/marble-collapse.webp" alt="Open the marble fracture demo" width="720" height="405" fetchpriority="high" /></a>
+        </article>
+        <article id="build" class="spotlight" hidden>
+          <div>
+            <p class="eyebrow">Game development / Three.js</p>
+            <h2>Give your mesh weight.</h2>
+            <p>Choose an uncompressed GLB up to 16 MiB in the physics lab. Pick how each part moves. The lab uses local geometry and skips skins, textures and animation.</p>
+            <a class="btn primary" href="./physics-lab.html?mode=mesh">Try your GLB →</a>
+            <p class="more"><a href="./character-editor.html">Rig a character</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/USER_GUIDE.md#physics-for-a-loaded-mesh">Use the API</a></p>
+          </div>
+          <a class="shot" href="./rope.html"><img src="/captures/rope.webp" width="720" height="405" alt="Open Rope and crate" loading="lazy" />
+            <span>Tune a rope · Change crate mass, then segment count</span></a>
+        </article>
+        <article id="study" class="spotlight" hidden>
+          <div>
+            <p class="eyebrow">SIGGRAPH 2025 / Figures 2 and 4</p>
+            <h2>Where does VBD stretch?</h2>
+            <p>Switch between AVBD and plain VBD on the CPU reference. Compare both at 20 seconds, then save the readings as JSON.</p>
+            <a class="btn primary" href="./paper-cases.html">Compare solvers →</a>
+            <p class="more"><a href="../results.html">Measurements</a> · <a href="../bench3d.html">Bench your GPU</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/RESEARCH_DEMOS.md">47 references by demo</a></p>
+          </div>
+          <a class="shot" href="./paper-cases.html"><img src="/captures/paper-cases.webp" width="720" height="405" alt="Explore the AVBD spring experiments" loading="lazy" /></a>
+        </article>
+        <section id="experiments" aria-label="Experiment directory" hidden>
+          <h3>Experiments by method</h3>
+          <p><a href="?group=large">AVBD large scenes</a> · <a href="../sdf-released.html">SDF collision</a> · <a href="./nedo-web-sim.html">NeDO-Web-Sim fixtures</a> · <a href="./hair.html">Cosserat strands</a> · <a href="../compare-side.html">Rapier comparison</a></p>
+          <p>Measured on an M4 Max with headless Dawn and single-threaded Rapier 0.21.0. Time per step for three-avbd / Rapier was 1.37 / 0.17 ms on the 100-body grid (AVBD margin 0.001 m) and 0.57 / 1.05 ms on the sleeping 10k grid (AVBD directPrimal). Medians over 600 steps after 120 warm-up steps, four iterations. <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/COMPARISON.md#rerun-on-current-main--2026-12-08">Settings and quality criteria</a></p>
+        </section>
+      </section>
 
       <div id="filters" class="toolbar" role="search" aria-label="Search the gallery" hidden>
         <div class="search-row">
