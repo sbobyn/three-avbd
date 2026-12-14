@@ -11,7 +11,7 @@
     <a class="skip" href="#results">Skip to the gallery</a>
     <header class="masthead">
       <div class="wrap">
-        <nav class="crumbs" aria-label="Project"><a href="#filters">Gallery</a><a href="../index.html">3D</a><a href="../2d.html">2D</a><a href="https://github.com/sbobyn/three-avbd">GitHub</a></nav>
+        <nav class="crumbs" aria-label="Project"><a href="#filters">Gallery</a><a href="../index.html">3D viewer</a><a href="../2d.html">2D viewer</a><a href="https://github.com/sbobyn/three-avbd">GitHub</a></nav>
         <div class="brand">
           <img src="/favicon.svg" width="32" height="32" alt="" />
           <div>
@@ -32,44 +32,84 @@
         <article id="play" class="spotlight">
           <div>
             <p class="eyebrow">Three.js physics / WebGPU</p>
-            <h2>Break a block of marble.</h2>
-            <p>Click to launch a ball. Hit the same spot twice, then switch from loose stone to glued shards and watch the crack spread.</p>
+            <h2 aria-live="polite">Break a block of marble.</h2>
+            <p id="action">Click to launch a ball. Hit the same spot twice, then switch from loose stone to glued shards and watch the crack spread.</p>
             <a class="btn primary" href="./marble-collapse.html">Play Marble collapse →</a>
             <details>
               <summary>Remix with a prompt</summary>
-              <p>Open this repo in your coding assistant. Try this edit, then reset and test both shots.</p>
-              <textarea id="prompt" rows="4" readonly aria-label="Marble remix prompt">In examples/marble-collapse.ts, add a double-shot button. Reuse the existing throw action twice, 300 ms apart. Cancel the second shot on reset. Keep the solver unchanged.</textarea>
+              <p>Open this repo in your coding assistant. Try this edit, then test it in your local demo.</p>
+              <textarea id="prompt" rows="4" readonly aria-label="Remix prompt">In examples/marble-collapse.ts, add a double-shot button. Reuse the existing throw action twice, 300 ms apart. Cancel the second shot on reset. Keep the solver unchanged.</textarea>
               <button class="btn" id="copy-prompt">Copy prompt</button>
               <span role="status" id="copy-status"></span>
             </details>
           </div>
-          <a class="shot" href="./marble-collapse.html"><img src="/captures/marble-collapse.webp" alt="Open the marble fracture demo" width="720" height="405" fetchpriority="high" /></a>
+          <div class="showcase">
+            <a class="shot" href="./marble-collapse.html"><img src="/captures/marble-collapse.webp" alt="Open the marble fracture demo" width="720" height="405" fetchpriority="high" /></a>
+            <div class="picks" role="group" aria-label="Preview a demo">
+              <button aria-pressed="true" data-scene="marble-collapse">Fracture</button>
+              <button aria-pressed="false" data-scene="jelly-pour">Jelly</button>
+              <button aria-pressed="false" data-scene="hair">Hair</button>
+            </div>
+          </div>
         </article>
         <article id="build" class="spotlight" hidden>
           <div>
             <p class="eyebrow">Game development / Three.js</p>
             <h2>Give your mesh weight.</h2>
-            <p>Choose an uncompressed GLB up to 16 MiB in the physics lab. Pick how each part moves. The lab uses local geometry and skips skins, textures and animation.</p>
-            <a class="btn primary" href="./physics-lab.html?mode=mesh">Try your GLB →</a>
+            <p>Replay the impact with a heavier crate. Then open the lab to inspect the colliders and tune the sample or your own GLB.</p>
+            <a class="btn primary" href="./physics-lab.html?mode=mesh&amp;sample=cargo">Open physics lab →</a>
             <p class="more"><a href="./character-editor.html">Rig a character</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/USER_GUIDE.md#physics-for-a-loaded-mesh">Use the API</a></p>
           </div>
-          <a class="shot" href="./rope.html"><img src="/captures/rope.webp" width="720" height="405" alt="Open Rope and crate" loading="lazy" />
-            <span>Tune a rope · Change crate mass, then segment count</span></a>
+          <div class="shot" id="cargo-preview"></div>
         </article>
         <article id="study" class="spotlight" hidden>
           <div>
             <p class="eyebrow">SIGGRAPH 2025 / Figures 2 and 4</p>
-            <h2>Where does VBD stretch?</h2>
-            <p>Switch between AVBD and plain VBD on the CPU reference. Compare both at 20 seconds, then save the readings as JSON.</p>
-            <a class="btn primary" href="./paper-cases.html">Compare solvers →</a>
+            <h2>One chain, two solvers.</h2>
+            <p>The middle block should drop 0.2 m at rest. See what happens with just five iterations per step. Open the experiment to compare all three cases and save JSON.</p>
+            <a class="btn primary" href="./paper-cases.html?mode=both">Compare solvers →</a>
             <p class="more"><a href="../results.html">Measurements</a> · <a href="../bench3d.html">Bench your GPU</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/RESEARCH_DEMOS.md">47 references by demo</a></p>
           </div>
-          <a class="shot" href="./paper-cases.html"><img src="/captures/paper-cases.webp" width="720" height="405" alt="Explore the AVBD spring experiments" loading="lazy" /></a>
+          <figure class="trace">
+            <figcaption>Fig. 2 · Middle block drop (m) <span>CPU · every 10th step at 60 Hz</span></figcaption>
+            <div class="legend">
+              <span>AVBD <b id="avbd-drop"></b></span><span>VBD <b id="vbd-drop"></b></span>
+            </div>
+            <svg viewBox="0 0 540 230" role="img" aria-label="Over twenty seconds AVBD settles near 0.2 metres. VBD continues oscillating. Positive values point down.">
+              <g stroke="currentColor" opacity=".25">
+                <path d="M44 20H524M44 74H524M44 128H524M44 182H524" />
+              </g>
+              <g fill="currentColor">
+                <text x="6" y="25">−3</text><text x="16" y="79">0</text>
+                <text x="16" y="133">3</text><text x="16" y="187">6</text>
+                <text x="44" y="222">0 s</text><text x="284" y="222" text-anchor="middle">10 s</text>
+                <text x="524" y="222" text-anchor="end">20 s</text>
+              </g>
+              <g fill="none" stroke-width="2.5" stroke-linejoin="round">
+                <polyline id="vbd-line" /><polyline id="avbd-line" />
+              </g>
+              <line id="cursor" y1="10" y2="201" stroke="currentColor" stroke-dasharray="3 3" />
+              <circle id="avbd-point" r="5" /><circle id="vbd-point" r="5" />
+            </svg>
+            <div class="scrub">
+              <button class="btn" id="play-trace">Replay</button>
+              <input id="time" aria-label="Recorded simulation time" type="range" min="0" max="120" value="120" />
+              <span id="stamp"></span>
+            </div>
+          </figure>
         </article>
         <section id="experiments" aria-label="Experiment directory" hidden>
           <h3>Experiments by method</h3>
           <p><a href="?group=large">AVBD large scenes</a> · <a href="../sdf-released.html">SDF collision</a> · <a href="./nedo-web-sim.html">NeDO-Web-Sim fixtures</a> · <a href="./hair.html">Cosserat strands</a> · <a href="../compare-side.html">Rapier comparison</a></p>
-          <p>Measured on an M4 Max with headless Dawn and single-threaded Rapier 0.21.0. Time per step for three-avbd / Rapier was 1.37 / 0.17 ms on the 100-body grid (AVBD margin 0.001 m) and 0.57 / 1.05 ms on the sleeping 10k grid (AVBD directPrimal). Medians over 600 steps after 120 warm-up steps, four iterations. <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/COMPARISON.md#rerun-on-current-main--2026-12-08">Settings and quality criteria</a></p>
+          <table>
+            <caption>Median step time · M4 Max</caption>
+            <thead><tr><th scope="col">Scene</th><th scope="col">three-avbd</th><th scope="col">Rapier</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">100 bodies · 1 mm margin in AVBD</th><td>1.37 ms</td><td>0.17 ms</td></tr>
+              <tr><th scope="row">10k sleeping bodies · directPrimal in AVBD</th><td>0.57 ms</td><td>1.05 ms</td></tr>
+            </tbody>
+          </table>
+          <p>Headless Dawn and single-threaded Rapier 0.21.0. Four iterations, 120 warm-up steps and 600 measured steps. <a href="https://github.com/sbobyn/three-avbd/blob/main/docs/COMPARISON.md#rerun-on-current-main--2026-12-08">Settings and quality criteria</a></p>
         </section>
       </section>
 

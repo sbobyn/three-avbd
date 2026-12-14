@@ -2,7 +2,19 @@
 
 The [September 24 trailer](https://github.com/sbobyn/three-avbd/blob/c1e427cff6b5a4b61716695de8fe482eb6d2794e/docs/media/trailer.gif)
 shows historical brick-ring, joint and column demos. It is archived in Git
-history. The current README uses the basic example capture documented below.
+history. The current README uses the Marble collapse gallery capture.
+
+## Cargo impact preview — 2026-12-14
+
+The [cargo GLB](../public/samples/cargo.glb) contains original geometry made with
+Three.js primitives. A sloped box, sphere and rounded box are assigned static,
+sphere and box modes respectively. There are no external assets. The gallery's
+[side view](../src/gallery/cargo.ts) plots projected centres from numerical Dawn
+runs on an Apple M4 Max, sampled every four steps at 120 Hz, rounded to mm.
+Positions omit spin and motion out of the plane. Crate travel is horizontal.
+After two simulated seconds, the crate moved 175 mm at density 1 and 6 mm at
+density 4 kg/m³. See the [hardware regression](../tests-gpu/cargo.gpu.test.ts)
+for the setup. These are single-run illustrations, not portable tolerances.
 
 ## November 7 baseline identity
 

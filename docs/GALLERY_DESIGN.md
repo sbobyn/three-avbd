@@ -5,6 +5,19 @@ Prepared 2026-11-09 on branch `feat/ste-3288-demo-gallery-20261109`, base
 **Status: implemented source candidate, lead-reviewed; not Steven-approved.** Routine spacing and copy
 can change without another design round; structural changes should come back here.
 
+## Interactive previews, December 14, 2026
+
+Based on `40e4db87`. All three paths use the same static gallery bundle and existing
+tokens. No GPU initialization, autoplay or third-party requests are needed for playback.
+
+- Play switches among existing captures of fracture, jelly and hair. Each has
+  a matching action, prompt and deep link, for example `?path=play&demo=hair`.
+- Build replays two measured cargo drops. Only the crate density changes.
+  The linked lab loads the same [three-part asset](../public/samples/cargo.glb).
+- Research previews the middle block's drop from its starting height in Figure 2.
+  The scrubber reads one sample every ten steps. The live experiment instead
+  plots error against the case reference and can export both methods’ readings.
+
 ## Demo-first entry, December 14, 2026
 
 Source exploration based on `b961a55d`, using the existing gallery and
