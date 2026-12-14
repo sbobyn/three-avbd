@@ -26,8 +26,8 @@ const cot = (a: ArrayLike<number>, b: ArrayLike<number>): number => dot(a, b) / 
  * x0 between the edge and x0→xj, c1j at x1 between the reversed edge and x1→xj) and
  * c = 3 / (A0 + A1), the two triangles' areas (Bergou, Wardetzky, Harmon, Zorin and Grinspun 2006,
  * "A quadratic bending model for inextensible surfaces"; constants as there, not verified against
- * their code). s is 0 for any flat placement of the four points, so the rest shape is flat whatever
- * shape it is made in (a curved rest is not built; docs/CLOTH_DESIGN.md D3-4 note). Its Hessian is
+ * their code). s vanishes when the hinge is unfolded flat with its original triangle shapes.
+ * In-plane stretch can change s. There is no curved rest (docs/CLOTH_DESIGN.md D3-4). Its Hessian is
  * constant, k c K_i² I on particle i, and positive semidefinite.
  *
  * In AVBD terms the element is a three-row soft constraint C = √c·s: its penalty ramps to the

@@ -306,8 +306,8 @@ rules on the results. The open question this section adds to them:
 - **Licences and patents:**
   - The YarnBall repository (the paper's GPU code) is **GPL-3.0**. It was not read, and nothing from it is used.
   - The hair-mesh simulation project page
-    ([cemyuksel.com/research/hairmeshsim](https://www.cemyuksel.com/research/hairmeshsim/)) states that "the
-    hair meshes method has been protected with US and International patents". It asks research users to
+    ([cemyuksel.com/research/hairmeshsim](https://www.cemyuksel.com/research/hairmeshsim/)) reports patent
+    protection for the hair mesh method. It asks research users to
     contact the author. No author was contacted.
   - **This is a gate on arm (B) for the owner (§8.7):** nothing from arm (B) goes into `src/lib` or a release
     before the owner decides.

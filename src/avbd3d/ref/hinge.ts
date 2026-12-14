@@ -4,7 +4,7 @@
 // operation; docs/API.md describes the record.
 //
 // Rows, all in the method's terms (AVBD, Giles et al. 2025):
-// - three linear rows, the ball socket of `Joint` (hard: λ, Eq. 18 stabilization, Eq. 16 ramp);
+// - three linear rows, the ball socket of `Joint` (hard: λ, Eq. 18 stabilization, Eq. 12 ramp);
 // - two off-axis angular rows, C = L·(nA·u, nA·v): nA the hinge axis on A in the world, u and v two
 //   directions perpendicular to the axis fixed in B. Both are zero exactly when the axes line up,
 //   whatever the turn about the axis, and their gradient is exact (±L·nA × u), so a hinge spinning

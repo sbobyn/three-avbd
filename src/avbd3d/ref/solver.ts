@@ -41,7 +41,7 @@ export interface SolverParams {
   iterations: number;
   /** Stabilization: fraction of step-start constraint error left uncorrected (Eq. 18). */
   alpha: number;
-  /** Penalty ramping rate for linear rows (Eq. 16); the demo splits beta by units. */
+  /** Penalty ramping rate for linear rows (Eq. 12 for hard rows, Eq. 16 for finite stiffness); the demo splits beta by units. */
   betaLin: number;
   /** Penalty ramping rate for angular rows. */
   betaAng: number;

@@ -297,7 +297,7 @@ export class Manifold extends Force {
       }
       c.lambda.set(F);
 
-      // Ramp the penalty where the force is within its bounds (Eq. 16)
+      // Ramp the penalty where the force is within its bounds (Eq. 12 and §3.2)
       if (F[0] < 0) c.penalty[0] = min(c.penalty[0] + solver.betaLin * Math.abs(C[0]), PENALTY_MAX);
       if (frictionScale <= bounds) {
         c.penalty[1] = min(c.penalty[1] + solver.betaLin * Math.abs(C[1]), PENALTY_MAX);

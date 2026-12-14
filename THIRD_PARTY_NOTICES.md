@@ -109,13 +109,28 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## The paper
+## Solver papers
 
 Chris Giles, Elie Diaz, Cem Yuksel. *Augmented Vertex Block Descent.* ACM Transactions on
 Graphics 44(4), Article 90 (SIGGRAPH 2025). <https://doi.org/10.1145/3731195>. The paper is
 published under the Creative Commons Attribution 4.0 International License; this project
 implements its method and compares against the times it reports, but reproduces none of its
 text or figures.
+
+Anka He Chen, Ziheng Liu, Yin Yang and Cem Yuksel.
+[Vertex Block Descent](https://arxiv.org/abs/2403.06321), 2024.
+The particle and strand solvers support the adaptive initial guess.
+Strands default to the inertial guess.
+
+Tae-Yong Kim, Nuttapong Chentanez and Matthias Müller-Fischer.
+[Long Range Attachments](https://doi.org/10.2312/SCA/SCA12/305-310), 2012.
+The optional cloth tethers use related one-sided distance constraints.
+
+Jerry Hsu, Tongtong Wang, Kui Wu and Cem Yuksel.
+[Stable Cosserat Rods](https://graphics.cs.utah.edu/research/projects/stable-cosserat-rods/),
+2025. The independent strand kernel implements Algorithm 2 with the approximate
+multiplier in Equation 22. Its contact handling and execution schedule are
+specific to this project.
 
 ## SDF collision oracle and CPU reference
 
