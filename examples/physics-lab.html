@@ -13,8 +13,17 @@
     .note button,.note select { background:#28323e; border:1px solid #495464; border-radius:6px; padding:7px 10px; font:inherit }
     .note button:first-child { background:#ffd49e; color:#242220 }
     .note input { max-width:100% }
-    #parts { max-height:25vh; overflow:auto }
-    #parts label { display:flex; align-items:center; gap:6px; justify-content:space-between; margin:6px 0; overflow-wrap:anywhere }
+    #mesh fieldset { border:0; margin:0 0 10px; min-width:0; padding:0 }
+    #mesh label:not([hidden]) { display:flex; align-items:center; justify-content:space-between; gap:6px; margin:9px 0 }
+    #mesh select { max-width:70% }
+    #mesh input[type=number] { width:85px; padding:5px; font:inherit }
+    #mesh input { accent-color:#76ddcd }
+    #mesh output { display:block; color:#84e6d7; font-size:13px; font-variant-numeric:tabular-nums }
+    #mesh .inspect { justify-content:flex-start }
+    #mesh details { margin-top:10px }
+    #mesh summary { cursor:pointer; color:var(--avbd-dark-link) }
+    #mesh .hint { font-size:13px }
+    #mesh .line { border-top:1px solid #495464; padding-top:10px; margin-top:12px }
     :is(#grip,#place) fieldset { border:0; padding:0; margin:12px 0 }
     :is(#grip,#place) legend { font-weight:600; margin-bottom:4px }
     :is(#grip,#place) label { display:block; padding:5px 0; cursor:pointer }
@@ -79,10 +88,29 @@
       <details><summary>Experiment limits</summary><p id="grip-limit">120 Hz · no pins. The swatch starts between the pads. Each pad squeezes the 10 mm particle radius by 2 mm when closed. The surface shows particle centres. The same grip failed at 60 Hz. This does not test pickup from a table.</p></details>
     </section>
     <section id="mesh" hidden>
-      <p>Choose how each part moves, then drop the assembly. Parts move independently. Overlapping shapes may push apart.</p>
-      <input type="file" id="file" accept=".glb" aria-label="Local GLB">
-      <p>Local geometry only · uncompressed GLB up to 16 MiB. No skins, textures or animation. Scaled to a 1.5 m diagonal. Soft mode takes closed convex cages up to 512 triangles. Contacts sample vertices, so coarse cages can clip.</p>
-      <div id="parts"></div>
+      <fieldset id="mesh-tools" disabled>
+        <button id="cargo">Try sample cargo</button> <button id="open-glb">Open GLB</button>
+        <input type="file" id="file" accept=".glb" hidden>
+        <p class="hint" id="asset-hint">Drop the fabric over the block, or try your own model. Each part moves independently.</p>
+        <label class="line">Part <select id="part"></select></label>
+        <label>Physics <select id="model"></select></label>
+        <label><span id="density-unit">Density · kg/m³</span> <input id="density" type="number" min=".01" max="10000" step="any"></label>
+        <label>Friction <input id="friction" type="number" min="0" max="2" step="any"></label>
+        <output id="part-stats" for="part model density"></output>
+        <label class="inspect"><input id="colliders" type="checkbox"> Outline rigid and static colliders</label>
+        <details>
+          <summary>Save or restore settings</summary>
+          <p class="hint">Save applied settings for every part. Open the same asset before loading the JSON. It contains no mesh or playback state.</p>
+          <button id="save-settings">Save JSON</button> <button id="read-settings">Load JSON</button>
+          <input type="file" id="preset" accept=".json" hidden>
+        </details>
+        <details>
+          <summary>How to tune the drop</summary>
+          <p>Density controls mass. Raise friction to resist sliding. Reset applies edits at the starting pose. A 10 cm grid helps compare travel.</p>
+          <p>Box, sphere and capsule enclose the mesh. Simplified hulls can cut corners. Static triangles collide from the front. Overlapping parts may push apart. Soft mode takes closed convex cages up to 512 triangles. Particle contacts sample vertices, so coarse cages can clip.</p>
+          <p>Local geometry only · uncompressed GLB up to 16 MiB. No skins, textures or animation. Scaled to a 1.5 m diagonal.</p>
+        </details>
+      </fieldset>
     </section>
     <div><button id="play" disabled>Fold towel</button> <button id="restart" disabled>Reset</button></div>
     <div class="status" id="status" role="status">Starting WebGPU…</div>
