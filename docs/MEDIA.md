@@ -1,17 +1,8 @@
 # README media provenance
 
-`media/trailer.gif` is the existing 480×270, approximately 8.3 MiB Chrome showcase.
-Git last changed it at `c1e427cff6b5a4b61716695de8fe482eb6d2794e` on 2026-09-24.
-It shows the historical brick-ring/joints/columns demonstrations; it is not a capture of
-`review-20261106-1` or the current dirty source. Original render device/settings and full
-capture chain were not independently reverified in this documentation pass. Original upstream
-project media is retained; no generated mockup, repainted branding or new asset is substituted.
-
-The README labels this historical footage. A current exact-build screenshot/short capture and
-visible-interface check remain release-page acceptance work under STE-3003, subject to actual
-hardware/device and capture authorization. That gap does not prevent accurate setup instructions.
-Hosted demos are linked for discovery; deployment/source parity has not been checked here.
-
+The [September 24 trailer](https://github.com/sbobyn/three-avbd/blob/c1e427cff6b5a4b61716695de8fe482eb6d2794e/docs/media/trailer.gif)
+shows historical brick-ring, joint and column demos. It is archived in Git
+history. The current README uses the basic example capture documented below.
 
 ## November 7 baseline identity
 
@@ -34,3 +25,15 @@ existing deprecation; no console errors. This is a bounded real render, not a th
 large-scene stability or cross-platform qualification. The examples-index identity/loaded
 SVG was also inspected locally. Historical GIF remains preserved above, no longer loaded
 as the primary README preview.
+
+## Painting scenes
+
+The gallery samples two images for block colours. Neither JPEG is in the npm package.
+
+- Vincent van Gogh, *The Starry Night*, `public/paintings/starry-night.jpg`.
+  [The importing commit](https://github.com/sbobyn/three-avbd/commit/39b54c08)
+  credits Wikimedia Commons. It does not identify the exact file revision.
+- Leonardo da Vinci, *Mona Lisa*, `public/paintings/mona-lisa.jpg`.
+  [The importing commit](https://github.com/sbobyn/three-avbd/commit/3adb82e9)
+  records the effect but does not identify the reproduction source.
+  Verify that source before redistributing the image separately.

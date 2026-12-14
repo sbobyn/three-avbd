@@ -321,10 +321,9 @@ evidence for a later bump, not the bump itself. Not checked: the demo in a brows
 ## Step 4 status (approved; prepared, nothing committed)
 
 - C4 research text: 25 confirmed files (3 verbatim, 21 fully verified, 1 window-verified) were
-  staged outside the repo under `research/sdf-c4-2026-10-24/`. Each has a recovery-status header,
-  and an index README lists hashes and the 16 excluded partial or unverified files. It is kept
-  out of `src/`, `tests/` and `tests-gpu/` so no gate picks it up. Next: create a research branch
-  from main and commit it once commits are approved.
+  preserved in the [C4 archive at a6170608](https://github.com/sbobyn/three-avbd/tree/a617060869b9c062e24dff6c650e5eb08d715d29/research/sdf-c4-2026-10-24).
+  The index records hashes and 16 excluded partial or unverified files. The recovered
+  transcript fragments were never in the gate and supply no measurement evidence.
 - Comparison harness: a written port plan (what ports, what doesn't, and the steps). Porting needs
   `@dimforge/rapier3d-compat` as a devDependency, a **lockfile change**, which needs explicit
   approval. The speculative-flag solver diff is excluded until the harness has a new baseline on main.

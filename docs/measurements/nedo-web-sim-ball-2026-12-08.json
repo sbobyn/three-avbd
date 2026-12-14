@@ -2,7 +2,7 @@
   "date": "2026-12-08",
   "adapter": "apple · metal-3 · Metal driver on macOS Version 26.6.2 (Build 25G83)",
   "runtime": "node v25.2.1, webgpu (Dawn) headless",
-  "quietLock": "/private/tmp/claude-501/-Users-stevenbobyn--t3-worktrees-three-avbd-night-ste-3282-quality-20261108/050cef09-a2a2-426a-b726-b65454c61460/scratchpad/gpu-quiet.lock",
+  "quietLock": "shared lock file",
   "besideAtStart": [],
   "besideAtEnd": [],
   "note": "M4 Max only; wall time, performance.now()",

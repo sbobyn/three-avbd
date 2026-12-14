@@ -1,8 +1,9 @@
 # three-avbd: library API
 
-Status: 0.4.0. npm 0.3.0 does not include the `sdf`, `queries` or `pool` entry points.
-See [0.4.0 release notes and migration](RELEASE_0.4.md), [audit dispositions](AUDIT_DISPOSITION.md)
-and [historical SDF verification](SDF_RELEASE_0.4.md).
+Current source targets [0.5.0-rc.1](RELEASE_0.5.0.md). See the
+[user guide](USER_GUIDE.md) for the current workflows and the
+[changelog](../CHANGELOG.md) for migration notes. Dated sections below
+describe the revisions they name.
 
 ## Architecture and repository map
 
@@ -1500,7 +1501,7 @@ device, settings and provenance must accompany performance claims.
 | `src/sdf-showcase/`, `src/sdf-released/`, `src/sdf-gears/` | Bounded SDF demos; reference metrics and playback queue policy |
 | `src/comparison/`, `src/results/`, `scripts/` | AVBD/Rapier adapters, quality metrics, benchmark and provenance tools |
 | `examples/` | Public API consumer journeys, including lifecycle/pool/SDF and pose capture/playback; `examples/index.html` is the gallery. Since 2026-12-08 (STE-3288) the library examples import `three-avbd` and its subpaths by name, resolved to `src/lib` by `scripts/source-entries.ts` (Vite alias, `tsconfig.json` `paths`, and `scripts/use-source.ts` for Node); `scene-file.html` loads scene files with `World.load` |
-| `src/gallery/`, `public/gallery/` | Static demo gallery: dependency-free catalog, filters and SVG illustrations ([design](GALLERY_DESIGN.md)) |
+| `src/gallery/`, `public/captures/` | Static demo gallery with a dependency-free catalog, filters and WebP captures ([design](GALLERY_DESIGN.md)) |
 | `src/avbd3d/gpu/world-anchor-policy.ts`, `wgsl-world-anchor-policy.ts` | Private opt-in admission and preparation; `WorldJoint` commands own target/lifetime, legacy rows unchanged |
 | `src/avbd3d/gpu/sensor-preparation.ts`, native activation in `solver.ts` | Lazy native setup, current slot metadata and guarded contacts; public intent is owned by World/Body/pool |
 | `src/avbd2d/experiments/restitution.ts`, `tools/restitution-experiment.ts` | Isolated f64 research wrapper and report; not a public feature or GPU qualification |

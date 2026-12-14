@@ -64,7 +64,7 @@
       "ball theirs fp32"
     ]
   ],
-  "quietLock": "/private/tmp/claude-501/-Users-stevenbobyn--t3-worktrees-three-avbd-night-ste-3282-quality-20261108/050cef09-a2a2-426a-b726-b65454c61460/scratchpad/gpu-quiet.lock",
+  "quietLock": "shared lock file",
   "notes": [
     "M4 Max only: no claim for the M1 or the GTX 1080.",
     "Node inflates the CPU cost of each WebGPU call (about 1.7 µs, docs/FINDINGS.md), and the libraries make different numbers of calls: encode and frame-paced times are not browser numbers. Pipelined and GPU times are the robust ones.",

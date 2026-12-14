@@ -400,7 +400,7 @@ async function orchestrate(args: string[]) {
     theirs: { repository: PIN.repository, ...clone },
     ours: { commit: ours },
     settings: { dt: DT, iterations, warmupSteps: WARMUP, stepsPerFrame: PER_FRAME, pipelinedFrames: WINDOW_FRAMES, timelineSteps: TOTAL_STEPS, timelineFrames: TIMELINE_FRAMES, runsPerProcess: runs, passes },
-    order, quietLock: lockPath ?? null,
+    order, quietLock: lockPath ? 'shared lock file' : null,
     notes: [
       'M4 Max only: no claim for the M1 or the GTX 1080.',
       'Node inflates the CPU cost of each WebGPU call (about 1.7 µs, docs/FINDINGS.md), and the libraries make different numbers of calls: encode and frame-paced times are not browser numbers. Pipelined and GPU times are the robust ones.',

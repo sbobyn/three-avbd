@@ -1,6 +1,5 @@
-// SMPL body meshes fitted to the demos' humanoids (STE-3785): the pure part, apart from any GPU work or asset, so
-// tests run it without the SMPL files (which are local-only: never in this repository, see docs/GALLERY_DESIGN.md).
-// examples/smpl-bodies.ts loads the mesh at run time and draws it.
+// Asset-independent retargeting for the demos' humanoids. The gallery loads Blender Studio
+// mannequins through smpl-bodies.ts. The legacy module name does not imply bundled SMPL assets.
 //
 // A humanoid here is 11 bodies (pelvis, torso, head, upper arms, forearms, thighs, shins) standing in a rest pose in
 // its own frame: y up, facing +z, its left along +x. The mesh's skeleton (read from the file, never copied here) is
