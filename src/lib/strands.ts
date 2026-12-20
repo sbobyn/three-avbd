@@ -1,8 +1,12 @@
 // One-way Stable Cosserat Rods. World owns the clock and device, each set owns
 // its state. Keep public handles separate from the internal step/remove hooks.
 import { StrandSolver, type StrandGroom, type StrandCollider } from '../hair/strand-solver.ts';
+import { prepareStrandContacts, type StrandContacts, type StrandContactOptions, type StrandContactCounters } from '../hair/strand-contact.ts';
 import { MAX_STRAND_COLLIDERS } from '../hair/strand-wgsl.ts';
 import type { Body, World, Vec3, Quat } from './world.ts';
+
+export type { StrandContactCounters } from '../hair/strand-contact.ts';
+export type StrandSelfContactOptions = Omit<StrandContactOptions, 'positions' | 'verts' | 'dt'>;
 
 export interface StrandPose { position: Vec3; rotation: Quat }
 export interface StrandObstacle {
@@ -19,6 +23,8 @@ export interface StrandOptions extends Omit<StrandGroom, 'head'> {
   /** Drive this frame from the solved body on the GPU. Pose defaults to its last known pose. */
   parent?: Body;
   colliders?: readonly StrandObstacle[];
+  /** Optional guide/guide velocity contacts within this set. Radius represents a lock, separate from obstacle contactRadius. */
+  selfContact?: StrandSelfContactOptions;
   contactRadius?: number;
   friction?: number;
   /** Revisit overlapping obstacles after friction on the last iteration of each substep. Default false. */
@@ -48,6 +54,8 @@ export interface StrandSet {
   moveTo(pose: StrandPose): void;
   setColliders(colliders: readonly StrandObstacle[]): void;
   read(): Promise<StrandRead>;
+  /** Last contact dispatch for this set. Returns null without selfContact. No implicit readback. */
+  readContactCounters(): Promise<StrandContactCounters | null>;
   remove(): void;
 }
 
@@ -140,9 +148,21 @@ export function createStrands(world: World, o: StrandOptions, groups: Set<Strand
   const { groom, options } = prepareStrands(input, world.dt, Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize));
   if (options.positions) for (const g of groups) check(g.handle.positionBuffer !== options.positions, 'positionBuffer already in use');
   check(options.positions !== world.solver.bodyBuffer, 'body buffer alias');
+  const contact = input.selfContact;
+  if (contact !== undefined) {
+    check(contact !== null && typeof contact === 'object' && !Array.isArray(contact), 'selfContact');
+    const allowed = ['radius', 'strength', 'friction', 'maxSpeed', 'shell', 'maxBucket'];
+    for (const key of Object.keys(contact)) check(allowed.includes(key), 'selfContact.' + key);
+  }
+  const bindContacts = contact === undefined ? undefined : prepareStrandContacts(device, {
+    ...contact, positions: groom.positions, verts: groom.verts, dt: world.dt,
+  });
   const solver = new StrandSolver({ ...options, device,
     parent: parent && { buffer: world.solver.bodyBuffer, index: parent.index },
   }, groom);
+  let contacts: StrandContacts | undefined;
+  try { contacts = bindContacts?.(solver.particles); }
+  catch (error) { solver.destroy(); throw error; }
   let current = groom.head, target = current;
   let alive = true;
   function live() {
@@ -168,13 +188,24 @@ export function createStrands(world: World, o: StrandOptions, groups: Set<Strand
       live();
       return { step, positions: pos, velocities: vel, orientations: quat };
     },
+    async readContactCounters() {
+      live();
+      if (!contacts) return null;
+      const counters = await contacts.readCounters();
+      live();
+      return counters;
+    },
     remove() {
       if (!alive) return;
       alive = false;
       groups.delete(group);
       strandSources.delete(handle);
-      for (const release of releases) release();
-      solver.destroy();
+      try {
+        for (const release of releases) release();
+      } finally {
+        contacts?.destroy();
+        solver.destroy();
+      }
     },
   };
   const group: StrandGroup = {
@@ -192,7 +223,8 @@ export function createStrands(world: World, o: StrandOptions, groups: Set<Strand
         });
       } else current = target;
       solver.configure({ gravity: world.gravity, frameDt: world.dt });
-      solver.step(current);
+      contacts?.setDt(world.dt);
+      solver.step(current, contacts?.encode);
     },
   };
   strandSources.set(handle, { device, solver, releases });

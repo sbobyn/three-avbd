@@ -5,6 +5,23 @@ Current source targets [0.5.0-rc.1](RELEASE_0.5.0.md). See the
 [changelog](../CHANGELOG.md) for migration notes. Dated sections below
 describe the revisions they name.
 
+## Guide contacts and volume (source review, 2026-12-20)
+
+[World.addStrands](../src/lib/strands.ts) accepts optional `selfContact` settings.
+Omit them to keep independent guides. With `selfContact: { radius: 0.0025 }`,
+the [contact pass](../src/hair/strand-contact.ts) treats each guide as a lock
+with a 2.5 mm radius. It hashes expanded segments, assigns each pair to
+its first common cell and applies bounded velocity corrections before the
+rod step. Only guides in the same set interact. This discrete pass cannot
+guarantee separation. Call `await set.readContactCounters()` to check for
+dropped references and overlong segments. It returns `null` when disabled.
+
+The internal [volume pass](../src/hair/strand-volume.ts) can precede contact
+on the same GPU buffers. Eight lanes search the 27 neighbouring cells per
+point for density and velocity exchange. Saturation disables those forces
+for the step while air drag remains active. Volume and persistent contact
+history are internal options outside the World API.
+
 ## Architecture and repository map
 
 **Source inspection: 2026-11-05, branch `main`, HEAD
