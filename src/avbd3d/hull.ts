@@ -52,11 +52,10 @@ export const MAX_HULL_VERTICES = 32;
 
 /**
  * The convex hull of xyz points and its mass properties, or null when the points span no volume
- * (fewer than four, or all on a plane or line). Points closer together than 1e-5 of their size (or
- * of their distance from the origin, if greater) count as one, and the hull holds every point to
- * about that. A hull of more than `maxVertices` vertices (4 to MAX_HULL_VERTICES, the default) is
- * replaced by the hull of that many of them, spread out (farthest-point sampling): slightly smaller,
- * much cheaper to collide.
+ * (fewer than four, or all on a plane or line). Points closer together than 1e-5 of the extent
+ * or 1e-7 of the largest absolute coordinate count as one. A hull of more than `maxVertices`
+ * vertices (4 to MAX_HULL_VERTICES, the default) is replaced by the hull of that many of them,
+ * spread out (farthest-point sampling): slightly smaller, much cheaper to collide.
  */
 export function convexHull(points: ArrayLike<number>, maxVertices = MAX_HULL_VERTICES): HullShape | null {
   return simplifiedHull(points, maxVertices)?.hull ?? null;
@@ -132,9 +131,9 @@ function buildHull(points: ArrayLike<number>): HullShape | null {
   // Plane tolerance: above the rounding of f32 coordinates (points on one flat face of a mesh are
   // off its plane by that much), far below any feature
   const tol = Math.max(extent, magnitude) * 1e-7;
-  // Points closer than `weld` are one: split vertices repeat positions exactly, and fracture cells
-  // have clusters of nearly coincident corners
-  const weld = 100 * tol;
+  // Weld nearly coincident fracture corners relative to the extent. Multiplying the
+  // f32 rounding allowance by 100 too can weld opposite faces of a distant thin plate.
+  const weld = Math.max(extent * 1e-5, tol);
   const cells = new Map<string, V3[]>();
   const cellKey = (x: number, y: number, z: number) => `${x},${y},${z}`;
   const p: V3[] = [];
@@ -405,6 +404,16 @@ function mergeTriangles(positions: ArrayLike<number>, indices: ArrayLike<number>
   if (directed.size !== sides || ![...directed].every((e) => { const [a, b] = e.split(','); return directed.has(`${b},${a}`); })) return null;
   if (verts.length - directed.size / 2 + polys.length !== 2) return null;
 
+  // Clamp the origin to the hull's bounds. This keeps the mass sums on the scale of
+  // the hull without changing the principal frame of shapes already around zero.
+  const origin: V3 = [0, 0, 0];
+  for (let j = 0; j < 3; j++) {
+    let lo = Infinity, hi = -Infinity;
+    for (const v of verts) { lo = Math.min(lo, v[j]); hi = Math.max(hi, v[j]); }
+    origin[j] = Math.max(lo, Math.min(0, hi));
+    for (const v of verts) v[j] -= origin[j];
+  }
+
   // Mass properties: signed tetrahedra from the origin over fan-triangulated faces (Blow & Binstock)
   let volume = 0;
   const com: V3 = [0, 0, 0];
@@ -461,6 +470,7 @@ function mergeTriangles(positions: ArrayLike<number>, indices: ArrayLike<number>
     for (let j = 0; j < 3; j++) size[j] = Math.max(size[j], 2 * Math.abs(v[j]));
     radius = Math.max(radius, len(v));
   }
+  for (let j = 0; j < 3; j++) com[j] += origin[j];
   return { vertices, faces, edges, volume, moments: [values[0], values[1], values[2]], size, radius, center: com, rotation: quatFromBasis(R) };
 }
 

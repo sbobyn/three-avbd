@@ -27,6 +27,23 @@ test('a box: six quad faces, twelve edges, its volume and moments', () => {
   close(h.radius, Math.hypot(1, 0.5, 0.25));
 });
 
+for (const d of [600, 3000]) test(`a thin plate translated by ${d} keeps its mass properties and thickness`, () => {
+  const points: number[] = [];
+  for (const [x, y] of [[0, 0], [0.4, 0.02], [0.42, 0.3], [0.1, 0.33]]) {
+    for (const z of [-0.006, 0.006]) points.push(x, y + 1.5, z);
+  }
+  const near = convexHull(points)!;
+  const offset = [d, 0, d];
+  const far = convexHull(points.map((v, i) => v + offset[i % 3]));
+  assert.ok(far);
+  close(far.volume, near.volume, 1e-12);
+  close(Math.min(...far.size), 0.012, 1e-9);
+  for (let j = 0; j < 3; j++) {
+    close(far.center[j] - offset[j], near.center[j], 1e-9);
+    close(far.moments[j], near.moments[j], 1e-12);
+  }
+});
+
 test('every face is a plane with all vertices behind it, and each edge joins two faces', () => {
   const points: number[] = [];
   let s = 7;

@@ -3531,6 +3531,10 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   principal axes. Hulls collide as hulls where the device allows a ninth storage buffer per stage
   (`world.hullsEnabled`), else as their bounding box: `recommendedLimits()` gives the renderer the
   limits to ask for. `BodyMesh` draws a shape's bodies with `bodies: shape` (`hullGeometry`).
+  In `src/avbd3d/hull.ts` (2026-12-27), `convexHull` welds points within the greater of
+  1e-5 times the extent and 1e-7 times the largest absolute coordinate. Both `convexHull` and
+  `hullFromTriangles` integrate mass properties relative to a point in the hull's bounding box
+  and return the centre of mass in the input frame.
 - `addCapsule({ radius, halfLength, ... })` (2026-12-03, STE-3340): a capsule along its local y,
   `halfLength` (≥ 0, the half segment) plus `radius` at each end; fixed, kinematic or dynamic, with
   analytic mass and inertia. `body.size` is its bounding box `[2r, 2(halfLength + r), 2r]`. See
