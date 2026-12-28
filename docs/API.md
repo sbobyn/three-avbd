@@ -127,7 +127,7 @@ flowchart TD
   Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
   Solver -. "opt-in gridLevels 'median', 2026-12-05 STE-3757 (branch ste-3757-grid-levels): uploadStatics picks the fine grid level from the median moving radius; params only, no module changes" .-> Collision
   Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
-  Solve -. "optional contactTrials, 2026-12-28 STE-4271" .-> Trial[Restore post-detection bodies and contact points between responses]
+  Solve -. "optional contactTrials, 2026-12-28 STE-4271" .-> Trial[Restore post-detection bodies and bounded contact prefix between responses]
   Trial --> Solve
   Commands -. "WorldOptions.particleIterations, 2026-12-04 STE-3653: split duals compiled at the first unequal step" .-> Solve
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
@@ -222,7 +222,12 @@ flowchart TD
   layout and group) and a list of per-colour primal passes (pipeline and args slot). As of
   2026-12-28, [GpuSolver3D.step](../src/avbd3d/gpu/solver.ts) can run one to eight
   `contactTrials` on a single detection for fixed storage, discrete rigid bodies and no joints.
-  The caller supplies copy scratch for one body buffer and one contact buffer. A compute pass
+  The caller supplies copy scratch for one body buffer and one contact buffer. The allocation
+  remains valid across topology changes. As of 2026-12-28, [the rigid broadphase and
+  narrowphase](../src/avbd3d/gpu/wgsl-collision.ts) emit at most one manifold per unordered
+  pair and pack the points from offset zero. The trial copies at most 15 points per possible
+  pair, bounded by the contact buffer size. The four-bit count covers reused contacts too.
+  Geometry with multiple manifolds per pair retains the full-copy path. A compute pass
   can drive kinematic velocities before each solve and sample the response after it. Only the
   final solution reaches the next step. See [the equivalence test](../tests-gpu/contact-trials.gpu.test.ts).
   Since PR 6
