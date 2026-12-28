@@ -5373,6 +5373,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       // Keep the previous parity, hash table, counters and collision clock intact.
       const bodies = this.bodyBuffer;
       const points = this.storage.contactBuffers[cur];
+      // Built-in rigid detection emits each unordered pair at most once. The
+      // narrowphase packs its points consecutively, with a four-bit count
+      // even for reused manifolds. Geometry can emit several per pair.
+      const pairs = B * (B - 1) / 2;
+      const pointBytes = this.collision.geometry || this.meshContact ? points.size
+        : Math.min(points.size, pairs * 15 * CONTACT_WORDS * 4);
       const { count, scratch } = trials;
       this.encodingTrials = true;
       try {
@@ -5381,10 +5387,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             pass.end();
             if (i === 0) {
               encoder.copyBufferToBuffer(bodies, 0, scratch, 0, bodies.size);
-              encoder.copyBufferToBuffer(points, 0, scratch, bodies.size, points.size);
+              if (pointBytes) encoder.copyBufferToBuffer(points, 0, scratch, bodies.size, pointBytes);
             } else {
               encoder.copyBufferToBuffer(scratch, 0, bodies, 0, bodies.size);
-              encoder.copyBufferToBuffer(scratch, bodies.size, points, 0, points.size);
+              if (pointBytes) encoder.copyBufferToBuffer(scratch, bodies.size, points, 0, pointBytes);
             }
             pass = encoder.beginComputePass({ label: 'avbd3d contact trial' });
           }
