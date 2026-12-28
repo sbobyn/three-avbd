@@ -126,6 +126,23 @@ export interface GpuStepOptions {
    * whenever a body is moved).
    */
   targetFraction?: number;
+  /**
+   * Couple a velocity response to one discrete rigid step. Detection and colouring run once.
+   * Each trial starts with the same bodies and warm contact points. Only the last solve sticks.
+   * Requires fixed storage, built-in collision and solve, no joints, CCD, sensors or timing.
+   *
+   * Encode synchronously into the supplied pass. before may set kinematic velocities only
+   * (the contact geometry is already built). after may sample this trial's bodies and
+   * buffers().manifolds.previous, return kinematics to rest and write external state.
+   * Do not end the pass, submit or re-enter the solver. Provide dedicated COPY_SRC |
+   * COPY_DST scratch of contactTrialBytes bytes. It stays caller-owned. Indices start at 0.
+   */
+  contactTrials?: {
+    count: number;
+    scratch: GPUBuffer;
+    before(pass: GPUComputePassEncoder, index: number): void;
+    after(pass: GPUComputePassEncoder, index: number): void;
+  };
 }
 
 export interface GpuCounters3D extends GpuCounters {
@@ -1756,8 +1773,14 @@ export class GpuSolver3D {
       targets: this.storage.targetBuffer, targetCapacity: this.targetCapacity,
     };
   }
+  /** Bytes of caller-owned scratch for GpuStepOptions.contactTrials, with fixed storage. */
+  get contactTrialBytes(): number {
+    if (!this.fixed) throw new Error('contactTrials needs fixed storage');
+    return this.bodyBuffer.size + this.storage.contactBuffers[0].size;
+  }
   /** Steps taken (the reuse bookkeeping's clock; starts at 1). */
   private stepCount = 0;
+  private encodingTrials = false;
   private manifoldsValid = false;
   private previousDeepestBoxWitness = false;
   // A step's uploads are written into these and copied out by writeBuffer, so it allocates none
@@ -5167,6 +5190,25 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
   step(options: GpuStepOptions = {}): void {
     if (this.destroyed) throw new Error('Solver is destroyed');
+    if (this.encodingTrials) throw new Error('Cannot step during contactTrials');
+    const trials = options.contactTrials;
+    if (trials) {
+      if (!this.fixed || this.customShaders || this.collisionBackend || this.jointCount || this.params.ccdMinSpeed ||
+          this.sensorProof || this.nativeSensors || this.timingCallback || options.reuseManifolds) {
+        throw new Error('contactTrials needs a fixed, discrete rigid step with built-in shaders, fresh contacts and no joints, sensors or timing');
+      }
+      if (!Number.isInteger(trials.count) || trials.count < 1 || trials.count > 8 ||
+          typeof trials.before !== 'function' || typeof trials.after !== 'function') {
+        throw new RangeError('contactTrials needs 1 to 8 trials and before/after callbacks');
+      }
+      const { scratch } = trials;
+      const usage = GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+      if ((this.bodyBuffer.usage & usage) !== usage) throw new Error('contactTrials needs body copy source and destination usage');
+      // A copy-only allocation cannot alias any solver storage binding.
+      if (!scratch || scratch.usage !== usage || scratch.mapState !== 'unmapped' || scratch.size < this.contactTrialBytes) {
+        throw new Error('contactTrials needs dedicated copy scratch for bodies and contacts');
+      }
+    }
     const fraction = options.targetFraction ?? 1;
     if (!(typeof fraction === 'number' && fraction >= 0 && fraction <= 1)) throw new RangeError(`step: targetFraction is from 0 to 1, not ${fraction}`);
     this.targetFraction = fraction;
@@ -5325,7 +5367,40 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     input.dualWorkgroups = this.directDual ? this.dualWorkgroups : null;
     input.rigidPrimal = !(this.skipRigidPrimal && this.particleCapacity > 0 && !this.anyDynamicRigid);
-    this.solve.encode(pass, input);
+    if (!trials) this.solve.encode(pass, input);
+    else {
+      // A discrete rigid solve only changes bodies and the points of the current parity.
+      // Keep the previous parity, hash table, counters and collision clock intact.
+      const bodies = this.bodyBuffer;
+      const points = this.storage.contactBuffers[cur];
+      const { count, scratch } = trials;
+      this.encodingTrials = true;
+      try {
+        for (let i = 0; i < count; i++) {
+          if (count > 1) {
+            pass.end();
+            if (i === 0) {
+              encoder.copyBufferToBuffer(bodies, 0, scratch, 0, bodies.size);
+              encoder.copyBufferToBuffer(points, 0, scratch, bodies.size, points.size);
+            } else {
+              encoder.copyBufferToBuffer(scratch, 0, bodies, 0, bodies.size);
+              encoder.copyBufferToBuffer(scratch, bodies.size, points, 0, points.size);
+            }
+            pass = encoder.beginComputePass({ label: 'avbd3d contact trial' });
+          }
+          trials.before(pass, i);
+          this.solve.encode(pass, input);
+          trials.after(pass, i);
+        }
+      } catch (error) {
+        // No commands in this encoder have been submitted. Keep the collision clock and parity.
+        pass.end();
+        this.stepCount--;
+        throw error;
+      } finally {
+        this.encodingTrials = false;
+      }
+    }
     // CCD (STE-3746): corners a step's turn took through a fixed body's contact plane, pushed back out
     if (this.ccdSpeed > 0) this.ccdTurn!.encode(pass, cur, B);
     if (hold) this.guard!.encodeRestore(pass, B, J, cur);

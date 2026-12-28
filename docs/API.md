@@ -127,6 +127,8 @@ flowchart TD
   Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
   Solver -. "opt-in gridLevels 'median', 2026-12-05 STE-3757 (branch ste-3757-grid-levels): uploadStatics picks the fine grid level from the median moving radius; params only, no module changes" .-> Collision
   Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Solve -. "optional contactTrials, 2026-12-28 STE-4271" .-> Trial[Restore post-detection bodies and contact points between responses]
+  Trial --> Solve
   Commands -. "WorldOptions.particleIterations, 2026-12-04 STE-3653: split duals compiled at the first unequal step" .-> Solve
   Solve -. opt-in GpuSolverOptions.islands .-> Islands[Island labels diagnostic: union-find passes, readIslands]
   Solver -. opt-in GpuSolverOptions.sleep, 2026-12-03 S3 .-> Sleep[Island sleeping: wake, park and probe passes; readSleep, wake, setAllowSleep]
@@ -217,7 +219,13 @@ flowchart TD
   pass-constant layouts, the warm-start, primal, dual and velocity pipelines, the per-parity solve
   groups, the integrate group and the pass-constant group and upload, and encodes the solve phase
   from a per-step input record, through an ordered list of pre-passes (each with its own pipeline,
-  layout and group) and a list of per-colour primal passes (pipeline and args slot). Since PR 6
+  layout and group) and a list of per-colour primal passes (pipeline and args slot). As of
+  2026-12-28, [GpuSolver3D.step](../src/avbd3d/gpu/solver.ts) can run one to eight
+  `contactTrials` on a single detection for fixed storage, discrete rigid bodies and no joints.
+  The caller supplies copy scratch for one body buffer and one contact buffer. A compute pass
+  can drive kinematic velocities before each solve and sample the response after it. Only the
+  final solution reaches the next step. See [the equivalence test](../tests-gpu/contact-trials.gpu.test.ts).
+  Since PR 6
   (2026-12-03) it holds a [`CollisionStage3D`](../src/avbd3d/gpu/collision-stage.ts) that owns the
   broadphase, contacts, args, refs and sensor-preparation layouts, their pipelines (the native-sensor
   narrowphase and preparation among them) and bind groups, and encodes the collision phase (frame
