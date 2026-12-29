@@ -21,10 +21,16 @@ function rewrite(code: string, from: string, to: string, what: string): string {
 
 const VELOCITY_UPDATE = '    bodies[i].angVel = vec4f(qsub(bodies[i].rot, bodies[i].initialRot) / params.dt, bodies[i].angVel.w);\n';
 
+// The vector part of q0 * conj(q0) is zero. Subtract the nearby quaternions
+// before multiplication so a small turn never subtracts O(1) products.
+// As in position precision, keep this difference opaque to reassociation on Metal.
 const EXACT_VELOCITY_UPDATE =
   '    // Exact spin (./wgsl-exact-spin.ts): the inverse of qadd, 2 vec(Δq) / (Δq.w h)\n' +
-  '    let turn = qmul(bodies[i].rot, qconj(bodies[i].initialRot) / dot(bodies[i].initialRot, bodies[i].initialRot));\n' +
-  '    let near = select(turn, -turn, turn.w < 0.0);\n' +
+  '    let q0 = bodies[i].initialRot;\n' +
+  '    let q1 = bodies[i].rot;\n' +
+  '    let close = select(q1, -q1, dot(q0, q1) < 0.0);\n' +
+  '    let difference = select(close - q0, vec4f(0.0), params.dt < 0.0);\n' +
+  '    let near = vec4f(qmul(difference, qconj(q0)).xyz, dot(close, q0)) / dot(q0, q0);\n' +
   '    bodies[i].angVel = vec4f(near.xyz * (2.0 / max(near.w, 0.5)) / params.dt, bodies[i].angVel.w);\n';
 
 /** The built-in solve module `code` (any of them, through any other variant) with the exact spin update when `on`; `code` itself otherwise. */
