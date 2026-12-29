@@ -112,7 +112,8 @@ test('the rewrite: off returns every module as it is; on, every solve module hol
     const on = exactSpinWGSL(code, true);
     assert.equal(on.split(EXACT_LINE).length, 2, name);
     assert.ok(!on.includes(DEFAULT_LINE), name);
-    assert.equal(on.replace(/\n {4}\/\/ Exact spin[^\n]*\n {4}let turn[^\n]*\n {4}let near[^\n]*\n {4}bodies\[i\]\.angVel = vec4f\(near[^\n]*\n/, '\n' + DEFAULT_LINE), code, `${name}: nothing else changes`);
+    const exact = /\n {4}\/\/ Exact spin[^\n]*\n {4}let q0[^\n]*\n {4}let q1[^\n]*\n {4}let close[^\n]*\n {4}let difference[^\n]*\n {4}let near[^\n]*\n {4}bodies\[i\]\.angVel = vec4f\(near[^\n]*\n/;
+    assert.equal(on.replace(exact, '\n' + DEFAULT_LINE), code, `${name}: nothing else changes`);
   }
   assert.throws(() => exactSpinWGSL(solveWGSL.replace(DEFAULT_LINE, ''), true), /exactSpinWGSL: the solve module holds updateVelocities' angular velocity 0 times/);
 });

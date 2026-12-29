@@ -477,6 +477,8 @@ flowchart TD
   compiles every solve module (last, after the stability rewrite) through
   [`wgsl-exact-spin.ts`](../src/avbd3d/gpu/wgsl-exact-spin.ts), a rewrite of `updateVelocities`' angular velocity line;
   without it every module is unchanged ([Exact spin](#exact-spin-opt-in--2026-12-04-ste-3698)).
+  STE-4280 (2026-12-28, `6a911361` plus `feat/ste-4280-small-spin`) updates this same
+  opt-in path to form its vector part from the difference of sign-aligned poses.
   Since STE-3761 (2026-12-05, source `main` at `795bb7b` plus the `ste-3761-moving-support` branch) an opt-in
   `startAtRestMovingSupport` makes the `warmStartBodies` pipeline alone from a module of its own,
   [`wgsl-moving-support.ts`](../src/avbd3d/gpu/wgsl-moving-support.ts)'s rewrite of its rest test in the module the
@@ -2478,15 +2480,22 @@ about `ω² h / 8` a second and of energy `ω² h / 4`, whatever the iteration c
 body at its inertial target). With the option the velocity update reads the turn back as the step's exact
 inverse, `2 vec(Δq) / (Δq.w h)` with `Δq = q q⁻⁻¹` taken with `Δq.w ≥ 0`, so a free body keeps its rate.
 
-- **What changes.** One line of `updateVelocities` (three with the turn and its sign), in every built-in solve
+- **What changes.** The angular velocity update in `updateVelocities`, in every built-in solve
   module the solver makes: hinge, swing-twist, native-sensor, tuned and direct variants, after body-frame
   inertia and position precision. The rewrite is
   [`wgsl-exact-spin.ts`](../src/avbd3d/gpu/wgsl-exact-spin.ts), a named line that fails loudly if moved; the
-  reference's is `exactSpin()` in `ref/solver.ts`, operation for operation. Positions, the primal, the inertial
+  reference is `exactSpin()` in `ref/solver.ts`. Positions, the primal, the inertial
   target, the warm start, contacts and joints are untouched. No buffer, binding, layout or dispatch changes;
   absent or false, a World or solver logs exactly what it did (`tests/exact-spin.test.ts`; the default modules'
   pinned fingerprints in `tests/body-frame-inertia-variant.test.ts` still hold). Not with a custom solve module
   (`shaders.solve`: refused).
+- **Small turns, 2026-12-28.** [STE-4280](https://linear.app/sbobyn/issue/STE-4280) preserves the same
+  formula. Choose the sign of the end pose closest to the start. Since `q₀ conj(q₀)` has zero vector part,
+  compute the numerator from `(q₁ − q₀) conj(q₀)` and the scalar from `dot(q₁, q₀)`. This avoids cancellation
+  of order-one products at small angles. The [960 Hz regression](../tests-gpu/exact-spin.gpu.test.ts) uses
+  the actual stored endpoints of 32 tilted boxes. On M4 Max with Dawn/Metal the peak component error against
+  the f64 reconstruction fell from 8.45e−5 to 4.26e−9 rad/s. The test isolates readback arithmetic from the
+  rounding of the integrated poses.
 - **The floor.** `Δq.w` is floored at ½, a turn of 120° in one step (208 rad/s at 60 Hz through `qadd`), so the
   read-back is bounded at `4/h` (the default's at `2/h`) and a half turn never divides by zero; GPU buffers
   stay finite.

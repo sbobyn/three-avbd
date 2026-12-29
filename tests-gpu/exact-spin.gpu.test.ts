@@ -11,13 +11,13 @@
 // Bounds are stated before measuring and measured on the M4 Max only (docs/FINDINGS.md "Exact spin").
 
 import assert from 'node:assert/strict';
-import { B_ANGVEL, B_POS, B_ROT, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
+import { B_ANGVEL, B_INITIAL_ROT, B_POS, B_ROT, BODY_FLOATS } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Joint } from '../src/avbd3d/ref/forces.ts';
 import { Hinge } from '../src/avbd3d/ref/hinge.ts';
-import { qnormalize, quat } from '../src/avbd3d/ref/math.ts';
-import { Solver } from '../src/avbd3d/ref/solver.ts';
+import { qnormalize, quat, vec3 } from '../src/avbd3d/ref/math.ts';
+import { exactSpin, Solver } from '../src/avbd3d/ref/solver.ts';
 import { type Vec3, World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
@@ -152,6 +152,34 @@ async function stateDiff(gpu: GpuSolver3D, ref: Solver): Promise<number> {
   });
   return worst;
 }
+
+gpuTest('exact spin: small turns from tilted poses recover the stored endpoint difference', async (device) => {
+  const ref = new Solver();
+  ref.gravity = 0;
+  ref.dt = 1 / 960;
+  for (let i = 0; i < 32; i++) {
+    const box = new Rigid(ref, [0.1, 0.1, 0.1], 1000, 0, [i, 0, 0]);
+    box.positionAng.set(qnormalize(quat(), [Math.sin(i), -0.26, Math.cos(i), i % 2 ? -0.45 : 0.82]));
+    box.velocityAng.set(i % 3 ? [0.03, 0.006, -0.01] : [0, 0, 0]);
+  }
+  const gpu = seeded(device, ref);
+  try {
+    gpu.step();
+    const data = await gpu.readBodies();
+    let worst = 0;
+    for (let i = 0; i < ref.bodies.length; i++) {
+      const base = gpu.gpuIndex(i) * BODY_FLOATS;
+      const rotation = (offset: number) => data.subarray(base + offset, base + offset + 4);
+      // Use the actual rounded poses to isolate reconstruction from integration.
+      const want = exactSpin(vec3(), rotation(B_ROT), rotation(B_INITIAL_ROT), Math.fround(ref.dt));
+      for (let k = 0; k < 3; k++) worst = Math.max(worst, Math.abs(want[k] - data[base + B_ANGVEL + k]));
+    }
+    console.log('Peak tilted endpoint spin error (rad/s)', worst);
+    assert.ok(worst < 1e-7, `angular velocity differs by ${worst} rad/s`);
+  } finally {
+    gpu.destroy();
+  }
+});
 
 gpuTest('exact spin: seeded single steps match the CPU reference', async (device) => {
   // Bound stated before measuring: the hinge parity test's 2e-5 in any position or quaternion component and
