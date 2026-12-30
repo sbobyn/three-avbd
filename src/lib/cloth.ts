@@ -10,6 +10,7 @@ import type * as THREE from 'three/webgpu';
 import { buildClothTopology, type ClothTopology } from './cloth-topology.ts';
 import { clothTethers, type TetherRest } from './cloth-tethers.ts';
 import { checkRayleighDamping, checkStrainLimit } from '../avbd3d/gpu/solver.ts';
+import { unitScale } from '../avbd3d/gpu/units.ts';
 import type { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet } from './particles.ts';
 import type { SkeletonBinding } from './skeleton-binding.ts';
 import type { Vec3, World } from './world.ts';
@@ -402,7 +403,9 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
     if (later) throw new Error(`${what}: ${key} is not available yet (${later}, docs/CLOTH_DESIGN.md)`);
     if (!KNOWN.has(key)) throw new TypeError(`${what}: unknown option '${key}'`);
   }
-  const stretch = options.stretch ?? 2e4;
+  // The defaults below that have a unit are in the World's (WorldOptions.units)
+  const [metre, areal, spring] = world.units ? [world.units.length, unitScale(world.units, -2, 1, 0), unitScale(world.units, 0, 1, -2)] : [1, 1, 1];
+  const stretch = options.stretch ?? 2e4 * spring;
   if (!(stretch === 'hard' || (typeof stretch === 'number' && stretch > 0 && Number.isFinite(Math.fround(stretch))))) throw new RangeError(`${what}: stretch is 'hard' or a finite stiffness above 0 (N/m)`);
   const strainLimit = options.strainLimit ?? 0;
   checkStrainLimit(strainLimit, what);
@@ -448,13 +451,13 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
   const levels = options.stiffnessLevels ?? 16;
   if (!(Number.isInteger(levels) && levels >= 1)) throw new RangeError(`${what}: stiffnessLevels is a whole number of at least 1`);
   if (options.density !== undefined && options.massPerVertex !== undefined) throw new TypeError(`${what}: density or massPerVertex, not both`);
-  const density = options.density ?? 1;
+  const density = options.density ?? areal;
   if (!(typeof density === 'number' && density > 0 && Number.isFinite(density))) throw new RangeError(`${what}: density is a finite mass per area above 0 (kg/m²)`);
   const perVertex = options.massPerVertex;
   if (perVertex !== undefined && !(typeof perVertex === 'number' && perVertex > 0 && Number.isFinite(perVertex))) throw new RangeError(`${what}: massPerVertex is a finite mass above 0 (kg)`);
   const thickness = options.thickness ?? 'auto';
   if (thickness !== 'auto' && !(typeof thickness === 'number' && thickness > 0 && Number.isFinite(thickness))) throw new RangeError(`${what}: thickness is 'auto' or a radius above 0 (m)`);
-  const follow = options.followStiffness ?? (typeof stretch === 'number' ? stretch : 2e4);
+  const follow = options.followStiffness ?? (typeof stretch === 'number' ? stretch : 2e4 * spring);
   if (!(typeof follow === 'number' && follow > 0 && Number.isFinite(Math.fround(follow)))) throw new RangeError(`${what}: followStiffness is a finite stiffness above 0 (N/m)`);
   const skin = options.skin;
   if (skin !== undefined) {
@@ -478,7 +481,7 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
 
   // Extraction (host, once, f64)
   const index = geometry.index ? (geometry.index.array as ArrayLike<number>) : null;
-  const topology = buildClothTopology(worldPositions(geometry, matrix), index, { weld: options.weld, nonManifold: options.nonManifold });
+  const topology = buildClothTopology(worldPositions(geometry, matrix), index, { weld: options.weld ?? 1e-5 * metre, nonManifold: options.nonManifold });
   const P = topology.particleCount;
 
   // Per-particle painted values: the mean over a particle's render vertices (the pin: the largest)
@@ -548,7 +551,7 @@ export function buildCloth(world: World, geometry: THREE.BufferGeometry, options
     if (tethers) {
       // Rest lengths from the f32 positions the set holds, as the stretch edges' are
       const made = clothTethers(P, topology.edges, set.initial.positions, tetherAnchors, tethers);
-      if (made.pairs.length) tetherConstraints = world.addDistanceConstraints(set, made.pairs, { stiffness: TETHER_STIFFNESS, rest: made.rest, strainLimit: tethers.limit });
+      if (made.pairs.length) tetherConstraints = world.addDistanceConstraints(set, made.pairs, { stiffness: TETHER_STIFFNESS * spring, rest: made.rest, strainLimit: tethers.limit });
     }
     // Pins: weight 1 holds the particle (in place, or on the skin); a weight between is a soft follow
     const full: number[] = [];

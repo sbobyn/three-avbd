@@ -25,8 +25,9 @@ import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkDeepContacts, type DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
 import { checkParticleMarginFraction, checkParticlePairMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
 import { chainRest } from '../avbd3d/ref/rod.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkSliderDrive, checkSliderLimits, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec, type SliderDrive } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkSliderDrive, checkSliderLimits, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec, type SliderDrive } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
+import { checkUnits, unitScale, type WorldUnits } from '../avbd3d/gpu/units.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
 import { Particle, PENALTY_MAX, Rigid } from '../avbd3d/ref/body.ts';
 import { Capsule } from '../avbd3d/ref/capsule.ts';
@@ -539,16 +540,37 @@ export interface WorldOptions {
    * Body.allowSleep). Refused with fixed storage and SDF collisions. Measured on an M4 Max only.
    */
   sleep?: boolean | SleepParams;
+  /**
+   * Opt-in (STE-4434, 2026-12-30, docs/API.md "World units"): the scene's typical size, so that a scene behaves the same at
+   * any size. The solver's fixed numbers (the least and largest contact stiffness and how fast it grows, the 1 cm contact
+   * margin, the tolerances of contact points, the speeds under which a body rests, bounces or sleeps) suit bodies about a
+   * metre across at the default density; with `units` they are scaled to yours.
+   *
+   * `length`: the width of a typical body, in the scene's own units (0.01 for blocks of a centimetre in a scene in metres;
+   * 100 for blocks of a metre in a scene in centimetres). `mass`: a typical body's mass; by default length³, a body of the
+   * default density, so give it when densities are far from 1 (kilograms per cubic metre make a 1 m block 1,000).
+   * `time`: by default √(length · 9.81 / |gravity|), which is √length in Earth's gravity and 1 in a scene written in
+   * centimetres with gravity 981. A smaller scene also moves faster for its size: scale `dt` by the same √length for equal steps.
+   *
+   * Values you give (a `contactMargin`, `ccd.minSpeed`, sleep thresholds of your own, stiffnesses) are taken as given.
+   * Fixed for the World's life; gravity set later does not change `time`. Refused with SDF collisions. Absent: the World
+   * compiles and runs exactly what it did.
+   */
+  units?: { length?: number; mass?: number; time?: number };
 }
 
 /** The World's sleep counts as of its last sleep readback (World.sleepStats, World.readSleep). */
 export type SleepStats = Readonly<Omit<GpuSleep3D, 'states'>>;
 
 /** WorldOptions.sleep as the solver takes it (null: off), checked; refused with fixed storage. */
-function worldSleep(options: WorldOptions): SleepParams | null {
+function worldSleep(options: WorldOptions, units: WorldUnits | null): SleepParams | null {
   const s = options.sleep;
   if (s === undefined || s === false) return null;
-  const params = s === true ? defaultSleep() : s;
+  const rule = defaultSleep();
+  const params = s !== true ? s : !units ? rule : {
+    ...rule, linear: rule.linear * unitScale(units, 1, 0, -1), angular: rule.angular / units.time, time: rule.time * units.time,
+    depth: rule.depth! * units.length, spinners: rule.spinners! / units.time,
+  };
   checkSleepParams(params, 'World.create');
   if (options.storage?.growth === 'fixed') throw new Error("World.create: sleep is refused with storage.growth 'fixed' (fixed storage budgets no sleep state)");
   return params;
@@ -1039,10 +1061,11 @@ function sliderDrive(m: SliderMotor): SliderDrive {
 
 /** Throws unless JointOptions' torque thresholds (STE-3338) are at least 0 and not mixed with what they replace. */
 /** WorldOptions.joints.initialPenalty, checked (0 when absent). */
-function checkInitialPenalty(joints: WorldOptions['joints'], what: string): number {
+function checkInitialPenalty(joints: WorldOptions['joints'], what: string, units: WorldUnits | null): number {
   const p = joints?.initialPenalty;
   if (p === undefined) return 0;
-  if (typeof p !== 'number' || !(p >= 0 && p <= PENALTY_MAX)) throw new Error(`${what}: joints.initialPenalty must be a penalty from 0 to ${PENALTY_MAX} (N/m), not ${String(p)}`);
+  const most = PENALTY_MAX * (units ? unitScale(units, 0, 1, -2) : 1);
+  if (typeof p !== 'number' || !(p >= 0 && p <= most)) throw new Error(`${what}: joints.initialPenalty must be a penalty from 0 to ${most} (N/m), not ${String(p)}`);
   return p;
 }
 
@@ -2115,6 +2138,9 @@ export class World {
   private sleepCounts: SleepStats | null = null;
   private sleepReading: Promise<SleepStats> | null = null;
 
+  /** WorldOptions.units, completed (mass and time worked out), or null. */
+  readonly units: WorldUnits | null;
+
   /** Make a world: `World.create` (async, it may need the renderer's device). */
   private constructor(device: GPUDevice, options: WorldOptions, attribute: THREE.StorageInstancedBufferAttribute | null, buffer: GPUBuffer | undefined, fixed: FixedStoragePlan | null) {
     this.device = device;
@@ -2127,8 +2153,10 @@ export class World {
     this.maxTargets = options.maxTargets ?? 0;
     // Particles and targets add options only when asked for: a World without them makes the solver it did
     const jointTuning = checkJointTuning(options.joints, 'World.create');
-    this.initialPenalty = checkInitialPenalty(options.joints, 'World.create');
-    const sleep = worldSleep(options);
+    const units = checkUnits(options.units, Math.hypot(...(options.gravity ?? [0, -9.81, 0])), 'World.create');
+    this.units = units;
+    this.initialPenalty = checkInitialPenalty(options.joints, 'World.create', units);
+    const sleep = worldSleep(options, units);
     const perBody = storagePerBody(options);
     this.scratch.restitutionCombine = options.restitutionCombine ?? 'average';
     this.solver = new GpuSolver3D(device, this.scratch, {
@@ -2183,9 +2211,10 @@ export class World {
       ...(options.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: options.particlePairMarginFraction } : {}),
       ...(options.particleCcd ? { particleCcd: options.particleCcd } : {}),
       ...(sleep ? { sleep } : {}),
+      ...(units ? { units } : {}),
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
-    Object.assign(this.solver.params, gpuParams3D(), { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
+    Object.assign(this.solver.params, gpuParams3D(), units ? unitParams3D(units) : {}, { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
     if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
     if (options.startAtRest === false) this.solver.params.startAtRest = false;
     if (options.ccd) this.setCcd(options.ccd === true ? true : options.ccd.minSpeed);
@@ -2194,7 +2223,7 @@ export class World {
     this.contactOptions = { pairs: options.maxContactPairs ?? 8192, events: options.maxContactEvents ?? 4096 };
     let pusher: Pusher | undefined;
     try {
-      this.pusher = pusher = new Pusher(device, this.solver.bodyBuffer, fixed ? fixed.bodies : undefined, this.solver.sleepStateBinding);
+      this.pusher = pusher = new Pusher(device, this.solver.bodyBuffer, fixed ? fixed.bodies : undefined, this.solver.sleepStateBinding, units);
       // Fixed: every helper made now, at full size, so no step or command allocates later
       // (the ray pipeline too; each raycast still makes its own buffers and bind group)
       if (fixed) {
@@ -2302,8 +2331,9 @@ export class World {
     if (options.dt !== undefined) checkDt(options.dt, 'World.create: dt');
     if (options.iterations !== undefined) checkIterations(options.iterations, 'World.create: iterations');
     checkJointTuning(options.joints, 'World.create');
-    checkInitialPenalty(options.joints, 'World.create');
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
+    const units = checkUnits(options.units, Math.hypot(...(options.gravity ?? [0, -9.81, 0])), 'World.create');
+    checkInitialPenalty(options.joints, 'World.create', units);
     const growth = options.storage?.growth ?? 'adaptive';
     if (growth !== 'adaptive' && growth !== 'fixed') throw new Error(`World.create: storage.growth must be 'adaptive' or 'fixed', not ${String(growth)}`);
     storagePerBody(options);
@@ -2356,7 +2386,7 @@ export class World {
       checkIterations(options.particleIterations, 'World.create: particleIterations');
       if (!(options.maxParticles! > 0)) throw new Error('World.create: particleIterations needs maxParticles');
     }
-    worldSleep(options);
+    worldSleep(options, units);
     for (const key of ['maxParticles', 'maxTargets'] as const) {
       const n = options[key];
       if (n !== undefined && !(Number.isSafeInteger(n) && n >= 0)) throw new Error(`World.create: ${key} must be a nonnegative safe integer`);
@@ -2503,12 +2533,12 @@ export class World {
   }
   set dt(dt: number) {
     checkDt(dt);
-    if (this.strandGroups?.size) validateStrandDt(dt);
+    if (this.strandGroups?.size) validateStrandDt(dt, this.units);
     // Every damped body's (and pooled template's) decay exponent stays finite as f32, or nothing changes
     checkEffectiveDamping(this.maxDampingRate(), dt, 'World.dt');
     for (const j of [...this.worldJoints, ...this.pendingWorldJoints]) if (j.policy === 'inertial-hard') this.validateWorldAnchor(j.body, j.anchorWorld, j.anchorBody, dt);
     this.solver.params.dt = dt;
-    if (this.ccdRecommended) this.solver.params.ccdMinSpeed = CCD_SWEEP / dt;
+    if (this.ccdRecommended) this.solver.params.ccdMinSpeed = this.ccdSweep / dt;
   }
   get iterations(): number {
     return this.solver.params.iterations;
@@ -2546,9 +2576,10 @@ export class World {
   }
   /** `ccd: true`: minSpeed follows dt (CCD_SWEEP / dt). */
   private ccdRecommended = false;
+  private get ccdSweep(): number { return CCD_SWEEP * (this.units?.length ?? 1); }
   private setCcd(minSpeed: number | true): void {
     this.ccdRecommended = minSpeed === true;
-    this.solver.params.ccdMinSpeed = minSpeed === true ? CCD_SWEEP / this.solver.params.dt : minSpeed;
+    this.solver.params.ccdMinSpeed = minSpeed === true ? this.ccdSweep / this.solver.params.dt : minSpeed;
   }
 
   /** Experimental spatial SDF collisions. Unassigned boxes/spheres
@@ -3591,7 +3622,7 @@ export class World {
   private validateWorldAnchor(body: Body, target: Vec3, local: Vec3, dt = this.dt, fixed = body.fixed, patch: BodyPatch = {}): void {
     checkWorldAnchorCoordinates(patch.position ?? body.state.position, target, local);
     const r = this.rigid(body, fixed);
-    worldAnchorFloor({ mass: r.mass, moments: r.moment }, dt, local);
+    worldAnchorFloor({ mass: r.mass, moments: r.moment }, dt, local, this.units ? unitScale(this.units, 0, 1, -2) : 1);
   }
 
   /** @internal Validate the whole proposed transition before changing CPU intent or queues. */
@@ -5373,6 +5404,7 @@ export class World {
     // A snapshot restores only into a World whose friction combines by the same rule (STE-3288; not added for the default, so its fingerprints are as they were)
     if (this.solver.restitutionCombine !== 'average') f.add(`restitutionCombine ${this.solver.restitutionCombine}`);
     if (this.solver.frictionCombine !== 'geometric') f.add(`frictionCombine ${this.solver.frictionCombine}`);
+    if (this.units) f.add(`units ${this.units.length} ${this.units.mass} ${this.units.time}`);
     // Every slot as 20 numbers (its body's shape, size, mass, material and flags; NaN: empty), hashed as bits
     const SHAPES = ['box', 'sphere', 'hull', 'capsule', 'mesh', 'heightfield', 'compound'];
     const hulls = new Map<HullShape, number>();
@@ -6199,7 +6231,7 @@ export class World {
           decodeJoint(joints, j.slot, state);
           j.update(state);
           if (j.type === 'hinge') j.updateHinge(decodeHinge(joints, j.slot, hinge));
-          else if (j.type === 'slider') j.updateSlider(decodeSlider(joints, j.slot, slide));
+          else if (j.type === 'slider') j.updateSlider(decodeSlider(joints, j.slot, slide, this.units?.length));
           else if (j.swingTwist) j.updateSwingTwist(decodeSwingTwist(joints, j.slot, limits));
           if (state.broken && j.breakable) broken.push(j);
         }

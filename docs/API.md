@@ -149,6 +149,7 @@ flowchart TD
   Commands -. "opt-in WorldOptions.frictionPenaltyCap, 2026-12-06 STE-3763 (branch ste-3763-reset-throws): the contact dual lowers a clamped friction row's penalties to mu times its normal penalty (solve module text only)" .-> Solve
   Commands -. "opt-in WorldOptions.sharedFrictionPenalty, 2026-12-29 STE-3787 (branch ste-3787-shared-friction-stiffness): the contact dual ramps both tangential penalties together (solve module text only)" .-> Solve
   Commands -. "opt-in WorldOptions.startAtRestHeldUp, 2026-12-29 STE-4395 (branch ste-4395-rest-rule): warmStartBodies reads contacts, adj and manifolds, and starts a slow body at rest only while its contacts hold half its weight ('loose', 2026-12-30: asked only of bodies held by contacts alone)" .-> Solve
+  App -. "opt-in WorldOptions.units, 2026-12-30 STE-4434 (branch ste-4434-world-units): the scene's length, mass and time; every shader number and host default that has a unit is scaled to them as modules and parameters are made" .-> World
   SDF --> Solve
   Commands -. "opt-in World.setSelfContact / addCloth selfContact 'triangles', 2026-12-08 STE-3691 S1 (branch ste-3691-vt-contact): GpuSolver3D.setMeshContact; after the narrowphase meshTravel, meshCandidates (mesh buffer, pairs-buffer region) and meshContacts write one-point vertex-triangle manifolds; the topology, particle primal and dual take their four particles (text rewrites). 2026-12-09 S2 (branch ste-3691-ee-contact): edge-edge manifolds too, from meshEdgeLength and the edge hash (meshHashClear, meshHashCount, meshHashScan, meshHashScatter, meshEdgeHash) before meshContacts" .-> Collision
   Solve --> Buffers[GPU body, joint and contact buffers]
@@ -1524,6 +1525,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05; the World default since 2026-12-08, STE-3773, opt-in on `GpuSolver3D`): the rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
 | `src/avbd3d/gpu/wgsl-particle-guess.ts` | Inertial initial guess for particles (STE-3657, 2026-12-11): the opt-in line after `warmStartBodies`' adaptive weight with World `particleGuess: 'inertial'` (`inertialParticleGuess`: a particle starts from the full prediction, w = 1; rigid bodies keep the adaptive guess), compiled into `warmStartBodies`' own module on the default's group; composes with the rest-start and moving-support rewrites; GPU only (the CPU reference keeps the adaptive guess); validated by `tests/particle-guess-variant.test.ts` and `tests-gpu/particle-guess.gpu.test.ts`, the hair scene in `scripts/strand-eval.ts` (RODS_DESIGN §8.13) |
 | `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
+| `src/avbd3d/gpu/units.ts`, `src/avbd3d/gpu/wgsl-units.ts` | World units (STE-4434, 2026-12-30). `units.ts` checks and completes `WorldOptions.units` and scales a module's text to them; `wgsl-units.ts` is the table of every shader constant and line that holds a number with a unit, applied last, as a module is made, and only with `units`. The collision, solve, CCD turn, restitution, mesh contact, strand and push modules go through it |
 | `src/avbd3d/gpu/wgsl-rest-support.ts` | Rest start for held-up bodies only (STE-4395, 2026-12-29): the opt-in rewrite of `warmStartBodies`' slow test with `startAtRestHeldUp` (a slow body starts at rest only while its contacts' last forces hold half its weight; `'loose'`, 2026-12-30, asks only bodies held by contacts alone), compiled into `warmStartBodies`' own module on a group with contacts, adjacency and manifolds; composes with the rigid-only and moving-support rewrites; no CPU reference (it has no `startAtRest`); validated by `tests/rest-support-variant.test.ts` and `tests-gpu/rest-support.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-shared-friction.ts` | Shared friction penalty (STE-3787, 2026-12-29): the opt-in rewrite of `dualManifold`'s two tangential ramp lines with `sharedFrictionPenalty` (both rows ramp by β times the length of the slip), applied to every solve module after the friction reset or cap; no CPU reference counterpart; validated by `tests/shared-friction-variant.test.ts` and `tests-gpu/shared-friction.gpu.test.ts` |
@@ -2429,6 +2431,43 @@ fraction of g·dt² a step, stays under 0.1 m/s, and is started at rest again.
 - `'rigid'` composes with `startAtRestMovingSupport` (one `warmStartBodies` module with both rewrites). It is GPU
   only: the CPU reference has no `startAtRest`. `'rigid'` is refused with custom solve shaders at the solver.
 - The default is unchanged. FINDINGS lists what a change of default would touch.
+
+### World units (opt-in) — 2026-12-30, STE-4434
+
+```ts
+// Blocks of 1 cm in a scene in metres. Without `units` a stack of ten sinks by two blocks
+const world = await World.create({ device, maxBodies, dt: 1 / 600, units: { length: 0.01 } });
+// 1 m blocks in a scene written in centimetres: gravity: [0, -981, 0], units: { length: 100 }
+// 1 m crates of 600 kg/m³: units: { length: 1, mass: 600 }
+world.units; // { length, mass, time } completed, or null
+```
+
+Source: branch `ste-4434-world-units` from `main` at `dd130922`; measured headless on an M4 Max only
+([FINDINGS](FINDINGS.md) 2026-12-30 "The same scene at any size"). The solver has fixed numbers that suit bodies about a
+metre across with a mass of about 1: contacts start at 1 N/m and stiffen by 10,000 N/m for each metre of overlap, rest
+1 cm deep, and count as resting under 0.1 m/s. `units` tells the World how large your scene is, and those numbers are
+scaled to it. A scene and its model at any size then move alike.
+
+| Option | What to give | Default |
+|---|---|---|
+| `length` | the width of a typical body, in the scene's own units | 1 |
+| `mass` | a typical body's mass | `length`³, a body of the default density |
+| `time` | how long a motion takes here, over how long the same motion takes a 1 m body on Earth | √(`length` · 9.81 / gravity): √`length` on Earth, 1 without gravity |
+
+- **What is scaled.** The penalty limits and their ramp, the contact margin, the narrowphase's tolerances, the speeds under
+  which a body rests, sleeps (with `sleep: true`) or bounces, the speed `ccd: true` starts at, the gusts and the default
+  pressure of the wind, and the defaults of `addCloth` (`density`, `stretch`, `weld`) and `addStrands` (`substeps`).
+- **What is not.** A value you give is taken as given: a density, a stiffness, a `contactMargin`, `ccd.minSpeed`, your own
+  sleep thresholds, a body's default density of 1. A `CharacterController` keeps its defaults and tolerances in metres.
+- **The time step is yours.** A scene at 1/100 the size moves ten times as fast for its size, so equal steps need a tenth
+  of `dt`. A stack of ten 1 cm blocks stands to 0.03% at 600 Hz, sags 1% at 240 Hz and 13% at 120 Hz, and falls in at 60 Hz.
+- **Fixed for the World's life.** Gravity set later does not change `time`. A snapshot restores only into a World of the same
+  units.
+- **Refused** with SDF collisions and with custom shaders (their numbers are in metres), and when a scaled limit leaves
+  what a 32-bit float holds (so `length` is from about 1e-5 to 1e7 at the default density).
+- **Absent, nothing changes**: every module is compiled byte for byte as before.
+- **A new number with a unit** in a shader needs an entry in `wgsl-units.ts`. `tests-gpu/units.gpu.test.ts` runs seven
+  scenes at 1/16, 1 and 16 times the size and compares every position bit for bit, so a missing one shows.
 
 ### Rest start only where held up (opt-in) — 2026-12-29, STE-4395
 

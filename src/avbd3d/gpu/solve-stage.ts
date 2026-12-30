@@ -20,6 +20,7 @@
 
 import { ARGS_WORDS, IA_COLOR, IA_CONSTRAINTS, MAX_COLORS, PASS_STRIDE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { BODY_AUX_BINDING, IA_PCOLOR, SPARSE_COLOR_START } from './layout.ts';
+import { unitsWGSL, type WorldUnits } from './units.ts';
 import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
 import { DIRECT_DUAL_WGSL, DIRECT_PRIMAL_WGSL, nativeSensorSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
@@ -205,6 +206,8 @@ export interface SolveStageOptions {
   joints?: Readonly<JointTuning> | null;
   /** The deep-contact recovery `code` was made with (./wgsl-deep-contacts.ts), which the particle and native-sensor modules get too. Default none. */
   deepContacts?: ReturnType<typeof checkDeepContacts>;
+  /** The World's units (GpuSolverOptions.units, ./units.ts); null or absent: every module as written. */
+  units?: WorldUnits | null;
   /** Whether `code` was made with step-start lever arms (./wgsl-step-start-arms.ts), which the particle and native-sensor modules get too. Default false. */
   stepStartArms?: boolean;
   /** Whether `code` was made with clashFallback 'parallel' (./wgsl-clash-parallel.ts), which the particle and native-sensor modules get too. Default false. */
@@ -340,6 +343,8 @@ export class SolveStage3D {
 
   private readonly device: GPUDevice;
   private readonly storage: SolveStorage;
+  /** SolveStageOptions.units: every module's marked numbers are scaled to them as it is made. */
+  private readonly units: WorldUnits | null;
   private readonly distance: DistanceCode;
   private hinge: boolean;
   /** Whether the solve code holds the slider rows (./wgsl-slider.ts, GpuSolver3D.enableSliders), which the native-sensor variant must hold too. */
@@ -386,6 +391,7 @@ export class SolveStage3D {
   constructor(device: GPUDevice, storage: SolveStorage, options: SolveStageOptions) {
     this.device = device;
     this.storage = storage;
+    this.units = options.units ?? null;
     this.distance = options.distance ?? 'none';
     this.hinge = options.hinge ?? false;
     this.swingTwist = options.swingTwist ?? false;
@@ -465,14 +471,14 @@ export class SolveStage3D {
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: layouts });
       for (const entryPoint of entries) pipes[entryPoint] = device.createComputePipeline({ label: entryPoint, layout: pipelineLayout, compute: { module, entryPoint } });
     };
-    const module = device.createShaderModule({ code: options.code });
+    const module = device.createShaderModule({ code: unitsWGSL(options.code, this.units) });
     make([this.solveLayout, this.passLayout], ['warmStartJoints', ...(integrate ? [] : ['warmStartBodies']), 'primal', 'dual', 'updateVelocities', ...(!options.custom ? ['primalSparse'] : [])], module);
     if (integrate && (this.movingSupport || this.restSupport)) {
       // Its own module; its groups (adj and manifolds are reallocated) are made by bind
-      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], device.createShaderModule({ code: this.warmStartVariant(options.code) }));
+      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], device.createShaderModule({ code: unitsWGSL(this.warmStartVariant(options.code), this.units) }));
     } else if (integrate) {
       // With restStartRigid or inertialParticles: its own module, on the group the built-in warmStartBodies has
-      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], this.restStartRigid || this.inertialParticles ? device.createShaderModule({ code: this.warmStartVariant(options.code) }) : module);
+      make([this.integrateLayout, this.passLayout], ['warmStartBodies'], this.restStartRigid || this.inertialParticles ? device.createShaderModule({ code: unitsWGSL(this.warmStartVariant(options.code), this.units) }) : module);
       // params, bodies and aux are never reallocated: one group, valid for fixed storage too
       this.integrateGroup = device.createBindGroup({
         label: 'integrate 3d',
@@ -489,14 +495,14 @@ export class SolveStage3D {
     this.updateVelocities = pipes.updateVelocities;
     this.primalSparse = pipes.primalSparse ?? null;
     // The direct variants come from their own modules (the default modules' text is untouched)
-    if (this.directPrimal) make([this.solveLayout, this.passLayout], ['primalDirect'], device.createShaderModule({ code: options.code + DIRECT_PRIMAL_WGSL }));
-    if (this.directDual) make([this.solveLayout, this.passLayout], ['dualDirect'], device.createShaderModule({ code: options.code + DIRECT_DUAL_WGSL }));
+    if (this.directPrimal) make([this.solveLayout, this.passLayout], ['primalDirect'], device.createShaderModule({ code: unitsWGSL(options.code + DIRECT_PRIMAL_WGSL, this.units) }));
+    if (this.directDual) make([this.solveLayout, this.passLayout], ['dualDirect'], device.createShaderModule({ code: unitsWGSL(options.code + DIRECT_DUAL_WGSL, this.units) }));
     this.dualDirect = pipes.dualDirect ?? null;
     this.primalPasses = [{ pipeline: pipes.primal, argsSlot: IA_COLOR, direct: pipes.primalDirect ?? null }];
     if (options.particles) {
       if (options.custom) throw new Error('SolveStage3D: a custom solve module has no primalParticles');
-      make([this.solveLayout, this.passLayout], ['primalParticles'], device.createShaderModule({ code: this.particleCode(this.sensorProof) }));
-      if (this.directPrimal) make([this.solveLayout, this.passLayout], ['primalParticlesDirect'], device.createShaderModule({ code: this.particleCode(this.sensorProof) + DIRECT_PRIMAL_PARTICLES_WGSL }));
+      make([this.solveLayout, this.passLayout], ['primalParticles'], device.createShaderModule({ code: unitsWGSL(this.particleCode(this.sensorProof), this.units) }));
+      if (this.directPrimal) make([this.solveLayout, this.passLayout], ['primalParticlesDirect'], device.createShaderModule({ code: unitsWGSL(this.particleCode(this.sensorProof) + DIRECT_PRIMAL_PARTICLES_WGSL, this.units) }));
       this.primalPasses.push({ pipeline: pipes.primalParticles, argsSlot: IA_PCOLOR, direct: pipes.primalParticlesDirect ?? null });
     }
     if (this.rod) this.rodPasses = this.makeRodPasses(options.code);
@@ -531,7 +537,7 @@ export class SolveStage3D {
 
   private makeRodPasses(code: string): [GPUComputePipeline, GPUComputePipeline] {
     const d = this.device;
-    const module = d.createShaderModule({ code: code + ROD_ORIENT_WGSL });
+    const module = d.createShaderModule({ code: unitsWGSL(code + ROD_ORIENT_WGSL, this.units) });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string) => d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
     return [make('rodOrientEven'), make('rodOrientOdd')];
@@ -546,7 +552,7 @@ export class SolveStage3D {
   prepareWorldAnchors(): void {
     const pass = this.prePasses.find((p) => p.label === 'prepareWorldAnchors')!;
     if (pass.pipeline) return;
-    const module = this.device.createShaderModule({ code: worldAnchorPolicyWGSL });
+    const module = this.device.createShaderModule({ code: unitsWGSL(worldAnchorPolicyWGSL, this.units) });
     const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     // Publish only after successful construction: failure owns no buffers/groups and can retry.
     pass.pipeline = this.device.createComputePipeline({ label: 'prepareWorldAnchors', layout, compute: { module, entryPoint: 'prepareWorldAnchors' } });
@@ -569,17 +575,17 @@ export class SolveStage3D {
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
     const rigid = ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashParallel), this.ccdInertOpenRows);
     const code = this.slider ? sliderSolveWGSL(rigid) : rigid;
-    const module = d.createShaderModule({ code });
+    const module = d.createShaderModule({ code: unitsWGSL(code, this.units) });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });
     const pipes: NativeSensorSolve = { primal: make('primal'), dual: make('dual'), primalSparse: make('primalSparse'), code };
-    if (this.particles) pipes.primalParticles = make('primalParticles', d.createShaderModule({ code: this.particleCode(true) }));
+    if (this.particles) pipes.primalParticles = make('primalParticles', d.createShaderModule({ code: unitsWGSL(this.particleCode(true), this.units) }));
     if (this.directPrimal) {
-      pipes.primalDirect = make('primalDirect', d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }));
-      if (this.particles) pipes.primalParticlesDirect = make('primalParticlesDirect', d.createShaderModule({ code: this.particleCode(true) + DIRECT_PRIMAL_PARTICLES_WGSL }));
+      pipes.primalDirect = make('primalDirect', d.createShaderModule({ code: unitsWGSL(code + DIRECT_PRIMAL_WGSL, this.units) }));
+      if (this.particles) pipes.primalParticlesDirect = make('primalParticlesDirect', d.createShaderModule({ code: unitsWGSL(this.particleCode(true) + DIRECT_PRIMAL_PARTICLES_WGSL, this.units) }));
     }
     if (this.directDual) {
-      pipes.dualDirect = make('dualDirect', d.createShaderModule({ code: code + DIRECT_DUAL_WGSL }));
+      pipes.dualDirect = make('dualDirect', d.createShaderModule({ code: unitsWGSL(code + DIRECT_DUAL_WGSL, this.units) }));
     }
     return pipes;
   }
@@ -604,7 +610,7 @@ export class SolveStage3D {
   recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision, tet = this.tet, tetDamping = this.tetDamping, mesh = this.mesh, rod = this.rod): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
-    const module = d.createShaderModule({ code });
+    const module = d.createShaderModule({ code: unitsWGSL(code, this.units) });
     const solveLayout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const integrateLayout = d.createPipelineLayout({ bindGroupLayouts: [this.integrateLayout, this.passLayout] });
     const make = (layout: GPUPipelineLayout, entryPoint: string) => d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
@@ -615,10 +621,10 @@ export class SolveStage3D {
     const primalSparse = make(solveLayout, 'primalSparse');
     const warmStartCode = this.warmStartVariant(code);
     const warmStartBodies = this.movingSupport || this.restStartRigid || this.restSupport || this.inertialParticles
-      ? d.createComputePipeline({ label: 'warmStartBodies', layout: integrateLayout, compute: { module: d.createShaderModule({ code: warmStartCode }), entryPoint: 'warmStartBodies' } })
+      ? d.createComputePipeline({ label: 'warmStartBodies', layout: integrateLayout, compute: { module: d.createShaderModule({ code: unitsWGSL(warmStartCode, this.units) }), entryPoint: 'warmStartBodies' } })
       : make(integrateLayout, 'warmStartBodies');
-    const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_PRIMAL_WGSL }), entryPoint: 'primalDirect' } }) : null;
-    const dualDirect = this.directDual ? d.createComputePipeline({ label: 'dualDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: code + DIRECT_DUAL_WGSL }), entryPoint: 'dualDirect' } }) : null;
+    const primalDirect = this.directPrimal ? d.createComputePipeline({ label: 'primalDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: unitsWGSL(code + DIRECT_PRIMAL_WGSL, this.units) }), entryPoint: 'primalDirect' } }) : null;
+    const dualDirect = this.directDual ? d.createComputePipeline({ label: 'dualDirect', layout: solveLayout, compute: { module: d.createShaderModule({ code: unitsWGSL(code + DIRECT_DUAL_WGSL, this.units) }), entryPoint: 'dualDirect' } }) : null;
     const rodPasses = rod ? this.makeRodPasses(code) : null;
     const was = { hinge: this.hinge, swingTwist: this.swingTwist, strainLimit: this.strainLimit, bending: this.bending, aero: this.aero, damping: this.damping, positionPrecision: this.positionPrecision, tet: this.tet, tetDamping: this.tetDamping, mesh: this.mesh, rod: this.rod };
     const remakeParticles = this.particles && (strainLimit !== this.strainLimit || bending !== this.bending || aero !== this.aero || damping !== this.damping || positionPrecision !== this.positionPrecision || tet !== this.tet || tetDamping !== this.tetDamping || mesh !== this.mesh || rod !== this.rod);
@@ -637,7 +643,7 @@ export class SolveStage3D {
     let particles: PrimalPass | null = null;
     try {
       if (remakeParticles) {
-        const particleModule = (extra: string) => d.createShaderModule({ code: this.particleCode(this.sensorProof) + extra });
+        const particleModule = (extra: string) => d.createShaderModule({ code: unitsWGSL(this.particleCode(this.sensorProof) + extra, this.units) });
         particles = {
           pipeline: d.createComputePipeline({ label: 'primalParticles', layout: solveLayout, compute: { module: particleModule(''), entryPoint: 'primalParticles' } }),
           argsSlot: IA_PCOLOR,
@@ -689,7 +695,7 @@ export class SolveStage3D {
     if (code === null) throw new Error('SolveStage3D: split iterations need the built-in solve module');
     if (this.splitDuals?.code !== code) {
       const d = this.device;
-      const module = d.createShaderModule({ code: code + SPLIT_DUAL_WGSL });
+      const module = d.createShaderModule({ code: unitsWGSL(code + SPLIT_DUAL_WGSL, this.units) });
       const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
       const make = (entryPoint: string) => d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
       this.splitDuals = { code, particles: make('dualParticleRows'), rigid: make('dualRigidRows') };
@@ -782,7 +788,7 @@ export class SolveStage3D {
     this.blockPrimal ??= this.device.createComputePipeline({
       label: 'primalParticlesBlocks',
       layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] }),
-      compute: { module: this.device.createShaderModule({ code: this.particleCode(this.sensorProof) + BLOCK_PRIMAL_PARTICLES_WGSL }), entryPoint: 'primalParticlesBlocks' },
+      compute: { module: this.device.createShaderModule({ code: unitsWGSL(this.particleCode(this.sensorProof) + BLOCK_PRIMAL_PARTICLES_WGSL, this.units) }), entryPoint: 'primalParticlesBlocks' },
     });
     return this.blockPrimal;
   }

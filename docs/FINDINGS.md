@@ -10,6 +10,58 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-30 — The same scene at any size (`units`, STE-4434)
+
+A scene built at 1/100 the size, with lengths × 0.01 and time × 0.1, should be the same scene. It is not, because the solver has fixed
+numbers with units in them. M4 Max, Dawn/Metal, `main` at `dd130922`, World defaults, dt 1/60 s × √length, 10 iterations.
+Differences are the farthest any body is from where the 1 m scene has it, in body widths, after 2 s.
+
+| Scene | 1 cm | 10 cm | 10 m | 100 m | density 0.001 | density 1,000 |
+|---|---|---|---|---|---|---|
+| Stack of ten blocks | 2.1 | 0.51 | 0.067 | 0.073 | under 0.003 | under 0.003 |
+| The same with `units` | 7.6e-6 | 7.7e-6 | 8.0e-6 | 6.8e-6 | 4.8e-6 | 6.7e-6 |
+| Sliding block | 4.9 (through the floor) | 0.47 | 0.09 | 0.09 | 0.46 | 0.10 |
+| The same with `units` | 1.2e-4 | 1.4e-4 | 1.8e-5 | 1.6e-4 | 3.0e-6 | 1.3e-5 |
+| Chain of eight links | 14 (falls apart) | 2.3 | 0.10 | 0.30 | 14 | 0.95 |
+| The same with `units` | 3.3e-4 | 6.9e-4 | 7.4e-4 | 9.2e-4 | 1.2e-4 | 1.1e-4 |
+| Hinge with a motor | 0.028 | | | 0.96 | | 0.050 |
+| The same with `units` | 4.1e-6 | 2.6e-6 | 2.0e-6 | 3.5e-6 | 2.4e-6 | 4.1e-6 |
+
+- **The numbers.** A contact starts at 1 N/m and stiffens by 1e4 N/m for each metre of overlap: a 1 cm block's
+  overlap is a hundredth as deep, so its contact never gets stiff. The 1 cm contact margin is a whole block deep there. Then the resting,
+  sleeping and bouncing speeds, and the tolerances of the narrowphase: about a hundred places in the shaders.
+- **Not a matter of small steps.** At 2,400 Hz without `units` the 1 cm stack sinks further (mean height 1.70 blocks) than at
+  600 Hz (3.92). It should be 4.95.
+- **A torque arm is a squared length.** The demo's `lengthSq(a.size + b.size)` goes into the angular rows as a length would, so an
+  angular penalty is in N/m over m², and its ramp goes with length⁻⁴. A bending element's penalty is in N·m.
+- **How it was made sure.** With lengths × 4ᵏ, masses × 2ʲ and times × 2ᵏ every f32 differs in its exponent only, so the scaled
+  scene must equal the first bit for bit, and one missed number shows. 38 scenes are equal at 1/256 and 64 times the size and at
+  1,024 times the mass: every shape and joint, terrain, meshes, CCD, sleeping, bouncing, cloth of ten kinds, soft bodies, ropes, rods
+  and strands. The same check found hinges compiled by a second path, a tether's stiffness and the strands' substeps.
+- **What f32 cannot hold.** At 1/256 the products of a rod's stiffnesses left the range of an f32, so the variant takes the unit out
+  of them first. A coordinate within 1e-24 of zero is still lost.
+
+**One mark was missed, and the mark was wrong.** A pile of 60 random hulls was to agree in mean height and spread to 2% after
+3 s. With `units` single runs are up to 7% off (0.356 to 0.397 where the 1 m pile has 0.383). But so is the 1 m pile from itself:
+
+| 12 piles each | Mean height | Mean spread |
+|---|---|---|
+| 1 m, lengths off by a few parts in 1e7 | 0.3749 ± 0.0107 | 1.8895 ± 0.0193 |
+| Sizes from 0.01 to 100, with `units` | 0.3749 ± 0.0129 | 1.8886 ± 0.0208 |
+
+Without `units` the 1 cm pile's height is 0.217, 15 of those deviations off. Four ragdolls dropped in a heap agree in the same way, once set
+down slightly crooked: dropped exactly in line, their faces tie, and round-off picks which way they fall.
+
+- **The time step still matters.** 1 cm blocks need 1/600 s for equal steps. Mean height of the stack at 600, 240, 120 and 60 Hz:
+  4.94, 4.89, 4.31 and 3.11 blocks.
+- **Cost.** A settled heap of 2,000 boxes and spheres, 40 pairs of 30 steps taken in turns: 1.288 ms a step with `units: { length: 1 }`
+  and 1.274 without, median of the pairs' ratios 1.003 (quartiles 0.999 to 1.008), the positions equal. Rewriting a World's 12
+  modules takes 6 ms, once.
+- **On screen:** [examples/any-size.html](../examples/any-size.html) builds a tower of 110 blocks round 150 marbles twice, at 1 mm to 10 m a
+  block. At 1 cm without `units` the marbles go through the floor (`tests-gpu/any-size.gpu.test.ts`).
+- **Found on the way:** cloth in triangle self-contact does not always repeat its own run (STE-4435).
+- Not covered: SDF collisions (refused), `CharacterController`'s own tolerances. Not measured: any GPU but the M4 Max.
+
 ## 2026-12-30 — Held up, for loose bodies only; and three options that cannot be defaults yet
 
 Three opt-ins looked ready to become World defaults: `startAtRestHeldUp` (STE-4395), `sharedFrictionPenalty` (STE-3787)

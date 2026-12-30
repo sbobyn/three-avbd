@@ -80,6 +80,7 @@ import { checkParticleMarginFraction, checkParticlePairMarginFraction } from './
 import { C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle-ccd.ts';
 import { fineLevel, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
+import { unitScale, type WorldUnits } from './units.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
 import { compoundRecordVec4s, GEOMETRY_OFFSET_LIMIT, GeometryAllocator, geometryShapeCode, packCompoundShape } from './geometry-buffer.ts';
@@ -705,6 +706,16 @@ export const gpuParams3D = (): GpuParams3D => ({
   up: [0, 1, 0],
 });
 
+/** The default parameters that carry a unit, scaled to `units` (GpuSolverOptions.units). */
+export function unitParams3D(units: WorldUnits): Pick<GpuParams3D, 'betaLin' | 'betaAng' | 'contactMargin' | 'windPressure'> {
+  const p = gpuParams3D();
+  // An angular row's error is a turn times the joint's torque arm, which is a squared length (the demo's lengthSq)
+  return {
+    betaLin: p.betaLin * unitScale(units, -1, 1, -2), betaAng: p.betaAng * unitScale(units, -4, 1, -2),
+    contactMargin: p.contactMargin * units.length, windPressure: p.windPressure * unitScale(units, -3, 1, 0),
+  };
+}
+
 /**
  * @internal The solver's part of a World snapshot (STE-3347, World.save): the CPU state steps and
  * readbacks change, as plain JSON-safe data. See GpuSolver3D.snapshotState.
@@ -923,6 +934,13 @@ export interface GpuSolverOptions {
    * Measured on an M4 Max only (docs/FINDINGS.md 2026-12-04, STE-3739).
    */
   deepContacts?: DeepContacts;
+  /**
+   * Opt-in (STE-4434, ./units.ts, docs/API.md "World units"): the scene's typical length, mass and time. Every module's
+   * marked numbers (the penalty limits, the narrowphase's tolerances, rest and impact speeds) are scaled to them; give
+   * `params` unitParams3D(units) with it. Absent or null, every module is as written. Refused with custom shaders and
+   * with SDF collision backends.
+   */
+  units?: WorldUnits | null;
   /**
    * Opt-in, default false (STE-3762, ./wgsl-step-start-arms.ts; the reference's Solver.stepStartArms, docs/API.md
    * "Step-start lever arms"): every contact row's lever arms at the step-start rotation, as a rolling contact's, so an
@@ -1282,9 +1300,10 @@ const TOUCH_TOLERANCE = 1e-3;
  * overlap, not both static), counted on a CPU hash grid, and how many of them touch (the
  * narrowphase's separating-axis test, so each will need a manifold); used to size the
  * buffers. Also counts each body's touching pairs into `degree` (for the starting colour cap:
- * the colouring's graph is the touching pairs and the joints).
+ * the colouring's graph is the touching pairs and the joints). `length`: the World's (./units.ts).
  */
-function estimatePairs(bodies: Rigid[], degree: Int32Array): { pairs: number; touching: number } {
+function estimatePairs(bodies: Rigid[], degree: Int32Array, length = 1): { pairs: number; touching: number } {
+  const tolerance = TOUCH_TOLERANCE * length;
   // A particle is a sphere of its radius, and two particles never make a pair (D1-5)
   const round = (b: Rigid) => b.particle || isSphere(b);
   const n = bodies.length;
@@ -1305,7 +1324,7 @@ function estimatePairs(bodies: Rigid[], degree: Int32Array): { pairs: number; to
   // The GPU's classification (uploadStatics, radii.ts): up to MAX_LARGE bodies above LARGE_FACTOR x the
   // median radius are tested against everything; the rest size the grid cells
   const maxSmall = largestSmall(Float64Array.from(bodies, (b) => b.radius));
-  const cell = Math.max(2 * maxSmall, 1e-3);
+  const cell = Math.max(2 * maxSmall, 1e-3 * length);
   const overlap = (i: number, j: number) => {
     const a = bodies[i];
     const b = bodies[j];
@@ -1321,7 +1340,7 @@ function estimatePairs(bodies: Rigid[], degree: Int32Array): { pairs: number; to
     const b = bodies[j];
     const d = [0, 1, 2].map((k) => b.positionLin[k] - a.positionLin[k]);
     const [sa, sb] = [round(a), round(b)];
-    if (sa && sb) return Math.hypot(d[0], d[1], d[2]) <= a.radius + b.radius + TOUCH_TOLERANCE;
+    if (sa && sb) return Math.hypot(d[0], d[1], d[2]) <= a.radius + b.radius + tolerance;
     if (sa || sb) {
       // Distance from the sphere's centre to the box
       const [box, r, sign] = sa ? [j, a.radius, -1] : [i, b.radius, 1];
@@ -1330,7 +1349,7 @@ function estimatePairs(bodies: Rigid[], degree: Int32Array): { pairs: number; to
         const out = Math.abs(sign * dot(d, axes[box][k])) - bodies[box].size[k] * 0.5;
         if (out > 0) distSq += out * out;
       }
-      return distSq <= (r + TOUCH_TOLERANCE) ** 2;
+      return distSq <= (r + tolerance) ** 2;
     }
     const radius = (body: number, axis: ArrayLike<number>) =>
       bodies[body].size[0] * 0.5 * Math.abs(dot(axes[body][0], axis)) +
@@ -1338,8 +1357,8 @@ function estimatePairs(bodies: Rigid[], degree: Int32Array): { pairs: number; to
       bodies[body].size[2] * 0.5 * Math.abs(dot(axes[body][2], axis));
     const separated = (axis: ArrayLike<number>) => {
       const len = Math.hypot(axis[0], axis[1], axis[2]);
-      if (len < 1e-6) return false;
-      return Math.abs(dot(d, axis)) - radius(i, axis) - radius(j, axis) > TOUCH_TOLERANCE * len;
+      if (len < 1e-6 * length) return false;
+      return Math.abs(dot(d, axis)) - radius(i, axis) - radius(j, axis) > tolerance * len;
     };
     for (let k = 0; k < 3; k++) if (separated(axes[i][k]) || separated(axes[j][k])) return false;
     for (const u of axes[i]) {
@@ -1579,6 +1598,8 @@ export class GpuSolver3D {
   private readonly jointTuning: Readonly<JointTuning> | null;
   /** GpuSolverOptions.deepContacts, checked; null: the default modules. */
   readonly deepContacts: ReturnType<typeof checkDeepContacts>;
+  /** GpuSolverOptions.units, or null. */
+  readonly units: WorldUnits | null;
   /** GpuSolverOptions.stepStartArms. */
   readonly stepStartArms: boolean;
   /** GpuSolverOptions.clashFallback. */
@@ -1858,6 +1879,8 @@ export class GpuSolver3D {
       targets: this.storage.targetBuffer, targetCapacity: this.targetCapacity,
     };
   }
+  /** The unit of stiffness (N/m): 1 without units. */
+  private get stiffnessUnit(): number { return this.units ? unitScale(this.units, 0, 1, -2) : 1; }
   /** Bytes of caller-owned scratch for GpuStepOptions.contactTrials, with fixed storage. */
   get contactTrialBytes(): number {
     if (!this.fixed) throw new Error('contactTrials needs fixed storage');
@@ -1976,7 +1999,9 @@ export class GpuSolver3D {
     }
     this.jointTuning = checkJointTuning(options.joints, 'GpuSolver3D');
     if (this.jointTuning && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: joints (joint tuning) needs the built-in solve shaders');
-    this.deepContacts = checkDeepContacts(options.deepContacts, 'GpuSolver3D');
+    this.units = options.units ?? null;
+    if (this.units && options.shaders) throw new Error('GpuSolver3D: units need the built-in shaders');
+    this.deepContacts = checkDeepContacts(options.deepContacts, 'GpuSolver3D', this.units?.length);
     if (this.deepContacts && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: deepContacts needs the built-in solve shaders');
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new Error('GpuSolver3D: stepStartArms must be boolean');
     if (options.stepStartArms && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: stepStartArms needs the built-in solve shaders');
@@ -2197,7 +2222,7 @@ export class GpuSolver3D {
       // first steps drops pairs, and a freshly built wall then sinks into itself for good.
       // Particles make pairs with rigid bodies (D1-5), never with each other
       const degree = new Int32Array(ref.bodies.length);
-      const { pairs, touching } = estimatePairs(ref.bodies, degree);
+      const { pairs, touching } = estimatePairs(ref.bodies, degree, options.units?.length);
       // Starting colour cap: a graph never needs more than max degree + 1 colours, plus spares
       // for contacts that form before the first readback, and at least MIN_START_COLORS for
       // scenes whose bodies start apart (see adapt). The cap only adapts after readbacks: a
@@ -2329,6 +2354,7 @@ export class GpuSolver3D {
       ...(this.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(this.stickByForce ? { stickByForce: true } : {}),
       ...(this.frictionCombine !== 'geometric' ? { frictionCombine: this.frictionCombine } : {}),
+      ...(this.units ? { units: this.units } : {}),
       ...(this.solidHeightfields ? { solidHeightfields: this.solidHeightfields } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       ...(this.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: this.particlePairMarginFraction } : {}),
@@ -2357,7 +2383,7 @@ ${particleArgs}    ` }),
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
     const slid = this.slider ? sliderSolveWGSL : (code: string) => code;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? slid(ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows)), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), ...(this.pull ? { pull: true } : {}), ...(this.servo ? { servo: true } : {}), ...(this.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}), ...(this.slider ? { slider: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.sharedFrictionPenalty ? { sharedFrictionPenalty: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.rod ? { rod: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}), ...(this.startAtRestHeldUp ? { restSupport: this.startAtRestHeldUp } : {}), ...(this.inertialParticleGuess ? { inertialParticles: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { ...(this.units ? { units: this.units } : {}), code: shaders.solve ?? slid(ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows)), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), ...(this.pull ? { pull: true } : {}), ...(this.servo ? { servo: true } : {}), ...(this.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}), ...(this.slider ? { slider: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.sharedFrictionPenalty ? { sharedFrictionPenalty: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.rod ? { rod: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}), ...(this.startAtRestHeldUp ? { restSupport: this.startAtRestHeldUp } : {}), ...(this.inertialParticleGuess ? { inertialParticles: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2405,7 +2431,7 @@ ${particleArgs}    ` }),
   /** The bodies' restitution; the first one above 0 makes the bounce pass. */
   private writeRestitution(first: number, bodies: Rigid[]): void {
     if (!this.solve.restitution && bodies.some(b => b.restitution > 0)) {
-      this.solve.restitution = new RestitutionStage(this.device, this.bodyCapacity, this.restitutionCombine, this.bodyFrameInertia, this.sleepStage?.sleepBuffer);
+      this.solve.restitution = new RestitutionStage(this.device, this.bodyCapacity, this.restitutionCombine, this.bodyFrameInertia, this.sleepStage?.sleepBuffer, this.units);
       this.solve.restitution.bind(this.storage, this.storage.contactBuffers, this.storage.manifoldBuffers);
     }
     this.solve.restitution?.write(first, Float32Array.from(bodies, b => b.restitution));
@@ -2972,7 +2998,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       let pad = 0;
       if (s > 0) for (let i = 0; i < this.bodyCount; i++) if (!infos[i].dynamic && infos[i].radius <= threshold) pad = s;
       this.gridSpeculation = s;
-      this.cellSize = Math.max(2 * maxSmall * (1 + 1e-4), 1e-3) + pad;
+      const leastCell = 1e-3 * (this.units?.length ?? 1);
+      this.cellSize = Math.max(2 * maxSmall * (1 + 1e-4), leastCell) + pad;
       // Held slabs must not force small moving pieces into slab-sized cells. Keep the
       // existing coarse level and large-body list, adding a fine level only for a useful
       // size separation. Cross-level pairs are always probed by the finer body.
@@ -2983,7 +3010,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       if (fine > 0) {
         let next = Infinity;
         for (let i = 0; i < n; i++) if (radii[i] > fine) next = Math.min(next, radii[i]);
-        this.fineCellSize = Math.max(2 * fine * (1 + 1e-4), 1e-3) + pad;
+        this.fineCellSize = Math.max(2 * fine * (1 + 1e-4), leastCell) + pad;
         this.fineRadius = (fine + next) / 2;
       }
       this.coarseDynamic = this.fineCellSize < this.cellSize && infos.slice(0, n).some(b => b.dynamic && b.radius > this.fineRadius && b.radius <= threshold);
@@ -3457,7 +3484,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.fixed && !this.freeSlots.length && this.jointCount >= this.storage.jointCapacity) throw new StorageCapacityError('joints', this.jointCount + 1, this.storage.jointCapacity);
     if (policy === 'inertial-hard') {
       checkWorldAnchorCoordinates([0, 0, 0], rA, rB);
-      worldAnchorFloor(this.bodies[b], this.params.dt, rB);
+      worldAnchorFloor(this.bodies[b], this.params.dt, rB, this.stiffnessUnit);
       this.solve.prepareWorldAnchors();
     }
     const slot = this.appendConstraints(1, (_, o) => {
@@ -3498,7 +3525,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       if (!(limit >= 0)) throw new Error(`appendJoints: fracture is a force of at least 0 (a pull is limited with linear), not ${limit}`);
       if (j.rest && j.angular === 0) throw new Error('appendJoints: rest needs an angle lock to hold it: a ball joint (angular: 0) has none');
       checkTorqueThresholds(j, 'appendJoints');
-      if (j.initialPenalty !== undefined && !(j.initialPenalty >= 0 && j.initialPenalty <= PENALTY_MAX)) throw new Error(`appendJoints: initialPenalty is a penalty from 0 to ${PENALTY_MAX} (N/m), not ${j.initialPenalty}`);
+      if (j.initialPenalty !== undefined && !(j.initialPenalty >= 0 && j.initialPenalty <= PENALTY_MAX * this.stiffnessUnit)) throw new Error(`appendJoints: initialPenalty is a penalty from 0 to ${PENALTY_MAX * this.stiffnessUnit} (N/m), not ${j.initialPenalty}`);
       if (j.breakTorque !== undefined && j.angular !== undefined) throw new Error('appendJoints: breakTorque needs a rigid angle lock (leave angular out): a ball joint carries no torque');
       if (j.breakPull !== undefined && j.angular !== undefined) throw new Error('appendJoints: breakPull is for fixed joints (leave angular out): a ball joint breaks on its pull with fracture and linear');
       const yieldAt = j.yield ?? j.yieldTorque;
@@ -4151,7 +4178,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       }
     }
     const capacity = Math.max(1, perVertex * vertices + perEdge * edges);
-    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin, edgeMode, pad, this.frictionCombine);
+    const stage = new MeshContactStage3D(this.device, this.storage, slots, capacity, margin, edgeMode, pad, this.frictionCombine, this.units);
     const old = this.meshContact;
     this.meshContact = stage;
     this.meshMargin = margin;
@@ -4795,7 +4822,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (!(this.params.alpha <= 0.999)) throw new RangeError(`ccdMinSpeed needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     this.collision.useCcd();
     if (!this.ccdTurn) {
-      this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls, this.ccdTurnCompounds);
+      this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls, this.ccdTurnCompounds, this.units);
       this.ccdTurn.bind();
     }
     return v;
@@ -5378,6 +5405,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
    * backend carries them over itself (SdfCollisionBridge.grown does). */
   /** Reject before allocating/destroying a backend that cannot interpret lifecycle state. */
   assertBackendSwitchAllowed(): void {
+    if (this.units) throw new Error('GpuSolver3D: collision backends (SDF) are refused with units (their tolerances are in metres)');
     if (this.sleepStage) throw new Error('GpuSolver3D: collision backends (SDF) are refused with sleep (sleeping relies on the built-in broadphase and narrowphase)');
     // Particles collide through the built-in broadphase and narrowphase only (D1-5)
     if (this.particleCapacity > 0) throw new Error('GpuSolver3D: collision backends are refused with a particle region (particles collide through the built-in narrowphase only)');
@@ -5471,7 +5499,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     this.ccdSpeed = this.ccdThreshold();
     let liveWorldAnchors = false;
     for (const { b, local } of this.worldAnchorRows.values()) {
-      worldAnchorFloor(this.bodies[b], this.params.dt, local);
+      worldAnchorFloor(this.bodies[b], this.params.dt, local, this.stiffnessUnit);
       if (this.bodies[b].dynamic && !(this.lifecycle[b] & BODY_DISABLED)) liveWorldAnchors = true;
     }
     this.collisionBackend?.prepare(this);
@@ -6367,7 +6395,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // within its contact margin, and there were 1.6 to 1.8 manifolds a pair estimated; the GPU's
     // broadphase reports about twice the CPU's pairs, as the constructor allows. Contacts: the
     // most a manifold holds.
-    const pairs = estimateOverlaps(bodies, (b) => b.particle || isSphere(b));
+    const pairs = estimateOverlaps(bodies, (b) => b.particle || isSphere(b), undefined, this.units?.length);
     const d = this.demand;
     const contacts = d.contacts + MAX_MANIFOLD_POINTS * pairs;
     const pairCount = d.pairs + GROW_TO * 2 * pairs;
