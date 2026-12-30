@@ -199,6 +199,10 @@ Contacts and friction (all opt-in; defaults and shaders unchanged when off)
   with `frictionPenaltyReset`; GPU only.
 - `World.create({ sharedFrictionPenalty: true })` (STE-3787): friction pulls straight against a slide at every heading. A
   box at 50 m/s ends 0.00° off its line against 8.64°. GPU only.
+- `World.create({ startAtRestHeldUp: true })` (STE-4395): the rest start applies only to bodies their contacts hold up.
+  Touching boxes that lose their support fall freely at 240 Hz and in weak gravity instead of hanging in the air, a bent
+  arm on joints falls in 1.05 s against 2.85 s, and a stiff soft beam sags as far as it should. Tall walls still stand.
+  GPU only.
 - `World.create({ stickByForce: true })` and, with it, `stickSlipLimit` (metres) (#372, #386; reference #370,
   STE-3767): a contact stays stuck while its friction force is under 0.99 of its limit, however far it moved in the
   step, so tipped tables on a heightfield stop creeping. Not a default candidate as is: it throws bodies as they land

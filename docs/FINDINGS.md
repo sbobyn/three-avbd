@@ -10,6 +10,44 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-29 — Touching boxes hang in the air: slow is not the same as resting
+
+Found while comparing with Rapier (STE-4395). `startAtRest` starts every body slower than 0.1 m/s from where it was. A
+body that has just lost its support is slow too, and while it touches others their rows hold it to that pose, so each
+step throws most of its fall away. M4 Max, Dawn/Metal, `main` at `f5e013ad`, World defaults (10 iterations) unless said.
+
+Share of g·t²/2 fallen in 2 s, least and most of the boxes, touching 1 m boxes let go in empty space (a tower of 8, a
+wall of 36, a ring of 144):
+
+| Gravity, rate | Tower | Wall | Ring | Ring with `startAtRestHeldUp` |
+|---|---|---|---|---|
+| 9.81, 60 Hz | 1.00-1.01 | 0.99-1.01 | 0.98-1.00 | 0.99-1.00 |
+| 9.81, 120 Hz | 1.00-1.00 | 0.98-1.00 | 0.89-1.00 | 0.99-1.00 |
+| 9.81, 240 Hz | 0.99-1.00 | 0.93-1.00 | 0.01-1.00 | 0.99-1.00 |
+| 3.7, 60 Hz | 0.99-1.01 | 0.94-1.01 | 0.62-1.00 | 0.99-1.00 |
+| 1.62, 60 Hz | 0.96-1.00 | 0.79-1.01 | 0.02-0.99 | 0.98-1.00 |
+
+- **A lower speed limit does not work.** min(0.1 m/s, 0.3·g·dt) lets every box above fall, but the 40-course ring at 4
+  iterations then has 6,524 of 9,840 bricks down at step 600, about as many as with the rule off (6,142): a settling wall
+  is faster than that limit.
+- **The remedy, opt-in `startAtRestHeldUp`.** A slow body starts at rest only while the contact forces it carries over
+  from the last step hold at least half its weight. In a standing wall they hold all of it. In a falling cluster they
+  are internal, so the lowest bodies are never held.
+
+| What | Default | `startAtRestHeldUp` | `startAtRest: false` |
+|---|---|---|---|
+| 40-course ring, 4 iterations: bricks down at 600 / 1,200 / 1,800 | 0 / 0 / 0 | 0 / 0 / 0 | 6,142 / 8,711 / 8,711 (2026-12-08) |
+| Stack, Stack Ratio, Pyramid: largest move over 300-900 | 21.5 / 0.68 / 37.7 mm | 24.2 / 0.68 / 37.6 mm | 28.1 / 0.73 / 61.0 mm (2026-12-08) |
+| Pile of 64 boxes, `sleep: true`: all asleep by | step 90 | step 90 | step 90 (2026-12-08) |
+| Two-link arm propped 0.01 rad from balance: down after | 2.85 s | 1.05 s | 1.05 s |
+| NeDO cantilever at 100:1, tip over 5-6 s (reference 444.4 mm) | 62.1 mm (2026-12-06) | 430.1 mm | 430.1 mm (2026-12-06) |
+
+- So it also covers what `startAtRest: 'rigid'` was made for (joints and elements do not count as support), and it is the
+  candidate for a new default. The default is unchanged here.
+- **Cost: not settled.** On the 110k ring (every brick slow, 4 iterations) a step took 1.06 and 1.09 times the default's,
+  but the default against itself read 0.99 and 1.10 on a machine that busy. Measure it on a quiet one.
+- **Not run:** the GPU settling suites with it on. That comes before any change of default.
+
 ## 2026-12-29 — A fast box curves off its line: friction leans towards the larger part of the slip
 
 Found by running Rapier's friction demo in both engines (STE-3787): a 4 × 2 × 6 m box, μ 1.5, given 50 m/s at 0.3 rad to
