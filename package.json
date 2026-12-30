@@ -81,6 +81,7 @@
   },
   "devDependencies": {
     "@dimforge/rapier3d-compat": "0.21.0",
+    "@dimforge/rapier3d-simd-compat": "0.21.0",
     "@types/node": "^25.0.0",
     "@types/three": "0.187.0",
     "@webgpu/types": "^0.1.74",
