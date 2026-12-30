@@ -26,6 +26,7 @@ import { CollisionStage3D, type CollisionInput } from './collision-stage.ts';
 import { PENALTY_MAX, type Rigid } from '../ref/body.ts';
 import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
 import { Hinge } from '../ref/hinge.ts';
+import { Slider } from '../ref/slider.ts';
 import { Aero } from '../ref/aero.ts';
 import { TetElement } from '../ref/tet.ts';
 import { CosseratRod } from '../ref/rod.ts';
@@ -39,6 +40,7 @@ import {
   C_CLASHING_COLORS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_STEP_HELD, C_TAIL_BODIES, CONTACT_WORDS, FLAG_DEEPEST_BOX_WITNESS, FLAG_FACE_BIAS, FLAG_SPARSE_COLORS, FLAG_MASS_PENALTY, FLAG_MATCH_NEAREST, FLAG_REUSE_CONTACTS, FLAG_REUSE_MANIFOLDS, FLAG_START_AT_REST, J_C0_ANG, J_C0_LIN, J_LAM_ANG, K_LAM, K_PEN, K_RA, K_RB, M_GEO, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPARSE_COLOR_START, STICK_BIT,
   J_AERO_DRAG, J_AERO_ENDS, J_TET_B0, J_TET_B1, J_TET_B2, J_TET_DAMPING, J_TET_E1, J_TET_E2, J_TET_E3, J_TET_ENDS, J_TET_LAMBDA, J_TET_MU, J_TET_ON, J_TET_VOLUME, T_TET, J_ROD_KBT_NEXT, J_ROD_KBT_PREV, J_ROD_KSS, J_ROD_LENGTH, J_ROD_LINKS, J_ROD_ON, J_ROD_Q, J_ROD_REST_NEXT, J_ROD_REST_PREV, T_ROD, J_BEND_C, J_BEND_DAMPING, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, J_BREAK_BEND, J_DIST_C0, J_DIST_DAMPING, J_DIST_LAMBDA, J_DIST_LIMIT, J_DIST_LIMIT_PENALTY, J_DIST_PENALTY, J_DIST_REST, J_DIST_STIFFNESS, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_PULL, J_RA, J_RB, J_REST, J_REST_START, J_YIELD, JOINT_FLOATS, PARAM_WORDS, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_PARTICLE, SHAPE_SAIL, SHAPE_SPHERE, T_AERO, T_BEND, T_DISTANCE, T_JOINT, T_SPRING,
   T_SWING_TWIST, J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER, J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
+  T_SLIDER, J_SLIDER_AXIS, J_SLIDER_LIMIT_LAMBDA, J_SLIDER_LIMIT_PENALTY, J_SLIDER_LOWER, J_SLIDER_MOTOR_PENALTY, J_SLIDER_MOTOR_TARGET, J_SLIDER_POSITION, J_SLIDER_UPPER, J_SLIDER_VELOCITY,
   T_HINGE, J_HINGE_ANGLE, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER, J_HINGE_ANGULAR_VELOCITY,
   IA_PCOLOR,
   TOPOLOGY_ACCESSORS_3D, A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_DEFAULT, BODY_AUX_FLOATS,
@@ -55,6 +57,7 @@ import { clashParallelWGSL } from './wgsl-clash-parallel.ts';
 import { stepStartArmsWGSL } from './wgsl-step-start-arms.ts';
 import { limitSolveWGSL } from './wgsl-strain-limit.ts';
 import { servoSolveWGSL, servoWords } from './wgsl-hinge-servo.ts';
+import { sliderSolveWGSL } from './wgsl-slider.ts';
 import { pullSolveWGSL } from './wgsl-joint-pull.ts';
 import { aeroTopologyWGSL } from './wgsl-aero.ts';
 import { tetTopologyWGSL } from './wgsl-tet.ts';
@@ -360,7 +363,7 @@ export function checkBreakBend(angle: number, what: string): void {
   if (angle !== Infinity && !(angle >= 0 && angle <= Math.PI)) throw new Error(`${what}: breakBend is an angle from 0 to π (rad), not ${angle}`);
 }
 
-/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST, T_BEND, T_AERO), in creation order. */
+/** The reference's forces the joint table holds (T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST, T_SLIDER, T_BEND, T_AERO), in creation order. */
 /** A tet record's words (layout.ts T_TET) other than its ends: acting, D_m⁻¹'s rows, the rest edges, V₀, μ, λ. */
 function writeTetWords(o: Float32Array, inverse: ArrayLike<number>, edges: ArrayLike<number>, volume: number, mu: number, lambda: number, damping: number): void {
   o[J_TET_ON] = 1;
@@ -378,9 +381,9 @@ function writeTetWords(o: Float32Array, inverse: ArrayLike<number>, edges: Array
   o[J_TET_LAMBDA] = lambda;
 }
 
-type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist | QuadraticBending | Aero | TetElement | CosseratRod;
+type TableForce = Joint | Spring | DistanceConstraint | Hinge | SwingTwist | Slider | QuadraticBending | Aero | TetElement | CosseratRod;
 const tableForce = (f: unknown): f is TableForce =>
-  f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist || f instanceof QuadraticBending || f instanceof Aero || f instanceof TetElement || f instanceof CosseratRod;
+  f instanceof Joint || f instanceof Spring || f instanceof DistanceConstraint || f instanceof Hinge || f instanceof SwingTwist || f instanceof Slider || f instanceof QuadraticBending || f instanceof Aero || f instanceof TetElement || f instanceof CosseratRod;
 
 /**
  * A rod record's words (layout.ts T_ROD) other than its ends: orientation, rests, links (slots as floats, -1:
@@ -472,6 +475,57 @@ export interface HingeSpec {
 
 /** A hinge's position motor (STE-3338; ../ref/hinge.ts `motorPosition`, ./wgsl-hinge-servo.ts). */
 export interface HingeServo { targetAngle: number; maxTorque: number; stiffness?: number; damping?: number }
+
+/** A slider's motor for `GpuSolver3D.appendSliders`: a speed (m/s), or a target slide (m; soft with a stiffness in N/m and a damping in N·s/m), with a force cap (N). */
+export type SliderDrive = { speed: number; maxForce: number } | { target: number; maxForce: number; stiffness?: number; damping?: number };
+
+/** A slider for `GpuSolver3D.appendSliders` (T_SLIDER, ./layout.ts; ../ref/slider.ts Slider). */
+export interface SliderSpec {
+  /** The two bodies (indices; a = -1: the world, rA then a world point): rB in b's frame slides on the line through rA in a's. */
+  a: number;
+  b: number;
+  rA: ArrayLike<number>;
+  rB: ArrayLike<number>;
+  /** The axis in a's frame (normalized here); the slide grows as b moves along it. */
+  axis: ArrayLike<number>;
+  /** B's orientation in a's frame (rotB = rotA·rest), a unit quaternion. */
+  rest: ArrayLike<number>;
+  /** Breaks past this angular force (|λ| of the angle lock); with `linear` the across rows' too. Default: never. */
+  fracture?: number;
+  linear?: boolean;
+  /** `fracture` as a torque (N·m), breakTorque / L written (see JointSpec.breakTorque). */
+  breakTorque?: number;
+  /** Limits of the slide (m, lower <= upper); ±Infinity or left out: none on that side. */
+  lower?: number;
+  upper?: number;
+  motor?: SliderDrive;
+}
+
+/** Throws unless `limits` (lower, upper) can be a slider's: each finite or ±Infinity on its side, lower <= upper. */
+export function checkSliderLimits(lower: number, upper: number, what: string): void {
+  if (!(lower === -Infinity || Number.isFinite(lower)) || !(upper === Infinity || Number.isFinite(upper)) || !(lower <= upper)) {
+    throw new Error(`${what}: a slider's limits are distances (m), lower <= upper, not [${lower}, ${upper}]`);
+  }
+}
+
+/** Throws unless `m` is a slider motor this solver takes (naming `what`). */
+export function checkSliderDrive(m: SliderDrive, what: string): void {
+  const aim = 'target' in m ? m.target : m.speed;
+  if (!Number.isFinite(aim) || !(m.maxForce > 0 && Number.isFinite(Math.fround(m.maxForce)))) {
+    throw new Error(`${what}: a slider's motor has a finite ${'target' in m ? 'target (m)' : 'speed (m/s)'} and a finite maxForce above 0 (N), not ${aim} and ${m.maxForce}`);
+  }
+  if (!('target' in m)) return;
+  if (m.stiffness !== undefined && !(m.stiffness > 0 && Number.isFinite(m.stiffness))) throw new Error(`${what}: a slider motor's stiffness is finite and above 0 (N/m; leave it out for a hard one), not ${m.stiffness}`);
+  if (m.damping !== undefined && !(m.damping >= 0 && Number.isFinite(m.damping))) throw new Error(`${what}: a slider motor's damping is finite and at least 0 (N·s/m), not ${m.damping}`);
+  if (m.damping !== undefined && m.damping > 0 && m.stiffness === undefined) throw new Error(`${what}: a slider motor's damping needs a stiffness (a hard one has none)`);
+}
+
+/** A slider motor's four record words (c0Lin; layout.ts T_SLIDER): penalty or -stiffness, target, cap (below 0: a position motor), multiplier or damping. */
+function sliderWords(m: SliderDrive | null): [number, number, number, number] {
+  if (!m) return [0, 0, 0, 0];
+  if (!('target' in m)) return [0, m.speed, m.maxForce, 0];
+  return m.stiffness === undefined ? [0, m.target, -m.maxForce, 0] : [-m.stiffness, m.target, -m.maxForce, m.damping ?? 0];
+}
 
 /** A ball joint with swing-twist limits for `GpuSolver3D.appendSwingTwists` (T_SWING_TWIST, ./layout.ts; ../ref/swing-twist.ts SwingTwist). */
 export interface SwingTwistSpec {
@@ -1437,6 +1491,8 @@ export class GpuSolver3D {
    * solver compiled before hinges.
    */
   private hinge = false;
+  /** Whether the solve module holds the slider rows (T_SLIDER, ./wgsl-slider.ts), as `hinge` (enableSliders). */
+  private slider = false;
   /**
    * Whether the hinge rows take position motors (./wgsl-hinge-servo.ts, STE-3338): from the
    * reference at construction, or since the first one (enableHingeServo). Without one the modules
@@ -2002,6 +2058,7 @@ export class GpuSolver3D {
     if (this.particleCcd && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: particleCcd needs the built-in contact shaders');
     this.distance = options.distanceElements ? 'rigid' : distanceCode(ref);
     this.hinge = ref.forces.some((f) => f instanceof Hinge);
+    this.slider = ref.forces.some((f) => f instanceof Slider);
     this.servo = ref.forces.some((f) => f instanceof Hinge && f.motorPosition && f.motorMaxTorque > 0);
     this.pull = ref.forces.some(pulledJoint);
     if (this.pull && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no pull threshold: use the built-in solve shaders, or no Joint fracturePull');
@@ -2016,6 +2073,7 @@ export class GpuSolver3D {
     this.precision = this.precisionFor(this.bending);
     this.damping = dampingCode(ref, 'GpuSolver3D');
     if (this.damping && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no damping rows: use the built-in solve shaders');
+    if (this.slider && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no slider rows: use the built-in solve shaders, or no Slider');
     if (this.hinge && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders, or no Hinge');
     this.swingTwist = ref.forces.some((f) => f instanceof SwingTwist);
     if (this.swingTwist && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders, or no SwingTwist');
@@ -2285,7 +2343,8 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), ...(this.pull ? { pull: true } : {}), ...(this.servo ? { servo: true } : {}), ...(this.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.sharedFrictionPenalty ? { sharedFrictionPenalty: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.rod ? { rod: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}), ...(this.startAtRestHeldUp ? { restSupport: true } : {}), ...(this.inertialParticleGuess ? { inertialParticles: true } : {}) });
+    const slid = this.slider ? sliderSolveWGSL : (code: string) => code;
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? slid(ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows)), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), ...(this.pull ? { pull: true } : {}), ...(this.servo ? { servo: true } : {}), ...(this.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}), ...(this.slider ? { slider: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.sharedFrictionPenalty ? { sharedFrictionPenalty: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.rod ? { rod: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}), ...(this.startAtRestHeldUp ? { restSupport: true } : {}), ...(this.inertialParticleGuess ? { inertialParticles: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -2717,6 +2776,32 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       o[J_ST_TWIST_UPPER] = finite(f.upper);
       o.set(f.rest, J_REST);
       o.set(f.frame, J_ST_FRAME);
+    } else if (f instanceof Slider) {
+      o.set(f.penaltyAcross.subarray(0, 2), J_PEN_LIN);
+      o[J_SLIDER_LIMIT_PENALTY] = f.penaltyLimit;
+      o[J_PEN_LIN + 3] = f.broken ? 0 : BIG;
+      o.set(f.penaltyAng, J_PEN_ANG);
+      o[J_PEN_ANG + 3] = f.broken ? 0 : BIG;
+      o.set(f.lambdaAcross.subarray(0, 2), J_LAM_LIN);
+      o[J_SLIDER_LIMIT_LAMBDA] = f.lambdaLimit;
+      o[J_LAM_LIN + 3] = f.fractureLinear ? -finite(f.fracture) : finite(f.fracture);
+      o.set(f.lambdaAng, J_LAM_ANG);
+      o[J_LAM_ANG + 3] = f.torqueArm;
+      if (f.motorMaxForce > 0) {
+        const soft = f.motorPosition && f.motorStiffness !== Infinity;
+        const w = sliderWords(f.motorPosition ? { target: f.motorTarget, maxForce: f.motorMaxForce, ...(soft ? { stiffness: f.motorStiffness, damping: f.motorDamping } : {}) } : { speed: f.motorSpeed, maxForce: f.motorMaxForce });
+        // A hard motor carries its penalty and multiplier; a soft one holds its gains there
+        o.set(soft ? w : [f.penaltyMotor, w[1], w[2], f.lambdaMotor], J_SLIDER_MOTOR_PENALTY);
+      }
+      o.set(f.C0Ang, J_C0_ANG);
+      o[J_SLIDER_POSITION] = f.position;
+      o.set(f.rA, J_RA);
+      o[J_SLIDER_LOWER] = finite(f.lower);
+      o.set(f.rB, J_RB);
+      o[J_SLIDER_UPPER] = finite(f.upper);
+      o.set(f.rest, J_REST);
+      o.set(f.axisA, J_SLIDER_AXIS);
+      o[J_SLIDER_VELOCITY] = f.velocity;
     } else if (f instanceof Hinge) {
       o.set(f.penaltyLin, J_PEN_LIN);
       o[J_PEN_LIN + 3] = finite(f.broken ? 0 : f.stiffnessLin);
@@ -2813,7 +2898,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       o[J_RA + 3] = f.rest;
       o.set(f.rB, J_RB);
     }
-    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : f instanceof QuadraticBending ? T_BEND : f instanceof Aero ? T_AERO : f instanceof TetElement ? T_TET : f instanceof CosseratRod ? T_ROD : T_SPRING, a, b, 0], slot * 4);
+    this.info.set([f instanceof Joint ? T_JOINT : f instanceof DistanceConstraint ? T_DISTANCE : f instanceof Hinge ? T_HINGE : f instanceof SwingTwist ? T_SWING_TWIST : f instanceof Slider ? T_SLIDER : f instanceof QuadraticBending ? T_BEND : f instanceof Aero ? T_AERO : f instanceof TetElement ? T_TET : f instanceof CosseratRod ? T_ROD : T_SPRING, a, b, 0], slot * 4);
     this.noteEnds(slot, this.info[slot * 4], o);
     this.device.queue.writeBuffer(this.storage.jointBuffer, slot * JOINT_FLOATS * 4, o);
     this.device.queue.writeBuffer(this.storage.infoBuffer, slot * 16, this.info, slot * 4, 4);
@@ -2905,6 +2990,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   seedFrom(ref: Solver): void {
     // The solve module holds the distance code the construction's reference needed
     if (distanceCode(ref) !== this.distance) throw new Error('seedFrom: distance elements differ from the reference');
+    if (ref.forces.some((f) => f instanceof Slider) && !this.slider) throw new Error('seedFrom: the reference has sliders this solver was not made with');
     if (ref.forces.some((f) => f instanceof Hinge) && !this.hinge) throw new Error('seedFrom: the reference has hinges this solver was not made with');
     if (ref.forces.some((f) => f instanceof Hinge && f.motorPosition && f.motorMaxTorque > 0) && !this.servo) throw new Error('seedFrom: the reference has position motors this solver was not made with');
     if (ref.forces.some(pulledJoint) && !this.pull) throw new Error('seedFrom: the reference has joints with a pull threshold this solver was not made with');
@@ -3560,8 +3646,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const code = this.servo && hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = strainLimit ? limitSolveWGSL(code) : code;
     const all = ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashFallback === 'parallel'), this.ccdInertOpenRows);
+    const rigid = this.slider ? sliderSolveWGSL(all) : all;
     // Mesh contact's dual last (setMeshContact)
-    return this.meshCode ? meshSolveWGSL(all) : all;
+    return this.meshCode ? meshSolveWGSL(rigid) : rigid;
   }
 
   /** The precision variant for GpuSolverOptions.positionPrecision with or without bending elements. */
@@ -4242,6 +4329,90 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no swing-twist rows: use the built-in solve shaders');
     this.solve.recompile(this.builtInSolveCode(this.hinge, true, this.strainLimit), this.hinge, this.nativeSensors, true);
     this.swingTwist = true;
+  }
+
+  /**
+   * Sliders between bodies (T_SLIDER, ./layout.ts) with fresh state, in one upload: each keeps rB on b on the line
+   * through rA on a (-1: the world point rA) along `axis` (a's frame) and b's turn against a, sliding freely but for
+   * its limits and motor. The first one a solver holds switches its solve module to the slider variant (enableSliders).
+   * Every spec is checked before any slot is taken. Returns their slots.
+   */
+  appendSliders(specs: SliderSpec[]): number[] {
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    const rests = specs.map((h) => unitRotation(h.rest, 'appendSliders: rest'));
+    const axes = specs.map((h, k) => {
+      const l = h.axis?.length === 3 ? Math.hypot(h.axis[0], h.axis[1], h.axis[2]) : NaN;
+      if (!(l > 0) || !Number.isFinite(l)) throw new Error(`appendSliders: spec ${k}: axis is three finite numbers, not all zero`);
+      return [h.axis[0] / l, h.axis[1] / l, h.axis[2] / l];
+    });
+    const bodies = this.bodyCount;
+    for (const [k, h] of specs.entries()) {
+      const what = `appendSliders: spec ${k}`;
+      if (!((h.a === -1 || (Number.isInteger(h.a) && h.a >= 0 && h.a < bodies)) && Number.isInteger(h.b) && h.b >= 0 && h.b < bodies && h.a !== h.b)) {
+        throw new Error(`${what}: ${h.a} and ${h.b} are not two bodies in the solver (a may be -1, the world)`);
+      }
+      const limit = h.fracture ?? Infinity;
+      if (!(limit >= 0)) throw new Error(`${what}: fracture is a force of at least 0, not ${limit}`);
+      checkTorqueThresholds(h, what);
+      checkSliderLimits(h.lower ?? -Infinity, h.upper ?? Infinity, what);
+      if (h.motor) checkSliderDrive(h.motor, what);
+    }
+    if (this.fixed && specs.length > this.freeSlots.length + this.storage.jointCapacity - this.jointCount) {
+      throw new StorageCapacityError('joints', this.jointCount - this.freeSlots.length + specs.length, this.storage.jointCapacity);
+    }
+    if (specs.length) this.enableSliders();
+    return this.appendConstraints(specs.length, (k, o) => {
+      const h = specs[k];
+      const { a, b, rA, rB } = h;
+      o[J_PEN_LIN + 3] = BIG;
+      o[J_PEN_ANG + 3] = BIG;
+      const sa = a >= 0 ? this.bodies[a].size : [0, 0, 0];
+      const sb = this.bodies[b].size;
+      o[J_LAM_ANG + 3] = (sa[0] + sb[0]) ** 2 + (sa[1] + sb[1]) ** 2 + (sa[2] + sb[2]) ** 2;
+      const limit = finite(h.breakTorque !== undefined ? perArm(h.breakTorque, o[J_LAM_ANG + 3]) : h.fracture ?? Infinity);
+      o[J_LAM_LIN + 3] = h.linear ? -limit : limit;
+      o.set(sliderWords(h.motor ?? null), J_SLIDER_MOTOR_PENALTY);
+      o.set([rA[0], rA[1], rA[2], finite(h.lower ?? -Infinity)], J_RA);
+      o.set([rB[0], rB[1], rB[2], finite(h.upper ?? Infinity)], J_RB);
+      o.set(rests[k], J_REST);
+      o.set(axes[k], J_SLIDER_AXIS);
+      return [T_SLIDER, a, b];
+    });
+  }
+
+  /**
+   * Compile the slider variant of the solve module (./wgsl-slider.ts; and of the native-sensor one when sensors are on),
+   * once; appendSliders does on its first. A failure leaves the solver as it was. Not with a custom solve module.
+   */
+  enableSliders(): void {
+    if (this.slider) return;
+    if (this.destroyed) throw new Error('Solver is destroyed');
+    if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no slider rows: use the built-in solve shaders');
+    this.slider = this.solve.slider = true;
+    try {
+      this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit), this.hinge, this.nativeSensors, this.swingTwist);
+    } catch (error) {
+      this.slider = this.solve.slider = false;
+      throw error;
+    }
+  }
+
+  /** Whether the solve module holds the slider rows (enableSliders). */
+  get sliderCode(): boolean {
+    return this.slider;
+  }
+
+  /**
+   * @internal A slider's motor from the next step (null: none). `keep`: only the target or speed and the cap change, the
+   * motor keeping its multiplier and penalty (a target that moves every step); otherwise its words start afresh.
+   */
+  setSliderMotor(slot: number, motor: SliderDrive | null, keep = false): void {
+    if (!(Number.isInteger(slot) && slot >= 0 && slot < this.jointCount && this.info[slot * 4] === T_SLIDER)) throw new Error(`setSliderMotor: joint slot ${slot} is not a slider`);
+    if (motor) checkSliderDrive(motor, 'setSliderMotor');
+    this.wakeJointEnds([slot]);
+    const w = sliderWords(motor);
+    if (keep) this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_SLIDER_MOTOR_TARGET) * 4, new Float32Array([w[1], w[2]]));
+    else this.device.queue.writeBuffer(this.storage.jointBuffer, (slot * JOINT_FLOATS + J_SLIDER_MOTOR_PENALTY) * 4, new Float32Array(w));
   }
 
   /** Whether the solve module holds the swing-twist limit rows (enableSwingTwist). */

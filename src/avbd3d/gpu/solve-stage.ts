@@ -27,6 +27,7 @@ import { bodyFrameInertiaWGSL } from './wgsl-body-inertia.ts';
 import { exactSpinWGSL } from './wgsl-exact-spin.ts';
 import { frictionPenaltyResetWGSL } from './wgsl-friction-reset.ts';
 import { sharedFrictionPenaltyWGSL } from './wgsl-shared-friction.ts';
+import { sliderSolveWGSL } from './wgsl-slider.ts';
 import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { type PositionPrecision, positionPrecisionParticlesWGSL, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { type SolveStability, stabilityParticlesWGSL, stabilityWGSL } from './wgsl-stability.ts';
@@ -188,6 +189,8 @@ export interface SolveStageOptions {
   pull?: boolean;
   servo?: boolean;
   ccdInertOpenRows?: boolean;
+  /** Whether `code` holds the slider rows (./wgsl-slider.ts, STE-3339), as `hinge`. Default false. */
+  slider?: boolean;
   /** `code` is the sensor proof's: primalParticles skips the contacts it marks as well. */
   sensorProof?: boolean;
   /** Also compile the primal passes' direct variants (STE-3690 D1). Not with `custom`. */
@@ -337,6 +340,8 @@ export class SolveStage3D {
   private readonly storage: SolveStorage;
   private readonly distance: DistanceCode;
   private hinge: boolean;
+  /** Whether the solve code holds the slider rows (./wgsl-slider.ts, GpuSolver3D.enableSliders), which the native-sensor variant must hold too. */
+  slider: boolean;
   private swingTwist: boolean;
   /** As SolveStageOptions: set by the solver before the recompile that brings them (enablePullThreshold, enableHingeServo). */
   pull: boolean;
@@ -385,6 +390,7 @@ export class SolveStage3D {
     this.pull = options.pull ?? false;
     this.servo = options.servo ?? false;
     this.ccdInertOpenRows = options.ccdInertOpenRows ?? false;
+    this.slider = options.slider ?? false;
     this.particles = options.particles ?? false;
     this.custom = options.custom;
     this.directPrimal = options.directPrimal ?? false;
@@ -559,7 +565,8 @@ export class SolveStage3D {
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo && this.hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    const code = ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashParallel), this.ccdInertOpenRows);
+    const rigid = ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashParallel), this.ccdInertOpenRows);
+    const code = this.slider ? sliderSolveWGSL(rigid) : rigid;
     const module = d.createShaderModule({ code });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });

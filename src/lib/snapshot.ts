@@ -29,8 +29,10 @@ export interface JointSnapshot {
   bent: number;
   hinge: { angle: number; angularVelocity: number; atLimit: boolean; motorTorque: number };
   swingTwist: { swing: number; twist: number; atLimit: boolean };
+  /** A slider's (STE-3339, 2026-12-29; new in version 2's header, no bump: older snapshots hold no slider). */
+  slider?: { position: number; velocity: number; atLimit: boolean; motorForce: number };
   /** Its motor; a position motor (STE-3338, 2026-12-04) is new in version 2's header, no bump: older snapshots hold none. */
-  motor: { type: 'velocity'; speed: number; maxTorque: number } | { type: 'position'; targetAngle: number; maxTorque: number; stiffness?: number; damping?: number } | null;
+  motor: { type: 'velocity'; speed: number; maxTorque: number } | { type: 'position'; targetAngle: number; maxTorque: number; stiffness?: number; damping?: number } | { type: 'velocity'; speed: number; maxForce: number } | { type: 'position'; targetPosition: number; maxForce: number; stiffness?: number; damping?: number } | null;
 }
 
 /** @internal The World's part: what steps, commands since the build, and readbacks change on the host. */

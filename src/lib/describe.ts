@@ -358,6 +358,10 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
       constraintsMade.push({ made: j.made, spec: { type: 'spring', ...ends, stiffness: j.stiffness, rest: j.rest } });
       continue;
     }
+    if (j.type === 'slider') {
+      gap(at, 'is a slider (a scene spec has no slider joint yet)');
+      continue;
+    }
     const torque = Number.isFinite(j.breakTorque) ? { fractureTorque: j.breakTorque } : {};
     if (j.type === 'hinge') {
       const m = j.motor;

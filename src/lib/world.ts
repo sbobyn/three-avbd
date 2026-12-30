@@ -19,13 +19,13 @@ import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, check
 import { BodyMover } from '../avbd3d/gpu/body-mover.ts';
 import { B_ANGVEL, B_INERTIAL_POS, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } from '../avbd3d/gpu/layout.ts';
 import { COLOR_WG } from '../core/gpu-layout.ts';
-import { decodeHinge, decodeJoint, decodeSwingTwist, type HingeState, type JointState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
+import { decodeHinge, decodeJoint, decodeSlider, decodeSwingTwist, type HingeState, type JointState, type SliderState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkDeepContacts, type DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
 import { checkParticleMarginFraction, checkParticlePairMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
 import { chainRest } from '../avbd3d/ref/rod.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkSliderDrive, checkSliderLimits, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec, type SliderDrive } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
 import { Particle, PENALTY_MAX, Rigid } from '../avbd3d/ref/body.ts';
@@ -719,10 +719,13 @@ export interface JointOptions {
    * anchors but turn freely about them (ball and socket). 'hinge': they hold together at the
    * anchors and turn about one axis only (`axisA`), within `limits` if given, driven by `motor` if
    * given (a door, a wheel, an elbow). A hinge needs the built-in solve shaders and the standard
-   * collision backend (SDF collisions refuse it); it neither yields nor bends. A 'ball' joint may
-   * have swing-twist limits (`swingTwist`).
+   * collision backend (SDF collisions refuse it); it neither yields nor bends. 'slider' (STE-3339,
+   * 2026-12-29): b's anchor slides along the line through a's anchor along `axisA` and b does not turn
+   * against a, within `limits` if given, driven by `motor` if given (a lift, a piston, a drawer; with a
+   * soft position motor a suspension strut). It needs what a hinge does. A 'ball' joint may have
+   * swing-twist limits (`swingTwist`).
    */
-  type?: 'fixed' | 'ball' | 'hinge';
+  type?: 'fixed' | 'ball' | 'hinge' | 'slider';
   /**
    * A ball joint's swing-twist limits (STE-3697): a cone the twist axis may swing in and a range it
    * may twist about it, from the rest pose (`rest`, default 'current': as the bodies are when
@@ -731,7 +734,7 @@ export interface JointOptions {
    */
   swingTwist?: SwingTwistLimits;
   /**
-   * A hinge's axis in a's frame (any length but 0). Required for a hinge, refused otherwise.
+   * A hinge's or slider's axis in a's frame (any length but 0). Required for those, refused otherwise.
    */
   axisA?: Vec3;
   /**
@@ -744,7 +747,9 @@ export interface JointOptions {
    * A hinge's angle limits [lower, upper] (rad, from its angle-0 pose, b turning about the axis
    * the right-handed way counted up): each inside (-π, π), lower <= upper (equal: locked), or
    * -Infinity / Infinity for no limit on that side. Hard one-sided stops; `Joint.atLimit` says
-   * when one acts. Outside the range `addJoint` throws.
+   * when one acts. Outside the range `addJoint` throws. A slider's are how far b's anchor may slide from
+   * a's (m, along the axis counted up): any distances, lower <= upper. A hard position motor sent past one holds the
+   * slide at it.
    */
   limits?: [number, number];
   /**
@@ -754,8 +759,10 @@ export interface JointOptions {
    * the hinge angle at `targetAngle` (rad, as `Joint.angle`: unwrapped, it counts turns) with at most
    * `maxTorque`: hard (no stiffness) it aims at the target every step; with `stiffness` (N·m/rad,
    * above 0) and `damping` (N·m·s/rad, at least 0) it is a PD servo, -k(θ - target) - d·θ̇, capped.
+   * A slider's: `{ type: 'velocity', speed, maxForce }` (m/s, N) or `{ type: 'position', targetPosition,
+   * maxForce, stiffness?, damping? }` (m, N, N/m, N·s/m), hard or a spring and damper likewise.
    */
-  motor?: HingeMotor | null;
+  motor?: HingeMotor | SliderMotor | null;
   /**
    * The force that breaks the joint, at least 0: it limits the angular force of its angle lock
    * (the number `Joint.force.angular` says: the torque over its torque arm), as in the paper, or
@@ -892,6 +899,31 @@ export interface HingePositionMotor {
   damping?: number;
 }
 
+/** A slider's motor (JointOptions.motor, STE-3339). */
+export type SliderMotor = SliderVelocityMotor | SliderPositionMotor;
+
+/** A slider's velocity motor. */
+export interface SliderVelocityMotor {
+  type: 'velocity';
+  /** Target rate of the slide (m/s): b relative to a along the axis. */
+  speed: number;
+  /** The most force it gives (N, above 0); stalled, it gives exactly this. */
+  maxForce: number;
+}
+
+/** A slider's position motor: holds the slide at `targetPosition`; with a stiffness, a spring and damper (a suspension strut). */
+export interface SliderPositionMotor {
+  type: 'position';
+  /** The slide it holds (m, as Joint.position). Hard, it is kept inside the joint's limits; a spring may pull past them (a preload). */
+  targetPosition: number;
+  /** The most force it gives (N, above 0). */
+  maxForce: number;
+  /** A spring's stiffness (N/m, above 0). Left out: hard, the target held every step. */
+  stiffness?: number;
+  /** Its damping (N·s/m, at least 0; needs a stiffness). */
+  damping?: number;
+}
+
 export interface SpringOptions {
   /** Where the spring is fixed on each body, in its own frame (m). */
   anchorA?: Vec3;
@@ -980,6 +1012,21 @@ function checkMotor(motor: HingeMotor, what: string): HingeMotor {
   if (motor.type !== 'velocity') throw new Error(`${what}: a motor's type is 'velocity' or 'position', not '${String((motor as { type?: unknown }).type)}'`);
   checkHingeMotor(motor.speed, motor.maxTorque, what);
   return { type: 'velocity', speed: motor.speed, maxTorque: motor.maxTorque };
+}
+
+/** A copy of a slider motor, checked (naming `what`). */
+function checkSliderMotor(motor: SliderMotor, what: string): SliderMotor {
+  if (motor === null || typeof motor !== 'object') throw new Error(`${what}: a slider's motor is { type: 'velocity', speed, maxForce } or { type: 'position', targetPosition, maxForce, stiffness?, damping? }`);
+  if (motor.type !== 'velocity' && motor.type !== 'position') throw new Error(`${what}: a motor's type is 'velocity' or 'position', not '${String((motor as { type?: unknown }).type)}'`);
+  if ('maxTorque' in motor) throw new Error(`${what}: a slider's motor has a maxForce (N), not a maxTorque`);
+  checkSliderDrive(sliderDrive(motor), what);
+  if (motor.type === 'velocity') return { type: 'velocity', speed: motor.speed, maxForce: motor.maxForce };
+  return { type: 'position', targetPosition: motor.targetPosition, maxForce: motor.maxForce, ...(motor.stiffness !== undefined ? { stiffness: motor.stiffness } : {}), ...(motor.damping !== undefined ? { damping: motor.damping } : {}) };
+}
+
+/** A slider's motor as GpuSolver3D's SliderSpec takes it. */
+function sliderDrive(m: SliderMotor): SliderDrive {
+  return m.type === 'position' ? { target: m.targetPosition, maxForce: m.maxForce, ...(m.stiffness !== undefined ? { stiffness: m.stiffness } : {}), ...(m.damping !== undefined ? { damping: m.damping } : {}) } : { speed: m.speed, maxForce: m.maxForce };
 }
 
 /** Throws unless JointOptions' torque thresholds (STE-3338) are at least 0 and not mixed with what they replace. */
@@ -1515,12 +1562,12 @@ interface JointInit {
   spring?: boolean;
   anchorA?: Vec3;
   anchorB?: Vec3;
-  type?: 'fixed' | 'ball' | 'hinge';
-  /** A hinge's axis in a's and b's frames (unit) and its limits. */
+  type?: 'fixed' | 'ball' | 'hinge' | 'slider';
+  /** A hinge's or slider's axis in a's and b's frames (unit) and its limits. */
   axisA?: Vec3;
   axisB?: Vec3;
   limits?: [number, number];
-  motor?: HingeMotor | null;
+  motor?: HingeMotor | SliderMotor | null;
   /** A ball joint's swing-twist limits, normalized, and its joint frame in a's frame. */
   swingTwist?: SwingTwistInfo;
   frame?: Quat;
@@ -1544,13 +1591,13 @@ export class Joint {
   readonly world: World;
   readonly a: Body;
   readonly b: Body;
-  readonly type: 'fixed' | 'ball' | 'spring' | 'hinge';
+  readonly type: 'fixed' | 'ball' | 'spring' | 'hinge' | 'slider';
   readonly anchorA: Vec3;
   readonly anchorB: Vec3;
-  /** A hinge's axis in a's frame and in b's (unit); null for other joints. */
+  /** A hinge's or slider's axis in a's frame and in b's (unit); null for other joints. */
   readonly axisA: Vec3 | null;
   readonly axisB: Vec3 | null;
-  /** A hinge's limits (rad; ±Infinity: none on that side); null for other joints. */
+  /** A hinge's limits (rad) or a slider's (m); ±Infinity: none on that side; null for other joints. */
   readonly limits: readonly [number, number] | null;
   /** A ball joint's swing-twist limits (JointOptions.swingTwist), normalized; null for other joints. */
   readonly swingTwist: SwingTwistInfo | null;
@@ -1593,9 +1640,10 @@ export class Joint {
   private pull = 0;
   private torque = 0;
   private bent = 0;
-  private hingeMotor: HingeMotor | null = null;
+  private drive: HingeMotor | SliderMotor | null = null;
   private readonly hingeState: HingeState = { angle: 0, angularVelocity: 0, atLimit: false, motorTorque: 0 };
   private readonly swingTwistState: SwingTwistState = { swing: 0, twist: 0, atLimit: false };
+  private readonly sliderState: SliderState = { position: 0, velocity: 0, atLimit: false, motorForce: 0 };
 
   /** @internal Made by World.addJoint and addSpring. */
   constructor(world: World, a: Body, b: Body, options: JointInit) {
@@ -1608,8 +1656,8 @@ export class Joint {
     this.anchorB = options.anchorB ?? [0, 0, 0];
     this.axisA = options.axisA ?? null;
     this.axisB = options.axisB ?? null;
-    this.limits = this.type === 'hinge' ? Object.freeze([...(options.limits ?? [-Infinity, Infinity])] as [number, number]) : null;
-    this.hingeMotor = options.motor ? { ...options.motor } : null;
+    this.limits = this.type === 'hinge' || this.type === 'slider' ? Object.freeze([...(options.limits ?? [-Infinity, Infinity])] as [number, number]) : null;
+    this.drive = options.motor ? { ...options.motor } : null;
     this.swingTwist = options.swingTwist ?? null;
     this.frame = options.frame ?? null;
     this.swingAxisGiven = options.swingAxisGiven ?? null;
@@ -1655,8 +1703,8 @@ export class Joint {
   update(state: JointState): void {
     this.pull = state.linear;
     this.torque = state.angular;
-    // A hinge's record holds its axis (a limited ball joint's its frame) where a fixed joint's holds the rest it bends from
-    this.bent = this.type === 'hinge' || this.swingTwist ? 0 : state.bend;
+    // A hinge's or slider's record holds its axis (a limited ball joint's its frame) where a fixed joint's holds the rest it bends from
+    this.bent = this.type === 'hinge' || this.type === 'slider' || this.swingTwist ? 0 : state.bend;
   }
 
   /** @internal A limited ball joint's decoded record of a readback. */
@@ -1700,12 +1748,35 @@ export class Joint {
     return this.hingeState.angularVelocity;
   }
 
+  /** @internal A slider's decoded record of a readback. */
+  updateSlider(state: SliderState): void {
+    Object.assign(this.sliderState, state);
+  }
+
   /**
-   * A hinge's limit, or a ball joint's swing or twist limit, is holding it (it rests on, or is
-   * driven into, a limit), as of the last readback.
+   * A slider's slide (m): how far b's anchor is from a's along the axis, as of the last readback that read
+   * joints (World.read reads them while the world holds a slider). 0 for other joints.
+   */
+  get position(): number {
+    return this.sliderState.position;
+  }
+
+  /** A slider's rate over the last step (m/s), as `position`. 0 for other joints. */
+  get velocity(): number {
+    return this.sliderState.velocity;
+  }
+
+  /** The force a slider's motor gives b along the axis (N; + drives the slide up), as of the last readback. 0 without a motor. */
+  get motorForce(): number {
+    return this.sliderState.motorForce;
+  }
+
+  /**
+   * A hinge's or slider's limit, or a ball joint's swing or twist limit, is holding it (it rests on, or is
+   * driven into, a limit), as of the last readback. A slider's also within 0.1 mm of a bound with no force on it.
    */
   get atLimit(): boolean {
-    return this.hingeState.atLimit || this.swingTwistState.atLimit;
+    return this.hingeState.atLimit || this.swingTwistState.atLimit || this.sliderState.atLimit;
   }
 
   /** The torque a hinge's motor gives b about the axis (N·m; + drives the angle up), as of the last readback. 0 without a motor. */
@@ -1713,24 +1784,29 @@ export class Joint {
     return this.hingeState.motorTorque;
   }
 
-  /** A hinge's motor (null: none). */
+  /** A hinge's motor (null: none, and for other joints; a slider's is `sliderMotor`). */
   get motor(): Readonly<HingeMotor> | null {
-    return this.hingeMotor;
+    return this.type === 'hinge' ? (this.drive as HingeMotor | null) : null;
+  }
+
+  /** A slider's motor (null: none, and for other joints). */
+  get sliderMotor(): Readonly<SliderMotor> | null {
+    return this.type === 'slider' ? (this.drive as SliderMotor | null) : null;
   }
 
   /**
-   * Drive a hinge with a velocity or position motor from the next step (null: switch it off).
+   * Drive a hinge or slider with a velocity or position motor from the next step (null: switch it off).
    * Throws for other joints, a joint no longer held, or a motor it cannot take (see
    * JointOptions.motor). A hard position motor given a new target or cap keeps its held force, so a
    * target set every step is tracked; any other change starts the motor afresh.
    */
-  setMotor(motor: HingeMotor | null): void {
-    if (this.type !== 'hinge') throw new Error('Joint.setMotor: only a hinge has a motor');
+  setMotor(motor: HingeMotor | SliderMotor | null): void {
+    if (this.type !== 'hinge' && this.type !== 'slider') throw new Error('Joint.setMotor: only a hinge or slider has a motor');
     if (this.state !== 'held') throw new Error('Joint.setMotor: the joint is no longer held');
     this.world.assertLive('Joint.setMotor');
-    const copy = motor ? checkMotor(motor, 'Joint.setMotor') : null;
-    const before = this.hingeMotor;
-    this.hingeMotor = copy;
+    const copy = !motor ? null : this.type === 'slider' ? checkSliderMotor(motor as SliderMotor, 'Joint.setMotor') : checkMotor(motor as HingeMotor, 'Joint.setMotor');
+    const before = this.drive;
+    this.drive = copy;
     this.world.retargetMotor(this, before);
   }
 
@@ -1763,8 +1839,8 @@ export class Joint {
     if (this.state === 'removed') throw new Error('three-avbd: a removed joint has no snapshot');
     return {
       state: this.state, pull: this.pull, torque: this.torque, bent: this.bent,
-      hinge: { ...this.hingeState }, swingTwist: { ...this.swingTwistState },
-      motor: this.hingeMotor ? { ...this.hingeMotor } : null,
+      hinge: { ...this.hingeState }, swingTwist: { ...this.swingTwistState }, ...(this.type === 'slider' ? { slider: { ...this.sliderState } } : {}),
+      motor: this.drive ? { ...this.drive } : null,
     };
   }
 
@@ -1776,7 +1852,8 @@ export class Joint {
     this.bent = o.bent;
     Object.assign(this.hingeState, o.hinge);
     Object.assign(this.swingTwistState, o.swingTwist);
-    this.hingeMotor = o.motor ? { ...o.motor } : null;
+    if (o.slider) Object.assign(this.sliderState, o.slider);
+    this.drive = o.motor ? { ...o.motor } : null;
   }
 }
 
@@ -2464,6 +2541,7 @@ export class World {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
     if (this.solver.sleeping) throw new Error('SDF collisions are refused in a World made with sleep (WorldOptions.sleep): sleeping relies on the built-in broadphase and narrowphase');
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
+    if ([...this.joints, ...this.pendingJoints].some((j) => j.type === 'slider')) throw new Error('Remove sliders before enabling SDF collisions: SDF collisions do not support sliders');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.type === 'hinge')) throw new Error('Remove hinges before enabling SDF collisions: SDF collisions do not support hinges');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.swingTwist)) throw new Error('Remove ball joints with swing-twist limits before enabling SDF collisions: SDF collisions do not support them');
     if(this.fixed) throw new Error("SDF collisions need an adaptive-storage World: this one has storage.growth 'fixed'");
@@ -3269,8 +3347,9 @@ export class World {
     checkTorqueOptions(options);
     if (options.swingTwist !== undefined && options.type !== 'ball') throw new Error("addJoint: 'swingTwist' is for ball joints (type: 'ball')");
     if (options.type === 'hinge') return this.addHinge(a, b, options);
+    if (options.type === 'slider') return this.addSlider(a, b, options);
     for (const key of ['axisA', 'axisB', 'limits', 'motor'] as const) {
-      if (options[key] !== undefined) throw new Error(`addJoint: '${key}' is for hinges (type: 'hinge')`);
+      if (options[key] !== undefined) throw new Error(`addJoint: '${key}' is for hinges and sliders (type: 'hinge' or 'slider')`);
     }
     if (options.swingTwist !== undefined) return this.addSwingTwist(a, b, options);
     const { rest, yieldForce, breakBend, swingTwist: _none, ...others } = options;
@@ -3321,7 +3400,7 @@ export class World {
     const [lower, upper] = options.limits ?? [-Infinity, Infinity];
     if (options.limits !== undefined && (!Array.isArray(options.limits) || options.limits.length !== 2)) throw new Error('addJoint: limits is [lower, upper] (rad)');
     checkHingeLimits(lower, upper, 'addJoint');
-    const motor = options.motor ? checkMotor(options.motor, 'addJoint') : null;
+    const motor = options.motor ? checkMotor(options.motor as HingeMotor, 'addJoint') : null;
     // The angle-0 pose: as given, or as the bodies are (as the world knows them: see JointOptions.rest)
     let rest =
       options.rest == null || options.rest === 'current'
@@ -3339,6 +3418,35 @@ export class World {
     const joint = new Joint(this, a, b, {
       type: 'hinge', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull, breakTorque: options.breakTorque,
       restRotation: rest, axisA, axisB, limits: [lower, upper], motor,
+    });
+    this.pendingJoints.push(joint);
+    return joint;
+  }
+
+  /** addJoint for type 'slider': everything checked here, as addHinge. */
+  private addSlider(a: Body, b: Body, options: JointOptions): Joint {
+    if (options.yieldForce !== undefined || options.yieldTorque !== undefined || options.breakBend !== undefined) {
+      throw new Error("addJoint: a slider neither yields nor bends: 'yieldForce', 'yieldTorque' and 'breakBend' are for fixed joints");
+    }
+    if (options.axisB !== undefined) throw new Error("addJoint: a slider's axis is axisA; its bodies keep the turn `rest` (default: as they are)");
+    if (this.sdfState !== 'off' || this.solver.activeCollisionBackend || this.solver.customShaders) {
+      throw new Error('addJoint: sliders need the built-in solve shaders and the standard collision backend (not SDF collisions or custom shaders)');
+    }
+    const breakForce = options.breakForce ?? Infinity;
+    if (!(breakForce >= 0)) throw new Error(`addJoint: breakForce is a force of at least 0, not ${breakForce}`);
+    const axisA = unitVector(options.axisA, "addJoint: a slider's axisA");
+    const [lower, upper] = options.limits ?? [-Infinity, Infinity];
+    if (options.limits !== undefined && (!Array.isArray(options.limits) || options.limits.length !== 2)) throw new Error('addJoint: limits is [lower, upper] (m)');
+    checkSliderLimits(lower, upper, 'addJoint');
+    const motor = options.motor ? checkSliderMotor(options.motor as SliderMotor, 'addJoint') : null;
+    const rest =
+      options.rest == null || options.rest === 'current'
+        ? unitRotation(relativeRotation(a.rotation, b.rotation), "addJoint: the slider's rest (from the bodies' rotations)")
+        : unitRotation(options.rest, 'addJoint: rest');
+    this.checkJointRoom();
+    const joint = new Joint(this, a, b, {
+      type: 'slider', anchorA: options.anchorA, anchorB: options.anchorB, breakForce, breakOnPull: options.breakOnPull, breakTorque: options.breakTorque,
+      restRotation: rest, axisA, axisB: rotate([-rest[0], -rest[1], -rest[2], rest[3]], axisA), limits: [lower, upper], motor,
     });
     this.pendingJoints.push(joint);
     return joint;
@@ -3399,10 +3507,17 @@ export class World {
     return joint;
   }
 
-  /** @internal Joint.setMotor: a placed hinge's motor goes to the solver now; a queued one's with it. `before`: the motor it replaces. */
-  retargetMotor(joint: Joint, before: HingeMotor | null = null): void {
+  /** @internal Joint.setMotor: a placed joint's motor goes to the solver now; a queued one's with it. `before`: the motor it replaces. */
+  retargetMotor(joint: Joint, was: HingeMotor | SliderMotor | null = null): void {
     if (joint.slot < 0 || this.destroyed || this.gpuError) return;
+    if (joint.type === 'slider') {
+      const kind = (x: SliderMotor | null) => (x === null ? 'none' : x.type === 'position' && x.stiffness !== undefined ? 'soft' : x.type);
+      const now = joint.sliderMotor;
+      this.solver.setSliderMotor(joint.slot, now ? sliderDrive(now) : null, now !== null && kind(now) !== 'soft' && kind(now) === kind(was as SliderMotor | null));
+      return;
+    }
     const m = joint.motor;
+    const before = was as HingeMotor | null;
     const hard = (x: HingeMotor | null) => x?.type === 'position' && x.stiffness === undefined;
     if (m?.type === 'position') this.solver.setHingeServo(joint.slot, motorSpec(m) as HingeServo, hard(m) && hard(before));
     else this.solver.setHingeMotor(joint.slot, m?.speed ?? 0, m?.maxTorque ?? 0, before?.type === 'position');
@@ -5688,7 +5803,8 @@ export class World {
         const springs = pending.filter((j) => j.type === 'spring');
         const hinges = pending.filter((j) => j.type === 'hinge');
         const limited = pending.filter((j) => j.swingTwist);
-        const joints = pending.filter((j) => j.type !== 'spring' && j.type !== 'hinge' && !j.swingTwist);
+        const sliders = pending.filter((j) => j.type === 'slider');
+        const joints = pending.filter((j) => j.type !== 'spring' && j.type !== 'hinge' && j.type !== 'slider' && !j.swingTwist);
         const placed = (list: Joint[], slots: number[]) =>
           list.forEach((j, k) => {
             j.slot = slots[k];
@@ -5731,6 +5847,26 @@ export class World {
                 lower: j.limits![0],
                 upper: j.limits![1],
                 motor: j.motor ? motorSpec(j.motor) : undefined,
+              })),
+            ),
+          );
+        }
+        if (sliders.length) {
+          placed(
+            sliders,
+            this.solver.appendSliders(
+              sliders.map((j) => ({
+                a: j.a.index,
+                b: j.b.index,
+                rA: j.anchorA,
+                rB: j.anchorB,
+                axis: j.axisA!,
+                rest: j.restRotation!,
+                ...torqueSpec(j),
+                linear: j.breakOnPull,
+                lower: j.limits![0],
+                upper: j.limits![1],
+                motor: j.sliderMotor ? sliderDrive(j.sliderMotor) : undefined,
               })),
             ),
           );
@@ -5983,7 +6119,7 @@ export class World {
     this.readingWrites = writes;
     const step = this.readingStep = this.steps;
     // Joints whose state changes by itself (they break, they bend), or that were asked for
-    const watched = this.jointsWanted || [...this.joints].some((j) => j.breakable || j.yieldForce < Infinity || j.yieldTorque < Infinity || j.type === 'hinge' || j.swingTwist);
+    const watched = this.jointsWanted || [...this.joints].some((j) => j.breakable || j.yieldForce < Infinity || j.yieldTorque < Infinity || j.type === 'hinge' || j.type === 'slider' || j.swingTwist);
     this.jointsWanted = false;
     // The joints this readback holds the records of: those placed by now
     const placed = this.placements;
@@ -6027,6 +6163,7 @@ export class World {
         const state: JointState = { linear: 0, angular: 0, broken: false, rest: [0, 0, 0, 1], bend: 0 };
         const hinge: HingeState = { angle: 0, angularVelocity: 0, atLimit: false, motorTorque: 0 };
         const limits: SwingTwistState = { swing: 0, twist: 0, atLimit: false };
+        const slide: SliderState = { position: 0, velocity: 0, atLimit: false, motorForce: 0 };
         // Of the joints still in the world: one removed meanwhile is gone, and one placed after the
         // readback began may hold the slot of a joint that was removed: not its record to judge by
         for (const j of this.joints) {
@@ -6034,6 +6171,7 @@ export class World {
           decodeJoint(joints, j.slot, state);
           j.update(state);
           if (j.type === 'hinge') j.updateHinge(decodeHinge(joints, j.slot, hinge));
+          else if (j.type === 'slider') j.updateSlider(decodeSlider(joints, j.slot, slide));
           else if (j.swingTwist) j.updateSwingTwist(decodeSwingTwist(joints, j.slot, limits));
           if (state.broken && j.breakable) broken.push(j);
         }

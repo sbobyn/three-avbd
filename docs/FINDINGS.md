@@ -10,6 +10,29 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-29 — A slider's rows: how stiff they start decides how well they hold
+
+Adding the slider joint (STE-3339). AVBD ramps a row's stiffness while it is violated, and warm starts it; a floor under
+that ramp decides the first steps. CPU reference, 10 iterations, dt 1/60, demo defaults. The GPU matches it (positions
+within 2 µm over two seeded steps).
+
+| Floor | 64 kg box, 10 g sideways, 0.5 m off its rail | Two free bodies 8:1 in mass, spinning, 3 s |
+|---|---|---|
+| none (`PENALTY_MIN`) | sagged 49 mm on a level rail under 1 g | — |
+| the **heavier** end's mass / dt² | holds | +73 % energy, +20 % momentum |
+| the **lighter** end's mass / dt², angle lock at its moment about its own centre | 23 mm, 2.4° | momentum kept, -2 % energy |
+| the same, angle lock at the moment **about B's anchor** (shipped) | **0.47 mm, 0.03°** | momentum kept, -2 % energy |
+
+- A row much stiffer than the lighter body does not converge in 10 iterations, and what is left over is not equal and
+  opposite. That is where the momentum came from. The GPU hinges' `massPenalty` floor takes the heavier end; whether a
+  light wheel on a heavy car shows it is not measured yet.
+- **A motor and a stop must not pull apart.** A 50 kg lift sent 0.4 m past its limit by a hard position motor of 20 kN
+  went 6.5 mm past it: two hard rows on one axis meet halfway until the motor reaches its cap. The target is now kept
+  inside the limits, and it stops there exactly. Making the limit row 10 times stiffer instead lost 12 % of a free
+  pair's momentum. A velocity motor still pushes with all it has: 0.03 mm past at 2 kN, 10 mm at 20 kN.
+- Through `World` (its own joint settings, 10 iterations): 0.37 mm under 10 g, half a metre off the rail.
+- Found on the way: a World with a sensor in it lost its hinge position motors and pull thresholds (fixed in #512).
+
 ## 2026-12-29 — Touching boxes hang in the air: slow is not the same as resting
 
 Found while comparing with Rapier (STE-4395). `startAtRest` starts every body slower than 0.1 m/s from where it was. A
