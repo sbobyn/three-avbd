@@ -173,7 +173,9 @@ These fixture assets are not included in the npm library bundle.
 
 ## Rapier comparison harness
 
-The comparison page bundles @dimforge/rapier3d-compat 0.21.0, by Dimforge.
+The comparison page bundles @dimforge/rapier3d-compat 0.21.0, by Dimforge. The Rapier demo page
+(examples/rapier-demos.html) bundles its SIMD build, @dimforge/rapier3d-simd-compat 0.21.0; its scenes are
+written from the sizes and counts of Rapier's own examples, with no code copied.
 https://github.com/dimforge/rapier — Apache-2.0. The library runtime does not depend on Rapier.
 
 ```

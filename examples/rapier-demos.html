@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rapier's demos, side by side · three-avbd</title>
+    <meta name="description" content="Rapier's own physics demos running in Rapier and in three-avbd at the same time, with step times and a size slider." />
+    <link rel="stylesheet" href="./rapier-demos.css" />
+  </head>
+  <body>
+    <nav id="list" aria-label="Demos">
+      <h1>Rapier's demos,<br />side by side</h1>
+      <select id="pick" aria-label="Demo"></select>
+      <div id="demos"></div>
+      <details><summary>Not here yet</summary><ul id="waiting"></ul></details>
+      <p><a href="./index.html">Demo gallery</a></p>
+    </nav>
+    <main>
+      <section class="view" aria-label="Rapier">
+        <header><h2>Rapier</h2><p>WebAssembly, on the CPU</p>
+          <p class="time"><b id="rapier-ms">–</b><span id="rapier-pace"></span></p></header>
+        <div class="stage"><canvas id="rapier"></canvas></div>
+      </section>
+      <section class="view" aria-label="three-avbd">
+        <header><h2>three-avbd</h2><p>WebGPU, on the graphics card</p>
+          <p class="time"><b id="avbd-ms">–</b><span id="avbd-pace"></span></p></header>
+        <div class="stage"><canvas id="avbd"></canvas></div>
+      </section>
+      <footer>
+        <button id="play" type="button">Pause</button>
+        <button id="again" type="button">Restart</button>
+        <label id="size-row">Size <input id="size" type="range" min="0" step="1" /></label>
+        <output id="count" for="size"></output>
+        <label class="check"><input id="sleep" type="checkbox" /> Let still bodies sleep</label>
+        <p id="note"></p>
+      </footer>
+    </main>
+    <p id="status" role="status"></p>
+    <script type="module" src="./rapier-demos.ts"></script>
+  </body>
+</html>

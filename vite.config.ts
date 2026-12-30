@@ -39,6 +39,7 @@ export default defineConfig({
         comparisonSide: 'compare-side.html',
         results: 'results.html',
         examples: 'examples/index.html',
+        exampleRapierDemos: 'examples/rapier-demos.html',
         exampleBasic: 'examples/basic.html',
         interlockingRapier: 'examples/interlocking-rapier.html',
         interlockingAvbd: 'examples/interlocking-avbd.html',
