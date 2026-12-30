@@ -45,6 +45,7 @@ import { SPLIT_DUAL_WGSL } from './wgsl-split-iterations.ts';
 import { movingSupportWGSL } from './wgsl-moving-support.ts';
 import { inertialParticleGuessWGSL } from './wgsl-particle-guess.ts';
 import { restStartRigidWGSL } from './wgsl-rest-start.ts';
+import type { RestitutionStage } from './restitution.ts';
 import { restSupportWGSL } from './wgsl-rest-support.ts';
 import { meshParticlesWGSL } from './wgsl-mesh-contact.ts';
 
@@ -306,6 +307,7 @@ export class SolveStage3D {
   readonly primalPasses: PrimalPass[];
   private primalSparse: GPUComputePipeline | null = null;
   private dual: GPUComputePipeline;
+  restitution?: RestitutionStage;
   private updateVelocities: GPUComputePipeline;
   /** The module text `dual` came from (null: a custom solve module); the split duals are made from it. */
   private dualCode: string | null;
@@ -675,6 +677,7 @@ export class SolveStage3D {
   /** The solve groups over the storage's current buffers: `contacts[i]` and `manifolds[i]` are parity i's. */
   bind(contacts: [GPUBuffer, GPUBuffer], manifolds: [GPUBuffer, GPUBuffer]): void {
     const s = this.storage;
+    this.restitution?.bind(s, contacts, manifolds);
     this.groups = [0, 1].map((i) =>
       this.device.createBindGroup({
         layout: this.solveLayout,
@@ -861,8 +864,15 @@ export class SolveStage3D {
         }
       }
     }
+    const impacts = this.restitution?.active ? this.restitution : null;
+    if (impacts) {
+      impacts.encode(pass, s.parity, s.bodyCount, true);
+      pass.setBindGroup(0, solveGroup);
+      this.setPass(pass, 0);
+    }
     pass.setPipeline(this.updateVelocities);
     pass.dispatchWorkgroups(groups(s.bodyCount));
+    impacts?.encode(pass, s.parity, s.bodyCount, false);
   }
 
   /**
@@ -906,6 +916,7 @@ export class SolveStage3D {
 
   /** Forget what a failed or destroyed solver must not reuse: the lazily made world-anchor pipeline. */
   release(): void {
+    this.restitution?.destroy();
     this.prePasses.find((p) => p.label === 'prepareWorldAnchors')!.pipeline = null;
   }
 }

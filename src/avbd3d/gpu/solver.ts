@@ -21,6 +21,8 @@ import { planBlocks, type BlockPlan } from './block-plan.ts';
 import { type GpuCounters, PHASES, type StepProfile } from '../../core/gpu-layout.ts';
 import { makeTopologyWGSL, PARTICLE_BUCKET_WGSL } from '../../core/wgsl-topology.ts';
 import { TopologyStage } from '../../core/topology-stage.ts';
+import { RestitutionStage } from './restitution.ts';
+import { checkRestitutionCombine, type RestitutionCombine } from '../ref/restitution.ts';
 import { SolveStage3D, type SolveInput } from './solve-stage.ts';
 import { CollisionStage3D, type CollisionInput } from './collision-stage.ts';
 import { PENALTY_MAX, type Rigid } from '../ref/body.ts';
@@ -1546,6 +1548,7 @@ export class GpuSolver3D {
   readonly stickByForce: boolean;
   /** GpuSolverOptions.frictionCombine. */
   readonly frictionCombine: FrictionCombine;
+  readonly restitutionCombine: RestitutionCombine;
   /** GpuSolverOptions.stickSlipLimit. */
   readonly stickSlipLimit: number | undefined;
   /** GpuSolverOptions.startAtRestMovingSupport. */
@@ -1977,6 +1980,7 @@ export class GpuSolver3D {
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new Error('GpuSolver3D: releaseSlidingAnchors must be boolean');
     if (options.releaseSlidingAnchors && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: releaseSlidingAnchors needs the built-in contact shaders');
     this.releaseSlidingAnchors = options.releaseSlidingAnchors ?? false;
+    this.restitutionCombine = checkRestitutionCombine(ref.restitutionCombine, 'GpuSolver3D');
     this.frictionCombine = options.frictionCombine === undefined ? 'geometric' : checkFrictionCombine(options.frictionCombine, 'GpuSolver3D');
     if (this.frictionCombine !== 'geometric' && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: frictionCombine needs the built-in contact shaders');
     if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new Error('GpuSolver3D: stickByForce must be boolean');
@@ -2332,6 +2336,7 @@ ${particleArgs}    ` }),
 
   /** Pack reference bodies into GPU records and upload them in one write, starting at `first`. */
   private writeBodies(first: number, bodies: Rigid[], resetContacts = true): void {
+    this.checkRestitution(bodies);
     if (this.nativeSensors) for (const b of bodies) this.assertNativeShape(this.nativeShape(b));
     // Before anything changes: a capsule needs the capsule narrowphase (compiled once, or refused)
     if (bodies.some(isCapsule)) this.useCapsules();
@@ -2358,6 +2363,11 @@ ${particleArgs}    ` }),
       // A new record: its slot's sleep state goes (waking the island it slept in); a new fixed body probes
       this.sleepRequest(first + k, R_RESET | R_KEEP_MASS | R_PROBE | this.forbidden(first + k));
     });
+    if (!this.solve.restitution && bodies.some(b => b.restitution > 0)) {
+      this.solve.restitution = new RestitutionStage(this.device, this.bodyCapacity, this.restitutionCombine);
+      this.solve.restitution.bind(this.storage, this.storage.contactBuffers, this.storage.manifoldBuffers);
+    }
+    this.solve.restitution?.write(first, Float32Array.from(bodies, b => b.restitution));
     this.device.queue.writeBuffer(this.bodyBuffer, first * BODY_FLOATS * 4, f, 0, bodies.length * BODY_FLOATS);
   }
 
@@ -2510,7 +2520,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   /** Throws (naming `what`) before anything changes if `bodies` holds a particle: rigid body slots hold rigid bodies. */
+  private checkRestitution(bodies: readonly Rigid[]): void {
+    for (const b of bodies) {
+      if (!Number.isFinite(b.restitution) || b.restitution < 0 || b.restitution > 1) throw new RangeError('GpuSolver3D: restitution must be in [0, 1]');
+      if (b.restitution && (this.fixed || this.customShaders || this.collisionBackend)) throw new Error('GpuSolver3D: restitution needs adaptive storage and built-in shaders and collision');
+    }
+  }
+
   private assertRigid(bodies: readonly Rigid[], what: string): void {
+    this.checkRestitution(bodies);
     if (bodies.some((b) => b.particle)) throw new Error(`${what}: a Particle is not a rigid body; particles go in the particle region (maxParticles)`);
   }
 
@@ -5201,6 +5219,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   setCollisionBackend(backend: GpuCollisionBackend3D | null): void {
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (backend === this.collisionBackend) return;
+    if (backend && this.solve.restitution?.active) throw new Error('GpuSolver3D: restitution needs built-in collision');
     if (backend && this.bodies.some((b) => b?.capsule)) throw new Error('GpuSolver3D: capsules collide only through the built-in narrowphase; remove them before installing a collision backend');
     if (backend && this.bodies.some((b) => b?.geometry)) throw new Error('GpuSolver3D: static meshes collide only through the built-in geometry path; remove them before installing a collision backend');
     if (backend && this.meshContact) throw new Error('GpuSolver3D: mesh contact (setMeshContact) needs the built-in collision; no backend');

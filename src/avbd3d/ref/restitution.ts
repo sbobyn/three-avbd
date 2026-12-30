@@ -6,6 +6,11 @@ import { addScaled3, clamp, cross, dot, rotate, scale3, vec3, type V3 } from './
 import type { Solver } from './solver.ts';
 
 export type RestitutionCombine = Exclude<FrictionCombine, 'geometric'>;
+export function checkRestitutionCombine(value: unknown, what: string): RestitutionCombine {
+  if (value === 'average' || value === 'min' || value === 'max' || value === 'multiply') return value;
+  throw new TypeError(`${what}: restitutionCombine must be 'average', 'min', 'multiply' or 'max'`);
+}
+
 export const IMPACT_SPEED = 1; // m/s
 export const IMPACT_ROUNDS = 8;
 
