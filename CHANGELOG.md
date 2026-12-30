@@ -310,6 +310,8 @@ Examples included in the source repository
 
 ### Fixed
 
+- **Boxes and hulls beside a mesh wall** (STE-4416). A box dropped down the side of a mesh wall could be pushed into the
+  floor by the wall's underside and then pop out, in 8 of 72 drops. It now lands and stays.
 - **Position motors, pull thresholds and `ccdInertOpenRows` in a World with sensors.** Making any body a sensor
   compiles a second set of solve kernels, which left all three out: a hinge held by a position motor let go of its load
   (an arm set to 0.4 rad hung at -1.1), and a joint with both `breakTorque` and a pull `breakForce` no longer broke on

@@ -111,13 +111,15 @@ test('the heightfield columns modules, pinned', () => {
       //   '8ff3c4a3c1960857ccf082f1ef2e28245c4352535d22e26ea358995ca4cbfc00'
       // (the two CCD ones retaken before, the same day, when main's CCD text changed, STE-3746 step 1, from
       // '5169b131bb83853cf8fd8a0c687b88c7a35cd76b628f1fae9ab444c50a2c06ad' and 'ce61f9587abfd152d053189adb601e7f59d4287a8a5740188ef2d7528f58e964')
+      // The box and hull ones retaken 2026-12-30: a mesh face the centre is beside does not push (STE-4416); were, in
+      // order: cebd5760, a04d95c1, ff45b32a, 66d70a6d, b727bf1c, 48ae8ec6
       [[true, true], false, 'a51ad8f8ac8bc2c67a5dd74df9fb6a2fbca1bffb3a63971c287566cc22233408'],
-      [[false, true, true, false], false, 'cebd5760a8c5cf541fa81351d95d7e9cfa8658a6ca93619fb0671927cb8b4e20'],
-      [[false, true, true, false], true, 'a04d95c1a4d9ff92189834c632e2af2647936b71e4578d09d8f04984ab202646'],
-      [[true, true, true, true], false, 'ff45b32a16c12dc64bf469a0d4e22a5629343ff907ee428aedf839032a7d0889'],
-      [[false, true, false, false, true, true, false], false, '66d70a6d74f86354d1c3aa77d4509d50561529c193f1b92367c524e0309e6379'],
-      [[true, true, true, true, true, true, true], false, 'b727bf1cea4d4b84dd07da2deeccf49e8ba3ff0e8ccd5bfded288ef8e9b392ee'],
-      [[true, true, true, true, true, true, true], true, '48ae8ec685db782fccbdf2200cfda0d8c3281b4b03319352f5d38ff83be1a48a'],
+      [[false, true, true, false], false, '93e009ff0f736efaf3bd12d5aae741e20056de6837c1bfc446e6685b43e53b58'],
+      [[false, true, true, false], true, 'ab800d105801eb094a9367a95608e7a95869345da1df2598511ac610b40dfdf5'],
+      [[true, true, true, true], false, 'cd0b637c9a5ff9207125528a8255434d51844d9a36c1a05101883d21bcc9bc9c'],
+      [[false, true, false, false, true, true, false], false, '6ebdd792693a94b954ba70ae5770001f907e144cfc0809a4ff8fa491481719e3'],
+      [[true, true, true, true, true, true, true], false, 'f8fde428d019574c857ddd2a266cd0d04687937245bb8694f65770d766016580'],
+      [[true, true, true, true, true, true, true], true, '8f52b13daffc53a4c58cb3f89e686e0b9310b0d14d9bf79ffbb465d6d655bc5c'],
   ];
   for (const [choices, ccd, pin] of PINS) {
     const base = makeGeometryContactsWGSL(...choices);

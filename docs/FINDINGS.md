@@ -10,6 +10,31 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-30 — A box beside a mesh wall is pushed into the floor by the wall's underside (STE-4416)
+
+Found while judging a rest-start option: a cube dropped down the side of a closed mesh wall that stands on a box floor
+sometimes sank and then popped out. M4 Max, Dawn/Metal, `main` at `b7366622`, World defaults with `ccd: { minSpeed: 2 }`,
+dt 1/60. The wall is 2 cm thick, the cube 10 cm.
+
+- **The cause.** The underside is level with the floor, so it is behind the centre of anything beside the wall. A triangle
+  accepts a centre up to 5 cm behind it (half the cube), which is what brings a body back that went through a surface. The
+  cube's own side would be the way out, 4 mm deep, but once the cube tilts by half a degree that axis points a little
+  through the underside's back and is refused. What is left is the underside's own normal, 9 cm deep: straight down.
+- **One triangle cannot tell.** Half of the underside's triangles touch the outer edge at a corner only, and the edge
+  between them and the centre is an inner one. Deciding per triangle left 4 of 72 drops bad.
+- **The remedy.** Over the whole pair, a face is left out when the centre is behind it, past an outer edge of it, and under
+  none of its triangles. The next face holds the body. A body that did go through a face is under it, so it still comes
+  back out through the front.
+
+| 72 drops (box and hull; 0, 3 and 10 mm inside the wall; 0.6 to 1.7 m) | Before | After |
+|---|---|---|
+| Sank over 12 mm into the floor (10 mm is the overlap at rest) | 8, to 30 mm | 0 |
+| Popped out faster than 0.5 m/s | 7, to 2.4 m/s | 0 |
+
+- Cost: a pair with no such face walks once, as before; one with such a face walks its triangles twice. Not timed.
+- Not covered: heightfields, which have their own rule (solid below), and capsules and spheres, whose rule already takes the
+  nearest point of an outer edge. Neither was tested here.
+
 ## 2026-12-29 — Rigid restitution after AVBD (STE-3329)
 
 M4 Max only, f64 reference and Dawn/Metal, 10 iterations. [Method and limits](RESTITUTION_DESIGN.md#17-3d-velocity-pass--2026-12-29).
