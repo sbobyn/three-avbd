@@ -7,6 +7,7 @@ import { bodySystem, type Force, type Rigid } from './body.ts';
 import { isCompound } from './compound.ts';
 import type { FrictionCombine } from './friction-combine.ts';
 import { compoundManifolds, Manifold } from './manifold.ts';
+import { resolveImpacts, type RestitutionCombine } from './restitution.ts';
 import { SleepState, type SleepCounters, type SleepParams } from './sleep.ts';
 import {
   addScaled3,
@@ -232,6 +233,7 @@ export class Solver implements SolverParams {
    * combine rule".
    */
   frictionCombine: FrictionCombine = 'geometric';
+  restitutionCombine: RestitutionCombine = 'average';
   /**
    * Stick by force (STE-3767, 2026-12-05), not in the demo: false (the default) runs the ported code, which sets a
    * contact's stick bit only while its force is inside the cone and its tangential error |C_t| is under STICK_THRESH
@@ -515,6 +517,9 @@ export class Solver implements SolverParams {
       if (this.rodOrientation) this.rodOrientation(this);
     }
 
+    // Preserve incoming angular velocity only for the optional impact pass.
+    const incoming = bodies.some(b => b.restitution > 0) ? bodies.map(b => b.velocityAng.slice()) : null;
+
     // Velocities (BDF1) after the final iteration
     for (const body of bodies) {
       if (body.sleeping) continue;
@@ -527,6 +532,7 @@ export class Solver implements SolverParams {
       }
     }
 
+    if (incoming) resolveImpacts(this, incoming);
     if (sleep) sleep.end(this, this.sleep!);
   }
 }
