@@ -24,6 +24,7 @@ export interface StaticMeshOptions {
   position?: Vec3;
   rotation?: Quat;
   friction?: number;
+  restitution?: number;
   group?: number;
   collidesWith?: number;
   reportContacts?: boolean;
