@@ -3243,7 +3243,8 @@ wanted that crosses none of their planes; walkable ground corrects it straight u
 
 **Limits.** It lives in the snapshot, a step or more behind the GPU, so on a floor moving at 2 m/s it is drawn about 3 cm behind
 at 60 Hz. Cloth, particles and ropes meet its capsule but cannot hold it up: a snapshot has only bodies. SDF collisions have no
-snapshots. It climbs a step in one go: smooth the height you draw it at. Not yet: crouching, ladders, swimming, conveyor
+snapshots. It climbs a step in one go: smooth the height you draw it at. A crate too heavy to push still gives 1 to 5 cm before
+its friction holds, as it does under any force (STE-4407). Not yet: crouching, ladders, swimming, conveyor
 surfaces, and one character seeing another before its World has read the other's capsule.
 
 ### Friction combine rule (opt-in) — 2026-12-10, STE-3288
