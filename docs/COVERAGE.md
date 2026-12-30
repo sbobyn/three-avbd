@@ -74,7 +74,7 @@ How it was checked:
 | Restitution and combine rules ([colliders][r-col-rest]) | **partial** | World option `frictionCombine`, `src/lib/world.ts`, `src/avbd3d/gpu/wgsl-friction-combine.ts`, `src/avbd3d/ref/friction-combine.ts`; `tests-gpu/friction-combine.gpu.test.ts`, `tests/friction-combine-variant.test.ts`, `tests/friction-combine-ref.test.ts` | Friction: opt-in since STE-3288 (2026-12-10), one rule per World (geometric mean by default; min, max, average, multiply), not per pair as in Rapier. No restitution: contacts are inelastic. Known issue STE-3744: impacts rebound about 3 % with no restitution |
 | Damping ([rigid bodies][r-rb-damp]) | **yes** | Body option `damping`, `Body.setDamping`, `src/lib/world.ts`; `tests-gpu/damping.gpu.test.ts` | Standard and SDF built-in integrators |
 | Gravity scale ([rigid bodies][r-rb-grav]) | **yes** | Body option `gravityScale`, `Body.setGravityScale`, `src/lib/world.ts`; `tests-gpu/gravity-scale.gpu.test.ts` | |
-| Kinematic character controller ([controllers][r-cc]) | **no** | — | |
+| Kinematic character controller ([controllers][r-cc]) | **yes** | `CharacterController`, `src/lib/character.ts`; `tests/walking-character.test.ts`, `tests-gpu/walking-character.gpu.test.ts` | Since 2026-12-29. Slopes, steps, snapping to the ground, sliding, moving and turning floors, pushing and weight on loose bodies. A capsule only; works from a query snapshot, so a step or more behind the GPU |
 | Vehicle and PID controllers ([controllers][r-cc]) | **no** | — (a car from sliders and hinges: `examples/car-scene.ts`) | Rapier: `createVehicleController`, `createPidController` in `dist/pipeline/world.d.ts` |
 | Debug render ([debug render][r-debug]) | **yes** | `DebugColliders`, `src/lib/debug-colliders.ts`; `tests/debug-colliders.test.ts` (vertices per shape, a body moved, added and removed, dispose) | Since 2026-12-10 (STE-3288). A `THREE.LineSegments` you add to the scene, not vertex and colour arrays: every shape, one colour, posed from the last readback (no readback of its own), so it lags by what the reads lag; Rapier's is the current state. Not checked in a browser |
 
@@ -122,15 +122,15 @@ here.
 
 | Status | Rows |
 |---|---|
-| yes | 13 |
+| yes | 14 |
 | partial | 22 |
 | opt-in | 3 |
-| no | 14 |
+| no | 13 |
 | **total** | **52** |
 
 Without the extra rows (round and other shapes, generic and multibody joints, axis locks, restitution,
 damping, gravity scale, vehicle and PID controllers, debug render, and the soft-body table), 35 rows:
-7 yes, 17 partial, 2 opt-in, 9 no.
+8 yes, 17 partial, 2 opt-in, 8 no.
 
 ## 2. What three-avbd has that Rapier 0.21 does not, or does differently
 
@@ -238,8 +238,7 @@ revertable PR, and `src/avbd2d/ref/` and the 3D reference stay faithful (new beh
    (narrowphase, geometry path, compounds, mesh contact, SDF bridge, release-sliding-anchors) and three reference
    ones (manifold, self-contact, SDF), all rewritten by the rule; the default compiles main's modules unchanged.
 
-Not cheap, for the record: rope and generic joints, motors on ball joints, a character
-controller, restitution (an experiment exists, `tests/restitution-experiment.test.ts`), axis locks,
+Not cheap, for the record: rope and generic joints, motors on ball joints, restitution (an experiment exists, `tests/restitution-experiment.test.ts`), axis locks,
 contact force events, solver groups and filter hooks, synchronous queries on the current state, a
 snapshot that rebuilds a World by itself, cross-device determinism, and soft-body tearing.
 

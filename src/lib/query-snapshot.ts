@@ -12,7 +12,7 @@ import { KERNELS, KERNEL_INDEX } from '../queries/snapshot/kernels.ts';
 import type { CookedMesh } from '../queries/mesh-cook.ts';
 import type { StaticMeshInfo } from './static-mesh.ts';
 import { BOX, BodySupport, CAPSULE, QuerySupport, SPHERE, rotationMatrix } from '../queries/snapshot/support.ts';
-import type { Body, Vec3 } from './world.ts';
+import type { Body, Quat, Vec3 } from './world.ts';
 
 /** A sphere query shape. */
 export interface QuerySphere { type: 'sphere'; radius: number }
@@ -92,6 +92,15 @@ export interface SnapshotClosestHit extends SnapshotBodyRef {
   /** Outside: from the nearest surface point to the query point. Inside: the nearest surface's outward normal. */
   readonly normal: Vec3;
   readonly inside: boolean;
+}
+/** One near surface of `QuerySnapshot.contacts`. */
+export interface SnapshotContact extends SnapshotBodyRef {
+  /** The gap between the shape and the surface: negative when they overlap. */
+  readonly distance: number;
+  /** The surface's point nearest the shape. */
+  readonly point: Vec3;
+  /** From the surface to the shape (a mesh triangle's front normal, or a solid's nearest way out, once the shape's core is inside). */
+  readonly normal: Vec3;
 }
 /** A list query's results: `complete` is false when more matched than fit (which are kept is unspecified for overlaps; the nearest for rays). */
 export interface SnapshotList<T> {
@@ -173,6 +182,9 @@ export class QuerySnapshot {
    * entries of one body adjacent; every other body is one entry.
    */
   private handles: Body[];
+  /** The bodies and their poses as captured (a compound's own, not its parts'), and where each is, made by the first `poseOf`. */
+  private captured: { handles: readonly Body[]; pose: ArrayLike<number> };
+  private at: Map<Body, number> | null = null;
   private data: SnapshotData;
   private ids: Int32Array;
   private groups: Int32Array;
@@ -232,6 +244,7 @@ export class QuerySnapshot {
     this.maxAge = maxAge;
     this.source = init.source;
     this.handles = entries.handles;
+    this.captured = { handles: init.handles, pose: init.pose };
     this.partOf = entries.partOf;
     this.owner = entries.owner;
     this.seen = new Int32Array(n);
@@ -354,6 +367,8 @@ export class QuerySnapshot {
     if (this.gone) return;
     this.gone = true;
     this.handles = [];
+    this.captured = { handles: [], pose: [] };
+    this.at = null;
     this.data = { count: 0, kinds: new Uint8Array(0), pose: new Float64Array(0), params: new Float64Array(0), radius: new Float64Array(0), hulls: [], meshes: [] };
     this.ids = new Int32Array(0);
     this.groups = new Int32Array(0);
@@ -622,6 +637,93 @@ export class QuerySnapshot {
     const hits: SnapshotOverlapHit[] = [];
     for (let k = 0; k < kept; k++) hits.push(this.ref(found[k]));
     return Object.freeze({ hits: Object.freeze(hits), complete });
+  }
+
+  /**
+   * Every surface within `margin` of a sphere or capsule, nearest first: one contact per solid (a compound's part), one
+   * per triangle of a mesh or heightfield (front sides only, unless it is `doubleSided`). What a character controller,
+   * a probe or a sticky hand needs: where the surfaces are, which way they face and how far off or how deep.
+   */
+  contacts(shape: SweepShape, pose: QueryPose, margin: number, options: ListQueryOptions = NO_OPTIONS): SnapshotList<SnapshotContact> {
+    this.ready();
+    if (!shape || (shape.type !== 'sphere' && shape.type !== 'capsule')) throw new RangeError("QuerySnapshot.contacts: a 'sphere' or 'capsule' shape");
+    if (typeof margin !== 'number' || !Number.isFinite(margin) || margin < 0) throw new RangeError('QuerySnapshot.contacts: margin is finite and 0 or more');
+    const { qs, gjk, bs, box, bvh, stackNode, concaveOut: out } = this;
+    this.placeShape(shape, pose);
+    this.prepareFilter(options);
+    const limit = this.limit(options.maxResults);
+    qs.bounds(box);
+    for (let k = 0; k < 3; k++) {
+      box[k] -= margin;
+      box[3 + k] += margin;
+    }
+    const hits: SnapshotContact[] = [];
+    const add = (i: number, distance: number, px: number, py: number, pz: number, nx: number, ny: number, nz: number, part: number): void => {
+      const hit: SnapshotContact = {
+        body: this.handles[i], bodyId: this.ids[i], step: this.step, distance,
+        point: Object.freeze([px, py, pz]) as Vec3,
+        normal: Object.freeze([nx, ny, nz]) as Vec3,
+      };
+      hits.push(Object.freeze(part >= 0 ? { ...hit, subshape: part } : this.withPart(i, hit)));
+    };
+    if (!bvh.nodes) return EMPTY_LIST;
+    let top = 0;
+    stackNode[top++] = 0;
+    while (top) {
+      const node = stackNode[--top];
+      if (!this.nodeTouches(node, box)) continue;
+      if (bvh.left[node] >= 0) {
+        stackNode[top++] = bvh.right[node];
+        stackNode[top++] = bvh.left[node];
+        continue;
+      }
+      const first = bvh.first[node];
+      for (let s = first; s < first + bvh.count[node]; s++) {
+        const i = bvh.order[s];
+        if (!this.bodyTouches(i, box) || !this.passes(i)) continue;
+        const { concave } = KERNELS[this.data.kinds[i]];
+        if (concave) {
+          concave.contacts(this.data, i, bs.set(i), qs, margin, out, () => add(i, out[6], out[0], out[1], out[2], out[3], out[4], out[5], out[7]));
+          continue;
+        }
+        const radius = this.data.radius[i];
+        gjk.between(qs, bs.set(i));
+        if (!gjk.intersect) {
+          const gap = gjk.distance - qs.radius - radius;
+          const { normal: n, pointB: b } = gjk;
+          if (gap <= margin) add(i, gap, b[0] + n[0] * radius, b[1] + n[1] * radius, b[2] + n[2] * radius, n[0], n[1], n[2], -1);
+          continue;
+        }
+        // The core is inside: out by the way nearest the point of the core that is nearest the body's middle
+        const { r, p } = bs;
+        const ax = qs.r[1], ay = qs.r[4], az = qs.r[7];
+        const h = qs.type === CAPSULE ? qs.hy : 0;
+        const t = Math.max(-h, Math.min(h, ax * (p[0] - qs.c[0]) + ay * (p[1] - qs.c[1]) + az * (p[2] - qs.c[2])));
+        const x = qs.c[0] + ax * t, y = qs.c[1] + ay * t, z = qs.c[2] + az * t;
+        const { localPoint: local, normalScratch: n } = this;
+        local[0] = r[0] * (x - p[0]) + r[3] * (y - p[1]) + r[6] * (z - p[2]);
+        local[1] = r[1] * (x - p[0]) + r[4] * (y - p[1]) + r[7] * (z - p[2]);
+        local[2] = r[2] * (x - p[0]) + r[5] * (y - p[1]) + r[8] * (z - p[2]);
+        KERNELS[this.data.kinds[i]].exitNormal(this.data, i, local, n);
+        const [nx, ny, nz] = this.worldNormal(n[0], n[1], n[2]);
+        // At least this deep: the core touches the solid
+        add(i, -qs.radius - radius, x, y, z, nx, ny, nz, -1);
+      }
+    }
+    if (!hits.length) return EMPTY_LIST;
+    hits.sort((a, b) => a.distance - b.distance || a.bodyId - b.bodyId || (a.subshape ?? 0) - (b.subshape ?? 0));
+    const complete = hits.length <= limit;
+    if (!complete) hits.length = limit;
+    return Object.freeze({ hits: Object.freeze(hits), complete });
+  }
+
+  /** Where a body was at the snapshot's step (position, then rotation x, y, z, w), or null when it is not in the snapshot. */
+  poseOf(body: Body): { readonly position: Vec3; readonly rotation: Quat } | null {
+    this.ready();
+    const { handles, pose } = this.captured;
+    this.at ??= new Map(handles.map((b, k) => [b, 7 * k]));
+    const o = this.at.get(body);
+    return o === undefined ? null : { position: [pose[o], pose[o + 1], pose[o + 2]], rotation: [pose[o + 3], pose[o + 4], pose[o + 5], pose[o + 6]] };
   }
 
   // --- Sweeps -----------------------------------------------------------------------------------

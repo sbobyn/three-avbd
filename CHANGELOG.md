@@ -46,6 +46,12 @@ motorized cloth pickup. Serial URDF dynamics are an example-level adapter.
   driven wheels) and walls whose mortar breaks. No vehicle controller is added to the library: the car is about 80 lines
   of `examples/car-scene.ts`.
 
+- **Walking character** (STE-3787): `CharacterController` walks, jumps, climbs steps, keeps to slopes and stairs, slides along
+  walls, rides moving and turning floors, pushes what is loose and weighs on what it stands on. Give it a query snapshot
+  each step. [API](docs/API.md#walking-character--2026-12-29-ste-3787).
+- `QuerySnapshot.contacts` (every surface near a sphere or capsule, with its gap and direction), `QuerySnapshot.poseOf` and
+  `Body.mass`.
+
 ### Changed (defaults)
 
 - **GPU dispatch** (#461, #462, #465, STE-3690). `World` now defaults to direct primal and dual
