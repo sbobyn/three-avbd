@@ -72,7 +72,8 @@ Rapier 0.21's soft bodies, which this table does not list.
 | Plastic joints | none | **has**: `yieldForce` bends and keeps the bend, `breakBend` tears | 0.4 |
 | Joint force readout | has | has: `world.readJoints()` → `joint.force` | 0.4 |
 | Revolute (hinge) with limits and motors | has | has: `addJoint(a, b, { type: 'hinge', axisA, axisB, limits, motor })`, velocity and position motors; `swingTwist` limits on ball joints (0.4.0-rc.1, STE-3336, STE-3338, STE-3697). Known issue STE-3745: a hinge limit can jump past its angle when a ragdoll presses it | 0.4 |
-| Prismatic, rope, generic | has | missing | later |
+| Prismatic (slider) with limits and motors | has | has since 2026-12-29: `addJoint(a, b, { type: 'slider', axisA, limits, motor })`, velocity and position motors, spring and damper (STE-3339) | 0.5 |
+| Rope, generic | has | missing | later |
 | Multibody (reduced coordinates) | has | missing | never |
 
 ### Queries, events, integration
@@ -606,7 +607,7 @@ works on observations one or two frames old.
   sleeping, far cheaper at rest (section 3, 2026-12-08);
 - you need accurate joint chains at low iteration counts, stiff mass ratios in stacks, or close
   analytic motion (section 3);
-- you need a character controller, vehicles, sliders (prismatic), rope joints, or mature CCD for
+- you need a character controller, vehicles, rope joints, or mature CCD for
   every shape (three-avbd's CCD is opt-in and partial);
 - game logic needs synchronous queries and this frame's poses;
 - you need cross-machine determinism or bouncy materials;
@@ -758,7 +759,7 @@ CPU or use `three-avbd/queries` overlaps against static meshes.
 pool example) never grows buffers through readbacks, which is what broke repeatability in the
 solver measurements; a [bounded public-World probe](WORLD_DETERMINISM.md) matched final body fields for17bodies/60steps in two pacing modes on M4 Max. Broader/hidden-state replay remains unverified.
 
-**No real workaround yet:** restitution, prismatic and rope joints, cross-machine determinism,
+**No real workaround yet:** restitution, rope joints, cross-machine determinism,
 character controllers, running without WebGPU. (Triangle-mesh levels, sensors and snapshots, listed
 here before 0.4.0-rc.1, now ship natively: section 2.)
 
@@ -768,7 +769,7 @@ Current native-support tracking is in [the staged roadmap](FEATURE_PARITY_ROADMA
 from the earlier list: sensors, capsules, a hinge joint with limits and motors, snapshot queries
 against bodies, sleeping, compound colliders, static triangle-mesh and heightfield collision,
 snapshots, and the quality-matched performance rerun (section 3). Remaining proposals include
-spring damping, restitution, prismatic and rope joints, sphere contact anchoring and the settling
+spring damping, restitution, rope joints, sphere contact anchoring and the settling
 fixes the GPU runs point to, and a small debug-lines helper; later, a character controller. The
 live side-by-side page (`/compare-side.html`) already ships in the repo. The settling
 investigation and its hypotheses are tracked in

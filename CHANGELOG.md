@@ -35,6 +35,14 @@ The experimental groom path also includes seeded interpolated ribbons,
 GPU mesh deformation and a Blender export panel. The physics lab adds
 motorized cloth pickup. Serial URDF dynamics are an example-level adapter.
 
+### Added since #510
+
+- **Slider (prismatic) joints** (STE-3339): `addJoint(a, b, { type: 'slider', axisA, limits, motor })`. B slides along
+  one axis of A and does not turn. Limits in metres; a velocity motor, a hard position motor, or a spring and damper
+  (`stiffness`, `damping`: a suspension strut), each capped by `maxForce`. `Joint.position`, `velocity`, `motorForce` and
+  `atLimit` read it back; `breakForce`, snapshots and sensors work with it. Not with SDF collisions, and a scene spec
+  cannot hold one yet. [Measurements](docs/FINDINGS.md).
+
 ### Changed (defaults)
 
 - **GPU dispatch** (#461, #462, #465, STE-3690). `World` now defaults to direct primal and dual

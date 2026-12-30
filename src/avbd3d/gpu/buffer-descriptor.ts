@@ -13,6 +13,8 @@ import {
   SDF_ROLLING_BIT, STICK_BIT,
   J_HINGE_ANGLE, J_HINGE_ANGULAR_VELOCITY, J_HINGE_AXIS, J_HINGE_LIMIT_LAMBDA, J_HINGE_LIMIT_PENALTY, J_HINGE_LOWER, J_HINGE_MOTOR_LAMBDA,
   J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_HINGE_UPPER,
+  J_SLIDER_AXIS, J_SLIDER_LIMIT_LAMBDA, J_SLIDER_LIMIT_PENALTY, J_SLIDER_LOWER, J_SLIDER_MOTOR_LAMBDA, J_SLIDER_MOTOR_MAX_FORCE, J_SLIDER_MOTOR_PENALTY,
+  J_SLIDER_MOTOR_TARGET, J_SLIDER_POSITION, J_SLIDER_UPPER, J_SLIDER_VELOCITY,
   J_ST_FRAME, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_SWING_PENALTY, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_TWIST, J_ST_TWIST_LAMBDA, J_ST_TWIST_LOWER,
   J_ST_TWIST_PENALTY, J_ST_TWIST_UPPER,
   A_ANGULAR_DAMPING, A_GRAVITY_SCALE, A_LINEAR_DAMPING, BODY_AUX_FLOATS, BODY_FLOATS,
@@ -129,7 +131,19 @@ export const SWING_TWIST_RECORD = record(JOINT_FLOATS, {
   c0Lin: f32(J_C0_LIN, 3), swingY: f32(J_ST_SWING_Y, 1), swingZ: f32(J_ST_SWING_Z, 1), swing: f32(J_ST_SWING, 1), twist: f32(J_ST_TWIST, 1),
   rA: f32(J_RA, 3), twistLower: f32(J_ST_TWIST_LOWER, 1), rB: f32(J_RB, 3), twistUpper: f32(J_ST_TWIST_UPPER, 1), rest: f32(J_REST), frame: f32(J_ST_FRAME),
 });
-/** Per joint slot: type (T_NONE, T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST), bodyA (-1: the world), bodyB, world-anchor metadata. */
+/**
+ * A slider's view of its joint record (type T_SLIDER, layout.ts, STE-3339): the angle lock's fields and torque arm as
+ * JOINT_RECORD has them, the across rows and the limit in the linear lanes, the motor in c0Lin's.
+ */
+export const SLIDER_RECORD = record(JOINT_FLOATS, {
+  acrossPenalty: f32(J_PEN_LIN, 2), limitPenalty: f32(J_SLIDER_LIMIT_PENALTY, 1), acrossStiffness: f32(J_PEN_LIN + 3, 1), penAng: f32(J_PEN_ANG),
+  acrossLambda: f32(J_LAM_LIN, 2), limitLambda: f32(J_SLIDER_LIMIT_LAMBDA, 1), fracture: f32(J_LAM_LIN + 3, 1), lamAng: f32(J_LAM_ANG, 3), torqueArm: f32(J_LAM_ANG + 3, 1),
+  motorPenalty: f32(J_SLIDER_MOTOR_PENALTY, 1), motorTarget: f32(J_SLIDER_MOTOR_TARGET, 1), motorMaxForce: f32(J_SLIDER_MOTOR_MAX_FORCE, 1), motorLambda: f32(J_SLIDER_MOTOR_LAMBDA, 1),
+  c0Ang: f32(J_C0_ANG, 3), position: f32(J_SLIDER_POSITION, 1), rA: f32(J_RA, 3), lower: f32(J_SLIDER_LOWER, 1), rB: f32(J_RB, 3), upper: f32(J_SLIDER_UPPER, 1),
+  rest: f32(J_REST), axis: f32(J_SLIDER_AXIS, 3), velocity: f32(J_SLIDER_VELOCITY, 1),
+});
+
+/** Per joint slot: type (T_NONE, T_JOINT, T_SPRING, T_DISTANCE, T_HINGE, T_SWING_TWIST, T_SLIDER), bodyA (-1: the world), bodyB, world-anchor metadata. */
 export const JOINT_INFO_RECORD = record(4, { type: i32(0), bodyA: i32(1), bodyB: i32(2), metadata: i32(3) });
 /** Contact pairs (struct Manifold): ids = bodyA, bodyB (A > B), first contact, count (low 4 bits) | step << 4; geo = normal B to A, friction. */
 export const MANIFOLD_RECORD = record(MANIFOLD_WORDS, { ids: u32(M_IDS, 4), geo: f32(M_GEO) });

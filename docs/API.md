@@ -118,6 +118,8 @@ flowchart TD
   HingeVariant --> Solve
   Commands --> SwingTwistVariant[Swing-twist solve variant, compiled at the first limited ball joint]
   SwingTwistVariant --> Solve
+  Commands --> SliderVariant[Slider solve variant, compiled at the first slider]
+  SliderVariant --> Solve
   AnchorPrep --> Solve
   Solver --> Collision[Built-in broadphase and narrowphase]
   Mesh[Input triangle mesh or analytic shape] --> Bake[CPU SDF bake / optional worker]
@@ -446,7 +448,12 @@ flowchart TD
   reference holding one compiles it at construction, otherwise the first `appendHinges` or
   `setHingeServo` that brings one recompiles what `appendHinges` does (`enableHingeServo`). A solver
   whose hinges have none compiles byte-identical modules, and the servo adds no buffer, binding or
-  stride (the motor's four record words; [Position motors](#position-motors-servo-on-hinges-ste-3338-current-source-2026-12-04)). Since STE-3697 (2026-12-03) an opt-in `joints` tuning compiles every
+  stride (the motor's four record words; [Position motors](#position-motors-servo-on-hinges-ste-3338-current-source-2026-12-04)).
+  Since STE-3339 (2026-12-29, `main` at `da786a9f` plus the `ste-3339-slider` branch) sliders are `T_SLIDER` records in the
+  same table: [`wgsl-slider.ts`](../src/avbd3d/gpu/wgsl-slider.ts) adds their functions and one branch each in
+  `warmStartJoints`, `addJoint` and `dual` to whichever solve module the solver has, the native-sensor one included
+  (`enableSliders`, on the first `appendSliders` or a reference holding a [`Slider`](../src/avbd3d/ref/slider.ts)). A
+  solver without one compiles byte-identical modules, and it adds no buffer, binding or stride ([Sliders](#sliders-ste-3339-2026-12-29)). Since STE-3697 (2026-12-03) an opt-in `joints` tuning compiles every
   solve module the solver makes (the hinge variant and the native-sensor ones too) through
   [`wgsl-joint-tuning.ts`](../src/avbd3d/gpu/wgsl-joint-tuning.ts), a text rewrite of named joint
   lines; without it the modules are byte-identical ([Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)).
@@ -1519,6 +1526,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-shared-friction.ts` | Shared friction penalty (STE-3787, 2026-12-29): the opt-in rewrite of `dualManifold`'s two tangential ramp lines with `sharedFrictionPenalty` (both rows ramp by β times the length of the slip), applied to every solve module after the friction reset or cap; no CPU reference counterpart; validated by `tests/shared-friction-variant.test.ts` and `tests-gpu/shared-friction.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
 | `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). Added 2026-12-06: `stickSlipLimitWGSL`, the opt-in `stickSlipLimit` beside it (the bit is also cleared when the anchors are that far apart along the plane; one line of the dual; `tests/stick-slip-limit.test.ts`, `tests-gpu/stick-slip-limit.gpu.test.ts`). |
+| `src/avbd3d/ref/slider.ts`, `src/avbd3d/gpu/wgsl-slider.ts` | Sliders (STE-3339, 2026-12-29): the reference `Slider` (opt-in: the oracle's forces are untouched) and the GPU rows it validates (`tests-gpu/slider.gpu.test.ts`); through `World` in `tests-gpu/world-slider.gpu.test.ts`, host side in `tests/world-slider.test.ts` |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
 | `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
@@ -1690,6 +1698,9 @@ preparation API also include the reference utilities they depend on.
   `{ a, b, rA, rB, axis, rest, fracture?, linear?, lower?, upper?, motor? }`) and
   `setHingeMotor(slot, speed, maxTorque)` write them. Version 2 already allowed joint types a
   version 1 reader does not know, so `BUFFER_DESCRIPTOR_VERSION` stays 2.
+  **Sliders (2026-12-29, STE-3339; additive, version stays 2):** type `T_SLIDER` (10), read as `SLIDER_RECORD`: the same
+  40 floats, whose lanes `layout.ts` lists. `decodeSlider(joints, slot)` reads `{ position, velocity, atLimit, motorForce }`;
+  `GpuSolver3D.appendSliders(specs)` (`SliderSpec`) and `setSliderMotor(slot, motor, keep)` write them.
   **Position motors (2026-12-04, STE-3338; additive, version stays 2):** a negative
   `J_HINGE_MOTOR_MAX_TORQUE` is a position motor, its cap the magnitude (positive: the velocity
   motor, as before); `J_HINGE_MOTOR_SPEED` then holds the target angle (rad, unwrapped as
@@ -4273,6 +4284,28 @@ Do not pair a raw-buffer consumer with a different library artifact without comp
   the arm, not the leaf it carries, and the error left after it is the α bias (about
   0.11 λ/k at the defaults), not a slow ramp; see [Joint tuning](#joint-tuning-opt-in--2026-12-03-ste-3697)
   and FINDINGS for the measurements and the opt-in remedies.
+
+#### Sliders (STE-3339, 2026-12-29)
+
+Source: `main` at `da786a9f` plus the `ste-3339-slider` branch. Measured on the CPU reference and on Dawn, M4 Max.
+
+```ts
+// A lift between two stops, driven to 2 m with at most 5 kN
+const lift = world.addJoint(post, platform, { type: 'slider', axisA: [0, 1, 0], limits: [0, 3], motor: { type: 'position', targetPosition: 2, maxForce: 5000 } });
+// A suspension strut: a spring and damper along the axis
+world.addJoint(chassis, hub, { type: 'slider', axisA: [0, 1, 0], anchorA: [0.8, -0.2, 1.2], limits: [-0.1, 0.1], motor: { type: 'position', targetPosition: 0, stiffness: 35000, damping: 3500, maxForce: 1e5 } });
+lift.setMotor({ type: 'velocity', speed: 0.5, maxForce: 5000 });
+await world.read(); lift.position; lift.velocity; lift.motorForce; lift.atLimit;
+```
+
+- B's anchor stays on the line through A's anchor along `axisA` (A's frame), and B keeps the orientation it was added
+  with. `position` is 0 where the anchors meet. `axisB` is refused: the pose the bodies are added in says it.
+- `limits` are in metres, hard and one-sided. A hard position motor's target is kept inside them; a spring's is not (a
+  preload). A velocity motor pushes against a stop with all of `maxForce`: at 40 times the load's weight it goes 10 mm past.
+- `breakForce` breaks it on its angle lock's force, `breakOnPull` on the pull across its axis too; it does not yield or bend.
+- Rows and floors: `src/avbd3d/ref/slider.ts`. The lever arm on A runs to B's anchor, so a strut pushes the chassis at the
+  wheel. Measurements: [FINDINGS](FINDINGS.md), 2026-12-29.
+- Not with SDF collisions, a custom solve module, or (yet) a scene spec: `World.describe` names it as a gap.
 
 #### Position motors (servo) on hinges (STE-3338, current source, 2026-12-04)
 

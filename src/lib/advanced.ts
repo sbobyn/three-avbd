@@ -13,9 +13,11 @@ export { sphere, hull } from '../avbd3d/shapes.ts';
 export { sail } from '../avbd3d/shapes.ts';
 // Hull shapes for `hull` bodies (convexHull is also on the main entry)
 export { convexHull, hullFromTriangles, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
-export type { GpuStepOptions, GpuParams3D, GpuSolverOptions, GpuCounters3D, GpuContact, GpuIslands3D, JointSpec, HingeSpec, SwingTwistSpec } from '../avbd3d/gpu/solver.ts';
+export type { GpuStepOptions, GpuParams3D, GpuSolverOptions, GpuCounters3D, GpuContact, GpuIslands3D, JointSpec, HingeSpec, SwingTwistSpec, SliderSpec, SliderDrive } from '../avbd3d/gpu/solver.ts';
 // The reference hinge (STE-3336) a GpuSolver3D is built from, as Joint is (not in the demo)
 export { Hinge } from '../avbd3d/ref/hinge.ts';
+// The reference slider (STE-3339), as Hinge
+export { Slider } from '../avbd3d/ref/slider.ts';
 // The reference swing-twist limited ball joint (STE-3697) and its joint frame helper, as Hinge
 export { SwingTwist, swingTwistFrame } from '../avbd3d/ref/swing-twist.ts';
 // What GpuSolver3D.linkTarget drives, and where in the target's frame
@@ -27,6 +29,8 @@ export { decodeJoint, type JointState } from '../avbd3d/gpu/joints.ts';
 export { decodeHinge, type HingeState } from '../avbd3d/gpu/joints.ts';
 // A swing-twist joint's record read back: its swing, twist and whether a limit holds it
 export { decodeSwingTwist, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
+// A slider's record read back: its slide, rate, whether a limit holds it and its motor's force
+export { decodeSlider, type SliderState } from '../avbd3d/gpu/joints.ts';
 export {
   BODY_FLOATS, BODY_DIRTY, BODY_DISABLED, BODY_COLD, LIFECYCLE_ABI_VERSION,
   B_POS,
@@ -68,6 +72,9 @@ export {
   // The hinge's fields in the same 40-float record (layout.ts T_HINGE; HINGE_RECORD below)
   T_HINGE, J_HINGE_LIMIT_PENALTY, J_HINGE_LIMIT_LAMBDA, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED,
   J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_ANGLE, J_HINGE_LOWER, J_HINGE_UPPER, J_HINGE_AXIS, J_HINGE_ANGULAR_VELOCITY,
+  // A slider's fields in the same record (layout.ts T_SLIDER; SLIDER_RECORD below)
+  T_SLIDER, J_SLIDER_LIMIT_PENALTY, J_SLIDER_LIMIT_LAMBDA, J_SLIDER_MOTOR_PENALTY, J_SLIDER_MOTOR_TARGET, J_SLIDER_MOTOR_MAX_FORCE, J_SLIDER_MOTOR_LAMBDA,
+  J_SLIDER_POSITION, J_SLIDER_LOWER, J_SLIDER_UPPER, J_SLIDER_AXIS, J_SLIDER_VELOCITY,
   // A swing-twist limited ball joint's fields in the same record (layout.ts T_SWING_TWIST; SWING_TWIST_RECORD below)
   T_SWING_TWIST, J_ST_SWING_PENALTY, J_ST_TWIST_PENALTY, J_ST_SWING_LAMBDA, J_ST_TWIST_LAMBDA, J_ST_SWING_Y, J_ST_SWING_Z, J_ST_SWING, J_ST_TWIST,
   J_ST_TWIST_LOWER, J_ST_TWIST_UPPER, J_ST_FRAME,
@@ -93,7 +100,7 @@ export { STANDARD_CONTACT_METADATA_VERSION, STANDARD_CONTACT_FEATURE_MASK, STAND
 // replaced. Added beside the names above (none of which change), versioned by BUFFER_DESCRIPTOR_VERSION.
 export {
   BUFFER_DESCRIPTOR_VERSION, SOLVER_BUFFERS_3D, bufferLabels, PARAMS_FLAG_BITS_3D, CONTACT_KEY_BITS_3D,
-  BODY_RECORD, JOINT_RECORD, DISTANCE_RECORD, HINGE_RECORD, SWING_TWIST_RECORD, JOINT_INFO_RECORD, CONTACT_RECORD, MANIFOLD_RECORD, COUNTER_RECORD, FILTER_RECORD,
+  BODY_RECORD, JOINT_RECORD, DISTANCE_RECORD, HINGE_RECORD, SWING_TWIST_RECORD, SLIDER_RECORD, JOINT_INFO_RECORD, CONTACT_RECORD, MANIFOLD_RECORD, COUNTER_RECORD, FILTER_RECORD,
   TARGET_RECORD, TARGET_LINK_RECORD,
   type BufferSpec, type BufferCapacities3D, type BufferUsageKind, type BufferAccess, type SolverStage, type RecordLayout, type RecordField,
   type SolverBuffers3D, type PingPong, type BitField, type SolverBufferName3D,

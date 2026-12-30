@@ -3,9 +3,10 @@
 // users ask of it: how hard the joint is working, whether it has broken, how it has bent.
 
 import { qangle } from '../ref/math.ts';
+import { AT_LIMIT } from '../ref/slider.ts';
 import {
   J_HINGE_ANGLE, J_HINGE_ANGULAR_VELOCITY, J_HINGE_LIMIT_LAMBDA, J_HINGE_MOTOR_LAMBDA, J_HINGE_MOTOR_MAX_TORQUE, J_HINGE_MOTOR_PENALTY, J_HINGE_MOTOR_SPEED, J_LAM_ANG, J_LAM_LIN, J_PEN_ANG, J_PEN_LIN, J_REST,
-  J_REST_START, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_TWIST, J_ST_TWIST_LAMBDA, JOINT_FLOATS,
+  J_REST_START, J_SLIDER_LIMIT_LAMBDA, J_SLIDER_LOWER, J_SLIDER_UPPER, J_SLIDER_MOTOR_LAMBDA, J_SLIDER_MOTOR_MAX_FORCE, J_SLIDER_MOTOR_PENALTY, J_SLIDER_MOTOR_TARGET, J_SLIDER_POSITION, J_SLIDER_VELOCITY, J_ST_SWING, J_ST_SWING_LAMBDA, J_ST_TWIST, J_ST_TWIST_LAMBDA, JOINT_FLOATS,
 } from './layout.ts';
 
 /** A joint as of a readback (the last iteration of the last step). */
@@ -100,5 +101,33 @@ export function decodeSwingTwist(joints: ArrayLike<number>, slot: number, into?:
   state.swing = joints[o + J_ST_SWING];
   state.twist = joints[o + J_ST_TWIST];
   state.atLimit = joints[o + J_ST_SWING_LAMBDA] !== 0 || joints[o + J_ST_TWIST_LAMBDA] !== 0;
+  return state;
+}
+
+/** A slider (T_SLIDER) as of a readback: its free axis's state (layout.ts T_SLIDER says where each lives). */
+export interface SliderState {
+  /** The slide (m): b's anchor from a's along the axis, at the last iteration. */
+  position: number;
+  /** Its rate over the last step (m/s). */
+  velocity: number;
+  /** It is at a limit: the limit row carries force, or the slide is within 0.1 mm of a bound (../ref/slider.ts AT_LIMIT). */
+  atLimit: boolean;
+  /** The motor's force on b along the axis (N; + drives the slide up); 0 without a motor. */
+  motorForce: number;
+}
+
+/** Slot `slot` of a `readJoints()` result, a slider's, as a SliderState (written into `into`, if given). */
+export function decodeSlider(joints: ArrayLike<number>, slot: number, into?: SliderState): SliderState {
+  const o = slot * JOINT_FLOATS;
+  const state = into ?? { position: 0, velocity: 0, atLimit: false, motorForce: 0 };
+  state.position = joints[o + J_SLIDER_POSITION];
+  state.velocity = joints[o + J_SLIDER_VELOCITY];
+  state.atLimit = joints[o + J_SLIDER_LIMIT_LAMBDA] !== 0 || state.position <= joints[o + J_SLIDER_LOWER] + AT_LIMIT || state.position >= joints[o + J_SLIDER_UPPER] - AT_LIMIT;
+  const cap = Math.abs(joints[o + J_SLIDER_MOTOR_MAX_FORCE]);
+  const k = -joints[o + J_SLIDER_MOTOR_PENALTY];
+  const held = joints[o + J_SLIDER_MOTOR_LAMBDA];
+  // A soft position motor holds its gains in the penalty and multiplier words: its force at the slide and rate read, capped
+  const force = k > 0 ? -k * (state.position - joints[o + J_SLIDER_MOTOR_TARGET]) - held * state.velocity : -held;
+  state.motorForce = cap === 0 ? 0 : Math.min(cap, Math.max(-cap, force));
   return state;
 }

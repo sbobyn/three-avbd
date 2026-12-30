@@ -42,13 +42,13 @@ How it was checked:
 |---|---|---|---|
 | Fixed ([joints][r-j-fixed]) | **yes** | `World.addJoint` (`type: 'fixed'`, the default), `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("a ball joint lets a box swing down on its pivot; a fixed joint holds it out") | Also breakable and plastic (section 2) |
 | Revolute ([joints][r-j-rev]) | **yes** | `addJoint(a, b, { type: 'hinge', axisA })`, `src/lib/world.ts`, `src/avbd3d/ref/hinge.ts`; `tests-gpu/world-hinge.gpu.test.ts` | Standard collision backend and built-in shaders only (SDF collisions refuse it) |
-| Prismatic ([joints][r-j-pri]) | **no** | — | |
+| Prismatic ([joints][r-j-pri]) | **yes** | `addJoint(a, b, { type: 'slider', axisA })`, `src/lib/world.ts`, `src/avbd3d/ref/slider.ts`; `tests-gpu/world-slider.gpu.test.ts` | Since 2026-12-29. Built-in shaders only (SDF collisions refuse it) |
 | Spherical ([joints][r-j-sph]) | **yes** | `addJoint` (`type: 'ball'`), `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` (as fixed) | |
 | Rope | **no** | — | Rapier: `JointData.rope` in the package's `dist/dynamics/impulse_joint.d.ts`; the guide's joints pages do not describe it. three-avbd's particle ropes are a different thing (section 2) |
 | Spring | **partial** | `World.addSpring` (`stiffness`, `rest`), `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("a box on a spring oscillates about its equilibrium") | No damping term (`SpringOptions` has none). Rapier: `JointData.spring(rest, stiffness, damping, …)`, shown on the [soft bodies][r-soft-root] page and in `impulse_joint.d.ts` |
 | Generic joint (axes mask) | **no** | — | Rapier: `JointData.generic` in `impulse_joint.d.ts` |
-| Motors ([joints][r-j-motor]) | **partial** | `HingeMotor` (velocity, and position with optional PD gains), `Joint.setMotor`, `src/lib/world.ts`; `tests-gpu/hinge-servo.gpu.test.ts` | Hinges only. Rapier's guide gives motors to revolute, prismatic and spherical joints |
-| Limits ([joints][r-j-pri]) | **partial** | Hinge `limits`, ball `swingTwist` cones, `src/lib/world.ts`, `src/avbd3d/ref/swing-twist.ts`; `tests-gpu/world-hinge.gpu.test.ts`, `tests-gpu/swing-twist.gpu.test.ts` | Known issue STE-3745: a hinge limit can jump far past its angle when a ragdoll presses it (the `ragdoll-pile` page reports up to about 20°). No prismatic limits, as no prismatic joint. Rapier's guide documents limits for prismatic joints; its declarations add them to revolute joints (`UnitImpulseJoint.setLimits`) |
+| Motors ([joints][r-j-motor]) | **partial** | `HingeMotor` and `SliderMotor` (velocity, and position with optional spring and damper gains), `Joint.setMotor`, `src/lib/world.ts`; `tests-gpu/hinge-servo.gpu.test.ts`, `tests-gpu/world-slider.gpu.test.ts` | Hinges and sliders; none on ball joints. Rapier's guide gives motors to revolute, prismatic and spherical joints |
+| Limits ([joints][r-j-pri]) | **partial** | Hinge and slider `limits`, ball `swingTwist` cones, `src/lib/world.ts`, `src/avbd3d/ref/swing-twist.ts`; `tests-gpu/world-hinge.gpu.test.ts`, `tests-gpu/swing-twist.gpu.test.ts` | Known issue STE-3745: a hinge limit can jump far past its angle when a ragdoll presses it (the `ragdoll-pile` page reports up to about 20°). Slider limits since 2026-12-29. Rapier's guide documents limits for prismatic joints; its declarations add them to revolute joints (`UnitImpulseJoint.setLimits`) |
 | Multibody (reduced-coordinate) joints ([joint constraints][r-jc]) | **no** | — | |
 
 ### Collision detection and events
@@ -238,7 +238,7 @@ revertable PR, and `src/avbd2d/ref/` and the 3D reference stay faithful (new beh
    (narrowphase, geometry path, compounds, mesh contact, SDF bridge, release-sliding-anchors) and three reference
    ones (manifold, self-contact, SDF), all rewritten by the rule; the default compiles main's modules unchanged.
 
-Not cheap, for the record: prismatic, rope and generic joints, motors on ball joints, a character
+Not cheap, for the record: rope and generic joints, motors on ball joints, a character
 controller, restitution (an experiment exists, `tests/restitution-experiment.test.ts`), axis locks,
 contact force events, solver groups and filter hooks, synchronous queries on the current state, a
 snapshot that rebuilds a World by itself, cross-device determinism, and soft-body tearing.
