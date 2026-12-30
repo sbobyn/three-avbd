@@ -189,7 +189,7 @@ async function main() {
   await build();
   // The first frames compile every material: before the page says it is ready, not during the drive
   for (let i = 0; i < 2; i++) render();
-  await world.device?.queue.onSubmittedWorkDone();
+  await world!.device.queue.onSubmittedWorkDone();
   $('status').textContent = '';
   if (!manual) renderer.setAnimationLoop((now: number) => {
     if (busy) { last = now; return; }
