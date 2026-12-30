@@ -10,6 +10,52 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-30 — Held up, for loose bodies only; and three options that cannot be defaults yet
+
+Three opt-ins looked ready to become World defaults: `startAtRestHeldUp` (STE-4395), `sharedFrictionPenalty` (STE-3787)
+and `bodyFrameInertia`. Each was made the default in a scratch copy of `main` at `b7366622` and the GPU suites were run on
+it, one process per file, on an M4 Max (Dawn/Metal). A file counts against an option if it fails with it, fails again in a
+second run, and passes without it. The bounds were not touched. **None of the three passed, so no default changed.**
+
+| Option on by default | Files that fail | Where |
+|---|---|---|
+| `startAtRestHeldUp: true` | 13 of the 23, and 2 more | what hangs never comes to rest: a 20-link chain still at 0.63 m/s (bound 0.05), ropes at 0.44 m/s after 4 s, particles at 0.51 m/s after 8 s; also cloth-tethers, flag-field, nedo-twist, tet-contact, speculative-particles, ccd-capsule-touching-first, heightfield-capsule and showcase-scale. moving-support and rest-start pin the old default and `true` itself |
+| `sharedFrictionPenalty` | 10 of the 23 | a compound at 6.3 rad/s where it had 3.1, the tilted cylinder's lowest centre 0.2386 m (bound 0.245), a dropped hull lost, table-grip, flat-cloth, friction-reset, ccd-sleep-snapshot, hinge-limit-floor, ccd-capsule-touching-first, heightfield-capsule |
+| `bodyFrameInertia` | 17 of 190 | a hinge 2.0 rad past its limit in the ragdolls, a compound 14.6 cm into the ground, a cylinder at 0.2401 m, a dropped box lost, hinge-limit-floor, sdf-dense-pile, walking-character and others. Two readings in `capsules` are the option being right (a 2.289 m slide) or slower to settle |
+
+`bodyFrameInertia` was run on all 190 files that make a World. The other two were run on them together, then each alone on
+the 23 files that failed. That can hide a failure: `true` alone also fails compound-hulls and one shot of ccd-geometry,
+which the two together pass.
+
+**The remedy for the first: `startAtRestHeldUp: 'loose'`.** The rule asks whether a body's contacts carry it. A link of a
+chain, a rope or a cloth has no contact, so the answer is always no and it never gets the rest start that let it settle.
+`'loose'` asks only bodies held by contacts alone. Particles, bodies with a joint or an element, and every body without
+gravity keep the default's rule.
+
+| | Default | `true` | `'loose'` |
+|---|---|---|---|
+| Ring of 144 touching boxes, 240 Hz: least share of free fall | 0.005 | 0.989 | 0.989 |
+| The same on the Moon at 60 Hz | 0.020 | 0.979 | 0.979 |
+| 40-course ring, 4 iterations: bricks down at step 600 | 0 | 0 | 0 |
+| Six links on ball joints, 15 s | | elsewhere | the default's, bit for bit |
+| Propped arm, NeDO cantilever (STE-4395) | too slow, too stiff | right | the default's |
+| GPU suites that fail, of 190 | 0 of the 35 run | 15 at least | 4, and 3 since STE-4416 |
+
+- **The default also holds a stopped bullet on the wall it hit.** A 10 cm hull cube fired at 200 m/s stops 10 mm inside a
+  mesh wall and then creeps down it at 0.05 m/s: 4.5 cm in 0.9 s. With `'loose'` it drops to the floor in 0.7 s. No test asked for
+  that.
+- **`ccd-geometry` failed on one shot of 144**, that same cube, and passes since STE-4416 (next entry). Once
+  the cube fell it reached the corner of wall and floor, where the wall's underside pushed it. The default never got it there.
+- **`compound-hulls` misses by a tenth.** A cone spinning on a cone and its twin made of a compound part end 1.09e-3 rad
+  apart where the test asks for 1e-3 (4.0e-4 with the default). Both turn 0.248 rad.
+- **`showcase-scale` turns on one lucky shot.** Its heavy ball throws a pile up and it asks that no body leave the arena.
+  Fired at 24 slightly different aims, bodies leave in 16 of 24 shots with today's default, 20 with `'loose'`, 19 with
+  `bodyFrameInertia` and 14 with `sharedFrictionPenalty`. They fly over the wall, not through it.
+- **`ccd-capsule-touching-first` turns on one seed.** On the mesh the option gains 1.7 mm where the test asks for 2. Over
+  five pours `'loose'` fails one and the default fails one, a different one.
+- So `'loose'` is the candidate for the default, and stays opt-in until those tests are settled. No bound was moved.
+- Not measured: its cost on a quiet machine, and any GPU other than the M4 Max.
+
 ## 2026-12-30 — A box beside a mesh wall is pushed into the floor by the wall's underside (STE-4416)
 
 Found while judging a rest-start option: a cube dropped down the side of a closed mesh wall that stands on a box floor
@@ -144,7 +190,8 @@ wall of 36, a ring of 144):
   candidate for a new default. The default is unchanged here.
 - **Cost: not settled.** On the 110k ring (every brick slow, 4 iterations) a step took 1.06 and 1.09 times the default's,
   but the default against itself read 0.99 and 1.10 on a machine that busy. Measure it on a quiet one.
-- **Not run:** the GPU settling suites with it on. That comes before any change of default.
+- **Run 2026-12-30:** the GPU settling suites with it on fail in 13 files, so it is not the default (2026-12-30 "Held up,
+  for loose bodies only").
 
 ## 2026-12-29 — A fast box curves off its line: friction leans towards the larger part of the slip
 

@@ -283,9 +283,9 @@ export interface SolveStageOptions {
    * warmStartBodies from its held-up rest start variant (./wgsl-rest-support.ts; GpuSolverOptions.startAtRestHeldUp), in
    * a module of its own (composed with the other warmStartBodies variants), on its own group with contacts, adj and
    * manifolds (one per contact parity, made by `bind`). Default false: the stage compiles and binds exactly what it did.
-   * Not with a custom solve module.
+   * `'loose'`: only bodies held by contacts alone are asked. Not with a custom solve module.
    */
-  restSupport?: boolean;
+  restSupport?: boolean | 'loose';
   /**
    * warmStartBodies from its inertial particle guess variant (./wgsl-particle-guess.ts; GpuSolverOptions.inertialParticleGuess),
    * in a module of its own, on the group it had (composed with the other warmStartBodies variants). Default false: the stage
@@ -308,7 +308,7 @@ export class SolveStage3D {
   /** SolveStageOptions.restStartRigid: warmStartBodies never starts a particle at rest. */
   readonly restStartRigid: boolean;
   /** SolveStageOptions.restSupport: warmStartBodies starts at rest only what its contacts hold up (its groups are made by `bind`). */
-  readonly restSupport: boolean;
+  readonly restSupport: boolean | 'loose';
   /** SolveStageOptions.inertialParticles: warmStartBodies starts every particle from the full prediction. */
   readonly inertialParticles: boolean;
   /** Before the iterations, in order. A pass added at the front needs no change to the encoding. */
@@ -524,7 +524,7 @@ export class SolveStage3D {
   /** warmStartBodies' code with the rigid-only and held-up rest starts, the inertial particle guess and the moving support, as asked. */
   private warmStartVariant(code: string): string {
     const rigid = this.restStartRigid ? restStartRigidWGSL(code) : code;
-    const held = this.restSupport ? restSupportWGSL(rigid) : rigid;
+    const held = this.restSupport ? restSupportWGSL(rigid, this.restSupport === 'loose') : rigid;
     const guessed = this.inertialParticles ? inertialParticleGuessWGSL(held) : held;
     return this.movingSupport ? movingSupportWGSL(guessed) : guessed;
   }
