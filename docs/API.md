@@ -3193,6 +3193,60 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
     serial's hangs still; a serial run nudged by 1 µm does the same in 2 runs of 12. FINDINGS 2026-12-06 "Is
     `clashFallback: 'parallel'` safe as the default?".
 
+### Walking character — 2026-12-29, STE-3787
+
+`CharacterController` ([source](../src/lib/character.ts)) is a capsule that goes where it is told and is stopped, lifted and
+carried by the World, as Rapier's `KinematicCharacterController` and Jolt's `CharacterVirtual`. It is not a solved body.
+
+```ts
+const who = new CharacterController(world, { position: [0, 0.02, 0] }); // its feet
+// before each world.step():
+const scene = await world.querySnapshot();
+who.step(scene, world.dt, { walk: [vx, 0, vz], jump: pressed ? 5 : 0 });
+world.step();
+person.position.set(...who.position);
+```
+
+| Option | Default | |
+|---|---|---|
+| `radius`, `height` | 0.3, 1.8 m | The capsule, feet to crown |
+| `maxSlope` | 50° | Steeper ground is a wall to walk into and a slide to land on |
+| `stepHeight` | 0.35 m | The highest step it climbs, from the ground it last stood on squarely, with room for its height above |
+| `snapDistance` | 0.4 m | How far down it follows stairs and the brows of hills |
+| `skin` | 0.02 m | The gap it keeps from every surface |
+| `airControl` | 12 m/s² | How fast it can change its speed in the air |
+| `mass`, `pushForce` | 75 kg, 500 N | Its weight on what it stands on and the most it pushes with; `mass: 0` acts on nothing |
+| `collider` | `true` | Keep a fixed capsule in the World where it is, for bodies, cloth and particles to meet; `false` with hull bodies, which refuse capsules |
+
+Read back `position` (feet), `velocity`, `ground` (`'ground'`, `'steep'` or `'air'`), `groundBody`, `groundNormal`,
+`groundVelocity`, `turned` (how far a turning floor turned it) and `touching`. `teleport` puts it elsewhere, `dispose` takes its
+capsule out.
+
+```mermaid
+flowchart LR
+  Snap["World.querySnapshot"] --> Carry["Go where the ground went"]
+  Carry --> Out["Out of what moved into it"]
+  Out --> Slide["Slide along near surfaces"]
+  Slide -->|blocked| Climb["Up, along, down a step"]
+  Slide --> Follow["Keep to the ground"]
+  Climb --> Follow
+  Follow --> Act["Push and weigh: Body.applyImpulse"]
+  Follow --> Capsule["Its capsule: Body.moveTo"]
+  Act --> Step["World.step"]
+  Capsule --> Step
+```
+
+Surfaces come from `QuerySnapshot.contacts`: every solid, and every front triangle of a mesh or heightfield, near a sphere or
+capsule, with its gap (negative when they overlap), nearest point and direction. The motion it takes is the nearest to the one
+wanted that crosses none of their planes; walkable ground corrects it straight up, so slopes do not push it aside.
+`QuerySnapshot.poseOf(body)` gives a body's pose at the snapshot's step, which is how a floor carries it. `Body.mass` is new too.
+
+**Limits.** It lives in the snapshot, a step or more behind the GPU, so on a floor moving at 2 m/s it is drawn about 3 cm behind
+at 60 Hz. Cloth, particles and ropes meet its capsule but cannot hold it up: a snapshot has only bodies. SDF collisions have no
+snapshots. It climbs a step in one go: smooth the height you draw it at. A crate too heavy to push still gives 1 to 5 cm before
+its friction holds, as it does under any force (STE-4407). Not yet: crouching, ladders, swimming, conveyor
+surfaces, and one character seeing another before its World has read the other's capsule.
+
 ### Rigid contact restitution (opt-in) — 2026-12-29, STE-3329
 
 `BodyOptions.restitution` is a finite number from 0 to 1, default 0. Read it on `Body.restitution`.
@@ -3217,8 +3271,10 @@ flowchart LR
   Flight --> Sleep["Optional island sleep"]
 ```
 
-The first positive coefficient adds one shader module with its own eight-storage-buffer layout.
-Three buffers hold the coefficients, incoming motion and pair choices (40 bytes per body slot).
+A hit on a sleeping body waits one step, until it is awake and counts with its mass.
+
+The first positive coefficient adds one shader module with its own layout, eight storage buffers with `sleep` and seven without.
+Two buffers hold the coefficients, and the incoming motion with the pair choices (36 bytes per body slot).
 Changing occupants rewrites the coefficient. With no positive coefficient left the extra dispatches
 stop. Snapshots check the rule and per-slot material. Use adaptive storage and the built-in rigid
 collision and solve shaders. Fixed storage and body pools have no budget for these buffers.

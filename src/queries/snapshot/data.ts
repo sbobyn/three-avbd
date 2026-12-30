@@ -103,6 +103,11 @@ export interface ConcaveOps {
    * none), and into `out` the point xyz, the normal xyz (from the point toward the query point) and the part.
    */
   closest(d: SnapshotData, i: number, bs: BodySupport, px: number, py: number, pz: number, limit: number, out: Float64Array): number;
+  /**
+   * Every part (triangle) of body i within `margin` of the sphere or capsule `qs`, one `emit` each with `out` holding the
+   * part's nearest point xyz, the normal xyz (part to shape), the gap (negative when they overlap) and the part.
+   */
+  contacts(d: SnapshotData, i: number, bs: BodySupport, qs: QuerySupport, margin: number, out: Float64Array, emit: () => void): void;
 }
 
 export interface EncodeContext {

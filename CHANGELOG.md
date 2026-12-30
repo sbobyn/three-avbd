@@ -43,6 +43,11 @@ motorized cloth pickup. Serial URDF dynamics are an example-level adapter.
   `atLimit` read it back; `breakForce`, snapshots and sensors work with it. Not with SDF collisions, and a scene spec
   cannot hold one yet. [Measurements](docs/FINDINGS.md).
 
+- **Walking character** (STE-3787): `CharacterController` walks, jumps, climbs steps, keeps to slopes and stairs, slides along
+  walls, rides moving and turning floors, pushes what is loose and weighs on what it stands on. Give it a query snapshot
+  each step. [API](docs/API.md#walking-character--2026-12-29-ste-3787).
+- `QuerySnapshot.contacts` (every surface near a sphere or capsule, with its gap and direction), `QuerySnapshot.poseOf` and
+  `Body.mass`.
 - **Bouncing** (STE-3329): set `restitution` from 0 to 1 on a body; `World.create({ restitutionCombine })` picks how two
   bodies' values combine (`'average'` by default, or `'min'`, `'multiply'`, `'max'`). It acts on impacts above 1 m/s
   between rigid bodies, in Worlds with adaptive storage and the built-in shaders; not against particles or SDF

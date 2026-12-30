@@ -607,7 +607,7 @@ works on observations one or two frames old.
   sleeping, far cheaper at rest (section 3, 2026-12-08);
 - you need accurate joint chains at low iteration counts, stiff mass ratios in stacks, or close
   analytic motion (section 3);
-- you need a character controller, vehicles, rope joints, or mature CCD for
+- you need a vehicle controller, rope joints, or mature CCD for
   every shape (three-avbd's CCD is opt-in and partial);
 - game logic needs synchronous queries and this frame's poses;
 - you need cross-machine determinism;
@@ -760,7 +760,7 @@ pool example) never grows buffers through readbacks, which is what broke repeata
 solver measurements; a [bounded public-World probe](WORLD_DETERMINISM.md) matched final body fields for17bodies/60steps in two pacing modes on M4 Max. Broader/hidden-state replay remains unverified.
 
 **No real workaround yet:** rope joints, cross-machine determinism,
-character controllers, running without WebGPU. (Triangle-mesh levels, sensors and snapshots, listed
+running without WebGPU. (Triangle-mesh levels, sensors and snapshots, listed
 here before 0.4.0-rc.1, now ship natively: section 2.)
 
 ## 8. Roadmap
@@ -770,7 +770,7 @@ from the earlier list: sensors, capsules, a hinge joint with limits and motors, 
 against bodies, sleeping, compound colliders, static triangle-mesh and heightfield collision,
 snapshots, and the quality-matched performance rerun (section 3). Remaining proposals include
 spring damping, rope joints, sphere contact anchoring and the settling
-fixes the GPU runs point to, and a small debug-lines helper; later, a character controller. The
+fixes the GPU runs point to, and a small debug-lines helper. The
 live side-by-side page (`/compare-side.html`) already ships in the repo. The settling
 investigation and its hypotheses are tracked in
 [RAPIER_COMPARISON.md](RAPIER_COMPARISON.md#settling-status-2026-11-02).

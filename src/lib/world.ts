@@ -1244,6 +1244,10 @@ export class Body {
   get asset(): Readonly<{ id: string; hash: string }> | null {
     return this.assetRef;
   }
+  /** Its mass, kg, from its size and density or its `massProperties`; 0 while it is fixed. */
+  get mass(): number {
+    return this.world.massOf(this).mass;
+  }
   /** Its collision groups, and the groups it collides with (bitmasks). */
   get group(): number {
     return this.groups;
@@ -2252,15 +2256,18 @@ export class World {
     return ++this.ordinals;
   }
 
+  /** @internal A body's mass and moments as the solver takes them (zero when fixed). */
+  massOf(body: Body): { mass: number; moments: [number, number, number] } {
+    if (body.fixed) return { mass: 0, moments: [0, 0, 0] };
+    const r = this.rigid(body);
+    return { mass: r.mass, moments: [r.moment[0], r.moment[1], r.moment[2]] };
+  }
+
   /** @internal World.describe's view of the World. */
   describeParts(): DescribeParts {
     return {
       slots: this.slots,
-      massOf: (body) => {
-        if (body.fixed) return { mass: 0, moments: [0, 0, 0] };
-        const r = this.rigid(body);
-        return { mass: r.mass, moments: [r.moment[0], r.moment[1], r.moment[2]] };
-      },
+      massOf: (body) => this.massOf(body),
       joints: [...this.joints, ...this.pendingJoints],
       worldJoints: [...[...this.worldJoints].sort((x, y) => x.slot - y.slot), ...this.pendingWorldJoints],
       sets: [...this.liveSets],
