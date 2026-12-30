@@ -1,7 +1,7 @@
 import * as T from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { BodyMesh, ClothMesh, TetMesh, World } from 'three-avbd';
-import { addCollider, bodyMeshGeometry, cookCollider, cookConvexVolume } from 'three-avbd/cook';
+import { BodyMesh, ClothMesh, TetMesh, DebugColliders, World } from 'three-avbd';
+import { addCollider, bodyMeshGeometry, colliderGeometry, cookCollider, cookConvexVolume } from 'three-avbd/cook';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 import { armPose, buildFold, finishStep, foldOptions, releaseStep } from './towel-fold-scene.ts';
 import { buildGrip, gripOptions, gripPlayback, gripSteps, padPose, padSize, type GripMode } from './cloth-grip-scene.ts';
@@ -10,7 +10,9 @@ import { armClothOptions, armClothSteps, buildArmCloth } from './arm-cloth-scene
 import { buildFlatCloth, flatClothOptions, flatClothSteps } from './flat-cloth-scene.ts';
 import { buildPickPlace, pickPlaceOptions, pickPlaceSteps } from './pick-place-scene.ts';
 import { buildReach, reachOptions } from './reach-scene.ts';
-import { maxBytes, modes as choices, readProps, type Mode } from './mesh-import.ts';
+import { maxBytes, readProps } from './mesh-import.ts';
+import { meshPanel } from './mesh-panel.ts';
+import { presetBytes, readPreset, validateTuning, type Part, type Tuning } from './mesh-settings.ts';
 
 const el = (id: string) => document.getElementById(id)!;
 const play = el('play') as HTMLButtonElement, reset = el('restart') as HTMLButtonElement;
@@ -26,7 +28,6 @@ const goal = el('goal') as HTMLSelectElement;
 const targets = [[.45,.5], [.25,.28], [.5,.22]] as const;
 const conditions = el(placing ? 'place-conditions' : 'conditions') as HTMLFieldSetElement;
 const trial = () => conditions.querySelector<HTMLInputElement>('input:checked')!.value as GripMode;
-type Part = Awaited<ReturnType<typeof readProps>>[number];
 const material = (color: number) => new T.MeshStandardNodeMaterial({ color, roughness: .71 });
 
 function robot(group: T.Group, side: -1 | 1) {
@@ -73,7 +74,8 @@ try {
   const renderer = startup.own(new T.WebGPURenderer({ antialias: true, device }), releaseRenderer);
   await renderer.init();
   if (!(renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend) throw new Error('Hardware WebGPU required');
-  document.body.append(renderer.domElement);
+  const viewport = el('viewport');
+  viewport.append(renderer.domElement);
   startup.guard(device.lost.then(loss => {
     if (!startup.stopped) throw new Error('Graphics device lost: ' + loss.message);
   }));
@@ -83,17 +85,16 @@ try {
   const controls = startup.own(new OrbitControls(camera, renderer.domElement), c => c.dispose());
   const resize = () => {
     renderer.setPixelRatio(Math.min(2, devicePixelRatio));
-    renderer.setSize(innerWidth, innerHeight);
-    camera.aspect = innerWidth / innerHeight;
-    if (placing || armCloth) camera.zoom = innerWidth <= 680 ? Math.min(.61, camera.aspect) : Math.min(1, (innerWidth-360)/innerHeight);
-    else if (gripping) camera.zoom = innerWidth <= 680 ? .72 : 1;
+    const width = Math.max(1, viewport.clientWidth), height = Math.max(1, viewport.clientHeight);
+    renderer.setSize(width, height, false);
+    camera.aspect = width / height;
+    camera.zoom = Math.min(1, camera.aspect * (armCloth || placing ? .87 : 1));
     camera.updateProjectionMatrix();
-    camera.setViewOffset(innerWidth, innerHeight, innerWidth > 850 || ((gripping || placing) && innerWidth > 680) ? -160 : 0, innerWidth <= 680 ? innerHeight * (gripping || placing ? .20 : .16) : 0, innerWidth, innerHeight);
   };
   resize();
-  addEventListener('resize', resize);
-  startup.own(resize, fn => removeEventListener('resize', fn));
-  camera.position.set(1.35, 1.95, 2.65).multiplyScalar(Math.max(1, 1 / camera.aspect));
+  const observer = startup.own(new ResizeObserver(resize), o => o.disconnect());
+  observer.observe(viewport);
+  camera.position.set(1.35, 1.95, 2.65);
   controls.target.y = folding ? .23 : .65;
   if (gripping) {
     camera.position.set(.55, .78, .56);
@@ -110,21 +111,30 @@ try {
     camera.position.set(1.06,.71,.85);
   } else if (reaching) {
     controls.target.set(.3,.32,0);
-    camera.position.set(.3,.32,1.1 * Math.max(1,1/camera.aspect));
+    camera.position.set(.3,.32,1.1);
   }
   controls.update();
   const sun = new T.DirectionalLight(0xffeedc, 2.6);
   sun.position.set(3, 6, 2);
   scene.add(sun, new T.HemisphereLight(0xe9f4ff, 0xb9b0ca, 1.65));
   const start = reaching ? 'Start' : gripping || placing ? 'Run trial' : folding ? 'Fold towel' : 'Drop parts';
-  let parts: Part[] = [], selectors: HTMLSelectElement[] = [];
+  let parts: Part[] = [];
   let active: ReturnType<typeof createRun> | undefined, busy = false, playing = false, previous = 0;
   let reading = false, dirty = false;
-  function createRun(world: World, models: Part[], modes: Mode[]) {
+  const panel = mode === 'mesh' ? startup.own(meshPanel(() => {
+    dirty = true;
+    playing = false;
+    play.textContent = start;
+    status.textContent = 'Reset to inspect edits or drop to replay';
+  }), p => p.dispose()) : undefined;
+  function createRun(world: World, models: Part[], tuning: Tuning[]) {
     const group = new T.Group();
     let grip: ReturnType<typeof buildGrip | typeof buildTableGrip | typeof buildArmCloth | typeof buildFlatCloth> | undefined;
     let fold: ReturnType<typeof buildFold> | undefined;
+    let grid: T.GridHelper | undefined, statics: DebugColliders | undefined;
     const dispose = () => {
+      grid?.dispose();
+      statics?.dispose();
       scene.remove(group);
       group.traverse(m => { if (m instanceof T.Mesh) { m.geometry.dispose(); m.material.dispose(); } });
       grip?.geometry.dispose();
@@ -303,33 +313,69 @@ try {
         } };
       }
       world.addBox({ fixed: true, size: [4, .1, 4], position: [0, -.05, 0] });
-      models.forEach(({ geometry }, i) => {
-        const mode = modes[i], color = [0xffbc68, 0x45c8bf, 0xec846f, 0xb9a1ef][i % 4];
-        if (mode === 'skip') return;
+      grid = new T.GridHelper(4, 40, 0x869fb2, 0x54697c);
+      grid.position.y = .001;
+      group.add(grid);
+      const overlays = new T.Group();
+      group.add(overlays);
+      const reports = models.map(({ geometry }, i) => {
+        const { mode, friction, density } = tuning[i];
+        const color = [0xffbc68, 0x45c8bf, 0xec846f, 0xb9a1ef][i % 4];
+        const mass = (kg: number) => Number(kg.toPrecision(4)) + ' kg';
+        if (mode === 'skip') return 'Excluded from the simulation';
         if (mode === 'static') {
-          if (!world.addStaticMesh(geometry)) throw new Error('Static mesh capacity exceeded');
+          const body = world.addStaticMesh(geometry, { friction });
+          if (!body) throw new Error('Static mesh capacity exceeded');
           group.add(new T.Mesh(geometry.clone(), material(color)));
+          return body.mesh!.cooked.triangleCount + ' triangles · fixed';
         } else if (mode === 'soft') {
-          const cage = cookConvexVolume(geometry, 500);
+          const cage = cookConvexVolume(geometry, density);
           geometry.computeBoundingSphere();
           const radius = Math.min(.015, geometry.boundingSphere!.radius * .08);
-          const set = world.addParticles({ positions: cage.positions, masses: cage.masses, radius });
+          const set = world.addParticles({ positions: cage.positions, masses: cage.masses, radius, friction });
           if (!set) throw new Error('Soft cage capacity exceeded');
           const elements = world.addTets(set, cage.tets, { youngs: 80000, poisson: .35, damping: .003, collide: true });
           group.add(new TetMesh(world, elements, { material: material(color) }));
+          return mass(cage.volume * density) + ' · ' + cage.masses.length + ' particles';
         } else if (mode === 'cloth') {
-          const cloth = world.addCloth(geometry, { density: .3, bending: .0001, selfCollision: true });
+          const cloth = world.addCloth(geometry, { density, friction, bending: .0001, selfCollision: true });
           if (!cloth) throw new Error('Cloth capacity exceeded');
           group.add(new ClothMesh(world, cloth, { material: material(color) }));
+          return mass(cloth.totalMass) + ' · ' + cloth.masses.length + ' particles';
         } else {
           const collider = cookCollider(geometry, { level: mode });
-          const body = addCollider(world, collider);
+          const body = addCollider(world, collider, { density, friction });
           if (!body) throw new Error('Rigid capacity exceeded');
           const render = bodyMeshGeometry(collider, geometry);
           group.add(new BodyMesh(world, { bodies: [body], geometry: render, material: material(color) }));
+          // Same slot and vertex transform as the visible mesh, with no readback lag.
+          const surface = colliderGeometry(collider);
+          const shape = bodyMeshGeometry(collider, surface);
+          surface.dispose();
+          const outline = new T.MeshBasicNodeMaterial({ color: 0x76ffec, wireframe: true, depthWrite: false, depthTest: false });
+          const proxy = new BodyMesh(world, { bodies: [body], geometry: shape, material: outline });
+          proxy.renderOrder = 2;
+          overlays.add(proxy);
+          const { volume, simplified } = collider.report;
+          const kg = density * (collider.massProperties?.volume ?? volume.collider);
+          return mass(kg) + (volume.ratio === null ? ' · open mesh' : ' · proxy volume ' + volume.ratio.toFixed(2) + '× mesh') +
+            (simplified ? ' · hull simplified to ' + simplified.to + ' vertices' : '');
         }
       });
-      return { group, dispose, tick(dt: number) { if (dt > 0) world.update(dt); } };
+      const hasStatic = tuning.some(s => s.mode === 'static');
+      panel!.applied(reports);
+      return { group, dispose, tick(dt: number) {
+        if (dt > 0) world.update(dt);
+        overlays.visible = panel!.colliders.checked;
+        if (overlays.visible && hasStatic && !statics) {
+          // These bodies never move. Generate their actual cooked edges only on demand.
+          statics = new DebugColliders(world, { include: ['mesh'], color: 0x76ffec });
+          statics.material.depthTest = statics.material.depthWrite = false;
+          statics.renderOrder = 2;
+          statics.update();
+          overlays.add(statics);
+        }
+      } };
     } catch (e) { dispose(); throw e; }
   }
 
@@ -337,7 +383,7 @@ try {
     busy = yes;
     conditions.disabled = yes;
     play.disabled = reset.disabled = file.disabled = yes;
-    for (const input of selectors) input.disabled = yes;
+    if (panel) panel.tools.disabled = yes;
   };
   async function rebuild(drop: boolean) {
     if (busy || reading || startup.stopped) return;
@@ -347,9 +393,9 @@ try {
     if (gripping) for (const id of ['lift', 'hold', 'drop']) el(id).textContent = '—';
     status.textContent = 'Preparing physics…';
     try {
-      const modes = selectors.map(s => s.value as Mode);
-      if (mode === 'mesh' && modes.every(m => m === 'skip')) throw new Error('Choose a physics mode for at least one part');
-      if (modes.includes('hull') && modes.includes('capsule')) throw new Error('Choose hulls or capsules in one world');
+      const tuning = panel?.settings() ?? [];
+      if (panel) validateTuning(tuning);
+      const modes = tuning.map(s => s.mode);
       const particles = parts.reduce((n, p, i) => {
         const count = p.geometry.attributes.position.count;
         return n + (modes[i] === 'cloth' ? count : modes[i] === 'soft' ? count + 1 : 0);
@@ -357,18 +403,19 @@ try {
       if (particles > 8192) throw new Error('Use coarser soft or cloth meshes (8,192 vertices total)');
       const options = placing ? pickPlaceOptions : reaching ? reachOptions : armCloth ? armCloth.options
         : gripping ? gripOptions : folding ? foldOptions
-        : { maxBodies: 40, maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) };
+        : { maxBodies: 40, requireHulls: modes.includes('hull'), maxParticles: particles, dt: 1 / 120, ...(particles ? { particlePairMarginFraction: .1 } : {}) };
       const world = await World.create({ renderer, ...options });
       if (startup.stopped) { world.destroy(); return; }
-      const next = createRun(world, parts, modes);
+      const next = createRun(world, parts, tuning);
       active?.dispose();
       active = next;
       dirty = false;
       scene.add(next.group);
       playing = drop;
       play.textContent = drop ? 'Pause' : start;
-      status.textContent = placing || armCloth ? 'Ready · five motors · 120 Hz' : reaching ? 'Ready · two position motors' : pickup ? 'Ready · 77 particles · 120 Hz' : gripping ? 'Ready · 91 particles · 120 Hz' : folding ? '625 particles · 120 Hz' : parts.length + ' parts · ' + particles + ' particle slots';
+      status.textContent = placing || armCloth ? 'Ready · five motors · 120 Hz' : reaching ? 'Ready · two position motors' : pickup ? 'Ready · 77 particles · 120 Hz' : gripping ? 'Ready · 91 particles · 120 Hz' : folding ? '625 particles · 120 Hz' : parts.length + ' parts · 120 Hz' + (particles ? ' · ' + particles + ' particle slots' : '');
     } catch (e) {
+      if (startup.stopped) return;
       if (gripping || placing) { active?.dispose(); active = undefined; }
       status.textContent = String(e);
       play.textContent = start;
@@ -380,17 +427,7 @@ try {
     dirty = true;
     parts.forEach(p => p.geometry.dispose());
     parts = models;
-    el('parts').replaceChildren();
-    selectors = parts.map(({ name, geometry, mode: initial }) => {
-      const s = document.createElement('select');
-      for (const mode of choices) s.add(new Option(mode, mode));
-      s.value = initial;
-      const label = document.createElement('label');
-      label.append(name + ' · ' + geometry.attributes.position.count, s);
-      s.onchange = () => { dirty = true; playing = false; play.textContent = start; status.textContent = 'Drop parts to apply changes'; };
-      el('parts').append(label);
-      return s;
-    });
+    panel!.set(parts);
   }
   startup.own(scene, () => { active?.dispose(); parts.forEach(p => p.geometry.dispose()); });
   if (gripping || placing) {
@@ -436,25 +473,52 @@ try {
     setParts([{ name: 'Block', mode: 'box', geometry: new T.BoxGeometry(.55, .35, .45).translate(0, .5, 0) },
       { name: 'Fabric', mode: 'cloth', geometry: new T.PlaneGeometry(1.2, 1.2, 20, 20).rotateX(-Math.PI / 2).translate(0, 1.15, 0) }]);
   }
-  file.onchange = async () => {
-    const f = file.files?.[0];
-    if (!f || busy || startup.stopped) return;
-    lock(true);
-    playing = false;
-    play.textContent = start;
-    file.value = '';
-    try {
-      if (f.size > maxBytes) throw new Error('Choose a file up to 16 MiB');
-      const next = await readProps(await f.arrayBuffer());
-      if (startup.stopped) { next.forEach(p => p.geometry.dispose()); return; }
-      setParts(next);
-      lock(false);
-      await rebuild(false);
-    } catch (e) { status.textContent = String(e); lock(false); }
-  };
+  let openCargo: (() => Promise<void>) | undefined;
+  if (panel) {
+    const abort = startup.own(new AbortController(), c => c.abort());
+    const listen = (id: string, action: () => void) => el(id).addEventListener('click', action, { signal: abort.signal });
+    const preset = el('preset') as HTMLInputElement;
+    async function load(source: 'cargo' | 'glb' | 'settings', input?: File) {
+      if (busy || startup.stopped || (!input && source !== 'cargo')) return;
+      lock(true);
+      playing = false;
+      play.textContent = start;
+      status.textContent = 'Loading…';
+      try {
+        if (source === 'settings') {
+          if (input!.size > presetBytes) throw new Error('Choose a mesh lab preset up to 32 KiB');
+          const text = await input!.text();
+          if (startup.stopped) return;
+          panel!.set(parts, readPreset(parts, text));
+        } else {
+          if (input && input.size > maxBytes) throw new Error('Choose a file up to 16 MiB');
+          const resource = input ?? await fetch(new URL('../samples/cargo.glb', document.baseURI), { signal: abort.signal });
+          if ('ok' in resource && !resource.ok) throw new Error('Sample cargo unavailable');
+          const bytes = await resource.arrayBuffer();
+          if (startup.stopped) return;
+          const next = await readProps(bytes);
+          if (startup.stopped) { next.forEach(p => p.geometry.dispose()); return; }
+          setParts(next);
+          if (source === 'cargo') panel!.select(2);
+          el('asset-hint').textContent = source === 'cargo'
+            ? 'Drop, then change Crate density from 1 to 4 and drop again. Compare travel on the 10 cm grid.'
+            : 'Scaled to a 1.5 m diagonal · parts move independently';
+        }
+        lock(false);
+        await rebuild(false);
+      } catch (e) {
+        if (!startup.stopped) { status.textContent = String(e); lock(false); }
+      }
+    }
+    openCargo = () => load('cargo');
+    listen('cargo', openCargo);
+    listen('open-glb', () => file.click());
+    listen('read-settings', () => preset.click());
+    preset.addEventListener('change', () => { void load('settings', preset.files?.[0]); preset.value = ''; }, { signal: abort.signal });
+    file.onchange = () => { void load('glb', file.files?.[0]); file.value = ''; };
+  }
   startup.own(file, () => {
     play.disabled = reset.disabled = file.disabled = true;
-    for (const input of selectors) input.disabled = true;
     file.onchange = play.onclick = reset.onclick = null;
   });
   reset.onclick = () => void rebuild(false);
@@ -466,7 +530,8 @@ try {
     if (gripping || reaching || placing) status.textContent = playing ? 'Running · 120 Hz' : 'Paused';
     play.textContent = playing ? 'Pause' : 'Resume';
   };
-  await rebuild(false);
+  if (openCargo && new URLSearchParams(location.search).get('sample') === 'cargo') await openCargo();
+  else await rebuild(false);
   await startup.animate(renderer, now => {
     const dt = previous && !document.hidden && !busy && playing ? Math.min(.05, (now - previous) / 1000) : 0;
     previous = now;

@@ -2,7 +2,7 @@
 
 Interactive physics for Three.js. Break a wall, hang a load from a rope or find out how much a spring stretches when the solver has only five iterations.
 
-[**Play the demos**](https://three-avbd.vercel.app/examples/) · [Bring a GLB](https://three-avbd.vercel.app/examples/physics-lab.html?mode=mesh) · [Compare AVBD and VBD](https://three-avbd.vercel.app/examples/paper-cases.html)
+[**Play the demos**](https://three-avbd.vercel.app/examples/) · [Bring a GLB](https://three-avbd.vercel.app/examples/physics-lab.html?mode=mesh) · [Compare AVBD and VBD](https://three-avbd.vercel.app/examples/paper-cases.html?mode=both)
 
 [![Marble fractured into pieces after impact. Open Marble collapse.](https://raw.githubusercontent.com/sbobyn/three-avbd/main/public/captures/marble-collapse.webp)](https://three-avbd.vercel.app/examples/marble-collapse.html)
 
@@ -38,6 +38,8 @@ Check the result in [your local demo](http://127.0.0.1:5317/examples/marble-coll
 
 ## Build a game scene
 
+**No model handy?** [Play the recorded cargo impact](https://three-avbd.vercel.app/examples/?path=build), then [open the same sample in the lab](https://three-avbd.vercel.app/examples/physics-lab.html?mode=mesh&sample=cargo). Drop the ball down the ramp. Change the crate density from 1 to 4 and repeat. Use the grid to compare travel, outline the collision shapes and save the settings for another run.
+
 [Try your mesh](https://three-avbd.vercel.app/examples/physics-lab.html?mode=mesh) with an uncompressed GLB up to 16 MiB. Choose a box for a crate, static geometry for the floor, or cloth for a sheet. The lab scales the assembly to a 1.5 m diagonal and treats parts independently. It skips skins, animation and textures. Use the [character editor](https://three-avbd.vercel.app/examples/character-editor.html) for weighted attachments.
 
 For an existing game, [build and install the candidate locally](https://github.com/sbobyn/three-avbd/blob/main/docs/SETUP.md#fresh-threejs-consumer). Start with the [complete World example](https://github.com/sbobyn/three-avbd/blob/main/examples/basic.ts). With a World and a Three.js mesh already placed in the scene, use metres and attach a collider once.
@@ -61,7 +63,7 @@ After stepping, use `await world.read()` then `prop.sync()` to update the origin
 
 [Augmented Vertex Block Descent](https://graphics.cs.utah.edu/research/projects/avbd/) is the rigid-body solver. The independent strand kernel uses [Stable Cosserat Rods](https://graphics.cs.utah.edu/research/projects/stable-cosserat-rods/).
 
-In [Paper cases](https://three-avbd.vercel.app/examples/paper-cases.html), choose **Compare both at 20 s**, then **Save JSON**. Both CPU solvers run 1,200 steps at 60 Hz and report means over the final second. The GPU World has no plain VBD switch.
+In [Paper cases](https://three-avbd.vercel.app/examples/paper-cases.html?mode=both), pause and step both simulations together. Change the iteration count and share the URL to repeat the setup. Choose **Run both to 20 s** for a fresh accelerated run, then **Export JSON** for the readings and error history. Both CPU solvers run 1,200 steps at 60 Hz and report means over the final second. The GPU World has no plain VBD switch.
 
 | Case | Iterations | AVBD error | VBD error |
 |---|---:|---:|---:|

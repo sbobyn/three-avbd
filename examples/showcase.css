@@ -6,3 +6,27 @@
 .note .row button { margin-top: 0; padding: 3px 8px; }
 .note .row button[aria-pressed="true"] { background: #2d4a6b; color: #fff; border-color: #6fa3d8; }
 .note .caption { font-size: 12px; color: #9aa3ad; }
+
+/* The demo family shares the control surfaces and focus treatment of the labs. */
+aside.note:not(.compact) { background:#181d24f5; border:1px solid #ffffff1c; border-radius:15px;
+  box-shadow:0 10px 36px #0002; scrollbar-width:thin; scrollbar-color:#485464 transparent; }
+aside.note h1 { font-size:19px; letter-spacing:-.025em; }
+aside.note a { text-decoration:none; }
+aside.note a:hover { text-decoration:underline; }
+aside.note summary { cursor:pointer; color:var(--avbd-dark-link); font-weight:550; }
+aside.note details { border-top:1px solid #ffffff1c; padding:10px 0 2px; margin-top:10px; }
+aside.note :is(button,select) { box-sizing:border-box; min-height:32px; background:#242b34; border:1px solid #ffffff24;
+  border-radius:8px; color:#f0f3f6; cursor:pointer; }
+aside.note button:disabled { opacity:.5; cursor:default; }
+aside.note button:hover:enabled { border-color:#ffab8c; }
+aside.note .row button[aria-pressed=true] { background:#4a3028; color:#ffccba; border-color:#ff936e; }
+aside.note input[type=range], aside.note input[type=checkbox] { accent-color:#ff936e; }
+aside.note :is(#pour,#throw) { background:#ff936e; color:#25130d; font-weight:650; }
+aside.note #modes, aside.note #counts { display:grid; grid-template-columns:repeat(3,1fr); }
+aside.note :is(#modes,#counts) label { grid-column:1/-1; }
+aside.note #modes button { font-size:13px; padding-inline:3px; }
+aside.note .row:has(#throw,#nudge,#reset + #pause) button { flex:1; }
+@media (prefers-reduced-motion:no-preference) {
+  aside.note button { transition:background .15s,border-color .15s,transform .15s; }
+  aside.note button:active:enabled { transform:scale(.97); }
+}

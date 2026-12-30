@@ -3,7 +3,11 @@
 
 import { ENGINE_LABELS, type Engine, type Entry, FEATURED, LISTED, GROUPS, type GroupId, HEAVY_NOTE, type Kind, KIND_LABELS, REQUIREMENT_LABELS, sourceUrl } from './catalog.ts';
 import { filterEntries, type Filters, formatFilters, isFiltered, matchedItems, NO_FILTERS, parseFilters, searchFilters } from './filter.ts';
+import { initTrace } from './trace.ts';
+import { mountCargo } from './cargo.ts';
 import './gallery.css';
+
+mountCargo(document.getElementById('cargo-preview')!);
 
 const THUMBS = '/captures/';
 let filters: Filters = parseFilters(location.search);
@@ -77,7 +81,7 @@ function card(e: Entry) {
 
 function featured() {
   const row = el('ol', { class: 'featured' });
-  for (const f of FEATURED) {
+  for (const f of [...FEATURED.slice(3), ...FEATURED.slice(0, 3)]) {
     const e = LISTED.find(x => x.id === f.id)!;
     const scene = f.scene && e.items?.find(i => i.label === f.scene);
     const href = (scene && scene.href) || e.href!;
@@ -114,13 +118,12 @@ const all = params.get('view') === 'all' || LISTED.some(e => location.hash === '
 // The Compare shortcut is a starting view. Explicit topic choices narrow subsequent searches.
 let fromCompare = filters.group === 'rapier' && !filters.kind && !filters.engine && !filters.query.trim();
 const refine = document.getElementById('refine') as HTMLDetailsElement;
-refine.open = matchMedia('(min-width: 760px)').matches;
+refine.open = isFiltered(filters);
 
 function update(next: Partial<Filters>) {
   filters = { ...filters, ...next };
   if (filters.group !== 'rapier' || filters.kind || filters.engine) fromCompare = false;
-  const path = showroom.querySelector('[aria-pressed=true]')?.getAttribute('aria-controls');
-  const home = path && path !== 'play' ? '?path=' + path : '';
+  const home = showroomQuery();
   history.replaceState(null, '', location.pathname + (formatFilters(filters) || (all ? '?view=all' : home)));
   render();
 }
@@ -134,36 +137,86 @@ function buildToolbar() {
 }
 
 const showroom = document.getElementById('showroom')!;
-const paths = showroom.querySelectorAll<HTMLButtonElement>('.paths button');
-function choosePath(id: string) {
-  document.getElementById('experiments')!.hidden = id !== 'study';
+const paths = document.querySelectorAll<HTMLButtonElement>('.paths button');
+const picks = showroom.querySelectorAll<HTMLButtonElement>('.picks button');
+const prompt = showroom.querySelector<HTMLTextAreaElement>('#prompt')!;
+const copyStatus = document.getElementById('copy-status')!;
+const playTitle = showroom.querySelector('#play h2')!;
+const action = showroom.querySelector('#action')!;
+const remix = showroom.querySelector<HTMLDetailsElement>('#play details')!;
+const scenes = [
+  { id: 'jelly-pour', title: playTitle.textContent, action: action.textContent, prompt: prompt.value },
+  { id: 'marble-collapse', title: 'Shatter marble.', action: 'Fire a cannonball into a thousand pieces of marble. Switch on glue to see how the impact spreads.',
+    prompt: 'In examples/marble-collapse.ts, add a double-shot button. Reuse the existing throw action twice, 300 ms apart. Cancel the second shot on reset. Keep the solver unchanged.' },
+  { id: 'hair', title: 'Catch the wind.', action: 'Choose a cut, then drag with the Wind tool to push the strands sideways. Switch to Comb and reshape a lock.',
+    prompt: 'In examples/hair.ts, add a Gust button that sets Ambient wind to 80 for one second, then restores the previous value. Reuse the slider logic.' },
+];
+let pick = scenes.find(x => x.id === params.get('demo')) ?? scenes[0];
+let path = Array.from(paths).find(b => b.getAttribute('aria-controls') === params.get('path'))?.getAttribute('aria-controls') ?? 'play';
+
+function showroomQuery() {
+  if (path === 'play' && pick === scenes[0]) return '';
+  return '?path=' + path + (path === 'play' ? '&demo=' + pick.id : '');
+}
+
+function showPick() {
+  const demo = LISTED.find(e => e.id === pick.id)!;
+  for (const b of picks) b.setAttribute('aria-pressed', String(b.dataset.scene === pick.id));
+  playTitle.textContent = pick.title;
+  action.textContent = pick.action;
+  remix.open = false;
+  prompt.value = pick.prompt;
+  copyStatus.textContent = '';
+  const image = showroom.querySelector<HTMLImageElement>('#play .shot img')!;
+  image.src = THUMBS + demo.id + '.webp';
+  image.alt = 'Open ' + demo.title;
+  const link = showroom.querySelector<HTMLAnchorElement>('#play .primary')!;
+  link.textContent = '▶  Play demo';
+  link.setAttribute('aria-label', 'Play ' + demo.title);
+  link.href = demo.href!;
+  showroom.querySelector<HTMLAnchorElement>('#play .shot')!.href = demo.href!;
+}
+
+const pauseTrace = initTrace(showroom);
+
+function choosePath() {
+  if (path !== 'study') pauseTrace();
+  document.getElementById('experiments')!.hidden = path !== 'study';
   for (const button of paths) {
     const target = button.getAttribute('aria-controls')!;
-    button.setAttribute('aria-pressed', String(target === id));
-    document.getElementById(target)!.hidden = target !== id;
+    button.setAttribute('aria-pressed', String(target === path));
+    document.getElementById(target)!.hidden = target !== path;
   }
 }
+showPick();
+choosePath();
 for (const button of paths) {
-  const id = button.getAttribute('aria-controls')!;
-  if (params.get('path') === id) choosePath(id);
   button.addEventListener('click', () => {
-    choosePath(id);
-    const url = new URL(location.href);
-    url.searchParams.set('path', id);
-    history.replaceState(null, '', url);
+    path = button.getAttribute('aria-controls')!;
+    if (showroom.hidden) { location.assign(location.pathname + showroomQuery()); return; }
+    choosePath();
+    history.replaceState(null, '', location.pathname + showroomQuery());
+  });
+}
+for (const button of picks) {
+  button.addEventListener('click', () => {
+    if (button.dataset.scene === pick.id) return;
+    pick = scenes.find(x => x.id === button.dataset.scene)!;
+    showPick();
+    history.replaceState(null, '', location.pathname + showroomQuery());
   });
 }
 
 document.getElementById('copy-prompt')!.addEventListener('click', async () => {
-  const prompt = document.querySelector<HTMLTextAreaElement>('#prompt')!;
-  const status = document.getElementById('copy-status')!;
+  const scene = pick;
   try {
     await navigator.clipboard.writeText(prompt.value);
-    status.textContent = 'Prompt copied';
+    if (pick === scene) copyStatus.textContent = 'Prompt copied';
   } catch {
+    if (pick !== scene || !remix.open || path !== 'play' || showroom.hidden) return;
     prompt.focus();
     prompt.select();
-    status.textContent = 'Text selected. Use Copy on your device.';
+    copyStatus.textContent = 'Text selected. Use Copy on your device.';
   }
 });
 
@@ -179,6 +232,8 @@ function render() {
   const index = all || active;
   start.hidden = index;
   showroom.hidden = index;
+  for (const button of paths) button.setAttribute('aria-pressed', String(!index && button.getAttribute('aria-controls') === path));
+  if (index) pauseTrace();
   refine.hidden = !index;
   const selected = Array.from(filterRows.querySelectorAll('button[aria-pressed="true"][data-value]:not([data-value=""])'), b => b.textContent);
   refine.querySelector('summary')!.textContent = selected.length ? 'Filters · ' + selected.join(' · ') : 'Filter by topic, type or engine';

@@ -1,0 +1,70 @@
+body { display: grid; grid-template-rows: auto 1fr; --line: #343b45; --muted: #b8c1cc; }
+header, .row, .buttons, #scores, .ticks, #labels { display: flex; align-items: center; }
+header { gap: 16px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+header a { text-decoration: none; }
+header span { margin-left: auto; color: var(--muted); }
+h1, h2 { margin: 0; font-size: 16px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) min(390px, 44vw); min-height: 0; }
+#stage { position: relative; min-height: 0; }
+#stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+#labels, #legend { position: absolute; z-index: 1; pointer-events: none; }
+#labels { inset: 0; align-items: stretch; text-align: center; font-weight: 650; }
+#labels span { flex: 1; padding-top: 14px; }
+#labels span + span { border-left: 1px solid var(--line); }
+#legend { bottom: 12px; left: 0; right: 0; color: var(--muted); text-align: center; font-size: 12px; }
+#legend i { display: inline-block; width: 20px; margin: 0 10px 3px 2px; border-top: 2px solid #5fc7c0; }
+#legend i + i { border-color: #e0904a; }
+aside { overflow: auto; background: var(--avbd-dark-surface); border-left: 1px solid var(--line); padding: 18px; }
+select, button { min-height: 36px; border: 1px solid #485464; border-radius: 6px; padding: 4px 8px; background: var(--avbd-dark-sunk); color: inherit; font: inherit; }
+select { display: block; }
+#case { width: 100%; margin: 4px 0 12px; }
+button { flex: auto; }
+button:enabled:hover { border-color: var(--avbd-dark-focus); }
+button:disabled { opacity: .5; cursor: default; }
+#pair { background: var(--avbd-dark-link); color: #12161b; font-weight: 600; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset label { display: inline-flex; align-items: center; min-height: 36px; cursor: pointer; }
+input { margin: 0 4px 0 0; accent-color: var(--avbd-dark-link); }
+fieldset label + label { margin-left: 5px; }
+.row, #scores, .ticks { justify-content: space-between; }
+.row, .buttons { flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#status, small, #unit, .ticks { color: var(--muted); font-size: 12px; font-weight: 400; }
+#status[role="alert"] { color: #ffb59e; }
+details, #analysis { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+summary { cursor: pointer; }
+#readout, #scores, .plot, .ticks { font: 12px/1.5 var(--avbd-font-mono); }
+#readout { white-space: pre-wrap; overflow-wrap: anywhere; }
+#scores { margin: 6px 0 15px; gap: 8px; flex-wrap: wrap; }
+#avbd, #avbd-trace, #labels .avbd { color: #89c9ff; }
+#vbd, #vbd-trace, #labels .vbd { color: #ffad8f; }
+.plot, .ticks { margin-left: 46px; position: relative; }
+.plot svg { display: block; width: 100%; height: 100px; border-block: 1px solid #485464; overflow: visible; }
+polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.plot span { position: absolute; right: calc(100% + 6px); color: var(--muted); }
+#peak { top: -9px; }
+#floor { bottom: -9px; }
+#paired:empty { display: none; }
+@media (max-width: 760px) {
+  header { padding: 8px 10px; }
+  header span { display: none; }
+  main { grid-template-columns: 1fr; grid-template-rows: 38dvh 1fr; }
+  aside { padding: 12px; border-left: 0; border-top: 1px solid var(--line); }
+  #labels span { padding-top: 4px; }
+  #legend { bottom: 4px; }
+}
+
+.plot span { white-space:nowrap; }
+#scores span { background:#10151c; padding:9px; border-radius:8px; }
+fieldset { display:flex; }
+fieldset label { position:relative; padding:0 12px; background:#242b34; cursor:pointer; color:var(--muted); }
+fieldset label:first-of-type { border-radius:8px 0 0 8px; }
+fieldset label:last-of-type { border-radius:0 8px 8px 0; }
+fieldset label:has(:checked) { background:#e8eaed; color:#12161b; font-weight:600; }
+fieldset label:focus-within { outline:2px solid #9cc9ea; z-index:1; }
+fieldset input { position:absolute; opacity:0; inset:0; margin:0; cursor:pointer; }
+.row { align-items:end; margin:14px 0 20px; }
+#stage { background:#101216; }
+#labels span { padding-top:22px; letter-spacing:.08em; font:600 14px var(--avbd-font-mono); }
+#legend { bottom:18px; }
+#analysis { padding-top:18px; }
+#measure { color:var(--muted); font-size:13px; }

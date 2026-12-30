@@ -1,0 +1,28 @@
+/* Shared controls for the experiment and the asset playground. */
+body { --hot: #ff936e; --line: #ffffff1c; --panel: #181d24; --muted: #adb8c6; background: var(--avbd-dark-paper); }
+.lab-header { display:flex; align-items:center; padding:0 22px; height:60px; gap:13px; box-sizing:border-box;
+  border-bottom:1px solid var(--line); background:var(--avbd-dark-paper); }
+.lab-header a { color:var(--muted); text-decoration:none; font-weight:550; }
+.lab-header a:hover { color:white; }
+.lab-header h1 { padding-left:18px; margin:0; border-left:1px solid #ffffff38; font-size:17px; line-height:1.3; letter-spacing:-.025em; }
+.lab-header > span { margin-left:auto; font:12px var(--avbd-font-mono); color:var(--muted); }
+.lab-panel { background:var(--panel); padding:20px; box-sizing:border-box; scrollbar-width:thin; scrollbar-color:#485464 transparent; }
+.lab-panel :is(button,select,input[type=number]), .lab-header select { min-height:38px; box-sizing:border-box; border-radius:9px; padding:7px 11px;
+  border:1px solid #ffffff20; background:#242b34; font:500 14px var(--avbd-font-ui); color:#f1f4f7; }
+.lab-panel :is(select,summary),.lab-header select { cursor:pointer; }
+.lab-panel button:disabled { opacity:.45; cursor:default; }
+.lab-panel button:enabled:hover,.lab-panel select:hover { background:#333c48; border-color:#ffffff45; }
+.lab-panel button:enabled:active { transform:translateY(1px); }
+.lab-panel :is(#pair,#play) { background:var(--hot); color:#25130d; font-weight:650; border-color:transparent; }
+.lab-panel :is(#pair,#play):enabled:hover { background:#ffac8e; }
+.lab-panel details { border-top:1px solid var(--line); padding-top:12px; }
+.lab-panel summary { font-weight:550; color:var(--avbd-dark-link); }
+.lab-panel #status { font-size:13px; color:var(--muted); line-height:1.5; }
+.lab-panel input { accent-color:var(--hot); }
+@media(max-width:760px){
+  .lab-header { height:50px; padding:0 12px; gap:8px; }
+  .lab-header h1 { font-size:15px; padding-left:10px; }
+  .lab-header > span { display:none; }
+  .lab-header img { width:23px; height:23px; }
+  .lab-panel { padding:14px; }
+}

@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareCase, CASES, type CaseId, type CaseRun, SETTLE } from '../examples/paper-cases-scene.ts';
+import { caseSettings, compareCase, CASES, type CaseId, type CaseRun, SETTLE } from '../examples/paper-cases-scene.ts';
 
 function settled(id: CaseId, vbd: boolean): CaseRun {
   const run = CASES.find((c) => c.id === id)!.build(vbd);
@@ -81,8 +81,32 @@ test('paired export freezes both CPU readings at the same endpoint and preserves
     const r = JSON.parse(JSON.stringify(pair.report()));
     assert.equal(r.errorUnit, info.id === 'chain' ? 'relative' : 'm');
     assert.equal(r.steps, 1200);
+    assert.equal(r.history.length, 201);
+    assert.deepEqual(r.history.at(-1), { step: 1200, avbd: r.avbd.maxError, vbd: r.vbd.maxError });
+    assert.equal(r.iterations, info.iterations);
     assert.equal(r.meanWindowSteps, 60);
     assert.deepEqual(r.avbd.readings, settled(info.id, false).readings());
     assert.deepEqual(r.vbd.readings, settled(info.id, true).readings());
   }
+});
+
+test('shared experiment parameters apply to both solvers and leave the reference fixed', () => {
+  const { info, mode, iterations } = caseSettings('?case=fig4&iterations=10&mode=both');
+  assert.equal(mode, 'both');
+  assert.equal(info.id, 'fig4');
+  const pair = compareCase(info.id, iterations);
+  for (const run of [pair.avbd, pair.vbd]) {
+    assert.equal(run.solver.iterations, 10);
+    assert.equal(run.reference!.iterations, 100);
+  }
+  for (let n = 1; n <= 12; ++n) {
+    pair.advance();
+    assert.equal(pair.avbd.steps, n);
+    assert.equal(pair.vbd.steps, n);
+    if (n % 6 === 0) assert.deepEqual(pair.history.at(-1), { step: n, avbd: pair.avbd.headline(), vbd: pair.vbd.headline() });
+  }
+  assert.deepEqual(pair.history.map(h => h.step), [0, 6, 12]);
+  assert.deepEqual(caseSettings('?case=chain&iterations=0&mode=no'), { info: CASES[2], mode: 'avbd', iterations: 10 });
+  assert.equal(caseSettings('?case=bad').info, CASES[0]);
+  assert.throws(() => compareCase('chain', 1e6), RangeError);
 });
