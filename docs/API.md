@@ -1251,8 +1251,8 @@ and default/exported shader strings are unchanged.
 Manifold through an opt-in CPU wrapper; it never edits the reference or enters the public
 library/build graph. [`tools/restitution-experiment.ts`](../tools/restitution-experiment.ts)
 runs fixed drop/rest cases and separates measurement-harness success from method eligibility.
-Both GPU-like parameter variants failed the original height criterion; **restitution remains
-unsupported in the public library**. [Protocol and measured limits](RESTITUTION_DESIGN.md).
+Both GPU-like parameter variants failed the original height criterion. The public library had no
+restitution at this checkpoint. The 3D implementation below uses a separate velocity pass. [Protocol and measured limits](RESTITUTION_DESIGN.md).
 
 ```mermaid
 flowchart LR
@@ -3181,6 +3181,37 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
     serial's). On the flag pole page parallel's flag ends swinging, and gains energy with no ball thrown, where
     serial's hangs still; a serial run nudged by 1 µm does the same in 2 runs of 12. FINDINGS 2026-12-06 "Is
     `clashFallback: 'parallel'` safe as the default?".
+
+### Rigid contact restitution (opt-in) — 2026-12-29, STE-3329
+
+`BodyOptions.restitution` is a finite number from 0 to 1, default 0. Read it on `Body.restitution`.
+`WorldOptions.restitutionCombine` accepts `'average'` (default), `'min'`, `'multiply'` or `'max'`.
+With the default, set **both** the ball and floor to 0.7 for a 0.7 impact. To let a ball bounce at
+its own coefficient on a default floor, set the World's rule to `'max'`. Below or at 1 m/s
+normal approach speed the ordinary AVBD response applies. A compound uses one value for the body.
+
+Source map at this change, [World](../src/lib/world.ts), [solve stage](../src/avbd3d/gpu/solve-stage.ts),
+[GPU impulses](../src/avbd3d/gpu/restitution.ts) and [reference](../src/avbd3d/ref/restitution.ts).
+
+```mermaid
+flowchart LR
+  World["Body.restitution + World rule"] --> Slots["Coefficient per rigid slot"]
+  Slots --> Select["Choose approaching loaded pair"]
+  Solve["AVBD final dual"] --> Save["Save incoming velocities"]
+  Save --> BDF["Existing velocity update"]
+  BDF --> Select
+  Select --> Apply["Matched endpoints update together"]
+  Apply -->|up to eight rounds| Select
+  Apply --> Flight["Free-flight drift correction"]
+  Flight --> Sleep["Optional island sleep"]
+```
+
+The first positive coefficient adds one shader module with its own eight-storage-buffer layout.
+Three buffers hold the coefficients, incoming motion and pair choices (40 bytes per body slot).
+Changing occupants rewrites the coefficient. With no positive coefficient left the extra dispatches
+stop. Snapshots check the rule and per-slot material. Use adaptive storage and the built-in rigid
+collision and solve shaders. Fixed storage and body pools have no budget for these buffers.
+Particles and SDF contacts are outside this implementation. See [method and limits](RESTITUTION_DESIGN.md#17-3d-velocity-pass--2026-12-29).
 
 ### Friction combine rule (opt-in) — 2026-12-10, STE-3288
 

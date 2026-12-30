@@ -10,6 +10,32 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-29 — Rigid restitution after AVBD (STE-3329)
+
+M4 Max only, f64 reference and Dawn/Metal, 10 iterations. [Method and limits](RESTITUTION_DESIGN.md#17-3d-velocity-pass--2026-12-29).
+Each shape had 48 drops (0.5, 1, 2 and 5 m at 60 and 120 Hz, e = 0, 0.3, 0.5, 0.7, 0.9 and 1).
+At zero neither shape rebounded above the floor. With e = 1 the energy check includes translation,
+rotation and gravitational potential at every step through ten impacts.
+
+| Measurement | CPU | GPU |
+|---|---:|---:|
+| Worst first-height error, sphere / flat cube | 0.10471% / 0.10471% | 0.10481% / 0.10479% |
+| Highest energy relative to start | 100% to round-off | 100.00692% |
+| Head-on 3 and −1 m/s, outgoing | −1 and 3 | −0.99999988 and 3 |
+| Five suspended balls at first hit, last horizontal / fastest middle speed as shares of 4 m/s | 100% / 1.510% | 100% / 2.301% |
+| Ten touching cubes, peak velocity norm over steps 481–600 with sleep off, same at e = 0 and 0.5 | 0.00026345 | 0.00022889 |
+| Seeded pile, all 200 asleep at e = 0.5 | step 359 | by step 330 |
+
+The first GPU pass kept tangential and angular solver residuals even on a purely normal central
+hit. The 2 m elastic cube at 60 Hz reached 182.45% energy and returned only six times despite
+a 1.99981 m first apex. Preserving symmetry on isolated normal strikes brought the worst 60 Hz
+box peak down to 100.00266%. No gate changed.
+
+Measured by `tests/restitution.test.ts`, `tests-gpu/restitution{,-drops}.gpu.test.ts` and
+`tests-gpu/world-restitution.gpu.test.ts`. The stack norm combines linear and angular components
+for comparison only. The host recording in `tests/restitution-variant.test.ts` also checks the
+zero path and slot reuse. No performance or other hardware claim.
+
 ## 2026-12-29 — Touching boxes hang in the air: slow is not the same as resting
 
 Found while comparing with Rapier (STE-4395). `startAtRest` starts every body slower than 0.1 m/s from where it was. A

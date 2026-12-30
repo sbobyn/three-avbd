@@ -2,6 +2,11 @@
 
 ## 0.5.0-rc.1 (unreleased)
 
+- Add opt-in [rigid contact restitution](docs/API.md#rigid-contact-restitution-opt-in--2026-12-29-ste-3329)
+  for adaptive-storage Worlds with built-in collision and solve shaders. Body `restitution`
+  defaults to zero. World `restitutionCombine` defaults to `'average'` and also accepts
+  `'min'`, `'multiply'` and `'max'` (STE-3329).
+
 This candidate follows 0.4.0-rc.1 and includes the changes originally planned for 0.4.0-rc.2.
 The comparison starts at the 0.4.0-rc.1 preparation commit (`f6d8fd5`, #287). The exact cutoff of
 the published archive is unconfirmed for #288–#301, which merged later that day.
