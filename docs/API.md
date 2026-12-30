@@ -818,7 +818,10 @@ flowchart TD
   candidates that miss the box before they count toward the 64-triangle cap (capsules too since 2026-12-04, branch
   `ste-3343-capsule-query-volume` from `4235833`, which changed the capsule variants; before, the capsule walk kept
   its axis-aligned box). WC-6 left every variant without boxes or hulls byte-identical to its `main`; `emitStaged`, the args kernels and the routing broadphase are unchanged. Boxes and
-  hulls collide with heightfields since WC-8's box and hull slice (below). GPU cases in
+  hulls collide with heightfields since WC-8's box and hull slice (below). Since STE-4416 (2026-12-30, source `main` at
+  `b7366622` plus the `ste-4416-mesh-underside` branch) a mesh face that the shape's centre is behind but not under,
+  past an outer edge of it, no longer pushes along its own normal (`polyBeside`); the pair's walk then runs a second
+  time, and only for such a pair. Heightfields are unchanged. GPU cases in
   [`tests-gpu/box-hull-mesh.gpu.test.ts`](../tests-gpu/box-hull-mesh.gpu.test.ts); the f64 oracle in
   [`tests-gpu/poly-oracle.ts`](../tests-gpu/poly-oracle.ts) (moved there unchanged, 2026-12-04, for the heightfield cases).
 - **Heightfields (WC-8, 2026-12-03, STE-3343, §2, §7.2; source branch `ste-3343-heightfield`

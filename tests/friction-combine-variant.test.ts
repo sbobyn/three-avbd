@@ -25,8 +25,11 @@ import { CLASH_PARALLEL_REWRITE } from '../src/avbd3d/gpu/wgsl-clash-parallel.ts
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 import { INDIRECT } from './helpers/dispatch.ts';
 
-/** sha256 of each scene's modules joined by NUL, a default World on origin/main at 630c33d (14 and 23 modules). */
-const MAIN = { boxScene: '69680ba82e35288c0816bf2f3a827ef5a513c6ff115c2e65b0da645d38ba4560', geometryScene: '5e3d6421140910b8db9e933faf0847cfda27b7732260cac804ee2a07b009e2d0' };
+/**
+ * sha256 of each scene's modules joined by NUL, a default World on origin/main at 630c33d (14 and 23 modules). geometryScene
+ * retaken 2026-12-30: a mesh face the centre is beside does not push (STE-4416); was 5e3d6421...
+ */
+const MAIN = { boxScene: '69680ba82e35288c0816bf2f3a827ef5a513c6ff115c2e65b0da645d38ba4560', geometryScene: 'c83ebc6d924ab254ace19936490e805a60cdddb8a88d5541fc646781314a982a' };
 const GPU_DIR = new URL('../src/avbd3d/gpu/', import.meta.url);
 const RULES = FRICTION_COMBINE_RULES.filter((r) => r !== 'geometric') as Exclude<FrictionCombine, 'geometric'>[];
 /** Each rule's expression's opening, as the rewrite writes it. */

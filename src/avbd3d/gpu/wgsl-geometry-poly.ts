@@ -27,6 +27,10 @@
 //   much as the face's (a deeper edge axis is not this triangle's overlap: its neighbours hold the contact), and
 //   otherwise, for the triangle's face, to the shape's vertices behind the triangle and inside its side planes
 //   (smooth terrain: two vertices as deep, each under the other's triangle, left both triangles without a point).
+// - a mesh face the shape's centre is behind but not under, past an outer edge of it, does not push along its own normal
+//   (polyBeside, STE-4416): the shape is beside the solid, as a box that touches a wall is beside the wall's underside,
+//   and the next face holds it. Found over the whole pair, so such a pair, and only such a pair, walks twice. Heightfields
+//   keep their own rule (solid below).
 //
 // Reduction (per pair, GEOMETRY_SLOTS manifolds by normal as spheres' and capsules'): a slot keeps the normal of
 // its deepest point, that point, and its extreme points along four tangent directions of its first normal (ties
@@ -51,6 +55,8 @@ export const POLY_FRONT = 0.01;
 export const POLY_DEEPEST_MARGIN = 1e-4;
 /** Points a slot keeps: four extremes, then the deepest. */
 export const POLY_POINTS = 5;
+/** Faces of each kind polyBeside notes (a box corner's three); past this many under the centre nothing is left out. */
+export const POLY_FACES = 3;
 /** The shape's box is grown by this fraction of its largest half extent (plus as much in metres) before filtering. */
 export const GEOMETRY_OBB_PAD = 1e-4;
 
@@ -109,6 +115,8 @@ fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
   var S: PolySlots;
   var tested = 0u;
   var walk = meshBoxWalk(h, centre - ext, centre + ext);
+  // Twice only when the first walk finds the centre beside a face it is behind (polyBeside)
+  for (var turn = 0u; turn < 2u; turn++) {
   loop {
     let t = meshNextInBox(&walk);
     if (t == MESH_DONE) { break; }
@@ -130,6 +138,12 @@ fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
     // axis-aligned face, turning the warm-started friction by 90 degrees)
     S.triWorld = qrotate(qm, normalize(cross(vb - va, vc - va)));
     polyTriangle(P, a, b, c, tv.w, meshDouble, thickness, t, &S);
+  }
+  if (turn == 1u || ${heightfields ? 'geometry[h].x != MESH_KIND || ' : ''}!polyBesideAny(&S)) { break; }
+  S.count = 0u;
+  S.again = true;
+  tested = 0u;
+  walk = meshBoxWalk(h, centre - ext, centre + ext);
   }
   if (walk.flags != 0u) { S.report |= STAGED_WALK; }
   if (S.report != 0u) { atomicOr(&counters[C_STAGED], S.report); }
@@ -196,6 +210,7 @@ export const makePolyTriangleWGSL = (hulls: boolean, slots: number, heightfields
 const POLY_BOX = 0xffffffffu;
 const POLY_CLIP = ${hulls ? 40 : 8}u;
 const POLY_POINTS = ${POLY_POINTS}u;
+const POLY_FACES = ${POLY_FACES}u;
 const POLY_TRI_FACE = ${POLY_TRI_FACE}u;
 const POLY_SHAPE_FACE = ${POLY_SHAPE_FACE}u;
 const POLY_EDGE = ${POLY_EDGE}u;
@@ -309,6 +324,46 @@ struct PolySlots {
   w: array<vec3f, ${slots * POLY_POINTS}>,
   key: array<u32, ${slots * POLY_POINTS}>,
   score: array<f32, ${slots * POLY_POINTS}>,
+  // The faces the centre is behind (polyBeside), in the shape's frame: past an outer edge of, and under. again: the
+  // second walk, which leaves the first kind's own normal out
+  again: bool,
+  besides: u32,
+  unders: u32,
+  beside: array<vec3f, POLY_FACES>,
+  under: array<vec3f, POLY_FACES>,
+}
+
+/**
+ * A triangle the centre is a little behind (normal nf, STE-4416). Either the shape came through its front, and the centre
+ * is under the face it belongs to, or the shape is beside the solid: a wall's underside at floor level is behind the
+ * centre of a box that touches the wall's side. A triangle cannot tell by itself (the edge between it and the centre may
+ * be inside the face), so both kinds are noted by normal.
+ */
+fn polyBeside(S: ptr<function, PolySlots>, tv: array<vec3f, 3>, nf: vec3f, flags: u32) {
+  let feature = u32(closestOnTriangle(vec3f(0.0), tv[0], tv[1], tv[2]).w + 0.5);
+  if (feature < GEOMETRY_EDGE_0) {
+    for (var k = 0u; k < min((*S).unders, POLY_FACES); k++) { if (dot((*S).under[k], nf) >= GEOMETRY_MERGE_COS) { return; } }
+    if ((*S).unders < POLY_FACES) { (*S).under[(*S).unders] = nf; }
+    (*S).unders += 1u;
+    return;
+  }
+  let outer = select(TRI_ACTIVE_EDGE_0 << (feature - GEOMETRY_EDGE_0), TRI_ACTIVE_VERTEX_0 << (feature - GEOMETRY_VERTEX_0), feature >= GEOMETRY_VERTEX_0);
+  if ((flags & outer) == 0u) { return; }
+  for (var k = 0u; k < (*S).besides; k++) { if (dot((*S).beside[k], nf) >= GEOMETRY_MERGE_COS) { return; } }
+  if ((*S).besides < POLY_FACES) { (*S).beside[(*S).besides] = nf; (*S).besides += 1u; }
+}
+
+/** Whether nf is a face the centre is beside and not under. */
+fn polyIsBeside(S: ptr<function, PolySlots>, nf: vec3f) -> bool {
+  if ((*S).unders > POLY_FACES) { return false; }
+  for (var k = 0u; k < (*S).unders; k++) { if (dot((*S).under[k], nf) >= GEOMETRY_MERGE_COS) { return false; } }
+  for (var k = 0u; k < (*S).besides; k++) { if (dot((*S).beside[k], nf) >= GEOMETRY_MERGE_COS) { return true; } }
+  return false;
+}
+
+fn polyBesideAny(S: ptr<function, PolySlots>) -> bool {
+  for (var k = 0u; k < (*S).besides; k++) { if (polyIsBeside(S, (*S).beside[k])) { return true; } }
+  return false;
 }
 
 /** The slot of the nearest normal; a new one past the merge angle while there is room. */
@@ -529,6 +584,8 @@ fn polyTriangle(P: GeoPoly, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble
   }
   if (s < -thickness) { return; }
   var tv = array<vec3f, 3>(a, b, c);
+  if (s < 0.0 && !(*S).again) { polyBeside(S, tv, nf, flags); }
+  let beside = s < 0.0 && (*S).again && polyIsBeside(S, nf);
   // The triangle's normal: the shape's lowest vertex
   var low = 3.4e38;
   var deepest = 0u;
@@ -543,10 +600,12 @@ fn polyTriangle(P: GeoPoly, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble
   // pushed out through the front, never deeper)
   var faceSep = -3.4e38;
   var face = 0u;
+  var leastSep = -3.4e38;
   for (var f = 0u; f < P.nf; f++) {
     let pl = polyPlane(P, f);
     let sep = min(min(dot(a, pl.xyz), dot(b, pl.xyz)), dot(c, pl.xyz)) - pl.w;
     if (sep > 0.0) { return; }
+    leastSep = max(leastSep, sep);
     if (sep > faceSep && dot(pl.xyz, nf) < POLY_FRONT) { faceSep = sep; face = f; }
   }
   // Edge pairs: the shape's edges against the triangle's edges, where the Gauss-map arcs cross. Every edge can
@@ -603,6 +662,14 @@ fn polyTriangle(P: GeoPoly, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble
       let missing = select(select(2u, 1u, !at.y), 0u, !at.x);
       shapeFace = (flags & (TRI_ACTIVE_EDGE_0 << ((missing + 1u) % 3u))) != 0u;
     }
+  }
+  if (beside) {
+    // The next face holds it. This one's edge still may (a sheet's lip has no next face), when about the least overlap
+    let edgeRef = select(-3.4e38, edgeSep, edgeValid);
+    let shapeRef = select(-3.4e38, faceSep, shapeFace);
+    if (max(edgeRef, shapeRef) < leastSep - 0.01) { return; }
+    if (edgeRef > shapeRef) { polyEdgeContact(P, tv, edgeShape, edgeTri, edgeN, tri, S); } else { _ = polyShapeFace(P, tv, face, tri, S); }
+    return;
   }
   let faceRef = select(triSep, faceSep, shapeFace);
   var edgeWins = edgeValid && 0.95 * edgeSep > faceRef + 0.01;

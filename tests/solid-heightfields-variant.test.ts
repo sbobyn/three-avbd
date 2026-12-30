@@ -63,13 +63,15 @@ test('the solid heightfields modules, pinned beside those of before', () => {
   // SHA-256 of makeGeometryContactsWGSL(...) (the text a World with `solidHeightfields: false` compiles, as before) and of
   // solidHeightfieldsWGSL(it, true) (the default's), recorded 2026-12-04 (lead-authorised, STE-3730) when the variant
   // became the default. The module with spheres only has no routine to rewrite (tests/heightfield.test.ts MAIN pins it)
+  // The box and hull ones retaken 2026-12-30: a mesh face the centre is beside does not push (STE-4416); were, in
+  // order: 8942988f, 47e844d0, 96829e97, 6fc3a063, 9c44a7fb, 92face59, bbd3ba24, 89ec655f
   const PINS: [Parameters<typeof makeGeometryContactsWGSL>, string, string][] = [
     [[false, true], '5d9bebc36dca9cc688c2199290764914e440f7f592f5317e8b8546de15512922', '5d9bebc36dca9cc688c2199290764914e440f7f592f5317e8b8546de15512922'],
     [[true, true], 'c3e10f09dc6781ae3870190c1fc70263662f64a533334d5d5e227fca74db8640', '8f7047269631b65566af82a5647cf93c3e469d8ea240bde88e980521f5d165dc'],
-    [[false, true, true, false], '8942988f84c00b09cb7dbcda79a3b705590544f726f4f5d25690ea3f8e67e73b', '47e844d021b81190e35cbd561d790e19c0271edd82568cbe5252df4cd46ff897'],
-    [[true, true, true, true], '96829e9761a3900db4d351f2e9492672383f784cbd0e162c58284a2ffd394c38', '6fc3a06360c6305ed5ca09306f8a54b45eea6b3826419399b5c9cf56bf4e73f5'],
-    [[false, true, false, false, true, true, false], '9c44a7fb42c4162dd42013ae833d42d7e2c0da3ac6955d10840b376ec9f63b6c', '92face597723c932cfbeab79d262eacea1d84cd0090238625d7f37e1de3a3ddf'],
-    [[true, true, true, true, true, true, true], 'bbd3ba2428ead75b47293b492979bdfc066fb42f133a8c629c59a58756b24373', '89ec655fed3efeae2cc6f05f5720978a39f45090f8acd76f94d4537ac3bc748f'],
+    [[false, true, true, false], 'c7300bb1caf9ab6160daae402b0e2c2321e8e157dff53fe597eb3d4cddefb9e5', '980ee3f353dad498f51d53d543d52043ddb215970a666534341b9a3b813415d0'],
+    [[true, true, true, true], '67152415985f43ac45ff7b38115bd96185259da1e281703b88b60c96cfc9c6dd', '18ae65d2a93213292a9fdbe7b3aa74647c4a308547fa09662f722626c2fcf447'],
+    [[false, true, false, false, true, true, false], '5b518288cc3c8aff7a958200b39bc9a82521500c028d204b9e6e8b519edaa4db', '73054f913723b1c85657a282e14729c9fe1dab5e8cb9a3afbbb460bd18f56d1c'],
+    [[true, true, true, true, true, true, true], 'c9f6f25917db90ceb5dc39e3f9da6724d10d5f91c6feadee27b70bf8008af3d1', '682fdaf3e237ce219f13a17739dbc90b37a3d74e5d949a6de45497bb60588f1c'],
   ];
   for (const [choices, before, solid] of PINS) {
     const code = makeGeometryContactsWGSL(...choices);
