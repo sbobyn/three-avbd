@@ -98,9 +98,15 @@ fn faceVertCount(P: Poly, f: u32) -> u32 {
 }
 
 fn faceVert(P: Poly, f: u32, j: u32) -> u32 {
-  if (P.hull == NO_HULL) { return BOX_FACE_VERTS[f * 4u + j]; }
-  let k = hulls[P.fs + 2u * f + 1u].x + j;
-  return hulls[P.is + k / 4u][k % 4u];
+  // A single exit keeps FXC from duplicating control flow in the face loops.
+  var v: u32;
+  if (P.hull == NO_HULL) {
+    v = BOX_FACE_VERTS[f * 4u + j];
+  } else {
+    let k = hulls[P.fs + 2u * f + 1u].x + j;
+    v = hulls[P.is + k / 4u][k % 4u];
+  }
+  return v;
 }
 
 fn edgeOf(P: Poly, e: u32) -> vec4u {
@@ -186,27 +192,6 @@ fn queryEdges(A: Poly, B: Poly) -> EdgeQuery {
   return out;
 }
 
-/** Clip poly (n points) to dot(pn, x) <= offset. */
-fn clipHull(src: ptr<function, array<vec3f, 64>>, n: u32, dst: ptr<function, array<vec3f, 64>>, pn: vec3f, offset: f32) -> u32 {
-  if (n == 0u) { return 0u; }
-  var count = 0u;
-  var a = (*src)[n - 1u];
-  var da = dot(pn, a) - offset;
-  for (var i = 0u; i < n; i++) {
-    let b = (*src)[i];
-    let db = dot(pn, b) - offset;
-    if ((da <= PLANE_EPSILON) != (db <= PLANE_EPSILON)) {
-      var t = 0.0;
-      if (abs(da - db) > SAT_AXIS_EPSILON) { t = clamp(da / (da - db), 0.0, 1.0); }
-      if (count < MAX_CLIP) { (*dst)[count] = a + (b - a) * t; count++; }
-    }
-    if (db <= PLANE_EPSILON && count < MAX_CLIP) { (*dst)[count] = b; count++; }
-    a = b;
-    da = db;
-  }
-  return count;
-}
-
 /** Face contact: A's (refIsA) or B's face refFace is the reference face; the other shape's is clipped to it. */
 fn hullFaceContact(A: Poly, B: Poly, refIsA: bool, refFace: u32) -> Found {
   var found: Found;
@@ -250,7 +235,24 @@ fn hullFaceContact(A: Poly, B: Poly, refIsA: bool, refFace: u32) -> Found {
     if (l < SAT_AXIS_EPSILON) { continue; }
     s /= l;
     if (dot(s, centre - v0) > 0.0) { s = -s; }
-    n = clipHull(&poly, n, &tmp, s, dot(s, v0));
+    // Clip here while n > 0. Passing both arrays to a helper makes FXC copy them for every plane.
+    let offset = dot(s, v0);
+    var count = 0u;
+    var a = poly[n - 1u];
+    var da = dot(s, a) - offset;
+    for (var i = 0u; i < n; i++) {
+      let b = poly[i];
+      let db = dot(s, b) - offset;
+      if ((da <= PLANE_EPSILON) != (db <= PLANE_EPSILON)) {
+        var t = 0.0;
+        if (abs(da - db) > SAT_AXIS_EPSILON) { t = clamp(da / (da - db), 0.0, 1.0); }
+        if (count < MAX_CLIP) { tmp[count] = a + (b - a) * t; count++; }
+      }
+      if (db <= PLANE_EPSILON && count < MAX_CLIP) { tmp[count] = b; count++; }
+      a = b;
+      da = db;
+    }
+    n = count;
     for (var m = 0u; m < n; m++) { poly[m] = tmp[m]; }
   }
   // Points on or below the reference plane; at most MAX_CONTACTS, the deepest first then the
@@ -332,12 +334,14 @@ fn collidePoly(A: Poly, B: Poly, sat: ptr<function, Sat>) -> Found {
     return hullEdgeContact(A, B, eq);
   }
   // A's face unless B's separates more, as collide does
-  if (fb.sep > fa.sep) {
+  let useB = fb.sep > fa.sep;
+  if (useB) {
     *sat = Sat(AXIS_FACE_B, 0u, fb.face, fb.sep, -facePlane(B, fb.face).xyz, true);
-    return hullFaceContact(A, B, false, fb.face);
+  } else {
+    *sat = Sat(AXIS_FACE_A, fa.face, 0u, fa.sep, facePlane(A, fa.face).xyz, true);
   }
-  *sat = Sat(AXIS_FACE_A, fa.face, 0u, fa.sep, facePlane(A, fa.face).xyz, true);
-  return hullFaceContact(A, B, true, fa.face);
+  // FXC inlines the clipping arrays and loops at each call site.
+  return hullFaceContact(A, B, !useB, select(fa.face, fb.face, useB));
 }
 
 /** Closest point of segment ab to p. */

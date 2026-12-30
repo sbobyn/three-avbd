@@ -866,12 +866,11 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
   }` : ''}${hulls ? /* wgsl */ ` else if (isHull(a) || isHull(b)) {
     if (sphereA || sphereB) {
       // sat.n points from A towards B
+      let h = sphereHull(select(B.c, A.c, sphereA), select(B.h.x, A.h.x, sphereA), polyOf(select(a, b, sphereA)));
       if (sphereA) {
-        let h = sphereHull(A.c, A.h.x, polyOf(b));
         sat.n = h.n;
         if (h.hit) { addFound(&found, h.onSphere, h.onBox, SPHERE_FEATURE); }
       } else {
-        let h = sphereHull(B.c, B.h.x, polyOf(a));
         sat.n = -h.n;
         if (h.hit) { addFound(&found, h.onBox, h.onSphere, SPHERE_FEATURE); }
       }
