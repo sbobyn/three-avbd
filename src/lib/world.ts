@@ -312,8 +312,11 @@ export interface WorldOptions {
    * and have lost their support can hang in the air at steps shorter than 1/60 s or in gravity weaker than Earth's, and
    * an arm on joints topples late. It changes nothing with `startAtRest: false`. GPU only. Measured on an M4 Max only;
    * docs/API.md "Rest start only where held up".
+   *
+   * `'loose'` (2026-12-30) asks this only of bodies held by contacts alone. Cloth, ropes, soft bodies and anything on a
+   * joint keep the default's rule, so what hangs still comes to rest; with `true` it swings on.
    */
-  startAtRestHeldUp?: boolean;
+  startAtRestHeldUp?: boolean | 'loose';
   /**
    * Opt-in, default `'adaptive'`: what the World did (STE-3657, 2026-12-11; absent or `'adaptive'`: the World compiles
    * exactly what it did). Where each step's solve starts a particle: `'adaptive'` is VBD's guess, x + v·dt + w·g·dt², with
@@ -2160,7 +2163,7 @@ export class World {
       // On unless asked off (default since 2026-12-08, STE-3773; `false` restores what the World compiled before)
       ...(options.startAtRestMovingSupport !== false ? { startAtRestMovingSupport: true } : {}),
       ...(options.startAtRest === 'rigid' ? { startAtRestRigidOnly: true } : {}),
-      ...(options.startAtRestHeldUp ? { startAtRestHeldUp: true } : {}),
+      ...(options.startAtRestHeldUp ? { startAtRestHeldUp: options.startAtRestHeldUp } : {}),
       ...(options.particleGuess === 'inertial' ? { inertialParticleGuess: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
@@ -2326,7 +2329,7 @@ export class World {
     if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
     if (options.stickSlipLimit !== undefined && !options.stickByForce) throw new TypeError('World.create: stickSlipLimit needs stickByForce');
     if (options.startAtRest !== undefined && typeof options.startAtRest !== 'boolean' && options.startAtRest !== 'rigid') throw new TypeError(`World.create: startAtRest must be true, false or 'rigid', not ${String(options.startAtRest)}`);
-    if (options.startAtRestHeldUp !== undefined && typeof options.startAtRestHeldUp !== 'boolean') throw new TypeError(`World.create: startAtRestHeldUp must be true or false, not ${String(options.startAtRestHeldUp)}`);
+    if (options.startAtRestHeldUp !== undefined && typeof options.startAtRestHeldUp !== 'boolean' && options.startAtRestHeldUp !== 'loose') throw new TypeError(`World.create: startAtRestHeldUp must be true, false or 'loose', not ${String(options.startAtRestHeldUp)}`);
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
     if (options.particleGuess !== undefined && options.particleGuess !== 'adaptive' && options.particleGuess !== 'inertial') throw new TypeError(`World.create: particleGuess must be 'adaptive' or 'inertial', not ${String(options.particleGuess)}`);
     if (options.interpolate !== undefined && typeof options.interpolate !== 'boolean') throw new TypeError(`World.create: interpolate must be true or false, not ${String(options.interpolate)}`);

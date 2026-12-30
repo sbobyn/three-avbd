@@ -17,8 +17,12 @@
 // not count, and without gravity nothing is held up. Bindings: warmStartBodies' own group gains contacts (4), adj (5)
 // and manifolds (8), which it only reads: five storage buffers with bodies and aux. Composes with ./wgsl-rest-start.ts
 // (the same line) and ./wgsl-moving-support.ts (the next).
+//
+// 'loose' (2026-12-30; docs/FINDINGS.md 2026-12-30 "Held up, for loose bodies only") asks the question only of a body
+// held by contacts alone. Particles, bodies with a joint or an element and every body without gravity keep the default's
+// rule: what hangs from a joint, a rope or a cloth has no contact to carry it, so `true` never lets it come to rest.
 
-import { contactBasis } from './layout.ts';
+import { contactBasis, SHAPE_PARTICLE } from './layout.ts';
 
 /** The share of its weight a body's contacts must carry for the rest start. */
 export const HELD_UP_SHARE = 0.5;
@@ -28,17 +32,18 @@ const LIMIT = 'bodies[i].moment.w < REST_SPEED';
 
 const HELD_LIMIT = 'bodies[i].moment.w < REST_SPEED && heldUp(i, g)';
 
-const HELD_UP = /* wgsl */ `
+const heldUpWGSL = (loose: boolean) => /* wgsl */ `
 // Held up (./wgsl-rest-support.ts): whether body i's contact forces of the last step carry it against gravity g (along up)
 fn heldUp(i: u32, g: f32) -> bool {
-  if (bodies[i].size.w <= 0.0 || g == 0.0) { return false; }
+${loose ? `  if (bodies[i].size.w <= 0.0) { return false; }
+  if (g == 0.0 || bodies[i].angVel.w == ${SHAPE_PARTICLE}.0) { return true; }` : '  if (bodies[i].size.w <= 0.0 || g == 0.0) { return false; }'}
   var push = vec3f(0.0);
   let end = adj[i + 1u];
   for (var e = adj[i]; e < end; e++) {
     let id = adj[params.adjListOffset + e];
-    if (id < params.jointCount) { continue; }
+    if (id < params.jointCount) { ${loose ? 'return true;' : 'continue;'} }
     let m = id - params.jointCount;
-    if (m >= arrayLength(&manifolds)) { continue; }
+    if (m >= arrayLength(&manifolds)) { ${loose ? 'return true;' : 'continue;'} }
     let mf = manifolds[m];
     var lam = vec3f(0.0);
     let last = min(mf.ids.z + pairCount(mf), params.contactCapacity);
@@ -51,11 +56,11 @@ fn heldUp(i: u32, g: f32) -> bool {
 }
 `;
 
-/** The built-in solve module `code` (through any other variant) with warmStartBodies' rest start for held-up bodies only; for its warmStartBodies only. */
-export function restSupportWGSL(code: string): string {
+/** The built-in solve module `code` (through any other variant) with warmStartBodies' rest start for held-up bodies only (`loose`: asked only of bodies held by contacts alone); for its warmStartBodies only. */
+export function restSupportWGSL(code: string, loose = false): string {
   const parts = code.split(LIMIT);
   if (parts.length !== 2) throw new Error(`restSupportWGSL: the solve module holds warmStartBodies' rest limit ${parts.length - 1} times, not once; update ./wgsl-rest-support.ts`);
-  return parts.join(HELD_LIMIT) + HELD_UP;
+  return parts.join(HELD_LIMIT) + heldUpWGSL(loose);
 }
 
 /** The text the option replaces and what replaces it (for tests). */

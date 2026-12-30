@@ -4,6 +4,8 @@
 //     the function it calls; a missing anchor throws; it composes with the rigid-only and moving-support rewrites;
 //   - a World without the option, or with false, compiles exactly the default's modules; true gives warmStartBodies its
 //     own module and a group that holds contacts, adj and manifolds, and leaves the other modules the default's;
+//   - 'loose' differs from true only inside heldUp: particles, bodies with a joint or an element and weightless bodies
+//     answer true there, which is the default's rule;
 //   - what the option refuses.
 // GPU behaviour is tests-gpu/rest-support.gpu.test.ts.
 
@@ -34,6 +36,16 @@ test('every solve module holding warmStartBodies rewrites its rest limit once, a
   assert.throws(() => restSupportWGSL('fn main() {}'), /restSupportWGSL: the solve module holds warmStartBodies' rest limit 0 times/);
 });
 
+test("'loose' keeps the default's rule for particles, joints, elements and no gravity, and is otherwise true's text", () => {
+  const all = restSupportWGSL(solveWGSL), loose = restSupportWGSL(solveWGSL, true);
+  const back = loose
+    .replace('if (bodies[i].size.w <= 0.0) { return false; }\n  if (g == 0.0 || bodies[i].angVel.w == -1.0) { return true; }', 'if (bodies[i].size.w <= 0.0 || g == 0.0) { return false; }')
+    .replace('if (id < params.jointCount) { return true; }', 'if (id < params.jointCount) { continue; }')
+    .replace('if (m >= arrayLength(&manifolds)) { return true; }', 'if (m >= arrayLength(&manifolds)) { continue; }');
+  assert.notEqual(loose, all);
+  assert.equal(back, all);
+});
+
 async function scene(extra: Partial<WorldOptions>) {
   const f = fakeDevice(8);
   const world = await World.create({ device: f.device, maxBodies: 8, ...extra });
@@ -52,12 +64,15 @@ test("absent and false compile the default's modules; true changes warmStartBodi
     const on = await scene({ startAtRestMovingSupport, startAtRestHeldUp: true });
     const own = on.modules.filter((code) => code.includes(HELD));
     assert.equal(own.length, 1, 'one module: warmStartBodies');
+    const loose = (await scene({ startAtRestMovingSupport, startAtRestHeldUp: 'loose' })).modules;
+    assert.equal(loose.filter((code) => code.includes(HELD) && code.includes('if (id < params.jointCount) { return true; }')).length, 1, "'loose': its own warmStartBodies");
+    assert.deepEqual(loose.filter((code) => !code.includes(HELD)), on.modules.filter((code) => !code.includes(HELD)), "'loose': the other modules are the same");
     assert.equal(own[0].includes('!onMovingSupport(i)'), startAtRestMovingSupport);
     assert.deepEqual(on.modules.filter((code) => !code.includes(HELD)), off.modules.filter((code) => !(startAtRestMovingSupport && code.includes('onMovingSupport'))), "the other modules are the default's");
   }
 });
 
-test('World.create refuses a startAtRestHeldUp that is not true or false', async () => {
+test('World.create refuses a startAtRestHeldUp that is not true, false or loose', async () => {
   const f = fakeDevice(8);
-  for (const bad of [1, 'true', null]) await assert.rejects(World.create({ device: f.device, maxBodies: 4, startAtRestHeldUp: bad as never }), /World\.create: startAtRestHeldUp must be true or false/, String(bad));
+  for (const bad of [1, 'true', 'rigid', null]) await assert.rejects(World.create({ device: f.device, maxBodies: 4, startAtRestHeldUp: bad as never }), /World\.create: startAtRestHeldUp must be true, false or 'loose'/, String(bad));
 });
