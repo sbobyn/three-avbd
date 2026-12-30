@@ -22,6 +22,9 @@
 //              side. Double-sided cooks skip nothing.
 //   overlap    side-independent: a shape touching a triangle from either side counts.
 //   closest    side-independent: the nearest point of any triangle; there is no `inside`.
+//   contacts   one-sided, unless the cook was `doubleSided`: a triangle whose nearest point the shape is behind is
+//              skipped (in a closed mesh the triangle across that edge answers), so a shape under a sheet passes up
+//              through it. A shape whose core crosses a triangle gets the face normal and the core's depth behind it.
 // Results gain `subshape`, the input triangle's index (`CookedMesh.sourceTriangle`).
 
 import { TRI_DOUBLE_SIDED, type CookedMesh } from '../mesh-cook.ts';
@@ -415,6 +418,77 @@ function overlapMesh(mesh: CookedMesh, bs: BodySupport, qs: QuerySupport): numbe
   return -1;
 }
 
+/** Every front (or double-sided) triangle within `margin` of the sphere or capsule: see `ConcaveOps.contacts`. */
+function contactsMesh(mesh: CookedMesh, bs: BodySupport, qs: QuerySupport, margin: number, out: Float64Array, emit: () => void): void {
+  const w = scratch();
+  const q = localQuery(w, bs, qs);
+  const { box, stackNode, tri, gjk } = w;
+  const { r, p } = bs;
+  q.bounds(box);
+  for (let k = 0; k < 3; k++) {
+    box[k] -= margin + PAD;
+    box[3 + k] += margin + PAD;
+  }
+  const n = mesh.nodes;
+  const words = mesh.nodeWords;
+  let top = 0;
+  stackNode[top++] = 0;
+  while (top) {
+    const node = stackNode[--top];
+    const b = 8 * node;
+    if (n[b] > box[3] || n[b + 4] < box[0] || n[b + 1] > box[4] || n[b + 5] < box[1] || n[b + 2] > box[5] || n[b + 6] < box[2]) continue;
+    const count = words[b + 7];
+    if (count === 0) {
+      stackNode[top++] = words[b + 3] + 1;
+      stackNode[top++] = words[b + 3];
+      continue;
+    }
+    const first = words[b + 3];
+    for (let t = first; t < first + count; t++) {
+      loadTriangle(mesh, t, tri.v);
+      const v = tri.v;
+      let near = true;
+      for (let k = 0; k < 3 && near; k++) near = Math.min(v[k], v[3 + k], v[6 + k]) <= box[3 + k] && Math.max(v[k], v[3 + k], v[6 + k]) >= box[k];
+      if (!near) continue;
+      gjk.between(q, tri);
+      if (!gjk.intersect && gjk.distance > q.radius + margin) continue;
+      const e1x = v[3] - v[0], e1y = v[4] - v[1], e1z = v[5] - v[2];
+      const e2x = v[6] - v[0], e2y = v[7] - v[1], e2z = v[8] - v[2];
+      let fx = e1y * e2z - e1z * e2y, fy = e1z * e2x - e1x * e2z, fz = e1x * e2y - e1y * e2x;
+      const l = Math.sqrt(fx * fx + fy * fy + fz * fz) || 1;
+      fx /= l;
+      fy /= l;
+      fz /= l;
+      let nx: number, ny: number, nz: number, px: number, py: number, pz: number, gap: number;
+      if (gjk.intersect) {
+        // The core crosses the triangle: out along its front, from the end of the core farthest behind it
+        const h = q.type === CAPSULE ? q.hy : 0;
+        const c = fx * (q.c[0] - v[0]) + fy * (q.c[1] - v[1]) + fz * (q.c[2] - v[2]);
+        const end = c - Math.abs(fx * q.r[1] + fy * q.r[4] + fz * q.r[7]) * h;
+        nx = fx;
+        ny = fy;
+        nz = fz;
+        gap = end - q.radius;
+        px = q.c[0] - fx * c;
+        py = q.c[1] - fy * c;
+        pz = q.c[2] - fz * c;
+      } else {
+        [nx, ny, nz] = gjk.normal;
+        if ((mesh.triangles[4 * t + 3] & TRI_DOUBLE_SIDED) === 0 && fx * nx + fy * ny + fz * nz < -1e-9) continue;
+        [px, py, pz] = gjk.pointB;
+        gap = gjk.distance - q.radius;
+      }
+      for (let a = 0; a < 3; a++) {
+        out[a] = r[3 * a] * px + r[3 * a + 1] * py + r[3 * a + 2] * pz + p[a];
+        out[3 + a] = r[3 * a] * nx + r[3 * a + 1] * ny + r[3 * a + 2] * nz;
+      }
+      out[6] = gap;
+      out[7] = mesh.sourceTriangle[t];
+      emit();
+    }
+  }
+}
+
 /**
  * Conservative advancement of the (local) query shape along its direction u against the triangle in
  * `tri`, up to `limit`: the travel at which they touch (the snapshot's `timeOfImpact`, with the triangle
@@ -614,6 +688,9 @@ export const meshKernel: ShapeKernel = {
     },
     sweep(d, i, bs, qs, ux, uy, uz, limit, out) {
       return sweepMesh(meshOf(d, i), bs, qs, ux, uy, uz, limit, out);
+    },
+    contacts(d, i, bs, qs, margin, out, emit) {
+      contactsMesh(meshOf(d, i), bs, qs, margin, out, emit);
     },
     closest(d, i, bs, px, py, pz, limit, out) {
       const mesh = meshOf(d, i);

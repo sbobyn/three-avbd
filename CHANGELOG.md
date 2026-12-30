@@ -43,6 +43,12 @@ motorized cloth pickup. Serial URDF dynamics are an example-level adapter.
   `atLimit` read it back; `breakForce`, snapshots and sensors work with it. Not with SDF collisions, and a scene spec
   cannot hold one yet. [Measurements](docs/FINDINGS.md).
 
+- **Walking character** (STE-3787): `CharacterController` walks, jumps, climbs steps, keeps to slopes and stairs, slides along
+  walls, rides moving and turning floors, pushes what is loose and weighs on what it stands on. Give it a query snapshot
+  each step. [API](docs/API.md#walking-character--2026-12-29-ste-3787).
+- `QuerySnapshot.contacts` (every surface near a sphere or capsule, with its gap and direction), `QuerySnapshot.poseOf` and
+  `Body.mass`.
+
 ### Changed (defaults)
 
 - **GPU dispatch** (#461, #462, #465, STE-3690). `World` now defaults to direct primal and dual
