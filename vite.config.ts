@@ -40,6 +40,7 @@ export default defineConfig({
         results: 'results.html',
         examples: 'examples/index.html',
         exampleRapierDemos: 'examples/rapier-demos.html',
+        exampleCar: 'examples/car.html',
         exampleBasic: 'examples/basic.html',
         interlockingRapier: 'examples/interlocking-rapier.html',
         interlockingAvbd: 'examples/interlocking-avbd.html',

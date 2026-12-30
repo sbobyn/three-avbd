@@ -75,7 +75,7 @@ How it was checked:
 | Damping ([rigid bodies][r-rb-damp]) | **yes** | Body option `damping`, `Body.setDamping`, `src/lib/world.ts`; `tests-gpu/damping.gpu.test.ts` | Standard and SDF built-in integrators |
 | Gravity scale ([rigid bodies][r-rb-grav]) | **yes** | Body option `gravityScale`, `Body.setGravityScale`, `src/lib/world.ts`; `tests-gpu/gravity-scale.gpu.test.ts` | |
 | Kinematic character controller ([controllers][r-cc]) | **yes** | `CharacterController`, `src/lib/character.ts`; `tests/walking-character.test.ts`, `tests-gpu/walking-character.gpu.test.ts` | Since 2026-12-29. Slopes, steps, snapping to the ground, sliding, moving and turning floors, pushing and weight on loose bodies. A capsule only; works from a query snapshot, so a step or more behind the GPU |
-| Vehicle and PID controllers ([controllers][r-cc]) | **no** | — | Rapier: `createVehicleController`, `createPidController` in `dist/pipeline/world.d.ts` |
+| Vehicle and PID controllers ([controllers][r-cc]) | **no** | — (a car from sliders and hinges: `examples/car-scene.ts`) | Rapier: `createVehicleController`, `createPidController` in `dist/pipeline/world.d.ts` |
 | Debug render ([debug render][r-debug]) | **yes** | `DebugColliders`, `src/lib/debug-colliders.ts`; `tests/debug-colliders.test.ts` (vertices per shape, a body moved, added and removed, dispose) | Since 2026-12-10 (STE-3288). A `THREE.LineSegments` you add to the scene, not vertex and colour arrays: every shape, one colour, posed from the last readback (no readback of its own), so it lags by what the reads lag; Rapier's is the current state. Not checked in a browser |
 
 ### Scene queries

@@ -133,6 +133,12 @@ export const ENTRIES: Entry[] = [
     limits: 'Soft Body is a grid of rigid boxes held by soft joints, not a continuum or finite-element soft body. The scene names follow the AVBD demos.',
   },
   {
+    id: 'car', libraryExample: true, title: 'Drive through a wall', group: 'joints', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Drive a pickup built from joints, with sliding struts, steered hubs and driven wheels, through walls that break apart where you hit them. T slows time, and E gets you out to walk through the hole.',
+    href: './car.html', source: 'examples/car.ts', thumbKind: 'capture',
+    limits: 'The tyres roll on spheres, so the contact patch is a point. The body does not dent. Four physics steps of 1/240 s run per picture, which older graphics cards may not keep up with.',
+  },
+  {
     id: 'joints-2d', title: 'Ropes, nets and motors in 2D', group: 'joints', kind: 'playable', engines: ['avbd'], requires: 'webgpu-or-cpu', dimension: '2D',
     description: 'Shake a Net, drive the Motor, or break a jointed block apart in Fracture. Drag any body to pull it.',
     href: '../2d.html?scene=Rope', source: 'src/avbd2d/ref/scenes.ts', thumbKind: 'capture',
