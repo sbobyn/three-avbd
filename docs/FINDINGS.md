@@ -10,6 +10,38 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-29 — A fast box curves off its line: friction leans towards the larger part of the slip
+
+Found by running Rapier's friction demo in both engines (STE-3787): a 4 × 2 × 6 m box, μ 1.5, given 50 m/s at 0.3 rad to
+the floor's axes. M4 Max, Dawn/Metal, `main` at `93d81ea6`, World defaults, dt 1/60. Rapier (0.21, SIMD) goes straight at
+every step size tried (1/60 to 1/960).
+
+- **Not the step size, the iterations or `massPenalty`.** The curve is the same at dt 1/240 and 1/960, at 30 iterations,
+  with `massPenalty` off, and with `exactSpin`, `stepStartArms`, `releaseSlidingAnchors`, `frictionPenaltyCap` and
+  `startAtRest: false`. So it is not the 2026-12-04 "Friction anisotropy", whose cause was `massPenalty`.
+- **The cause.** The dual ramps each tangential penalty by β times its own row's slip, so k_y / k_z follows C_y / C_z and
+  the force (k_y C_y, k_z C_z) leans towards the larger part of the slip. That part is braked too hard, the other too
+  little.
+- **The remedy, opt-in `sharedFrictionPenalty`.** Both rows ramp by β times the length of the slip.
+
+| Box | Rapier | Default | `sharedFrictionPenalty` |
+|---|---|---|---|
+| 50 m/s, 17.2° | 84.84 m, 0.00° off | 86.90 m, 8.64° off | 84.53 m, 0.00° off |
+| 3 m/s, 0° | 0.911 m, 0.00° | 1.350 m, 0.00° | 1.350 m, 0.00° |
+| 3 m/s, 22.5° | 0.911 m, 0.00° | 1.288 m, 5.55° | 1.350 m, 0.00° |
+| 3 m/s, 45° | 0.911 m, 0.00° | 1.150 m, 0.00° | 1.350 m, 0.00° |
+| 10 and 30 m/s, 0.4 m box, any heading | 10.17, 91.68 m, 0.00° | 10.11, 91.4 to 91.5 m, 0.00° | the same |
+
+- **What it leaves.** The slow slide's length: 1.35 m against Coulomb's 0.92 m, now the same at every heading. That is
+  `massPenalty`'s, and the friction floor that shortens it fails ten settling tests (2026-12-04). The 2026-12-04 table
+  tried this ramp as V2: the tilted cylinder's lowest centre was 0.2386 m against a bound of 0.245. The settling suites
+  were not repeated here, so this is an option and not a proposed default.
+
+Two more differences met on the way, neither changed here. A capsule on its side rolls at 0.35 of the right distance
+unless `bodyFrameInertia` is on (0.116 m in 1 s on a 0.1 rad slope; Rapier 0.336, with the option 0.334). And a bent
+two-link arm propped on its hand, 0.01 rad from balance, takes 2.15 s to fall against Rapier's 1.03 with a fine step;
+`startAtRest: false` gives 1.00.
+
 ## 2026-12-13 — Flat pickup, branched arms and layered hair
 
 M4 Max via Dawn Metal on e2090fcd plus this change. These are numerical checks.

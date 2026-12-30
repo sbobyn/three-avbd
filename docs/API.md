@@ -145,6 +145,7 @@ flowchart TD
   Commands -. "opt-in WorldOptions.ccdCapsuleTouchingFirst with ccd, 2026-12-06 STE-3760 (branch ste-3760-capsule-touching-first): the ccd mesh and heightfield geometry module keeps a touching capsule point in its slot before an open one (text rewrite, no buffer or pass added)" .-> Collision
   Commands -. "opt-in WorldOptions.ccdInertOpenRows, 2026-12-08 STE-3760 (branch ste-3760-ccd-inert-open-rows): the solve module leaves a row ccd padded, open at the step's start and without force, out of the body's system while ccd is on (text rewrite, no buffer or pass added)" .-> Solve
   Commands -. "opt-in WorldOptions.frictionPenaltyCap, 2026-12-06 STE-3763 (branch ste-3763-reset-throws): the contact dual lowers a clamped friction row's penalties to mu times its normal penalty (solve module text only)" .-> Solve
+  Commands -. "opt-in WorldOptions.sharedFrictionPenalty, 2026-12-29 STE-3787 (branch ste-3787-shared-friction-stiffness): the contact dual ramps both tangential penalties together (solve module text only)" .-> Solve
   SDF --> Solve
   Commands -. "opt-in World.setSelfContact / addCloth selfContact 'triangles', 2026-12-08 STE-3691 S1 (branch ste-3691-vt-contact): GpuSolver3D.setMeshContact; after the narrowphase meshTravel, meshCandidates (mesh buffer, pairs-buffer region) and meshContacts write one-point vertex-triangle manifolds; the topology, particle primal and dual take their four particles (text rewrites). 2026-12-09 S2 (branch ste-3691-ee-contact): edge-edge manifolds too, from meshEdgeLength and the edge hash (meshHashClear, meshHashCount, meshHashScan, meshHashScatter, meshEdgeHash) before meshContacts" .-> Collision
   Solve --> Buffers[GPU body, joint and contact buffers]
@@ -1503,6 +1504,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-particle-guess.ts` | Inertial initial guess for particles (STE-3657, 2026-12-11): the opt-in line after `warmStartBodies`' adaptive weight with World `particleGuess: 'inertial'` (`inertialParticleGuess`: a particle starts from the full prediction, w = 1; rigid bodies keep the adaptive guess), compiled into `warmStartBodies`' own module on the default's group; composes with the rest-start and moving-support rewrites; GPU only (the CPU reference keeps the adaptive guess); validated by `tests/particle-guess-variant.test.ts` and `tests-gpu/particle-guess.gpu.test.ts`, the hair scene in `scripts/strand-eval.ts` (RODS_DESIGN §8.13) |
 | `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
+| `src/avbd3d/gpu/wgsl-shared-friction.ts` | Shared friction penalty (STE-3787, 2026-12-29): the opt-in rewrite of `dualManifold`'s two tangential ramp lines with `sharedFrictionPenalty` (both rows ramp by β times the length of the slip), applied to every solve module after the friction reset or cap; no CPU reference counterpart; validated by `tests/shared-friction-variant.test.ts` and `tests-gpu/shared-friction.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
 | `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). Added 2026-12-06: `stickSlipLimitWGSL`, the opt-in `stickSlipLimit` beside it (the bit is also cleared when the anchors are that far apart along the plane; one line of the dual; `tests/stick-slip-limit.test.ts`, `tests-gpu/stick-slip-limit.gpu.test.ts`). |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
@@ -2911,6 +2913,29 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A deep contact recovers 1% a step"
   chair leaves at 114 rad/s and 6.3 m/s. With `depth: 0.1` the interlock is inside `depth` and the pour's fastest
   body is 0.04 m/s. A lower `speed` does not help: `{ 0.9, 0.05, 0.5 }` still launches at 5.4 m/s, because 2 mm a step
   is under its 8.3 mm cap.
+
+### Shared friction penalty (opt-in) — 2026-12-29, STE-3787
+
+```ts
+const world = await World.create({ device, maxBodies, sharedFrictionPenalty: true });
+// on the solver: new GpuSolver3D(device, ref, { sharedFrictionPenalty: true }); fixed at construction
+```
+
+Source: `main` at `93d81ea6` plus the `ste-3787-shared-friction-stiffness` branch:
+[`wgsl-shared-friction.ts`](../src/avbd3d/gpu/wgsl-shared-friction.ts), wired as the friction penalty cap below is;
+tests [`shared-friction.gpu.test.ts`](../tests-gpu/shared-friction.gpu.test.ts) and
+[`shared-friction-variant.test.ts`](../tests/shared-friction-variant.test.ts). Measured on an M4 Max under headless Dawn
+only ([FINDINGS](FINDINGS.md) 2026-12-29 "A fast box curves off its line"); no cost claimed.
+
+- **What.** The contact dual ramps a contact's two tangential penalties together, by β times the length of the slip,
+  instead of each by its own part of it. Friction then pulls straight against the motion at every heading.
+- **Measured.** A box at 50 m/s, 17° off its contact's axes, ends 0.00° off its line instead of 8.64°, and runs 84.5 m
+  (Coulomb 84.9 m, default 86.9 m). At 3 m/s and 22.5° it ends 0.00° off instead of 5.55°.
+- **Limits.** It does not shorten a slow slide: at 3 m/s the box still runs 1.35 m at every heading, against Coulomb's
+  0.92 m (`massPenalty`, FINDINGS 2026-12-04 "Friction anisotropy"). Vertex-triangle contacts are not covered. GPU only: the reference ramps per
+  row. The settling suites were not run with it on, so it is not proposed as a default.
+- **Data flow.** `WorldOptions` → `GpuSolverOptions` → the solve module text (all three places a solve module is
+  assembled) → `SolveStage3D`. No buffer, binding, pipeline or pass added.
 
 ### Friction penalty cap (opt-in) — 2026-12-06, STE-3763
 

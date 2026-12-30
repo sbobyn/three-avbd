@@ -197,6 +197,8 @@ Contacts and friction (all opt-in; defaults and shaders unchanged when off)
   normal stiffness. A settled slide stops at 0.962× Coulomb's distance against 1.254×, a rider stays within 3.6 mm of
   its platform against 86 mm, and no body is lost in 5 of 5 runs of Brick Walls 27k and Brick Ring 110k. Not together
   with `frictionPenaltyReset`; GPU only.
+- `World.create({ sharedFrictionPenalty: true })` (STE-3787): friction pulls straight against a slide at every heading. A
+  box at 50 m/s ends 0.00° off its line against 8.64°. GPU only.
 - `World.create({ stickByForce: true })` and, with it, `stickSlipLimit` (metres) (#372, #386; reference #370,
   STE-3767): a contact stays stuck while its friction force is under 0.99 of its limit, however far it moved in the
   step, so tipped tables on a heightfield stop creeping. Not a default candidate as is: it throws bodies as they land
