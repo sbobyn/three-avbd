@@ -81,6 +81,7 @@ import { C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle-ccd.ts';
 import { fineLevel, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { unitScale, type WorldUnits } from './units.ts';
+import { usesFxc } from './wgsl-fxc.ts';
 import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
 import { compoundRecordVec4s, GEOMETRY_OFFSET_LIMIT, GeometryAllocator, geometryShapeCode, packCompoundShape } from './geometry-buffer.ts';
@@ -942,6 +943,12 @@ export interface GpuSolverOptions {
    */
   units?: WorldUnits | null;
   /**
+   * Whether the contact modules with hulls are written for FXC, the older Windows shader compiler (STE-4419, ./wgsl-fxc.ts).
+   * Results are the same bit for bit; without it those pipelines run out of memory there. Default: on in Node on Windows,
+   * off everywhere else, where every module is as written. Nothing with a custom contacts module.
+   */
+  fxcShaders?: boolean;
+  /**
    * Opt-in, default false (STE-3762, ./wgsl-step-start-arms.ts; the reference's Solver.stepStartArms, docs/API.md
    * "Step-start lever arms"): every contact row's lever arms at the step-start rotation, as a rolling contact's, so an
    * edge or corner landing keeps the rigid no-bounce answer instead of too much spin. In the solve and particle modules
@@ -1600,6 +1607,8 @@ export class GpuSolver3D {
   readonly deepContacts: ReturnType<typeof checkDeepContacts>;
   /** GpuSolverOptions.units, or null. */
   readonly units: WorldUnits | null;
+  /** GpuSolverOptions.fxcShaders, or whether this device needs it. */
+  readonly fxcShaders: boolean;
   /** GpuSolverOptions.stepStartArms. */
   readonly stepStartArms: boolean;
   /** GpuSolverOptions.clashFallback. */
@@ -2001,6 +2010,8 @@ export class GpuSolver3D {
     if (this.jointTuning && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: joints (joint tuning) needs the built-in solve shaders');
     this.units = options.units ?? null;
     if (this.units && options.shaders) throw new Error('GpuSolver3D: units need the built-in shaders');
+    if (options.fxcShaders !== undefined && typeof options.fxcShaders !== 'boolean') throw new Error('GpuSolver3D: fxcShaders must be boolean');
+    this.fxcShaders = options.fxcShaders ?? usesFxc(device);
     this.deepContacts = checkDeepContacts(options.deepContacts, 'GpuSolver3D', this.units?.length);
     if (this.deepContacts && options.shaders?.solve !== undefined) throw new Error('GpuSolver3D: deepContacts needs the built-in solve shaders');
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new Error('GpuSolver3D: stepStartArms must be boolean');
@@ -2355,6 +2366,7 @@ export class GpuSolver3D {
       ...(this.stickByForce ? { stickByForce: true } : {}),
       ...(this.frictionCombine !== 'geometric' ? { frictionCombine: this.frictionCombine } : {}),
       ...(this.units ? { units: this.units } : {}),
+      ...(this.fxcShaders ? { fxc: true } : {}),
       ...(this.solidHeightfields ? { solidHeightfields: this.solidHeightfields } : {}),
       ...(this.particleMarginFraction !== undefined ? { particleMarginFraction: this.particleMarginFraction } : {}),
       ...(this.particlePairMarginFraction !== undefined ? { particlePairMarginFraction: this.particlePairMarginFraction } : {}),

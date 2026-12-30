@@ -26,6 +26,7 @@ import { particleMarginWGSL } from './wgsl-particle-margin.ts';
 import { particleCcdBroadphaseWGSL, particleCcdContactsWGSL, type ParticleCcdScope } from './wgsl-particle-ccd.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
 import { unitsWGSL, type WorldUnits } from './units.ts';
+import { fxcWGSL } from './wgsl-fxc.ts';
 import { frictionCombineWGSL, type FrictionCombine } from './wgsl-friction-combine.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -79,6 +80,8 @@ export interface CollisionStageOptions {
   frictionCombine?: FrictionCombine;
   /** The World's units (GpuSolverOptions.units, ./units.ts); null or absent: every module as written. */
   units?: WorldUnits | null;
+  /** Every built-in module is written for FXC (GpuSolverOptions.fxcShaders, ./wgsl-fxc.ts). Nothing with `contacts`. */
+  fxc?: boolean;
   /** Every geometry module with heightfields is its solid heightfields variant (GpuSolverOptions.solidHeightfields, ./wgsl-solid-heightfields.ts); 'columns': and its heightfield columns variant (./wgsl-heightfield-columns.ts). */
   solidHeightfields?: boolean | 'columns';
   /** Every contacts module and emitStaged cap a particle pair's margin at this fraction of its radius (GpuSolverOptions.particleMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
@@ -167,6 +170,7 @@ export class CollisionStage3D {
   /** CollisionStageOptions.frictionCombine. */
   private readonly frictionCombine: FrictionCombine;
   private readonly units: WorldUnits | null;
+  private readonly fxc: boolean;
   /** CollisionStageOptions.solidHeightfields. */
   private readonly solidHeightfields: boolean | 'columns';
   /** CollisionStageOptions.particleMarginFraction. */
@@ -229,6 +233,7 @@ export class CollisionStage3D {
     if (this.stickByForce && this.customContacts) throw new Error('CollisionStage3D: stickByForce needs the built-in contacts module');
     this.frictionCombine = options.frictionCombine ?? 'geometric';
     this.units = options.units ?? null;
+    this.fxc = (options.fxc ?? false) && !this.customContacts;
     if (this.frictionCombine !== 'geometric' && this.customContacts) throw new Error('CollisionStage3D: frictionCombine needs the built-in contacts module');
     this.solidHeightfields = options.solidHeightfields ?? false;
     this.particleMargin = options.particleMarginFraction;
@@ -313,9 +318,9 @@ export class CollisionStage3D {
     return sensors ? nativeSensorContactsWGSL : contactsWGSL;
   }
 
-  /** A module of `code` with its friction combined by the stage's rule (CollisionStageOptions.frictionCombine) and its numbers in the World's units; the code itself by default. */
+  /** A module of `code` with its friction combined by the stage's rule (CollisionStageOptions.frictionCombine) its numbers in the World's units and its hull helpers as FXC needs them; the code itself by default. */
   private shader(code: string): GPUShaderModule {
-    return this.device.createShaderModule({ code: unitsWGSL(frictionCombineWGSL(code, this.frictionCombine), this.units) });
+    return this.device.createShaderModule({ code: unitsWGSL(fxcWGSL(frictionCombineWGSL(code, this.frictionCombine), this.fxc), this.units) });
   }
 
   private make(code: string, layouts: GPUBindGroupLayout[], entries: string[]): void {
