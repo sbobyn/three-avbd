@@ -29,8 +29,8 @@ export interface DeepContacts {
 /** The reference's default deepDepth (m). */
 export const DEEP_DEPTH = 0.01;
 
-/** Throws unless `d` is a DeepContacts this solver takes (naming `what`); a frozen copy, or null when it changes nothing. */
-export function checkDeepContacts(d: DeepContacts | undefined | null, what: string): Readonly<Required<Pick<DeepContacts, 'depth'>> & DeepContacts> | null {
+/** Throws unless `d` is a DeepContacts this solver takes (naming `what`); a frozen copy, or null when it changes nothing. `length`: the World's (./units.ts), for the default depth. */
+export function checkDeepContacts(d: DeepContacts | undefined | null, what: string, length = 1): Readonly<Required<Pick<DeepContacts, 'depth'>> & DeepContacts> | null {
   if (d === undefined || d === null) return null;
   if (typeof d !== 'object') throw new Error(`${what}: deepContacts must be an object`);
   const finite = (x: unknown) => typeof x === 'number' && Number.isFinite(Math.fround(x));
@@ -38,7 +38,7 @@ export function checkDeepContacts(d: DeepContacts | undefined | null, what: stri
   if (d.depth !== undefined && !(finite(d.depth) && d.depth >= 0)) throw new Error(`${what}: deepContacts.depth must be a finite number >= 0, not ${String(d.depth)}`);
   if (d.speed !== undefined && !(finite(d.speed) && d.speed > 0)) throw new Error(`${what}: deepContacts.speed must be a finite number > 0, not ${String(d.speed)}`);
   if (d.alpha === undefined && d.speed === undefined) return null;
-  return Object.freeze({ depth: d.depth ?? DEEP_DEPTH, ...(d.alpha !== undefined ? { alpha: d.alpha } : {}), ...(d.speed !== undefined ? { speed: d.speed } : {}) });
+  return Object.freeze({ depth: d.depth ?? DEEP_DEPTH * length, ...(d.alpha !== undefined ? { alpha: d.alpha } : {}), ...(d.speed !== undefined ? { speed: d.speed } : {}) });
 }
 
 /** An f32 literal of x (finite). */

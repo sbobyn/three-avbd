@@ -7,6 +7,7 @@
 // construction (chainRest, ../avbd3d/ref/rod.ts), so a strand starts exactly as World.addRods would build it.
 
 import { BODY_FLOATS, B_POS, B_ROT, B_INITIAL_POS, B_INITIAL_ROT } from '../avbd3d/gpu/layout.ts';
+import { unitsWGSL, type WorldUnits } from '../avbd3d/gpu/units.ts';
 import { chainRest } from '../avbd3d/ref/rod.ts';
 import { MAX_STRAND_COLLIDERS, STRAND_PARAMS_FLOATS, strandWGSL } from './strand-wgsl.ts';
 
@@ -101,6 +102,8 @@ export interface StrandSolverOptions {
    * STORAGE, COPY_DST and COPY_SRC usage. The solver writes the groom into it and never destroys it. Default: its own.
    */
   positions?: GPUBuffer;
+  /** The World's units (WorldOptions.units), for the kernel's few numbers that have one. */
+  units?: WorldUnits | null;
   /** Internal one-way root attachment. Read only after the rigid solve. */
   parent?: { buffer: GPUBuffer; index: number };
 }
@@ -234,7 +237,7 @@ export class StrandSolver {
       if (given && given.size < data.pos.byteLength) throw new RangeError(`StrandSolver: the positions buffer holds ${given.size} bytes, not ${data.pos.byteLength}`);
       this.buffers = { pos: given ?? make('strand pos', data.pos), vel: make('strand vel', data.vel), quat: make('strand quat', data.quat), restQ: make('strand restQ', data.restQ), seg: make('strand seg', data.seg), roots: make('strand roots', data.roots) };
       this.uniform = allocate({ label: 'strand params', size: this.params.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      const module = device.createShaderModule({ label: `strand solver ${this.workgroup}`, code: strandWGSL(this.workgroup, options.refineContacts) });
+      const module = device.createShaderModule({ label: `strand solver ${this.workgroup}`, code: unitsWGSL(strandWGSL(this.workgroup, options.refineContacts), options.units) });
       this.pipeline = device.createComputePipeline({ label: 'strand solver', layout: 'auto', compute: { module, entryPoint: 'solveStrands' } });
       this.bindGroup = device.createBindGroup({
         layout: this.pipeline.getBindGroupLayout(0),

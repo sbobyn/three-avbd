@@ -18,16 +18,17 @@ export function checkWorldAnchorCoordinates(position: ArrayLike<number>, target:
   const extent = [position, target, local].map(v => Math.hypot(v[0], v[1], v[2])).reduce((a,b) => a+b, 0);
   if (!(Number.isFinite(extent) && extent < 256)) throw new RangeError('World-anchor policy exceeds authored f32 resolution domain (<256 m combined extent)');
 }
-export function worldAnchorFloor(material: WorldAnchorMaterial, dt: number, local: ArrayLike<number>): number {
+/** `stiffness`: the World's unit of stiffness (./units.ts, N/m), which the penalty limits scale by. */
+export function worldAnchorFloor(material: WorldAnchorMaterial, dt: number, local: ArrayLike<number>, stiffness = 1): number {
   const h = positive(dt);
   if (material.mass === 0) return 0; // Fixed bodies bypass inertial divisions.
   const h2 = positive(h * h);
   positive(1 / h); positive(1 / h2);
   const mass = positive(material.mass);
   positive(1 / mass);
-  const floor = Math.max(PENALTY_MIN, positive(mass / h2));
+  const floor = Math.max(PENALTY_MIN * stiffness, positive(mass / h2));
   // Compare the actual packed representation, including the f32-rounded cap.
-  if (floor > Math.fround(PENALTY_MAX)) throw new RangeError('World-anchor inertial floor exceeds PENALTY_MAX');
+  if (floor > Math.fround(PENALTY_MAX * stiffness)) throw new RangeError('World-anchor inertial floor exceeds PENALTY_MAX');
   const r2 = local[0] ** 2 + local[1] ** 2 + local[2] ** 2;
   for (let i = 0; i < 3; i++) {
     const moment = positive(material.moments[i]);

@@ -139,6 +139,12 @@ export const ENTRIES: Entry[] = [
     limits: 'The tyres roll on spheres, so the contact patch is a point. The body does not dent. Four physics steps of 1/240 s run per picture, which older graphics cards may not keep up with.',
   },
   {
+    id: 'any-size', libraryExample: true, title: 'The same tower at any size', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Two towers of wooden blocks filled with marbles, and a slider from 1 mm to 10 m a block. One World is told the size of its blocks with units, the other is not. Click to throw a steel ball at both.',
+    href: './any-size.html', source: 'examples/any-size.ts', thumbKind: 'capture',
+    limits: 'The time step follows the size: 1/1200 s for blocks of 1 cm, played ten times slower than life.',
+  },
+  {
     id: 'joints-2d', title: 'Ropes, nets and motors in 2D', group: 'joints', kind: 'playable', engines: ['avbd'], requires: 'webgpu-or-cpu', dimension: '2D',
     description: 'Shake a Net, drive the Motor, or break a jointed block apart in Fracture. Drag any body to pull it.',
     href: '../2d.html?scene=Rope', source: 'src/avbd2d/ref/scenes.ts', thumbKind: 'capture',

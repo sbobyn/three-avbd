@@ -5,6 +5,7 @@ import { IMPACT_ROUNDS, IMPACT_SPEED, type RestitutionCombine } from '../ref/res
 import { BODY_LIFECYCLE_WGSL, PRELUDE_3D } from './layout.ts';
 import { S_SLEEPING, sleepArrays } from './sleeping.ts';
 import type { SolveStorage } from './solve-stage.ts';
+import { unitsWGSL, type WorldUnits } from './units.ts';
 
 /**
  * `bodyFrame`: the moments are about each body's own axes (GpuSolverOptions.bodyFrameInertia), not the world's.
@@ -206,10 +207,10 @@ export class RestitutionStage {
   private readonly sleep: GPUBuffer | null;
 
   /** `sleep`: the sleep state (SleepStage3D.sleepBuffer) of a solver made with it. */
-  constructor(device: GPUDevice, capacity: number, rule: RestitutionCombine, bodyFrame = false, sleep: GPUBuffer | null = null) {
+  constructor(device: GPUDevice, capacity: number, rule: RestitutionCombine, bodyFrame = false, sleep: GPUBuffer | null = null, units: WorldUnits | null = null) {
     this.device = device;
     this.sleep = sleep;
-    const module = device.createShaderModule({ code: restitutionWGSL(rule, bodyFrame, sleep ? capacity : 0) });
+    const module = device.createShaderModule({ code: unitsWGSL(restitutionWGSL(rule, bodyFrame, sleep ? capacity : 0), units) });
     this.layout = device.createBindGroupLayout({ entries: Array.from({ length: sleep ? 9 : 8 }, (_, binding) => ({
       binding, visibility: GPUShaderStage.COMPUTE,
       buffer: { type: binding === 0 ? 'uniform' : [1, 2, 7].includes(binding) ? 'storage' : 'read-only-storage' },

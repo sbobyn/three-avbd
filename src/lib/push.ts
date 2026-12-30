@@ -3,6 +3,7 @@
 // principal frame), with the mass, moments and pose the GPU holds. The CPU sums each body's pushes
 // for the step into one record, so no two threads touch a body.
 
+import { unitsWGSL, type WorldUnits } from '../avbd3d/gpu/units.ts';
 import { B_ANGVEL, LIFECYCLE_FLAGS_WGSL, B_MOMENT, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS } from '../avbd3d/gpu/layout.ts';
 import { StorageCapacityError } from '../avbd3d/gpu/storage-budget.ts';
 
@@ -88,13 +89,13 @@ export class Pusher {
    */
   private readonly sleep: PushSleep | null;
 
-  constructor(device: GPUDevice, bodies: GPUBuffer, capacity?: number, sleep: PushSleep | null = null) {
+  constructor(device: GPUDevice, bodies: GPUBuffer, capacity?: number, sleep: PushSleep | null = null, units: WorldUnits | null = null) {
     this.device = device;
     this.bodies = bodies;
     this.sleep = sleep;
     this.fixed = capacity !== undefined;
     if (this.fixed && !(Number.isSafeInteger(capacity) && capacity! > 0)) throw new Error(`Pusher: capacity must be a positive safe integer, not ${capacity}`);
-    this.pipeline = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ label: 'pushes', code: pushWGSL(sleep) }), entryPoint: 'main' } });
+    this.pipeline = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ label: 'pushes', code: unitsWGSL(pushWGSL(sleep), units) }), entryPoint: 'main' } });
     this.count = device.createBuffer({ label: 'push count', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     if (this.fixed) {
       try {

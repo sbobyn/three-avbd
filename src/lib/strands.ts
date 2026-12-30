@@ -2,6 +2,7 @@
 // its state. Keep public handles separate from the internal step/remove hooks.
 import { StrandSolver, type StrandGroom, type StrandCollider } from '../hair/strand-solver.ts';
 import { MAX_STRAND_COLLIDERS } from '../hair/strand-wgsl.ts';
+import { unitScale, type WorldUnits } from '../avbd3d/gpu/units.ts';
 import type { Body, World, Vec3, Quat } from './world.ts';
 
 export interface StrandPose { position: Vec3; rotation: Quat }
@@ -58,31 +59,38 @@ function scalar(x: number, name: string, min = 0, max = 1e6) {
   check(Number.isFinite(x) && x >= min && x <= max, name);
   return x;
 }
-function vector(v: Vec3): Vec3 {
-  check(v?.length === 3, 'vector');
-  return [scalar(v[0], 'x', -1e6), scalar(v[1], 'y', -1e6), scalar(v[2], 'z', -1e6)];
+/** A number checked in the World's units (WorldOptions.units): `unit` is what 1 of it is there. */
+function measure(x: number, unit: number, name: string, min = 0) {
+  scalar(x / unit, name, min);
+  return x;
 }
-function copyPose(p: StrandPose): StrandPose {
+function vector(v: Vec3, metre: number): Vec3 {
+  check(v?.length === 3, 'vector');
+  return [measure(v[0], metre, 'x', -1e6), measure(v[1], metre, 'y', -1e6), measure(v[2], metre, 'z', -1e6)];
+}
+function copyPose(p: StrandPose, metre = 1): StrandPose {
   const q = p.rotation;
   check(q?.length === 4 && [q[0],q[1],q[2],q[3]].every(Number.isFinite), 'rotation');
   const len = Math.hypot(...q);
   check(len > 0 && Number.isFinite(len), 'rotation');
-  return { position: vector(p.position), rotation: [q[0]/len,q[1]/len,q[2]/len,q[3]/len] };
+  return { position: vector(p.position, metre), rotation: [q[0]/len,q[1]/len,q[2]/len,q[3]/len] };
 }
-function obstacles(input: readonly StrandObstacle[]): StrandCollider[] {
+function obstacles(input: readonly StrandObstacle[], metre = 1): StrandCollider[] {
   check(Array.isArray(input) && input.length <= MAX_STRAND_COLLIDERS, 'collider list');
   return Array.from(input, c => {
     check(c.attached === undefined || typeof c.attached === 'boolean', 'attached');
-    return { a: vector(c.a), b: vector(c.b === undefined ? c.a : c.b), radius: scalar(c.radius, 'radius'), attached: c.attached ?? false };
+    return { a: vector(c.a, metre), b: vector(c.b === undefined ? c.a : c.b, metre), radius: measure(c.radius, metre, 'radius'), attached: c.attached ?? false };
   });
 }
 
-export function validateStrandDt(dt: number) {
-  scalar(dt, 'World.dt', 1e-6, 1);
+export function validateStrandDt(dt: number, units?: WorldUnits | null) {
+  scalar(dt / (units?.time ?? 1), 'World.dt', 1e-6, 1);
 }
 
-export function prepareStrands(o: StrandOptions, dt: number, limit: number) {
-  validateStrandDt(dt);
+export function prepareStrands(o: StrandOptions, dt: number, limit: number, units?: WorldUnits | null) {
+  validateStrandDt(dt, units);
+  const { length: metre, mass: kilogram, time: second } = units ?? { length: 1, mass: 1, time: 1 };
+  const force = units ? unitScale(units, 1, 1, -2) : 1, bend = units ? unitScale(units, 3, 1, -2) : 1;
   const { positions, masses, verts, stretchShear, bendTwist, positionBuffer } = o;
   check(Number.isInteger(verts) && verts >= 2 && verts <= 64, 'verts');
   check(positions instanceof Float32Array && masses instanceof Float32Array, 'positions or masses');
@@ -95,31 +103,31 @@ export function prepareStrands(o: StrandOptions, dt: number, limit: number) {
     check(positionBuffer.size === bytes && (positionBuffer.usage & required) === required && positionBuffer.mapState === 'unmapped', 'positionBuffer');
   }
   for (let i = 0; i < masses.length; i++) {
-    scalar(masses[i], 'mass', i % verts ? 1e-15 : 0);
+    measure(masses[i], kilogram, 'mass', i % verts ? 1e-15 : 0);
     const k = 3*i;
-    for (let j = k; j < k+3; j++) scalar(positions[j], 'position', -1e6);
-    if (i % verts) check(Math.hypot(positions[k]-positions[k-3], positions[k+1]-positions[k-2], positions[k+2]-positions[k-1]) >= 1e-6, 'segment length');
+    for (let j = k; j < k+3; j++) measure(positions[j], metre, 'position', -1e6);
+    if (i % verts) check(Math.hypot(positions[k]-positions[k-3], positions[k+1]-positions[k-2], positions[k+2]-positions[k-1]) >= 1e-6 * metre, 'segment length');
   }
-  for (const v of [stretchShear,bendTwist]) {
-    if (typeof v === 'number') scalar(v, 'material', 1e-15);
+  for (const [v, unit] of [[stretchShear, force], [bendTwist, bend]] as const) {
+    if (typeof v === 'number') measure(v, unit, 'material', 1e-15);
     else {
       check(v instanceof Float32Array && v.length === count, 'per-strand material');
-      for (const x of v) scalar(x, 'material', 1e-15);
+      for (const x of v) measure(x, unit, 'material', 1e-15);
     }
   }
-  const substeps = o.substeps === undefined ? Math.min(64, Math.ceil(dt * 960)) : o.substeps;
+  const substeps = o.substeps === undefined ? Math.min(64, Math.ceil(dt / second * 960)) : o.substeps;
   check(o.refineContacts === undefined || typeof o.refineContacts === 'boolean', 'refineContacts');
   const iterations = o.iterations === undefined ? 8 : o.iterations;
   check(Number.isInteger(substeps) && substeps >= 1 && substeps <= 64, 'substeps (1–64)');
   check(Number.isInteger(iterations) && iterations >= 1 && iterations <= 64, 'iterations');
-  const head = copyPose(o.pose === undefined ? { position: [0,0,0], rotation: [0,0,0,1] } : o.pose);
+  const head = copyPose(o.pose === undefined ? { position: [0,0,0], rotation: [0,0,0,1] } : o.pose, metre);
   return {
     groom: { positions, masses, verts, stretchShear, bendTwist, head },
-    options: { refineContacts: o.refineContacts, frameDt: dt, substeps, iterations, timestamps: false, positions: positionBuffer,
-      contactRadius: scalar(o.contactRadius === undefined ? 0 : o.contactRadius, 'contactRadius'),
+    options: { units, refineContacts: o.refineContacts, frameDt: dt, substeps, iterations, timestamps: false, positions: positionBuffer,
+      contactRadius: measure(o.contactRadius === undefined ? 0 : o.contactRadius, metre, 'contactRadius'),
       friction: scalar(o.friction === undefined ? 0 : o.friction, 'friction'),
-      damping: scalar(o.damping === undefined ? 0 : o.damping, 'damping'),
-      colliders: obstacles(o.colliders === undefined ? [] : o.colliders) },
+      damping: measure(o.damping === undefined ? 0 : o.damping, 1 / second, 'damping'),
+      colliders: obstacles(o.colliders === undefined ? [] : o.colliders, metre) },
   };
 }
 
@@ -137,7 +145,8 @@ export function createStrands(world: World, o: StrandOptions, groups: Set<Strand
   const device = world.device;
   const parent = o.parent;
   const input = parent && o.pose === undefined ? { ...o, pose: { position: parent.position, rotation: parent.rotation } } : o;
-  const { groom, options } = prepareStrands(input, world.dt, Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize));
+  const { groom, options } = prepareStrands(input, world.dt, Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize), world.units);
+  const metre = world.units?.length ?? 1;
   if (options.positions) for (const g of groups) check(g.handle.positionBuffer !== options.positions, 'positionBuffer already in use');
   check(options.positions !== world.solver.bodyBuffer, 'body buffer alias');
   const solver = new StrandSolver({ ...options, device,
@@ -158,9 +167,9 @@ export function createStrands(world: World, o: StrandOptions, groups: Set<Strand
     moveTo(p) {
       live();
       if (parent) throw new Error('Strands: move the parent body instead');
-      target = copyPose(p);
+      target = copyPose(p, metre);
     },
-    setColliders(input) { live(); solver.configure({ colliders: obstacles(input) }); },
+    setColliders(input) { live(); solver.configure({ colliders: obstacles(input, metre) }); },
     async read() {
       live();
       const step = world.stepCount;
@@ -189,7 +198,7 @@ export function createStrands(world: World, o: StrandOptions, groups: Set<Strand
         current = copyPose({
           position: current.position.map((x,i) => x+(target.position[i]-x)/remaining) as Vec3,
           rotation: q.map((x,i) => x+(sign*r[i]-x)/remaining) as Quat,
-        });
+        }, metre);
       } else current = target;
       solver.configure({ gravity: world.gravity, frameDt: world.dt });
       solver.step(current);

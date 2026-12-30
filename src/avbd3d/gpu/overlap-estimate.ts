@@ -22,9 +22,10 @@ export const OVERLAP_SAMPLES = 16384;
 
 /**
  * Overlapping pairs among `bodies` (exact for up to `samples` bodies, else estimated from a
- * stride's sample). `round` says which bodies' AABB is their bounding sphere's (spheres, particles).
+ * stride's sample). `round` says which bodies' AABB is their bounding sphere's (spheres, particles). `length`: the
+ * World's unit (./units.ts), for the smallest cell.
  */
-export function estimateOverlaps<B extends OverlapBody>(bodies: readonly B[], round: (b: B) => boolean, samples = OVERLAP_SAMPLES): number {
+export function estimateOverlaps<B extends OverlapBody>(bodies: readonly B[], round: (b: B) => boolean, samples = OVERLAP_SAMPLES, length = 1): number {
   const n = bodies.length;
   if (n < 2) return 0;
   const pos = new Float64Array(3 * n);
@@ -65,7 +66,7 @@ export function estimateOverlaps<B extends OverlapBody>(bodies: readonly B[], ro
   // The broadphase's classification (radii.ts): the largest radii are tested against everything,
   // the rest bin into cells twice the largest small radius, so a pair is at most a cell apart
   const maxSmall = largestSmall(radius.slice());
-  const cell = Math.max(2 * maxSmall, 1e-3);
+  const cell = Math.max(2 * maxSmall, 1e-3 * length);
   const cells = new Int32Array(3 * n);
   const isLarge = new Uint8Array(n);
   const large: number[] = [];

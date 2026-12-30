@@ -116,13 +116,17 @@ export interface SliderState {
   motorForce: number;
 }
 
-/** Slot `slot` of a `readJoints()` result, a slider's, as a SliderState (written into `into`, if given). */
-export function decodeSlider(joints: ArrayLike<number>, slot: number, into?: SliderState): SliderState {
+/**
+ * Slot `slot` of a `readJoints()` result, a slider's, as a SliderState (written into `into`, if given). `length` is the
+ * World's unit of length (./units.ts), for how near a bound counts as at it.
+ */
+export function decodeSlider(joints: ArrayLike<number>, slot: number, into?: SliderState, length = 1): SliderState {
+  const near = AT_LIMIT * length;
   const o = slot * JOINT_FLOATS;
   const state = into ?? { position: 0, velocity: 0, atLimit: false, motorForce: 0 };
   state.position = joints[o + J_SLIDER_POSITION];
   state.velocity = joints[o + J_SLIDER_VELOCITY];
-  state.atLimit = joints[o + J_SLIDER_LIMIT_LAMBDA] !== 0 || state.position <= joints[o + J_SLIDER_LOWER] + AT_LIMIT || state.position >= joints[o + J_SLIDER_UPPER] - AT_LIMIT;
+  state.atLimit = joints[o + J_SLIDER_LIMIT_LAMBDA] !== 0 || state.position <= joints[o + J_SLIDER_LOWER] + near || state.position >= joints[o + J_SLIDER_UPPER] - near;
   const cap = Math.abs(joints[o + J_SLIDER_MOTOR_MAX_FORCE]);
   const k = -joints[o + J_SLIDER_MOTOR_PENALTY];
   const held = joints[o + J_SLIDER_MOTOR_LAMBDA];
