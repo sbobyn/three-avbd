@@ -87,7 +87,7 @@ Rapier 0.21's soft bodies, which this table does not list.
 | Contact begin/end events | has | partial: begin/end with point, normal and the begin step's impulse, filtered on the GPU and delivered at the next readback; bounded, with loss counters | 0.4 |
 | Contact force events | has (threshold per collider) | missing | later |
 | Collision filtering | collision groups, solver groups, hooks | partial: 32-bit group/mask | doc |
-| Character, vehicle, PID controllers | has | missing | later (character); never (vehicle) |
+| Character, vehicle, PID controllers | has | missing; a car can be built from joints ([example](../examples/car-scene.ts), 2026-12-29) | later (character); example only (vehicle) |
 | Snapshots (save/restore) | has (`takeSnapshot`) | has: `world.save()`, `world.restore(snapshot)`, `World.encodeSnapshot` / `decodeSnapshot`; a snapshot restores only into a World rebuilt with the same options and structure (0.4.0-rc.1, STE-3347) | 0.4 |
 | Debug render | has (`world.debugRender()`) | has: `DebugColliders`, a `THREE.LineSegments` of every collider from the last readback (2026-12-10, STE-3288) | 0.5 |
 | Rendering | copy poses from CPU into your meshes | **zero-copy**: `BodyMesh` draws from the solver's GPU buffer | 0.4 |
