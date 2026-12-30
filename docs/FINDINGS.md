@@ -36,6 +36,30 @@ Measured by `tests/restitution.test.ts`, `tests-gpu/restitution{,-drops}.gpu.tes
 for comparison only. The host recording in `tests/restitution-variant.test.ts` also checks the
 zero path and slot reuse. No performance or other hardware claim.
 
+**Long bodies need `bodyFrameInertia`.** The impulse now uses the same inertia as the solve. With the default world-axis
+moments a 1.6 × 0.3 × 0.2 m plank that bounces and tumbles reaches 4 to 11 times its starting energy; about its own axes it
+never passes it. Turn `bodyFrameInertia` on in a World where long bodies bounce or tumble.
+
+**No energy from the side.** The pass keeps the solve's response along the contact, for friction. In a corner-first hit that
+response also held a little energy that is not there: the lever arm turns during the step. The plank, falling at 4 m/s on a
+frictionless floor (e = 1, no gravity), gained 1.8% in the one hit at 60 Hz (GPU 2.1%), 0.18% at 120 Hz and 0.003% at 240 Hz.
+Against one support that does not move, that part may now lose energy but never gain it: the hit keeps 100.000% at all three
+rates, and 10 s of tumbling bounces (three heights, friction 0 and 0.5) never pass the energy they began with.
+
+**Beside Rapier 0.21** (the side-by-side page's own demos, 60 Hz). Two rows of eleven balls, e from 0 to 1, fall onto a floor
+of e = 1, averaged in both. The upper row lands on the lower on its way up, so no formula gives these heights; the engines
+agree with each other. Lower row's first three peaks at e = 0.5: 3.00, 2.00 and 1.14 m in Rapier, 3.26, 1.99 and 1.16 m here;
+at e = 1: 3.74, 9.40 and 9.08 m against 4.09, 9.15 and 9.05 m. Newton's cradle: here the end balls take turns, the other four
+under 0.25 m/s at 10 s and under 0.5 m/s at 15 s; in Rapier the balls part at the first return and up to four move at once.
+Energy left after 15 s: 52% here, 53% in Rapier. The string ends stay within 3.4 mm of their hooks (Rapier 2.4 mm).
+
+**A hit on a sleeping body waits a step.** A sleeping body stands as if fixed in the step that touches it and wakes in the
+next. The first version of the pass bounced off it there: the cradle's ball came back at 6.56 m/s from a sleeping row that
+never moved, its string 307 mm off the hook, and the reference dropped the bounce. Now the ball keeps its speed through that
+step, and the next one gives the impulse with both masses: a 4 m/s ball meeting three sleeping ones sends the last off at
+4.000 m/s and keeps 0.02 m/s itself, in both solvers. Drawing the cradle's strings showed it; no test had put a bouncing body
+on a sleeping one.
+
 ## 2026-12-29 — A slider's rows: how stiff they start decides how well they hold
 
 Adding the slider joint (STE-3339). AVBD ramps a row's stiffness while it is violated, and warm starts it; a floor under

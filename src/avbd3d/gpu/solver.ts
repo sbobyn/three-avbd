@@ -2243,6 +2243,12 @@ export class GpuSolver3D {
         // Its own buffers, modules and layouts; the parked store starts at the contact storage's size
         this.sleepStage = new SleepStage3D(device, this.storage, this.bodyCapacity, sleep, this.manifoldCapacity, this.contactCapacity, this.directDual, options.overflowGuard === 'rewind');
         this.sleepStage.bind();
+        if (this.solve.restitution) {
+          // Made with the first bodies, before the sleep state it reads
+          this.solve.restitution.destroy();
+          this.solve.restitution = undefined;
+          this.writeRestitution(0, order.map((r) => rigid[r]));
+        }
       }
     } catch (error) {
       this.destroy();
@@ -2393,6 +2399,15 @@ ${particleArgs}    ` }),
 
   // --- CPU-owned data ------------------------------------------------------------------------
 
+  /** The bodies' restitution; the first one above 0 makes the bounce pass. */
+  private writeRestitution(first: number, bodies: Rigid[]): void {
+    if (!this.solve.restitution && bodies.some(b => b.restitution > 0)) {
+      this.solve.restitution = new RestitutionStage(this.device, this.bodyCapacity, this.restitutionCombine, this.bodyFrameInertia, this.sleepStage?.sleepBuffer);
+      this.solve.restitution.bind(this.storage, this.storage.contactBuffers, this.storage.manifoldBuffers);
+    }
+    this.solve.restitution?.write(first, Float32Array.from(bodies, b => b.restitution));
+  }
+
   /** Pack reference bodies into GPU records and upload them in one write, starting at `first`. */
   private writeBodies(first: number, bodies: Rigid[], resetContacts = true): void {
     this.checkRestitution(bodies);
@@ -2422,11 +2437,7 @@ ${particleArgs}    ` }),
       // A new record: its slot's sleep state goes (waking the island it slept in); a new fixed body probes
       this.sleepRequest(first + k, R_RESET | R_KEEP_MASS | R_PROBE | this.forbidden(first + k));
     });
-    if (!this.solve.restitution && bodies.some(b => b.restitution > 0)) {
-      this.solve.restitution = new RestitutionStage(this.device, this.bodyCapacity, this.restitutionCombine);
-      this.solve.restitution.bind(this.storage, this.storage.contactBuffers, this.storage.manifoldBuffers);
-    }
-    this.solve.restitution?.write(first, Float32Array.from(bodies, b => b.restitution));
+    this.writeRestitution(first, bodies);
     this.device.queue.writeBuffer(this.bodyBuffer, first * BODY_FLOATS * 4, f, 0, bodies.length * BODY_FLOATS);
   }
 

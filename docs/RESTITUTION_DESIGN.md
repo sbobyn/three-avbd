@@ -541,10 +541,15 @@ position as well as the outgoing velocity. The correction cannot rescue a missed
 
 **Coupling.** Save incoming linear and angular velocities before BDF1 overwrites them.
 Use the centroid of the points with compressive final normal force. For each endpoint
-`J = [n, r × n]` with opposite normals, and `w = J M⁻¹ Jᵀ`. Above 1 m/s apply an impulse
+`J = [n, r × n]` with opposite normals, and `w = J M⁻¹ Jᵀ`. `M⁻¹` uses the same inertia as the
+solve: fixed to the world axes by default, turned with the body when `bodyFrameInertia` is on. Above 1 m/s apply an impulse
 `(1 + e) (u − a t) / (wA + wB)` to the saved motion. For other impacts use
 `t = 0` and keep the solved positions. Project the resulting normal velocity onto the BDF1
-solution in the mass metric, retaining the orthogonal response. Clear the impacted patch's
+solution in the mass metric, retaining the orthogonal response. Against a single support that does
+not move, scale that response down when its kinetic energy exceeds the incoming motion's: friction and the lever arm's
+turn during the step may take energy there but not add any. A sleeping body has no mass until the step after it is touched,
+so a hit on one gives no impulse in the first step, only the incoming normal speed back; the next step resolves it with both
+masses. Clear the impacted patch's
 force, penalty and stick state so its next warm start cannot oppose separation. Contact readback
 thus does not report the restitution impulse. On the GPU, preserve symmetry explicitly for a lone
 central hit against a stationary support with zero spin and purely normal motion and gravity.

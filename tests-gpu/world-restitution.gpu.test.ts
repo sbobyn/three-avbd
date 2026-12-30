@@ -37,6 +37,23 @@ gpuTest('ten touching boxes are as quiet as the zero control, sleeping off', asy
   assert.ok(bounce <= base);
 });
 
+gpuTest('a ball that meets a sleeping row passes its speed on to the last one', async device => {
+  // The row hangs still and falls asleep; a sleeping body stands as if fixed in the step that touches it, and the ball
+  // must not bounce off it as off a wall
+  const w = await World.create({ device, maxBodies: 4, gravity: [0, 0, 0], sleep: true });
+  try {
+    const balls = [-8, 0, 1, 2].map((x, i) => w.addSphere({ radius: 0.5, position: [x, 0, 0], friction: 0, restitution: 1, velocity: [i ? 0 : 4, 0, 0] })!);
+    for (let i = 0; i < 95; i++) w.step();
+    await w.readSleep();
+    assert.deepEqual(balls.map((b) => b.sleeping), [false, true, true, true]);
+    for (let i = 0; i < 25; i++) w.step();
+    await w.read();
+    const speeds = balls.map((b) => b.velocity[0]);
+    console.log('sleeping row', speeds);
+    assert.ok(speeds.slice(0, 3).every((v) => Math.abs(v) < 0.04) && Math.abs(speeds[3] - 4) < 0.04);
+  } finally { w.destroy(); }
+});
+
 gpuTest('200 falling boxes with restitution 0.5 sleep', async device => {
   const w = await World.create({ device, maxBodies: 201, sleep: true });
   try {

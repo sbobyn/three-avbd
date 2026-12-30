@@ -3,12 +3,18 @@
 // mutual choices write. A fixed floor may be shared by any number of pairs.
 import { IMPACT_ROUNDS, IMPACT_SPEED, type RestitutionCombine } from '../ref/restitution.ts';
 import { BODY_LIFECYCLE_WGSL, PRELUDE_3D } from './layout.ts';
+import { S_SLEEPING, sleepArrays } from './sleeping.ts';
 import type { SolveStorage } from './solve-stage.ts';
 
-export function restitutionWGSL(rule: RestitutionCombine): string {
+/**
+ * `bodyFrame`: the moments are about each body's own axes (GpuSolverOptions.bodyFrameInertia), not the world's.
+ * `sleepCapacity`: the bodies the solver's sleep state holds (GpuSolverOptions.sleep); 0 without sleep.
+ */
+export function restitutionWGSL(rule: RestitutionCombine, bodyFrame = false, sleepCapacity = 0): string {
   const combine = { average: '0.5 * (a + b)', min: 'min(a, b)', max: 'max(a, b)', multiply: 'a * b' }[rule];
   return /* wgsl */ `${PRELUDE_3D}
-struct Motion { v: vec3f, w: vec3f }
+// asleep: it stands as if fixed in this step and wakes in the next if an awake body touches it (sleeping.ts)
+struct Motion { v: vec3f, choice: u32, w: vec3f, asleep: u32 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read_write> bodies: array<Body>;
 @group(0) @binding(2) var<storage, read_write> contacts: array<Contact>;
@@ -17,7 +23,7 @@ struct Motion { v: vec3f, w: vec3f }
 @group(0) @binding(5) var<storage, read> aux: array<vec4f>;
 @group(0) @binding(6) var<storage, read> coefficients: array<f32>;
 @group(0) @binding(7) var<storage, read_write> motion: array<Motion>;
-@group(0) @binding(8) var<storage, read_write> choice: array<u32>;
+${sleepCapacity ? '@group(0) @binding(8) var<storage, read> sleep: array<u32>;' : ''}
 ${BODY_LIFECYCLE_WGSL}
 
 fn restitution(a: f32, b: f32) -> f32 { return ${combine}; }
@@ -26,7 +32,7 @@ fn restitution(a: f32, b: f32) -> f32 { return ${combine}; }
 fn incomingMotion(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= params.bodyCount) { return; }
-  motion[i] = Motion(bodies[i].vel.xyz, bodies[i].angVel.xyz);
+  motion[i] = Motion(bodies[i].vel.xyz, params.manifoldCapacity, bodies[i].angVel.xyz, ${sleepCapacity ? `sleep[${sleepArrays(sleepCapacity).state}u + i] & ${S_SLEEPING}u` : '0u'});
 }
 
 struct Patch { ra: vec3f, rb: vec3f, gap: f32, count: f32 }
@@ -77,7 +83,7 @@ fn chooseImpact(@builtin(global_invocation_id) gid: vec3u) {
       if (p.count > 0.0 && approach(m, p) > ${IMPACT_SPEED}.0) { best = index; }
     }
   }
-  choice[i] = best;
+  motion[i].choice = best;
 }
 
 struct End { j: vec3f, spin: vec3f, inv: f32, weight: f32, g: f32 }
@@ -85,12 +91,23 @@ fn endpoint(i: u32, n: vec3f, r: vec3f) -> End {
   var x: End;
   if (bodies[i].size.w > 0.0) {
     x.j = arm(i, n, r);
-    x.spin = x.j / bodies[i].moment.xyz;
+    x.spin = x.j / bodies[i].moment.xyz;${bodyFrame ? `
+    let I = bodies[i].moment.xyz;
+    let q = bodies[i].initialRot;
+    if (I.x != I.y || I.y != I.z) { x.spin = qrotate(q, qrotate(qconj(q), x.j) / I); }` : ''}
     x.inv = 1.0 / bodies[i].size.w;
     x.weight = x.inv + dot(x.j, x.spin);
     x.g = dot(params.up.xyz, n) * params.gravity * aux[i].x;
   }
   return x;
+}
+
+/// Twice the kinetic energy of the part of a motion that the contact normal does not see.
+fn aside(i: u32, x: End, n: vec3f, v: vec3f, w: vec3f) -> f32 {
+  let I = bodies[i].moment.xyz;
+  let l = ${bodyFrame ? 'select(w, qrotate(qconj(bodies[i].initialRot), w), I.x != I.y || I.y != I.z)' : 'w'};
+  let s = dot(v, n) + dot(w, x.j);
+  return max(0.0, dot(v, v) / x.inv + dot(l * l, I) - s * s / x.weight);
 }
 
 fn pushImpact(m: Manifold, i: u32, x: End, n: vec3f, impulse: f32, central: bool, travel: f32) {
@@ -110,8 +127,19 @@ fn pushImpact(m: Manifold, i: u32, x: End, n: vec3f, impulse: f32, central: bool
   }
   motion[i].v += n * (x.inv * impulse);
   motion[i].w += x.spin * impulse;
-  let v = bodies[i].vel;
-  let w = bodies[i].angVel;
+  var v = bodies[i].vel;
+  var w = bodies[i].angVel;
+  if (adj[i+1u] - adj[i] == 1u && bodies[other].size.w <= 0.0 && motion[other].asleep == 0u && all(motion[other].v == vec3f(0.0)) && all(motion[other].w == vec3f(0.0))) {
+    // Against one support that does not move, friction and the turn of the lever arm during the step may take energy
+    // from the solver's response along the contact but never add to it
+    let before = aside(i, x, n, motion[i].v + params.up.xyz * (params.gravity * aux[i].x * params.dt), motion[i].w);
+    let after = aside(i, x, n, v.xyz, w.xyz);
+    if (after > before) {
+      let kept = sqrt(before / after);
+      v = vec4f(v.xyz * kept, v.w);
+      w = vec4f(w.xyz * kept, w.w);
+    }
+  }
   let delta = (speed(i, n, x.j) + x.g * params.dt - dot(v.xyz, n) - dot(w.xyz, x.j)) / x.weight;
   bodies[i].vel = vec4f(v.xyz + n * (x.inv * delta), v.w);
   bodies[i].angVel = vec4f(w.xyz + x.spin * delta, w.w);
@@ -125,25 +153,28 @@ fn pushImpact(m: Manifold, i: u32, x: End, n: vec3f, impulse: f32, central: bool
 @compute @workgroup_size(64)
 fn applyImpact(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
-  if (i >= params.bodyCount || choice[i] >= params.manifoldCapacity) { return; }
-  let m = manifolds[choice[i]];
+  if (i >= params.bodyCount || motion[i].choice >= params.manifoldCapacity) { return; }
+  let m = manifolds[motion[i].choice];
   let a = m.ids.x;
   let b = m.ids.y;
   // A owns the pair unless fixed. The other endpoint must agree unless fixed.
   if (bodies[a].size.w > 0.0 && i != a) { return; }
-  if (bodies[b].size.w > 0.0 && choice[b] != choice[i]) { return; }
+  if (bodies[b].size.w > 0.0 && motion[b].choice != motion[i].choice) { return; }
   let p = loadedPatch(m);
   let n = m.geo.xyz;
   let A = endpoint(a, n, p.ra);
   let B = endpoint(b, -n, p.rb);
-  let central = A.weight == A.inv && B.weight == B.inv && (A.inv == 0.0 || B.inv == 0.0);
+  // The hit waits for a sleeping body: this step the other keeps the speed it came with, and the next, with both awake,
+  // gives the impulse
+  let waits = motion[a].asleep + motion[b].asleep != 0u;
+  let central = !waits && A.weight == A.inv && B.weight == B.inv && (A.inv == 0.0 || B.inv == 0.0);
   let g = A.g + B.g;
   let u = approach(m, p);
   let dt = params.dt;
   var t = 0.0;
   if (central) { t = clamp(2.0 * p.gap / (u + sqrt(max(0.0, u*u - 2.0*g*p.gap))), -dt, dt); }
   let e = restitution(coefficients[a], coefficients[b]);
-  let impulse = (1.0 + e) * (u - g*t) / (A.weight + B.weight);
+  let impulse = select((1.0 + e) * (u - g*t) / (A.weight + B.weight), 0.0, waits);
   let travel = -p.gap + e * (u - g*t) * (dt-t) + 0.5 * g * (dt-t) * (dt-t);
   pushImpact(m, a, A, n, impulse, central, travel);
   pushImpact(m, b, B, -n, impulse, central, travel);
@@ -172,18 +203,21 @@ export class RestitutionStage {
   private readonly buffers: GPUBuffer[];
   private groups: GPUBindGroup[] = [];
   private readonly live = new Set<number>();
+  private readonly sleep: GPUBuffer | null;
 
-  constructor(device: GPUDevice, capacity: number, rule: RestitutionCombine) {
+  /** `sleep`: the sleep state (SleepStage3D.sleepBuffer) of a solver made with it. */
+  constructor(device: GPUDevice, capacity: number, rule: RestitutionCombine, bodyFrame = false, sleep: GPUBuffer | null = null) {
     this.device = device;
-    const module = device.createShaderModule({ code: restitutionWGSL(rule) });
-    this.layout = device.createBindGroupLayout({ entries: Array.from({ length: 9 }, (_, binding) => ({
+    this.sleep = sleep;
+    const module = device.createShaderModule({ code: restitutionWGSL(rule, bodyFrame, sleep ? capacity : 0) });
+    this.layout = device.createBindGroupLayout({ entries: Array.from({ length: sleep ? 9 : 8 }, (_, binding) => ({
       binding, visibility: GPUShaderStage.COMPUTE,
-      buffer: { type: binding === 0 ? 'uniform' : [1, 2, 7, 8].includes(binding) ? 'storage' : 'read-only-storage' },
+      buffer: { type: binding === 0 ? 'uniform' : [1, 2, 7].includes(binding) ? 'storage' : 'read-only-storage' },
     })) });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
     this.pipes = ['incomingMotion', 'chooseImpact', 'applyImpact', 'ballisticDrift'].map(entryPoint =>
       device.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } }));
-    this.buffers = [4, 32, 4].map(stride => device.createBuffer({ size: capacity * stride, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }));
+    this.buffers = [4, 32].map(stride => device.createBuffer({ size: capacity * stride, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }));
   }
 
   get active(): boolean { return this.live.size > 0; }
@@ -196,7 +230,7 @@ export class RestitutionStage {
   bind(s: SolveStorage, contacts: GPUBuffer[], manifolds: GPUBuffer[]): void {
     this.groups = contacts.map((points, i) => this.device.createBindGroup({
       layout: this.layout,
-      entries: [s.paramsBuffer, s.bodyBuffer, points, manifolds[i], s.adjBuffer!, s.auxBuffer, ...this.buffers]
+      entries: [s.paramsBuffer, s.bodyBuffer, points, manifolds[i], s.adjBuffer!, s.auxBuffer, ...this.buffers, ...(this.sleep ? [this.sleep] : [])]
         .map((buffer, binding) => ({ binding, resource: { buffer } })),
     }));
   }

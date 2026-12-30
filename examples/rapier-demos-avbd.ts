@@ -50,7 +50,7 @@ export class AvbdSide {
 
   add(s: BodySpec): Piece[] {
     const { world } = this, turn = s.turn ?? STILL, pieces: Piece[] = [];
-    const common = { velocity: s.velocity, angularVelocity: s.spin, density: s.density ?? 1, friction: s.friction ?? 0.5, fixed: (s.type ?? 'dynamic') !== 'dynamic',
+    const common = { velocity: s.velocity, angularVelocity: s.spin, density: s.density ?? 1, friction: s.friction ?? 0.5, restitution: s.restitution, fixed: (s.type ?? 'dynamic') !== 'dynamic',
       group: s.group ?? 0xffffffff, collidesWith: s.touches ?? 0xffffffff, gravityScale: s.gravityScale,
       ...(s.linearDamping || s.angularDamping ? { damping: { linear: s.linearDamping ?? 0, angular: s.angularDamping ?? 0 } } : {}) };
     const options = Object.fromEntries(Object.entries(common).filter(([, value]) => value !== undefined)) as typeof common;
