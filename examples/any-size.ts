@@ -134,6 +134,8 @@ async function main() {
     camera.position.set(Math.sin(orbit.yaw) * Math.cos(orbit.pitch), Math.sin(orbit.pitch), Math.cos(orbit.yaw) * Math.cos(orbit.pitch)).multiplyScalar(far).add(middle);
     camera.lookAt(middle);
     camera.updateMatrixWorld();
+    // As much haze between the eye and the towers from any distance
+    look.uniforms.haze.value = 0.24 / far;
   }
   const fit = () => { if (!manual) renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); place(); };
   addEventListener('resize', fit);
