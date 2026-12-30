@@ -2285,7 +2285,7 @@ ${particleArgs}    ` }),
     const pulled = this.pull ? pullSolveWGSL(builtIn) : builtIn;
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
-    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.sharedFrictionPenalty ? { sharedFrictionPenalty: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.rod ? { rod: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}), ...(this.startAtRestHeldUp ? { restSupport: true } : {}), ...(this.inertialParticleGuess ? { inertialParticles: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { code: shaders.solve ?? ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), ...(this.pull ? { pull: true } : {}), ...(this.servo ? { servo: true } : {}), ...(this.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.sharedFrictionPenalty ? { sharedFrictionPenalty: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.rod ? { rod: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}), ...(this.startAtRestHeldUp ? { restSupport: true } : {}), ...(this.inertialParticleGuess ? { inertialParticles: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -3516,11 +3516,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no hinge rows: use the built-in solve shaders');
     this.enableHinges();
-    this.servo = true;
+    this.servo = this.solve.servo = true;
     try {
       this.solve.recompile(this.builtInSolveCode(true, this.swingTwist, this.strainLimit), true, this.nativeSensors, this.swingTwist);
     } catch (error) {
-      this.servo = false;
+      this.servo = this.solve.servo = false;
       throw error;
     }
   }
@@ -3539,11 +3539,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.pull) return;
     if (this.destroyed) throw new Error('Solver is destroyed');
     if (this.solve.custom) throw new Error('GpuSolver3D: a custom solve module (shaders.solve) has no pull threshold: use the built-in solve shaders');
-    this.pull = true;
+    this.pull = this.solve.pull = true;
     try {
       this.solve.recompile(this.builtInSolveCode(this.hinge, this.swingTwist, this.strainLimit), this.hinge, this.nativeSensors, this.swingTwist);
     } catch (error) {
-      this.pull = false;
+      this.pull = this.solve.pull = false;
       throw error;
     }
   }

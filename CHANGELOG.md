@@ -286,6 +286,10 @@ Examples included in the source repository
 
 ### Fixed
 
+- **Position motors, pull thresholds and `ccdInertOpenRows` in a World with sensors.** Making any body a sensor
+  compiles a second set of solve kernels, which left all three out: a hinge held by a position motor let go of its load
+  (an arm set to 0.4 rad hung at -1.1), and a joint with both `breakTorque` and a pull `breakForce` no longer broke on
+  its pull. Worlds without a sensor were not affected.
 - **Sphere impacts** (STE-3732). A fast sphere stopped by a box or mesh wall no longer
   carries the stopping impulse into the next step with CCD enabled.
 - **Flag on a jointed pole** (STE-3771). The example now uses 240 Hz to prevent a growing
