@@ -19,8 +19,9 @@ export class AvbdSide {
   static async create(stage: Stage, options: { dt: number; sleep: boolean; spare: number } & Pick<WorldOptions, 'renderer' | 'device'>): Promise<AvbdSide> {
     const { spare, sleep, ...world } = options;
     const pieces = stage.bodies.reduce((n, b) => n + Math.ceil(b.parts.length / MOST_PARTS), 0);
-    // bodyFrameInertia: without it a capsule on its side rolls at about a third of the right speed
-    return new AvbdSide(stage, options.dt, await World.create({ ...world, maxBodies: pieces + spare, gravity: stage.gravity, frictionCombine: 'average', bodyFrameInertia: true, ...(sleep ? { sleep: true } : {}) }));
+    // Without bodyFrameInertia a capsule on its side rolls at about a third of the right speed; without
+    // sharedFrictionPenalty a box sliding at an angle curves off its line. Everything else is at its default.
+    return new AvbdSide(stage, options.dt, await World.create({ ...world, maxBodies: pieces + spare, gravity: stage.gravity, frictionCombine: 'average', bodyFrameInertia: true, sharedFrictionPenalty: true, ...(sleep ? { sleep: true } : {}) }));
   }
 
   readonly world: World;

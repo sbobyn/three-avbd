@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { Pace } from '../examples/rapier-demos-pace.ts';
 import { RapierSide } from '../examples/rapier-demos-rapier.ts';
 import { demo, DEMOS } from '../examples/rapier-demos-scenes.ts';
+import { ENTRIES } from '../src/gallery/catalog.ts';
 
 // [bodies that move, joints] at Rapier's own size, worked out from the loops of its examples3d sources at 475caa3
 const sum = (n: number, f: (i: number) => number) => Array.from({ length: n }, (_, i) => f(i)).reduce((a, b) => a + b, 0);
@@ -60,3 +61,8 @@ test('rapier demos: a side keeps real time while it can, and lets time go when i
 });
 
 test('rapier demos: unknown names are refused', () => { assert.throws(() => demo('nothing')); });
+
+test('rapier demos: the gallery links every one of them', () => {
+  const items = ENTRIES.find(e => e.id === 'rapier-demos')!.items!;
+  assert.deepEqual(items.map(i => [i.label, i.href]), DEMOS.map(d => [d.name, `./rapier-demos.html?demo=${d.id}`]));
+});

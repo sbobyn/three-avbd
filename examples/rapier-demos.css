@@ -15,6 +15,8 @@ a { color: var(--avbd-light-link); }
 #list #demos button[aria-current='true'] { background: var(--ink); color: var(--paper); }
 #list details { margin: 20px 8px 0; color: var(--muted); }
 #list summary { cursor: pointer; }
+#list details p { margin: 8px 0 0; font-size: 13px; }
+#list details code { font-size: 12px; overflow-wrap: anywhere; }
 #list ul { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
 #list li { margin-bottom: 8px; }
 #list li b { display: block; font-weight: 500; color: var(--ink); }

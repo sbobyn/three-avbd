@@ -1377,6 +1377,10 @@ stiffness attachments until release. Drawing and dragging require no per-frame p
 The [offline exporter](../tools/studio-mannequins.py) creates the three levels of detail.
 The procedural model remains a fallback. These changes are confined to examples and their scene settings. The library interface is unchanged.
 Scene links use only existing `?scene=` handling (3D `/`, `/2d.html`, `/compare-side.html`).
+[Rapier's demos](../examples/rapier-demos.ts) (2026-12-29, STE-3787) build one engine-neutral scene
+([scenes](../examples/rapier-demos-scenes.ts)) in Rapier, in a [worker](../examples/rapier-demos-worker.ts), and in a
+[`World`](../examples/rapier-demos-avbd.ts) on the page's device, and draw both from pose buffers with one camera. The
+page's links are `?demo=&n=&sleep=0`; the library interface is unchanged.
 [`tests/gallery.test.ts`](../tests/gallery.test.ts) reads the real registries, menu and Vite inputs,
 so a new listed scene, comparison case or page without a gallery entry fails CPU tests.
 

@@ -87,6 +87,8 @@ export const REQUIREMENT_LABELS: Record<Requirement, string> = {
 
 const scene3D = (name: string): Item => ({ label: name, href: `../index.html?scene=${encodeURIComponent(name)}` });
 const scene2D = (name: string): Item => ({ label: name, href: `../2d.html?scene=${encodeURIComponent(name)}` });
+/** One of Rapier's demos on examples/rapier-demos.html. */
+const demo = (label: string, id: string): Item => ({ label, href: `./rapier-demos.html?demo=${id}` });
 /** A comparison case: the searchable case ID selects exactly the linked input. */
 const side = (label: string, scene: string): Item => {
   const heavy = isHeavyCase(scene);
@@ -226,6 +228,19 @@ export const ENTRIES: Entry[] = [
     pair: { rapier: './interlocking-rapier.html', avbd: './interlocking-avbd.html' },
     links: [{ label: 'Bounded trial CLI', href: sourceUrl('scripts/interlocking-trial.ts') }],
     limits: 'Same rings, peg, mass, push and camera, but different geometry: Rapier uses 16–64 convex pieces per ring, AVBD exact analytic torus fields. AVBD reads poses back asynchronously, has no native sleeping or CCD, does not model restitution, and its default SDF regularization can add drag. Observations, not a winner or a benchmark.',
+  },
+  {
+    id: 'rapier-demos', title: "Rapier's own demos, side by side", group: 'rapier', kind: 'playable', engines: ['rapier', 'avbd'], requires: 'webgpu', dimension: '3D',
+    description: "Twenty-two of Rapier's demos running in Rapier and in three-avbd at once, at Rapier's own sizes. Throw a ball into both and watch each engine's step time.",
+    href: './rapier-demos.html', source: 'examples/rapier-demos.ts', thumbKind: 'capture',
+    items: [
+      demo('Domino', 'domino'), demo('Keva tower', 'keva'), demo('Platform', 'platform'), demo('Compound', 'compound'), demo('Collision groups', 'groups'),
+      demo('Damping', 'damping'), demo('Friction', 'friction'), demo('High mass ratio: chain', 'heavy-chain'), demo('High mass ratio: cube', 'heavy-cube'),
+      demo('Ball joints', 'joint-ball'), demo('Fixed joints', 'joint-fixed'), demo('Revolute joints', 'joint-hinge'), demo('Ropes', 'ropes'), demo('Ragdoll piles', 'ragdolls'),
+      demo('Boxes', 'boxes'), demo('Balls', 'balls'), demo('Capsules', 'capsules'), demo('Stacks', 'stacks'), demo('Pyramid', 'pyramid'), demo('Many pyramids', 'many-pyramids'),
+      demo('Washer', 'washer'), demo('Joint grid', 'joint-grid'),
+    ],
+    limits: "Rapier runs on the CPU and three-avbd on the graphics card, so step times depend on both. Equal step sizes are not equal accuracy. Rapier's web build has no limits for ball joints.",
   },
   {
     id: 'side-by-side', title: 'Rapier and AVBD side by side', group: 'rapier', kind: 'diagnostic', engines: ['rapier', 'avbd'], requires: 'webgpu', dimension: '3D',
