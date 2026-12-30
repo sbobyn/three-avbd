@@ -236,6 +236,13 @@ export interface WorldOptions {
    */
   frictionPenaltyCap?: boolean;
   /**
+   * Opt-in, default false (STE-3787, 2026-12-29; absent or false: the World compiles exactly what it did). Friction
+   * pulls straight against a slide at every heading (GpuSolverOptions.sharedFrictionPenalty). Without it a body sliding
+   * at an angle to its contact's axes curves off its line: 8.6° for a box at 50 m/s, 5.6° at 3 m/s. How far a slide
+   * runs is another matter (`frictionPenaltyCap`). Measured on an M4 Max only; docs/API.md "Shared friction penalty".
+   */
+  sharedFrictionPenalty?: boolean;
+  /**
    * Opt-in, default false (STE-3764, 2026-12-05; absent or false: the World compiles exactly what it did). A contact
    * whose friction was at its limit in the last step was sliding, so it gives up the anchors of where it rested
    * (GpuSolverOptions.releaseSlidingAnchors). Without it, a box pushed from rest that slides at the limit from its first
@@ -2047,6 +2054,7 @@ export class World {
       ...(options.exactSpin ? { exactSpin: true } : {}),
       ...(options.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}),
       ...(options.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}),
+      ...(options.sharedFrictionPenalty ? { sharedFrictionPenalty: true } : {}),
       ...(options.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
       ...(options.frictionCombine !== undefined && options.frictionCombine !== 'geometric' ? { frictionCombine: options.frictionCombine } : {}),
       ...(options.stickByForce ? { stickByForce: true } : {}),
@@ -2207,6 +2215,7 @@ export class World {
     if (options.exactSpin !== undefined && typeof options.exactSpin !== 'boolean') throw new TypeError(`World.create: exactSpin must be true or false, not ${String(options.exactSpin)}`);
     if (options.frictionPenaltyReset !== undefined && typeof options.frictionPenaltyReset !== 'boolean') throw new TypeError(`World.create: frictionPenaltyReset must be true or false, not ${String(options.frictionPenaltyReset)}`);
     if (options.frictionPenaltyCap !== undefined && typeof options.frictionPenaltyCap !== 'boolean') throw new TypeError(`World.create: frictionPenaltyCap must be true or false, not ${String(options.frictionPenaltyCap)}`);
+    if (options.sharedFrictionPenalty !== undefined && typeof options.sharedFrictionPenalty !== 'boolean') throw new TypeError(`World.create: sharedFrictionPenalty must be true or false, not ${String(options.sharedFrictionPenalty)}`);
     if (options.frictionPenaltyCap && options.frictionPenaltyReset) throw new TypeError('World.create: frictionPenaltyCap and frictionPenaltyReset are one rule each for the same rows; choose one');
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new TypeError(`World.create: releaseSlidingAnchors must be true or false, not ${String(options.releaseSlidingAnchors)}`);
     if (options.frictionCombine !== undefined) checkFrictionCombine(options.frictionCombine, 'World.create');
