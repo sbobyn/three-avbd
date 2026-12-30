@@ -310,6 +310,9 @@ Examples included in the source repository
 
 ### Fixed
 
+- **Adding bodies while a simulation runs no longer compiles shaders** (STE-3003). With adaptive storage, each
+  `GpuSolver3D.addBodies` call and each change of the particle count compiled the same two prefix-scan pipelines again.
+  They are now made once per device and shared by its solvers.
 - **Boxes and hulls beside a mesh wall** (STE-4416). A box dropped down the side of a mesh wall could be pushed into the
   floor by the wall's underside and then pop out, in 8 of 72 drops. It now lands and stays.
 - **Position motors, pull thresholds and `ccdInertOpenRows` in a World with sensors.** Making any body a sensor
