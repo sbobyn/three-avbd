@@ -14,12 +14,15 @@
       #keys { position: fixed; left: 28px; bottom: 28px; margin: 0; text-shadow: 0 1px 8px #0008; transition: opacity 0.8s; }
       #status { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; pointer-events: none; text-shadow: 0 1px 12px #0008; }
       #status:empty { display: none; }
-      .quiet #keys { opacity: 0; }
+      #links { position: fixed; left: 28px; top: 22px; margin: 0; text-shadow: 0 1px 8px #0008; transition: opacity 0.8s; }
+      #links a { color: inherit; }
+      .quiet #keys, .quiet #links:not(:hover, :focus-within) { opacity: 0; }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
     <p id="keys">W A S D or arrows to drive &nbsp; Space brakes &nbsp; T slow motion &nbsp; R again &nbsp; M sound</p>
+    <p id="links"><a href="./index.html">Demo gallery</a> · <a href="https://github.com/sbobyn/three-avbd/blob/main/examples/car.ts">Source</a></p>
     <div id="speed" aria-label="Speed"><span>0</span><small>km/h</small></div>
     <div id="status" role="status">Building the yard</div>
     <script type="module" src="./car.ts"></script>

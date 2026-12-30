@@ -4,7 +4,7 @@
 // Sky from three-city `3003f33f`, split toning and vignette from the character worlds `64e6e893`.
 import {
   AgXToneMapping, BackSide, BlendMode, BoxGeometry, Color, DirectionalLight, Mesh, MeshBasicNodeMaterial, NormalBlending, PCFShadowMap,
-  PMREMGenerator, RenderPipeline, Scene, SphereGeometry, TSL, Vector3,
+  PMREMGenerator, RenderPipeline, Scene, SphereGeometry, TSL, UnsignedByteType, Vector3,
 } from 'three/webgpu';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
@@ -146,15 +146,15 @@ export function createLook({ renderer, scene, camera, look = 'afternoon', center
   const main = pass(scene, camera, { samples: 0 }), fine = quality !== 'low';
   let image = main.getTextureNode('output');
   if (fine) {
-    // An object with `userData.overlay` (dust, smoke) leaves the normals and the motion of what is behind it alone
+    // An object with `userData.overlay` (dust, smoke) leaves the normals and the motion of what is behind it alone, and veils its contact shadows
     const solid = uniform(1).onObjectUpdate(({ object }) => object.userData.overlay ? 0 : 1);
-    const targets = mrt({ output, velocity: vec4(velocity, 0, solid), normal: vec4(normalView, solid) });
-    targets.setBlendMode('velocity', new BlendMode(NormalBlending)); targets.setBlendMode('normal', new BlendMode(NormalBlending));
-    main.setMRT(targets);
+    const targets = mrt({ output, velocity: vec4(velocity, 0, solid), normal: vec4(normalView, solid), veil: vec4(solid.oneMinus(), 0, 0, mix(output.a, 1, solid)) });
+    for (const name of ['velocity', 'normal', 'veil']) targets.setBlendMode(name, new BlendMode(NormalBlending));
+    main.setMRT(targets); main.getTexture('veil').type = UnsignedByteType;
     image = main.getTextureNode('output');
     const depth = main.getTextureNode('depth'), shade = ao(depth, main.getTextureNode('normal'), camera);
     shade.resolutionScale = .5; shade.radius.value = clamp(radius * .1, .25, 1.4); shade.distanceExponent.value = 1.4; shade.thickness.value = 1.2;
-    image = traa(image.mul(mix(1, shade.getTextureNode().r, u.contact)), depth, main.getTextureNode('velocity'), camera);
+    image = traa(image.mul(mix(1, shade.getTextureNode().r, u.contact.mul(main.getTextureNode('veil').r.oneMinus()))), depth, main.getTextureNode('velocity'), camera);
   }
   const glow = bloom(image, .1, .5, 1.1);
   const graded = (() => {

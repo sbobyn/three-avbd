@@ -5,7 +5,7 @@ import { recommendedLimits, World } from 'three-avbd';
 import { createLook } from './car/look.mjs';
 import { CarFx } from './car-fx.ts';
 import { CarSound, type Levels } from './car-sound.ts';
-import { blockMesh, CarView, ground, hills, poses } from './car-view.ts';
+import { blockMesh, CarView, ground, hills, lapse, loadSkin, poses } from './car-view.ts';
 import { buildYard, Car, type Controls } from './car-scene.ts';
 
 const RATE = 240, DT = 1 / RATE;
@@ -16,7 +16,7 @@ async function main() {
   const canvas = $<HTMLCanvasElement>('view');
   const renderer = new THREE.WebGPURenderer({ canvas, antialias: false, requiredLimits: await recommendedLimits() });
   await renderer.init();
-  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 900);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 900), skin = await loadSkin();
   let scene: THREE.Scene, world: World, car: Car, view: CarView, fx: CarFx, look: { render(): void; focus(p: THREE.Vector3): void; dispose(): void; uniforms: { toSun: { value: THREE.Vector3 } } };
   const at = new THREE.Vector3(), forward = new THREE.Vector3(), eye = new THREE.Vector3(), aim = new THREE.Vector3();
 
@@ -30,7 +30,7 @@ async function main() {
     car = new Car(world, [0, 0.01, 0], 'sphere');
     const yard = buildYard(world), of = poses(world);
     view = await CarView.create(world, car);
-    scene.add(ground(700), hills(), view.group, ...yard.sets.filter((s) => s.bodies.length).map((s) => blockMesh(of, s)));
+    scene.add(ground(700), hills(), view.group, ...yard.sets.filter((s) => s.bodies.length).map((s) => blockMesh(of, s, skin)));
     look = createLook({ renderer, scene, camera, look: { look: params.get('look') ?? 'golden', hour: Number(params.get('hour') ?? 16.7), bearing: Number(params.get('sun') ?? 2.5) }, center: [0, 0, 20], radius: 26 });
     fx = new CarFx(renderer, car, yard.sets, look.uniforms.toSun.value);
     scene.add(fx.group);
@@ -103,6 +103,11 @@ async function main() {
     if (given) Object.assign(input, given); else read();
     view.braking.value = input.brake;
     for (let i = 0; i < steps; i++) { car.drive(input, DT); world.step(); }
+    lapse.value += steps * DT;
+  }
+  function render() {
+    look.render();
+    lapse.value = 0;
   }
 
   let last = 0, owed = 0, felt = 0;
@@ -127,10 +132,10 @@ async function main() {
       sound.set(levels(slow ? 0.2 : 1), at);
       for (const cue of fx.cues) sound.cue(cue, at);
     }
-    look.render();
+    render();
   });
   // For films and checks: step by hand
-  Object.assign(window, { drive: { get car() { return car; }, get world() { return world; }, get fx() { return fx; }, CarSound, levels, renderer, camera, advance, place, build, read: () => world.read(), render: () => look.render(), eye, aim } });
+  Object.assign(window, { drive: { get car() { return car; }, get world() { return world; }, get fx() { return fx; }, CarSound, levels, renderer, camera, advance, place, build, read: () => world.read(), render, eye, aim } });
 }
 
 main().catch((e: unknown) => { console.error(e); $('status').textContent = e instanceof Error ? e.message : String(e); });
