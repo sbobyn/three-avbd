@@ -34,11 +34,12 @@ export class RapierSide {
     for (const body of stage.bodies) this.add(body);
     for (const j of stage.joints) {
       const a = v(j.anchorA), b = v(j.anchorB);
-      const data = j.type === 'ball' ? RAPIER.JointData.spherical(a, b) : j.type === 'fixed' ? RAPIER.JointData.fixed(a, NONE, b, NONE) : RAPIER.JointData.revolute(a, b, v(j.axis!));
+      const data = j.type === 'ball' ? RAPIER.JointData.spherical(a, b) : j.type === 'fixed' ? RAPIER.JointData.fixed(a, NONE, b, NONE)
+        : j.type === 'slider' ? RAPIER.JointData.prismatic(a, b, v(j.axis!)) : RAPIER.JointData.revolute(a, b, v(j.axis!));
       const joint = this.world.createImpulseJoint(data, this.bodies[j.a], this.bodies[j.b], true);
       // three-avbd's joints never collide the two bodies they hold; the same here, so both sides run one scene
       joint.setContactsEnabled(false);
-      if (j.limits) (joint as RAPIER.RevoluteImpulseJoint).setLimits(...j.limits);
+      if (j.limits) (joint as RAPIER.RevoluteImpulseJoint | RAPIER.PrismaticImpulseJoint).setLimits(...j.limits);
     }
     this.actions = { move: (i, at, turn) => { this.bodies[i].setNextKinematicTranslation(v(at)); this.bodies[i].setNextKinematicRotation(q(turn)); } };
   }
@@ -62,6 +63,7 @@ export class RapierSide {
       if (turn) c.setRotation(q(turn));
       c.setDensity(s.density ?? 1);
       if (s.friction !== undefined) c.setFriction(s.friction);
+      if (s.restitution) c.setRestitution(s.restitution);
       if (s.group !== undefined) c.setCollisionGroups(((s.group & 0xffff) << 16 | ((s.touches ?? 0xffff) & 0xffff)) >>> 0);
       this.world.createCollider(c, body);
     }

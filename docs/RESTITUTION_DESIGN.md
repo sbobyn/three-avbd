@@ -1,5 +1,7 @@
 # Restitution: method note (G2, STE-3329)
 
+For the independent 3D implementation see [§17](#17-3d-velocity-pass--2026-12-29). The original protocol and results follow.
+
 Status: **CPU experiment contract reviewed by the lead, 2026-11-10**, against `origin/main`
 `0f77819`. Recovered from the failed Fable task; original draft preserved privately. Steven
 explicitly authorized continuing with Codex. Nothing in this note has yet been run:
@@ -518,3 +520,48 @@ No new GPU, browser, build, full-suite or performance check was warranted.
 Original failed arms, unknowns and applicability limits remain. G2 stays In Progress. A further
 method proposal must address finite-step contact/position handling before native restitution,
 while retaining the original target and separate energy/coupled/quiet-stack acceptance.
+
+## 17. 3D velocity pass — 2026-12-29
+
+The 3D reference and GPU use an independent end-of-step solve. Sections 1–16 record the
+earlier 2D position-row experiment. Its inputs, fixtures and height criterion remain unchanged.
+
+**Flight and impact timing.** With constant acceleration `g`, semi-implicit Euler drifts by
+`v dt + g dt²` and loses `|g|² dt²/2` of mechanical energy per unit mass per free step.
+For unconstrained bodies with positive restitution subtract `g dt²/2` from that displacement
+after deriving velocity. This matters on the way down as well as on the way up.
+
+Ordinary discrete contacts are detected at the step start, often a fraction of a step *after*
+the crossing. For a central hit on a stationary plane take the signed geometric gap `d`
+(without the solver margin), positive incoming speed `u` and signed normal acceleration `a`.
+Solve `d − u t + a t²/2 = 0` for the nearby root `2d / (u + sqrt(u² − 2ad))`, bounded to
+one step either side of the sample. At impact the approach speed is `u − a t`. Advance
+from the plane by `e (u − a t) (dt − t) + a (dt − t)²/2`. This corrects the sampled
+position as well as the outgoing velocity. The correction cannot rescue a missed contact.
+
+**Coupling.** Save incoming linear and angular velocities before BDF1 overwrites them.
+Use the centroid of the points with compressive final normal force. For each endpoint
+`J = [n, r × n]` with opposite normals, and `w = J M⁻¹ Jᵀ`. `M⁻¹` uses the same inertia as the
+solve: fixed to the world axes by default, turned with the body when `bodyFrameInertia` is on. Above 1 m/s apply an impulse
+`(1 + e) (u − a t) / (wA + wB)` to the saved motion. For other impacts use
+`t = 0` and keep the solved positions. Project the resulting normal velocity onto the BDF1
+solution in the mass metric, retaining the orthogonal response. Against a single support that does
+not move, scale that response down when its kinetic energy exceeds the incoming motion's: friction and the lever arm's
+turn during the step may take energy there but not add any. A sleeping body has no mass until the step after it is touched,
+so a hit on one gives no impulse in the first step, only the incoming normal speed back; the next step resolves it with both
+masses. Clear the impacted patch's
+force, penalty and stick state so its next warm start cannot oppose separation. Contact readback
+thus does not report the restitution impulse. On the GPU, preserve symmetry explicitly for a lone
+central hit against a stationary support with zero spin and purely normal motion and gravity.
+This removes the residual turn that spoiled later elastic bounces in the first f32 trial.
+
+A round handles a dynamic body at most once. The GPU gathers a candidate per body from
+adjacency and processes mutual choices in a separate dispatch. A fixed endpoint needs no
+vote and receives no write. Up to eight rounds let a newly approaching neighbour transmit
+the blow. The CPU uses force order to choose disjoint pairs. Contact order can therefore
+matter in a branching impact. The cradle test starts at first touch with a joint-compatible
+velocity and spin. It measures first-hit transfer only. A centroid is an
+approximation for an uneven patch, and the drop and energy checks do not establish accuracy
+for tumbling, moving supports, CCD, general joint networks or impacts longer than eight links.
+
+See [FINDINGS](FINDINGS.md) for the measured gates and [API](API.md) for the buffer map.

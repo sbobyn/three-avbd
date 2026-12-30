@@ -9,7 +9,7 @@ import { BodyLifecycleError } from './lifecycle.ts';
 import { MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
 import { checkDamping, checkGravityScale, checkMinContactImpulse, checkSensor } from './world-validation.ts';
 
-type TemplateOptions<T> = Omit<T, keyof BodyState | 'enabled'>;
+type TemplateOptions<T> = Omit<T, keyof BodyState | 'enabled' | 'restitution'>;
 
 /** What every body of a pool is: its shape, mass, material, filters and reporting. */
 export type BodyTemplate =
@@ -61,6 +61,7 @@ function mask(value: unknown, what: string): void {
 function checkOptions(options: Record<string, unknown>): BodyOptions {
   for (const key of STATE_KEYS) if (key in options) throw new TypeError(`BodyPool template: '${key}' is per body: pass it to tryAcquire`);
   if (options.density !== undefined && !positive(options.density)) throw new RangeError('BodyPool template: density must be finite and positive');
+  if (options.restitution !== undefined && options.restitution !== 0) throw new RangeError('BodyPool template: restitution needs adaptive storage');
   if (options.friction !== undefined && !(f32Finite(options.friction) && (options.friction as number) >= 0)) throw new RangeError('BodyPool template: friction must be finite and at least 0');
   for (const key of ['fixed', 'reportContacts'] as const) if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new TypeError(`BodyPool template: ${key} must be boolean`);
   if (options.minContactImpulse !== undefined) checkMinContactImpulse(options.minContactImpulse, 'BodyPool template');

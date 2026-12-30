@@ -43,6 +43,14 @@ motorized cloth pickup. Serial URDF dynamics are an example-level adapter.
   `atLimit` read it back; `breakForce`, snapshots and sensors work with it. Not with SDF collisions, and a scene spec
   cannot hold one yet. [Measurements](docs/FINDINGS.md).
 
+- **Bouncing** (STE-3329): set `restitution` from 0 to 1 on a body; `World.create({ restitutionCombine })` picks how two
+  bodies' values combine (`'average'` by default, or `'min'`, `'multiply'`, `'max'`). It acts on impacts above 1 m/s
+  between rigid bodies, in Worlds with adaptive storage and the built-in shaders; not against particles or SDF
+  collisions. Worlds that set none run the same shaders as before.
+  [API](docs/API.md#rigid-contact-restitution-opt-in--2026-12-29-ste-3329).
+- Three more of Rapier's own demos on the [side-by-side page](examples/rapier-demos.html): restitution, Newton's cradle and
+  prismatic joints. Eight still wait for features.
+
 ### Changed (defaults)
 
 - **GPU dispatch** (#461, #462, #465, STE-3690). `World` now defaults to direct primal and dual

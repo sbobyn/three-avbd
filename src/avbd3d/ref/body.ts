@@ -40,6 +40,8 @@ export class Rigid {
   mass: number;
   readonly moment: V3;
   friction: number;
+  /** Opt-in impact response (./restitution.ts). */
+  restitution = 0;
   radius: number;
   /** A 3-DOF block (Particle), not in the demo: the solver updates its position only. */
   readonly particle: boolean = false;
