@@ -166,8 +166,10 @@ async function start(): Promise<void> {
     ray.setFromCamera(new THREE.Vector2(((x - box.left) / box.width) * 2 - 1, 1 - ((y - box.top) / box.height) * 2), from.camera);
     const reach = from.camera.position.distanceTo(from.controls.target), radius = reach * 0.022, d = ray.ray.direction;
     const at = ray.ray.at(reach * 0.25, new THREE.Vector3()), speed = Math.min(reach * 1.1, 60);
-    const heaviest = current.build(current.counts[0]).bodies.reduce((m, b) => Math.max(m, b.density ?? 1), 0);
-    const body: BodySpec = { parts: [{ shape: { kind: 'ball', radius } }], at: at.toArray(), velocity: [d.x * speed, d.y * speed, d.z * speed], density: heaviest * 4, color: 0x2b2f36 };
+    // Aimed at the point under the pointer: up by what it falls on the way there
+    const { gravity: g, bodies: all } = current.build(current.counts[0]), late = (reach * 0.75) / speed / 2;
+    const heaviest = all.reduce((m, b) => Math.max(m, b.density ?? 1), 0);
+    const body: BodySpec = { parts: [{ shape: { kind: 'ball', radius } }], at: at.toArray(), velocity: [d.x * speed - g[0] * late, d.y * speed - g[1] * late, d.z * speed - g[2] * late], density: heaviest * 4, color: 0x2b2f36 };
     const [piece] = avbd.add(body), index = avbd.bodies.length - 1;
     right.view!.add(body, [{ slot: piece.body.index, at: piece.at, turn: piece.turn, parts: piece.parts }], index);
     left.view!.add(body, [{ slot: index, at: [0, 0, 0], turn: [0, 0, 0, 1], parts: body.parts }], index);
