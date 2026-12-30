@@ -89,11 +89,11 @@ async function scenario(options: object, worldOptions: object = {}, storage = 8)
 }
 
 // tests/self-collision.test.ts's pins (the default World's, and its opt-outs'), copied unchanged from main at e67df48
-const MAIN = '94967ccad8f06baca23b3930b783070ae127e4aadadbdb770e943411c69f7b68';
+const MAIN = 'a5db0d210395730617b9b2db77fca15ec75b3555f0fc8502fd9251233022d75e'; // until 2026-12-30 (STE-3003, scan pipelines once per device): 94967ccad8f06baca23b3930b783070ae127e4aadadbdb770e943411c69f7b68
 const OPT_OUT = { stability: { updateGuard: false }, hullVertexContacts: false };
-const DEFAULT = '0a1af8aa919ba95f151b92ba76e05b25505594fce881a6605a68afcc88dbaf54';
+const DEFAULT = '4d7a4ad430fd4d96a4c1358daa5ef7a274818c35027f7b9543fa372434ea27c2'; // until 2026-12-30 (STE-3003, scan pipelines once per device): 0a1af8aa919ba95f151b92ba76e05b25505594fce881a6605a68afcc88dbaf54
 const HOLD = { contactOverflowGuard: 'hold' } as const;
-const REWIND = '2eb1356bc209470d3a97331280483db3218c1b4b3106b9ac93b2771d51593669';
+const REWIND = 'a5c0a177a1d6682550cea32eee082e11a856a77dbadd615d027ee2aadd51e2c2'; // until 2026-12-30 (STE-3003, scan pipelines once per device): 2eb1356bc209470d3a97331280483db3218c1b4b3106b9ac93b2771d51593669
 
 const MESH_MARKS = ['addMeshContact', 'dualMesh', 'meshCandidates', 'meshContacts', 'MESH_BIT'];
 

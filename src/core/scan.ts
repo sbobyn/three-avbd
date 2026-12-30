@@ -55,6 +55,34 @@ fn addBlocks(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) li
 }
 `;
 
+interface ScanPipelines {
+  layout: GPUBindGroupLayout;
+  scan: GPUComputePipeline;
+  add: GPUComputePipeline;
+}
+
+/** One set per device: scans are remade while a simulation runs (added bodies), which must not compile anything. */
+const pipelines = new WeakMap<GPUDevice, ScanPipelines>();
+
+function scanPipelines(device: GPUDevice): ScanPipelines {
+  let made = pipelines.get(device);
+  if (!made) {
+    const module = device.createShaderModule({ label: 'prefix scan', code: scanWGSL });
+    const layout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const make = (entryPoint: string) => device.createComputePipeline({ label: entryPoint, layout: pipelineLayout, compute: { module, entryPoint } });
+    made = { layout, scan: make('scanBlocks'), add: make('addBlocks') };
+    pipelines.set(device, made);
+  }
+  return made;
+}
+
 interface Level {
   n: number;
   blocks: number;
@@ -69,17 +97,9 @@ export class PrefixScan {
 
   /** Scan data[offset .. offset + n) of `data` (n fixed for this instance). */
   constructor(device: GPUDevice, data: GPUBuffer, offset: number, n: number) {
-    const module = device.createShaderModule({ label: 'prefix scan', code: scanWGSL });
-    const layout = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      ],
-    });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    this.scanPipeline = device.createComputePipeline({ label: 'scanBlocks', layout: pipelineLayout, compute: { module, entryPoint: 'scanBlocks' } });
-    this.addPipeline = device.createComputePipeline({ label: 'addBlocks', layout: pipelineLayout, compute: { module, entryPoint: 'addBlocks' } });
+    const { layout, scan, add } = scanPipelines(device);
+    this.scanPipeline = scan;
+    this.addPipeline = add;
 
     // Level k scans `target` (n elements at `off`) and writes block totals into `sums`
     let target = data;

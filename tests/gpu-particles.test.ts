@@ -244,6 +244,28 @@ test('refused: particles with a custom solve module or fixed storage, too few sl
   assert.throws(() => gpu.appendJoints([{ a: 1, b: gpu.particleBase, rA: [0, 0, 0], rB: [0, 0, 0] }]), /an integer below 2/);
 });
 
+test('adding bodies and changing the particle count compile nothing: every scan on a device shares two pipelines', () => {
+  const { device, log } = fakeDevice();
+  const compiled = () => log.filter((l) => l.startsWith('pipeline ') || l.startsWith('module '));
+  const scans = (of: string[]) => of.filter((l) => /^pipeline (scanBlocks|addBlocks) /.test(l)).length;
+  const gpu = new GpuSolver3D(device, mixedScene().ref, { maxParticles: 10, spatialSort: false });
+  gpu.step();
+  assert.equal(scans(compiled()), 2, 'grid, colour and adjacency scans');
+
+  const before = compiled().length;
+  for (let i = 0; i < 4; i++) assert.ok(gpu.addBodies([new Rigid(new Solver(), [1, 1, 1], 1, 0.5, [i * 2, 2, 5])]) >= 0);
+  gpu.writeParticleSlots(3, [new Particle(new Solver(), 1, 0.05, [2, 0, 3])]);
+  gpu.setParticleCount(4);
+  gpu.step();
+  assert.deepEqual(compiled().slice(before), []);
+
+  new GpuSolver3D(device, rigidScene());
+  assert.equal(scans(compiled()), 2, 'a second solver on the device');
+  const other = fakeDevice();
+  new GpuSolver3D(other.device, rigidScene());
+  assert.equal(scans(other.log), 2, 'another device has its own');
+});
+
 /** mixedScene with distance elements: hard between particles and from a world point, ramped to a rigid body when `rigid`. */
 function distanceScene(rigid: boolean): { ref: Solver; elements: DistanceConstraint[] } {
   const { ref, rigid: [, box], particles: [p0, p1, p2] } = mixedScene();
