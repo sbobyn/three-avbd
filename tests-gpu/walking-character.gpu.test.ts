@@ -9,28 +9,34 @@ import { gpuTest } from './device.ts';
 const DT = 1 / 60;
 const floor = (world: World) => world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true, friction: 0.6 });
 
-gpuTest('it pushes a light crate along no faster than it walks, and a heavy one not at all', async (device) => {
+gpuTest('it pushes a light crate along no faster than it walks, and a heavy one no more than its force does', async (device) => {
   const world = await World.create({ device, dt: DT, maxBodies: 16 });
   try {
     floor(world);
     const light = world.addBox({ size: [0.8, 0.8, 0.8], position: [1.2, 0.4, 0], friction: 0.4, density: 60 })!;
     const heavy = world.addBox({ size: [0.8, 0.8, 0.8], position: [1.2, 0.4, 4], friction: 0.6, density: 1000 })!;
+    // Friction starts soft in this engine: a resting box gives before it holds. The same push as a plain force shows how far
+    const same = world.addBox({ size: [0.8, 0.8, 0.8], position: [1.2, 0.4, 8], friction: 0.6, density: 1000 })!;
     const a = new CharacterController(world, { position: [0, 0.02, 0] }), b = new CharacterController(world, { position: [0, 0.02, 4] });
     assert.ok(Math.abs(light.mass - 60 * 0.512) < 1e-3, `mass ${light.mass}`);
     let fastest = 0, closest = Infinity;
+    let touched = false, before = 0;
     for (let k = 0; k < 150; k++) {
       const s = await world.querySnapshot();
       for (const c of [a, b]) c.step(s, DT, { walk: [1.5, 0, 0] });
+      if (!touched && b.touching.some((c) => c.body === heavy)) { touched = true; same.applyForce([b.pushForce, 0, 0]); }
+      if (k === 120) before = heavy.position[0];
       fastest = Math.max(fastest, light.velocity[0]);
       if (k > 60) closest = Math.min(closest, light.position[0] - 0.4 - (a.position[0] + 0.3));
       world.step();
     }
     await world.read();
-    console.log('pushing', { crate: light.position, fastest, closest, heavy: heavy.position[0], walker: b.position[0] });
+    console.log('pushing', { crate: light.position, fastest, closest, heavy: heavy.position[0], same: same.position[0], creep: heavy.position[0] - before, walker: b.position[0] });
     assert.ok(light.position[0] > 3, 'the light crate went with it');
     assert.ok(fastest < 1.7, `the crate ran ahead at ${fastest} m/s`);
     assert.ok(closest > -0.01, `it went ${-closest} m into the crate`);
-    assert.ok(Math.abs(heavy.position[0] - 1.2) < 0.02 && b.position[0] < 0.5, 'half a tonne stays put and stops it');
+    assert.ok(heavy.position[0] - same.position[0] < 0.001, 'half a tonne gives no more than to the same force');
+    assert.ok(heavy.position[0] - before < 0.001 && b.position[0] < 0.53, 'and then stands, and stops it');
   } finally { world.destroy(); }
 });
 

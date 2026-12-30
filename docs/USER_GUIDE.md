@@ -34,7 +34,7 @@ the Rapier timings are the 2026-11-01 baseline, measured before 0.4.0-rc.1):
  buffers or pipelines.
 
 Where Rapier is better: small scenes (at 1,000 resting boxes it was slightly faster per step and rested tighter),
-restitution, more joint types (rope, generic) and shapes (cylinder, cone, rounded), character and
+more joint types (rope, generic) and shapes (cylinder, cone, rounded), character and
 vehicle controllers, synchronous queries, cross-machine determinism, mature sleeping and CCD (three-avbd
 has both since 0.4.0-rc.1, opt-in and checked on an M4 Max only: `sleep`, `ccd`), and it runs without WebGPU.
 
@@ -196,7 +196,7 @@ unsupported for per-body scaling. Standard and experimental SDF paths have bound
 checks; no M1/GTX1080 or performance claim follows.
 
 This is current source, not registry0.3.0. Rebuild/repack deliberately using the setup recipe
-before trying it in your own consumer. Restitution is not supported; sleeping (`sleep`) and continuous
+before trying it in your own consumer. Bouncing is opt-in: set [`restitution`](API.md#rigid-contact-restitution-opt-in--2026-12-29-ste-3329) on both bodies. Sleeping (`sleep`) and continuous
 collision (`ccd`) are separate opt-in World options. [API and data flow](API.md#per-body-gravity-scale).
 
 ## Per-body velocity damping
@@ -476,7 +476,7 @@ For a tall pour onto a fixed floor, start with `World.create({ device, ccd: true
 In the [2,000-box experiment](FINDINGS.md), even a metre-thick floor lost a box at 30 Hz
 with CCD off. With CCD on, the worst corner penetration was 11.8 cm. Smaller steps
 alone did not consistently reduce peak depth. See [Dense pours](#dense-pours) below.
-Restitution is not supported. Cross-device bitwise determinism is not promised. The SDF interface is
+Restitution works between rigid bodies with the built-in collisions, not against particles or SDF shapes. Cross-device bitwise determinism is not promised. The SDF interface is
 experimental, fixed storage pools use standard collisions, and a dynamic convex hull is not an arbitrary
 concave mesh (concave static geometry: `addStaticMesh`, `addHeightfield`; a dynamic concave body:
 `addCompound` or SDF).

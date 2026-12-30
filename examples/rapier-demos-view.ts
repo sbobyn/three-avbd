@@ -104,7 +104,7 @@ export class StageView {
     this.target.set(...look);
     this.light(stage, reach);
     this.total = new Map();
-    stage.bodies.forEach(b => { if (!isFloor(b)) for (const p of b.parts) { const key = p.shape.kind === 'hull' ? p.shape.points : p.shape.kind; this.total.set(key, (this.total.get(key) ?? 0) + 1); } });
+    stage.bodies.forEach(b => { if (!isFloor(b)) for (const p of [...b.parts, ...b.drawn ?? []]) { const key = p.shape.kind === 'hull' ? p.shape.points : p.shape.kind; this.total.set(key, (this.total.get(key) ?? 0) + 1); } });
     stage.bodies.forEach((b, i) => { if (isFloor(b)) this.floor(b, reach); else this.add(b, placed[i], i); });
   }
 
@@ -144,9 +144,9 @@ export class StageView {
 
   add(b: BodySpec, placed: Placed[], index: number): void {
     const colour = b.color !== undefined ? new THREE.Color(b.color) : b.type === 'fixed' ? new THREE.Color(0xaaa59b) : PALETTE[(Math.imul(index, 2654435761) >>> 16) % PALETTE.length];
-    for (const piece of placed) {
+    for (const [k, piece] of placed.entries()) {
       const undo: Q4 = [-piece.turn[0], -piece.turn[1], -piece.turn[2], piece.turn[3]];
-      for (const { shape, at = [0, 0, 0], turn = [0, 0, 0, 1] as Q4 } of piece.parts) {
+      for (const { shape, at = [0, 0, 0], turn = [0, 0, 0, 1] as Q4 } of k ? piece.parts : [...piece.parts, ...b.drawn ?? []]) {
         const size: V3 = shape.kind === 'box' ? [shape.half[0] * 2, shape.half[1] * 2, shape.half[2] * 2] : shape.kind === 'ball' ? [shape.radius * 2, shape.radius * 2, shape.radius * 2]
           : shape.kind === 'capsule' ? [shape.radius * 2, shape.half, 1] : [1, 1, 1];
         this.of(shape).add(piece.slot, turnBy(undo, [at[0] - piece.at[0], at[1] - piece.at[1], at[2] - piece.at[2]]), compose(undo, turn), size, colour);

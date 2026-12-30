@@ -13,9 +13,9 @@ const sheetJoints = (n: number) => 2 * n * (n - 1);
 const KEVA = sum(5, i => { const level = i + 1; return level * [0, 9, 13, 17, 21, 41][level] * (3 * level + 1) + level * level * 4; });
 const OWN: Record<string, [number, number]> = {
   keva: [KEVA, 0], platform: [6 ** 3, 0], compound: [15 * 64, 0], groups: [4 * 64, 0], damping: [10, 0], friction: [1, 0],
-  'heavy-chain': [16, 16], 'heavy-cube': [4 * 4 + 1, 0],
+  restitution: [22, 0], cradle: [5, 5], 'heavy-chain': [16, 16], 'heavy-cube': [4 * 4 + 1, 0],
   'joint-ball': [100 ** 2 - 26, sheetJoints(100)], 'joint-fixed': [500 * (25 - 2), 500 * sheetJoints(5)], 'joint-hinge': [4 * 50 * 40, 4 * 50 * 40],
-  ropes: [64 * 60, 64 * 60], ragdolls: [125 * 10, 125 * 9], boxes: [1000, 0], balls: [20 * 20 * 19, 0], capsules: [47 * 64, 0],
+  'joint-slider': [64 * 50 * 5, 64 * 50 * 5], ropes: [64 * 60, 64 * 60], ragdolls: [125 * 10, 125 * 9], boxes: [1000, 0], balls: [20 * 20 * 19, 0], capsules: [47 * 64, 0],
   stacks: [4 * sum(12, i => (12 - i) ** 2) + 3 * sum(12, i => 12 - i) + 8 * 24, 0], pyramid: [sum(50, i => (50 - i) ** 2), 0],
   'many-pyramids': [40 * 210, 0], washer: [8000, 0], 'joint-grid': [100 * 99, sheetJoints(100)],
 };

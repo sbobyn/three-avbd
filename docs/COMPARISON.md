@@ -42,7 +42,7 @@ Rapier 0.21's soft bodies, which this table does not list.
 | Linear/angular damping | has | current source: per-body exponential velocity decay, standard/SDF built-in integrator; [limits](API.md#per-body-velocity-damping) | STE-3328 |
 | Per-body gravity scale | has | current candidate source: option/getter/setter, standard/SDF built-in integrator; bounded M4 Max checks | candidate0.4, STE-3328 partial |
 | Axis locks | has | missing | later |
-| Restitution | has, with combine rules | missing: contacts are inelastic | 0.5 if time |
+| Restitution | has, with combine rules per pair | has since 2026-12-29: `restitution` per body, one `restitutionCombine` rule per World; impacts above 1 m/s between rigid bodies (STE-3329) | 0.5 |
 | Friction | coefficient + combine rules | partial: coefficient, cone friction, combined by geometric mean (not configurable) | doc |
 | Sleeping | has | opt-in (2026-12-03, STE-3332): `World.create({ sleep: true })`, `body.sleeping`, `body.wake()`, `body.allowSleep`; whole islands, warm wake, slow spinners excused in islands of 20 or more (since 2026-12-04), a quiescent World encodes no step; contact and sensor events hold across sleep (S4); not with fixed storage or SDF ([API.md](API.md#island-sleeping-opt-in--2026-12-03-ste-3332)) | 0.4 |
 | Enable / disable a body | has (`RigidBody.setEnabled`) | has: `body.setEnabled`, `body.reset`, same lifetime ID and slot ([BODY_LIFECYCLE.md](BODY_LIFECYCLE.md)) | 0.4 |
@@ -610,7 +610,7 @@ works on observations one or two frames old.
 - you need a vehicle controller, rope joints, or mature CCD for
   every shape (three-avbd's CCD is opt-in and partial);
 - game logic needs synchronous queries and this frame's poses;
-- you need cross-machine determinism or bouncy materials;
+- you need cross-machine determinism;
 - you must run without WebGPU.
 
 Capsules, compounds, hinges with motors, sensors, static triangle-mesh and heightfield levels,
@@ -759,7 +759,7 @@ CPU or use `three-avbd/queries` overlaps against static meshes.
 pool example) never grows buffers through readbacks, which is what broke repeatability in the
 solver measurements; a [bounded public-World probe](WORLD_DETERMINISM.md) matched final body fields for17bodies/60steps in two pacing modes on M4 Max. Broader/hidden-state replay remains unverified.
 
-**No real workaround yet:** restitution, rope joints, cross-machine determinism,
+**No real workaround yet:** rope joints, cross-machine determinism,
 running without WebGPU. (Triangle-mesh levels, sensors and snapshots, listed
 here before 0.4.0-rc.1, now ship natively: section 2.)
 
@@ -769,7 +769,7 @@ Current native-support tracking is in [the staged roadmap](FEATURE_PARITY_ROADMA
 from the earlier list: sensors, capsules, a hinge joint with limits and motors, snapshot queries
 against bodies, sleeping, compound colliders, static triangle-mesh and heightfield collision,
 snapshots, and the quality-matched performance rerun (section 3). Remaining proposals include
-spring damping, restitution, rope joints, sphere contact anchoring and the settling
+spring damping, rope joints, sphere contact anchoring and the settling
 fixes the GPU runs point to, and a small debug-lines helper. The
 live side-by-side page (`/compare-side.html`) already ships in the repo. The settling
 investigation and its hypotheses are tracked in
