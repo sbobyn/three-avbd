@@ -54,6 +54,9 @@ down slightly crooked: dropped exactly in line, their faces tie, and round-off p
 
 - **The time step still matters.** 1 cm blocks need 1/600 s for equal steps. Mean height of the stack at 600, 240, 120 and 60 Hz:
   4.94, 4.89, 4.31 and 3.11 blocks.
+- **Cost.** A settled heap of 2,000 boxes and spheres, 40 pairs of 30 steps taken in turns: 1.288 ms a step with `units: { length: 1 }`
+  and 1.274 without, median of the pairs' ratios 1.003 (quartiles 0.999 to 1.008), the positions equal. Rewriting a World's 12
+  modules takes 6 ms, once.
 - **On screen:** [examples/any-size.html](../examples/any-size.html) builds a tower of 110 blocks round 150 marbles twice, at 1 mm to 10 m a
   block. At 1 cm without `units` the marbles go through the floor (`tests-gpu/any-size.gpu.test.ts`).
 - **Found on the way:** cloth in triangle self-contact does not always repeat its own run (STE-4435).
