@@ -18,6 +18,8 @@ export interface Part { shape: Shape; at?: V3; turn?: Q4 }
 
 export interface BodySpec {
   parts: Part[];
+  /** Drawn with the body, and in neither engine. */
+  drawn?: Part[];
   at: V3;
   turn?: Q4;
   /** Default 'dynamic'. A kinematic body goes where the scene's `tick` moves it. */
@@ -26,6 +28,8 @@ export interface BodySpec {
   spin?: V3;
   density?: number;
   friction?: number;
+  /** Default 0. Both engines take the average of the two bodies'. */
+  restitution?: number;
   /** Bitmasks: two bodies touch when each is in a group the other touches. Default: all. */
   group?: number;
   touches?: number;
@@ -40,7 +44,7 @@ export interface BodySpec {
 
 /** Anchors and axes are in each body's own frame. The bodies' starting turn is the joint's rest. */
 export interface JointSpec {
-  type: 'ball' | 'fixed' | 'hinge';
+  type: 'ball' | 'fixed' | 'hinge' | 'slider';
   a: number;
   b: number;
   anchorA: V3;
@@ -409,6 +413,37 @@ function washer(n: number): Stage {
     tick(i, dt, act) { const t = (i + 1) * dt; act.move(1, [0.001 * t, 21 - 0.002 * t, 0], about('z', speed * t)); } };
 }
 
+function restitution(): Stage {
+  const bodies: BodySpec[] = [{ parts: box(20, 1, 2), at: [0, -1, 0], type: 'fixed', restitution: 1 }];
+  for (let j = 0; j < 2; j++) for (let i = 0; i <= 10; i++) bodies.push({ parts: ball(0.5), at: [(i - 5) * 2, 10 * (j + 1), 0], restitution: i / 10 });
+  return { gravity: G, bodies, joints: [], view: [[0, 7, 30], [0, 8, 0]] };
+}
+function newtonCradle(): Stage {
+  const bodies: BodySpec[] = [], joints: JointSpec[] = [], n = 5, radius = 0.5, length = 10 * radius;
+  for (let i = 0; i < n; i++) {
+    const x = i * 2.02 * radius;
+    const hook = bodies.push({ parts: ball(0.08), at: [x, length, 0], type: 'fixed', color: 0x8b9098 }) - 1;
+    const string: Part = { ...box(0.02, (length - radius) / 2, 0.02)[0], at: [0, (length + radius) / 2, 0] };
+    const b = bodies.push({ parts: ball(radius), drawn: [string], at: [x, 0, 0], restitution: 1, ...(i === n - 1 ? { velocity: [7, 0, 0] as V3 } : {}) }) - 1;
+    joints.push({ type: 'ball', a: hook, b, anchorA: [0, 0, 0], anchorB: [0, length, 0] });
+  }
+  return { gravity: G, bodies, joints, view: [[5, 4, 22], [2, 2.4, 0]] };
+}
+function sliders(columns: number): Stage {
+  const bodies: BodySpec[] = [], joints: JointSpec[] = [], one = box(0.4, 0.4, 0.4), n = 5, d = Math.SQRT1_2;
+  for (let m = 0; m < 8; m++) for (let l = 0; l < 8; l++) for (let j = 0; j < columns; j++) {
+    const x = j * 4, y = l * n * 2, z = m * (n + 2);
+    let parent = bodies.push({ parts: one, at: [x, y, z], type: 'fixed', color: 0x8b9098 }) - 1;
+    for (let i = 0; i < n; i++) {
+      const b = bodies.push({ parts: one, at: [x, y, z + i + 1] }) - 1;
+      joints.push({ type: 'slider', a: parent, b, axis: i % 2 ? [-d, d, 0] : [d, d, 0], anchorA: [0, 0, 0], anchorB: [0, 0, -1], limits: [-2, 0] });
+      parent = b;
+    }
+  }
+  const w = columns * 4;
+  return { gravity: G, bodies, joints, view: [[w * 0.95 + 70, 70, 130], [w * 0.5, 28, 20]] };
+}
+
 // --- The list ---------------------------------------------------------------------------------------
 
 export interface Demo {
@@ -437,6 +472,8 @@ export const DEMOS: Demo[] = [
   { id: 'groups', name: 'Collision groups', group: 'Collisions', source: 'collision_groups3.rs', build: groups, counts: [4, 8], own: 8, unit: 'boxes a side' },
   { id: 'damping', name: 'Damping', group: 'Dynamics', source: 'damping3.rs', build: damping, counts: [10, 20, 40], own: 10, unit: 'boxes' },
   { id: 'friction', name: 'Friction', group: 'Dynamics', source: 'debug_friction3.rs', build: friction, ...fixedSize },
+  { id: 'restitution', name: 'Restitution', group: 'Dynamics', source: 'restitution3.rs', build: restitution, ...fixedSize },
+  { id: 'cradle', name: 'Newton cradle', group: 'Dynamics', source: 'newton_cradle3.rs', build: newtonCradle, ...fixedSize },
   { id: 'heavy-chain', name: 'High mass ratio: chain', group: 'Dynamics', source: 'debug_chain_high_mass_ratio3.rs', build: heavyChain, counts: [9, 17, 33, 65], own: 17, unit: 'links',
     note: 'Rapier adds 16 solver iterations for this chain, as its demo does.' },
   { id: 'heavy-cube', name: 'High mass ratio: cube', group: 'Dynamics', source: 'debug_cube_high_mass_ratio3.rs', build: heavyCube, counts: [2, 4, 8], own: 4, unit: 'levels',
@@ -444,6 +481,7 @@ export const DEMOS: Demo[] = [
   { id: 'joint-ball', name: 'Ball joints', group: 'Joints', source: 'stress_tests/joint_ball3.rs', build: ballSheet, counts: [25, 50, 100, 150], own: 100, unit: 'balls a side' },
   { id: 'joint-fixed', name: 'Fixed joints', group: 'Joints', source: 'stress_tests/joint_fixed3.rs', build: fixedSheets, counts: [2, 5, 10, 20], own: 10, unit: 'layers' },
   { id: 'joint-hinge', name: 'Revolute joints', group: 'Joints', source: 'stress_tests/joint_revolute3.rs', build: hingeChains, counts: [10, 25, 50, 100], own: 50, unit: 'chains a row' },
+  { id: 'joint-slider', name: 'Prismatic joints', group: 'Joints', source: 'stress_tests/joint_prismatic3.rs', build: sliders, counts: [5, 10, 25, 50], own: 50, unit: 'chains a row' },
   { id: 'ropes', name: 'Ropes', group: 'Joints', source: 'stress_tests/ropes3.rs', build: ropes, counts: [2, 4, 8, 16], own: 8, unit: 'ropes a side' },
   { id: 'ragdolls', name: 'Ragdoll piles', group: 'Joints', source: 'stress_tests/ragdolls3.rs', build: ragdolls, counts: [1, 2, 5, 10, 20], own: 5, unit: 'layers of 25',
     note: "Rapier's web build has no limits for ball joints, so neck, shoulders and hips swing freely on both sides. Elbows and knees keep their limits. Each doll starts with a slight push, so none can balance upright." },
@@ -466,9 +504,6 @@ export const demo = (id: string): Demo => {
 
 /** Rapier demos this page does not run yet, and what each waits for. */
 export const WAITING: { name: string; needs: string }[] = [
-  { name: 'Newton cradle', needs: 'bouncy contacts' },
-  { name: 'Restitution', needs: 'bouncy contacts' },
-  { name: 'Prismatic joints', needs: 'slider joints' },
   { name: 'Rope joints', needs: 'rope joints and a character controller' },
   { name: 'Character controller', needs: 'a character controller' },
   { name: 'Vehicle controller', needs: 'a vehicle controller' },

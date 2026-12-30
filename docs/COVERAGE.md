@@ -71,7 +71,7 @@ How it was checked:
 | Sleeping ([rigid bodies][r-rb-sleep]) | **opt-in** | `World.create({ sleep: true })`, `Body.sleeping`, `Body.wake`, `Body.allowSleep`, `src/lib/world.ts`, `src/avbd3d/ref/sleep.ts`; `tests-gpu/world-sleeping.gpu.test.ts` | Whole islands; a World with every island asleep encodes no step. Refused with fixed storage and with SDF collisions |
 | Kinematic bodies, position- and velocity-based ([rigid bodies][r-rb-type]) | **partial** | `Body.moveTo` and `Body.set({ velocity, angularVelocity })` on a fixed body, `Target.drive`, `src/lib/world.ts`; `tests-gpu/lib.gpu.test.ts` ("a fixed body moved each step (moveTo) carries what rests on it"), `tests-gpu/kinematic-mesh.gpu.test.ts` | No separate kinematic type: a fixed body you move. Heightfields cannot move; `ccd` treats a moving fixed mesh as still |
 | Axis locks ([rigid bodies][r-rb-lock]) | **no** | — | |
-| Restitution and combine rules ([colliders][r-col-rest]) | **partial** | World option `frictionCombine`, `src/lib/world.ts`, `src/avbd3d/gpu/wgsl-friction-combine.ts`, `src/avbd3d/ref/friction-combine.ts`; `tests-gpu/friction-combine.gpu.test.ts`, `tests/friction-combine-variant.test.ts`, `tests/friction-combine-ref.test.ts` | Friction: opt-in since STE-3288 (2026-12-10), one rule per World (geometric mean by default; min, max, average, multiply), not per pair as in Rapier. No restitution: contacts are inelastic. Known issue STE-3744: impacts rebound about 3 % with no restitution |
+| Restitution and combine rules ([colliders][r-col-rest]) | **partial** | `BodyOptions.restitution` and World options `restitutionCombine` and `frictionCombine`, `src/lib/world.ts`, `src/avbd3d/gpu/restitution.ts`, `src/avbd3d/ref/restitution.ts`, `src/avbd3d/gpu/wgsl-friction-combine.ts`, `src/avbd3d/ref/friction-combine.ts`; `tests-gpu/restitution.gpu.test.ts`, `tests/restitution.test.ts`, `tests-gpu/friction-combine.gpu.test.ts`, `tests/friction-combine-variant.test.ts`, `tests/friction-combine-ref.test.ts` | One rule per World for each, not per pair as in Rapier. Restitution since 2026-12-29 (average by default; min, multiply, max), for impacts above 1 m/s between rigid bodies; not against particles or SDF collisions. Friction since STE-3288 (2026-12-10; geometric mean by default). Known issue STE-3744: impacts rebound about 3 % with no restitution |
 | Damping ([rigid bodies][r-rb-damp]) | **yes** | Body option `damping`, `Body.setDamping`, `src/lib/world.ts`; `tests-gpu/damping.gpu.test.ts` | Standard and SDF built-in integrators |
 | Gravity scale ([rigid bodies][r-rb-grav]) | **yes** | Body option `gravityScale`, `Body.setGravityScale`, `src/lib/world.ts`; `tests-gpu/gravity-scale.gpu.test.ts` | |
 | Kinematic character controller ([controllers][r-cc]) | **no** | — | |
@@ -239,7 +239,7 @@ revertable PR, and `src/avbd2d/ref/` and the 3D reference stay faithful (new beh
    ones (manifold, self-contact, SDF), all rewritten by the rule; the default compiles main's modules unchanged.
 
 Not cheap, for the record: rope and generic joints, motors on ball joints, a character
-controller, restitution (an experiment exists, `tests/restitution-experiment.test.ts`), axis locks,
+controller, axis locks,
 contact force events, solver groups and filter hooks, synchronous queries on the current state, a
 snapshot that rebuilds a World by itself, cross-device determinism, and soft-body tearing.
 

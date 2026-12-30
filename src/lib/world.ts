@@ -58,6 +58,7 @@ import { SkeletonBinding, type SkeletonBindingOptions } from './skeleton-binding
 import { loadWorld, type SceneLoadOptions, type SceneWorld } from '../scene/world3d.ts';
 import { describeWorld, WorldDescribeError, type DescribeOptions, type DescribeParts } from './describe.ts';
 import type { SceneSpec3D } from '../scene/spec.ts';
+import { checkRestitutionCombine, type RestitutionCombine } from '../avbd3d/ref/restitution.ts';
 import { checkFrictionCombine, type FrictionCombine } from '../avbd3d/ref/friction-combine.ts';
 import { buildCloth, type Cloth, type ClothOptions } from './cloth.ts';
 import { AeroElements, Attachment, BendingElements, DistanceConstraints, ParticleSet, RodElements, Target, TargetGroup, TetElements, type RodOptions, type TetOptions, type AeroOptions, type AttachmentInfluence, type AttachOptions, type BendingOptions, type DistanceEnd, type DistanceOptions, type ParticleOptions, type PlacedEnd, type Skin, type TargetPose } from './particles.ts';
@@ -263,6 +264,8 @@ export interface WorldOptions {
    * docs/API.md "Friction combine rule".
    */
   frictionCombine?: FrictionCombine;
+  /** How the two bodies' restitution values combine at impact. Default 'average'. */
+  restitutionCombine?: RestitutionCombine;
   /**
    * Opt-in, default false (STE-3767, 2026-12-05; absent or false: the World compiles exactly what it did). A contact is
    * stuck while its friction force is under 0.99 of its limit, however far it moved in the step
@@ -588,6 +591,8 @@ export interface BodyOptions extends BodyState {
   /** kg/m³ (a 1 m cube of density 1 weighs 1 kg). */
   density?: number;
   friction?: number;
+  /** Normal rebound speed fraction in [0, 1], default 0. Built-in rigid contacts, adaptive storage. */
+  restitution?: number;
   /** Never moves (the ground, walls): infinite mass. */
   fixed?: boolean;
   /**
@@ -1158,6 +1163,7 @@ export class Body {
   readonly density: number;
   readonly massProperties?: Readonly<{ mass: number; moments: Readonly<Vec3> }>;
   readonly friction: number;
+  readonly restitution: number;
   /** @internal */
   state: Required<BodyState>;
   /** @internal The world's write count when this body was last written. */
@@ -1202,6 +1208,7 @@ export class Body {
     this.size = size;
     this.density = options.density ?? DEFAULTS.density;
     this.friction = options.friction ?? DEFAULTS.friction;
+    this.restitution = options.restitution ?? 0;
     this.isFixed = options.fixed ?? false;
     this.groups = options.group ?? 1;
     this.mask = options.collidesWith ?? 0xffffffff;
@@ -2116,6 +2123,7 @@ export class World {
     this.initialPenalty = checkInitialPenalty(options.joints, 'World.create');
     const sleep = worldSleep(options);
     const perBody = storagePerBody(options);
+    this.scratch.restitutionCombine = options.restitutionCombine ?? 'average';
     this.solver = new GpuSolver3D(device, this.scratch, {
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       ...(perBody ? { capacity: perBody } : {}),
@@ -2305,6 +2313,7 @@ export class World {
     if (options.sharedFrictionPenalty !== undefined && typeof options.sharedFrictionPenalty !== 'boolean') throw new TypeError(`World.create: sharedFrictionPenalty must be true or false, not ${String(options.sharedFrictionPenalty)}`);
     if (options.frictionPenaltyCap && options.frictionPenaltyReset) throw new TypeError('World.create: frictionPenaltyCap and frictionPenaltyReset are one rule each for the same rows; choose one');
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new TypeError(`World.create: releaseSlidingAnchors must be true or false, not ${String(options.releaseSlidingAnchors)}`);
+    if (options.restitutionCombine !== undefined) checkRestitutionCombine(options.restitutionCombine, 'World.create');
     if (options.frictionCombine !== undefined) checkFrictionCombine(options.frictionCombine, 'World.create');
     if (options.stickByForce !== undefined && typeof options.stickByForce !== 'boolean') throw new TypeError(`World.create: stickByForce must be true or false, not ${String(options.stickByForce)}`);
     if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
@@ -2539,6 +2548,7 @@ export class World {
    */
   async enableSdfCollisions(bindings: readonly SdfBodyBinding[] = [], params: Partial<CollisionParams> = {}, broadphase: SdfBroadphaseOptions = {}): Promise<void> {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
+    if (this.slots.some(b => b?.alive && b.restitution)) throw new Error('Restitution needs built-in collision');
     if (this.solver.sleeping) throw new Error('SDF collisions are refused in a World made with sleep (WorldOptions.sleep): sleeping relies on the built-in broadphase and narrowphase');
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.type === 'slider')) throw new Error('Remove sliders before enabling SDF collisions: SDF collisions do not support sliders');
@@ -2795,6 +2805,7 @@ export class World {
       body = this.add('mesh', staticMeshSize(cooked.boxMin, cooked.boxMax), {
         position, rotation: q as Quat, fixed: true,
         ...(options.friction !== undefined ? { friction: options.friction } : {}),
+        ...(options.restitution !== undefined ? { restitution: options.restitution } : {}),
         ...(options.group !== undefined ? { group: options.group } : {}),
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
@@ -2852,6 +2863,7 @@ export class World {
       body = this.add('heightfield', staticMeshSize([hf.boxMin[0], hf.boxMin[1] - depth, hf.boxMin[2]], hf.boxMax), {
         position, rotation: q as Quat, fixed: true,
         ...(options.friction !== undefined ? { friction: options.friction } : {}),
+        ...(options.restitution !== undefined ? { restitution: options.restitution } : {}),
         ...(options.group !== undefined ? { group: options.group } : {}),
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
@@ -3003,6 +3015,9 @@ export class World {
     const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : shape === 'mesh' ? 'addStaticMesh' : shape === 'heightfield' ? 'addHeightfield' : shape === 'compound' ? 'addCompound' : 'addCapsule';
     size = checkBodySize(size, what);
     checkBodyMaterial(options, what);
+    if (options.restitution && (this.fixed || this.sdfState !== 'off' || this.solver.customShaders || this.solver.activeCollisionBackend)) {
+      throw new Error(`${what}: restitution needs adaptive storage and built-in shaders and collision`);
+    }
     if (options.gravityScale !== undefined) this.checkGravityScale(options.gravityScale, what);
     const damping = this.checkDamping(options.damping, what);
     const sensor = checkSensor(options.sensor, what, true);
@@ -5346,6 +5361,7 @@ export class World {
     const f = new Fingerprint();
     f.add(`world ${this.maxBodies} ${this.maxParticles} ${this.maxTargets} ${JSON.stringify(this.fixed)} ${this.solver.positionPrecision} ${this.solver.sleeping} ${this.solver.bodyCount} ${this.solver.jointCount}`);
     // A snapshot restores only into a World whose friction combines by the same rule (STE-3288; not added for the default, so its fingerprints are as they were)
+    if (this.solver.restitutionCombine !== 'average') f.add(`restitutionCombine ${this.solver.restitutionCombine}`);
     if (this.solver.frictionCombine !== 'geometric') f.add(`frictionCombine ${this.solver.frictionCombine}`);
     // Every slot as 20 numbers (its body's shape, size, mass, material and flags; NaN: empty), hashed as bits
     const SHAPES = ['box', 'sphere', 'hull', 'capsule', 'mesh', 'heightfield', 'compound'];
@@ -5357,6 +5373,7 @@ export class World {
         record[o] = NaN;
         return;
       }
+      if (b.restitution) f.add(`restitution ${i} ${b.restitution}`);
       const m = b.massProperties;
       let hull = -1;
       if (b.solverHull) {
@@ -5979,6 +5996,7 @@ export class World {
       : body.compound ? new Compound(this.scratch, body.compound.shape, density === 0 ? 0 : body.compound.mass, body.compound.moments, body.friction, position, rotation, velocity)
       : body.solverHull ? hull(this.scratch, body.solverHull, density, body.friction, position, rotation, velocity)
       : new Rigid(this.scratch, body.size, density, body.friction, position, velocity);
+    if (!parked) r.restitution = body.restitution;
     if (!parked && !fixed && body.massProperties) {
       r.mass = body.massProperties.mass; r.moment.set(body.massProperties.moments);
     }
