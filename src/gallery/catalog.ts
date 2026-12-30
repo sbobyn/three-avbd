@@ -134,7 +134,7 @@ export const ENTRIES: Entry[] = [
   },
   {
     id: 'car', libraryExample: true, title: 'Drive through a wall', group: 'joints', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
-    description: 'Drive a pickup built from joints, with sliding struts, steered hubs and driven wheels, through walls that break apart where you hit them. T slows time.',
+    description: 'Drive a pickup built from joints, with sliding struts, steered hubs and driven wheels, through walls that break apart where you hit them. T slows time, and E gets you out to walk through the hole.',
     href: './car.html', source: 'examples/car.ts', thumbKind: 'capture',
     limits: 'The tyres roll on spheres, so the contact patch is a point. The body does not dent. Four physics steps of 1/240 s run per picture, which older graphics cards may not keep up with.',
   },

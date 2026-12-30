@@ -43,7 +43,7 @@ motorized cloth pickup. Serial URDF dynamics are an example-level adapter.
   `atLimit` read it back; `breakForce`, snapshots and sensors work with it. Not with SDF collisions, and a scene spec
   cannot hold one yet. [Measurements](docs/FINDINGS.md).
 - **Example: [drive through a wall](examples/car.ts)** (STE-4404). A pickup built from joints (sliding struts, steered hubs,
-  driven wheels) and walls whose mortar breaks. No vehicle controller is added to the library: the car is about 80 lines
+  driven wheels) and walls whose mortar breaks. Press E to get out and walk with a `CharacterController`. No vehicle controller is added to the library: the car is about 80 lines
   of `examples/car-scene.ts`.
 
 - **Walking character** (STE-3787): `CharacterController` walks, jumps, climbs steps, keeps to slopes and stairs, slides along
