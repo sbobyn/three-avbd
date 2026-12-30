@@ -295,6 +295,34 @@ export const J_HINGE_AXIS = J_REST_START;
 export const J_HINGE_ANGULAR_VELOCITY = J_REST_START + 3;
 
 /**
+ * A slider (STE-3339; ../ref/slider.ts Slider, ./wgsl-slider.ts): the Joint record and its stride unchanged, the angle
+ * lock in a fixed joint's lanes (penAng, lamAng, c0Ang.xyz, rest) and the rest its own. The step-start slide and across
+ * errors are worked out from the bodies' step-start poses, which leaves the c0Lin lane to the motor:
+ * - J_PEN_LIN xy, J_LAM_LIN xy: the two across rows' penalties and multipliers; J_PEN_LIN + 3 their stiffness (BIG: hard)
+ * - J_SLIDER_LIMIT_PENALTY, J_SLIDER_LIMIT_LAMBDA (penLin.z, lamLin.z): the limit row's
+ * - J_SLIDER_MOTOR_PENALTY (c0Lin.x), J_SLIDER_MOTOR_LAMBDA (c0Lin.w): the motor row's; a soft position motor holds its
+ *   gains there instead, -k (N/m, below 0) and d (N·s/m)
+ * - J_SLIDER_MOTOR_TARGET (c0Lin.y): a velocity motor's speed (m/s) or a position motor's target (m)
+ * - J_SLIDER_MOTOR_MAX_FORCE (c0Lin.z, N): above 0 a velocity motor, below 0 a position motor's cap negated, 0 none
+ * - J_SLIDER_POSITION (c0Ang.w): the slide (m) at the last iteration; J_SLIDER_VELOCITY (restStart.w) its rate (m/s)
+ * - J_SLIDER_LOWER (rA.w), J_SLIDER_UPPER (rB.w): the limits (m, -BIG / BIG: none on that side)
+ * - J_SLIDER_AXIS (restStart.xyz): the axis in A's frame (unit)
+ * The motor's force on B along the axis is -λ_motor; the limit acts while its λ is not 0.
+ */
+export const T_SLIDER = 10;
+export const J_SLIDER_LIMIT_PENALTY = J_PEN_LIN + 2;
+export const J_SLIDER_LIMIT_LAMBDA = J_LAM_LIN + 2;
+export const J_SLIDER_MOTOR_PENALTY = J_C0_LIN;
+export const J_SLIDER_MOTOR_TARGET = J_C0_LIN + 1;
+export const J_SLIDER_MOTOR_MAX_FORCE = J_C0_LIN + 2;
+export const J_SLIDER_MOTOR_LAMBDA = J_C0_LIN + 3;
+export const J_SLIDER_POSITION = J_C0_ANG + 3;
+export const J_SLIDER_LOWER = J_RA + 3;
+export const J_SLIDER_UPPER = J_RB + 3;
+export const J_SLIDER_AXIS = J_REST_START;
+export const J_SLIDER_VELOCITY = J_REST_START + 3;
+
+/**
  * A ball joint with swing-twist limits (STE-3697; ../ref/swing-twist.ts SwingTwist): the Joint
  * record, its stride and its ball-socket lanes unchanged (penLin, lamLin, c0Lin.xyz, rA.xyz, rB.xyz,
  * the fracture threshold at J_LAM_LIN + 3 and the torque arm at J_LAM_ANG + 3, as a ball joint's,

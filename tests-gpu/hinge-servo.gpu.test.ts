@@ -172,6 +172,21 @@ async function armWorld(device: GPUDevice) {
 /** m·g·r of the arm (N·m). */
 const MGR = 2 * G * 0.5;
 
+gpuTest('servo (World): holds its arm in a World with sensors too, whichever came first', async (device) => {
+  for (const first of [true, false]) {
+    const { world, hinge } = await armWorld(device);
+    const zone = world.addBox({ size: [1, 1, 1], position: [0, -8, 0], fixed: true })!;
+    if (first) zone.setSensor(true);
+    hinge.setMotor({ type: 'position', targetAngle: 0.4, maxTorque: 1000 });
+    if (!first) zone.setSensor(true);
+    for (let s = 0; s < 60; s++) world.step();
+    await world.read();
+    // The sensor variant of the solve module was built without the position motor's rows: the arm hung at -1.1
+    assert.ok(Math.abs(hinge.angle - 0.4) < 2e-3, `${hinge.angle} with the sensor ${first ? 'first' : 'second'}`);
+    world.destroy();
+  }
+});
+
 gpuTest('servo (World): a hard servo lifts an arm to its target and holds it; a capped one gives its cap', async (device) => {
   {
     const { world, hinge } = await armWorld(device);

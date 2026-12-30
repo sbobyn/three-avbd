@@ -34,7 +34,7 @@ the Rapier timings are the 2026-11-01 baseline, measured before 0.4.0-rc.1):
  buffers or pipelines.
 
 Where Rapier is better: small scenes (at 1,000 resting boxes it was slightly faster per step and rested tighter),
-restitution, more joint types (prismatic, generic) and shapes (cylinder, cone, rounded), character and
+restitution, more joint types (rope, generic) and shapes (cylinder, cone, rounded), character and
 vehicle controllers, synchronous queries, cross-machine determinism, mature sleeping and CCD (three-avbd
 has both since 0.4.0-rc.1, opt-in and checked on an M4 Max only: `sleep`, `ccd`), and it runs without WebGPU.
 

@@ -114,7 +114,7 @@ Historical Linear class before 2026-11-10 reconciliation: **exact** (a native th
 |---|---|---|---|---|
 | Fixed, ball, spring, breakable, plastic | Supported on the GPU | `Joint`, `Spring` in `src/avbd3d/ref/forces.ts`; `appendJoints` | exact for those slices: STE-2531, STE-2279 (Done) | — |
 | Hinge (true 1 DOF) | Absent. Workaround: two ball joints on an axis | `COMPARISON.md` §7 | consumer-only: hinge-like application clusters; native plastic welds are not true hinges | K1 |
-| Slider | Absent | — | missing (zero hits for "prismatic"; "slider" matches only audio UI) | K4 |
+| Slider | `addJoint(a, b, { type: 'slider' })` | `tests-gpu/world-slider.gpu.test.ts` | done 2026-12-29 | K4 |
 | Angular and linear limits | Absent | — | missing | K2, K4 |
 | Motors, torque caps | Absent in 3D. The gear demo drives one wheel kinematically with `Body.moveTo` | `docs/SDF_GEARS.md`; 2D-only donor `Motor` in `src/avbd2d/ref/forces.ts` | consumer-only: STE-3009 (Done) is that kinematic drive | K3 |
 | Spring damping, world-anchored joint | Absent in `World`; the solver has an unexposed `setWorldAnchor` | `solver.ts` | missing | K0 |
@@ -229,7 +229,7 @@ the initial In Progress leaves were F2 and B1, followed by G1 after its design g
 | K1 | [STE-3336](https://linear.app/sbobyn/issue/STE-3336/three-avbd-k1-hinge-joint) | Hinge joint | Backlog |
 | K2 | [STE-3337](https://linear.app/sbobyn/issue/STE-3337/three-avbd-k2-hinge-limits) | Hinge limits | Backlog |
 | K3 | [STE-3338](https://linear.app/sbobyn/issue/STE-3338/three-avbd-k3-hinge-motors-velocity-and-position-with-torque-caps) | Hinge motors: velocity and position, with torque caps | Backlog |
-| K4 | [STE-3339](https://linear.app/sbobyn/issue/STE-3339/three-avbd-k4-slider-with-limits-and-motor) | Slider with limits and motor | Backlog |
+| K4 | [STE-3339](https://linear.app/sbobyn/issue/STE-3339/three-avbd-k4-slider-with-limits-and-motor) | Slider with limits and motor | Done 2026-12-29 |
 | C1 | [STE-3340](https://linear.app/sbobyn/issue/STE-3340/three-avbd-c1-capsule-body) | Capsule body | Backlog |
 | C2 | [STE-3341](https://linear.app/sbobyn/issue/STE-3341/three-avbd-c2-collider-table-and-native-compounds) | Collider table and native compounds | Backlog |
 | C3 | [STE-3342](https://linear.app/sbobyn/issue/STE-3342/three-avbd-c3-static-heightfield) | Static heightfield | Backlog |
@@ -648,7 +648,7 @@ Fit: Fable Medium note, Opus Medium code.
   limit is stable; the SDF gear train runs from a real motor instead of `moveTo`.
 - Deps: K2. First slice: velocity motor with cap, hinge only.
 
-**K4 · Slider with limits and motor** — Backlog, Medium. Fit: Opus Medium.
+**K4 · Slider with limits and motor** — Done 2026-12-29 (scenes: the struts and lift of its tests; the scene spec does not hold one yet), Medium. Fit: Opus Medium.
 - API: `type: 'slider'`, `axisA`, `limits` (m), `motor` with `maxForce`.
 - Accept: lateral error ≤ 1 mm per metre and rotation error ≤ 0.5° under a 10:1 side load; limit
   and motor criteria as K2 and K3 in linear units. Scenes: piston, lift, drawer.

@@ -40,6 +40,14 @@ The experimental groom path also includes seeded interpolated ribbons,
 GPU mesh deformation and a Blender export panel. The physics lab adds
 motorized cloth pickup. Serial URDF dynamics are an example-level adapter.
 
+### Added since #510
+
+- **Slider (prismatic) joints** (STE-3339): `addJoint(a, b, { type: 'slider', axisA, limits, motor })`. B slides along
+  one axis of A and does not turn. Limits in metres; a velocity motor, a hard position motor, or a spring and damper
+  (`stiffness`, `damping`: a suspension strut), each capped by `maxForce`. `Joint.position`, `velocity`, `motorForce` and
+  `atLimit` read it back; `breakForce`, snapshots and sensors work with it. Not with SDF collisions, and a scene spec
+  cannot hold one yet. [Measurements](docs/FINDINGS.md).
+
 ### Changed (defaults)
 
 - **GPU dispatch** (#461, #462, #465, STE-3690). `World` now defaults to direct primal and dual
@@ -291,6 +299,10 @@ Examples included in the source repository
 
 ### Fixed
 
+- **Position motors, pull thresholds and `ccdInertOpenRows` in a World with sensors.** Making any body a sensor
+  compiles a second set of solve kernels, which left all three out: a hinge held by a position motor let go of its load
+  (an arm set to 0.4 rad hung at -1.1), and a joint with both `breakTorque` and a pull `breakForce` no longer broke on
+  its pull. Worlds without a sensor were not affected.
 - **Sphere impacts** (STE-3732). A fast sphere stopped by a box or mesh wall no longer
   carries the stopping impulse into the next step with CCD enabled.
 - **Flag on a jointed pole** (STE-3771). The example now uses 240 Hz to prevent a growing
