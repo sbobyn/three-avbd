@@ -1,7 +1,7 @@
 // Draws the yard and the pickup of examples/car.html from the solver's own buffer of body poses, so nothing on screen
 // waits for a readback. The scene and its physics: car-scene.ts.
 import { unzlibSync } from 'three/addons/libs/fflate.module.js';
-import { abs, attribute, cross, float, fract, instanceIndex, max, min, mix, mx_noise_float, mx_worley_noise_vec2, normalGeometry, normalize, positionGeometry, positionWorld, smoothstep, storage, transformNormalToView, uniform, varying, vec2, vec3 } from 'three/tsl';
+import { abs, attribute, cross, float, Fn, fract, hash, instanceIndex, luminance, max, min, mix, mx_noise_float, mx_worley_noise_vec2, normalGeometry, normalize, positionGeometry, positionPrevious, positionWorld, select, smoothstep, storage, texture, transformNormalToView, uniform, varying, vec2, vec3 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 import type { World } from 'three-avbd';
 import pickup from './car/pickup.bin?url';
@@ -13,23 +13,33 @@ type Float = THREE.Node<'float'>;
 
 const rotate = (q: Vec4, v: Vec3): Vec3 => { const t = cross(q.xyz, v).mul(2); return v.add(t.mul(q.w)).add(cross(q.xyz, t)); };
 
-/** The solver's body records as nodes: a body slot's position and rotation. */
+/** The solver's body records as nodes: a body slot's position, rotation, and how it moves and turns (m/s, rad/s). */
 export function poses(world: World) {
   const record = world.bodyAttribute!, stride = record.count / world.solver.bodyCapacity;
   const all = storage(record, 'vec4', record.count).toReadOnly();
-  return (slot: Float) => { const base = slot.toUint().mul(stride); return { at: all.element(base).xyz as unknown as Vec3, turn: all.element(base.add(1)) as unknown as Vec4 }; };
+  return (slot: Float) => { const base = slot.toUint().mul(stride); const at = (k: number) => all.element(base.add(k)); return { at: at(0).xyz as unknown as Vec3, turn: at(1) as unknown as Vec4, speed: at(8).xyz as unknown as Vec3, spin: at(9).xyz as unknown as Vec3 }; };
 }
 type Poses = ReturnType<typeof poses>;
+
+/** How long the World ran since the last frame drawn (s). Anti-aliasing needs where each point was then. */
+export const lapse = uniform(0);
+/** A point of a body, given in the body's frame: where it is, and where it was in the last frame. */
+const placed = (body: ReturnType<Poses>, point: Vec3) => Fn(() => {
+  const arm = rotate(body.turn, point).toVar();
+  positionPrevious.assign(arm.add(body.at).sub(body.speed.add(cross(body.spin, arm)).mul(lapse)));
+  return arm.add(body.at);
+})() as unknown as Vec3;
 
 /** Fix a material's mesh to a body: its geometry's frame sits at `at`, turned by `turn`, in the body's. */
 function ride(material: THREE.NodeMaterial, of: Poses, slot: number, at: V3, turn: readonly number[]): void {
   const body = of(uniform(slot) as unknown as Float), own = uniform(new THREE.Vector4(...turn as [number, number, number, number])) as unknown as Vec4;
-  material.positionNode = rotate(body.turn, rotate(own, positionGeometry).add(uniform(new THREE.Vector3(...at)) as unknown as Vec3)).add(body.at);
+  material.positionNode = placed(body, rotate(own, positionGeometry).add(uniform(new THREE.Vector3(...at)) as unknown as Vec3));
   material.normalNode = transformNormalToView(normalize(varying(rotate(body.turn, rotate(own, normalGeometry)))));
 }
 
 // The pickup's drawing: Three Destruction b799cdd2 (Steven Bobyn, MIT), apps/examples/src/crash/fleet/coachwork/pickup.bin,
 // read as fleet/coachwork.ts does: a corner stream of positions, normals, a palette entry and a finish. y up, +z the nose.
+// Without the rear window's heating wires: 2 mm wide, they flickered as dashes.
 interface Drawing { vertices: number; indices: number; opaque: number; parts: { name: string }[] }
 async function readPickup(paint: number) {
   const bytes = unzlibSync(new Uint8Array(await (await fetch(pickup)).arrayBuffer())), view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -50,7 +60,8 @@ async function readPickup(paint: number) {
     const wide = vertices > 65535, index = wide ? new Uint32Array(indices) : new Uint16Array(indices);
     for (let i = 0; i < indices; i++, at += index.BYTES_PER_ELEMENT) index[i] = wide ? view.getUint32(at, true) : view.getUint16(at, true);
     g.setIndex(new THREE.BufferAttribute(index, 1));
-    if (opaque !== indices) { g.addGroup(0, opaque, 0); g.addGroup(opaque, indices - opaque, 1); }
+    g.addGroup(0, opaque, 0);
+    if (opaque !== indices) g.addGroup(opaque, indices - opaque, 1);
     return g;
   };
   return { shell: read(head.shell), hub: read(head.hub) };
@@ -83,7 +94,15 @@ export class CarView {
     glass.colorNode = tint.mul(0.5) as unknown as THREE.Node<'color'>;
     glass.opacityNode = float(0.5);
     for (const m of [paint, glass]) ride(m, of, car.chassis.index, car.shellAt, car.shellTurn);
-    this.add(new THREE.Mesh(shell, shell.groups.length ? [paint, glass] : paint));
+    // The glass is drawn over the cabin, so it keeps the cabin's normals: with its own, contact shading speckles
+    for (const [k, { start, count }] of shell.groups.entries()) {
+      const part = new THREE.BufferGeometry().setIndex(shell.index);
+      part.setDrawRange(start, count);
+      for (const [name, data] of Object.entries(shell.attributes)) part.setAttribute(name, data);
+      const mesh = new THREE.Mesh(part, k ? glass : paint);
+      mesh.userData.overlay = k > 0;
+      this.add(mesh);
+    }
     for (const c of car.corners) {
       const m = body();
       // The hub's outward face is drawn towards +x
@@ -120,8 +139,17 @@ function blockGeometry([l, h, d]: V3, bevel: number): THREE.BufferGeometry {
   return g;
 }
 
+/** Scanned concrete, its colour and relief: the grain of every block and brick (examples/car/textures, credits there). */
+export interface Skin { colour: THREE.Texture; relief: THREE.Texture }
+export async function loadSkin(): Promise<Skin> {
+  const load = async (url: string) => { const t = await new THREE.TextureLoader().loadAsync(url); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; return t; };
+  const [colour, relief] = await Promise.all([load(new URL('./car/textures/concrete-color.jpg', import.meta.url).href), load(new URL('./car/textures/concrete-normal.jpg', import.meta.url).href)]);
+  colour.colorSpace = THREE.SRGBColorSpace;
+  return { colour, relief };
+}
+
 /** Every block of one set, instanced. */
-export function blockMesh(of: Poses, set: BlockSet): THREE.Mesh {
+export function blockMesh(of: Poses, set: BlockSet, skin: Skin): THREE.Mesh {
   const g = new THREE.InstancedBufferGeometry(), source = blockGeometry(set.size, set.kind === 'crate' ? 0.012 : 0.009);
   g.setAttribute('position', source.getAttribute('position'));
   g.setAttribute('normal', source.getAttribute('normal'));
@@ -130,10 +158,15 @@ export function blockMesh(of: Poses, set: BlockSet): THREE.Mesh {
   const slot = storage(slots, 'uint', set.bodies.length).toReadOnly().element(instanceIndex) as unknown as Float, body = of(slot);
   const size = vec3(...set.size), local = varying(positionGeometry.mul(size)) as unknown as Vec3, n = varying(normalGeometry) as unknown as Vec3;
   // Each block its own patch of the material, and its own shade
-  const seed = varying(fract(slot.toFloat().mul(0.6180339))) as unknown as Float, p = local.add(seed.mul(vec3(17, 31, 47)));
+  const seed = varying(hash(slot)) as unknown as Float, p = local.add(seed.mul(vec3(17, 31, 47)));
   const m = new THREE.MeshStandardNodeMaterial({ metalness: 0 });
   const fine = mx_noise_float(p.mul(90)).mul(0.5).add(0.5), broad = mx_noise_float(p.mul(9)).mul(0.5).add(0.5);
-  let colour: Vec3, rough: Float = float(0.92);
+  // The scan laid on each face, with that face's own axes
+  const onTop = abs(n.y).greaterThan(0.75), onEnd = abs(n.x).greaterThan(0.75), tile = set.kind === 'brick' ? 0.45 : 0.8;
+  const face = select(onTop, p.xz, select(onEnd, p.zy, p.xy)).div(tile) as unknown as THREE.Node<'vec2'>;
+  const scan = luminance(texture(skin.colour, face).rgb).div(0.42) as unknown as Float, dents = texture(skin.relief, face).xy.mul(2).sub(1);
+  const across = select(onEnd.and(onTop.not()), vec3(0, 0, 1), vec3(1, 0, 0)), upward = select(onTop, vec3(0, 0, 1), vec3(0, 1, 0));
+  let colour: Vec3, rough: Float = float(0.92), relief = 1;
   if (set.kind === 'crate') {
     // Boards along each face, a frame round it
     const across = mix(local.y, local.x, abs(n.y)) as unknown as Float, along = mix(local.x.add(local.z), local.z, abs(n.y)) as unknown as Float;
@@ -142,17 +175,23 @@ export function blockMesh(of: Poses, set: BlockSet): THREE.Mesh {
     const far = vec3(...set.size).mul(0.5).sub(abs(local)).add(abs(n).mul(9)), frame = smoothstep(0.075, 0.082, min(far.x, min(far.y, far.z)));
     colour = mix(vec3(0.36, 0.23, 0.12), vec3(0.62, 0.44, 0.25), grain.mul(0.7).add(fract(board.floor().mul(0.37).add(seed)).mul(0.3))).mul(mix(float(0.35), float(1), max(gap, frame.oneMinus()))).mul(mix(float(0.78), float(1), frame)) as unknown as Vec3;
     rough = float(0.8);
+    relief = 0;
   } else if (set.kind === 'brick') {
     const base = mix(vec3(0.34, 0.1, 0.06), vec3(0.56, 0.22, 0.13), seed) as unknown as Vec3;
-    colour = mix(base.mul(mix(float(0.75), float(1.15), broad)), vec3(0.62, 0.55, 0.48), smoothstep(0.74, 0.9, fine.mul(0.5).add(broad.mul(0.5))).mul(0.6)) as unknown as Vec3;
+    colour = mix(base.mul(mix(float(0.75), float(1.15), broad)).mul(scan.pow(1.6)), vec3(0.62, 0.55, 0.48), smoothstep(0.74, 0.9, fine.mul(0.5).add(broad.mul(0.5))).mul(0.6)) as unknown as Vec3;
   } else {
-    const pits = smoothstep(0.62, 0.75, fine);
-    colour = vec3(0.5, 0.49, 0.465).mul(mix(float(0.82), float(1.12), seed)).mul(mix(float(0.8), float(1.12), broad)).mul(mix(float(1), float(0.62), pits)) as unknown as Vec3;
+    // A few pores in the scan's grain, and pale scuffed edges
+    const pore = (scale: number, shift: number) => smoothstep(0.74, 0.8, mx_noise_float(p.mul(scale).add(shift)).mul(0.5).add(0.5)) as unknown as Float;
+    const half = vec3(...set.size).mul(0.5).sub(abs(local)).add(abs(n).mul(9)), edge = smoothstep(0.02, 0, min(half.x, min(half.y, half.z)).add(fine.mul(0.02)));
+    colour = vec3(0.5, 0.49, 0.465).mul(mix(float(0.84), float(1.1), seed)).mul(mix(float(0.86), float(1.1), broad)).mul(scan.pow(1.7))
+      .mul(mix(float(1), float(1.18), edge)).mul(mix(float(1), float(0.5), max(pore(130, 7), pore(260, 13)))) as unknown as Vec3;
+    relief = 0.8;
   }
   m.colorNode = colour as unknown as THREE.Node<'color'>;
   m.roughnessNode = rough;
-  m.positionNode = rotate(body.turn, positionGeometry.mul(size)).add(body.at);
-  m.normalNode = transformNormalToView(normalize(varying(rotate(body.turn, normalGeometry))));
+  m.positionNode = placed(body, positionGeometry.mul(size) as unknown as Vec3);
+  const worn = n.add(across.mul(dents.x).add(upward.mul(dents.y)).mul(relief));
+  m.normalNode = transformNormalToView(normalize(rotate(varying(body.turn), worn)));
   const mesh = new THREE.Mesh(g, m);
   mesh.frustumCulled = false;
   mesh.castShadow = mesh.receiveShadow = true;
@@ -160,7 +199,7 @@ export function blockMesh(of: Poses, set: BlockSet): THREE.Mesh {
 }
 
 /** Half the runway's width (m). */
-const RUNWAY = 15;
+export const RUNWAY = 15;
 
 /** An old runway along z: worn asphalt, a dashed centre line and edge lines, then gravel and dry grass. */
 export function ground(reach: number): THREE.Mesh {

@@ -3,7 +3,8 @@
 Copied from Three Destruction b799cdd2 (`apps/demo/public/sounds`). Every recording comes from
 [Freesound](https://freesound.org) under [Creative Commons 0](https://creativecommons.org/publicdomain/zero/1.0/)
 (public domain; credit is not required but given anyway). Files are the Freesound previews, made mono and trimmed.
-The engine, tyres and road are synthesized in `examples/car-sound.ts`.
+The engine, tyres and road are synthesized in `examples/car-sound.ts`. The footsteps (`step-*.mp3`, CC0) are rendered by Audio Lab
+cbc3035a, family `footsteps`: boots, one step each, on gravel (seeds 11 to 15), concrete (21 to 24), wood (31 to 33) and a metal grate (41 to 43).
 
 | file | Freesound sound | author | length (s) |
 |---|---|---|---|

@@ -1,8 +1,8 @@
 // What examples/car.html sounds like: the engine, the tyres and the road are synthesized, every blow is a recording
-// (examples/car/sounds, CC0, credits there). Works on any audio context at a given time, so a film is mixed from the same cues.
+// (examples/car/sounds, CC0, credits there; the footsteps are rendered by audio-lab). Works on any audio context at a given time, so a film is mixed from the same cues.
 // The engine, the punch and the room are adapted from Three Destruction b799cdd2 (Steven Bobyn, MIT), apps/examples/src/crash/audio.ts.
 
-export type CueKind = 'slam' | 'collapse' | 'concrete' | 'brick' | 'crate';
+export type CueKind = 'slam' | 'collapse' | 'concrete' | 'brick' | 'crate' | 'step-dirt' | 'step-stone' | 'step-wood' | 'step-metal';
 /** Something struck at a point, `power` 0 to 1. */
 export interface Cue { kind: CueKind; at: readonly number[]; power: number }
 /** What sounds all the time. `rate`: how fast the scene runs against real time. */
@@ -153,6 +153,9 @@ export class CarSound {
         this.play(p > 0.5 ? 'wood-break-planks-single' : 'impact-wood', when + r() * 0.012, h, 0.25 + 0.75 * p, 0.62 + 0.25 * r());
         if (p > 0.7) this.play(r() < 0.5 ? 'wood-break-planks-multiple' : 'wood-impact-multiple', when + 0.03, h, 0.5 * p, 0.85);
         break;
+      default:
+        // A footfall
+        this.play(kind, when, h, 0.1 + 0.3 * p, 0.94 + 0.12 * r());
     }
   }
 }
