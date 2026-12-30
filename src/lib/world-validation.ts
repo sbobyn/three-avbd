@@ -46,7 +46,7 @@ export function checkHalfLength(halfLength: unknown, what: string): number {
   return halfLength;
 }
 
-export interface BodyMaterialInput { density?: unknown; friction?: unknown; group?: unknown; collidesWith?: unknown; minContactImpulse?: unknown }
+export interface BodyMaterialInput { density?: unknown; friction?: unknown; restitution?: unknown; group?: unknown; collidesWith?: unknown; minContactImpulse?: unknown }
 
 /** BodyOptions.minContactImpulse (N·s): finite and at least 0. Only the host reads it, so no f32 rule. */
 export function checkMinContactImpulse(value: unknown, what: string): number {
@@ -57,6 +57,7 @@ export function checkMinContactImpulse(value: unknown, what: string): number {
 /** Density and friction finite and at least 0; masks include signed JavaScript bitwise results. */
 export function checkBodyMaterial(options: BodyMaterialInput, what: string): void {
   if (options.density !== undefined && !f32NonNegative(options.density)) throw new RangeError(`${what}: density must be finite and at least 0 (as f32)`);
+  if (options.restitution !== undefined && !(f32NonNegative(options.restitution) && options.restitution <= 1)) throw new RangeError(`${what}: restitution must be finite and in [0, 1]`);
   if (options.friction !== undefined && !f32NonNegative(options.friction)) throw new RangeError(`${what}: friction must be finite and at least 0 (as f32)`);
   for (const key of ['group', 'collidesWith'] as const) {
     const value = options[key];

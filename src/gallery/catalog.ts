@@ -235,8 +235,8 @@ export const ENTRIES: Entry[] = [
     href: './rapier-demos.html', source: 'examples/rapier-demos.ts', thumbKind: 'capture',
     items: [
       demo('Domino', 'domino'), demo('Keva tower', 'keva'), demo('Platform', 'platform'), demo('Compound', 'compound'), demo('Collision groups', 'groups'),
-      demo('Damping', 'damping'), demo('Friction', 'friction'), demo('High mass ratio: chain', 'heavy-chain'), demo('High mass ratio: cube', 'heavy-cube'),
-      demo('Ball joints', 'joint-ball'), demo('Fixed joints', 'joint-fixed'), demo('Revolute joints', 'joint-hinge'), demo('Ropes', 'ropes'), demo('Ragdoll piles', 'ragdolls'),
+      demo('Damping', 'damping'), demo('Friction', 'friction'), demo('Restitution', 'restitution'), demo('Newton cradle', 'cradle'), demo('High mass ratio: chain', 'heavy-chain'), demo('High mass ratio: cube', 'heavy-cube'),
+      demo('Ball joints', 'joint-ball'), demo('Fixed joints', 'joint-fixed'), demo('Revolute joints', 'joint-hinge'), demo('Prismatic joints', 'joint-slider'), demo('Ropes', 'ropes'), demo('Ragdoll piles', 'ragdolls'),
       demo('Boxes', 'boxes'), demo('Balls', 'balls'), demo('Capsules', 'capsules'), demo('Stacks', 'stacks'), demo('Pyramid', 'pyramid'), demo('Many pyramids', 'many-pyramids'),
       demo('Washer', 'washer'), demo('Joint grid', 'joint-grid'),
     ],

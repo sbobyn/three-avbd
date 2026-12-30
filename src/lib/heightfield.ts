@@ -23,6 +23,7 @@ export interface HeightfieldOptions {
   /** 'u16' quanta (default when they are 1 mm or finer; else f32, with a warning) or 'f32'. */
   precision?: 'u16' | 'f32';
   friction?: number;
+  restitution?: number;
   group?: number;
   collidesWith?: number;
   reportContacts?: boolean;

@@ -35,7 +35,7 @@ certifying the optional STE-3282 research geometry helpers.
 then 0.4.0-rc.1 (2026-12-04) shipped capsule bodies, compounds, static triangle meshes, heightfields,
 sensors, damping and gravity scale, hinges with limits and motors, swing-twist limits, world anchors,
 opt-in CCD and island sleeping, save/restore and scene loading ([CHANGELOG](../CHANGELOG.md),
-"0.4.0-rc.1"). Still absent from the library: restitution, prismatic (slider) and generic joints,
+"0.4.0-rc.1"). Restitution and sliders followed on 2026-12-29. Still absent from the library: generic joints,
 character and vehicle controllers, and cross-device determinism.
 
 ## 1. Answer in short
@@ -129,7 +129,7 @@ those are extensions with no oracle. [U] The paper text was not re-read for this
 |---|---|---|---|---|
 | Sleeping and island wake | Absent (`nativeSleeping: false`). Consumer pattern: `setFixed` on still bodies | `COMPARISON.md` §7 | consumer-only: settle-to-static work in a downstream repository | G5 |
 | CCD | Absent: discrete only. Remedy today is a smaller `dt` and CPU sweeps against static meshes | `API.md` settings | no dedicated native coverage found | G4 |
-| Restitution | Absent: inelastic contacts | — | missing | G2 |
+| Restitution | `restitution` per body, `restitutionCombine` per World | `tests-gpu/restitution.gpu.test.ts` | done 2026-12-29 | G2 |
 | Linear and angular damping, gravity scale | Absent | — | missing | G1 |
 | Sensors | Native standard body option/setter, independent async reporting; SDF/custom excluded | `src/lib/world.ts`, `src/lib/contacts.ts` | implemented; bounded M4 Max acceptance | G3 |
 | Contact events, force events, overflow semantics | Begin and end exist: async, bounded, lossy with counters. No force threshold events | `API.md` contact events | partial: STE-3003 documents today's bounded semantics | G6 |
@@ -219,7 +219,7 @@ the initial In Progress leaves were F2 and B1, followed by G1 after its design g
 | F1 | [STE-3003](https://linear.app/sbobyn/issue/STE-3003) | Probe same-device determinism through World | Existing In Progress |
 | F2 | [STE-3327](https://linear.app/sbobyn/issue/STE-3327/three-avbd-f2-body-auxiliary-record-and-feature-flag-pattern-design) | Body auxiliary record and feature-flag pattern (design note, then code) | In Progress — bounded first slice |
 | G1 | [STE-3328](https://linear.app/sbobyn/issue/STE-3328/three-avbd-g1-linear-and-angular-damping-gravity-scale-dropped-time) | Linear and angular damping, gravity scale, dropped-time counter | Backlog |
-| G2 | [STE-3329](https://linear.app/sbobyn/issue/STE-3329/three-avbd-g2-restitution-with-a-combine-rule) | Restitution with a combine rule | Backlog |
+| G2 | [STE-3329](https://linear.app/sbobyn/issue/STE-3329/three-avbd-g2-restitution-with-a-combine-rule) | Restitution with a combine rule | Done 2026-12-29 |
 | G3 | [STE-3330](https://linear.app/sbobyn/issue/STE-3330/three-avbd-g3-sensors) | Sensors | Public native candidate qualified; delivery tracked in STE-3330 |
 | G4 | [STE-3331](https://linear.app/sbobyn/issue/STE-3331/three-avbd-g4-opt-in-ccd-by-speculative-contacts) | Opt-in CCD by speculative contacts | Backlog |
 | G5 | [STE-3332](https://linear.app/sbobyn/issue/STE-3332/three-avbd-g5-native-sleeping-with-island-wake) | Native sleeping with island wake | Backlog |
@@ -574,7 +574,7 @@ Fit: Fable Medium note, Opus Medium code.
   `dt` 1/60 and 1/240; free-fall distance scales with `gravityScale`; 0 floats. Both backends.
 - Scenes: free body, spinning top, feather and anvil. Deps: F2. First slice: gravity scale alone.
 
-**G2 · Restitution with a combine rule** — Backlog, Medium. Fit: Fable Medium (method), Opus Medium.
+**G2 · Restitution with a combine rule** — Done 2026-12-29 by a velocity pass after the solve ([method](RESTITUTION_DESIGN.md#17-3d-velocity-pass--2026-12-29)), Medium. Fit: Fable Medium (method), Opus Medium.
 - API: `restitution` per body (per collider after C2); `combine: 'average' | 'min' | 'multiply' | 'max'`.
 - Accept: sphere rebound height within 5 % of e² for e ∈ {0, 0.5, 0.9}; no energy gain; a resting
   stack stays at rest (velocity threshold stated); the 100-sphere stack depth target still met.
@@ -906,8 +906,8 @@ quality, physical correctness and release acceptance remain separate from featur
 
 G2's first [isolated CPU method experiment](RESTITUTION_DESIGN.md#13-cpu-experiment-results--2026-11-10)
 now has measured failures as well as zero-mode compatibility. Both GPU-like parameter variants
-fail the unchanged rebound-height gate, so no GPU or public restitution feature follows. G2
-remains In Progress; another method/height-loss diagnosis is needed before native implementation.
+fail the unchanged rebound-height gate, so that method went no further. G2 was finished on 2026-12-29
+with a separate [velocity pass](RESTITUTION_DESIGN.md#17-3d-velocity-pass--2026-12-29).
 
 
 A fixed G2 CPU attribution control rejects the proposed impact-lambda-release explanation and
