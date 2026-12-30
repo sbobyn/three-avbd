@@ -32,8 +32,8 @@ dt 1/60. The wall is 2 cm thick, the cube 10 cm.
 | Popped out faster than 0.5 m/s | 7, to 2.4 m/s | 0 |
 
 - Cost: a pair with no such face walks once, as before; one with such a face walks its triangles twice. Not timed.
-- Not covered: heightfields (they have their own rule, solid below), and capsules and spheres, which already push from the
-  nearest point of an outer edge.
+- Not covered: heightfields, which have their own rule (solid below), and capsules and spheres, whose rule already takes the
+  nearest point of an outer edge. Neither was tested here.
 
 ## 2026-12-29 — Rigid restitution after AVBD (STE-3329)
 
