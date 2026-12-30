@@ -112,6 +112,9 @@ async function main() {
 
   let last = 0, owed = 0, felt = 0;
   await build();
+  // The first frames compile every material: before the page says it is ready, not during the drive
+  for (let i = 0; i < 2; i++) render();
+  await world.device?.queue.onSubmittedWorkDone();
   $('status').textContent = '';
   if (!manual) renderer.setAnimationLoop((now: number) => {
     if (busy) { last = now; return; }
@@ -122,7 +125,8 @@ async function main() {
     owed -= steps * DT;
     advance(steps);
     felt += steps * DT;
-    void world.read();
+    // A restart drops the World with its last read still on the way
+    void world.read().catch((e: unknown) => { if (!busy) throw e; });
     fx.update(felt);
     felt = 0;
     place(1 - Math.exp(-dt * 7));
