@@ -7,6 +7,7 @@ import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { type Body, type HullShape, recommendedLimits, World } from 'three-avbd';
 // @ts-expect-error plain JavaScript
 import { createLook } from './car/look.mjs';
+import { SweetSound } from './sweets-sound.ts';
 import { BEAN, BODIES, buildSweets, JAR, jarPose, makeGems, RATE, TRAY, WORLD } from './sweets-scene.ts';
 
 type Vec3 = THREE.Node<'vec3'>;
@@ -214,7 +215,9 @@ async function main() {
   let angle = 0;
   const pose = () => { const { at, turn } = jarPose(angle); jar.position.set(...at); jar.quaternion.set(...turn); };
   pose();
-  function refill() { sweets.refill(); angle = 0; pose(); }
+  const all = [...sweets.beans, ...sweets.gems.flatMap((g) => g.bodies)];
+  let sound: SweetSound | null = null, quiet = false;
+  function refill() { sweets.refill(); angle = 0; pose(); sound?.forget(); }
   /** Run for `steps`, the jar on its way to `to` (radians) at no more than 100° a second. */
   function advance(steps: number, to: number) {
     if (!steps) return;
@@ -242,7 +245,7 @@ async function main() {
   const slider = $<HTMLInputElement>('tip');
   let touched = false;
   slider.addEventListener('input', () => { touched = true; });
-  addEventListener('keydown', (e) => { if (e.code === 'KeyR' && !e.repeat && !e.metaKey && !e.ctrlKey) { touched = true; slider.value = '0'; refill(); } });
+  addEventListener('keydown', (e) => { if (e.code === 'KeyR' && !e.repeat && !e.metaKey && !e.ctrlKey) { touched = true; slider.value = '0'; refill(); } if (e.code === 'KeyM') { quiet = !quiet; if (sound) sound.out.gain.value = quiet ? 0 : 1; } });
   // A drag looks round, a click flicks the sweet under it
   let down: { x: number; y: number; moved: boolean } | null = null;
   const canvas = renderer.domElement;
@@ -270,6 +273,23 @@ async function main() {
   for (let i = 0; i < 2; i++) render();
   await world.device.queue.onSubmittedWorkDone();
   $('status').textContent = '';
+  // Browsers allow sound only after a press
+  const unmute = () => { if (!sound && !manual) { const ctx = new AudioContext(); sound = new SweetSound(ctx); if (quiet) sound.out.gain.value = 0; void ctx.resume(); } };
+  addEventListener('pointerdown', unmute);
+  addEventListener('keydown', unmute);
+  let reading = false, heard = 0, clock = 0;
+  /** Read how the sweets move, and play the blows since the last time. */
+  async function listen() {
+    if (!sound || reading) return;
+    reading = true;
+    const at = clock;
+    try {
+      await world.read();
+      const now = sound.clicks(all, angle, at - heard, new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).toArray()), ctx = sound.out.context;
+      heard = at;
+      if (ctx.state === 'running') sound.play(now, ctx.currentTime + 0.01, 1 / 60);
+    } finally { reading = false; }
+  }
   let last = performance.now(), owed = 0, ran = 0;
   if (!manual) renderer.setAnimationLoop((now: number) => {
     const passed = Math.min((now - last) / 1000, 0.05);
@@ -281,10 +301,12 @@ async function main() {
     const steps = Math.floor(owed * RATE);
     owed -= steps / RATE;
     advance(steps, (Number(slider.value) * Math.PI) / 180);
+    clock += steps / RATE;
     render();
+    void listen();
   });
   // For films and checks: step by hand
-  Object.assign(window, { sweets: { renderer, scene, camera, orbit, place, refill, advance, render, world, sweets } });
+  Object.assign(window, { sweets: { renderer, scene, camera, orbit, place, refill, advance, render, world, sweets, all, SweetSound, get angle() { return angle; } } });
 }
 
 main().catch((e: unknown) => { console.error(e); $('status').textContent = e instanceof Error ? e.message : String(e); });

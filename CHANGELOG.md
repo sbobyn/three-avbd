@@ -58,7 +58,8 @@ motorized cloth pickup. Serial URDF dynamics are an example-level adapter.
   [API](docs/API.md#rigid-contact-restitution-opt-in--2026-12-29-ste-3329).
 - **Capsules and convex hulls collide** (STE-4440), as bodies and as compound parts. A World refused to hold both until now, so
   capsule ragdolls, limbs and characters could not share a scene with hull rocks, props, cylinders or cones.
-  `capabilities.capsuleHullCollisions` is true where hulls are native. [API](docs/API.md#capsules-against-hulls--2026-12-30-ste-4440).
+  `capabilities.capsuleHullCollisions` is true where hulls are native. [Example](examples/sweets.ts),
+  [API](docs/API.md#capsules-against-hulls--2026-12-30-ste-4440).
 - **Scenes of any size** (STE-4434): `World.create({ units: { length: 0.01 } })` says how big an ordinary body of the scene is.
   Contact stiffness, tolerances, speed limits and soft-body constants then follow it, so 1 cm blocks stack and pile like
   1 m ones; without it they sink into each other. Also `mass` and `time`. Use a time step in proportion (1/600 s at 1 cm
