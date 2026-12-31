@@ -60,12 +60,14 @@ This rehearsal left the source version at the RC.
 
 ### Since the December 12 snapshot
 
-Each of these is opt-in: a World that does not ask for one runs the same shaders as before.
+A World that uses none of these runs the same shaders as before.
 
 - **A walking character.** [`CharacterController`](API.md#walking-character--2026-12-29-ste-3787) walks, jumps, climbs steps,
   keeps to slopes, slides along walls, rides moving floors and pushes what is loose.
 - **Sliders.** [`addJoint(a, b, { type: 'slider' })`](API.md#sliders-ste-3339-2026-12-29) with limits, a velocity motor, a position
   motor, or a spring and damper. A scene file cannot hold one yet.
+- **Capsules and convex hulls together.** [They collide](API.md#capsules-against-hulls--2026-12-30-ste-4440), as bodies and as compound
+  parts, so ragdolls and characters can share a scene with hull rocks, cylinders and cones. A World refused to hold both before.
 - **Bouncing.** Set [`restitution`](API.md#rigid-contact-restitution-opt-in--2026-12-29-ste-3329) from 0 to 1 on a body. It acts on
   impacts above 1 m/s between rigid bodies.
 - **Scenes of any size.** [`World.create({ units: { length: 0.01 } })`](API.md#world-units-opt-in--2026-12-30-ste-4434) makes 1 cm
@@ -83,7 +85,8 @@ Each of these is opt-in: a World that does not ask for one runs the same shaders
 - Adding bodies while a simulation runs no longer compiles shaders again.
 
 **New examples to play:** [drive through a wall](https://three-avbd.vercel.app/examples/car.html) and get out to walk,
-[the same scene at three sizes](https://three-avbd.vercel.app/examples/any-size.html), and
+[the same tower at any size](https://three-avbd.vercel.app/examples/any-size.html),
+[a jar of sweets](https://three-avbd.vercel.app/examples/sweets.html) to tip out, and
 [Rapier's own demos in both engines](https://three-avbd.vercel.app/examples/rapier-demos.html), side by side.
 
 ### Up to December 12
@@ -204,8 +207,7 @@ Existing 3D links with a scene parameter still open that scene. Use `/index.html
 ## Known limits
 
 - **Contact stiffness is in newtons and metres.** Bodies much smaller than 1 m sink into each other unless the World has `units`.
-- **Not combined yet.** Sliders and `units` are refused with SDF collisions, and `units` with custom shaders. A capsule and a
-  convex hull cannot be in one World.
+- **Not combined yet.** Sliders and `units` are refused with SDF collisions, and `units` with custom shaders.
 - **Wall Smash.** One brick passed through the floor in the original parallel solver.
   After #478, the 2k wall held in [80 M4 Max trials](FINDINGS.md#2026-12-12--wall-smash-2k-order-small-clashing-rigid-colours-ste-3768).
   This result covers one fixture and does not rule out tunnelling in other scenes.
