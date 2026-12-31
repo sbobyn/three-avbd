@@ -175,7 +175,7 @@ flowchart TD
   GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5; box/hull-triangle variants, WC-6), staging buffer"]
   Poly["wgsl-geometry-poly.ts: shape-box filter, box/hull SAT and slots (WC-6)"] --> GeoContacts
   Walk --> GeoContacts
-  GeoContacts -->|"point pairs in world or body space (STE-4444, 2026-12-30)"| Emit["emitStaged on the contacts layout: manifolds, warm start"]
+  GeoContacts -->|"world points or local points plus gap (STE-4444, 2026-12-31)"| Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit --> Guard
   Walk --> MeshRays["Raycast geometry variant (WC-4)"]
   World -- "addHeightfield (WC-8)" --> HfPrep["prepareHeightfield: u16/f32 heights, holes"]
@@ -6014,7 +6014,11 @@ flowchart LR
   CP --> MK[compoundMeshKey]
   Key -->|exact point first| ES[emitStaged compound variant]
   MK -->|distance check for folded triangles| ES
-  ES --> Gap[contactProjection in the normal and two tangent directions]
+  ES -->|fresh box or hull on triangles| Fresh[Signed separation from the shape frame, zero tangential gap]
+  ES -->|carried triangle anchors| Relative[Translate into the frame centred on the shape]
+  Relative --> Gap[contactProjection in the normal and two tangent directions]
+  ES -->|other contacts| Gap
+  Fresh --> Decision
   Native[narrowphase or copyContacts] --> Gap
   Gap -->|signed gap before margin| Decision[Speculation and CCD impact]
   ES -->|compoundContactFeature| Read[readContactList with original folded keys]
@@ -6041,7 +6045,8 @@ flowchart LR
   Both [triangle writers](../src/avbd3d/gpu/wgsl-geometry.ts) use `triangleFrame` for mesh and heightfield
   contacts. The second tangent uses an explicitly ordered cross product of the staged normal and first
   tangent (2026-12-31, STE-4444). The body-pair frame is unchanged.
-  As of 2026-12-31, `emitStaged` projects the displacement inside the fresh or reused branch.
+  As of 2026-12-31, `emitStaged` projects the displacement in the branch that selected the anchors,
+  except when a triangle already provides the separation.
   The native `narrowphase`, `copyContacts` and `emitStaged` all use the same
   [projection](../src/avbd3d/gpu/layout.ts) in x, y, z order (STE-4444). The normal component before
   adding the margin determines both speculative separation and the [CCD impact bit](../src/avbd3d/gpu/wgsl-ccd.ts).
@@ -6053,7 +6058,9 @@ flowchart LR
   offset is added and the mesh rotation inverted. The manifold header marks local points with bit 4
   (`STAGED_LOCAL`). Point B's spare w component stores the signed normal gap in the shape's frame. For
   fresh points `emitStaged` uses this gap and zero tangential error. When it carries sticking anchors
-  forward, it projects their actual displacement instead. Other producers still provide world points.
+  forward, it first translates both centres into coordinates relative to the shape's centre. This
+  lets a large displacement to the mesh origin cancel against the mesh arm before projecting the
+  actual difference. Other producers still provide world points.
   [CCD](../src/avbd3d/gpu/wgsl-ccd.ts) keeps the local flag alongside the speculative flag. Record sizes
   and bindings are unchanged.
 - **Variants.** `useCompoundParts` records hulls, capsules and the child count together before compiling.
@@ -6074,7 +6081,8 @@ flowchart LR
   [Serial and parallel paths](../tests-gpu/compound-wide.gpu.test.ts) are compared on one adapter, including
   a capsule, a particle within the speculative margin, and an ordinary mesh pair in the same dispatch.
   The [triangle anchor test](../tests-gpu/triangle-anchors.gpu.test.ts) translates a heightfield and a mesh
-  4,096 m horizontally and vertically, checking the initial normal and tangential errors too.
+  4,096 m horizontally and vertically. It checks normal and tangential errors at first contact
+  and on sticking points under gravity.
 - **Refused until 2026-12-30** (STE-4440): capsules, as bodies or parts, meeting hull parts
   ([Capsules against hulls](#capsules-against-hulls--2026-12-30-ste-4440)). Native hull bodies alongside compounds were refused until
   2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).

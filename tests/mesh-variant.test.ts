@@ -247,10 +247,10 @@ test('the geometry variants are compiled only once a static mesh arrives, with n
 /** SHA-256 of the geometry modules (and the routing broadphase) on origin/main at 6eafcf6 (WC-4), before WC-5. */
 const MAIN_GEOMETRY_MODULES: Record<string, string> = {
   geometryContacts: '695ce559a7739e2de015ee141c361c21426e2556d40eaebe035be2938e09dfb7',
-  // STE-4444, 2026-12-31. emitStaged accepts local anchors and signed separation.
+  // STE-4444, 2026-12-31. emitStaged carries the triangle gap and reprojects sticking points relative to the shape.
   // Before storing the gap at 71731ee7: 68c0a1aa.
   // Previous at 7923f257 in test order: 9c79f4a9.
-  emitStaged: '564bc66aa8e835f9b1b73279e3a124ea5fb802dfa0fe2a9a9f4eb178d7bbe485',
+  emitStaged: 'be04fd61f38419f0ba5749e83276e463a9a30fdbd2054cf1e60f6d2f79d130ee',
   geometryArgs: 'dfdaecbd539375bc6029cbef5bb2901ec25c8de3024b2fbd8964f7f348222a6b',
   broadphase: '83429116ce5b23de2c8552cbaf499d13740495f566f783938dc7c37fc0e1a54f',
   broadphaseParticles: 'e3c297cbcb22bf166963554299a2a512952f486c5c3078eb796bd24064e3f653',

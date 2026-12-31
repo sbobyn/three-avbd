@@ -1,7 +1,7 @@
 // A surface and its box have exactly the same relative pose here and 4 km away (STE-4444).
 // A 0.31 m child offset and the contact points themselves do not round-trip via a world-space f32.
 import assert from 'node:assert/strict';
-import { CONTACT_WORDS, K_RB, K_PEN, K_LAM } from '../src/avbd3d/gpu/layout.ts';
+import { CONTACT_WORDS, K_LAM, K_PEN, K_RA, K_RB, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
 import { type CompoundPart, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { axisAngle } from '../tests/helpers/compounds.ts';
@@ -55,6 +55,42 @@ gpuTest('local triangle anchors survive a common translation for a box on a heig
         }
       }
     }
+
+    // Load the same pairs under gravity so static friction carries the anchors into the
+    // following step. Use the actual previous poses, since the solve can move the boxes.
+    w.gravity = [0, -9.81, 0];
+    w.iterations = 10;
+    w.solver.params.contactMargin = 0.00625;
+    // A small push along the plane moves the anchors within the static-friction threshold.
+    for (const b of bodies) if (!b.fixed) b.applyImpulse([0, 0, b.mass * 0.0003]);
+    w.step();
+    await w.read();
+    const holding = await w.solver.readContactList();
+    for (const id of [1, 3, 5, 7, 9, 11]) assert.ok(holding.some(p => p.a === id && p.stick), `no sticking contact on pair ${id}`);
+    w.step();
+    const counts = await w.solver.readCounters();
+    const { contacts: points, manifolds } = w.solver.contactStorage;
+    const ids = new Uint32Array(await gpu.read(manifolds, counts.manifolds * MANIFOLD_WORDS * 4));
+    const kept = new Float32Array(await gpu.read(points, counts.contacts * CONTACT_WORDS * 4));
+    let checked = 0, maxTangent = 0;
+    for (let m = 0; m < ids.length; m += MANIFOLD_WORDS) {
+      const a = bodies[ids[m]], b = bodies[ids[m + 1]];
+      const first = ids[m + 2], count = ids[m + 3] & 15;
+      for (let k = first; k < first + count; k++) {
+        const i = k * CONTACT_WORDS;
+        const x = transform(vec3(), a.position, a.rotation, kept.subarray(i + K_RA, i + K_RA + 3));
+        const y = transform(vec3(), b.position, b.rotation, kept.subarray(i + K_RB, i + K_RB + 3));
+        const normal = (a.fixed ? y[1] - x[1] : x[1] - y[1]) + w.solver.params.contactMargin;
+        const tangent = Math.hypot(x[0] - y[0], x[2] - y[2]);
+        assert.ok(Math.abs(kept[i + K_RB + 3] - normal) < 1e-6, 'carried normal gap');
+        assert.ok(Math.abs(Math.hypot(kept[i + K_PEN + 3], kept[i + K_LAM + 3]) - tangent) < 1e-6, 'carried tangential gap');
+        maxTangent = Math.max(maxTangent, tangent);
+        checked++;
+      }
+    }
+    assert.ok(maxTangent > 1e-6, 'carried anchors retain the small tangential displacement');
+    assert.equal(checked, counts.contacts);
+    assert.ok(checked >= 3 * (3 + 6), 'the near set and both translations still have support');
   } finally {
     w.destroy();
   }

@@ -795,9 +795,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   manifolds[m] = Manifold(vec4u(a, b, base, ${compounds ? 'kept | generated' : 'kept | (params.step << 4u)'}), geo);
   if (kept == 0u) { return; }
 
-  let pA = bodies[a].pos.xyz;
   let qA = bodies[a].rot;
-  let pB = bodies[b].pos.xyz;
   let qB = bodies[b].rot;
   ${compounds ? `var basis = ${contactBasis('n')};
   if (!childPair) {
@@ -830,6 +828,11 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let penaltyMin = contactPenaltyMin(a, b);
   let speculative = (head.w & 1u) != 0u;
   let local = (head.w & STAGED_LOCAL) != 0u;
+  // For carried triangle anchors, put the origin at the shape. The relative position and
+  // mesh arm then cancel before the shape arm is subtracted, even far from the world origin.
+  let delta = bodies[a].pos.xyz - bodies[b].pos.xyz;
+  let pA = select(bodies[a].pos.xyz, select(delta, vec3f(0.0), other == a), local);
+  let pB = select(bodies[b].pos.xyz, select(-delta, vec3f(0.0), other == b), local);
 
   for (var i = 0u; i < kept; i++) {
     ${compounds ? /* wgsl */ `var key = 0u;

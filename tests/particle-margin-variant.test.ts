@@ -158,10 +158,10 @@ test('pair variant: particleMarginFraction alone matches its pinned shader text;
   const h = createHash('sha256');
   // (With the capsule code the module had before capsules met hulls, STE-4440)
   for (const [code, n] of sites) for (const f of [0.1, 0.5]) h.update(beforeContactFixes(beforeCapsuleHull(particleMarginWGSL(code, f, n))));
-  // STE-4444, 2026-12-31. Compound emitStaged keeps the fresh triangle gap. At aee7da8b: bf3d574a, 327a6100: e6264670.
+  // STE-4444, 2026-12-31. Compound emitStaged uses the shape origin for carried points. At aee7da8b: bf3d574a, 327a6100: e6264670.
   // Before storing the gap at 71731ee7: 93758eef.
   // Before that split (eb97b219, guarded reuse and local anchors): d236ef644f5160ab. At 7923f257: 123bfc11.
-  assert.equal(h.digest('hex').slice(0, 16), '165ed351279eb09e');
+  assert.equal(h.digest('hex').slice(0, 16), 'd1cf91ea6ed697c8');
   for (const [code, n] of sites) {
     assert.equal(particleMarginWGSL(code, undefined, n, undefined), code);
     const pair = particleMarginWGSL(code, undefined, n, 0.1);
