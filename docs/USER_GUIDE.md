@@ -528,7 +528,8 @@ It has no reset setter; creating a new World starts a new total, and body reset 
  there with Microsoft's older shader compiler, which cannot build the convex hull shaders. Ask for Vulkan:
  `create(['backend=vulkan'])`. If it then finds no adapter, copy `C:\Windows\System32\vulkan-1.dll` into
  `node_modules/webgpu/dist/win32-x64/`. On a laptop with two GPUs also pass `{ powerPreference: 'high-performance' }` to
- `requestAdapter`, or Vulkan takes the slower one. Browsers need neither the option nor the file. [Measurements](FINDINGS.md).
+ `requestAdapter`, or Vulkan takes the slower one. Steps take about
+ 50 ms there until a readback lands, so `await world.read()` within the first ten. Browsers need neither the option nor the file. [Measurements](FINDINGS.md).
 - **Install fails:** check Node/pnpm versions and network access. Don't silently regenerate the lockfile.
 - **Updates:** retain this snapshot and its manifest. Obtain an explicitly chosen newer version,
  read migration notes, test it in a separate copy, then update your consumer's pinned dependency

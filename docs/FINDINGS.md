@@ -10,6 +10,55 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-30 — The GPU tests in Node on Windows: Vulkan, not Direct3D (STE-4419)
+
+The hull tests could not run in Node on Windows. Dawn (`webgpu` 0.6.1) uses Direct3D 12 there and has only FXC, Microsoft's
+older shader compiler: the hull narrowphase ran out of memory or took minutes to build. Chrome uses DXC and never had the
+problem. With `backend=vulkan` the same shaders build. The tests now ask for it on Windows (`tests-gpu/device.ts`).
+RTX 5080 Laptop GPU, Node 25.2.1, shaders as on `main` at `b972f214`.
+
+| File | Vulkan | Direct3D 12 (FXC) |
+|---|---|---|
+| `hulls` | 9 of 9, 142 s | out of memory |
+| `units` | 10 of 10, 145 s | none finished in 163 s |
+| `ccd` | 10 of 10, 157 s | 1 passed, stopped at 164 s |
+| `compound-mesh` | 7 of 7, 183 s | none finished in 164 s |
+| `heightfield-box-hull` | 7 of 8, 161 s | none finished in 164 s |
+| `compound-hulls` | 5 of 7, 41 s | none finished in 164 s |
+| `compounds` | 3 of 4, 28 s | 4 of 4, 87 s |
+
+- **The shaders build quickly.** A World with a box and a hull takes 0.56 s from `World.create` through the first read, 0.47 s
+  of it building shaders.
+- **Indirect dispatches are what is slow there.** Each costs Dawn about 0.5 ms of CPU time on this machine (about 8 µs on the M4 Max,
+  [API](API.md)). A World uses about 95 a step until its first counters readback gives it the sizes, then 5:
+
+  | Box and hull, a read every 10 steps | Direct | Indirect | ms per step |
+  |---|---|---|---|
+  | Steps 1–10 | 39 | 95 | 50.9 |
+  | 11–30 | 129 | 5 | 3.1 |
+  | 31–40, after the colour cap shrinks | 45 | 45 | 21.2 |
+  | 91–300 | 77 | 5 | 3.3 |
+
+  With the first read put off to step 50, all 50 steps took 49 ms. The pile of 1,000 compounds has the same bursts (56–66 ms) and settles
+  at 4.5 ms. So in Node on Windows, await a read within the first ten steps. Browsers were not measured (STE-4445).
+- **DXC is not an option in Node.** Dawn 0.6.1 turns `use_dxc` off by itself, also with `dxcompiler.dll` beside its binary.
+- **Two things Vulkan needs.** Dawn asks for `vulkan-1.dll` by a bare name, which Windows refuses (error 87), so the tests
+  copy it from System32 beside Dawn's binary. And on a laptop with two GPUs it takes the integrated one unless asked for
+  `powerPreference: 'high-performance'`.
+- **Tried and dropped: shaders rewritten for FXC.** Splitting the hull narrowphase into smaller functions with the same
+  results got it past the memory limit. It took 18 s for hulls, 83 s for compounds and over 7 minutes for compounds on a heightfield.
+- **Four tests fail there, the same way in both runs.** None was changed (STE-4444):
+
+  | Check | M4 Max, Metal | RTX 5080, Vulkan | Allowed |
+  |---|---|---|---|
+  | Tumbling box, height above its rest height after 5 s | 0.98 mm | 1.007 mm | 1 mm |
+  | 1,000 compounds after 20 s, median of three runs still above 2 cm/s | 2 | 6 | 5 |
+  | Hull part against native hull on a mesh, contacts at step 133 | 16 and 16 | 17 and 16 | equal |
+  | Spinning cone against its twin, turn apart after 2 s | 4.0e-4 rad | 8.3e-3 rad | 1e-3 rad |
+
+  The last two compare a compound with a native hull, each through its own shader. On Metal the cone has its twin's contacts
+  until step 42, on this card until step 10. Whether that is rounding alone is open.
+
 ## 2026-12-30 — Capsules against convex hulls (STE-4440)
 
 A World refused to hold a capsule and a native hull together. The pair now has a narrowphase of its own
