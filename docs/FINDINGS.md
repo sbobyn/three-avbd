@@ -10,6 +10,27 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-30 — One 16-part jar for 255 sweets (STE-4441)
+
+On `9a2a74f3`, M4 Max, Dawn Metal, isolated GPU timing with [`scripts/compound-jar.ts`](../scripts/compound-jar.ts).
+The two Worlds use the same [fill](../examples/sweets-scene.ts), hulls, pivot, material and 1/240 s step.
+After filling, 81 GPU timestamp samples per World, alternating which steps first. Medians in milliseconds.
+
+| Jar | Collision | Whole physics step |
+|---|---:|---:|
+| 16 fixed bodies | 0.393 | 1.311 |
+| One compound | 0.655 | 1.638 |
+
+Collision cost was 1.67 times the separate bodies, below the target of twice. The compound's last fill
+step produced 255 geometry pairs and 144 staged manifolds with no truncation. Both fills had zero overflow
+and zero held steps. The figures exclude shader compilation, drawing and presentation. They apply to the
+filled jar. The [pour test](../tests-gpu/sweets.gpu.test.ts) separately exercises the moving jar and refill.
+
+The [parallel path](API.md#compound-hull-parts-wc-10-2026-12-04-ste-3343) uses four invocations per geometry
+pair in the existing dispatch. Each invocation tests one surviving child when up to four can touch.
+With more candidates one invocation selects the deepest four. This keeps the original per-pair budget,
+even for a body that spans the entire jar. The public API and minimum device limits stay the same.
+
 ## 2026-12-30 — Compound contacts and the four Vulkan failures (STE-4444)
 
 The baseline is the STE-4419 table below. On the RTX 5080 Laptop GPU (617.42, Dawn Vulkan, Node 25.2.1),
