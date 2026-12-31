@@ -51,7 +51,7 @@ export class Car {
   private steered = 0;
 
   /** At `at` on the ground, facing +z, as it stands on its springs. */
-  constructor(world: World, at: V3, wheelShape: 'sphere' | 'cylinder' = 'cylinder') {
+  constructor(world: World, at: V3, wheelShape: 'sphere' | 'cylinder' = world.hullsEnabled ? 'cylinder' : 'sphere') {
     const c = CAR, r = c.radius;
     this.chassis = world.addCompound({
       position: at, friction: 0.35, group: GROUP.body, collidesWith: GROUP.world,
@@ -75,7 +75,7 @@ export class Car {
       const round = { position, friction: 1.05, group: GROUP.wheel, collidesWith: GROUP.world };
       // A cylinder stands on its own y: laid on its side, its y along the car's x
       const wheel = wheelShape === 'sphere' ? world.addSphere({ radius: r, ...round, massProperties: { mass: m, moments: [along, across, across] } })!
-        : world.addCylinder({ radius: r, halfHeight: c.wheelWidth / 2, ...round, rotation: [0, 0, -Math.SQRT1_2, Math.SQRT1_2], massProperties: { mass: m, moments: [across, along, across] } })!;
+        : world.addCylinder({ rolling: true, radius: r, halfHeight: c.wheelWidth / 2, ...round, rotation: [0, 0, -Math.SQRT1_2, Math.SQRT1_2], massProperties: { mass: m, moments: [across, along, across] } })!;
       // What stands on this corner, and the spring that gives it the ride asked for
       const load = (sprung / 2) * ((front ? z0 - zr : zf - z0) / (zf - zr)), k = load * (2 * Math.PI * c.ride[front ? 0 : 1]) ** 2;
       const strut = world.addJoint(this.chassis, carrier, {

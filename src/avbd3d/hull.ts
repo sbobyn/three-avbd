@@ -554,15 +554,27 @@ export function coneHull(radius: number, halfHeight: number, segments = DEFAULT_
   return roundShape('cone', radius, halfHeight, segments, 'coneHull');
 }
 
+// Only a cylinder built here has a known circular section and its axle along body y.
+// Two identical prisms can opt into different contacts. Never infer a wheel from its vertices.
+const rollingCylinders = new WeakSet<HullShape>();
+/** @internal Native hull header flag, independent of a body's slot or lifetime. */
+export const isRollingCylinder = (shape: HullShape): boolean => rollingCylinders.has(shape);
+
 /** @internal cylinderHull or coneHull, its errors naming `what` (World.addCylinder, say). Inputs checked first. */
-export function roundShape(kind: 'cylinder' | 'cone', radius: number, halfHeight: number, segments: number, what: string): HullShape {
+export function roundShape(kind: 'cylinder' | 'cone', radius: number, halfHeight: number, segments: number, what: string, rolling = false): HullShape {
   const max = kind === 'cylinder' ? MAX_CYLINDER_SEGMENTS : MAX_CONE_SEGMENTS;
   for (const [name, v] of [['radius', radius], ['halfHeight', halfHeight]] as const) {
     if (typeof v !== 'number' || !(Math.fround(v) > 0) || !Number.isFinite(Math.fround(2 * v))) throw new RangeError(`${what}: ${name} must be finite and positive (as f32), not ${String(v)}`);
   }
   if (!Number.isInteger(segments) || segments < 3 || segments > max) throw new RangeError(`${what}: segments must be a whole number from 3 to ${max} (hulls keep at most ${MAX_HULL_VERTICES} vertices), not ${String(segments)}`);
   const points = kind === 'cylinder' ? [...ring(radius, -halfHeight, segments), ...ring(radius, halfHeight, segments)] : [...ring(radius, -halfHeight, segments), 0, halfHeight, 0];
-  return roundHull(points, what);
+  const shape = roundHull(points, what);
+  if (kind === 'cylinder' && rolling) {
+    // Non-quarter rings can be narrower than the circle. Bound the entire swept tread.
+    shape.size = [2 * radius, 2 * halfHeight, 2 * radius];
+    rollingCylinders.add(shape);
+  }
+  return shape;
 }
 
 function ring(radius: number, y: number, segments: number): number[] {

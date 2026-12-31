@@ -28,7 +28,7 @@ async function main() {
     scene = new THREE.Scene();
     world = await World.create({ renderer, maxBodies: 1400, dt: DT, iterations: Number(params.get('its') ?? 5), bodyFrameInertia: true, sharedFrictionPenalty: true, startAtRestHeldUp: true });
     world.addBox({ size: [400, 1, 400], position: [0, -0.5, 0], fixed: true, friction: 1 });
-    car = new Car(world, [0, 0.01, 0], 'sphere');
+    car = new Car(world, [0, 0.01, 0]);
     const yard = buildYard(world), of = poses(world);
     view = await CarView.create(world, car);
     scene.add(ground(700), hills(), view.group, ...yard.sets.filter((s) => s.bodies.length).map((s) => blockMesh(of, s, skin)));

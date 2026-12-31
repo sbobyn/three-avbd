@@ -14,10 +14,56 @@
 // Hull buffer (array<vec4u>, offsets in vec4s; f32 fields bitcast, so small integers are never read as
 // f32 subnormals, which implementations may flush): at a hull's header h,
 //   h:   vertex start, vertex count, face start, face count
-//   h+1: edge start, edge count, index start, 0
+//   h+1: edge start, edge count, index start, rolling cylinder (0 or 1)
 // vertices (xyz), faces (2 vec4: normal + plane offset, then first index + count), vertex indices
 // (4 per vec4) and edges (vertex a, vertex b, face on each side), all in the body's frame. A body
 // is a hull when angVel.w >= SHAPE_HULL, its header at angVel.w - SHAPE_HULL.
+
+// STE-4406. Compiled only after the first cylinder with rolling enabled. The cylinder is
+// inscribed in its circular envelope so a separating box face also rules out the prism.
+export const ROLLING_CYLINDER_WGSL = /* wgsl */ `
+fn rollingTread(c: u32, C: Box, X: Box, first: bool, sat: ptr<function, Sat>, found: ptr<function, Found>) -> bool {
+  let header = u32(bodies[c].angVel.w - SHAPE_HULL + 0.5);
+  if (hulls[header + 1u].w == 0u) { return false; }
+  let axis = C.ax[1];
+  let delta = C.c - X.c;
+  var best = -3.4e38;
+  var face = 0u;
+  for (var i = 0u; i < 3u; i++) {
+    let a = abs(dot(axis, X.ax[i]));
+    let extent = C.h.y * a + C.h.x * sqrt(max(0.0, 1.0 - a * a));
+    let gap = abs(dot(delta, X.ax[i])) - X.h[i] - extent;
+    if (gap > 0.0) { return true; }
+    if (gap > best) { best = gap; face = i; }
+  }
+
+  // Only tread on a face. Keep SAT for caps, deeply embedded centres and box edges.
+  let side = dot(delta, X.ax[face]);
+  let n = select(-X.ax[face], X.ax[face], side >= 0.0);
+  let tilt = dot(axis, n);
+  if (abs(side) < X.h[face] || tilt * tilt >= 0.5) { return false; }
+  let radial = -C.h.x * normalize(n - tilt * axis);
+  let low = delta + radial;
+  for (var i = 0u; i < 3u; i++) {
+    if (i == face) { continue; }
+    if (abs(dot(low, X.ax[i])) + C.h.y * abs(dot(axis, X.ax[i])) > X.h[i]) { return false; }
+  }
+  (*sat).n = select(n, -n, first);
+  // One stable key per end and signed box face, independent of spin. Recompute the
+  // material points each step. A tilted axle might touch at only one end.
+  let key = (SPHERE_FEATURE + 1u + 4u * face + select(0u, 2u, side >= 0.0)) | SDF_ROLLING_BIT;
+  for (var end = 0u; end < 2u; end++) {
+    let arm = radial + axis * select(-C.h.y, C.h.y, end != 0u);
+    let d = dot(delta + arm, n) - X.h[face];
+    if (d <= 0.0) {
+      let tread = C.c + arm;
+      let plane = tread - d * n;
+      addFound(found, select(plane, tread, first), select(tread, plane, first), key + end);
+    }
+  }
+  return true;
+}
+`;
 
 // For a wide compound the few surviving pairs may have hundreds of edge pairs each. If a support
 // vertex of B lies a distance r inside every face of A, A contains the ball of radius r around it.

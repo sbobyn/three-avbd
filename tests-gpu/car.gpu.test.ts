@@ -1,7 +1,7 @@
 // The drivable pickup and its walls (examples/car-scene.ts, STE-4404), headless on Dawn at the page's own step.
 import assert from 'node:assert/strict';
 import { World } from '../src/lib/index.ts';
-import { buildYard, Car, type Controls, turnBy } from '../examples/car-scene.ts';
+import { buildYard, Car, CAR, type Controls, turnBy } from '../examples/car-scene.ts';
 import { gpuTest } from './device.ts';
 
 const RATE = 240, DT = 1 / RATE;
@@ -11,8 +11,38 @@ const lean = (car: Car): number => (Math.acos(Math.min(1, turnBy(car.chassis.rot
 async function yard(device: GPUDevice, maxBodies: number) {
   const world = await World.create({ device, maxBodies, ...options });
   world.addBox({ size: [400, 1, 400], position: [0, -0.5, 0], fixed: true, friction: 1 });
-  return { world, car: new Car(world, [0, 0.01, 0], 'sphere') };
+  return { world, car: new Car(world, [0, 0.01, 0]) };
 }
+
+gpuTest('car: powered cylinder treads carry the pickup as fast as spheres without spinning away', async (device) => {
+  const launch = async (shape: 'cylinder' | 'sphere', friction: number) => {
+    const world = await World.create({ device, maxBodies: 32, ...options, iterations: 8, requireHulls: true });
+    try {
+      world.addBox({ size: [400, 1, 400], position: [0, -0.5, 0], fixed: true, friction });
+      const car = new Car(world, [0, 0.01, 0], shape);
+      const input = { throttle: 1, brake: 0, steer: 0 };
+      for (let i = 1; i <= 3 * RATE; i++) {
+        car.drive(input, DT);
+        world.step();
+        if (i % 8 === 0) await world.read();
+      }
+      const surface = car.corners.map(({ wheel }) => wheel.angularVelocity[0] * CAR.radius);
+      const slip = Math.max(...surface.map(v => Math.abs(v - car.speed)));
+      const storage = await world.readContactStorage();
+      assert.equal(storage.heldSteps + storage.overflowSteps, 0);
+      console.log(`${shape} μ=${friction}: ${car.speed.toFixed(2)} m/s, worst slip ${slip.toFixed(2)} m/s`);
+      return { speed: car.speed, slip, drift: Math.abs(car.chassis.position[0]) };
+    } finally {
+      world.destroy();
+    }
+  };
+  const reference = await launch('sphere', 1);
+  const tread = await launch('cylinder', 1);
+  assert.ok(reference.speed > 17 && Math.abs(tread.speed - reference.speed) < 0.5);
+  assert.ok(tread.slip < 0.5 && tread.drift < 0.05);
+  const ice = await launch('cylinder', 0);
+  assert.ok(Math.abs(ice.speed) < 0.1 && ice.slip > 20);
+});
 
 gpuTest('car: it drives off, turns the way it is steered, stops, and its joints hold', async (device) => {
   const { world, car } = await yard(device, 32);

@@ -699,6 +699,12 @@ export interface CylinderOptions extends BodyOptions {
   radius: number;
   halfHeight: number;
   segments?: number;
+  /**
+   * Smooth rolling contact on box faces (default false). The tread spans both ends of the axle.
+   * Caps, edges, other shape pairs, scene queries and mass properties keep the faceted hull.
+   * Requires native hull collisions (World.hullsEnabled).
+   */
+  rolling?: boolean;
 }
 
 /**
@@ -2801,8 +2807,10 @@ export class World {
    */
   addCylinder(options: CylinderOptions): Body | null {
     this.assertLive('addCylinder');
-    const { radius, halfHeight, segments, ...rest } = options;
-    return this.addHullShape(roundShape('cylinder', radius, halfHeight, segments ?? DEFAULT_ROUND_SEGMENTS, 'addCylinder'), rest, 'addCylinder');
+    const { radius, halfHeight, segments, rolling = false, ...rest } = options;
+    if (typeof rolling !== 'boolean') throw new TypeError('addCylinder: rolling must be a boolean');
+    if (rolling && !this.hullsEnabled) throw new Error('addCylinder: rolling requires native hull collisions');
+    return this.addHullShape(roundShape('cylinder', radius, halfHeight, segments ?? DEFAULT_ROUND_SEGMENTS, 'addCylinder', rolling), rest, 'addCylinder');
   }
 
   /**

@@ -105,8 +105,12 @@ export class CarView {
     }
     for (const c of car.corners) {
       const m = body();
-      // The hub's outward face is drawn towards +x
-      ride(m, of, c.wheel.index, [0, 0, 0], c.side > 0 ? [0, 0, 0, 1] : [0, 1, 0, 0]);
+      // The mesh faces +x. A cylinder's axle is local y, a sphere's is local x.
+      const s = Math.SQRT1_2;
+      const cylinder = c.wheel.shape === 'hull';
+      ride(m, of, c.wheel.index, [0, 0, 0], cylinder
+        ? (c.side > 0 ? [0, 0, s, s] : [-s, s, 0, 0])
+        : (c.side > 0 ? [0, 0, 0, 1] : [0, 1, 0, 0]));
       this.add(new THREE.Mesh(hub, m));
     }
   }

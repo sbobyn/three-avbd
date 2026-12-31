@@ -11,7 +11,7 @@
 import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, C_GEOMETRY_PAIRS, C_STAGED, CONTACT_PROJECTION_WGSL, contactBasis, floorContactPenalty, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CAPSULE_WGSL } from './wgsl-capsule.ts';
 import { CAPSULE_AND_HULL_WGSL } from './wgsl-capsule-hull.ts';
-import { HULL_WGSL } from './wgsl-hull.ts';
+import { HULL_WGSL, ROLLING_CYLINDER_WGSL } from './wgsl-hull.ts';
 
 /**
  * Per-body reference poses for contact reuse: a body that has moved or turned beyond the
@@ -688,7 +688,7 @@ fn collide(A: Box, B: Box, sat: ptr<function, Sat>) -> Found {
  * The contacts module; with `hulls`, it also binds the hull buffer (binding 9) and collides hull
  * shapes (./wgsl-hull.ts). Without, hull bodies are written as boxes (GpuSolver3D).
  */
-const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false, particles = false, capsules = false, speculative = false): string => /* wgsl */ `
+const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false, particles = false, capsules = false, speculative = false, rolling = false): string => /* wgsl */ `
 ${PRELUDE_3D}${witness ? `
 const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;` : ''}${particles ? `
 const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;` : ''}
@@ -839,7 +839,7 @@ fn reuseManifolds(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 ${hulls ? HULL_WGSL : 'fn isHull(i: u32) -> bool { return false; }'}
-${capsules ? (hulls ? CAPSULE_AND_HULL_WGSL : CAPSULE_WGSL) : ''}
+${capsules ? (hulls ? CAPSULE_AND_HULL_WGSL : CAPSULE_WGSL) : ''}${rolling ? ROLLING_CYLINDER_WGSL : ''}
 @compute @workgroup_size(64)
 fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
   let p = gid.x;
@@ -877,7 +877,12 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
         sat.n = -h.n;
         if (h.hit) { addFound(&found, h.onBox, h.onSphere, SPHERE_FEATURE); }
       }
-    } else {
+    }${rolling ? /* wgsl */ ` else if (
+      (bodies[b].angVel.w == 0.0 && rollingTread(a, A, B, true, &sat, &found)) ||
+      (bodies[a].angVel.w == 0.0 && rollingTread(b, B, A, false, &sat, &found))
+    ) {
+      // Tread contacts or separation. Caps and edges go through collidePoly.
+    }` : ''} else {
       found = collidePoly(polyOf(a), polyOf(b), &sat);
     }
   }` : ''} else if (sphereA || sphereB) {
@@ -924,7 +929,7 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
   let qA = bodies[a].rot;
   let qB = bodies[b].rot;
   let basis = ${contactBasis('n')};
-  let anySphere = sphereA || sphereB${capsules ? ' || isCapsule(a) || isCapsule(b)' : ''};
+  let anySphere = sphereA || sphereB${rolling ? ' || (found.feature[0] & SDF_ROLLING_BIT) != 0u' : ''}${capsules ? ' || isCapsule(a) || isCapsule(b)' : ''};
   // Last step's contacts of this pair (at most 8, consecutive)
   var prevFirst = 0u;
   var prevCount = 0u;
@@ -950,10 +955,10 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
     for (var c = prevFirst; c < prevFirst + prevCount; c++) {
       if ((prevContacts[c].key & ${sensorProof ? '~(STICK_BIT | 0x04000000u)' : '~STICK_BIT'}) == found.feature[i]) { j = i32(c); break; }
     }
-    if (j < 0 && matchNearest) {
+    if (j < 0 && matchNearest${rolling ? ' && (found.feature[i] & SDF_ROLLING_BIT) == 0u' : ''}) {
       var bestDist = NEAREST_FRACTION * minSide;
       for (var c = prevFirst; c < prevFirst + prevCount; c++) {
-        let dist = length(prevContacts[c].rA - rA);
+        ${rolling ? 'if ((prevContacts[c].key & SDF_ROLLING_BIT) != 0u) { continue; }\n        ' : ''}let dist = length(prevContacts[c].rA - rA);
         if (dist <= bestDist) {
           bestDist = dist;
           j = i32(c);
@@ -995,6 +1000,10 @@ export const makeContactsWGSL = (hulls: boolean): string => makeContactsTemplate
 
 export const contactsWGSL = makeContactsWGSL(false);
 export const contactsHullWGSL = makeContactsWGSL(true);
+
+/** Hull variant with finite rolling treads (STE-4406). */
+export const makeRollingContactsWGSL = (sensors: boolean, witness: boolean, particles: boolean, capsules: boolean, speculative: boolean): string =>
+  makeContactsTemplate(true, sensors, witness, particles, capsules, speculative, true);
 
 /**
  * The contacts module with the opt-in deepest-box witness compiled in (GpuParams3D.deepestBoxWitness,
