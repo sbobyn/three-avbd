@@ -38,9 +38,8 @@ function beforeLocalEdges(code: string): string {
   return code.replaceAll(localEdges, worldEdges);
 }
 
-// Keep the existing fingerprints for native contacts and the non-compound geometry writer.
-// Check the new expression and every projection site before restoring the previous arithmetic.
-// The compound writer has a separate pin for its fresh and reused branches.
+// Preserve the old native collision fingerprints. Verify the full projection and its two
+// call sites before undoing the change. The surface writers have their own complete pins.
 const projection = `
 fn contactProjection(basis: mat3x3f, d: vec3f) -> vec3f {
   let axis = transpose(basis);
@@ -48,31 +47,25 @@ fn contactProjection(basis: mat3x3f, d: vec3f) -> vec3f {
 }
 `;
 const project = '    let gap = contactProjection(basis, d);\n';
-const triangleFrame = `// Mesh and heightfield normals arrive already rounded in staging. Fix which product
-// is added last so compiling the compound variant cannot change the second tangent.
-fn triangleFrame(n: vec3f) -> mat3x3f {
-  let t1 = orthonormal(n)[1];
-  let t2 = fma(n.yzx, t1.zxy, -n.zxy * t1.yzx);
-  return mat3x3f(n, t1, t2);
-}
-
-`;
 
 export function beforeProjection(code: string): string {
   const native = code.split('fn copyContacts(prev: Manifold)').length - 1;
   const geometry = code.split('fn emitStaged(').length - 1;
-  if (native + geometry === 0 || code.includes('fn previousChildManifold(')) return code;
-  assert.equal(code.split(projection).length - 1, native + geometry, 'shared projection in each contact writer');
-  assert.equal(code.split(triangleFrame).length - 1, geometry, 'ordered second tangent in each surface writer');
-  assert.equal(code.split(project).length - 1, 2 * native + geometry, 'one projection per fresh or reused contact');
-  for (const i of [0, 1, 2]) assert.ok(!code.includes(`dot(basis[${i}], d)`), 'use the projected components throughout');
-  return code.replaceAll(projection, '').replaceAll(project, '')
-    .replaceAll(triangleFrame, '').replaceAll('let basis = triangleFrame(n);', 'let basis = orthonormal(n);')
-    .replaceAll('gap.x + ', 'dot(basis[0], d) + ')
-    .replaceAll('&& gap.x ', '&& dot(basis[0], d) ')
-    .replaceAll('gap.yz);', 'dot(basis[1], d), dot(basis[2], d));')
-    .replaceAll('k.c0y = gap.y;', 'k.c0y = dot(basis[1], d);')
-    .replaceAll('k.c0z = gap.z;', 'k.c0z = dot(basis[2], d);');
+  if (native + geometry === 0) return code;
+  const writers = code.split(projection);
+  assert.equal(writers.length - 1, native + geometry, 'shared projection in each contact writer');
+  return writers.map((writer, index) => {
+    if (index === 0) return writer;
+    if (writer.includes('fn emitStaged(')) return projection + writer;
+    assert.equal(writer.split(project).length - 1, 2, 'one projection per fresh or reused contact');
+    for (const i of [0, 1, 2]) assert.ok(!writer.includes(`dot(basis[${i}], d)`), 'use the projected components throughout');
+    return writer.replaceAll(project, '')
+      .replaceAll('gap.x + ', 'dot(basis[0], d) + ')
+      .replaceAll('&& gap.x ', '&& dot(basis[0], d) ')
+      .replaceAll('gap.yz);', 'dot(basis[1], d), dot(basis[2], d));')
+      .replaceAll('k.c0y = gap.y;', 'k.c0y = dot(basis[1], d);')
+      .replaceAll('k.c0z = gap.z;', 'k.c0z = dot(basis[2], d);');
+  }).join('');
 }
 
 export function beforeContactFixes(code: string): string {

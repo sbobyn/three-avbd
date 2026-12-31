@@ -658,7 +658,7 @@ export function ccdGeometryWGSL(code: string): string {
       'polyPoint',
       m,
     );
-    if (has('polyContacts')) s = rewrite(s, '    staging[at] = vec4u(ia, ib, count, 0u);\n', '    staging[at] = vec4u(ia, ib, count, select(0u, 1u, ccdOn));\n', 'the box header', m);
+    if (has('polyContacts')) s = rewrite(s, '    staging[at] = vec4u(ia, ib, count, STAGED_LOCAL);\n', '    staging[at] = vec4u(ia, ib, count, STAGED_LOCAL | select(0u, 1u, ccdOn));\n', 'the box header', m);
     if (has('childPolyContacts')) s = rewrite(s, 'select(0u, STAGED_COMPOUND_A, shapeIsA)', 'select(0u, STAGED_COMPOUND_A, shapeIsA) | select(0u, 1u, ccdOn)', 'the box child\'s header', m);
   }
 

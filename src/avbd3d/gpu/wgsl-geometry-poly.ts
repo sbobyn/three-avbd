@@ -42,6 +42,9 @@
 // POLY_SHAPE_FACE's 14 by (incident face, clip index) (polyTriKey); the shape's face POLY_SHAPE_FACE + clip index
 // (16-29); an edge pair POLY_EDGE (30).
 
+/** Staged manifold bit 4. Both anchors are body-local and B.w carries the signed separation. */
+export const STAGED_LOCAL = 1 << 4;
+
 /** Feature codes of a box or hull contact's key (bits 0-4): the triangle's face, the shape's face, an edge pair. */
 export const POLY_TRI_FACE = 1;
 export const POLY_SHAPE_FACE = 16;
@@ -188,7 +191,7 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
     }
     let n = select(qrotate(qo, nl), nw, dot(nw, nw) > 0.5);
     let at = s * STAGED_VEC4S;
-    staging[at] = vec4u(ia, ib, count, ${child ? 'STAGED_COMPOUND | STAGED_COMPOUND_MESH | select(0u, STAGED_COMPOUND_A, shapeIsA)' : '0u'});
+    staging[at] = vec4u(ia, ib, count, STAGED_LOCAL${child ? ' | STAGED_COMPOUND | STAGED_COMPOUND_MESH | select(0u, STAGED_COMPOUND_A, shapeIsA)' : ''});
     staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, shapeIsA), friction));
     for (var c = 0u; c < count; c++) {
       let j = pick[c];
@@ -198,9 +201,10 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
       let onShape = ${child ? 'partPosition + qrotate(partRotation, q)' : 'q'};
       // Use the shape rotation used by the solver, then change frames at the mesh origin.
       // Composing the rotations first rounds the lever arm differently on a tumbling body.
-      let onMesh = qrotate(qconj(qm), offset + qrotate(qo, q - nl * dot(q - S.w[j], nl)));
+      let separation = dot(q - S.w[j], nl);
+      let onMesh = qrotate(qconj(qm), offset + qrotate(qo, q - nl * separation));
       staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), ${child ? 'compoundMeshKey(S.key[j], C.child)' : 'S.key[j]'});
-      staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), 1u);
+      staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), bitcast<u32>(separation));
     }
   }
 }
@@ -215,6 +219,7 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
 export const makePolyTriangleWGSL = (hulls: boolean, slots: number, heightfields = false): string => /* wgsl */ `
 // --- Boxes and hulls against triangles (WC-6) --------------------------------------------------------------
 const POLY_BOX = 0xffffffffu;
+const STAGED_LOCAL = ${STAGED_LOCAL}u;
 const POLY_CLIP = ${hulls ? 40 : 8}u;
 const POLY_POINTS = ${POLY_POINTS}u;
 const POLY_FACES = ${POLY_FACES}u;

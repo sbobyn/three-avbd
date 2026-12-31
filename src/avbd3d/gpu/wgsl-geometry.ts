@@ -21,8 +21,9 @@
 // geometry args), emit = the contacts layout (8, 9 with native hulls). None is added to an existing layout.
 //
 // Staged manifold, STAGED_VEC4S vec4 (u32, floats bitcast): a, b (a > b), count, flags (bit 0: speculative);
-// normal B to A xyz, friction; then per point: point on A xyz, key; point on B xyz, space. Space 0 means
-// world coordinates. Space 1 means each point is in its body's frame (boxes and hulls against triangles).
+// normal B to A xyz, friction; then per point: point on A xyz, key; point on B xyz, signed separation.
+// STAGED_LOCAL (bit 4) marks body-local points with a separation measured in the shape's frame (a box or
+// hull against triangles). All other writers provide world points and leave the separation word zero.
 // Keys: (triangle << 5) | feature | SDF_ROLLING_BIT (sphere and particle contacts roll, as capsules' do),
 // feature 1 face, 2 + k edge k (corner k to k + 1), 5 + k vertex k, | 8 for the second point of a capsule's
 // two-point contact (GEOMETRY_SECOND_END). Bits 0-25 hold it (2^21 triangles).
@@ -37,7 +38,7 @@ import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
 import { C_GEOMETRY_PAIRS, C_STAGED, CONTACT_PROJECTION_WGSL, contactBasis, floorContactPenalty, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
-import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL, polyContactsText } from './wgsl-geometry-poly.ts';
+import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL, polyContactsText, STAGED_LOCAL } from './wgsl-geometry-poly.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
 import { compoundBranch, makeCompoundWGSL, STAGED_COMPOUND, STAGED_COMPOUND_A, STAGED_COMPOUND_MESH } from './wgsl-compound.ts';
 import { COMPOUND_CHILD_MASK, COMPOUND_MESH_CHILD_MASK, COMPOUND_MESH_FOLDED_BIT } from './compound-keys.ts';
@@ -745,9 +746,10 @@ fn triangleFrame(n: vec3f) -> mat3x3f {
   return mat3x3f(n, t1, t2);
 }
 
-fn stagedAnchor(point: vec3u, p: vec3f, q: vec4f, space: u32) -> vec3f {
+const STAGED_LOCAL = ${STAGED_LOCAL}u;
+fn stagedAnchor(point: vec3u, p: vec3f, q: vec4f, local: bool) -> vec3f {
   let x = bitcast<vec3f>(point);
-  if (space == 1u) { return x; }
+  if (local) { return x; }
   return qrotate(qconj(q), x - p);
 }
 
@@ -827,6 +829,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   if (childPair) { minSide = min(min(min(bodies[a].size.x, bodies[a].size.y), bodies[a].size.z), min(min(bodies[b].size.x, bodies[b].size.y), bodies[b].size.z)); }` : 'let minSide = min(min(bodies[other].size.x, bodies[other].size.y), bodies[other].size.z);'}
   let penaltyMin = contactPenaltyMin(a, b);
   let speculative = (head.w & 1u) != 0u;
+  let local = (head.w & STAGED_LOCAL) != 0u;
 
   for (var i = 0u; i < kept; i++) {
     ${compounds ? /* wgsl */ `var key = 0u;
@@ -850,15 +853,16 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     let pa = staging[at + 2u + 2u * i];
     let pb = staging[at + 3u + 2u * i];
     key = pa.w;
-    rA = stagedAnchor(pa.xyz, pA, qA, pb.w);
-    rB = stagedAnchor(pb.xyz, pB, qB, pb.w);` : /* wgsl */ `let pa = staging[at + 2u + 2u * i];
+    rA = stagedAnchor(pa.xyz, pA, qA, local);
+    rB = stagedAnchor(pb.xyz, pB, qB, local);` : /* wgsl */ `let pa = staging[at + 2u + 2u * i];
     let pb = staging[at + 3u + 2u * i];
     let key = pa.w;
-    var rA = stagedAnchor(pa.xyz, pA, qA, pb.w);
-    var rB = stagedAnchor(pb.xyz, pB, qB, pb.w);
+    var rA = stagedAnchor(pa.xyz, pA, qA, local);
+    var rB = stagedAnchor(pb.xyz, pB, qB, local);
     var pen = vec3f(0.0);
     var lam = vec3f(0.0);
     var stick = 0u;`}
+    var freshLocal = local;
     // Warm start: the same key in the matched manifold; a lone contact follows a lone contact (a sphere
     // rolling onto the next triangle); with matchNearest, the nearest A-local anchor
     var j = -1;
@@ -888,12 +892,16 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
       if (stick != 0u && (key & SDF_ROLLING_BIT) == 0u) {
         rA = prev.rA;
         rB = prev.rB;
+        freshLocal = false;
       }
-    }${compounds ? `
+    }${compounds ? '' : '\n    var gap: vec3f;'}
+    // A fresh triangle pair differs only along its normal. Preserve the signed gap before
+    // either lever arm is added to a large position. Sticking anchors can carry tangential error.
+    if (freshLocal) {
+      gap = vec3f(bitcast<f32>(pb.w), 0.0, 0.0);
+    } else {
       ${PROJECT_ANCHORS}
-    }` : `
-    let d = (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB);
-    let gap = contactProjection(basis, d);`}
+    }${compounds ? '\n    }' : ''}
     var c0 = vec3f(gap.x + params.contactMargin, gap.yz);
     // A speculative particle's gap: the whole of it, not 1 - alpha of it (as the narrowphase)
     if (speculative && gap.x > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }

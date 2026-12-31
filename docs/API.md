@@ -6047,12 +6047,15 @@ flowchart LR
   adding the margin determines both speculative separation and the [CCD impact bit](../src/avbd3d/gpu/wgsl-ccd.ts).
   The particle margin still has one application site in `emitStaged`.
 - **Triangle anchors** (STE-4444, 2026-12-30, `wgsl-geometry-poly.ts`, `wgsl-geometry.ts`). Boxes and hulls
-  stage both points directly in their respective body frames, with 1 in point B's spare w component. The child
-  variant subtracts the mesh origin from the parent position before adding the rotated part offset. It
-  returns the part's point in the parent's frame. As of 2026-12-31, the triangle point is rotated by
-  the shape's own rotation before the offset is added and the mesh rotation inverted. This agrees with
-  how the solver rotates the lever arm. `emitStaged` accepts these lever arms directly. A zero
-  still selects the world-space conversion for all other producers. No extra bindings or storage.
+  stage both points directly in their respective body frames. The child variant subtracts the mesh origin
+  from the parent position before adding the rotated part offset and returns the part's point in the
+  parent's frame. As of 2026-12-31, the triangle point is rotated by the shape's own rotation before the
+  offset is added and the mesh rotation inverted. The manifold header marks local points with bit 4
+  (`STAGED_LOCAL`). Point B's spare w component stores the signed normal gap in the shape's frame. For
+  fresh points `emitStaged` uses this gap and zero tangential error. When it carries sticking anchors
+  forward, it projects their actual displacement instead. Other producers still provide world points.
+  [CCD](../src/avbd3d/gpu/wgsl-ccd.ts) keeps the local flag alongside the speculative flag. Record sizes
+  and bindings are unchanged.
 - **Variants.** `useCompoundParts` records hulls, capsules and the child count together before compiling.
   The compound raycast variant includes the hull branch for every compound World (one comparison a part).
 - **Parallel parts** (STE-4441, 2026-12-30, `collision-stage.ts`, `wgsl-geometry.ts`, `wgsl-compound.ts`,
@@ -6071,7 +6074,7 @@ flowchart LR
   [Serial and parallel paths](../tests-gpu/compound-wide.gpu.test.ts) are compared on one adapter, including
   a capsule, a particle within the speculative margin, and an ordinary mesh pair in the same dispatch.
   The [triangle anchor test](../tests-gpu/triangle-anchors.gpu.test.ts) translates a heightfield and a mesh
-  4,096 m from their original positions.
+  4,096 m horizontally and vertically, checking the initial normal and tangential errors too.
 - **Refused until 2026-12-30** (STE-4440): capsules, as bodies or parts, meeting hull parts
   ([Capsules against hulls](#capsules-against-hulls--2026-12-30-ste-4440)). Native hull bodies alongside compounds were refused until
   2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).
