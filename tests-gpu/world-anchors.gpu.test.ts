@@ -3,14 +3,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { writeFile } from 'node:fs/promises';
-import { create, globals } from 'webgpu';
+import { createGpu } from './device.ts';
 import { assessAdapter } from '../src/comparison/interlocking-trial.ts';
 import { World, type Body } from '../src/lib/world.ts';
 import { rotate } from '../src/avbd3d/ref/math.ts';
-Object.assign(globalThis, globals);
 const retained: unknown[] = [];
 async function owned(fn: (device: GPUDevice, info: object) => Promise<void>) {
-  const gpu = create([]), adapter = await gpu.requestAdapter();
+  const gpu = createGpu(), adapter = await gpu.requestAdapter();
   assert.ok(adapter, 'hardware adapter required');
   retained.push(gpu, adapter);
   const info = { vendor: adapter.info.vendor, architecture: adapter.info.architecture, device: adapter.info.device, description: adapter.info.description };

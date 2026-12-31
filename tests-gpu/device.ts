@@ -10,11 +10,12 @@ import { create, globals } from 'webgpu';
 
 Object.assign(globalThis, globals);
 const errors: string[] = [];
+const windows = process.platform === 'win32';
 /**
- * Dawn's own options, apart by spaces in DAWN_OPTIONS. On Windows Vulkan unless told otherwise (STE-4419): Dawn's D3D12 there
- * has FXC alone, Microsoft's older shader compiler, which runs out of memory on the hull narrowphase. Browsers have DXC.
+ * Dawn's own options, separated by spaces in DAWN_OPTIONS. Vulkan by default on Windows (STE-4419): Dawn's D3D12 has only
+ * FXC there, Microsoft's older shader compiler, which runs out of memory on the hull narrowphase. Browsers have DXC.
  */
-const windows = process.platform === 'win32', options = (process.env.DAWN_OPTIONS ?? (windows ? 'backend=vulkan' : '')).split(' ').filter(Boolean);
+const options = (process.env.DAWN_OPTIONS ?? (windows ? 'backend=vulkan' : '')).split(' ').filter(Boolean);
 if (windows && options.includes('backend=vulkan')) {
   // Dawn 0.6.1 finds the Vulkan loader beside its own binary, or asks for it by a bare name, which Windows refuses (error 87)
   const beside = fileURLToPath(new URL(`dist/win32-${process.arch}/vulkan-1.dll`, import.meta.resolve('webgpu')));
