@@ -714,7 +714,7 @@ groups in the source if the object should move as one body. Separate overlapping
 parts before export. The lab never uploads the file.
 
 - Choose **box**, **sphere**, **capsule** or **hull** for a dynamic rigid part.
-  Capsules and hulls cannot share one World. **static** keeps a fixed triangle mesh.
+  **static** keeps a fixed triangle mesh.
 - **cloth** makes a free sheet. **soft** needs a closed convex cage of at most
   512 triangles. **skip** leaves a part out. The budget is 16 MiB, 32 parts,
   100,000 vertices and triangles, and 8,192 combined particle slots before welding.

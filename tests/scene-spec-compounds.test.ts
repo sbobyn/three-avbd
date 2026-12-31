@@ -57,7 +57,7 @@ test('the spec: a compound is version 4, its parts inline; each refusal names th
   ] as [Any, RegExp][]) assert.throws(one(bad), pattern, JSON.stringify(bad));
 });
 
-test('loaders: the CPU reference, avbd-gpu-3d and Rapier refuse compounds by name; the World refuses capsules meeting hulls as parts too', async () => {
+test('loaders: the CPU reference, avbd-gpu-3d and Rapier refuse compounds by name; the World loads capsules and hulls together, as bodies and as parts (STE-4440)', async () => {
   const s = withBodies([compound([part({})])]);
   const settings = { dt: 1 / 60, iterations: 10 };
   assert.deepEqual(referenceUnsupported(s), ['bodies[0].shape (compound)']);
@@ -69,15 +69,16 @@ test('loaders: the CPU reference, avbd-gpu-3d and Rapier refuse compounds by nam
   delete hullBody.compound;
   const capsuleBody: BodySpec3D = { ...hullBody, shape: 'capsule', hull: undefined, size: [0.4, 1, 0.4] };
   delete capsuleBody.hull;
-  for (const [bodies, why] of [
-    [[hullBody, compound([capsulePart])], 'bodies[1] is a compound with capsule parts in a spec with hulls'],
-    [[compound([hullPart]), capsuleBody], 'bodies[1] is a capsule in a spec with hulls'],
-    [[compound([capsulePart]), compound([hullPart])], 'bodies[1] is a compound with hull parts in a spec with capsules'],
-    [[compound([capsulePart, hullPart])], 'bodies[0] is a compound with capsule parts in a spec with hulls'],
-  ] as [BodySpec3D[], string][]) {
-    const u = worldUnsupported(withBodies(bodies));
-    assert.equal(u && `${u.at} ${u.why}`, `${why}; a World with native hulls does not collide capsule-hull pairs`);
-    await assert.rejects(World.load(withBodies(bodies), { device: fakeDevice(9) }), new RegExp(`World\\.load: ${why.replace(/[[\]]/g, '\\$&')}`));
+  for (const bodies of [
+    [hullBody, compound([capsulePart])],
+    [compound([hullPart]), capsuleBody],
+    [compound([capsulePart]), compound([hullPart])],
+    [compound([capsulePart, hullPart])],
+  ]) {
+    assert.equal(worldUnsupported(withBodies(bodies)), null);
+    const loaded = await World.load(withBodies(bodies), { device: fakeDevice(9) });
+    assert.deepEqual(loaded.bodies.map((b) => b.shape), bodies.map((b) => b.shape));
+    loaded.world.destroy();
   }
 });
 

@@ -3,8 +3,6 @@
 // three-avbd/cook into a box, a sphere, a capsule or a convex hull, and poured by the thousand as a loose lattice
 // into a walled yard. One cooked shape serves every body of its model: hull bodies share one GPU record, and every
 // body draws its model's render mesh through one instanced BodyMesh. Public API only (three-avbd and three-avbd/cook).
-//
-// Capsules and hulls cannot share a World (docs/API.md "Capsules"): `levelConflict` says so before anything is built.
 
 import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -114,16 +112,6 @@ export function buildModels(): Model[] {
 export const uniformLevels = (level: CookLevel): Levels => Object.fromEntries(MODEL_NAMES.map((name) => [name, level])) as Levels;
 /** The page's start: every model a hull. */
 export const DEFAULT_LEVELS: Levels = uniformLevels('hull');
-
-/**
- * Why these levels cannot share one World, or null when they can: a World with native hulls does not collide
- * capsules against hulls and refuses to hold both (World.addCapsule, World.addHull).
- */
-export function levelConflict(levels: Levels): string | null {
-  const capsules = MODEL_NAMES.filter((name) => levels[name] === 'capsule'), hulls = MODEL_NAMES.filter((name) => levels[name] === 'hull');
-  if (!capsules.length || !hulls.length) return null;
-  return `Capsules (${capsules.join(', ')}) and hulls (${hulls.join(', ')}) cannot share a World: capsule against hull is not collided. Pick one of the two, or boxes and spheres with either.`;
-}
 
 /** Each model cooked at its level (the mesh's own mass; options as given). */
 export function cookModels(models: readonly Model[], levels: Levels, options: Omit<CookOptions, 'level'> = {}): Record<ModelName, CookedCollider> {

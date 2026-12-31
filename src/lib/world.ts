@@ -2731,10 +2731,9 @@ export class World {
 
   /**
    * Add a capsule (CapsuleOptions); null when the world is full. Collided exactly against boxes,
-   * spheres, particles and capsules by the capsule variant of the narrowphase, compiled here on the
-   * first capsule (a World that never adds one compiles nothing new). Refused, throwing before anything
-   * changes: with SDF collisions on or preparing, with a caller's contacts module or collision backend,
-   * and while a native hull is live or reserved (capsule-hull pairs are not collided: docs/API.md).
+   * spheres, particles, capsules and native hulls (STE-4440) by the capsule variant of the narrowphase, compiled here on
+   * the first capsule (a World that never adds one compiles nothing new). Refused, throwing before anything
+   * changes: with SDF collisions on or preparing, and with a caller's contacts module or collision backend.
    */
   addCapsule(options: CapsuleOptions): Body | null {
     this.assertLive('addCapsule');
@@ -2759,7 +2758,7 @@ export class World {
   /**
    * Add a faceted cylinder (CylinderOptions, STE-3288): `addHull` of `cylinderHull(radius, halfHeight, segments)`, so
    * it collides as a hull where the device allows (else as its bounding box), its mass and inertia are the prism's,
-   * and it is refused where a hull is (capsule-hull pairs). Each call makes its own shape (one GPU record); for many
+   * and it is refused where a hull is. Each call makes its own shape (one GPU record); for many
    * alike, `addHull({ shape: cylinderHull(...) })` shares one. Null when the world is full.
    */
   addCylinder(options: CylinderOptions): Body | null {
@@ -2780,8 +2779,6 @@ export class World {
 
   /** addHull, addCylinder and addCone once the shape is made; `what` names the caller in refusals. */
   private addHullShape(shape: HullShape, options: BodyOptions, what: string): Body | null {
-    if (this.solver.hulls && this.liveCapsules()) throw new Error(`${what}: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")`);
-    if (this.solver.hulls && this.liveParts('capsule')) throw new Error(`${what}: this World has live compounds with capsule parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")`);
     // Native hulls beside compounds (2026-12-04, STE-3343 WC-10): the compound variant that collides hulls as hulls,
     // compiled before a slot is taken
     if (this.solver.hulls && this.liveCompounds()) this.solver.prepareCompounds(true);
@@ -2927,10 +2924,8 @@ export class World {
    * compound variant, compiled here on the first compound (a World that never adds one compiles nothing new; with a mesh
    * or heightfield as well, the variant that has the parts' triangle code); raycasts hit its parts. Null when the world
    * is full. Hull parts (2026-12-04) collide as hulls on every device (their records ride the geometry buffer the
-   * geometry path binds already), but never with capsules: a compound with hull parts is refused where capsule bodies or
-   * capsule parts are live, and one with capsule parts where hull parts are. Throws, changing nothing: on a bad part
-   * (naming it and the field), for a sensor, and for those capsule-hull meetings (capsule parts where native hulls are
-   * live or reserved, too). Native hull bodies collide with its parts as hulls (2026-12-04), through the same variant
+   * geometry path binds already), against capsules too (STE-4440). Throws, changing nothing: on a bad part
+   * (naming it and the field), and for a sensor. Native hull bodies collide with its parts as hulls (2026-12-04), through the same variant
    * as hull parts. Refused as meshes are: SDF collisions, a collision backend, custom
    * shaders, fixed storage and sensors.
    */
@@ -2956,17 +2951,12 @@ export class World {
     const hasCapsule = compound.children.some((c) => c.shape === 'capsule');
     const hasHull = compound.children.some((c) => c.shape === 'hull');
     const nativeHulls = this.solver.hulls && (this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull));
-    // Hull parts collide as hulls on every device (2026-12-04), so they never meet capsules, as native hulls do not
-    const capsulesMeetHulls = (hasCapsule && (hasHull || this.liveParts('hull'))) || (hasHull && (this.liveCapsules() || this.liveParts('capsule')));
-    if (capsulesMeetHulls || (this.solver.hulls && hasCapsule && nativeHulls)) {
-      throw new Error(`${what}: capsule and hull parts cannot meet on this World, because capsule-hull pairs are not collided where hulls are native (docs/API.md "Capsules")`);
-    }
     if (this.fixed) throw new Error(`${what}: compounds need adaptive storage (fixed storage does not plan their contacts yet)`);
     if (this.solver.nativeSensorsActive) throw new Error(`${what}: compounds are not supported in a World with sensors`);
     const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction, ...(c.hull ? { hull: c.hull } : {}) })));
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
-    this.solver.prepareCompounds(hasHull || nativeHulls);
+    this.solver.prepareCompounds(hasHull || nativeHulls, hasCapsule);
     // What it was given, for describe (STE-3733): parts resolved, the pose as given, and the body's pose as added
     const given = compoundGiven(options.parts, compound, { density: options.density, friction: options.friction }, options.position, options.rotation);
     const body = this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments, given });
@@ -2979,12 +2969,7 @@ export class World {
     return this.slots.some((b) => b?.alive && b.shape === 'compound');
   }
 
-  /** A live compound has a part of this shape (capsule and hull parts are refused together). */
-  private liveParts(shape: 'capsule' | 'hull'): boolean {
-    return this.slots.some((b) => b?.alive && b.shape === 'compound' && b.compound!.shape.children.some((c) => c.shape === shape));
-  }
-
-  /** A live capsule exists (capsules and native hulls are refused together). */
+  /** A live capsule exists. */
   private liveCapsules(): boolean {
     return this.slots.some((b) => b?.alive && b.shape === 'capsule');
   }
@@ -3105,10 +3090,6 @@ export class World {
     if (this.sdfState !== 'off') throw new Error('addCapsule: SDF collisions do not collide capsules; disable them first');
     if (this.solver.activeCollisionBackend) throw new Error('addCapsule: capsules collide only through the built-in narrowphase, not a collision backend');
     if (this.solver.customShaders) throw new Error('addCapsule: capsules need the built-in shaders (this World was made with custom shaders)');
-    if (this.solver.hulls && (this.slots.some((b) => b?.alive && b.shape === 'hull') || [...this.reservations].some((r) => r.state === 'active' && r.hull))) {
-      throw new Error('addCapsule: this World has live or reserved native hulls, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
-    }
-    if (this.liveParts('hull')) throw new Error('addCapsule: this World has live compounds with hull parts, and capsule-hull pairs are not collided; remove them first (docs/API.md "Capsules")');
     this.solver.prepareCapsules();
   }
 
@@ -3157,7 +3138,6 @@ export class World {
     if (!this.fixed) return 'fixed-storage-required';
     if (this.sdfState !== 'off' || this.solver.activeCollisionBackend || this.solver.customShaders) return 'unsupported-backend';
     if (hull && !this.solver.hulls) return 'resource-limit';
-    if (hull && this.liveCapsules()) throw new Error('BodyPool.create: this World has live capsules, and capsule-hull pairs are not collided; remove the capsules first (docs/API.md "Capsules")');
     // Hull room held by removed bodies' records is freed when their parking writes are flushed
     if (!sensor && !this.solver.nativeSensorsActive && hull && !this.solver.canPinHull(hull)) this.flush();
     const tail = this.maxBodies - (this.solver.bodyCount + this.appends.length);

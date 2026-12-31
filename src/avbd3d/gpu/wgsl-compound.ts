@@ -29,7 +29,8 @@
 // shape code is SHAPE_HULL + offset is a hull piece, its record (wgsl-hull.ts's layout) in the geometry buffer, which this
 // module already binds (no ninth storage buffer, so on every device). It collides as a native hull does in the contacts
 // module: against boxes and hulls by collidePoly, against spheres (sphere bodies, particles, sphere children) by
-// sphereHull; capsules never meet it (World refuses them together, as where hulls are native). Its contact keys are
+// sphereHull, and against capsules (bodies and children) by capsuleHull in the variant with `capsuleHulls` (STE-4440,
+// ./wgsl-capsule-hull.ts, from the first capsule and hull that can meet here). Its contact keys are
 // compound-keys.ts compoundHullKey's. Against meshes and heightfields it is childPolyContacts with its hull
 // (polyContactsText `childHulls`). Variants without the flag are the text they were. With hullVertexContacts (on by
 // default, 2026-12-04) the solver compiles this variant through wgsl-hull-vertices.ts compoundHullVertexContactsWGSL:
@@ -39,7 +40,8 @@
 
 import { CAPSULE_WGSL, CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { makeBoxNarrowphaseWGSL } from './wgsl-collision.ts';
-import { COMPOUND_HULL_KEYS_WGSL, COMPOUND_KEYS_WGSL, COMPOUND_MESH_KEYS_WGSL } from './compound-keys.ts';
+import { COMPOUND_CAPSULE_HULL_WGSL } from './wgsl-capsule-hull.ts';
+import { COMPOUND_CAPSULE_HULL_KEYS_WGSL, COMPOUND_HULL_KEYS_WGSL, COMPOUND_KEYS_WGSL, COMPOUND_MESH_KEYS_WGSL } from './compound-keys.ts';
 import { GEOMETRY_KIND } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
 import { SHAPE_CAPSULE, SHAPE_HULL, SHAPE_SPHERE } from './layout.ts';
@@ -87,8 +89,8 @@ const hullText = (): string => {
   return without(HULL_WGSL, [HULL_WGSL.slice(from, to)], 'compound hull text').replaceAll('hulls[', 'geometry[');
 };
 
-/** Hull pieces: polyOfPiece (a box or hull piece as wgsl-hull.ts's Poly) and the hull part pair's key. */
-const PIECE_HULL_WGSL = /* wgsl */ `
+/** Hull pieces: polyOfPiece (a box or hull piece as wgsl-hull.ts's Poly) and the hull part pair's key; `capsules`: capsules meet them. */
+const pieceHullText = (capsules: boolean): string => /* wgsl */ `
 const PIECE_HULL = 3u;
 
 /** A box or hull piece as the hull narrowphase's Poly. */
@@ -114,7 +116,7 @@ fn isSpherePiece(P: Piece) -> bool {
   return P.kind == PIECE_SPHERE || (P.kind == PIECE_CAPSULE && P.b.h.y <= P.b.h.x);
 }
 
-/** A pair with a hull piece, as the contacts module collides a native hull: spheres by sphereHull, boxes and hulls by collidePoly; sat.n from A towards B. */
+/** A pair with a hull piece, as the contacts module collides a native hull: spheres by sphereHull,${capsules ? ' capsules by capsuleHull,' : ''} boxes and hulls by collidePoly; sat.n from A towards B. */
 fn collideHullPieces(A: Piece, B: Piece, sat: ptr<function, Sat>) -> Found {
   var found: Found;
   if (isSpherePiece(A)) {
@@ -129,9 +131,20 @@ fn collideHullPieces(A: Piece, B: Piece, sat: ptr<function, Sat>) -> Found {
     if (h.hit) { addFound(&found, h.onBox, h.onSphere, SPHERE_FEATURE); }
     return found;
   }
-  // A capsule never meets a hull (World refuses them together)
+${capsules ? `  if (A.kind == PIECE_CAPSULE) {
+    let hit = capsuleHull(segmentOf(A.b), polyOfPiece(B));
+    (*sat).n = hit.n;
+    return hit.found;
+  }
+  if (B.kind == PIECE_CAPSULE) {
+    let hit = capsuleHull(segmentOf(B.b), polyOfPiece(A));
+    (*sat).n = -hit.n;
+    for (var i = 0u; i < hit.found.count; i++) { addFound(&found, hit.found.xB[i], hit.found.xA[i], hit.found.feature[i]); }
+    return found;
+  }
+` : `  // A capsule never meets a hull (World refuses them together)
   if (A.kind == PIECE_CAPSULE || B.kind == PIECE_CAPSULE) { return found; }
-  return collidePoly(polyOfPiece(A), polyOfPiece(B), sat);
+`}  return collidePoly(polyOfPiece(A), polyOfPiece(B), sat);
 }
 
 /** A part pair's contact key: compoundHullKey's with a hull piece, else compoundKey's; rolling with a sphere or capsule. */
@@ -274,15 +287,15 @@ fn compoundGeometryContacts(pr: vec2u, m: u32, o: u32) {
  * the capsule-triangle code (its capsule constants are not repeated); `meshChildren` (the child capsule and box
  * routines, see compoundMeshWGSL): compounds collide with meshes and heightfields (over the module's `heightfields`);
  * null: such pairs are skipped. `hulls` (2026-12-04): hull children (the file's comment; `meshChildren` must then be
- * the `childHulls` text).
+ * the `childHulls` text). `capsuleHulls` (STE-4440, with `hulls`): capsules and hulls collide.
  */
-export const makeCompoundWGSL = (capsuleTriangles: boolean, meshChildren: string | null = null, heightfields = false, hulls = false): string => {
+export const makeCompoundWGSL = (capsuleTriangles: boolean, meshChildren: string | null = null, heightfields = false, hulls = false, capsuleHulls = false): string => {
   const meshes = meshChildren !== null;
   return /* wgsl */ `
 // --- Compounds (WC-10, ./wgsl-compound.ts) -------------------------------------------------------------------
 ${makeBoxNarrowphaseWGSL(false)}
 ${capsuleText(capsuleTriangles)}
-${COMPOUND_KEYS_WGSL}${hulls ? COMPOUND_HULL_KEYS_WGSL + hullText() : ''}
+${COMPOUND_KEYS_WGSL}${hulls ? (capsuleHulls ? COMPOUND_CAPSULE_HULL_KEYS_WGSL + hullText() + COMPOUND_CAPSULE_HULL_WGSL : COMPOUND_HULL_KEYS_WGSL + hullText()) : ''}
 const COMPOUND_KIND = ${GEOMETRY_KIND.COMPOUND}u;
 const STAGED_COMPOUND = ${STAGED_COMPOUND}u;
 const PIECE_BOX = 0u;
@@ -300,7 +313,7 @@ struct Piece {
   /** A hull piece's record header (geometry buffer). */
   hull: u32,` : ''}
 }
-${hulls ? PIECE_HULL_WGSL : ''}
+${hulls ? pieceHullText(capsuleHulls) : ''}
 fn isCompound(i: u32) -> bool {
   if (!isGeometry(i)) { return false; }
   return geometry[u32(SHAPE_GEOMETRY - bodies[i].angVel.w + 0.5)].x == COMPOUND_KIND;

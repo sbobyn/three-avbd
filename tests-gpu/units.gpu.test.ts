@@ -40,7 +40,7 @@ class Kit {
   ball(radius: number, position: Vec3, more: object = {}): Body { return this.world.addSphere({ radius: radius * this.s.L, position: this.at(...position), density: this.density, ...more })!; }
   capsule(position: Vec3): Body { return this.world.addCapsule({ radius: 0.2 * this.s.L, halfLength: 0.3 * this.s.L, rotation: [0.6, 0, 0, 0.8], position: this.at(...position), density: this.density })!; }
   hull(position: Vec3): Body { return this.world.addHull({ points: [0, 0.5, 0, 0.4, -0.3, 0.3, -0.4, -0.3, 0.3, 0, -0.3, -0.45].map((x) => x * this.s.L), position: this.at(...position), density: this.density })!; }
-  /** Balls, boxes and (`pointed`) hulls or capsules: a World collides no hull with a capsule. */
+  /** Balls, boxes and (`pointed`) hulls or capsules. */
   heap(n: number, x: number, pointed: boolean): Body[] {
     return Array.from({ length: n }, (_, i) => {
       const p: Vec3 = [x + 1.1 * ((i % 3) - 1) + 0.03 * (i % 7), 1.4 + 0.9 * Math.floor(i / 6), 1.1 * ((Math.floor(i / 3) % 2) - 0.5) + 0.02 * (i % 5)];
@@ -90,6 +90,15 @@ const SCENES: Record<string, { options: (s: Scale) => Partial<WorldOptions>; bui
       return [...k.heap(18, 0, false), compound, k.ball(0.3, [6, 2, 0], { restitution: 0.6 }), k.box([1, 0.5, 1], [-8, 0.25, 0], { velocity: k.speed(6, 0, 1) })];
     },
     during: (k, things, step) => { if (step === 40) (things[1] as Body).applyImpulse(k.speed(0, 3 * k.s.M, 1 * k.s.M), k.at(0, 0.6, 0.1)); },
+  },
+  'capsules and hulls': {
+    options: () => ({ requireHulls: true, ccd: true }),
+    build: (k) => {
+      k.fixed([40, 1, 40], [0, -0.5, 0]);
+      const hull = [0, 0.3, 0, 0.3, -0.2, 0.2, -0.3, -0.2, 0.2, 0, -0.2, -0.3].map((x) => x * k.s.L);
+      const both = [0, 1, 2].map((i) => k.world.addCompound({ parts: [{ shape: 'capsule', radius: 0.12 * k.s.L, halfLength: 0.4 * k.s.L }, { shape: 'hull', points: hull, position: k.at(0, 0.6, 0) }], position: k.at(0.4 * i, 4 + 0.9 * i, 0.1), rotation: [0, 0, 0.6, 0.8], density: k.density })!);
+      return [...k.heap(12, 0, true), ...Array.from({ length: 8 }, (_, i) => k.capsule([0.35 * (i % 3) - 0.3, 3.4 + 0.5 * i, 0.3 * (i % 2)])), ...both];
+    },
   },
   'terrain, a mesh and fast bodies': {
     options: () => ({ requireHulls: true, ccd: true }),

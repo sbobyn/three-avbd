@@ -6,14 +6,13 @@
 // the controls is the cook's own, per model: what the collider loses against the mesh.
 //
 // The level control rebuilds the world: models are cooked once per level and kept, and the old world and its meshes
-// are destroyed first. Capsules and hulls cannot share a World (docs/API.md "Capsules"): the page refuses that mix
-// and says why. Not yet seen in a browser.
+// are destroyed first. Not yet seen in a browser.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { bodyMeshGeometry, colliderGeometry, cookCollider, type CookedCollider, type CookLevel } from 'three-avbd/cook';
 import { BodyMesh, recommendedLimits, World } from 'three-avbd';
-import { buildModels, buildProps, COUNTS, countAt, DEFAULT_LEVELS, levelConflict, LEVELS, type Levels, type Model, MODEL_NAMES, type ModelName, pileLayout, positionOf, PRESETS, type PropScene, SLIDER_STEPS, uniformLevels, worldOptions, YARD } from './cooked-props-scene.ts';
+import { buildModels, buildProps, COUNTS, countAt, DEFAULT_LEVELS, LEVELS, type Levels, type Model, MODEL_NAMES, type ModelName, pileLayout, positionOf, PRESETS, type PropScene, SLIDER_STEPS, uniformLevels, worldOptions, YARD } from './cooked-props-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -199,7 +198,6 @@ try {
   let count: number = COUNTS.start;
   let wanted: { count: number; levels: Levels } | null = null;
   let rebuilding = false;
-  let refused = '';
   async function drain() {
     rebuilding = true;
     try {
@@ -213,9 +211,6 @@ try {
     }
   }
   const request = () => {
-    // Capsules and hulls cannot share a World: say so and keep the world on show
-    refused = levelConflict(levels) ?? '';
-    if (refused) return;
     wanted = { count, levels: { ...levels } };
     if (!rebuilding) startup.guard(drain());
   };
@@ -299,7 +294,6 @@ try {
     const triangles = pour.models.reduce((sum, name) => sum + sources[name].getAttribute('position').count / 3, 0);
     const storage = world.contactStorage;
     return [
-      refused ? `Not rebuilt:  ${refused}` : '',
       done ? `Props:        ${fmt(pour.pile.length)} of ${MODEL_NAMES.length} models (${mix})` : `Pouring:      ${fmt(pour.pile.length)} of ${fmt(pour.layout.count)} props…`,
       `Cooked:       ${MODEL_NAMES.length} shapes, one a model, shared by every body of it`,
       `Drawn:        ${fmt(triangles)} mesh triangles in ${MODEL_NAMES.length} instanced draws`,
@@ -322,7 +316,7 @@ try {
         const start = run.scene.pile.length;
         run.scene.fill(CHUNK).forEach((body, k) => paint(run, body, run.scene.models[start + k]));
         if (run.scene.remaining === 0) {
-          caption.textContent = `Not yet checked in a browser. Every model is a mesh made in code (no downloaded assets); the floor and walls are boxes ${YARD.wall} m high. A box, a sphere and a capsule hold every vertex of the mesh; a hull keeps at most 32 of its own hull's vertices, so a rounded mesh pokes out of it a little. No convex shape follows a hollow: the ring's hole, the cup's cavity and the bracket's and star's inside corners are filled at every level here (convex decomposition is a later slice). Bodies take the mesh's mass and moments when the mesh is closed, but sit at the collider's centre, not the mesh's centre of mass. Capsules and hulls cannot share a World. The first step builds its shaders and buffers and can take a second.`;
+          caption.textContent = `Not yet checked in a browser. Every model is a mesh made in code (no downloaded assets); the floor and walls are boxes ${YARD.wall} m high. A box, a sphere and a capsule hold every vertex of the mesh; a hull keeps at most 32 of its own hull's vertices, so a rounded mesh pokes out of it a little. No convex shape follows a hollow: the ring's hole, the cup's cavity and the bracket's and star's inside corners are filled at every level here (convex decomposition is a later slice). Bodies take the mesh's mass and moments when the mesh is closed, but sit at the collider's centre, not the mesh's centre of mass. The first step builds its shaders and buffers and can take a second.`;
           run.window = { start: now, frames: 0, steps: 0, cpu: 0 };
         }
       } else {

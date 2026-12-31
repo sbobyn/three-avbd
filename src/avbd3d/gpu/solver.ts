@@ -3255,6 +3255,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       return slot.offset;
     }
     const hulls = shape.children.flatMap((c) => (c.hull ? [c.hull] : []));
+    if (shape.children.some((c) => c.shape === 'capsule')) this.collision.useCompoundCapsules();
     if (hulls.length > 0) this.collision.useCompoundHulls();
     const taken: HullShape[] = [];
     try {
@@ -4921,9 +4922,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
   /**
    * @internal prepareGeometry for a compound (World.addCompound): the geometry path and its compound variants, compiled
-   * before a slot is taken; with `hulls` (the compound has a hull part), the variant that collides them as hulls.
+   * before a slot is taken; with `hulls` (the compound has a hull part), the variant that collides them as hulls; with
+   * `capsules` (it has a capsule part), capsules against hulls where both are in it.
    */
-  prepareCompounds(hulls = false): void {
+  prepareCompounds(hulls = false, capsules = false): void {
+    if (capsules) this.collision.useCompoundCapsules();
     // (Recorded first, so a first compound compiles the hull part variant once)
     if (hulls) this.collision.useCompoundHulls();
     this.useCompounds();

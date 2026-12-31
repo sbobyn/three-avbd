@@ -10,8 +10,7 @@
 // frame (the spec's vertices are in it, as the reference's): each spec hull is one shape with no centre
 // or rotation offset, shared by the bodies that use it.
 //
-// What it refuses, naming the entry: SDF fields, materials, spawns, sails, hulls with capsules in one
-// spec (a World with native hulls does not collide capsule-hull pairs; `addHull` refuses them); a constraint on
+// What it refuses, naming the entry: SDF fields, materials, spawns, sails; a constraint on
 // the world (`a: null`) other than a hard ball joint that never breaks (a World joint, `addWorldJoint`), soft or plastic joints
 // beyond what `addJoint` takes, springs with no stiffness, ignoreCollision (groups are the World's way),
 // and elements the World's `attach` and `addDistanceConstraints` have no form for.
@@ -24,8 +23,7 @@
 //
 // Compounds (version 4, STE-3733, 2026-12-04) are `addCompound` with the spec's parts as written (each with its
 // density and friction; a hull part's hull is the spec hull with its own centre and rotation), the parts' frame
-// pose, and the stated mass and inertia (as for any body). Capsules and hulls, as bodies or parts, are refused
-// together.
+// pose, and the stated mass and inertia (as for any body).
 //
 // STE-3733's last slice (version 4 but for world joints, 2026-12-04): sensors are the `sensor` body option; a world
 // joint (`a` null, a hard ball joint that never breaks) is `addWorldJoint` with its `worldAnchorPolicy`, placed by the
@@ -240,15 +238,6 @@ export function worldUnsupported(spec: SceneSpec3D): { at: string; why: string }
   if (spec.spawns?.length) return { at: 'spawns', why: 'are not supported by the World loader (bodies are added with the World)' };
   for (const [i, b] of spec.bodies.entries()) {
     if (b.sail) return { at: `bodies[${i}]`, why: 'is a sail; the World loader makes boxes, spheres, capsules, hulls, meshes, heightfields and compounds' };
-  }
-  // Capsules and hulls, as bodies or compound parts, never meet in a World (addHull and addCompound refuse them together)
-  const has = (b: SceneSpec3D['bodies'][number], shape: 'hull' | 'capsule') => b.shape === shape || (b.shape === 'compound' && !!b.compound?.parts.some((p) => p.shape === shape));
-  const hullAt = spec.bodies.findIndex((b) => has(b, 'hull'));
-  const capsuleAt = spec.bodies.findIndex((b) => has(b, 'capsule'));
-  if (hullAt >= 0 && capsuleAt >= 0) {
-    const later = hullAt > capsuleAt ? 'hull' : 'capsule', at = Math.max(hullAt, capsuleAt);
-    const what = spec.bodies[at].shape === 'compound' ? `compound with ${later} parts` : later;
-    return { at: `bodies[${at}]`, why: `is a ${what} in a spec with ${later === 'hull' ? 'capsules' : 'hulls'}; a World with native hulls does not collide capsule-hull pairs` };
   }
   for (const [i, c] of spec.constraints.entries()) {
     const at = `constraints[${i}]`;

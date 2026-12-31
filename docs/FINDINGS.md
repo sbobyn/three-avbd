@@ -10,6 +10,43 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-30 — Capsules against convex hulls (STE-4440)
+
+A World refused to hold a capsule and a native hull together. The pair now has a narrowphase of its own
+([API](API.md#capsules-against-hulls--2026-12-30-ste-4440)). M4 Max, Dawn/Metal, `main` at `55cb7471` plus the branch.
+
+| Check (`tests-gpu/capsule-hull.gpu.test.ts`) | Result |
+|---|---|
+| 2,000 random poses, five hulls and four capsules, against exact geometry in f64 | deepest contact off by at most 6.7e-6 m, any one contact by 5.0e-6 m |
+| Axis through the hull: depth against the shortest way out | at most 1.037 times it (allowed 1/0.95) |
+| A box, and the same box as a hull, 989 touching poses | same contacts, depths within 6.6e-6 m; in 75 the hull has more points along an edge |
+| Rolling down a 20° slope for 3 s, box and hull | 0.817474 m and 0.817468 m |
+| 192 fast pairs against a thin plate or rod, with `ccd` | none through; 172 without `ccd` |
+| The scene at 1/16 and 16 times the size, with `units` | bit for bit the same (`tests-gpu/units.gpu.test.ts`) |
+
+- **An edge's depth is not the hull's.** The first version measured the end of a capsule along an edge to that edge. Where
+  the end lies over the face beside it, the face is nearer: the contact came out too shallow, or was dropped. The test of the deepest
+  contact alone did not show it. The one that checks every contact did. The end is now measured to the whole hull.
+- **Where a hull has more contacts than the box.** Past a corner, along an edge, the box keeps the corner alone. The hull keeps both ends of
+  the shared length, so a capsule that overhangs a corner does not tilt over it. All 75 poses are of that kind, checked one by one.
+- **Cost of a step.** A settled heap of 2,000, half of them capsules: 1.45 ms with hulls, 1.40 ms with boxes in their place.
+- **Cost of the first build.** Shaders built cold (each build salted, so that Metal's cache holds none of it), median of three:
+
+  | The World holds | Hulls only | Hulls and capsules |
+  |---|---|---|
+  | Bodies | 0.84 s | 1.37 s |
+  | Bodies, `ccd` | 1.62 s | 2.40 s |
+  | Compounds with hull parts as well | 1.68 s | 3.49 s |
+  | Those with `ccd` | 3.83 s | 6.38 s |
+
+  The compound module takes the most, for each of its pieces of code is compiled into one large shader. It is built the first time a capsule
+  and a hull can meet through a compound, not before.
+- **On screen:** [examples/sweets.html](../examples/sweets.html) pours 157 jelly beans and 98 cut gems out of a glass jar at true size, four steps
+  of 1/240 s a frame at 1.36 ms each. 249 of 255 end on the tray and none in or under it (`tests-gpu/sweets.gpu.test.ts`).
+- **A jar as one compound was slower.** 16 hull parts in one body cost 2.5 to 3 ms of collision a step, against 0.39 ms as 16 fixed
+  bodies moved together: a pair with a compound tests its parts one after another in one invocation, and the broadphase sees only the
+  whole jar, which every sweet is inside.
+
 ## 2026-12-30 — The same scene at any size (`units`, STE-4434)
 
 A scene built at 1/100 the size, with lengths × 0.01 and time × 0.1, should be the same scene. It is not, because the solver has fixed

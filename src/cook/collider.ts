@@ -360,8 +360,8 @@ export interface ColliderWorld {
 
 /**
  * Add a cooked collider to a World as one body (null when the World is full): `world.addBox`, `addSphere`,
- * `addCapsule` or `addHull` with `colliderBody`'s options. The World's own rules apply: capsules and hulls cannot
- * share a World where hulls are native, and a native hull needs nine storage buffers (docs/API.md).
+ * `addCapsule` or `addHull` with `colliderBody`'s options. The World's own rules apply: a native hull needs
+ * nine storage buffers (docs/API.md).
  */
 export function addCollider(world: ColliderWorld, cooked: CookedCollider, options: ColliderBodyOptions = {}): Body | null {
   const body = colliderBody(cooked, options);

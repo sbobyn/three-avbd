@@ -19,6 +19,10 @@ import { CAPSULE_BOX_EDGE, CAPSULE_BOX_FACE, CAPSULE_BOX_POINT, CAPSULE_CAPSULE,
 import { MAX_HULL_VERTICES } from '../hull.ts';
 import { SDF_ROLLING_BIT, SPHERE_FEATURE } from './layout.ts';
 
+/** Where the capsule against hull features (./wgsl-capsule-hull.ts) of an edge start, after two for each face; and the one point's. */
+export const CAPSULE_HULL_EDGE = 128;
+export const CAPSULE_HULL_POINT = 508;
+
 export const COMPOUND_CHILD_A_SHIFT = 22;
 export const COMPOUND_CHILD_B_SHIFT = 18;
 /** Bits 18-25: both children. */
@@ -72,6 +76,7 @@ export function compoundKey(raw: number, childA: number, childB: number, rolling
 //   face:       bits 10-15 reference face, 4-9 incident face, 0-3 the clipped point's index
 //   edge:       bits 7-13 edge of A, 0-6 edge of B
 //   sphere:     (a sphere against a hull, sphereHull: SPHERE_FEATURE) kind 3, the feature's low 7 bits
+//   capsule:    (a capsule against a hull, ./wgsl-capsule-hull.ts, STE-4440) kind 3, the feature's low 9 bits
 //
 // exactly, but for a clipped point's index of 16 or more, which is hashed into 4 bits, (p & 15) ^ (p >> 4), and sets
 // bit 28 (COMPOUND_MESH_FOLDED_BIT, below): only such keys can repeat (two points of one manifold, or one after the
@@ -97,7 +102,7 @@ export const COMPOUND_HULL_VERTEX_BIT = 1 << 27;
 /** A hull narrowphase key (wgsl-hull.ts) in 18 bits, with bit 28 when the clipped point's index was hashed (bit 27 for a vertex contact's). */
 export function repackHullFeature(raw: number): number {
   const kind = (raw >>> 24) & 3;
-  if (kind === KIND_SPHERE) return ((kind << 16) | (raw & 0x7f)) >>> 0;
+  if (kind === KIND_SPHERE) return ((kind << 16) | (raw & 0x1ff)) >>> 0;
   if (kind === 2) return ((kind << 16) | (((raw >>> 8) & 0x7f) << 7) | (raw & 0x7f)) >>> 0;
   const p = raw & 0xff;
   if (p >= HULL_VERTEX_INDEX) return (COMPOUND_HULL_VERTEX_BIT | (kind << 17) | (((raw >>> 16) & 0x3f) << 11) | (((raw >>> 8) & 0x3f) << 5) | (p - HULL_VERTEX_INDEX)) >>> 0;
@@ -116,6 +121,15 @@ export function hullFamilyKeys(): number[] {
   for (const kind of [0, 1]) for (let r = 0; r < HULL_MAX_FACES; r++) for (let i = 0; i < HULL_MAX_FACES; i++) for (let p = 0; p < 64; p++) keys.push((kind << 24) | (r << 16) | (i << 8) | p);
   for (let a = 0; a < HULL_MAX_EDGES; a++) for (let b = 0; b < HULL_MAX_EDGES; b++) keys.push((2 << 24) | (a << 8) | b);
   keys.push(SPHERE_FEATURE);
+  return keys;
+}
+
+/** Every key a capsule against a hull adds (./wgsl-capsule-hull.ts): a face or an edge and the segment's end, or the one point. */
+export function capsuleHullKeys(): number[] {
+  const keys: number[] = [];
+  for (let f = 0; f < HULL_MAX_FACES; f++) for (const end of [0, 1]) keys.push(CAPSULE_FEATURE | (2 * f + end));
+  for (let e = 0; e < HULL_MAX_EDGES; e++) for (const end of [0, 1]) keys.push(CAPSULE_FEATURE | (CAPSULE_HULL_EDGE + 2 * e + end));
+  keys.push(CAPSULE_FEATURE | CAPSULE_HULL_POINT);
   return keys;
 }
 
@@ -232,3 +246,10 @@ fn compoundHullKey(raw: u32, childA: u32, childB: u32, rolling: bool) -> u32 {
   return (childA << COMPOUND_CHILD_A_SHIFT) | (childB << COMPOUND_CHILD_B_SHIFT) | repackHullFeature(raw) | select(0u, SDF_ROLLING_BIT, rolling);
 }
 `;
+
+/** COMPOUND_HULL_KEYS_WGSL keeping a capsule against hull feature's nine bits (the sphere feature's key is the same). */
+export const COMPOUND_CAPSULE_HULL_KEYS_WGSL: string = (() => {
+  const parts = COMPOUND_HULL_KEYS_WGSL.split('(kind << 16u) | (raw & 0x7fu); }\n');
+  if (parts.length !== 2) throw new Error('compound hull keys: the sphere feature\'s line not found once');
+  return parts.join('(kind << 16u) | (raw & 0x1ffu); }\n');
+})();
