@@ -10,6 +10,33 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-31 — All four Vulkan cases and the sliding-anchor pour pass (STE-4444, STE-4441)
+
+`630ceaa5` passed nine GPU tests on a non-fallback RTX 5080 Laptop GPU, driver 617.42,
+Dawn Vulkan, Node 25.2.1, one test file at a time. The same source passed `pnpm check`
+on the M4 Max with Dawn Metal (1,809 CPU and 1,184 GPU tests, none skipped).
+
+- On Vulkan, all six [one-hull comparisons](../tests-gpu/compound-hulls.gpu.test.ts) had
+  zero path difference and zero difference in all five point comparisons. The original
+  test omits points for the default box floor. All six first touched at step 13.
+  The cone stayed within 0.000897 rad with reuse off and 0.000461 rad with defaults,
+  below the 0.001 rad limit.
+- The [1,000-compound pile](../tests-gpu/compounds.gpu.test.ts) had 1, 1 and 2 bodies above
+  2 cm/s after 20 s. None escaped. No overflow or held steps. The [tumbling box](../tests-gpu/heightfield-box-hull.gpu.test.ts)
+  ended at 0.19073 and 0.19091 m along x and diagonally. Its maximum distance from the same
+  surface as a triangle mesh was 9.54 and 14.1 µm respectively.
+- The [2,000-body pour](../tests-gpu/release-sliding-anchors-geometry.gpu.test.ts) ended with
+  the deepest point 22.16 mm below the ground with sliding anchors released and 23.58 mm by
+  default. Both runs lost zero bodies, had none above 0.5 m/s at the end and held all 18
+  overflowing steps. The [jar](../tests-gpu/sweets.gpu.test.ts) put 246 of 255 sweets on
+  the tray, none below it, and refilled successfully.
+- The [clip key](../tests-gpu/compound-clip-keys.gpu.test.ts), [parallel part](../tests-gpu/compound-wide.gpu.test.ts)
+  and [4 km translation](../tests-gpu/triangle-anchors.gpu.test.ts) checks also passed.
+
+These figures compare the two hull representations on each device. The trajectories of
+different devices can still differ. The 21-start pile measurements below show why a single
+three-start median cannot establish that one device settles better than the other.
+
 ## 2026-12-31 — The gap between the two anchors (STE-4444)
 
 On `71731ee7` the four [original Vulkan failures](#2026-12-30--compound-contacts-and-the-four-vulkan-failures-ste-4444)
