@@ -97,6 +97,7 @@ function copyHull(shape: HullShape): HullShape {
   if (!positive(shape.volume) || !positive(shape.radius)) throw new RangeError('BodyPool template: hull volume and radius must be positive');
   return {
     vertices: new Float32Array(shape.vertices), faces, edges: shape.edges.map(e => [...e] as [number, number, number, number]),
+    ...(shape.rollingCylinder ? { rollingCylinder: true } : {}),
     volume: shape.volume, radius: shape.radius,
     moments: vector(shape.moments, 3, 'BodyPool template: hull moments', positive) as Vec3,
     size: vector(shape.size, 3, 'BodyPool template: hull size', positive) as Vec3,

@@ -170,7 +170,7 @@ export const K_LAM = 12; // lambda xyz, w: C0 tangent 2
 export const STICK_BIT = 0x80000000;
 /** Feature key of every built-in sphere contact; SDF point ids skip this value. */
 export const SPHERE_FEATURE = 3 << 24;
-/** SDF contact on a rolling analytic body: lever arms use the step-start rotation (wgsl-solve.ts). */
+/** Rolling SDF or cylinder tread contact: lever arms use the step-start rotation (wgsl-solve.ts). */
 export const SDF_ROLLING_BIT = 0x20000000;
 
 // Counter words beyond the shared ones (../../core/gpu-layout.ts uses 0-5)

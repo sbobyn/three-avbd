@@ -146,10 +146,42 @@ test('cylinders and cones share a World with capsules, as hulls do (STE-4440; re
   const boxed = await World.create({ device: fakeDevice(8), maxBodies: 16 });
   try {
     assert.equal(boxed.hullsEnabled, false);
+    assert.throws(() => boxed.addCylinder({ radius: 1, halfHeight: 1, rolling: true }), /rolling requires native hull/);
+    assert.throws(() => boxed.addHull({ shape: cylinderHull(1, 1, 8, { rolling: true }) }), /rolling requires native hull/);
     boxed.addCapsule({ radius: 0.1, halfLength: 0.2 });
     assert.equal(boxed.addCylinder({ radius: 0.2, halfHeight: 0.3 })!.shape, 'hull');
     assert.equal(boxed.addCone({ radius: 0.2, halfHeight: 0.3 })!.shape, 'hull');
   } finally {
     boxed.destroy();
+  }
+});
+
+test('rolling cylinders keep the prism mass and bound the circular tread even on an odd ring', async () => {
+  const prism = cylinderHull(0.5, 0.2, 7);
+  assert.deepEqual(cylinderHull(0.5, 0.2, 7, { rolling: false }), prism);
+  const wheel = cylinderHull(0.5, 0.2, 7, { rolling: true });
+  assert.ok(prism.size[0] < 1);
+  assert.deepEqual(wheel, { ...prism, size: [1, 0.4, 1], rollingCylinder: true });
+  const world = await World.create({ device: fakeDevice(9), maxBodies: 3 });
+  try {
+    const options = { radius: 0.5, halfHeight: 0.2, segments: 7 };
+    assert.throws(() => world.addCylinder({ ...options, rolling: 1 as unknown as boolean }), /rolling must be a boolean/);
+    const first = world.addCylinder({ ...options, rolling: true })!;
+    assert.equal(first.index, 0);
+    assert.deepEqual(first.hull, wheel);
+    assert.deepEqual(world.addCylinder(options)!.hull, prism);
+    const spec = world.describe();
+    assert.equal(spec.version, 4);
+    assert.deepEqual(spec.hulls.map(h => h.rollingCylinder), [true, undefined]);
+    const copy = await World.load(JSON.stringify(spec), { device: fakeDevice(9) });
+    try {
+      assert.deepEqual(copy.world.describe(), spec);
+    } finally {
+      copy.world.destroy();
+    }
+    spec.hulls[0].size[2] *= 2;
+    await assert.rejects(World.load(spec, { device: fakeDevice(9) }), /rollingCylinder/);
+  } finally {
+    world.destroy();
   }
 });

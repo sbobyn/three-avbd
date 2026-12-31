@@ -158,6 +158,8 @@ flowchart TD
   Commands -. "opt-in WorldOptions.ccdInertOpenRows, 2026-12-08 STE-3760 (branch ste-3760-ccd-inert-open-rows): the solve module leaves a row ccd padded, open at the step's start and without force, out of the body's system while ccd is on (text rewrite, no buffer or pass added)" .-> Solve
   Commands -. "opt-in WorldOptions.frictionPenaltyCap, 2026-12-06 STE-3763 (branch ste-3763-reset-throws): the contact dual lowers a clamped friction row's penalties to mu times its normal penalty (solve module text only)" .-> Solve
   Commands -. "opt-in WorldOptions.staticFrictionFloor, 2026-12-31 STE-4407 (wgsl-static-friction.ts): warm-start both tangents on slow, previously held contacts and release sliding anchors" .-> Collision
+  Commands -. "2026-12-31 STE-4406 (dab19765) addCylinder with rolling enabled marks the hull header" .-> Collision
+  Collision -. "wgsl-hull.ts computes up to two tread points on a box face with stable end keys and step-start lever arms" .-> Solve
   Commands -. "opt-in WorldOptions.sharedFrictionPenalty, 2026-12-29 STE-3787 (branch ste-3787-shared-friction-stiffness): the contact dual ramps both tangential penalties together (solve module text only)" .-> Solve
   Commands -. "opt-in WorldOptions.startAtRestHeldUp, 2026-12-29 STE-4395 (branch ste-4395-rest-rule): warmStartBodies reads contacts, adj and manifolds, and starts a slow body at rest only while its contacts hold half its weight ('loose', 2026-12-30: asked only of bodies held by contacts alone)" .-> Solve
   App -. "opt-in WorldOptions.units, 2026-12-30 STE-4434 (branch ste-4434-world-units): the scene's length, mass and time; every shader number and host default that has a unit is scaled to them as modules and parameters are made" .-> World
@@ -3826,7 +3828,7 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   `halfLength` (≥ 0, the half segment) plus `radius` at each end; fixed, kinematic or dynamic, with
   analytic mass and inertia. `body.size` is its bounding box `[2r, 2(halfLength + r), 2r]`. See
   [Capsules](#capsules) for what it collides with and what refuses it.
-- `addCylinder({ radius, halfHeight, segments?, ... })` and `addCone({ radius, halfHeight, segments?, ... })`
+- `addCylinder({ radius, halfHeight, segments?, rolling?, ... })` and `addCone({ radius, halfHeight, segments?, ... })`
   (2026-12-10, STE-3288, source `main` at `630c33d`): **faceted** cylinders and cones, built as hulls and added
   through `addHull`'s path, so they are hull bodies (`body.shape === 'hull'`) in every way. Local y is the axis, as
   three.js `CylinderGeometry` and `ConeGeometry`: a cylinder is a prism on a regular `segments`-gon inscribed in
@@ -3845,7 +3847,27 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   both exported from the package) shares one, and either shape can be a compound's hull part or a pool's shape.
   `World.describe` writes them as hulls (the spec has no cylinder or cone), and `BodyMesh` draws them as hulls
   (`bodies: shape` with a shared shape; `hullGeometry(body.hull)` for one). GPU cases in `tests-gpu/round-hulls.gpu.test.ts` (a cylinder rolling down a 20° slope, a cone at
-  rest on its base, with the loose bounds stated in the file). No shader, binding or default changed.
+  rest on its base, with the loose bounds stated in the file). No shader, binding or default changed in STE-3288.
+- **Rolling cylinders** (2026-12-31, STE-4406, source `dab19765`). Use
+  `world.addCylinder({ radius, halfHeight, rolling: true })` for a wheel. To share the geometry, use
+  `const shape = cylinderHull(radius, halfHeight, 16, { rolling: true })` and `world.addHull({ shape, ... })`.
+  The axle is local y. A cylinder lying across x can use `rotation: [0, 0, -Math.SQRT1_2, Math.SQRT1_2]`.
+  The default stays faceted. Rolling requires native hulls (`world.hullsEnabled`) and the built-in collision
+  and solve shaders. The [pickup](../examples/car-scene.ts) keeps its sphere fallback on eight-buffer devices.
+  - On a box face the solver uses the circle's radius and the finite width of the tread, even between
+    polygon vertices. It tests both ends against the face. A tilted wheel can touch at one end.
+    The cylinder centre must be outside the face, the axle less than 45° from its plane, and both
+    projected ends within its bounds. For a cap, an edge, another shape or a compound part it uses the
+    existing hull contacts. Queries, rendering and mass properties still use the polygon. The bounds
+    include the full diameter on x and z, even for an odd segment count.
+  - The first such body selects the tread variant of the hull narrowphase. The hull header's second
+    `vec4u.w` is 1 for a rolling cylinder. No new binding or pass is needed. Tread keys use bit 29 and
+    the sphere tag with `0x1000 + 2 * signedFace + end`, so spin keeps the previous force while the
+    contact points move. With mass penalties enabled, the tangential rows share the effective mass
+    at the tread. Friction still obeys the pair's Coulomb limit. See the
+    [measurements](FINDINGS.md#rolling-cylinder-grip).
+  - `World.describe()` records `hulls[].rollingCylinder: true` in a [version 4 scene](SCENE_SPEC.md).
+    `World.load`, body pools and snapshot compatibility checks preserve the distinction.
 - A handle's `index` is its slot in the GPU buffer, for custom shaders. It's stable for the
   body's life (bodies are added at runtime, into a world that starts empty, so the solver's
   spatial reordering of an initial scene never applies).

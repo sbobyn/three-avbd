@@ -699,6 +699,12 @@ export interface CylinderOptions extends BodyOptions {
   radius: number;
   halfHeight: number;
   segments?: number;
+  /**
+   * Smooth rolling contact on box faces (default false). The tread spans both ends of the axle.
+   * Caps, edges, other shape pairs, scene queries and mass properties keep the faceted hull.
+   * Requires native hull collisions (World.hullsEnabled).
+   */
+  rolling?: boolean;
 }
 
 /**
@@ -2627,6 +2633,7 @@ export class World {
   async enableSdfCollisions(bindings: readonly SdfBodyBinding[] = [], params: Partial<CollisionParams> = {}, broadphase: SdfBroadphaseOptions = {}): Promise<void> {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
     if (this.slots.some(b => b?.alive && b.restitution)) throw new Error('Restitution needs built-in collision');
+    if (this.slots.some(b => b?.alive && b.solverHull?.rollingCylinder)) throw new Error('Rolling cylinders need built-in collision');
     if (this.solver.sleeping) throw new Error('SDF collisions are refused in a World made with sleep (WorldOptions.sleep): sleeping relies on the built-in broadphase and narrowphase');
     if (this.pendingWorldJoints.length || this.worldJoints.size) throw new Error('Remove world joints before enabling SDF collisions');
     if ([...this.joints, ...this.pendingJoints].some((j) => j.type === 'slider')) throw new Error('Remove sliders before enabling SDF collisions: SDF collisions do not support sliders');
@@ -2801,8 +2808,8 @@ export class World {
    */
   addCylinder(options: CylinderOptions): Body | null {
     this.assertLive('addCylinder');
-    const { radius, halfHeight, segments, ...rest } = options;
-    return this.addHullShape(roundShape('cylinder', radius, halfHeight, segments ?? DEFAULT_ROUND_SEGMENTS, 'addCylinder'), rest, 'addCylinder');
+    const { radius, halfHeight, segments, rolling = false, ...rest } = options;
+    return this.addHullShape(roundShape('cylinder', radius, halfHeight, segments ?? DEFAULT_ROUND_SEGMENTS, 'addCylinder', rolling), rest, 'addCylinder');
   }
 
   /**
@@ -2817,6 +2824,10 @@ export class World {
 
   /** addHull, addCylinder and addCone once the shape is made; `what` names the caller in refusals. */
   private addHullShape(shape: HullShape, options: BodyOptions, what: string): Body | null {
+    if (shape.rollingCylinder) {
+      if (!this.hullsEnabled) throw new Error(`${what}: rolling requires native hull collisions`);
+      if (this.solver.customShaders || this.solver.activeCollisionBackend || this.sdfState !== 'off') throw new Error(`${what}: rolling requires the built-in contact and solve shaders`);
+    }
     // Native hulls beside compounds (2026-12-04, STE-3343 WC-10): the compound variant that collides hulls as hulls,
     // compiled before a slot is taken
     if (this.solver.hulls && this.liveCompounds()) this.solver.prepareCompounds(true);

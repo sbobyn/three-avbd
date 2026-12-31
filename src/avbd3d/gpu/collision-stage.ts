@@ -15,7 +15,7 @@ import type { PrefixScan } from '../../core/scan.ts';
 import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
 import { ccdBroadphaseWGSL, ccdCapsuleTouchingFirstWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from './wgsl-ccd.ts';
 import { ccdDynamicBroadphaseWGSL, ccdDynamicContactsWGSL } from './wgsl-ccd-dynamic.ts';
-import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
+import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, makeRollingContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { GEOMETRY_SLOTS, geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
 import { compoundHullVertexContactsWGSL, hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
@@ -188,6 +188,7 @@ export class CollisionStage3D {
   /** Uncompiled entry points for the initial shape mix. Null once the first pipelines are installed. */
   private pendingContacts: GPUShaderModule | null = null;
   private hullShaders = false;
+  private rollingCylinders = false;
   /** The capsule narrowphase is compiled into every contacts module from now on (useCapsuleNarrowphase). */
   private capsuleShaders = false;
   /** The speculative particle variants are the broadphase and every contacts module from now on (useSpeculativeParticles). */
@@ -291,10 +292,12 @@ export class CollisionStage3D {
   }
 
   /** The built-in contacts module with the hull narrowphase, the sensors' contact key and the box witness as asked (the particle variant in a particle solver). */
-  private contactsCode(hulls: boolean, sensors: boolean, witness: boolean): string {
+  private contactsCode(hulls: boolean, sensors: boolean, witness: boolean, rolling = this.rollingCylinders): string {
     // CCD rewrites the base text first: its anchors include the margin expression particleMarginWGSL replaces
     // (particleCcd's rewrite follows CCD's: its anchors are the speculative particle lines, which CCD leaves)
-    const base = this.contactsBase(hulls, sensors, witness);
+    const base = hulls && rolling
+      ? makeRollingContactsWGSL(sensors, witness, this.particles, this.capsuleShaders, this.speculativeShaders)
+      : this.contactsBase(hulls, sensors, witness);
     const ccd = this.ccdShaders ? ccdDynamicContactsWGSL(ccdContactsWGSL(base), this.ccdDynamic) : base;
     const code = particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd, this.particleCcdScope) : ccd, hulls && this.hullVertices), this.particleMargin, 2, this.particlePairMargin);
     // Last: its anchors are lines the other rewrites leave as they are
@@ -377,11 +380,11 @@ export class CollisionStage3D {
 
   /** Adopt only after any companion geometry kernels have also succeeded. During setup another
    * shape, CCD or particle speculation can supersede this module before a single dispatch. */
-  private stageContacts(hulls = this.hullShaders, sensors = this.sensorContacts): () => void {
-    const module = this.shader(this.contactsCode(hulls, sensors, false));
+  private stageContacts(hulls = this.hullShaders, sensors = this.sensorContacts, rolling = this.rollingCylinders): () => void {
+    const module = this.shader(this.contactsCode(hulls, sensors, false, rolling));
     if (this.pendingContacts) return () => { this.pendingContacts = module; };
     const pipes = this.contactPipelines(module);
-    const witness = this.witness ? this.makeNarrowphase(this.contactsCode(hulls, sensors, true)) : null;
+    const witness = this.witness ? this.makeNarrowphase(this.contactsCode(hulls, sensors, true, rolling)) : null;
     return () => this.installContacts(pipes, witness);
   }
 
@@ -723,10 +726,12 @@ export class CollisionStage3D {
   }
 
   /** Compile the hull narrowphase on the first hull (never over a caller's contacts module). */
-  useHullNarrowphase(nativeSensors: boolean): void {
-    if (this.hullShaders || this.customContacts) return;
-    const installContacts = this.stageContacts(true, nativeSensors);
+  useHullNarrowphase(nativeSensors: boolean, rolling = false): void {
+    if (rolling && this.customContacts) throw new Error('Rolling cylinders require built-in contact shaders');
+    if ((this.hullShaders && (!rolling || this.rollingCylinders)) || this.customContacts) return;
+    const installContacts = this.stageContacts(true, nativeSensors, rolling);
     installContacts();
+    this.rollingCylinders = rolling;
     this.hullShaders = true;
     this.sensorContacts = nativeSensors;
   }

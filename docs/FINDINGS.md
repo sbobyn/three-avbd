@@ -10,6 +10,43 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+<a id="rolling-cylinder-grip"></a>
+## 2026-12-31 — Powered wheels need both a round tread and a rolling lever arm (STE-4406)
+
+Source `d2f76649` through `dab19765`. Headless Dawn on M4 Max (Metal) and RTX 5080 Laptop
+(Vulkan). [Pickup tests](../tests-gpu/car.gpu.test.ts) and
+[contact, incline and free platform tests](../tests-gpu/round-hulls.gpu.test.ts).
+
+**Diagnosis on Metal.** Launch the same pickup on a fixed box for 3 s at full throttle, 240 Hz,
+eight iterations. A 16-sided cylinder reached 4.37 m/s with the treads spinning at 31.68 m/s.
+During the final 241 steps the four wheels touched on 951 of 964 wheel samples. Only 382 of
+3,471 contact points matched a feature from the preceding step. Spheres matched 960 of 964.
+The wheels were touching the road but repeatedly losing their friction history.
+
+| Contact experiment, same motor and friction | Speed after 3 s (m/s) |
+| --- | ---: |
+| Original prism | 4.37 |
+| Carry the deepest point on each half of the prism across facet changes | 4.88 |
+| Same, with lever arms evaluated at the start of the step | 7.26 |
+| Circular section, stable endpoint keys, current lever arms | 5.24 |
+| Circular section, stable endpoint keys, step-start lever arms | 18.47 |
+| Single centre point on the circular section, step-start lever arms | 18.46 |
+
+**Decision.** Keep two ends so the width can support the wheel and a tilted wheel can load one
+rim. Rebuild the contact arms each step and carry forces by signed box face and end. At the
+page's five iterations the front wheels still alternated between loaded and unloaded, and a
+steering input gave a heading x of only −0.03. With mass penalties enabled we now divide the
+initial tangential stiffness across the active ends. For each end the estimate is
+`1 / (N dt² (1/mWheel + r²/Iaxle + 1/mBox))`, omitting fixed bodies and respecting the penalty
+cap. Normal response and the Coulomb limit are unchanged. Heading x reached −0.36.
+
+**Checks on both adapters.** The final eight-iteration launch reached 18.48 m/s on rolling
+cylinders and 18.46 m/s on spheres. With zero road friction the pickup stayed put and the
+tires spun at 32.91 m/s. On a 5° slope a free cylinder reached 1.1877 m/s in 2 s against
+1.1898 m/s from rolling without slip. A spinning cylinder and a free platform exchanged
++7.802 and −7.793 N·s. The [opt-in path](API.md) applies to treads fully supported by a box
+face. Caps, edges and other shape pairs retain the faceted hull contacts.
+
 <a id="static-friction-floor"></a>
 ## 2026-12-31 — A resting load grips on the first push (STE-4407)
 

@@ -258,6 +258,7 @@ export function describeWorld(parts: DescribeParts, options: DescribeOptions): S
       hulls.push({
         vertices: Array.from(shape.vertices), faces: shape.faces.map((f) => ({ normal: vec(f.normal), d: f.d, verts: [...f.verts] })),
         edges: shape.edges.map((e) => [e[0], e[1], e[2], e[3]]), volume: shape.volume, moments: vec(shape.moments), size: vec(shape.size),
+        ...(shape.rollingCylinder ? { rollingCylinder: true as const } : {}),
         radius: shape.radius, center: offset ? vec(shape.center) : [0, 0, 0], rotation: offset ? quat(shape.rotation) : [0, 0, 0, 1],
       });
     }

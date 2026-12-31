@@ -224,7 +224,7 @@ export interface GpuContact {
   b: number;
   feature: number;
   stick: boolean;
-  /** SDF contact on a rolling analytic body (lever arms at the step-start rotation). */
+  /** Rolling SDF or cylinder tread contact (lever arms at the step-start rotation). */
   rolling?: boolean;
   rA: number[];
   rB: number[];
@@ -1291,7 +1291,7 @@ function packHull(shape: HullShape, at: number): Float32Array<ArrayBuffer> {
   const fs = vs + V;
   const is = fs + 2 * F;
   const es = is + I;
-  u.set([vs, V, fs, F, es, E, is, 0], 0);
+  u.set([vs, V, fs, F, es, E, is, shape.rollingCylinder ? 1 : 0], 0);
   for (let v = 0; v < V; v++) out.set(shape.vertices.subarray(v * 3, v * 3 + 3), (2 + v) * 4);
   let index = 0;
   shape.faces.forEach((f, k) => {
@@ -3201,7 +3201,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const slot = this.hullSlots.get(shape);
     // Fixed: refused before anything changes (the hull pipeline compiled, the allocator)
     if (!slot && this.fixed) this.fixedHullFit(this.geometry, hullSize(shape));
-    if (native) this.collision.useHullNarrowphase(this.nativeSensors);
+    if (native) this.collision.useHullNarrowphase(this.nativeSensors, shape.rollingCylinder);
     if (slot) {
       slot.refs++;
       return slot.offset;

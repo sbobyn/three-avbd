@@ -11,7 +11,7 @@
 import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, C_GEOMETRY_PAIRS, C_STAGED, CONTACT_PROJECTION_WGSL, contactBasis, floorContactPenalty, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CAPSULE_WGSL } from './wgsl-capsule.ts';
 import { CAPSULE_AND_HULL_WGSL } from './wgsl-capsule-hull.ts';
-import { HULL_WGSL } from './wgsl-hull.ts';
+import { HULL_WGSL, ROLLING_CYLINDER_WGSL } from './wgsl-hull.ts';
 
 /**
  * Per-body reference poses for contact reuse: a body that has moved or turned beyond the
@@ -688,7 +688,7 @@ fn collide(A: Box, B: Box, sat: ptr<function, Sat>) -> Found {
  * The contacts module; with `hulls`, it also binds the hull buffer (binding 9) and collides hull
  * shapes (./wgsl-hull.ts). Without, hull bodies are written as boxes (GpuSolver3D).
  */
-const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false, particles = false, capsules = false, speculative = false): string => /* wgsl */ `
+const makeContactsTemplate = (hulls: boolean, sensorProof: boolean, witness = false, particles = false, capsules = false, speculative = false, rolling = false): string => /* wgsl */ `
 ${PRELUDE_3D}${witness ? `
 const BOX_DEPTH_WITNESS_FEATURE = ${BOX_DEPTH_WITNESS_FEATURE}u;` : ''}${particles ? `
 const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;` : ''}
@@ -773,7 +773,9 @@ fn reuseContacts(a: u32, b: u32) -> bool {
   let count = pairCount(prev);
   let generated = prev.ids.w >> 4u;
   let moved = max(bitcast<u32>(bodies[a].inertialPos.w), bitcast<u32>(bodies[b].inertialPos.w));
-  if (count == 0u || generated < moved) { return false; }
+  if (count == 0u || generated < moved) { return false; }${rolling ? `
+  // Even a small turn changes the material points touching a rolling tread.
+  if (isTreadKey(prevContacts[prev.ids.z].key)) { return false; }` : ''}
 
   copyContacts(prev);
   return true;
@@ -839,7 +841,7 @@ fn reuseManifolds(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 ${hulls ? HULL_WGSL : 'fn isHull(i: u32) -> bool { return false; }'}
-${capsules ? (hulls ? CAPSULE_AND_HULL_WGSL : CAPSULE_WGSL) : ''}
+${capsules ? (hulls ? CAPSULE_AND_HULL_WGSL : CAPSULE_WGSL) : ''}${rolling ? ROLLING_CYLINDER_WGSL : ''}
 @compute @workgroup_size(64)
 fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
   let p = gid.x;
@@ -877,7 +879,12 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
         sat.n = -h.n;
         if (h.hit) { addFound(&found, h.onBox, h.onSphere, SPHERE_FEATURE); }
       }
-    } else {
+    }${rolling ? /* wgsl */ ` else if (
+      (bodies[b].angVel.w == 0.0 && rollingTread(a, A, B, true, &sat, &found)) ||
+      (bodies[a].angVel.w == 0.0 && rollingTread(b, B, A, false, &sat, &found))
+    ) {
+      // Tread contacts or separation. Caps and edges go through collidePoly.
+    }` : ''} else {
       found = collidePoly(polyOf(a), polyOf(b), &sat);
     }
   }` : ''} else if (sphereA || sphereB) {
@@ -923,8 +930,9 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
 
   let qA = bodies[a].rot;
   let qB = bodies[b].rot;
-  let basis = ${contactBasis('n')};
-  let anySphere = sphereA || sphereB${capsules ? ' || isCapsule(a) || isCapsule(b)' : ''};
+  let basis = ${contactBasis('n')};${rolling ? `
+  let onTread = isTreadKey(found.feature[0]);` : ''}
+  let anySphere = sphereA || sphereB${rolling ? ' || onTread' : ''}${capsules ? ' || isCapsule(a) || isCapsule(b)' : ''};
   // Last step's contacts of this pair (at most 8, consecutive)
   var prevFirst = 0u;
   var prevCount = 0u;
@@ -933,9 +941,15 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
     prevFirst = prevManifolds[pm].ids.z;
     prevCount = pairCount(prevManifolds[pm]);
   }
-  let matchNearest = (params.flags & FLAG_MATCH_NEAREST) != 0u;
+  let matchNearest = (params.flags & FLAG_MATCH_NEAREST) != 0u${rolling ? `
+      // Do not carry loads across a change of face or between SAT and the tread.
+      && !onTread && (prevCount == 0u || !isTreadKey(prevContacts[prevFirst].key))` : ''};
   let minSide = min(min(min(A.h.x, A.h.y), A.h.z), min(min(B.h.x, B.h.y), B.h.z)) * 2.0;
-  let penaltyMin = contactPenaltyMin(a, b);
+  let penaltyMin = contactPenaltyMin(a, b);${rolling ? /* wgsl */ `
+  var treadPenalty = 0.0;
+  if (onTread && manifolds[m].geo.w > 0.0) {
+    treadPenalty = rollingPenalty(select(b, a, isHull(a)), select(a, b, isHull(a)), count);
+  }` : ''}
 
   for (var i = 0u; i < count; i++) {
     var rA = qrotate(qconj(qA), found.xA[i] - A.c);
@@ -984,7 +998,8 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
     // Warm start the dual variables and penalty parameters (Eq. 19)
     lam = lam * params.alpha * params.gamma;
     pen = clamp(pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
-    ${floorContactPenalty('pen', 'penaltyMin')}
+    ${floorContactPenalty('pen', 'penaltyMin')}${rolling ? `
+    pen = max(pen, vec3f(0.0, treadPenalty, treadPenalty));` : ''}
 
     contacts[base + i] = Contact(rA, found.feature[i] | stick, rB, c0.x, pen, c0.y, lam, c0.z);
   }
@@ -995,6 +1010,10 @@ export const makeContactsWGSL = (hulls: boolean): string => makeContactsTemplate
 
 export const contactsWGSL = makeContactsWGSL(false);
 export const contactsHullWGSL = makeContactsWGSL(true);
+
+/** Hull variant with finite rolling treads (STE-4406). */
+export const makeRollingContactsWGSL = (sensors: boolean, witness: boolean, particles: boolean, capsules: boolean, speculative: boolean): string =>
+  makeContactsTemplate(true, sensors, witness, particles, capsules, speculative, true);
 
 /**
  * The contacts module with the opt-in deepest-box witness compiled in (GpuParams3D.deepestBoxWitness,
