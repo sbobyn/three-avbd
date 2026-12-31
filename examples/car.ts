@@ -221,6 +221,16 @@ async function main() {
     foot.cues.length = 0;
     render();
   });
+  if (import.meta.env.DEV && ['localhost', '127.0.0.1'].includes(location.hostname) && params.has('review')) {
+    Object.assign(window, { __review: () => ({
+      step: world.stepCount, speed: car.speed, wheel: car.corners[0].wheel.shape, camera: camera.position.toArray(),
+    }) });
+    const review = document.createElement('script');
+    review.type = 'module';
+    review.src = 'http://127.0.0.1:4100/review.js';
+    document.head.append(review);
+  }
+
   // For films and checks: step by hand
   Object.assign(window, { drive: { get car() { return car; }, get world() { return world; }, get fx() { return fx; }, get foot() { return foot; }, CarSound, levels, renderer, camera, stride, advance, place, eyes, swap, alight, build, read, render, eye, aim } });
 }
