@@ -641,6 +641,12 @@ ${capsules ? CAPSULE_BRANCH : ''}${boxes || hulls ? makePolyBranchWGSL(boxes, hu
 
 export const geometryContactsWGSL = makeGeometryContactsWGSL(false);
 
+// Compute both the displacement and its projection before merging the fresh and reused anchor
+// paths, as narrowphase and copyContacts do. On Metal, projecting after the merge changed the
+// tangential error on a reused contact by 28 nm, enough to change a later reuse decision.
+const PROJECT_ANCHORS = /* wgsl */ `d = (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB);
+      c0 = stagedC0(a, b, basis, d);`;
+
 /**
  * emitStaged, on the contacts layout (bindings as the contacts module's, the staging buffer at binding 2 in
  * place of the pairs, read-only). The text of the contacts module is not touched: this is its own module. With
@@ -727,6 +733,11 @@ fn previousChildManifold(a: u32, b: u32, mask: u32, children: u32, n: vec3f, mes
     h = (h + 1u) & params.hashMask;
   }
   return found;
+}
+
+// The particle-margin variant needs the body indices here.
+fn stagedC0(a: u32, b: u32, basis: mat3x3f, d: vec3f) -> vec3f {
+  return vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));
 }
 ` : ''}
 fn stagedAnchor(point: vec3u, p: vec3f, q: vec4f, space: u32) -> vec3f {
@@ -817,6 +828,8 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     var pen = vec3f(0.0);
     var lam = vec3f(0.0);
     var stick = 0u;
+    var d: vec3f;
+    var c0: vec3f;
     if (reuse >= 0) {
       // As copyContacts: the point, its key and its warm start as they were; C(x-) below at the current poses
       let k = prevContacts[prevManifolds[reuse].ids.z + i];
@@ -826,6 +839,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
       rB = k.rB;
       pen = k.pen;
       lam = k.lam;
+      ${PROJECT_ANCHORS}
     } else {
     let pa = staging[at + 2u + 2u * i];
     let pb = staging[at + 3u + 2u * i];
@@ -870,9 +884,10 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
         rB = prev.rB;
       }
     }${compounds ? `
-    }` : ''}
+      ${PROJECT_ANCHORS}
+    }` : `
     let d = (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB);
-    var c0 = vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));
+    var c0 = vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));`}
     // A speculative particle's gap: the whole of it, not 1 - alpha of it (as the narrowphase)
     if (speculative && dot(basis[0], d) > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }
     lam = lam * params.alpha * params.gamma;

@@ -158,9 +158,9 @@ test('pair variant: particleMarginFraction alone matches its pinned shader text;
   const h = createHash('sha256');
   // (With the capsule code the module had before capsules met hulls, STE-4440)
   for (const [code, n] of sites) for (const f of [0.1, 0.5]) h.update(beforeLocalEdges(beforeCapsuleHull(particleMarginWGSL(code, f, n))));
-  // STE-4444, 2026-12-30. Compound emitStaged with guarded reuse and local anchors.
-  // Previous at 7923f257 in test order: 123bfc11.
-  assert.equal(h.digest('hex').slice(0, 16), 'd236ef644f5160ab');
+  // STE-4444, 2026-12-31. Compound emitStaged projects reused anchors in their own branch.
+  // Before that split (eb97b219, guarded reuse and local anchors): d236ef644f5160ab. At 7923f257: 123bfc11.
+  assert.equal(h.digest('hex').slice(0, 16), 'e6264670cbb298fa');
   for (const [code, n] of sites) {
     assert.equal(particleMarginWGSL(code, undefined, n, undefined), code);
     const pair = particleMarginWGSL(code, undefined, n, 0.1);

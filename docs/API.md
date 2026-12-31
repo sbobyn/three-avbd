@@ -6035,6 +6035,9 @@ flowchart LR
   `emitStaged` matches the exact clip first, then applies the configured nearest-point fallback. Folded mesh
   triangles still need a distance check. `readContactList` removes the extra clip bits. Record sizes stay the same.
   Fresh child pairs form the tangent frame from the same normal orientation as the native narrowphase.
+  As of 2026-12-31, `emitStaged` projects the anchor displacement onto that frame inside the fresh or
+  reused branch, as the native `narrowphase` and `copyContacts` do. Both branches use `stagedC0`, so
+  the particle margin has one application site.
 - **Triangle anchors** (STE-4444, 2026-12-30, `wgsl-geometry-poly.ts`, `wgsl-geometry.ts`). Boxes and hulls
   stage both points directly in their respective body frames, with 1 in point B's spare w component. The child
   variant subtracts the mesh origin from the parent position before adding the rotated part offset. It
