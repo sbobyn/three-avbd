@@ -2018,7 +2018,9 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   Read the resolved value with `world.contactMargin`. It is the solver's existing
   `params.contactMargin` uniform, saved and restored with the other solver settings.
   `World.load` takes it as an option. The scene spec does not store solver settings.
-  SDF contacts have their own penetration setting.
+  SDF contacts have their own penetration setting. The [marble block](../examples/marble-collapse-scene.ts)
+  uses 1 mm with a 60 Hz step for ten layers and 120 Hz for deeper stacks. See the
+  [measured limits](FINDINGS.md#when-the-stack-gets-deeper).
 
   Allow for a solver residual. One box on a floor rested 1.9 mm deep with a 1 mm margin and
   10.4 mm deep with the default (M4 Max). In a [15-course wall](../tests-gpu/contact-margin.gpu.test.ts)

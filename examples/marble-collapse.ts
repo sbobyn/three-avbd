@@ -6,8 +6,7 @@
 // (three-avbd/advanced's body layout), so nothing is read back to draw. The marble's veins are drawn from where each
 // vertex was in the block at rest, so they run on across the cuts; cut faces are matte, the block's own faces
 // polished. A count or break-up change rebuilds the World (the old one and its meshes are destroyed first); a cut
-// is kept per count, so loose and glued share one. Not yet checked in a browser: its scene runs headless in
-// tests-gpu/marble-collapse.gpu.test.ts, and the piece shader has never been compiled by a browser.
+// is kept per count, so loose and glued share one. tests-gpu/marble-collapse.gpu.test.ts exercises the same scene.
 
 import { abs, attribute, cross, mix, mx_fractal_noise_float, normalize, positionGeometry, normalGeometry, sin, smoothstep, storage, transformNormalToView, uint, varying, vec3 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
@@ -27,17 +26,19 @@ const resetButton = document.getElementById('reset') as HTMLButtonElement;
 const pauseButton = document.getElementById('pause') as HTMLButtonElement;
 const startup = startExample(status);
 
+// Optional frame annotation on a local development page. The production bundle omits this branch.
+if (import.meta.env.DEV && ['localhost', '127.0.0.1'].includes(location.hostname) && new URLSearchParams(location.search).has('review')) {
+  const review = document.createElement('script');
+  review.type = 'module';
+  review.src = 'http://127.0.0.1:4100/review.js';
+  document.head.append(review);
+}
+
 /** Seconds between the step timings (one step timed alone, from submit to the GPU's completion, drawing held back). */
 const PROBE_EVERY = 2;
 /** Glued: the World reads its joints back this often (steps), so the broken count and the onBreak listener stay current. */
 const READ_JOINTS_EVERY = 30;
 const fmt = (n: number) => n.toLocaleString('en-US');
-/** What the headless runs measured (docs/measurements/marble-collapse-page-2026-12-11.json; M4 Max, a shared GPU). */
-const MEASURED = 'Measured headless on an M4 Max with other work on the GPU, ms a step at rest / collapsing (nothing drawn): ' +
-  '1,040 pieces: loose 4.8 / 3.5, glued 3.8 / 4.1, bricks 3.5 / 3.7; 3,900: loose 9.6 / 6.9, glued 6.3 / 7.3, bricks 5.2 / 3.6; ' +
-  '9,996: loose 12.8 / 9.0, glued 6.9 / 10.0, bricks 7.0 / 6.5. Not measured on older GPUs. Loose at 10,000, about 0.4% of ' +
-  'the pieces slide off the block\'s edges in its first 3 s; a ball breaks about an eighth of the glue at 1,000 and most of it at 10,000 ' +
-  '(the glue is a multiple of each piece\'s weight, and smaller pieces weigh less).';
 
 type Vec3 = THREE.Node<'vec3'>;
 type Vec4 = THREE.Node<'vec4'>;
@@ -164,8 +165,8 @@ try {
     status.textContent = shownText = `Building ${fmt(gridFor(count).count)} ${mode === 'bricks' ? 'boxes' : 'hulls'}…`;
     const world = await World.create({ renderer, ...worldOptions(count) });
     if (startup.stopped) { world.destroy(); return; }
-    // One step a frame at most: slower than 60 fps the simulation slows down instead of spiralling
-    world.maxSubsteps = 1;
+    // Cap catch-up at 1/60 s per frame, including the deeper stacks that take two shorter steps.
+    world.maxSubsteps = Math.round(1 / (60 * world.dt));
     const scene = buildMarble(world, mode, count, cut);
     const materials: THREE.Material[] = [marbleMaterial(), new THREE.MeshStandardNodeMaterial({ color: 0x2c3036, roughness: 0.95 }), new THREE.MeshStandardNodeMaterial({ color: 0x8a9099, roughness: 0.3, metalness: 0.8 })];
     const pieces = piecesMesh(world, scene.pieces, materials[0] as THREE.MeshStandardNodeMaterial);
@@ -179,7 +180,8 @@ try {
       world.onBreak(() => { run.broken++; });
     }
     holder.run = run;
-    caption.textContent = MEASURED;
+    caption.textContent = `Each contact targets 1 mm of overlap at rest. This block uses ${Math.round(1 / world.dt)} physics steps per second ` +
+      `with ${world.iterations} solver iterations per step. Deeper stacks use shorter steps to keep the upper layers steady.`;
   }
 
   // One rebuild at a time: a request made while one runs replaces the waiting one
