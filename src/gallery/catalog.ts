@@ -145,6 +145,12 @@ export const ENTRIES: Entry[] = [
     limits: 'The time step follows the size: 1/1200 s for blocks of 1 cm, played ten times slower than life.',
   },
   {
+    id: 'sweets', libraryExample: true, title: 'A jar of sweets', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A glass jar of 255 jelly beans and cut-sugar gems, tipped out onto a tray at true size and speed. The beans are capsules, the gems and the glass are convex hulls. Slide to tip the jar, click a sweet to flick it.',
+    href: './sweets.html', source: 'examples/sweets.ts', thumbKind: 'capture',
+    limits: 'The jar is 16 hulls moved together. A few sweets roll over the rim of the tray.',
+  },
+  {
     id: 'joints-2d', title: 'Ropes, nets and motors in 2D', group: 'joints', kind: 'playable', engines: ['avbd'], requires: 'webgpu-or-cpu', dimension: '2D',
     description: 'Shake a Net, drive the Motor, or break a jointed block apart in Fracture. Drag any body to pull it.',
     href: '../2d.html?scene=Rope', source: 'src/avbd2d/ref/scenes.ts', thumbKind: 'capture',

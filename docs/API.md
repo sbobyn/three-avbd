@@ -5484,7 +5484,8 @@ flowchart LR
   changes.
 - **Continuous collision** treats the pair as it does a capsule and a box.
 - **Checked** (`tests-gpu/capsule-hull.gpu.test.ts`, M4 Max): 2,000 random poses against exact geometry in f64, 1,400 poses against the box,
-  rest and rolling, compounds, and a heap; `tests-gpu/units.gpu.test.ts` for scale.
+  rest and rolling, compounds, a heap, and fast bodies with `ccd`; `tests-gpu/units.gpu.test.ts` for scale.
+  Numbers and costs: [FINDINGS](FINDINGS.md) 2026-12-30. On screen: [examples/sweets.html](../examples/sweets.html).
 
 ### Static meshes (WC-4, 2026-12-03, STE-3343)
 
