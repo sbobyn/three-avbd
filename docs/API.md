@@ -175,7 +175,7 @@ flowchart TD
   GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5; box/hull-triangle variants, WC-6), staging buffer"]
   Poly["wgsl-geometry-poly.ts: shape-box filter, box/hull SAT and slots (WC-6)"] --> GeoContacts
   Walk --> GeoContacts
-  GeoContacts --> Emit["emitStaged on the contacts layout: manifolds, warm start"]
+  GeoContacts -->|"point pairs in world or body space (STE-4444, 2026-12-30)"| Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit --> Guard
   Walk --> MeshRays["Raycast geometry variant (WC-4)"]
   World -- "addHeightfield (WC-8)" --> HfPrep["prepareHeightfield: u16/f32 heights, holes"]
@@ -6029,6 +6029,11 @@ flowchart LR
   bit 28 set, bit 27 marks indices 32–63 and bit 17 distinguishes 48–63. Vertex contacts never set bit 28.
   `emitStaged` matches the exact clip first, then applies the configured nearest-point fallback. Folded mesh
   triangles still need a distance check. `readContactList` removes the extra clip bits. Record sizes stay the same.
+  Fresh child pairs form the tangent frame from the same normal orientation as the native narrowphase.
+- **Triangle anchors** (STE-4444, 2026-12-30, `wgsl-geometry-poly.ts`, `wgsl-geometry.ts`). Boxes and hulls
+  stage both points directly in their respective body frames, with 1 in point B's spare w component. The child
+  variant applies the part's pose within its parent. `emitStaged` accepts these lever arms directly. A zero
+  still selects the world-space conversion for all other producers. No extra bindings or storage.
 - **Variants.** The hull part code compiles from the first compound with a hull part (`useCompoundHulls`, sticky;
   recorded before the compound variant compiles, so a first compound with a hull part compiles once). Without it,
   every geometryContacts variant, compound or not, and every emitStaged variant is the text it was. The compound

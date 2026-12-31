@@ -101,7 +101,11 @@ fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
   let cm = bodies[m].pos.xyz;
   let qo = ${child ? 'C.q' : 'bodies[o].rot'};
   let co = ${child ? 'C.b.c' : 'bodies[o].pos.xyz'};
-  // Mesh-local to the shape's frame: x = qrotate(qs, x_mesh) + ts
+${child ? `  // A part's point in its parent frame, without adding and subtracting the world's translation.
+  let part = u32(SHAPE_GEOMETRY - bodies[o].angVel.w + 0.5) + 1u + 3u * C.child;
+  let partPosition = bitcast<vec3f>(geometry[part].xyz);
+  let partRotation = bitcast<vec4f>(geometry[part + 1u]);
+` : ''}  // Mesh-local to the shape's frame: x = qrotate(qs, x_mesh) + ts
   let qs = qmul(qconj(qo), qm);
   let ts = qrotate(qconj(qo), cm - co);
   // The walk's box: the shape's own box turned into the mesh's frame
@@ -189,11 +193,12 @@ fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
     for (var c = 0u; c < count; c++) {
       let j = pick[c];
       let q = S.q[j];
-      // The two points differ along the slot's normal only: the shape's point, and the triangle's side
-      let onShape = co + qrotate(qo, q);
-      let onMesh = co + qrotate(qo, q - nl * dot(q - S.w[j], nl));
+      // Both points are known in local coordinates. A round trip via world space would lose the
+      // low bits of the lever arm, especially on a small, tumbling body far from the origin.
+      let onShape = ${child ? 'partPosition + qrotate(partRotation, q)' : 'q'};
+      let onMesh = centre + qrotate(toMesh, q - nl * dot(q - S.w[j], nl));
       staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), ${child ? 'compoundMeshKey(S.key[j], C.child)' : 'S.key[j]'});
-      staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), 0u);
+      staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), 1u);
     }
   }
 }

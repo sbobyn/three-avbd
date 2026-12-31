@@ -10,7 +10,7 @@
 //                     has them, WC-5; dynamic boxes and hulls in theirs, WC-6, ./wgsl-geometry-poly.ts),
 //                     one-sided triangles,
 //                     active edges, up to GEOMETRY_SLOTS manifolds a pair by normal, written to the staging
-//                     buffer as world-space points;
+//                     buffer as pairs of points;
 //   stagedArgs        (args layout, 1 thread): the staged manifolds' dispatch;
 //   emitStaged        (the contacts layout, the staging buffer bound where the pairs are): manifold and
 //                     contact reservation, warm start from the previous manifold of the pair whose normal is
@@ -20,7 +20,8 @@
 // geometry args), emit = the contacts layout (8, 9 with native hulls). None is added to an existing layout.
 //
 // Staged manifold, STAGED_VEC4S vec4 (u32, floats bitcast): a, b (a > b), count, flags (bit 0: speculative);
-// normal B to A xyz, friction; then per point: point on A (world) xyz, key; point on B (world) xyz, 0.
+// normal B to A xyz, friction; then per point: point on A xyz, key; point on B xyz, space. Space 0 means
+// world coordinates. Space 1 means each point is in its body's frame (boxes and hulls against triangles).
 // Keys: (triangle << 5) | feature | SDF_ROLLING_BIT (sphere and particle contacts roll, as capsules' do),
 // feature 1 face, 2 + k edge k (corner k to k + 1), 5 + k vertex k, | 8 for the second point of a capsule's
 // two-point contact (GEOMETRY_SECOND_END). Bits 0-25 hold it (2^21 triangles).
@@ -725,6 +726,12 @@ fn previousChildManifold(a: u32, b: u32, mask: u32, children: u32, n: vec3f, mes
   return found;
 }
 ` : ''}
+fn stagedAnchor(point: vec3u, p: vec3f, q: vec4f, space: u32) -> vec3f {
+  let x = bitcast<vec3f>(point);
+  if (space == 1u) { return x; }
+  return qrotate(qconj(q), x - p);
+}
+
 @compute @workgroup_size(64)
 fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let s = gid.x;
@@ -771,7 +778,13 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let qA = bodies[a].rot;
   let pB = bodies[b].pos.xyz;
   let qB = bodies[b].rot;
-  let basis = ${contactBasis('n')};
+  ${compounds ? `var basis = ${contactBasis('n')};
+  if (childPair && reuse < 0) {
+    // The native narrowphase starts from sat.n, opposite the stored normal. Use the same
+    // orientation for the cross product. Reversing n also reverses t1 and leaves t2 unchanged.
+    let frame = ${contactBasis('-n')};
+    basis = mat3x3f(n, -frame[1], frame[2]);
+  }` : `let basis = ${contactBasis('n')};`}
   var prevFirst = 0u;
   var prevCount = 0u;
   ${compounds ? /* wgsl */ `var pm = -1;
@@ -814,12 +827,12 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     let pa = staging[at + 2u + 2u * i];
     let pb = staging[at + 3u + 2u * i];
     key = pa.w;
-    rA = qrotate(qconj(qA), bitcast<vec3f>(pa.xyz) - pA);
-    rB = qrotate(qconj(qB), bitcast<vec3f>(pb.xyz) - pB);` : /* wgsl */ `let pa = staging[at + 2u + 2u * i];
+    rA = stagedAnchor(pa.xyz, pA, qA, pb.w);
+    rB = stagedAnchor(pb.xyz, pB, qB, pb.w);` : /* wgsl */ `let pa = staging[at + 2u + 2u * i];
     let pb = staging[at + 3u + 2u * i];
     let key = pa.w;
-    var rA = qrotate(qconj(qA), bitcast<vec3f>(pa.xyz) - pA);
-    var rB = qrotate(qconj(qB), bitcast<vec3f>(pb.xyz) - pB);
+    var rA = stagedAnchor(pa.xyz, pA, qA, pb.w);
+    var rB = stagedAnchor(pb.xyz, pB, qB, pb.w);
     var pen = vec3f(0.0);
     var lam = vec3f(0.0);
     var stick = 0u;`}
