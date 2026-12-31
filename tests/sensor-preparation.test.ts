@@ -1,6 +1,6 @@
 // Recording fakes prove encoding/ownership, never physical nonresponse.
 import assert from 'node:assert/strict';
-import { beforeLocalEdges } from './helpers/hull-edge-text.ts';
+import { beforeContactFixes } from './helpers/contact-text.ts';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
@@ -212,7 +212,7 @@ test('baseline source hashes from frozen 6bf85224; private variants guard before
     [contactsWGSL,'5fc12264dd42870a6a55dec9201a4966c7f0824c1048c7b01a585ca87e3ac68f'],
     [contactsHullWGSL,'e5e7bc50e5e2a4012337ab9789d3b4226d8e85da5ea9edf2599f1ab6c76432f9'],
     [PRELUDE_3D,'aef9b1be1644d594c6b7adac9a54dd947d54c79b9302731daabb1a27ce45cbcd']];
-  for(const [code,hash] of fixtures) assert.equal(createHash('sha256').update(beforeLocalEdges(code)).digest('hex'),hash);
+  for(const [code,hash] of fixtures) assert.equal(createHash('sha256').update(beforeContactFixes(code)).digest('hex'),hash);
   for(const fn of ['accumulate','dualManifold']) {
     const code=sensorProofSolveWGSL.slice(sensorProofSolveWGSL.indexOf('fn '+fn+'('));
     assert.ok(code.indexOf('contacts[mf.ids.z].key & 0x04000000u')<code.indexOf('= pairBody('));

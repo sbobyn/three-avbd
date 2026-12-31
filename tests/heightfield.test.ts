@@ -10,6 +10,7 @@
 //     the warnings and capabilities.heightfields.
 // GPU behaviour is in tests-gpu/heightfield.gpu.test.ts.
 
+import { beforeProjection } from './helpers/contact-text.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
@@ -32,7 +33,7 @@ g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 g.GPUMapMode ??= { READ: 1, WRITE: 2 };
 
 const LIMITS = { maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 30, maxComputeWorkgroupsPerDimension: 65535, minUniformBufferOffsetAlignment: 256, maxUniformBufferBindingSize: 65536 };
-const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
+const sha = (text: string): string => createHash('sha256').update(beforeProjection(text)).digest('hex');
 
 /** Logs every buffer, write (with its bytes), module, layout, pipeline, bind group, clear and dispatch (as tests/mesh-variant.test.ts). */
 function fakeDevice(storage = 8) {

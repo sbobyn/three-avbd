@@ -91,9 +91,9 @@ export const HULL_EXACT_CLIP = 16;
 /**
  * Hull vertex contacts (wgsl-hull-vertices.ts, the compound variant with `hullVertexContacts`, 2026-12-04): the hull
  * narrowphase keys a vertex contact as a face contact whose clipped point's index is HULL_VERTEX_INDEX + the vertex
- * (below MAX_HULL_VERTICES = 32). Such a feature is kept exactly, flagged COMPOUND_HULL_VERTEX_BIT (bit 27, clear in
- * every other key the compound variant makes): kind (0 or 1) at bit 17, reference face at 11-16, incident face at
- * 5-10, the vertex at 0-4.
+ * (below MAX_HULL_VERTICES = 32). The feature returned by readContactList keeps this vertex exactly.
+ * Only vertex features there carry COMPOUND_HULL_VERTEX_BIT (bit 27). The kind (0 or 1) is at bit 17,
+ * reference face at 11-16, incident face at 5-10 and the vertex at 0-4.
  */
 export const HULL_VERTEX_INDEX = 128;
 export const COMPOUND_HULL_VERTEX_BIT = 1 << 27;

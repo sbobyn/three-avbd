@@ -10,6 +10,22 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-31 — Cross-checking the contact fixes (STE-4444)
+
+An intermediate build (`eb97b219`) passed the default mesh scene on the RTX 5080 Laptop GPU. With contact
+reuse and nearest matching off, step 90 had 14 native and 16 compound contacts. The first force
+difference came at step 33, pair 2–1, with identical poses, normals and anchors. The normal
+component of the initial error differed by 7.45 nm. On the heightfield, the mesh-side anchor differed by
+14.9 nm at step 27 with either setting. Both traces use zero-based steps.
+
+On Metal, computing the triangle's point with a composed shape-to-mesh rotation (`e62d693e`) changed
+the [2,000-body pour](../tests-gpu/release-sliding-anchors-geometry.gpu.test.ts). The deepest part
+finished 24.95 mm below the surface with sliding anchors released and 16.58 mm below it by default.
+Rotating around the shape first, adding the offset from the mesh origin and then applying the inverse
+mesh rotation (`327a6100`) gave 20.96 and 20.83 mm respectively. Neither run lost a body. Both held all 18 steps
+that overflowed contact storage. The [translation test](../tests-gpu/triangle-anchors.gpu.test.ts)
+checks both reconstructed points against the box and plane as well as their invariance at 4,096 m.
+
 ## 2026-12-31 — The same contact in a native hull and a compound (STE-4444, STE-4441)
 
 On the M4 Max (Dawn Metal), `eb97b219` passed the existing tests but the two hulls on the box floor
@@ -34,6 +50,12 @@ serial and parallel paths. A capsule near a 256 m hull's corner exposed an over-
 (12 contact points instead of 13 in the reproducer). The mask now accounts for the hull's face tolerance.
 The test also includes almost parallel edges at a 2,049 m offset. Both paths form edge directions in
 local space before rotating them, avoiding subtraction of vertices rounded at world scale.
+
+On Windows (`eb97b219`, RTX 5080 Laptop GPU, Dawn Vulkan), 81 alternating GPU timestamp samples per
+jar gave median collision times of 0.328 ms for the 16 bodies and 0.524 ms for one compound. Full
+steps took 1.114 and 1.311 ms respectively. The compound had 255 geometry pairs, 139 staged manifolds
+and no truncation. Neither fill had overflow or held steps.
+This was a shared machine without an exclusive timing reservation.
 
 ## 2026-12-30 — One 16-part jar for 255 sweets (STE-4441)
 

@@ -309,8 +309,8 @@ export function ccdContactsWGSL(code: string): string {
   // copyContacts: an open contact of a sweeping body holds the whole gap
   s = rewrite(
     s,
-    '    k.c0x = dot(basis[0], d) + params.contactMargin;\n',
-    '    k.c0x = dot(basis[0], d) + params.contactMargin;\n    // CCD (WC-12): surfaces apart, the whole gap\n    if (max(ccdPad(a, b), ccdPad(b, a)) > 0.0 && dot(basis[0], d) > 0.0) { k.c0x = k.c0x / (1.0 - params.alpha); }\n',
+    '    k.c0x = gap.x + params.contactMargin;\n',
+    '    k.c0x = gap.x + params.contactMargin;\n    // CCD (WC-12): surfaces apart, the whole gap\n    if (max(ccdPad(a, b), ccdPad(b, a)) > 0.0 && gap.x > 0.0) { k.c0x = k.c0x / (1.0 - params.alpha); }\n',
     'copyContacts\' C(x-)',
     m,
   );
@@ -354,7 +354,7 @@ export function ccdContactsWGSL(code: string): string {
   s = rewrite(
     s,
     'Contact(rA, found.feature[i] | stick, rB,',
-    `Contact(rA, found.feature[i] | stick | select(0u, ${IMPACT} | select(0u, SDF_ROLLING_BIT, found.feature[i] == SPHERE_FEATURE), ccd > 0.0 && dot(basis[0], d) <= 0.0), rB,`,
+    `Contact(rA, found.feature[i] | stick | select(0u, ${IMPACT} | select(0u, SDF_ROLLING_BIT, found.feature[i] == SPHERE_FEATURE), ccd > 0.0 && gap.x <= 0.0), rB,`,
     'the contact\'s key',
     m,
   );
@@ -365,15 +365,15 @@ export function ccdContactsWGSL(code: string): string {
       `    k.lam = select(k.lam, vec3f(0.0), (k.key & ${IMPACT}) != 0u) * params.alpha * params.gamma;\n` +
       `    let sphereKey = (k.key & ~(STICK_BIT | SDF_ROLLING_BIT | ${IMPACT})) == SPHERE_FEATURE;\n` +
       `    let rolling = select(0u, SDF_ROLLING_BIT, sphereKey);\n` +
-      `    k.key = (k.key & ~(${IMPACT} | rolling)) | select(0u, ${IMPACT} | rolling, max(ccdPad(a, b), ccdPad(b, a)) > 0.0 && dot(basis[0], d) <= 0.0);\n`,
+      `    k.key = (k.key & ~(${IMPACT} | rolling)) | select(0u, ${IMPACT} | rolling, max(ccdPad(a, b), ccdPad(b, a)) > 0.0 && gap.x <= 0.0);\n`,
     'copyContacts\' warm start',
     m,
   );
   s = rewrite(
     s,
-    /    (let|var) c0 = vec3f\(dot\(basis\[0\], d\) \+ params\.contactMargin, dot\(basis\[1\], d\), dot\(basis\[2\], d\)\);/,
-    '    var c0 = vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));\n' +
-      '    // CCD (WC-12): surfaces apart, the whole gap, not 1 − α of it\n    if (ccd > 0.0 && dot(basis[0], d) > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }',
+    /    (let|var) c0 = vec3f\(gap\.x \+ params\.contactMargin, gap\.yz\);/,
+    '    var c0 = vec3f(gap.x + params.contactMargin, gap.yz);\n' +
+      '    // CCD (WC-12): surfaces apart, the whole gap, not 1 − α of it\n    if (ccd > 0.0 && gap.x > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }',
     'the narrowphase\'s C(x-)',
     m,
   );
@@ -789,7 +789,7 @@ export function ccdEmitStagedWGSL(code: string): string {
   s = rewrite(
     s,
     'Contact(rA, key | stick, rB,',
-    `Contact(rA, key | stick | select(0u, ${IMPACT}, speculative && dot(basis[0], d) <= 0.0 && ((key & SDF_ROLLING_BIT) == 0u || bodies[other].angVel.w == SHAPE_SPHERE)), rB,`,
+    `Contact(rA, key | stick | select(0u, ${IMPACT}, speculative && gap.x <= 0.0 && ((key & SDF_ROLLING_BIT) == 0u || bodies[other].angVel.w == SHAPE_SPHERE)), rB,`,
     'the contact\'s key',
     m,
   );

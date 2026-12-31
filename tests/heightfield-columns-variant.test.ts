@@ -11,7 +11,7 @@
 // GPU behaviour: tests-gpu/heightfield-columns.gpu.test.ts.
 
 import assert from 'node:assert/strict';
-import { beforeLocalEdges } from './helpers/hull-edge-text.ts';
+import { beforeContactFixes } from './helpers/contact-text.ts';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
@@ -22,7 +22,7 @@ import { heightfieldColumnsWGSL } from '../src/avbd3d/gpu/wgsl-heightfield-colum
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
-const sha = (text: string): string => createHash('sha256').update(beforeLocalEdges(text)).digest('hex');
+const sha = (text: string): string => createHash('sha256').update(beforeContactFixes(text)).digest('hex');
 const count = (code: string, s: string) => code.split(s).length - 1;
 const RAISE = 'if (walk.hf.on) { walk = meshBoxWalk(h, walk.lo, vec3f(walk.hi.x, max(walk.hi.y, walk.hf.g.hi.y), walk.hi.z)); }';
 const routines = (code: string, re: RegExp) => (code.match(re) ?? []).length;

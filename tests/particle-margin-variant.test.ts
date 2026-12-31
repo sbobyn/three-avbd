@@ -13,7 +13,7 @@
 // GPU behaviour is in tests-gpu/particle-margin.gpu.test.ts.
 
 import assert from 'node:assert/strict';
-import { beforeLocalEdges } from './helpers/hull-edge-text.ts';
+import { beforeContactFixes } from './helpers/contact-text.ts';
 import { test } from 'node:test';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
@@ -157,10 +157,10 @@ test('pair variant: particleMarginFraction alone matches its pinned shader text;
   const sites: [string, number][] = [[makeParticleContactsWGSL(false, false, false, false), 2], [makeCapsuleContactsWGSL(true, true, true, true, true), 2], [makeEmitStagedWGSL(true), 1]];
   const h = createHash('sha256');
   // (With the capsule code the module had before capsules met hulls, STE-4440)
-  for (const [code, n] of sites) for (const f of [0.1, 0.5]) h.update(beforeLocalEdges(beforeCapsuleHull(particleMarginWGSL(code, f, n))));
-  // STE-4444, 2026-12-31. Compound emitStaged projects reused anchors in their own branch.
+  for (const [code, n] of sites) for (const f of [0.1, 0.5]) h.update(beforeContactFixes(beforeCapsuleHull(particleMarginWGSL(code, f, n))));
+  // STE-4444, 2026-12-31. Compound emitStaged shares its projection with native contacts. At 327a6100: e6264670cbb298fa.
   // Before that split (eb97b219, guarded reuse and local anchors): d236ef644f5160ab. At 7923f257: 123bfc11.
-  assert.equal(h.digest('hex').slice(0, 16), 'e6264670cbb298fa');
+  assert.equal(h.digest('hex').slice(0, 16), 'bf3d574abc9eceaf');
   for (const [code, n] of sites) {
     assert.equal(particleMarginWGSL(code, undefined, n, undefined), code);
     const pair = particleMarginWGSL(code, undefined, n, 0.1);

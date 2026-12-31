@@ -6,7 +6,7 @@
 //     hull and native-sensor modules, at 8 and 9 storage buffers; a failure leaves the stage as it was.
 
 import assert from 'node:assert/strict';
-import { beforeLocalEdges } from './helpers/hull-edge-text.ts';
+import { beforeContactFixes } from './helpers/contact-text.ts';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { hullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
@@ -80,7 +80,7 @@ const tetra = () => {
   assert.ok(shape);
   return shape;
 };
-const sha = (code: string): string => createHash('sha256').update(beforeLocalEdges(code)).digest('hex');
+const sha = (code: string): string => createHash('sha256').update(beforeContactFixes(code)).digest('hex');
 const narrowphase = (gpu: GpuSolver3D): Any => (gpu as Any).collision.pipes.narrowphase;
 const storageBuffers = (layout: Any): number => layout.entries.filter((e: Any) => e.buffer.type !== 'uniform').length;
 const base = { spatialSort: false, bodyCapacity: 8 } as const;

@@ -1,11 +1,12 @@
 // The geometry contact path (docs/WORLD_COLLIDERS_DESIGN.md §4.3, STE-3343 WC-4): pairs with a geometry body
-// (a static mesh so far) never reach the contacts module. The routing broadphase variant (wgsl-collision.ts
+// (static mesh, heightfield or compound) never reach the contacts module. The broadphase (wgsl-collision.ts
 // makeBroadphaseWGSL, `geometry`) puts them at the top of the pair buffer, from pairCapacity - 1 down, counted
 // in C_GEOMETRY_PAIRS; then, compiled and dispatched only in a solver that has had a geometry body:
 //
 //   geometryPairArgs  (args layout below, 1 thread): the geometry pairs' dispatch, and C_PAIRS clamped so the
 //                     ordinary narrowphase never reads a geometry slot (the two regions met: pairs overflow);
-//   geometryContacts  (geometry layout, one thread a geometry pair): the BVH walk (wgsl-mesh.ts), sphere and
+//   geometryContacts  (geometry layout, one invocation per pair or GEOMETRY_SLOTS in the wide variant):
+//                     compound child tests (wgsl-compound.ts) or the BVH walk (wgsl-mesh.ts), sphere and
 //                     particle against each candidate triangle (capsules in the variant compiled once the solver
 //                     has them, WC-5; dynamic boxes and hulls in theirs, WC-6, ./wgsl-geometry-poly.ts),
 //                     one-sided triangles,
@@ -34,7 +35,7 @@ import { WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { TRI_ACTIVE_EDGE_0, TRI_ACTIVE_VERTEX_0, TRI_DOUBLE_SIDED } from '../../queries/mesh-cook.ts';
 import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
-import { C_GEOMETRY_PAIRS, C_STAGED, contactBasis, floorContactPenalty, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { C_GEOMETRY_PAIRS, C_STAGED, CONTACT_PROJECTION_WGSL, contactBasis, floorContactPenalty, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL, polyContactsText } from './wgsl-geometry-poly.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
@@ -644,8 +645,8 @@ export const geometryContactsWGSL = makeGeometryContactsWGSL(false);
 // Compute both the displacement and its projection before merging the fresh and reused anchor
 // paths, as narrowphase and copyContacts do. On Metal, projecting after the merge changed the
 // tangential error on a reused contact by 28 nm, enough to change a later reuse decision.
-const PROJECT_ANCHORS = /* wgsl */ `d = (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB);
-      c0 = stagedC0(a, b, basis, d);`;
+const PROJECT_ANCHORS = /* wgsl */ `let d = (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB);
+      gap = contactProjection(basis, d);`;
 
 /**
  * emitStaged, on the contacts layout (bindings as the contacts module's, the staging buffer at binding 2 in
@@ -735,11 +736,7 @@ fn previousChildManifold(a: u32, b: u32, mask: u32, children: u32, n: vec3f, mes
   return found;
 }
 
-// The particle-margin variant needs the body indices here.
-fn stagedC0(a: u32, b: u32, basis: mat3x3f, d: vec3f) -> vec3f {
-  return vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));
-}
-` : ''}
+` : ''}${CONTACT_PROJECTION_WGSL}
 fn stagedAnchor(point: vec3u, p: vec3f, q: vec4f, space: u32) -> vec3f {
   let x = bitcast<vec3f>(point);
   if (space == 1u) { return x; }
@@ -828,8 +825,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     var pen = vec3f(0.0);
     var lam = vec3f(0.0);
     var stick = 0u;
-    var d: vec3f;
-    var c0: vec3f;
+    var gap: vec3f;
     if (reuse >= 0) {
       // As copyContacts: the point, its key and its warm start as they were; C(x-) below at the current poses
       let k = prevContacts[prevManifolds[reuse].ids.z + i];
@@ -887,9 +883,10 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
       ${PROJECT_ANCHORS}
     }` : `
     let d = (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB);
-    var c0 = vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));`}
+    let gap = contactProjection(basis, d);`}
+    var c0 = vec3f(gap.x + params.contactMargin, gap.yz);
     // A speculative particle's gap: the whole of it, not 1 - alpha of it (as the narrowphase)
-    if (speculative && dot(basis[0], d) > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }
+    if (speculative && gap.x > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }
     lam = lam * params.alpha * params.gamma;
     pen = clamp(pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
     ${floorContactPenalty('pen', 'penaltyMin')}

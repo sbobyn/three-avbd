@@ -10,7 +10,7 @@
 // GPU behaviour is in tests-gpu/solid-heightfields.gpu.test.ts.
 
 import assert from 'node:assert/strict';
-import { beforeLocalEdges } from './helpers/hull-edge-text.ts';
+import { beforeContactFixes } from './helpers/contact-text.ts';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { makeGeometryContactsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
@@ -21,7 +21,7 @@ import { SOLID_HEIGHTFIELDS } from '../src/avbd3d/gpu/layout.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
 
-const sha = (text: string): string => createHash('sha256').update(beforeLocalEdges(text)).digest('hex');
+const sha = (text: string): string => createHash('sha256').update(beforeContactFixes(text)).digest('hex');
 const OLD_POLY = 'let thickness = min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS);';
 const NEW_POLY = 'let thickness = select(min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS), length(P.h), geometry[h].x == HEIGHTFIELD_KIND);';
 const OLD_CAPSULE = 'let thickness = min(r, GEOMETRY_THICKNESS);';

@@ -13,7 +13,7 @@
 // is in tests-gpu/ccd.gpu.test.ts.
 
 import assert from 'node:assert/strict';
-import { beforeLocalEdges } from './helpers/hull-edge-text.ts';
+import { beforeContactFixes } from './helpers/contact-text.ts';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { ccdBroadphaseWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
@@ -79,6 +79,23 @@ test('every contacts module rewrites into its CCD variant once (ccdPoly only wit
   // the hull vertex fallback is made over the contacts module, after the rewrite
   const v = hullVertexContactsWGSL(ccdContactsWGSL(contactsHullWGSL), true);
   assert.equal(count(v, 'fn ccdPad('), 1);
+});
+
+test('CCD classifies impacts and open contacts with the same projected gap as the solver', () => {
+  for (const [name, code] of contacts()) {
+    const v = ccdContactsWGSL(code);
+    assert.equal(count(v, 'let gap = contactProjection(basis, d);'), 2, name);
+    assert.equal(count(v, 'gap.x <= 0.0'), 2, name);
+    assert.equal(count(v, 'gap.x + params.contactMargin'), 2, name);
+    assert.equal(count(v, 'dot(basis[0], d)'), 0, name);
+  }
+  for (const compounds of [false, true]) {
+    const v = ccdEmitStagedWGSL(makeEmitStagedWGSL(compounds));
+    assert.equal(count(v, 'gap = contactProjection(basis, d);'), compounds ? 2 : 1);
+    assert.equal(count(v, 'speculative && gap.x > 0.0'), 1);
+    assert.equal(count(v, 'speculative && gap.x <= 0.0'), 1);
+    assert.equal(count(v, 'gap.x + params.contactMargin'), 1);
+  }
 });
 
 /** Every geometryContacts module (capsules, heightfields, boxes, hulls, compounds, compounds against meshes, hull parts). */
@@ -154,7 +171,7 @@ test('CCD variants preserve the pinned modules outside the sphere impact change'
   const paired = texts.filter((code) => beforeCapsuleHull(code) !== code);
   assert.ok(paired.length > 0 && paired.every((code) => code.includes('fn capsulePair(') && code.includes('fn polyOf(')), 'only modules with both');
   assert.equal(texts.some((code) => beforeCapsuleHull(code).includes('fn capsuleHull(')), false);
-  const prior = texts.map(code => beforeCapsuleHull(beforeLocalEdges(code))
+  const prior = texts.map(code => beforeCapsuleHull(beforeContactFixes(code))
     .replace(' & ~select(0u, SDF_ROLLING_BIT, found.feature[i] == SPHERE_FEATURE)', '')
     .replace('0x40000000u | select(0u, SDF_ROLLING_BIT, found.feature[i] == SPHERE_FEATURE), ccd > 0.0 && dot(basis[0], d) <= 0.0)',
       '0x40000000u, ccd > 0.0 && dot(basis[0], d) <= 0.0 && found.feature[i] != SPHERE_FEATURE)')

@@ -8,6 +8,7 @@
 //   - what the option refuses.
 // GPU behaviour is tests-gpu/clash-parallel.gpu.test.ts.
 
+import { beforeProjection } from './helpers/contact-text.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
@@ -82,7 +83,7 @@ const MAIN_MODULES: Record<string, string> = {
   particles: 'e3193bc1044ba46ac6384ff51bb2eed1b33a4c74204256d4bb10d6843ebb5697', // until 2026-12-30 (STE-3003, scan pipelines once per device): 22bb92e5ba165168b9fcdaea570ffdfa5be6f44b89c933c4e00b20facc2bc52a // until 2026-12-08 (STE-3773, moving support default): 24ff8f19a45d6eb8c7878a99cb617c7f36c78dbb09c35e4754f626f556ea5b5e // until 2026-12-08 (STE-3768, pending colour search): f3c9a2d7102fb67c114f7a0c19781ef3fc0916e692441437ac11ba872018827f // until 2026-12-06 (STE-3768, adjacency sort): a2d503b7b1f35f84e1346b25c799f8c198d57f14093978ce555d5a8e5bfd1438
   'particles, direct primal': 'ea2d1bceb546c3ec2944f83e00cdad1bcfc7c711c1c7a40bb0821096c618289a', // until 2026-12-30 (STE-3003, scan pipelines once per device): e8fff1216b7ab29571bfbacdb9730428d8eff47d70f1d574afef3af81969bbd2 // until 2026-12-08 (STE-3773, moving support default): 13a27a91f8e65f715412bb8399c38a40cca2efe0c710e0af7f34f5ba0ebb8a52 // until 2026-12-08 (STE-3768, pending colour search): bf416d81de16af8691fa4b01091a8d81ad581dbbe25754b6e13d0a6ba0a7406e // until 2026-12-06 (STE-3768, adjacency sort): 90cd97b3917c42c608bd349fc3e93a2981f3f5c318ee763a2606afaa2408d3ea
 };
-const hash = (modules: string[]) => createHash('sha256').update(JSON.stringify(modules)).digest('hex');
+const hash = (modules: string[]) => createHash('sha256').update(JSON.stringify(modules.map(beforeProjection))).digest('hex');
 
 test("a World without the option compiles main's modules, byte for byte, and none of the variant", async () => {
   for (const [name, extra] of Object.entries(SCENES)) {

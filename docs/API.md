@@ -6014,6 +6014,9 @@ flowchart LR
   CP --> MK[compoundMeshKey]
   Key -->|exact point first| ES[emitStaged compound variant]
   MK -->|distance check for folded triangles| ES
+  ES --> Gap[contactProjection in the normal and two tangent directions]
+  Native[narrowphase or copyContacts] --> Gap
+  Gap -->|signed gap before margin| Decision[Speculation and CCD impact]
   ES -->|compoundContactFeature| Read[readContactList with original folded keys]
 ```
 
@@ -6035,9 +6038,11 @@ flowchart LR
   `emitStaged` matches the exact clip first, then applies the configured nearest-point fallback. Folded mesh
   triangles still need a distance check. `readContactList` removes the extra clip bits. Record sizes stay the same.
   Fresh child pairs form the tangent frame from the same normal orientation as the native narrowphase.
-  As of 2026-12-31, `emitStaged` projects the anchor displacement onto that frame inside the fresh or
-  reused branch, as the native `narrowphase` and `copyContacts` do. Both branches use `stagedC0`, so
-  the particle margin has one application site.
+  As of 2026-12-31, `emitStaged` projects the displacement inside the fresh or reused branch.
+  The native `narrowphase`, `copyContacts` and `emitStaged` all use the same
+  [projection](../src/avbd3d/gpu/layout.ts) in x, y, z order (STE-4444). The normal component before
+  adding the margin determines both speculative separation and the [CCD impact bit](../src/avbd3d/gpu/wgsl-ccd.ts).
+  The particle margin still has one application site in `emitStaged`.
 - **Triangle anchors** (STE-4444, 2026-12-30, `wgsl-geometry-poly.ts`, `wgsl-geometry.ts`). Boxes and hulls
   stage both points directly in their respective body frames, with 1 in point B's spare w component. The child
   variant subtracts the mesh origin from the parent position before adding the rotated part offset. It

@@ -8,7 +8,7 @@
 //   warm-started from last step's point with the same feature in the same pair, found
 //   through a hash table of last step's pairs.
 
-import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, C_GEOMETRY_PAIRS, C_STAGED, contactBasis, floorContactPenalty, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, C_GEOMETRY_PAIRS, C_STAGED, CONTACT_PROJECTION_WGSL, contactBasis, floorContactPenalty, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CAPSULE_WGSL } from './wgsl-capsule.ts';
 import { CAPSULE_AND_HULL_WGSL } from './wgsl-capsule-hull.ts';
 import { HULL_WGSL } from './wgsl-hull.ts';
@@ -743,7 +743,7 @@ fn hashFind(a: u32, b: u32) -> i32 {
   return -1;
 }
 
-${makeBoxNarrowphaseWGSL(witness)}
+${makeBoxNarrowphaseWGSL(witness)}${CONTACT_PROJECTION_WGSL}
 
 /**
  * Keep pair (a, b)'s contact points from last step, skipping SAT and clipping, when they were
@@ -808,10 +808,11 @@ fn copyContacts(prev: Manifold) {
     var k = prevContacts[prev.ids.z + i];
     // C(x-) at the current poses, then the usual warm start (Eq. 19)
     let d = (qrotate(qA, k.rA) + pA) - (qrotate(qB, k.rB) + pB);
-    k.c0x = dot(basis[0], d) + params.contactMargin;${speculative ? `
-    if (speculative && dot(basis[0], d) > 0.0) { k.c0x = k.c0x / (1.0 - params.alpha); }` : ''}
-    k.c0y = dot(basis[1], d);
-    k.c0z = dot(basis[2], d);
+    let gap = contactProjection(basis, d);
+    k.c0x = gap.x + params.contactMargin;${speculative ? `
+    if (speculative && gap.x > 0.0) { k.c0x = k.c0x / (1.0 - params.alpha); }` : ''}
+    k.c0y = gap.y;
+    k.c0z = gap.z;
     k.lam = k.lam * params.alpha * params.gamma;
     k.pen = clamp(k.pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
     ${floorContactPenalty('k.pen', 'contactPenaltyMin(a, b)')}
@@ -975,9 +976,10 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
 
     // C(x-) in the contact basis, plus the collision margin on the normal row
     let d = (qrotate(qA, rA) + A.c) - (qrotate(qB, rB) + B.c);
-    ${speculative ? 'var' : 'let'} c0 = vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));${speculative ? `
+    let gap = contactProjection(basis, d);
+    ${speculative ? 'var' : 'let'} c0 = vec3f(gap.x + params.contactMargin, gap.yz);${speculative ? `
     // Surfaces apart: the whole gap, not 1 − α of it (speculativeParticle)
-    if (pad > 0.0 && dot(basis[0], d) > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }` : ''}
+    if (pad > 0.0 && gap.x > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }` : ''}
 
     // Warm start the dual variables and penalty parameters (Eq. 19)
     lam = lam * params.alpha * params.gamma;

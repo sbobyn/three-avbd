@@ -30,9 +30,39 @@ const worldEdges = `      let pa = vert(A, ea.x);
       if (dot(n, pa - A.c) < 0.0) { n = -n; }
       let s = dot(n, pb - pa);`;
 
-export function beforeLocalEdges(code: string): string {
+function beforeLocalEdges(code: string): string {
   const count = code.split('fn queryEdges(A: Poly, B: Poly)').length - 1;
   if (count === 0) return code;
   assert.equal(code.split(localEdges).length - 1, count, 'one local edge calculation per hull query');
   return code.replaceAll(localEdges, worldEdges);
+}
+
+// Keep the existing fingerprints for native contacts and the non-compound geometry writer.
+// Check the new expression and every projection site before restoring the previous arithmetic.
+// The compound writer has a separate pin for its fresh and reused branches.
+const projection = `
+fn contactProjection(basis: mat3x3f, d: vec3f) -> vec3f {
+  let axis = transpose(basis);
+  return fma(axis[2], vec3f(d.z), fma(axis[1], vec3f(d.y), axis[0] * d.x));
+}
+`;
+const project = '    let gap = contactProjection(basis, d);\n';
+
+export function beforeProjection(code: string): string {
+  const native = code.split('fn copyContacts(prev: Manifold)').length - 1;
+  const geometry = code.split('fn emitStaged(').length - 1;
+  if (native + geometry === 0 || code.includes('fn previousChildManifold(')) return code;
+  assert.equal(code.split(projection).length - 1, native + geometry, 'shared projection in each contact writer');
+  assert.equal(code.split(project).length - 1, 2 * native + geometry, 'one projection per fresh or reused contact');
+  for (const i of [0, 1, 2]) assert.ok(!code.includes(`dot(basis[${i}], d)`), 'use the projected components throughout');
+  return code.replaceAll(projection, '').replaceAll(project, '')
+    .replaceAll('gap.x + ', 'dot(basis[0], d) + ')
+    .replaceAll('&& gap.x ', '&& dot(basis[0], d) ')
+    .replaceAll('gap.yz);', 'dot(basis[1], d), dot(basis[2], d));')
+    .replaceAll('k.c0y = gap.y;', 'k.c0y = dot(basis[1], d);')
+    .replaceAll('k.c0z = gap.z;', 'k.c0z = dot(basis[2], d);');
+}
+
+export function beforeContactFixes(code: string): string {
+  return beforeLocalEdges(beforeProjection(code));
 }
