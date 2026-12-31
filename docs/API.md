@@ -122,6 +122,8 @@ flowchart TD
   SliderVariant --> Solve
   AnchorPrep --> Solve
   Solver --> Collision[Built-in broadphase and narrowphase]
+  World --> Margin["contactMargin · target overlap in scene length units"]
+  Margin --> Collision
   Mesh[Input triangle mesh or analytic shape] --> Bake[CPU SDF bake / optional worker]
   Bake --> Fields[Fields, seeds, mass and inertia]
   Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
@@ -1989,15 +1991,25 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   ([FINDINGS 8m](FINDINGS.md#2026-09-24--stage-8m-tall-brick-walls-at-4-iterations-slow-bodies-start-at-rest)).
   `world.iterations` can change between steps. A World with particles can give the cloth its own count
   (`particleIterations`, "Particle iterations" below).
-- **Contact margin** (`world.solver.params.contactMargin`, default 0.01 m): a resting contact
-  sits about this deep. 0.001 rests about 1.9 mm deep instead of 10.4 mm (one box on a floor,
-  M4 Max); its effect on tall-wall stability is not yet re-measured, so the default is unchanged.
+- **Contact margin** (2026-12-31, STE-4405, [World](../src/lib/world.ts) on `physics/ste-4405-world-margin`).
+  `World.create({ device, maxBodies, contactMargin: 0.001 })` asks built-in contacts to rest
+  1 mm deep in a metre scene. The default is 0.01 times `units.length` (0.01 m without units).
+  An explicit value must be nonnegative and finite as f32. It is already in scene length units.
+  Read the resolved value with `world.contactMargin`. It is the solver's existing
+  `params.contactMargin` uniform, saved and restored with the other solver settings.
+  `World.load` takes it as an option. The scene spec does not store solver settings.
+  SDF contacts have their own penetration setting.
+
+  Allow for a solver residual. One box on a floor rested 1.9 mm deep with a 1 mm margin and
+  10.4 mm deep with the default (M4 Max). In a [15-course wall](../tests-gpu/contact-margin.gpu.test.ts)
+  the top course lost 15.7 mm and 150.8 mm respectively at 240 Hz. At 60 Hz even a zero margin
+  left 5.7 mm of settling across the wall. See [measurements](FINDINGS.md#2026-12-31--resting-overlap-in-a-wall-and-a-pile-ste-4405).
   It is reached slowly (2026-12-04, STE-3700): each step closes (1 − α) of what is left of the margin, so a body
   that arrives touching sinks 6 mm/s at first (α 0.99, 60 Hz), 2.6 mm deep at 0.5 s and 9.5 mm at 5 s, on a box,
   a static mesh or a heightfield alike, as the CPU reference does. A body placed a margin deep (its lowest point
   `contactMargin` into the surface) rests at once (`tests-gpu/resting-gap.gpu.test.ts`).
-  Against particles the margin is half a 1 cm cloth particle's radius, and a rigid body sinks into a cloth that far;
-  `particleMarginFraction` caps it for particle pairs ("Particle contact margin", below).
+  `particleMarginFraction` caps it for rigid–particle contacts and `particlePairMarginFraction`
+  caps it for particle–particle contacts. Each uses the smaller of the World margin and its radius-based cap.
 - **Small, fast bodies** (2026-12-04, STE-3702): a body that travels more than its own thickness in a step (a
   0.1 m box or hull falling at 6-8 m/s at dt 1/60) can tunnel through the floor or, squeezed in a pile, leave at
   tens of m/s; the CPU reference does the same (contacts come from the step's start; there are no speculative

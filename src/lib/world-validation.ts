@@ -72,6 +72,11 @@ export function checkDt(dt: unknown, what = 'World.dt'): number {
   return dt;
 }
 
+/** Resting overlap for built-in contacts, in the scene's length units. */
+export function checkContactMargin(margin: unknown): void {
+  if (!f32NonNegative(margin)) throw new RangeError('World.create: contactMargin must be finite and at least 0 (as f32)');
+}
+
 /** Solver iterations per step: an integer, at least 0 (0 integrates without solving). */
 export function checkIterations(n: unknown, what = 'World.iterations'): number {
   if (!Number.isSafeInteger(n) || (n as number) < 0) throw new RangeError(`${what} must be a nonnegative integer, not ${String(n)}`);

@@ -12,7 +12,7 @@ import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
 import { composeCompound, compoundGiven, placeCompound, type CompoundGiven, type CompoundPart } from './compound.ts';
-import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkMinContactImpulse, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkContactMargin, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkMinContactImpulse, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -87,6 +87,13 @@ export interface WorldOptions {
   dt?: number;
   /** Solver iterations per step: more is stiffer and costs more. */
   iterations?: number;
+  /**
+   * Target overlap of resting built-in contacts, in scene length units. Defaults to 0.01 m
+   * scaled by `units.length`. An explicit value (finite as f32 and at least 0) is used as given.
+   * A stack settles by about one margin per layer. The particle margin fractions can lower it
+   * further. Speculative particle contacts and SDF contacts have separate distance settings.
+   */
+  contactMargin?: number;
   /** Contact events: pairs touching at once with a body that reports contacts (default 8192). */
   maxContactPairs?: number;
   /** Contact events kept between readbacks; more are dropped (default 4096). */
@@ -490,7 +497,7 @@ export interface WorldOptions {
   /**
    * Opt-in, absent by default (STE-3723; absent: the World compiles exactly what it did). A contact between a
    * particle and a rigid body rests at most this fraction of the particle's radius deep, instead of the World's
-   * contact margin (0.01 m, half a 1 cm cloth particle): a rigid body on cloth then sits on the particles instead
+   * contact margin (by default 0.01 m, half a 1 cm cloth particle): a rigid body on cloth then sits on the particles instead
    * of in a bed of them, and a frictionless pull no longer drags it by the particles round its base. A number in
    * (0, 1]; every other pair keeps the contact margin. Needs `maxParticles`. Measured on an M4 Max only;
    * docs/API.md "Particle contact margin".
@@ -499,7 +506,7 @@ export interface WorldOptions {
   /**
    * Opt-in, absent by default (2026-12-04, STE-3658 D5 slice 3; absent: the World compiles exactly what it did). A
    * contact between two particles rests at most this fraction of the smaller radius deep, instead of the World's
-   * contact margin (0.01 m): every particle–particle pair in the World, colliding tet bodies' and self-colliding
+   * contact margin (by default 0.01 m): every particle–particle pair in the World, colliding tet bodies' and self-colliding
    * cloth's alike. Tet bodies need it (`addTets({ collide })` does not set it): with particles of half a cell, two
    * bodies' particles rest 2r − margin apart, and a margin of 1 cm on 3.3 cm cells leaves that under a face's
    * centre-to-corner distance (cell/√2), so a particle can be pressed through the other body's face. A number in
@@ -2215,6 +2222,7 @@ export class World {
     });
     this.solver.lifecyclePending = () => this.resets.size > 0 || this.lifecycleDirty.size > 0;
     Object.assign(this.solver.params, gpuParams3D(), units ? unitParams3D(units) : {}, { dt: options.dt ?? 1 / 60, iterations: options.iterations ?? 10 });
+    if (options.contactMargin !== undefined) this.solver.params.contactMargin = options.contactMargin;
     if (options.particleContactDistance) this.solver.params.particleContactDistance = options.particleContactDistance;
     if (options.startAtRest === false) this.solver.params.startAtRest = false;
     if (options.ccd) this.setCcd(options.ccd === true ? true : options.ccd.minSpeed);
@@ -2330,6 +2338,7 @@ export class World {
     // Checked before the renderer, the device or any allocation is touched
     if (options.dt !== undefined) checkDt(options.dt, 'World.create: dt');
     if (options.iterations !== undefined) checkIterations(options.iterations, 'World.create: iterations');
+    if (options.contactMargin !== undefined) checkContactMargin(options.contactMargin);
     checkJointTuning(options.joints, 'World.create');
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const units = checkUnits(options.units, Math.hypot(...(options.gravity ?? [0, -9.81, 0])), 'World.create');
@@ -2545,6 +2554,10 @@ export class World {
   }
   set iterations(n: number) {
     this.solver.params.iterations = checkIterations(n);
+  }
+  /** The resolved resting overlap before any per-particle caps (WorldOptions.contactMargin). */
+  get contactMargin(): number {
+    return this.solver.params.contactMargin;
   }
   /** WorldOptions.particleIterations: the particle solve's own count, or null (as `iterations`). */
   get particleIterations(): number | null {
