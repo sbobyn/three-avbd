@@ -1050,6 +1050,14 @@ export interface GpuSolverOptions {
    */
   sharedFrictionPenalty?: boolean;
   /**
+   * Opt-in, default false (STE-4407). At warm start, floor both tangents at ¼ of the normal mass floor on
+   * sticking rows that carried compression and less than 99% of the friction limit, if the pair's relative
+   * speed bound is below REST_SPEED. Implies releaseSlidingAnchors.
+   * Uses the same built-in contacts and staged geometry paths, excluding SDF and vertex-triangle contacts.
+   * No extra floor with massPenalty off. Incompatible with custom contacts.
+   */
+  staticFrictionFloor?: boolean;
+  /**
    * Opt-in, default false (STE-3764, 2026-12-05; ./wgsl-release-sliding-anchors.ts, docs/FINDINGS.md 2026-12-05
    * "`releaseSlidingAnchors`"; the reference's Solver.releaseSlidingAnchors): at the start of a step, a contact whose
    * last tangential force was at the friction cone (at least SLIDING_CONE_FRACTION, 0.999, of μ|λ_n|) was sliding, so
@@ -1628,6 +1636,8 @@ export class GpuSolver3D {
   readonly frictionPenaltyCap: boolean;
   /** GpuSolverOptions.sharedFrictionPenalty. */
   readonly sharedFrictionPenalty: boolean;
+  /** GpuSolverOptions.staticFrictionFloor. */
+  readonly staticFrictionFloor: boolean;
   /** GpuSolverOptions.releaseSlidingAnchors. */
   readonly releaseSlidingAnchors: boolean;
   /** GpuSolverOptions.stickByForce. */
@@ -2069,7 +2079,10 @@ export class GpuSolver3D {
     if (options.hullVertexContacts !== undefined && typeof options.hullVertexContacts !== 'boolean') throw new Error('GpuSolver3D: hullVertexContacts must be boolean');
     if (options.releaseSlidingAnchors !== undefined && typeof options.releaseSlidingAnchors !== 'boolean') throw new Error('GpuSolver3D: releaseSlidingAnchors must be boolean');
     if (options.releaseSlidingAnchors && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: releaseSlidingAnchors needs the built-in contact shaders');
-    this.releaseSlidingAnchors = options.releaseSlidingAnchors ?? false;
+    if (options.staticFrictionFloor !== undefined && typeof options.staticFrictionFloor !== 'boolean') throw new Error('GpuSolver3D: staticFrictionFloor must be boolean');
+    if (options.staticFrictionFloor && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: staticFrictionFloor needs the built-in contact shaders');
+    this.staticFrictionFloor = options.staticFrictionFloor ?? false;
+    this.releaseSlidingAnchors = this.staticFrictionFloor || (options.releaseSlidingAnchors ?? false);
     this.restitutionCombine = checkRestitutionCombine(ref.restitutionCombine, 'GpuSolver3D');
     this.frictionCombine = options.frictionCombine === undefined ? 'geometric' : checkFrictionCombine(options.frictionCombine, 'GpuSolver3D');
     if (this.frictionCombine !== 'geometric' && options.shaders?.contacts !== undefined) throw new Error('GpuSolver3D: frictionCombine needs the built-in contact shaders');
@@ -2360,6 +2373,7 @@ export class GpuSolver3D {
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       ...(this.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
       ...(this.releaseSlidingAnchors ? { releaseSlidingAnchors: true } : {}),
+      ...(this.staticFrictionFloor ? { staticFrictionFloor: true } : {}),
       ...(this.stickByForce ? { stickByForce: true } : {}),
       ...(this.frictionCombine !== 'geometric' ? { frictionCombine: this.frictionCombine } : {}),
       ...(this.units ? { units: this.units } : {}),

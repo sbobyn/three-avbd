@@ -20,6 +20,7 @@ import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { GEOMETRY_SLOTS, geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
 import { compoundHullVertexContactsWGSL, hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
 import { releaseSlidingAnchorsEmitStagedWGSL, releaseSlidingAnchorsWGSL } from './wgsl-release-sliding-anchors.ts';
+import { staticFrictionFloorWGSL } from './wgsl-static-friction.ts';
 import { stickByForceContactsWGSL, stickByForceEmitStagedWGSL } from './wgsl-stick-by-force.ts';
 import { solidHeightfieldsWGSL } from './wgsl-solid-heightfields.ts';
 import { heightfieldColumnsWGSL } from './wgsl-heightfield-columns.ts';
@@ -76,6 +77,8 @@ export interface CollisionStageOptions {
   ccdCapsuleTouchingFirst?: boolean;
   /** Every built-in contacts module and emitStaged is its released-sliding-anchors variant (GpuSolverOptions.releaseSlidingAnchors, ./wgsl-release-sliding-anchors.ts). Not with `contacts`. */
   releaseSlidingAnchors?: boolean;
+  /** Floor held contacts' tangents at warm start. Includes releaseSlidingAnchors. */
+  staticFrictionFloor?: boolean;
   /** Every built-in contacts module's copyContacts and emitStaged's compound reuse branch honour the stick bit (GpuSolverOptions.stickByForce, ./wgsl-stick-by-force.ts). Not with `contacts`. */
   stickByForce?: boolean;
   /** Every module this stage compiles combines friction by this rule (GpuSolverOptions.frictionCombine, ./wgsl-friction-combine.ts); 'geometric' (the default) leaves them as they are. Not with `contacts`. */
@@ -165,6 +168,7 @@ export class CollisionStage3D {
   private readonly capsuleTouchingFirst: boolean;
   /** CollisionStageOptions.releaseSlidingAnchors. */
   private readonly releaseSliding: boolean;
+  private readonly staticFrictionFloor: boolean;
   /** CollisionStageOptions.stickByForce. */
   private readonly stickByForce: boolean;
   /** CollisionStageOptions.frictionCombine. */
@@ -232,7 +236,8 @@ export class CollisionStage3D {
     this.particles = options.particles ?? false;
     this.hullVertices = options.hullVertexContacts ?? false;
     this.capsuleTouchingFirst = options.ccdCapsuleTouchingFirst ?? false;
-    this.releaseSliding = options.releaseSlidingAnchors ?? false;
+    this.staticFrictionFloor = options.staticFrictionFloor ?? false;
+    this.releaseSliding = this.staticFrictionFloor || (options.releaseSlidingAnchors ?? false);
     if (this.releaseSliding && this.customContacts) throw new Error('CollisionStage3D: releaseSlidingAnchors needs the built-in contacts module');
     this.stickByForce = options.stickByForce ?? false;
     if (this.stickByForce && this.customContacts) throw new Error('CollisionStage3D: stickByForce needs the built-in contacts module');
@@ -275,7 +280,7 @@ export class CollisionStage3D {
     // The hull narrowphase costs box scenes a few % of collision time (register pressure): it is
     // compiled when the first hull arrives (useHullNarrowphase). The layout binds the hull buffer anyway.
     this.contactEntries = ['hashInsert', 'narrowphase', ...(!this.customContacts ? ['reuseManifolds'] : [])];
-    const builtIn = this.particleCcd ? this.contactsCode(false, options.sensorProof, false) : stickByForceContactsWGSL(releaseSlidingAnchorsWGSL(this.particles ? particleMarginWGSL(makeParticleContactsWGSL(false, options.sensorProof, false), this.particleMargin, 2, this.particlePairMargin) : options.sensorProof ? sensorProofContactsWGSL : contactsWGSL, this.releaseSliding), this.stickByForce);
+    const builtIn = this.particleCcd ? this.contactsCode(false, options.sensorProof, false) : this.contactFriction(this.particles ? particleMarginWGSL(makeParticleContactsWGSL(false, options.sensorProof, false), this.particleMargin, 2, this.particlePairMargin) : options.sensorProof ? sensorProofContactsWGSL : contactsWGSL);
     if (options.initial && !this.customContacts && !options.sensorProof) {
       this.pendingContacts = this.shader(builtIn);
     } else {
@@ -293,7 +298,12 @@ export class CollisionStage3D {
     const ccd = this.ccdShaders ? ccdDynamicContactsWGSL(ccdContactsWGSL(base), this.ccdDynamic) : base;
     const code = particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd, this.particleCcdScope) : ccd, hulls && this.hullVertices), this.particleMargin, 2, this.particlePairMargin);
     // Last: its anchors are lines the other rewrites leave as they are
-    return stickByForceContactsWGSL(releaseSlidingAnchorsWGSL(code, this.releaseSliding), this.stickByForce);
+    return this.contactFriction(code);
+  }
+
+  private contactFriction(code: string): string {
+    const anchors = stickByForceContactsWGSL(releaseSlidingAnchorsWGSL(code, this.releaseSliding), this.stickByForce);
+    return this.staticFrictionFloor ? staticFrictionFloorWGSL(anchors, false) : anchors;
   }
 
   /**
@@ -316,7 +326,8 @@ export class CollisionStage3D {
     const code = makeEmitStagedWGSL(compounds);
     const margin = particleMarginWGSL(this.ccdShaders ? ccdEmitStagedWGSL(code) : code, this.particleMargin, 1, this.particlePairMargin);
     // Last: its anchors are lines the other rewrites leave as they are
-    return stickByForceEmitStagedWGSL(releaseSlidingAnchorsEmitStagedWGSL(margin, this.releaseSliding), this.stickByForce);
+    const anchors = stickByForceEmitStagedWGSL(releaseSlidingAnchorsEmitStagedWGSL(margin, this.releaseSliding), this.stickByForce);
+    return this.staticFrictionFloor ? staticFrictionFloorWGSL(anchors, true) : anchors;
   }
 
   private contactsBase(hulls: boolean, sensors: boolean, witness: boolean): string {
