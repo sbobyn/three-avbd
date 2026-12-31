@@ -35,8 +35,11 @@
 // (polyContactsText `childHulls`). Variants without the flag are the text they were. With hullVertexContacts (on by
 // default, 2026-12-04) the solver compiles this variant through wgsl-hull-vertices.ts compoundHullVertexContactsWGSL:
 // a hull part's face contacts keep the incident shape's vertices as a native hull's do, keyed exactly
-// (compound-keys.ts HULL_VERTEX_INDEX). Not here yet: native hull bodies against compounds (World refuses them
-// together).
+// (compound-keys.ts HULL_VERTEX_INDEX). Native hull bodies reach the same code through bodyPiece.
+//
+// Wide variants (STE-4441) give four invocations to a geometry pair. A compound against a body tests the children
+// whose boxes meet the body's bounding sphere in parallel when they fit the manifold budget. Otherwise lane zero
+// owns the entire pair, including the usual deepest-four selection and truncation report.
 
 import { CAPSULE_WGSL, CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { makeBoxNarrowphaseWGSL } from './wgsl-collision.ts';
@@ -45,7 +48,7 @@ import { COMPOUND_CAPSULE_HULL_KEYS_WGSL, COMPOUND_HULL_KEYS_WGSL, COMPOUND_KEYS
 import { GEOMETRY_KIND } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
 import { SHAPE_CAPSULE, SHAPE_HULL, SHAPE_SPHERE } from './layout.ts';
-import { HULL_WGSL } from './wgsl-hull.ts';
+import { makeHullWGSL } from './wgsl-hull.ts';
 
 /** Staged manifold flag (header w, bit 1): a compound child pair's, keys as compound-keys.ts. */
 export const STAGED_COMPOUND = 2;
@@ -82,11 +85,12 @@ const capsuleText = (capsuleTriangles: boolean): string => {
  * The hull narrowphase (./wgsl-hull.ts) for hull children: its records read from the geometry buffer, without isHull
  * (capsuleText's) and polyOf (bodies' records; pieces have polyOfPiece).
  */
-const hullText = (): string => {
-  const from = HULL_WGSL.indexOf('fn isHull(');
-  const to = HULL_WGSL.indexOf('fn vertLocal(');
-  if (from < 0 || to < from || !HULL_WGSL.slice(from, to).includes('fn polyOf(')) throw new Error('compound hull text: isHull and polyOf not found before vertLocal');
-  return without(HULL_WGSL, [HULL_WGSL.slice(from, to)], 'compound hull text').replaceAll('hulls[', 'geometry[');
+const hullText = (wide: boolean): string => {
+  const code = makeHullWGSL(wide);
+  const from = code.indexOf('fn isHull(');
+  const to = code.indexOf('fn vertLocal(');
+  if (from < 0 || to < from || !code.slice(from, to).includes('fn polyOf(')) throw new Error('compound hull text: isHull and polyOf not found before vertLocal');
+  return without(code, [code.slice(from, to)], 'compound hull text').replaceAll('hulls[', 'geometry[');
 };
 
 /** Hull pieces: polyOfPiece (a box or hull piece as wgsl-hull.ts's Poly) and the hull part pair's key; `capsules`: capsules meet them. */
@@ -152,6 +156,44 @@ fn pieceKey(raw: u32, A: Piece, B: Piece) -> u32 {
   let rolling = A.kind == PIECE_SPHERE || A.kind == PIECE_CAPSULE || B.kind == PIECE_SPHERE || B.kind == PIECE_CAPSULE;
   if (A.kind == PIECE_HULL || B.kind == PIECE_HULL) { return compoundHullKey(raw, A.child, B.child, rolling); }
   return compoundKey(raw, A.child, B.child, rolling);
+}
+`;
+
+const childMaskWGSL = (capsuleHulls: boolean) => /* wgsl */ `
+/** A sphere around the other body in each child's box frame. Keep child order, but close up the gaps
+ * before expensive hull tests so neighbouring threads can test their first survivor together. */
+fn childMask(body: u32, header: u32, count: u32, other: u32, radius: f32, lane: u32) -> u32 {
+  if (count <= GEOMETRY_SLOTS) { return select(0u, 1u << lane, lane < count); }
+  let centre = bodies[other].pos.xyz;
+  let p = qrotate(qconj(bodies[body].rot), centre - bodies[body].pos.xyz);
+  // Allow for roundoff in the two inverse rotations and a large world-space origin.
+  let scale = max(max(length(centre), length(bodies[body].pos.xyz)), bodies[body].moment.w);
+  let reach = radius + 10.0 * PLANE_EPSILON + 4e-6 * scale;
+  var mask = 0u;
+  for (var child = 0u; child < count; child++) {
+    let off = header + 1u + 3u * child;
+    let place = bitcast<vec4f>(geometry[off]);
+    let local = qrotate(qconj(bitcast<vec4f>(geometry[off + 1u])), p - place.xyz);
+    let outside = max(abs(local) - 0.5 * bitcast<vec3f>(geometry[off + 2u].xyz), vec3f(0.0));
+    var keep = dot(outside, outside) <= reach * reach;${capsuleHulls ? `
+    // hullOver accepts a capsule end just beyond a face boundary. A Euclidean box miss at a
+    // corner cannot rule this out. A hull plane beyond the capsule's whole reach can (least in
+    // capsuleHull). For a capsule child the hull is in the other frame, so keep the serial test.
+    let shape = bodies[other].angVel.w;
+    if (!keep && shape == SHAPE_CAPSULE && place.w >= SHAPE_HULL) {
+      let head = geometry[u32(place.w - SHAPE_HULL + 0.5)];
+      keep = true;
+      for (var f = 0u; f < head.w; f++) {
+        let plane = bitcast<vec4f>(geometry[head.z + 2u * f]);
+        if (dot(local, plane.xyz) > plane.w + reach) { keep = false; break; }
+      }
+    }
+    if (place.w == SHAPE_CAPSULE && shape >= SHAPE_HULL) { keep = true; }` : ''}
+    if (keep) { mask |= 1u << child; }
+  }
+  if (countOneBits(mask) > GEOMETRY_SLOTS) { return select(0u, mask, lane == 0u); }
+  for (var i = 0u; i < lane; i++) { mask &= mask - 1u; }
+  return mask & (0u - mask);
 }
 `;
 
@@ -289,13 +331,13 @@ fn compoundGeometryContacts(pr: vec2u, m: u32, o: u32) {
  * null: such pairs are skipped. `hulls` (2026-12-04): hull children (the file's comment; `meshChildren` must then be
  * the `childHulls` text). `capsuleHulls` (STE-4440, with `hulls`): capsules and hulls collide.
  */
-export const makeCompoundWGSL = (capsuleTriangles: boolean, meshChildren: string | null = null, heightfields = false, hulls = false, capsuleHulls = false): string => {
+export const makeCompoundWGSL = (capsuleTriangles: boolean, meshChildren: string | null = null, heightfields = false, hulls = false, capsuleHulls = false, wide = false): string => {
   const meshes = meshChildren !== null;
   return /* wgsl */ `
 // --- Compounds (WC-10, ./wgsl-compound.ts) -------------------------------------------------------------------
 ${makeBoxNarrowphaseWGSL(false)}
 ${capsuleText(capsuleTriangles)}
-${COMPOUND_KEYS_WGSL}${hulls ? (capsuleHulls ? COMPOUND_CAPSULE_HULL_KEYS_WGSL + hullText() + COMPOUND_CAPSULE_HULL_WGSL : COMPOUND_HULL_KEYS_WGSL + hullText()) : ''}
+${COMPOUND_KEYS_WGSL}${hulls ? (capsuleHulls ? COMPOUND_CAPSULE_HULL_KEYS_WGSL + hullText(wide) + COMPOUND_CAPSULE_HULL_WGSL : COMPOUND_HULL_KEYS_WGSL + hullText(wide)) : ''}
 const COMPOUND_KIND = ${GEOMETRY_KIND.COMPOUND}u;
 const STAGED_COMPOUND = ${STAGED_COMPOUND}u;
 const PIECE_BOX = 0u;
@@ -313,7 +355,7 @@ struct Piece {
   /** A hull piece's record header (geometry buffer). */
   hull: u32,` : ''}
 }
-${hulls ? pieceHullText(capsuleHulls) : ''}
+${hulls ? pieceHullText(capsuleHulls) : ''}${wide ? childMaskWGSL(capsuleHulls) : ''}
 fn isCompound(i: u32) -> bool {
   if (!isGeometry(i)) { return false; }
   return geometry[u32(SHAPE_GEOMETRY - bodies[i].angVel.w + 0.5)].x == COMPOUND_KIND;
@@ -421,11 +463,12 @@ fn collidePieces(A: Piece, B: Piece, sat: ptr<function, Sat>) -> Found {
  * A pair with a compound (either side; a > b as every manifold has them): one staged manifold a touching child pair, at
  * most GEOMETRY_SLOTS a body pair, the deepest (STAGED_SLOTS reports the rest).
  */
-fn compoundContacts(pr: vec2u) {
+fn compoundContacts(pr: vec2u${wide ? ', lane: u32' : ''}) {
   let a = max(pr.x, pr.y);
   let b = min(pr.x, pr.y);
   let ca = isCompound(a);
-  let cb = isCompound(b);
+  let cb = isCompound(b);${wide ? `
+  if (lane != 0u && isGeometry(a) && isGeometry(b)) { return; }` : ''}
 ${meshes ? `  // A static mesh or heightfield: the children against its triangles
   if (!ca && isGeometry(a)) {
     compoundGeometryContacts(pr, a, b);
@@ -467,14 +510,22 @@ ${hulls ? `  // Native hulls collide as hull pieces (bodyPiece, 2026-12-04)` : `
   // costs that manifold's warm start, never a wrong contact)
   var keptSlot: array<u32, GEOMETRY_SLOTS>;
   var keptDepth: array<f32, GEOMETRY_SLOTS>;
-  for (var i = 0u; i < na; i++) {
+${wide ? `  var maskA = (1u << na) - 1u;
+  if (!cb) { maskA = childMask(a, ha, na, b, reachB + pad, lane); }
+  while (maskA != 0u) {
+    let i = firstTrailingBit(maskA);
+    maskA &= maskA - 1u;` : '  for (var i = 0u; i < na; i++) {'}
     var A: Piece;
     if (ca) { A = childPiece(a, ha, i); } else { A = bodyPiece(a); }
     if (particleA) { A.b.h.x += pad; A.reach += pad; }
     // Against B's bounding sphere first
     let dB = A.b.c - centreB;
     if (dot(dB, dB) > (A.reach + reachB) * (A.reach + reachB)) { continue; }
-    for (var j = 0u; j < nb; j++) {
+${wide ? `    var maskB = (1u << nb) - 1u;
+    if (!ca) { maskB = childMask(b, hb, nb, a, A.reach, lane); }
+    while (maskB != 0u) {
+      let j = firstTrailingBit(maskB);
+      maskB &= maskB - 1u;` : '    for (var j = 0u; j < nb; j++) {'}
       var B: Piece;
       if (cb) { B = childPiece(b, hb, j); } else { B = bodyPiece(b); }
       if (particleB) { B.b.h.x += pad; B.reach += pad; }
@@ -526,12 +577,12 @@ ${meshes ? compoundMeshWGSL(meshChildren, heightfields, hulls) : ''}
 };
 
 /** geometryContacts' compound branch, first thing for every geometry pair. */
-export const COMPOUND_BRANCH = `  // Compounds (WC-10): their own child loop and staging (./wgsl-compound.ts)
+export const compoundBranch = (wide: boolean): string => `  // Compounds (WC-10): their own child loop and staging (./wgsl-compound.ts)
   if (isCompound(pr.x) || isCompound(pr.y)) {
-    compoundContacts(pr);
+    compoundContacts(pr${wide ? ', gid.x % GEOMETRY_SLOTS' : ''});
     return;
   }
-`;
+${wide ? '  if (gid.x % GEOMETRY_SLOTS != 0u) { return; }\n' : ''}`;
 
 /**
  * Ray against a compound record (the geometry raycast's compound variant, raycast.ts makeRaycastWGSL `compounds`):

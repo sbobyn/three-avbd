@@ -19,7 +19,37 @@
 // (4 per vec4) and edges (vertex a, vertex b, face on each side), all in the body's frame. A body
 // is a hull when angVel.w >= SHAPE_HULL, its header at angVel.w - SHAPE_HULL.
 
-export const HULL_WGSL = /* wgsl */ `
+// For a wide compound the few surviving pairs may have hundreds of edge pairs each. If a support
+// vertex of B lies a distance r inside every face of A, A contains the ball of radius r around it.
+// Thus every unit separating axis has separation <= -r. Skip the edge search only when that bound
+// rules out both separation and an edge winning the face bias in collidePoly. An edge or corner
+// approach with no such witness takes the full search, as does a near tie.
+const coveredFaceWGSL = /* wgsl */ `
+const HULL_FACE_BIAS = 0.01;
+fn coveredFace(A: Poly, B: Poly, face: FaceQuery) -> bool {
+  var limit = 0.95 * face.sep + HULL_FACE_BIAS;
+  if ((params.flags & FLAG_FACE_BIAS) == 0u) { limit = (face.sep + HULL_FACE_BIAS) / 0.95; }
+  let scale = max(max(length(A.c), length(B.c)), max(length(A.h), length(B.h)));
+  let safe = min(0.0, limit) - (10.0 * PLANE_EPSILON + 4e-6 * scale);
+  if (face.sep > safe) { return false; }
+  let p = polySupport(B, -facePlane(A, face.face).xyz);
+  for (var f = 0u; f < A.nf; f++) {
+    let plane = facePlane(A, f);
+    if (dot(p, plane.xyz) - plane.w > safe) { return false; }
+  }
+  return true;
+}
+
+fn remainingEdges(A: Poly, B: Poly, fa: FaceQuery, fb: FaceQuery) -> EdgeQuery {
+  var none: EdgeQuery;
+  if (fb.sep > fa.sep) {
+    if (coveredFace(B, A, fb)) { return none; }
+  } else if (coveredFace(A, B, fa)) { return none; }
+  return queryEdges(A, B);
+}
+`;
+
+export const makeHullWGSL = (wide = false): string => /* wgsl */ `
 const MAX_CLIP = 64u;
 const NO_HULL = 0xffffffffu;
 
@@ -169,17 +199,21 @@ fn queryEdges(A: Poly, B: Poly) -> EdgeQuery {
     for (var j = 0u; j < B.ne; j++) {
       let eb = edgeOf(B, j);
       if (!minkowskiFace(a, b, -faceNormalLocal(B, eb.z), -faceNormalLocal(B, eb.w))) { continue; }
-      let pa = vert(A, ea.x);
-      let qa = vert(A, ea.y);
-      let pb = vert(B, eb.x);
-      let qb = vert(B, eb.y);
-      var n = cross(qa - pa, qb - pb);
+      // Form each edge before rotating or translating it. Subtracting two rounded world
+      // vertices can erase one component of a nearly parallel edge and change the winning axis.
+      let va = vertLocal(A, ea.x);
+      let vb = vertLocal(B, eb.x);
+      let da = qrotate(A.q, vertLocal(A, ea.y) - va);
+      let db = qrotate(B.q, vertLocal(B, eb.y) - vb);
+      var n = cross(da, db);
       let l = length(n);
       // Parallel edges: their faces' normals already cover the axis
-      if (l < 1e-5 * length(qa - pa) * length(qb - pb)) { continue; }
+      if (l <= 1e-5 * length(da) * length(db)) { continue; }
       n /= l;
-      if (dot(n, pa - A.c) < 0.0) { n = -n; }
-      let s = dot(n, pb - pa);
+      let ra = qrotate(A.q, va);
+      let rb = qrotate(B.q, vb);
+      if (dot(n, ra) < 0.0) { n = -n; }
+      let s = dot(n, (B.c - A.c) + (rb - ra));
       if (s > out.sep) { out = EdgeQuery(s, i, j, n, true); }
     }
   }
@@ -321,7 +355,7 @@ fn collidePoly(A: Poly, B: Poly, sat: ptr<function, Sat>) -> Found {
   if (fa.sep > 0.0) { return none; }
   let fb = queryFaces(B, A);
   if (fb.sep > 0.0) { return none; }
-  let eq = queryEdges(A, B);
+  let eq = ${wide ? 'remainingEdges(A, B, fa, fb)' : 'queryEdges(A, B)'};
   if (eq.valid && eq.sep > 0.0) { return none; }
   // Faces are preferred (stabler manifolds) unless an edge axis is clearly better, as in collide
   let faceSep = max(fa.sep, fb.sep);
@@ -403,4 +437,6 @@ fn sphereHull(c: vec3f, r: f32, X: Poly) -> SphereBoxHit {
   out.onSphere = c - n * r;
   return out;
 }
-`;
+${wide ? coveredFaceWGSL : ''}`;
+
+export const HULL_WGSL = makeHullWGSL();

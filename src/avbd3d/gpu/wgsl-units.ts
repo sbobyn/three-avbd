@@ -32,7 +32,7 @@ export const CONSTANTS: Readonly<Record<string, string>> = {
   // Contacts and joints. A torque arm is a squared length (the demo's lengthSq), so an angular penalty is N/m over m²
   PENALTY_MIN: 'N/m', PENALTY_MAX: 'N/m', STICK_THRESH: 'm', REST_SPEED: 'm/s',
   // The narrowphase's tolerances (SAT_AXIS_EPSILON and POLY_AXIS_EPSILON stand for lengths and areas: marked in use)
-  PLANE_EPSILON: 'm', CONTACT_MERGE_DIST_SQ: 'm2',
+  PLANE_EPSILON: 'm', CONTACT_MERGE_DIST_SQ: 'm2', HULL_FACE_BIAS: 'm',
   POLY_SUPPORT_TIE: 'm', POLY_PLANE_EPSILON: 'm', POLY_SAME_POINT: 'm', POLY_DEEPEST_MARGIN: 'm',
   GEOMETRY_SAME_POINT: 'm', GEOMETRY_THICKNESS: 'm',
   MESH_DEGENERATE: 'm', MESH_SIDE_EPS: 'm',

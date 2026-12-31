@@ -16,6 +16,7 @@
 //   - refusals: TetOptions.damping (World.addTets) and appendTets' spec damping, one validation function
 //     (checkRayleighDamping), one test for each entry point; seedFrom refuses damped tets a solver lacks.
 
+import { beforeProjection } from './helpers/contact-text.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
@@ -68,7 +69,7 @@ function fakeDevice(storage = 9) {
 
 const sha = (modules: string[]) => {
   const h = createHash('sha256');
-  for (const m of modules) h.update(m).update('\0');
+  for (const m of modules) h.update(beforeProjection(m)).update('\0');
   return h.digest('hex').slice(0, 16);
 };
 const count = (code: string, part: string) => code.split(part).length - 1;

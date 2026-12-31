@@ -9,6 +9,7 @@
 //   - what the option refuses.
 // GPU behaviour: tests-gpu/friction-combine.gpu.test.ts.
 
+import { beforeProjection } from './helpers/contact-text.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -29,7 +30,11 @@ import { INDIRECT } from './helpers/dispatch.ts';
  * sha256 of each scene's modules joined by NUL, a default World on origin/main at 630c33d (14 and 23 modules). geometryScene
  * retaken 2026-12-30: a mesh face the centre is beside does not push (STE-4416); was 5e3d6421...
  */
-const MAIN = { boxScene: '67a5f4d4c87a5ebaf6d71c21cc69f9b580135a48c43f35a93b0ac34cf2c139f4', geometryScene: 'aed92111870bb8c121cdba519d4879aa6fc8e1014279d1b88e8412c3aae14be7' }; // until 2026-12-30 (STE-3003, scan pipelines once per device): 69680ba82e35288c0816bf2f3a827ef5a513c6ff115c2e65b0da645d38ba4560 and c83ebc6d924ab254ace19936490e805a60cdddb8a88d5541fc646781314a982a
+// STE-4444, 2026-12-31. geometryScene with the shape origin for carried points. At aee7da8b: 5ea90184, 327a6100: 7b64080f.
+// Before storing the gap at 71731ee7: 8a0b97dd.
+// Before the projection split at eb97b219: 378f1850a4be6e75.
+// Previous at 7923f257 in test order: aed92111.
+const MAIN = { boxScene: '67a5f4d4c87a5ebaf6d71c21cc69f9b580135a48c43f35a93b0ac34cf2c139f4', geometryScene: 'c6240234104fe86eaa8d3aa424f9f0802461fa51f5371769503c629356b07ac0' }; // until 2026-12-30 (STE-3003, scan pipelines once per device): 69680ba82e35288c0816bf2f3a827ef5a513c6ff115c2e65b0da645d38ba4560 and c83ebc6d924ab254ace19936490e805a60cdddb8a88d5541fc646781314a982a
 const GPU_DIR = new URL('../src/avbd3d/gpu/', import.meta.url);
 const RULES = FRICTION_COMBINE_RULES.filter((r) => r !== 'geometric') as Exclude<FrictionCombine, 'geometric'>[];
 /** Each rule's expression's opening, as the rewrite writes it. */
@@ -111,7 +116,7 @@ test("a World without the option or with 'geometric' compiles the same modules; 
     const { bounded, to, owner, chunks } = CLASH_PARALLEL_REWRITE;
     assert.ok(off.modules.some(code => code.includes(bounded) && code.includes(owner)));
     const prior = off.modules.map(code => code.replace(bounded, to).replace(owner, chunks));
-    assert.equal(createHash('sha256').update(prior.join('\0')).digest('hex'), MAIN[scene.name as keyof typeof MAIN], `${scene.name}: no unrelated changes to the pinned modules`);
+    assert.equal(createHash('sha256').update(prior.map(beforeProjection).join('\0')).digest('hex'), MAIN[scene.name as keyof typeof MAIN], `${scene.name}: no unrelated changes to the pinned modules`);
     assert.deepEqual((await scene({ ...INDIRECT, frictionCombine: 'geometric' })).modules, off.modules, `${scene.name}: 'geometric' is the default, byte for byte`);
     assert.ok(off.modules.some((code) => FRICTION_SQRT.test(code)), `${scene.name}: the default combines by the geometric mean`);
     FRICTION_SQRT.lastIndex = 0;

@@ -6,8 +6,8 @@
 // (tests-gpu/cloth.gpu.test.ts).
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { projectionBaselineHash as sha } from './helpers/contact-text.ts';
 import * as THREE from 'three/webgpu';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
@@ -52,7 +52,6 @@ function loggingDevice() {
   return { device: device as GPUDevice, log };
 }
 
-const sha = (log: string[]) => createHash('sha256').update(log.join('\n')).digest('hex');
 const modules = (log: string[]) => log.filter((l) => l.startsWith('module '));
 
 /** A World with a painted 6 × 6 plane (stretch, cross springs, two pins), stepped, repainted, disabled and enabled, stepped. */

@@ -626,6 +626,16 @@ export const floorContactPenalty = (pen: string, floor: string): string =>
 /** WGSL for the contact basis of normal `n` (an expression) in a module with `params` bound. */
 export const contactBasis = (n: string): string => (UP_AWARE_CONTACT_BASIS ? `contactBasis(${n}, params.up.xyz)` : `orthonormal(${n})`);
 
+// A native contact and its staged twin can arrive with identical anchors and normals but get
+// different reductions of dot(n, d). Accumulate all three rows in x, y, z order in both kernels.
+// WGSL allows fma to round twice. This shares the evaluation order, without requiring a device feature.
+export const CONTACT_PROJECTION_WGSL = /* wgsl */ `
+fn contactProjection(basis: mat3x3f, d: vec3f) -> vec3f {
+  let axis = transpose(basis);
+  return fma(axis[2], vec3f(d.z), fma(axis[1], vec3f(d.y), axis[0] * d.x));
+}
+`;
+
 const CONTACT_BASIS_WGSL = /* wgsl */ `
 /** Contact basis rows (n, t1, t2): orthonormal() with up's largest component as its z (layout.ts UP_AWARE_CONTACT_BASIS). */
 fn contactBasis(n: vec3f, up: vec3f) -> mat3x3f {

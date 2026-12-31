@@ -1,16 +1,17 @@
 // The geometry contact path (docs/WORLD_COLLIDERS_DESIGN.md §4.3, STE-3343 WC-4): pairs with a geometry body
-// (a static mesh so far) never reach the contacts module. The routing broadphase variant (wgsl-collision.ts
+// (static mesh, heightfield or compound) never reach the contacts module. The broadphase (wgsl-collision.ts
 // makeBroadphaseWGSL, `geometry`) puts them at the top of the pair buffer, from pairCapacity - 1 down, counted
 // in C_GEOMETRY_PAIRS; then, compiled and dispatched only in a solver that has had a geometry body:
 //
 //   geometryPairArgs  (args layout below, 1 thread): the geometry pairs' dispatch, and C_PAIRS clamped so the
 //                     ordinary narrowphase never reads a geometry slot (the two regions met: pairs overflow);
-//   geometryContacts  (geometry layout, one thread a geometry pair): the BVH walk (wgsl-mesh.ts), sphere and
+//   geometryContacts  (geometry layout, one invocation per pair or GEOMETRY_SLOTS in the wide variant):
+//                     compound child tests (wgsl-compound.ts) or the BVH walk (wgsl-mesh.ts), sphere and
 //                     particle against each candidate triangle (capsules in the variant compiled once the solver
 //                     has them, WC-5; dynamic boxes and hulls in theirs, WC-6, ./wgsl-geometry-poly.ts),
 //                     one-sided triangles,
 //                     active edges, up to GEOMETRY_SLOTS manifolds a pair by normal, written to the staging
-//                     buffer as world-space points;
+//                     buffer as pairs of points;
 //   stagedArgs        (args layout, 1 thread): the staged manifolds' dispatch;
 //   emitStaged        (the contacts layout, the staging buffer bound where the pairs are): manifold and
 //                     contact reservation, warm start from the previous manifold of the pair whose normal is
@@ -20,7 +21,9 @@
 // geometry args), emit = the contacts layout (8, 9 with native hulls). None is added to an existing layout.
 //
 // Staged manifold, STAGED_VEC4S vec4 (u32, floats bitcast): a, b (a > b), count, flags (bit 0: speculative);
-// normal B to A xyz, friction; then per point: point on A (world) xyz, key; point on B (world) xyz, 0.
+// normal B to A xyz, friction; then per point: point on A xyz, key; point on B xyz, signed separation.
+// STAGED_LOCAL (bit 4) marks body-local points with a separation measured in the shape's frame (a box or
+// hull against triangles). All other writers provide world points and leave the separation word zero.
 // Keys: (triangle << 5) | feature | SDF_ROLLING_BIT (sphere and particle contacts roll, as capsules' do),
 // feature 1 face, 2 + k edge k (corner k to k + 1), 5 + k vertex k, | 8 for the second point of a capsule's
 // two-point contact (GEOMETRY_SECOND_END). Bits 0-25 hold it (2^21 triangles).
@@ -29,14 +32,15 @@
 // the nearest slot; STAGED_WALK, a walk flag) without marking the step as an overflow; a full staging buffer
 // is an overflow (OVERFLOW_GEOMETRY), as full contact storage is.
 
+import { WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { TRI_ACTIVE_EDGE_0, TRI_ACTIVE_VERTEX_0, TRI_DOUBLE_SIDED } from '../../queries/mesh-cook.ts';
 import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
-import { C_GEOMETRY_PAIRS, C_STAGED, contactBasis, floorContactPenalty, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { C_GEOMETRY_PAIRS, C_STAGED, CONTACT_PROJECTION_WGSL, contactBasis, floorContactPenalty, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
-import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL, polyContactsText } from './wgsl-geometry-poly.ts';
+import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL, polyContactsText, STAGED_LOCAL } from './wgsl-geometry-poly.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
-import { COMPOUND_BRANCH, makeCompoundWGSL, STAGED_COMPOUND, STAGED_COMPOUND_A, STAGED_COMPOUND_MESH } from './wgsl-compound.ts';
+import { compoundBranch, makeCompoundWGSL, STAGED_COMPOUND, STAGED_COMPOUND_A, STAGED_COMPOUND_MESH } from './wgsl-compound.ts';
 import { COMPOUND_CHILD_MASK, COMPOUND_MESH_CHILD_MASK, COMPOUND_MESH_FOLDED_BIT } from './compound-keys.ts';
 
 /** Vec4s a staged manifold takes: two of header, two per point. */
@@ -426,12 +430,14 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
  * children collide with meshes and heightfields (the capsule and box triangle code is then compiled whatever bodies
  * the solver has). With `compoundHulls` too (a solver that has had a compound with a hull part, 2026-12-04), hull parts
  * collide as hulls (./wgsl-compound.ts; with meshes the triangle code reads hull records whatever bodies the solver has).
- * With `capsuleHulls` too (STE-4440: capsules as well, bodies or parts), those meet hulls there.
+ * With `capsuleHulls` too (STE-4440: capsules as well, bodies or parts), those meet hulls there. A wide
+ * variant still handles WORKGROUP_SIZE pairs per group, one invocation per available slot in each pair.
  */
-export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false, compoundMeshes = false, compoundHulls = false, capsuleHulls = false): string => {
+export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false, compoundMeshes = false, compoundHulls = false, capsuleHulls = false, wideCompounds = false): string => {
   // A compound's children against meshes and heightfields need the capsule and box triangle code whatever bodies the solver has
   const mesh = compounds && compoundMeshes;
   const partHulls = compounds && compoundHulls;
+  const wide = compounds && wideCompounds;
   return /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 const MESH_KIND = ${GEOMETRY_KIND.MESH}u;
@@ -540,13 +546,13 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls || (mesh && partHulls), GEOMETRY_SLOTS, heightfields) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true, partHulls) : null, heightfields, partHulls, partHulls && capsuleHulls) : ''}@compute @workgroup_size(64)
+${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls || (mesh && partHulls), GEOMETRY_SLOTS, heightfields) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true, partHulls) : null, heightfields, partHulls, partHulls && capsuleHulls, wide) : ''}@compute @workgroup_size(${WORKGROUP_SIZE * (wide ? GEOMETRY_SLOTS : 1)})
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
-  let k = gid.x;
+  let k = gid.x${wide ? ' / GEOMETRY_SLOTS' : ''};
   if (k >= min(atomicLoad(&counters[C_GEOMETRY_PAIRS]), cap)) { return; }
   let pr = pairs[cap - 1u - k];
-${compounds ? COMPOUND_BRANCH : ''}  let ga = isGeometry(pr.x);
+${compounds ? compoundBranch(wide) : ''}  let ga = isGeometry(pr.x);
   // (An ordinary pair that took this slot when the regions met, or no geometry body at all: not ours)
   if (ga == isGeometry(pr.y)) { return; }
   let m = select(pr.y, pr.x, ga);
@@ -637,6 +643,12 @@ ${capsules ? CAPSULE_BRANCH : ''}${boxes || hulls ? makePolyBranchWGSL(boxes, hu
 
 export const geometryContactsWGSL = makeGeometryContactsWGSL(false);
 
+// Compute both the displacement and its projection before merging the fresh and reused anchor
+// paths, as narrowphase and copyContacts do. On Metal, projecting after the merge changed the
+// tangential error on a reused contact by 28 nm, enough to change a later reuse decision.
+const PROJECT_ANCHORS = /* wgsl */ `let d = (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB);
+      gap = contactProjection(basis, d);`;
+
 /**
  * emitStaged, on the contacts layout (bindings as the contacts module's, the staging buffer at binding 2 in
  * place of the pairs, read-only). The text of the contacts module is not touched: this is its own module. With
@@ -724,7 +736,23 @@ fn previousChildManifold(a: u32, b: u32, mask: u32, children: u32, n: vec3f, mes
   }
   return found;
 }
-` : ''}
+
+` : ''}${CONTACT_PROJECTION_WGSL}
+// Mesh and heightfield normals arrive already rounded in staging. Fix which product
+// is added last so compiling the compound variant cannot change the second tangent.
+fn triangleFrame(n: vec3f) -> mat3x3f {
+  let t1 = ${contactBasis('n')}[1];
+  let t2 = fma(n.yzx, t1.zxy, -n.zxy * t1.yzx);
+  return mat3x3f(n, t1, t2);
+}
+
+const STAGED_LOCAL = ${STAGED_LOCAL}u;
+fn stagedAnchor(point: vec3u, p: vec3f, q: vec4f, local: bool) -> vec3f {
+  let x = bitcast<vec3f>(point);
+  if (local) { return x; }
+  return qrotate(qconj(q), x - p);
+}
+
 @compute @workgroup_size(64)
 fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let s = gid.x;
@@ -743,9 +771,11 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   var childPm = -1;
   if (childPair) { childPm = previousChildManifold(a, b, COMPOUND_CHILD_MASK, staging[at + 2u].w & COMPOUND_CHILD_MASK, geo.xyz, false); }
   var reuse = -1;
+  var generated = params.step << 4u;
   if (childPm >= 0 && (params.flags & FLAG_REUSE_CONTACTS) != 0u && (head.w & 1u) == 0u
       && (prevManifolds[childPm].ids.w >> 4u) >= max(bitcast<u32>(bodies[a].inertialPos.w), bitcast<u32>(bodies[b].inertialPos.w))) {
     reuse = childPm;
+    generated = prevManifolds[childPm].ids.w & ~15u;
     count = pairCount(prevManifolds[childPm]);
     geo = prevManifolds[childPm].geo;
   }` : /* wgsl */ `let count = min(head.z, ${STAGED_POINTS}u);
@@ -762,14 +792,20 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     atomicOr(&counters[C_OVERFLOW], 2u);
     kept = 0u;
   }
-  manifolds[m] = Manifold(vec4u(a, b, base, ${compounds ? 'select(kept | (params.step << 4u), (prevManifolds[reuse].ids.w & ~15u) | kept, reuse >= 0)' : 'kept | (params.step << 4u)'}), geo);
+  manifolds[m] = Manifold(vec4u(a, b, base, ${compounds ? 'kept | generated' : 'kept | (params.step << 4u)'}), geo);
   if (kept == 0u) { return; }
 
-  let pA = bodies[a].pos.xyz;
   let qA = bodies[a].rot;
-  let pB = bodies[b].pos.xyz;
   let qB = bodies[b].rot;
-  let basis = ${contactBasis('n')};
+  ${compounds ? `var basis = ${contactBasis('n')};
+  if (!childPair) {
+    basis = triangleFrame(n);
+  } else if (reuse < 0) {
+    // The native narrowphase starts from sat.n, opposite the stored normal. Use the same
+    // orientation for the cross product. Reversing n also reverses t1 and leaves t2 unchanged.
+    let frame = ${contactBasis('-n')};
+    basis = mat3x3f(n, -frame[1], frame[2]);
+  }` : `let basis = triangleFrame(n);`}
   var prevFirst = 0u;
   var prevCount = 0u;
   ${compounds ? /* wgsl */ `var pm = -1;
@@ -791,6 +827,12 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   if (childPair) { minSide = min(min(min(bodies[a].size.x, bodies[a].size.y), bodies[a].size.z), min(min(bodies[b].size.x, bodies[b].size.y), bodies[b].size.z)); }` : 'let minSide = min(min(bodies[other].size.x, bodies[other].size.y), bodies[other].size.z);'}
   let penaltyMin = contactPenaltyMin(a, b);
   let speculative = (head.w & 1u) != 0u;
+  let local = (head.w & STAGED_LOCAL) != 0u;
+  // For carried triangle anchors, put the origin at the shape. The relative position and
+  // mesh arm then cancel before the shape arm is subtracted, even far from the world origin.
+  let delta = bodies[a].pos.xyz - bodies[b].pos.xyz;
+  let pA = select(bodies[a].pos.xyz, select(delta, vec3f(0.0), other == a), local);
+  let pB = select(bodies[b].pos.xyz, select(-delta, vec3f(0.0), other == b), local);
 
   for (var i = 0u; i < kept; i++) {
     ${compounds ? /* wgsl */ `var key = 0u;
@@ -799,6 +841,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     var pen = vec3f(0.0);
     var lam = vec3f(0.0);
     var stick = 0u;
+    var gap: vec3f;
     if (reuse >= 0) {
       // As copyContacts: the point, its key and its warm start as they were; C(x-) below at the current poses
       let k = prevContacts[prevManifolds[reuse].ids.z + i];
@@ -808,25 +851,27 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
       rB = k.rB;
       pen = k.pen;
       lam = k.lam;
+      ${PROJECT_ANCHORS}
     } else {
     let pa = staging[at + 2u + 2u * i];
     let pb = staging[at + 3u + 2u * i];
     key = pa.w;
-    rA = qrotate(qconj(qA), bitcast<vec3f>(pa.xyz) - pA);
-    rB = qrotate(qconj(qB), bitcast<vec3f>(pb.xyz) - pB);` : /* wgsl */ `let pa = staging[at + 2u + 2u * i];
+    rA = stagedAnchor(pa.xyz, pA, qA, local);
+    rB = stagedAnchor(pb.xyz, pB, qB, local);` : /* wgsl */ `let pa = staging[at + 2u + 2u * i];
     let pb = staging[at + 3u + 2u * i];
     let key = pa.w;
-    var rA = qrotate(qconj(qA), bitcast<vec3f>(pa.xyz) - pA);
-    var rB = qrotate(qconj(qB), bitcast<vec3f>(pb.xyz) - pB);
+    var rA = stagedAnchor(pa.xyz, pA, qA, local);
+    var rB = stagedAnchor(pb.xyz, pB, qB, local);
     var pen = vec3f(0.0);
     var lam = vec3f(0.0);
     var stick = 0u;`}
+    var freshLocal = local;
     // Warm start: the same key in the matched manifold; a lone contact follows a lone contact (a sphere
     // rolling onto the next triangle); with matchNearest, the nearest A-local anchor
     var j = -1;
     for (var c = prevFirst; c < prevFirst + prevCount; c++) {
       ${compounds ? `if ((prevContacts[c].key & ~STICK_BIT) == key) {
-        if ((key & COMPOUND_MESH_FOLDED_BIT) == 0u) { j = i32(c); break; }
+        if (childPair || (key & COMPOUND_MESH_FOLDED_BIT) == 0u) { j = i32(c); break; }
         // A folded compound-mesh key may be another triangle's (compound-keys.ts): matched as nearest matching
         // matches, within NEAREST_FRACTION of the smallest side, the nearest
         let dist = length(prevContacts[c].rA - rA);
@@ -850,13 +895,19 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
       if (stick != 0u && (key & SDF_ROLLING_BIT) == 0u) {
         rA = prev.rA;
         rB = prev.rB;
+        freshLocal = false;
       }
-    }${compounds ? `
-    }` : ''}
-    let d = (qrotate(qA, rA) + pA) - (qrotate(qB, rB) + pB);
-    var c0 = vec3f(dot(basis[0], d) + params.contactMargin, dot(basis[1], d), dot(basis[2], d));
+    }${compounds ? '' : '\n    var gap: vec3f;'}
+    // A fresh triangle pair differs only along its normal. Preserve the signed gap before
+    // either lever arm is added to a large position. Sticking anchors can carry tangential error.
+    if (freshLocal) {
+      gap = vec3f(bitcast<f32>(pb.w), 0.0, 0.0);
+    } else {
+      ${PROJECT_ANCHORS}
+    }${compounds ? '\n    }' : ''}
+    var c0 = vec3f(gap.x + params.contactMargin, gap.yz);
     // A speculative particle's gap: the whole of it, not 1 - alpha of it (as the narrowphase)
-    if (speculative && dot(basis[0], d) > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }
+    if (speculative && gap.x > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }
     lam = lam * params.alpha * params.gamma;
     pen = clamp(pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
     ${floorContactPenalty('pen', 'penaltyMin')}

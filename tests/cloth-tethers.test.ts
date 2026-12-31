@@ -7,8 +7,8 @@
 // What tethers do to a cloth is measured on the GPU (tests-gpu/cloth-tethers.gpu.test.ts).
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { projectionBaselineHash as sha } from './helpers/contact-text.ts';
 import * as THREE from 'three/webgpu';
 import { clothTethers } from '../src/lib/cloth-tethers.ts';
 import { TETHER_STIFFNESS } from '../src/lib/cloth.ts';
@@ -166,7 +166,6 @@ function loggingDevice() {
   };
   return { device: device as GPUDevice, log };
 }
-const sha = (log: string[]) => createHash('sha256').update(log.join('\n')).digest('hex');
 
 async function scenario(options: object, worldOptions: object = {}) {
   const { device, log } = loggingDevice();

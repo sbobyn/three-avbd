@@ -1,6 +1,6 @@
 // The scene of examples/sweets.html: a glass jar of jelly beans (capsules) and cut-sugar gems (convex hulls) on a tray, at
 // their true size, and the jar's motion as it tips. The jar's staves and foot are hulls too, so every bean in it rests on
-// hulls: bodies of their own, moved together, which the GPU tests side by side (a compound tries its parts in turn). Lengths here are in centimetres. No DOM, no Three.js, so tests-gpu can run it.
+// hulls. The jar is a single compound. Lengths here are in centimetres. No DOM or Three.js, so tests-gpu can run it.
 import { type Body, convexHull, type HullShape, type Quat, type Vec3, type World } from 'three-avbd';
 
 const CM = 0.01, metres = (v: readonly number[]): Vec3 => [v[0] * CM, v[1] * CM, v[2] * CM];
@@ -55,7 +55,7 @@ const staves = (height: number, bottom: number): number[][] => Array.from({ leng
 export interface Sweets { beans: Body[]; gems: { shape: HullShape; bodies: Body[] }[]; jar: Body[]; /** Tip the jar to this angle over the next step or update. */ tip(angle: number): void; /** Every sweet back in the jar, as it was when it had been filled. */ refill(): void }
 
 /** Builds it and lets the jar fill: about four seconds of steps. */
-export async function buildSweets(world: World, gems = makeGems()): Promise<Sweets> {
+export async function buildSweets(world: World, gems = makeGems(), jarMode: 'compound' | 'separate' = 'compound'): Promise<Sweets> {
   const wood = { fixed: true, friction: 0.45 }, { long, wide, rim, edge, board } = TRAY;
   world.addBox({ size: metres([400, 2, 400]), position: metres([0, -1 - board, 0]), ...wood });
   world.addBox({ size: metres([long + 2 * edge, board, wide + 2 * edge]), position: metres([0, -board / 2, 0]), ...wood });
@@ -65,9 +65,13 @@ export async function buildSweets(world: World, gems = makeGems()): Promise<Swee
   }
   const glass = { fixed: true, friction: 0.2 }, stand = metres(jarPose(0).at);
   const foot = Array.from({ length: JAR.staves }, (_, i) => { const a = ((i + 0.5) / JAR.staves) * 2 * Math.PI, r = (JAR.radius + JAR.wall) / Math.cos(Math.PI / JAR.staves); return [0, JAR.floor].flatMap((y) => metres([r * Math.cos(a), y, r * Math.sin(a)])); }).flat();
-  const jar = [foot, ...staves(JAR.height, JAR.floor)].map((points) => {
-    const body = world.addHull({ points, position: stand, ...glass })!;
-    // A hull's body is placed at its centre of mass: that, and its turn, seen from the middle of the jar's floor
+  const parts = [foot, ...staves(JAR.height, JAR.floor)];
+  // Separate staves are the comparison for scripts/compound-jar.ts. Either way the pivot is the floor centre.
+  const glassBodies = jarMode === 'separate'
+    ? parts.map((points) => world.addHull({ points, position: stand, ...glass })!)
+    : [world.addCompound({ parts: parts.map((points) => ({ shape: 'hull', points })), position: stand, ...glass })!];
+  const jar = glassBodies.map((body) => {
+    // The body's centre of mass and turn in that frame
     return { body, middle: [body.position[0] - stand[0], body.position[1] - stand[1], body.position[2] - stand[2]] as Vec3, own: [...body.rotation] as Quat };
   });
   // A chute above it while it fills

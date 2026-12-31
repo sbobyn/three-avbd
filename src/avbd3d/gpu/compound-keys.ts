@@ -79,10 +79,9 @@ export function compoundKey(raw: number, childA: number, childB: number, rolling
 //   capsule:    (a capsule against a hull, ./wgsl-capsule-hull.ts, STE-4440) kind 3, the feature's low 9 bits
 //
 // exactly, but for a clipped point's index of 16 or more, which is hashed into 4 bits, (p & 15) ^ (p >> 4), and sets
-// bit 28 (COMPOUND_MESH_FOLDED_BIT, below): only such keys can repeat (two points of one manifold, or one after the
-// other), and emitStaged's compound variant takes a folded key's match only as nearest matching would, so a repeat costs
-// at most a warm start (tests-gpu/compound-hulls.gpu.test.ts constructs one). A child pair's shapes never change, so its
-// keys never meet the box family's.
+// bit 28 (COMPOUND_MESH_FOLDED_BIT, below). This is the readback format. For warm starts the GPU also keeps the
+// index's group of 16 (STE-4444), so even a 62-point clipped face has a one-to-one key. A child pair's shapes never
+// change, so its keys never meet the box family's.
 
 /** Faces and edges a hull of MAX_HULL_VERTICES vertices can have (Euler: a triangulated hull's), within 6 and 7 bits. */
 export const HULL_MAX_FACES = 2 * MAX_HULL_VERTICES - 4;
@@ -92,12 +91,25 @@ export const HULL_EXACT_CLIP = 16;
 /**
  * Hull vertex contacts (wgsl-hull-vertices.ts, the compound variant with `hullVertexContacts`, 2026-12-04): the hull
  * narrowphase keys a vertex contact as a face contact whose clipped point's index is HULL_VERTEX_INDEX + the vertex
- * (below MAX_HULL_VERTICES = 32). Such a feature is kept exactly, flagged COMPOUND_HULL_VERTEX_BIT (bit 27, clear in
- * every other key the compound variant makes): kind (0 or 1) at bit 17, reference face at 11-16, incident face at
- * 5-10, the vertex at 0-4.
+ * (below MAX_HULL_VERTICES = 32). The feature returned by readContactList keeps this vertex exactly.
+ * Only vertex features there carry COMPOUND_HULL_VERTEX_BIT (bit 27). The kind (0 or 1) is at bit 17,
+ * reference face at 11-16, incident face at 5-10 and the vertex at 0-4.
  */
 export const HULL_VERTEX_INDEX = 128;
 export const COMPOUND_HULL_VERTEX_BIT = 1 << 27;
+
+// A clipped point is always a face (kind 0 or 1), never a vertex. A folded key with bit 27 set is therefore
+// unambiguous, including beside mesh keys (which never set bit 27). In that case bit 17, spare in the face kind,
+// distinguishes 32–47 from 48–63. A folded key without bit 27 still names 16–31 or a folded mesh triangle.
+/** A folded mesh triangle or the readback key of a clip index of 16 or more. */
+export const COMPOUND_MESH_FOLDED_BIT = 1 << 28;
+const LONG_CLIP = COMPOUND_HULL_VERTEX_BIT | COMPOUND_MESH_FOLDED_BIT;
+const LAST_CLIP_GROUP = 1 << 17;
+
+/** Restore the public folded feature without disturbing a vertex, a mesh triangle or either child. */
+export function compoundContactFeature(key: number): number {
+  return (key & LONG_CLIP) === LONG_CLIP ? (key & ~(COMPOUND_HULL_VERTEX_BIT | LAST_CLIP_GROUP)) >>> 0 : key;
+}
 
 /** A hull narrowphase key (wgsl-hull.ts) in 18 bits, with bit 28 when the clipped point's index was hashed (bit 27 for a vertex contact's). */
 export function repackHullFeature(raw: number): number {
@@ -177,8 +189,6 @@ export function compoundHullVertexKeysWGSL(code: string): string {
 export const COMPOUND_MESH_CHILD_MASK = 0xf << COMPOUND_CHILD_A_SHIFT;
 /** The 17 bits of a hashed triangle id. */
 export const COMPOUND_MESH_TRIANGLE_BITS = 17;
-/** Set on a compound-mesh key whose triangle id was folded (2^17 or more): its key may repeat in a manifold. */
-export const COMPOUND_MESH_FOLDED_BIT = 1 << 28;
 const TRIANGLE_SHIFT = 5;
 const FEATURE_BITS = (1 << TRIANGLE_SHIFT) - 1;
 
@@ -238,7 +248,8 @@ fn repackHullFeature(raw: u32) -> u32 {
   let p = raw & 0xffu;
   let exact = p < ${HULL_EXACT_CLIP}u;
   let clip = select((p & 15u) ^ (p >> 4u), p, exact);
-  return (kind << 16u) | (((raw >> 16u) & 0x3fu) << 10u) | (((raw >> 8u) & 0x3fu) << 4u) | clip | select(COMPOUND_HULL_FOLDED_BIT, 0u, exact);
+  let group = select(0u, ${COMPOUND_HULL_VERTEX_BIT}u, p >= 32u) | select(0u, ${LAST_CLIP_GROUP}u, p >= 48u);
+  return (kind << 16u) | (((raw >> 16u) & 0x3fu) << 10u) | (((raw >> 8u) & 0x3fu) << 4u) | clip | select(COMPOUND_HULL_FOLDED_BIT, 0u, exact) | group;
 }
 
 /** A hull part pair's contact key (compound-keys.ts compoundHullKey). */

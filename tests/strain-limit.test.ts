@@ -10,8 +10,8 @@
 // GPU behaviour is in tests-gpu/strain-limit.gpu.test.ts.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { projectionBaselineHash as sha } from './helpers/contact-text.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { DistanceConstraint } from '../src/avbd3d/ref/forces.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
@@ -35,7 +35,6 @@ g.GPUMapMode ??= { READ: 1, WRITE: 2 };
 
 const LIMITS = { maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 30, maxComputeWorkgroupsPerDimension: 65535, minUniformBufferOffsetAlignment: 256, maxUniformBufferBindingSize: 65536 };
 
-const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const modules = (log: string[]): string[] => log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
 
 /** Logs every buffer, write (with its bytes), module, layout, pipeline, bind group, clear and dispatch. */

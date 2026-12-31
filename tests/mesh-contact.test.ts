@@ -12,8 +12,8 @@
 // GPU behaviour is in tests-gpu/mesh-contact.gpu.test.ts.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { projectionBaselineHash as sha } from './helpers/contact-text.ts';
 import * as THREE from 'three/webgpu';
 import { MESH_CANDIDATES_WGSL, meshCandidatesWGSL, meshContactsWGSL, meshParticlesWGSL, meshSolveWGSL, meshTopologyWGSL } from '../src/avbd3d/gpu/wgsl-mesh-contact.ts';
 import { World } from '../src/lib/world.ts';
@@ -64,7 +64,6 @@ function loggingDevice(storage = 8) {
   return { device: device as GPUDevice, log, pipelines };
 }
 
-const sha = (log: string[]) => createHash('sha256').update(log.join('\n')).digest('hex');
 const modules = (log: string[]) => log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
 
 /** tests/self-collision.test.ts's scenario (from tests/cloth-strain-limit.test.ts), copied unchanged but for the cloth options. */

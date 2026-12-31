@@ -175,7 +175,7 @@ flowchart TD
   GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5; box/hull-triangle variants, WC-6), staging buffer"]
   Poly["wgsl-geometry-poly.ts: shape-box filter, box/hull SAT and slots (WC-6)"] --> GeoContacts
   Walk --> GeoContacts
-  GeoContacts --> Emit["emitStaged on the contacts layout: manifolds, warm start"]
+  GeoContacts -->|"world points or local points plus gap (STE-4444, 2026-12-31)"| Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit --> Guard
   Walk --> MeshRays["Raycast geometry variant (WC-4)"]
   World -- "addHeightfield (WC-8)" --> HfPrep["prepareHeightfield: u16/f32 heights, holes"]
@@ -5480,7 +5480,7 @@ flowchart LR
   a corner, along an edge, a box keeps the corner alone and a hull both ends.
 - **Variants.** [`wgsl-capsule-hull.ts`](../src/avbd3d/gpu/wgsl-capsule-hull.ts) is in a contacts module that has both hulls and
   capsules, and in the geometry module once a capsule (body or part) and a hull that goes through it are both there
-  (`useCompoundCapsules`, sticky, compiled before a slot is taken). Every other module is the text it was. No binding, buffer or layout
+  (`useCompoundParts`, sticky, compiled before a slot is taken). Every other module is the text it was. No binding, buffer or layout
   changes.
 - **Continuous collision** treats the pair as it does a capsule and a box.
 - **Checked** (`tests-gpu/capsule-hull.gpu.test.ts`, M4 Max): 2,000 random poses against exact geometry in f64, 1,400 poses against the box,
@@ -5981,7 +5981,7 @@ Source: `main` at `ba29914` plus the `ste-wc10-hull-children` branch (`main` at 
 `compoundRayHull`), [`compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts) (`repackHullFeature`, `compoundHullKey`),
 [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) (`makeGeometryContactsWGSL`'s seventh argument
 `compoundHulls`), [`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts) (`polyContactsText`'s
-`childHulls`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useCompoundHulls`),
+`childHulls`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useCompoundParts`),
 [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts) (`packCompoundShape`'s `hullOffset`),
 [`solver.ts`](../src/avbd3d/gpu/solver.ts), [`ref/compound.ts`](../src/avbd3d/ref/compound.ts) (`hull` children),
 [`world.ts`](../src/lib/world.ts), [`mesh.ts`](../src/lib/mesh.ts), [`query-snapshot.ts`](../src/lib/query-snapshot.ts).
@@ -6001,14 +6001,27 @@ flowchart LR
   Part[hull part: HullShape] --> Rec[hull record in the geometry buffer, one a HullShape, refcounted with hull bodies']
   Rec --> Code[compound record: part code SHAPE_HULL + header offset]
   Code --> CC[geometryContacts, hull part variant: compoundContacts]
+  CC -->|many parts against a body| Mask[childMask tests part boxes and preserves capsule hull face tolerance]
+  Mask -->|up to four survivors| Lanes[one invocation per surviving part]
+  Mask -->|more than four| Serial[one invocation keeps the four deepest hits]
+  Lanes --> Poly
+  Serial --> Poly
   CC -->|box or hull piece| Poly[collidePoly from wgsl-hull.ts, reading the geometry buffer]
   CC -->|sphere piece| SH[sphereHull]
   CC -->|mesh or heightfield| CP[childPolyContacts with geoPieceOf: the WC-6 hull code]
-  Poly --> Key[compoundHullKey: 18-bit feature, bit 28 when a clip index is hashed]
+  Poly --> Key[compoundHullKey with exact clip group on GPU]
   SH --> Key
   CP --> MK[compoundMeshKey]
-  Key --> ES[emitStaged compound variant: bit 28 matched as nearest only]
-  MK --> ES
+  Key -->|exact point first| ES[emitStaged compound variant]
+  MK -->|distance check for folded triangles| ES
+  ES -->|fresh box or hull on triangles| Fresh[Signed separation from the shape frame, zero tangential gap]
+  ES -->|carried triangle anchors| Relative[Translate into the frame centred on the shape]
+  Relative --> Gap[contactProjection in the normal and two tangent directions]
+  ES -->|other contacts| Gap
+  Fresh --> Decision
+  Native[narrowphase or copyContacts] --> Gap
+  Gap -->|signed gap before margin| Decision[Speculation and CCD impact]
+  ES -->|compoundContactFeature| Read[readContactList with original folded keys]
 ```
 
 - **What collides.** A hull part collides as a native hull body does: against boxes, box parts and other hull parts
@@ -6022,12 +6035,54 @@ flowchart LR
   reference face (10-15), incident face (4-9) and clipped point (0-3), an edge contact's two edges (7-13, 0-6), a
   sphere's kind 3. A hull of at most 32 vertices has at most 60 faces and 90 edges (now checked by `composeCompound`),
   so those are exact. A clipped point's index of 16 or more (`MAX_CLIP` is 64) is hashed into 4 bits,
-  `(p & 15) ^ (p >> 4)`, and sets bit 28 (`COMPOUND_MESH_FOLDED_BIT`): only such keys can repeat, and emitStaged's
-  compound variant (unchanged) matches them only as nearest matching does, so a repeat costs at most a warm start.
-- **Variants.** The hull part code compiles from the first compound with a hull part (`useCompoundHulls`, sticky;
-  recorded before the compound variant compiles, so a first compound with a hull part compiles once). Without it,
-  every geometryContacts variant, compound or not, and every emitStaged variant is the text it was. The compound
-  raycast variant gained the hull branch for every compound World (one comparison a part).
+  `(p & 15) ^ (p >> 4)`, and sets bit 28 (`COMPOUND_MESH_FOLDED_BIT`) on readback.
+- **GPU warm starts** (STE-4444, 2026-12-30, `compound-keys.ts`, `wgsl-geometry.ts`, `solver.ts`). Through
+  `7923f257`, folded hull points matched by proximity. The GPU now keeps all 64 clip indices distinct. With
+  bit 28 set, bit 27 marks indices 32–63 and bit 17 distinguishes 48–63. Vertex contacts never set bit 28.
+  `emitStaged` matches the exact clip first, then applies the configured nearest-point fallback. Folded mesh
+  triangles still need a distance check. `readContactList` removes the extra clip bits. Record sizes stay the same.
+  Fresh child pairs form the tangent frame from the same normal orientation as the native narrowphase.
+  Both [triangle writers](../src/avbd3d/gpu/wgsl-geometry.ts) use `triangleFrame` for mesh and heightfield
+  contacts. The second tangent uses an explicitly ordered cross product of the staged normal and first
+  tangent (2026-12-31, STE-4444). The body-pair frame is unchanged.
+  As of 2026-12-31, `emitStaged` projects the displacement in the branch that selected the anchors,
+  except when a triangle already provides the separation.
+  The native `narrowphase`, `copyContacts` and `emitStaged` all use the same
+  [projection](../src/avbd3d/gpu/layout.ts) in x, y, z order (STE-4444). The normal component before
+  adding the margin determines both speculative separation and the [CCD impact bit](../src/avbd3d/gpu/wgsl-ccd.ts).
+  The particle margin still has one application site in `emitStaged`.
+- **Triangle anchors** (STE-4444, 2026-12-30, `wgsl-geometry-poly.ts`, `wgsl-geometry.ts`). Boxes and hulls
+  stage both points directly in their respective body frames. The child variant subtracts the mesh origin
+  from the parent position before adding the rotated part offset and returns the part's point in the
+  parent's frame. As of 2026-12-31, the triangle point is rotated by the shape's own rotation before the
+  offset is added and the mesh rotation inverted. The manifold header marks local points with bit 4
+  (`STAGED_LOCAL`). Point B's spare w component stores the signed normal gap in the shape's frame. For
+  fresh points `emitStaged` uses this gap and zero tangential error. When it carries sticking anchors
+  forward, it first translates both centres into coordinates relative to the shape's centre. This
+  lets a large displacement to the mesh origin cancel against the mesh arm before projecting the
+  actual difference. Other producers still provide world points.
+  [CCD](../src/avbd3d/gpu/wgsl-ccd.ts) keeps the local flag alongside the speculative flag. Record sizes
+  and bindings are unchanged.
+- **Variants.** `useCompoundParts` records hulls, capsules and the child count together before compiling.
+  The compound raycast variant includes the hull branch for every compound World (one comparison a part).
+- **Parallel parts** (STE-4441, 2026-12-30, `collision-stage.ts`, `wgsl-geometry.ts`, `wgsl-compound.ts`,
+  `wgsl-hull.ts`). After the first compound with more than four children, a workgroup of 256 handles the same
+  64 geometry pairs. Up to four surviving parts of a compound against an ordinary body run independently.
+  With more candidates, the first invocation keeps the deepest four contacts by child pair and reports any
+  truncation as before. Pairs of two geometry bodies and non-compound pairs also use only the first invocation.
+  CCD and devices with smaller workgroup limits retain the serial shader. The dispatch counts, storage and
+  WebGPU bindings stay the same. A hull support vertex far enough inside the opposite hull can rule out every
+  edge axis by its clearance from the faces. Near a tie the shader still tests the edges.
+  As of 2026-12-31, `childMask` also checks hull planes before discarding a capsule at a hull child's
+  corner. It keeps capsule children against a native hull for the full narrowphase. This preserves the
+  side-plane tolerance in [`capsuleHull`](../src/avbd3d/gpu/wgsl-capsule-hull.ts). Both the native and
+  compound [edge queries](../src/avbd3d/gpu/wgsl-hull.ts) take vertex differences in each body's frame
+  before rotating them. A small slope no longer depends on subtracting translated vertices.
+  [Serial and parallel paths](../tests-gpu/compound-wide.gpu.test.ts) are compared on one adapter, including
+  a capsule, a particle within the speculative margin, and an ordinary mesh pair in the same dispatch.
+  The [triangle anchor test](../tests-gpu/triangle-anchors.gpu.test.ts) translates a heightfield and a mesh
+  4,096 m horizontally and vertically. It checks normal and tangential errors at first contact
+  and on sticking points under gravity.
 - **Refused until 2026-12-30** (STE-4440): capsules, as bodies or parts, meeting hull parts
   ([Capsules against hulls](#capsules-against-hulls--2026-12-30-ste-4440)). Native hull bodies alongside compounds were refused until
   2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).
@@ -6129,7 +6184,7 @@ flowchart LR
   Opt[hullVertexContacts, default on] --> CM[contacts modules: hullVertexContactsWGSL, as before]
   Opt --> GC{geometryContacts with compounds and hull parts?}
   GC -->|yes| R1[hullVertexContactsWGSL on its hullFaceContact: vertex contacts at index 128 + v]
-  R1 --> R2[compoundHullVertexKeysWGSL: repackHullFeature keys them exactly, bit 27]
+  R1 --> R2[compoundHullVertexKeysWGSL: exact vertex index, bit 27 set and bit 28 clear]
   GC -->|no, or the option false| Same[the module of before, byte for byte]
 ```
 
@@ -6137,9 +6192,11 @@ flowchart LR
   shape's vertices behind the reference face, as a native hull's does (Hull vertex contacts above). Spheres, meshes
   and heightfields are unchanged, as for native hulls.
 - **Keys.** The narrowphase keys a vertex contact `HULL_VERTEX_INDEX` (128) + the vertex. `repackHullFeature` keeps it
-  exactly under `COMPOUND_HULL_VERTEX_BIT` (bit 27, clear in every other compound key): kind (0 or 1) at bit 17,
-  reference face 11-16, incident face 5-10, vertex 0-4 (a hull has at most 32 vertices). Without the variant,
-  index 128 + v would have been hashed and flagged folded, so it could only warm-start by nearest matching.
+  exactly under `COMPOUND_HULL_VERTEX_BIT` (bit 27), with kind (0 or 1) at bit 17, reference face 11–16,
+  incident face 5–10 and vertex 0–4 (a hull has at most 32 vertices). As of 2026-12-31 (STE-4444),
+  readers of the raw contact buffer must also check that bit 28 is clear. With both bits set the point is
+  a clip in the range 32–63. [The solver](../src/avbd3d/gpu/solver.ts) still returns bit 27 only for
+  vertex contacts in `readContactList`.
 - **Text.** `CollisionStage3D.geometryCode` applies the rewrite wherever it compiles geometryContacts with compounds
   and hull parts. Every other geometryContacts variant, every emitStaged variant and, with `hullVertexContacts:
   false`, the hull part variant too, are the text they were. Both rewrites throw if their anchor is not found exactly

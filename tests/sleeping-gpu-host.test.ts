@@ -7,8 +7,8 @@
 // and dispatches) and nothing of the default changes; its layouts stay within 8 storage buffers.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { projectionBaselineHash as sha } from './helpers/contact-text.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { makeSleepDirectWGSL, makeSleepEndWGSL } from '../src/avbd3d/gpu/sleeping.ts';
 import { defaultSleep } from '../src/avbd3d/ref/sleep.ts';
@@ -16,7 +16,6 @@ import { fakeDevice } from './helpers/fake-gpu-log.ts';
 import { jointScene, rigidScene, rigidWorld, solverScenarios } from './helpers/sleep-scenarios.ts';
 import { INDIRECT } from './helpers/dispatch.ts';
 
-const sha = (log: string[]): string => createHash('sha256').update(log.join('\n')).digest('hex');
 
 // Recorded on origin/main 6613509 (before any S3 change): [sha256 of the log joined by newlines, lines].
 // `joints` re-recorded on origin/main 4815b92 (these helpers copied onto a clean checkout of it): its

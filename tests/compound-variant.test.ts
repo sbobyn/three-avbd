@@ -296,6 +296,29 @@ test('the GPU packs the compound record src/lib/compound.ts packs', () => {
 
 const hullPart = (): CompoundPart => ({ shape: 'hull', points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] });
 
+test('many parts added to a running world select one pipeline, with a serial fallback for CCD and smaller groups', async () => {
+  for (const [width, ccd] of [[256, false], [128, false], [256, true]] as const) {
+    const f = fakeDevice(8);
+    Object.assign(f.device.limits, { maxComputeWorkgroupSizeX: width, maxComputeInvocationsPerWorkgroup: width });
+    const w = await World.create({ device: f.device, maxBodies: 16, ...(ccd ? { ccd: { minSpeed: 2 } } : {}) });
+    try {
+      w.addCompound({ parts: L_PARTS });
+      w.step();
+      const start = f.modules.length;
+      const parts: CompoundPart[] = [hullPart(), { shape: 'capsule', radius: 0.1, halfLength: 0.3 },
+        ...Array.from({ length: 4 }, (_, i): CompoundPart => ({ shape: 'sphere', radius: 0.1, position: [i + 1, 0, 0] }))];
+      for (let i = 0; i < 2; i++) { w.addCompound({ parts }); w.step(); }
+      const modules = f.modules.slice(start).filter(m => m.includes('fn geometryContacts('));
+      assert.equal(modules.length, 1);
+      assert.ok(modules[0].includes('fn capsuleHull('));
+      assert.equal(modules[0].includes('fn childMask('), width >= 256 && !ccd);
+      assert.equal(modules[0].includes('CCD (WC-13)'), ccd);
+    } finally {
+      w.destroy();
+    }
+  }
+});
+
 test('capsules and hulls, as bodies or parts (STE-4440): the variant that collides them compiles once, when the two can first meet', async () => {
   const points = [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4];
   const capsulePart: CompoundPart = { shape: 'capsule', radius: 0.1, halfLength: 0.3 };

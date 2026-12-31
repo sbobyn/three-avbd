@@ -12,8 +12,8 @@
 // tests-gpu/rayleigh-damping.gpu.test.ts.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { projectionBaselineHash as sha } from './helpers/contact-text.ts';
 import * as THREE from 'three/webgpu';
 import { J_BEND_DAMPING, J_DIST_DAMPING, J_DIST_STIFFNESS, JOINT_FLOATS, T_BEND, T_DISTANCE } from '../src/avbd3d/gpu/layout.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
@@ -76,7 +76,6 @@ function loggingDevice() {
   return { device: device as GPUDevice, log, writes };
 }
 
-const sha = (log: string[]) => createHash('sha256').update(log.join('\n')).digest('hex');
 const modules = (log: string[]) => log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
 const f32 = (w: { data: Uint8Array }, n: number) => new Float32Array(w.data.buffer.slice(w.data.byteOffset, w.data.byteOffset + 4 * n));
 

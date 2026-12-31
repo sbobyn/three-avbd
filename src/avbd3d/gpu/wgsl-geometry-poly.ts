@@ -42,6 +42,9 @@
 // POLY_SHAPE_FACE's 14 by (incident face, clip index) (polyTriKey); the shape's face POLY_SHAPE_FACE + clip index
 // (16-29); an edge pair POLY_EDGE (30).
 
+/** Staged manifold bit 4. Both anchors are body-local and B.w carries the signed separation. */
+export const STAGED_LOCAL = 1 << 4;
+
 /** Feature codes of a box or hull contact's key (bits 0-4): the triangle's face, the shape's face, an edge pair. */
 export const POLY_TRI_FACE = 1;
 export const POLY_SHAPE_FACE = 16;
@@ -100,15 +103,19 @@ fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
   let qm = bodies[m].rot;
   let cm = bodies[m].pos.xyz;
   let qo = ${child ? 'C.q' : 'bodies[o].rot'};
-  let co = ${child ? 'C.b.c' : 'bodies[o].pos.xyz'};
-  // Mesh-local to the shape's frame: x = qrotate(qs, x_mesh) + ts
+${child ? `  // A part's point in its parent frame, without adding and subtracting the world's translation.
+  let part = u32(SHAPE_GEOMETRY - bodies[o].angVel.w + 0.5) + 1u + 3u * C.child;
+  let partPosition = bitcast<vec3f>(geometry[part].xyz);
+  let partRotation = bitcast<vec4f>(geometry[part + 1u]);
+  let offset = bodies[o].pos.xyz - cm + qrotate(bodies[o].rot, partPosition);
+` : '  let offset = bodies[o].pos.xyz - cm;\n'}  // Mesh-local to the shape's frame: x = qrotate(qs, x_mesh) + ts
   let qs = qmul(qconj(qo), qm);
-  let ts = qrotate(qconj(qo), cm - co);
+  let ts = qrotate(qconj(qo), -offset);
   // The walk's box: the shape's own box turned into the mesh's frame
   let he = obbPad(P.h);
   let toMesh = qconj(qs);
   let ext = abs(qrotate(toMesh, vec3f(he.x, 0.0, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, he.y, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, 0.0, he.z)));
-  let centre = qrotate(qconj(qm), co - cm);
+  let centre = qrotate(qconj(qm), offset);
   let thickness = min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS);
   let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
 
@@ -184,16 +191,20 @@ fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
     }
     let n = select(qrotate(qo, nl), nw, dot(nw, nw) > 0.5);
     let at = s * STAGED_VEC4S;
-    staging[at] = vec4u(ia, ib, count, ${child ? 'STAGED_COMPOUND | STAGED_COMPOUND_MESH | select(0u, STAGED_COMPOUND_A, shapeIsA)' : '0u'});
+    staging[at] = vec4u(ia, ib, count, STAGED_LOCAL${child ? ' | STAGED_COMPOUND | STAGED_COMPOUND_MESH | select(0u, STAGED_COMPOUND_A, shapeIsA)' : ''});
     staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, shapeIsA), friction));
     for (var c = 0u; c < count; c++) {
       let j = pick[c];
       let q = S.q[j];
-      // The two points differ along the slot's normal only: the shape's point, and the triangle's side
-      let onShape = co + qrotate(qo, q);
-      let onMesh = co + qrotate(qo, q - nl * dot(q - S.w[j], nl));
+      // Both points are known in local coordinates. A round trip via world space would lose the
+      // low bits of the lever arm, especially on a small, tumbling body far from the origin.
+      let onShape = ${child ? 'partPosition + qrotate(partRotation, q)' : 'q'};
+      // Use the shape rotation used by the solver, then change frames at the mesh origin.
+      // Composing the rotations first rounds the lever arm differently on a tumbling body.
+      let separation = dot(q - S.w[j], nl);
+      let onMesh = qrotate(qconj(qm), offset + qrotate(qo, q - nl * separation));
       staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), ${child ? 'compoundMeshKey(S.key[j], C.child)' : 'S.key[j]'});
-      staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), 0u);
+      staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), bitcast<u32>(separation));
     }
   }
 }
@@ -208,6 +219,7 @@ fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
 export const makePolyTriangleWGSL = (hulls: boolean, slots: number, heightfields = false): string => /* wgsl */ `
 // --- Boxes and hulls against triangles (WC-6) --------------------------------------------------------------
 const POLY_BOX = 0xffffffffu;
+const STAGED_LOCAL = ${STAGED_LOCAL}u;
 const POLY_CLIP = ${hulls ? 40 : 8}u;
 const POLY_POINTS = ${POLY_POINTS}u;
 const POLY_FACES = ${POLY_FACES}u;
