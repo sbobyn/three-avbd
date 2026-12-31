@@ -28,6 +28,7 @@
 // one dispatch more, indirect and of no workgroups unless held (the contact half and the counts).
 
 import { C_CLASHES, C_CONTACTS, C_NUM_COLORS, C_OVERFLOW, C_PREV_CONTACTS, COUNTER_WORDS } from '../../core/gpu-layout.ts';
+import { makePipelines, type InitialPipelines } from '../../core/initial-pipelines.ts';
 import { BODY_FLOATS, C_HELD_STEPS, C_MANIFOLDS, C_OVERFLOW_STEPS, C_PREV_MANIFOLDS, C_STEP_HELD, CONTACT_WORDS, JOINT_FLOATS, MANIFOLD_WORDS } from './layout.ts';
 
 export type OverflowGuardMode = 'count' | 'hold' | 'rewind';
@@ -164,7 +165,7 @@ export class OverflowGuard3D {
   private readonly rewindLayout: GPUBindGroupLayout | null = null;
   private rewindGroups: GPUBindGroup[] = [];
 
-  constructor(device: GPUDevice, mode: OverflowGuardMode) {
+  constructor(device: GPUDevice, mode: OverflowGuardMode, initial?: InitialPipelines) {
     this.device = device;
     this.mode = mode;
     const rewind = mode === 'rewind';
@@ -177,7 +178,7 @@ export class OverflowGuard3D {
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
     const entries = hold ? ['latch', 'latchHold', 'saveBodies', 'saveJoints', 'restoreBodies', 'restoreJoints'] : ['latch'];
     if (rewind) entries.push('latchRewind');
-    for (const entryPoint of entries) this.pipes[entryPoint] = device.createComputePipeline({ label: `overflow guard ${entryPoint}`, layout, compute: { module, entryPoint } });
+    makePipelines(device, this.pipes, layout, module, entries, initial, 'overflow guard ');
     if (rewind) {
       this.rewindLayout = device.createBindGroupLayout({
         label: 'overflow guard: contact rewind',
@@ -185,7 +186,7 @@ export class OverflowGuard3D {
       });
       const rewindModule = device.createShaderModule({ label: 'overflow guard: contact rewind', code: rewindContactsWGSL() });
       const rewindPipeline = device.createPipelineLayout({ bindGroupLayouts: [this.rewindLayout] });
-      this.pipes.rewindContacts = device.createComputePipeline({ label: 'overflow guard rewindContacts', layout: rewindPipeline, compute: { module: rewindModule, entryPoint: 'rewindContacts' } });
+      makePipelines(device, this.pipes, rewindPipeline, rewindModule, ['rewindContacts'], initial, 'overflow guard ');
       this.rewindArgs = device.createBuffer({ label: 'overflow guard: rewind workgroups', size: 3 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC });
     }
   }

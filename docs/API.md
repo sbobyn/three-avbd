@@ -107,6 +107,14 @@ flowchart TD
   Skeleton --> Deformable
   Skeleton --> World
   Deformable --> World
+  World --> Initial["World.create · parallel pipeline requests for adaptive storage"]
+  Initial --> Solve
+  Initial --> Topology[GPU adjacency and coloring]
+  Topology --> Solve
+  Initial --> Guard
+  Initial --> Collision
+  Commands --> FirstShapes["First built-in step · select contact pipelines for the starting shapes"]
+  FirstShapes --> Collision
   World --> Commands[Masked commands, lifetime identity, capacity checks]
   World --> TimeDebt[CPU time debt / droppedTime; not GPU timing]
   Commands --> Aux[Private scale and damping record]
@@ -130,7 +138,7 @@ flowchart TD
   Solver --> SDF
   Collision --> Guard[Overflow guard: count, or hold the step until storage grows]
   Solver -. "opt-in gridLevels 'median', 2026-12-05 STE-3757 (branch ste-3757-grid-levels): uploadStatics picks the fine grid level from the median moving radius; params only, no module changes" .-> Collision
-  Guard --> Solve[GPU adjacency, coloring, primal / dual iterations]
+  Guard --> Solve[GPU primal / dual iterations]
   Solve -. "optional contactTrials, 2026-12-28 STE-4271" .-> Trial[Restore post-detection bodies and bounded contact prefix between responses]
   Trial --> Solve
   Commands -. "WorldOptions.particleIterations, 2026-12-04 STE-3653: split duals compiled at the first unequal step" .-> Solve
@@ -192,6 +200,18 @@ flowchart TD
   Fields -. validation .-> Tests
 ```
 
+- **World startup** (2026-12-31, STE-4460, source inspected on `perf/first-world-pipelines`).
+  [World.create](../src/lib/world.ts) collects the independent broadphase, argument, topology,
+  solve and overflow guard pipelines with explicit layouts. [InitialPipelines](../src/core/initial-pipelines.ts)
+  submits them together and installs them only after all requests succeed. A rejected request
+  releases the new World's buffers and any new renderer attribute. The application still owns the device.
+  [CollisionStage3D](../src/avbd3d/gpu/collision-stage.ts) keeps the latest contacts module during setup.
+  The first built-in step creates its hash, narrowphase and reuse pipelines after applying the initial
+  shapes, particle contact distance and CCD settings, before submitting forces, impulses or target
+  motion. A synchronous error here leaves those commands queued for retry. Native sensors prepare
+  their pipelines on activation.
+  Later shape changes still work synchronously. Fixed storage, devices without
+  `createComputePipelineAsync` and standalone `GpuSolver3D` construction keep eager preparation.
 - **Public state and commands:** [`World`](../src/lib/world.ts) owns body/joint handles,
   queues changes through `flush`, and advances via `step`/`update`. `read` returns
   asynchronous, step-stamped observations; CPU handle poses are not continuously synced
@@ -346,7 +366,7 @@ flowchart TD
   writes and dispatches what it did before (fake-device fingerprint against `main`,
   `tests/world-particles.test.ts`). Since STE-3340 (2026-12-03, [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
   §3.3, D2-4) a body may be a capsule (`SHAPE_CAPSULE = -2` in `angVel.w`; see [Capsules](#capsules)):
-  the first capsule makes `CollisionStage3D` recompile its contacts modules with
+  the first capsule selects the `CollisionStage3D` contacts module with
   [`wgsl-capsule.ts`](../src/avbd3d/gpu/wgsl-capsule.ts) compiled in (`makeCapsuleContactsWGSL(hulls,
   sensors, witness, particles)`, the same composition as the box witness and particle variants), and
   the World's raycasts switch to `makeRaycastWGSL(true)`; the broadphase, the solve module, the

@@ -24,6 +24,7 @@ import { TopologyStage } from '../../core/topology-stage.ts';
 import { RestitutionStage } from './restitution.ts';
 import { checkRestitutionCombine, type RestitutionCombine } from '../ref/restitution.ts';
 import { SolveStage3D, type SolveInput } from './solve-stage.ts';
+import type { InitialPipelines } from '../../core/initial-pipelines.ts';
 import { CollisionStage3D, type CollisionInput } from './collision-stage.ts';
 import { PENALTY_MAX, type Rigid } from '../ref/body.ts';
 import { DistanceConstraint, IgnoreCollision, Joint, Spring } from '../ref/forces.ts';
@@ -750,7 +751,12 @@ export interface SolverSnapshotState {
 /** GpuSolverOptions.clashFallback. */
 export type ClashFallback = 'serial' | 'parallel';
 
+/** @internal World.create waits for these pipelines before exposing its solver. */
+export const worldPipelines = Symbol('World.create pipelines');
+
 export interface GpuSolverOptions {
+  /** @internal Only set by the async World factory, never by a standalone solver. */
+  [worldPipelines]?: InitialPipelines;
   /** Pre-allocated body buffer (STORAGE | COPY_SRC | COPY_DST), e.g. one Three.js renders from. */
   bodyBuffer?: GPUBuffer;
   /** Bodies the buffers can hold (default: current count + 1024); a supplied buffer's size wins. */
@@ -2183,8 +2189,9 @@ export class GpuSolver3D {
     this.bodyBuffer = this.storage.bodyBuffer;
     // From here on a throw releases what this solver made (never a caller's body buffer or device)
     try {
-      this.createPipelines(options.shaders ?? {});
-      if (options.overflowGuard) this.guard = new OverflowGuard3D(device, options.overflowGuard);
+      const initial = options[worldPipelines];
+      this.createPipelines(options.shaders ?? {}, initial);
+      if (options.overflowGuard) this.guard = new OverflowGuard3D(device, options.overflowGuard, initial);
       // Their own layout, module and label buffer; bound with the other stages (rebuildBindings)
       if (options.islands) this.islands = new IslandStage3D(device, this.storage, this.bodyCapacity);
       this.storage.makeScans();
@@ -2330,7 +2337,7 @@ export class GpuSolver3D {
 
   // --- Setup ---------------------------------------------------------------------------------
 
-  private createPipelines(shaders: NonNullable<GpuSolverOptions['shaders']>): void {
+  private createPipelines(shaders: NonNullable<GpuSolverOptions['shaders']>, initial?: InitialPipelines): void {
     const d = this.device;
     // A particle solver's colour histogram holds every colour's rigid part, then every colour's
     // particle part (wgsl-topology.ts PARTICLE_HISTOGRAM_WGSL): the colour starts, and so the rigid
@@ -2345,6 +2352,7 @@ export class GpuSolver3D {
       setArgs(${IA_PCOLOR}u + 3u * c, ${parallel ? 'colorThreads(pn)' : 'select(colorThreads(pn), 64u, clashing && pn > 0u)'});
 ` : '';
     this.collision = new CollisionStage3D(d, this.storage, {
+      initial,
       hulls: this.hulls,
       sensorProof: this.sensorProof,
       contacts: shaders.contacts,
@@ -2373,6 +2381,7 @@ ${particleArgs}    ` }),
     });
     this.topologyBase = makeTopologyWGSL(PRELUDE_3D, TOPOLOGY_ACCESSORS_3D, `atomicStore(&counters[${C_TAIL_BODIES}u], atomicLoad(&color[params.colorHistOffset + MAX_COLORS * ${histRow}]) - atomicLoad(&color[params.colorHistOffset + ${SPARSE_COLOR_START}u * ${histRow}]));`, C_CLASHING_COLORS, particles, this.uncolouredApart, this.uncolouredApart, this.rotatingCompaction);
     this.topology = new TopologyStage(d, this.storage, {
+      initial,
       label: 'topology 3d',
       code: this.topologyCode(this.bending, this.aero, this.tet),
       extra: ['read-only-storage'],
@@ -2383,7 +2392,7 @@ ${particleArgs}    ` }),
     const servoed = this.servo ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
     const slid = this.slider ? sliderSolveWGSL : (code: string) => code;
-    this.solve = new SolveStage3D(d, this.storage, { ...(this.units ? { units: this.units } : {}), code: shaders.solve ?? slid(ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows)), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), ...(this.pull ? { pull: true } : {}), ...(this.servo ? { servo: true } : {}), ...(this.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}), ...(this.slider ? { slider: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.sharedFrictionPenalty ? { sharedFrictionPenalty: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.rod ? { rod: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}), ...(this.startAtRestHeldUp ? { restSupport: this.startAtRestHeldUp } : {}), ...(this.inertialParticleGuess ? { inertialParticles: true } : {}) });
+    this.solve = new SolveStage3D(d, this.storage, { initial, ...(this.units ? { units: this.units } : {}), code: shaders.solve ?? slid(ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.jointTuning), this.bodyFrameInertia), this.gyroscopicMidpoint), this.precision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), parallel), this.ccdInertOpenRows)), custom: !!shaders.solve, particles, distance: this.distance, hinge: this.hinge, ...(this.swingTwist ? { swingTwist: true } : {}), ...(this.pull ? { pull: true } : {}), ...(this.servo ? { servo: true } : {}), ...(this.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}), ...(this.slider ? { slider: true } : {}), sensorProof: this.sensorProof, ...(this.directPrimal ? { directPrimal: true, ...(this.directDual ? { directDual: true } : {}) } : {}), ...(this.jointTuning ? { joints: this.jointTuning } : {}), ...(this.deepContacts ? { deepContacts: this.deepContacts } : {}), ...(this.stepStartArms ? { stepStartArms: true } : {}), ...(parallel ? { clashParallel: true } : {}), ...(this.bodyFrameInertia ? { bodyFrameInertia: true } : {}), ...(this.exactSpin ? { exactSpin: true } : {}), ...(this.frictionPenaltyReset ? { frictionPenaltyReset: true } : {}), ...(this.frictionPenaltyCap ? { frictionPenaltyCap: true } : {}), ...(this.sharedFrictionPenalty ? { sharedFrictionPenalty: true } : {}), ...(this.stickByForce ? { stickByForce: true } : {}), ...(this.stickSlipLimit !== undefined ? { stickSlipLimit: this.stickSlipLimit } : {}), ...(this.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}), ...(this.precision ? { positionPrecision: this.precision } : {}), ...(this.stability ? { stability: this.stability } : {}), ...(this.strainLimit ? { strainLimit: true } : {}), ...(this.bending ? { bending: true } : {}), ...(this.aero ? { aero: true } : {}), ...(this.tet ? { tet: true } : {}), ...(this.tetDamping ? { tetDamping: true } : {}), ...(this.rod ? { rod: true } : {}), ...(this.damping ? { damping: true } : {}), ...(this.startAtRestMovingSupport ? { movingSupport: true } : {}), ...(this.startAtRestRigidOnly ? { restStartRigid: true } : {}), ...(this.startAtRestHeldUp ? { restSupport: this.startAtRestHeldUp } : {}), ...(this.inertialParticleGuess ? { inertialParticles: true } : {}) });
   }
 
   private allocateJoints(capacity: number): void {
@@ -4776,7 +4785,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   /**
-   * Whether the capsule variants are compiled (sticky from the first capsule, STE-3340): the contacts
+   * Whether the capsule variants are selected (sticky from the first capsule, STE-3340): the contacts
    * module is the capsule one, and raycasts on this solver's buffers need the capsule raycast
    * variant (raycast.ts makeRaycastWGSL), which a solver without capsules never needs.
    */
@@ -4785,12 +4794,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   /**
-   * @internal Compile the capsule narrowphase now (once), before a capsule is added, so its upload
-   * cannot fail on it; refused over a caller's contacts module or a collision backend. Adding a
-   * capsule does this anyway.
+   * @internal Select the capsule module before a capsule is added. Refused over a caller's
+   * contacts module or a collision backend. Adding a capsule does this anyway.
    */
   prepareCapsules(): void {
     this.useCapsules();
+  }
+
+  /** @internal World has flushed its shapes. Finish any deferred pipelines before applying
+   * this step's forces or moving targets, so a failed first compilation can be retried. */
+  prepareInitialContacts(): void {
+    if (!this.collision.contactsPending || this.collisionBackend) return;
+    this.speculativeDistance();
+    this.ccdThreshold();
+    this.collision.prepareContacts();
   }
 
   /**
@@ -5505,6 +5522,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     this.collisionBackend?.prepare(this);
     const witnessChanged = this.params.deepestBoxWitness !== this.previousDeepestBoxWitness;
+    if (!this.collisionBackend || witnessChanged) this.collision.prepareContacts();
     // The witness is its own narrowphase module: made on the first enable, refused over custom contacts
     if (witnessChanged) this.collision.useBoxWitness(this.params.deepestBoxWitness);
     // An SDF backend writes its own contacts each step; manifold reuse applies to the built-in narrowphase.
