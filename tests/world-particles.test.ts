@@ -18,8 +18,8 @@
 // GPU behaviour is in tests-gpu/world-particles.gpu.test.ts and tests-gpu/world-pins.gpu.test.ts.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { projectionBaselineHash as sha } from './helpers/contact-text.ts';
 import { B_SIZE, B_VEL, BODY_FLOATS, J_RA, JOINT_FLOATS, LINK_ATTACHMENT, LINK_INFLUENCE, LINK_PARTICLE, LINK_SKINNED_ANCHOR, LINK_SKINNED_PIN, TARGET_LINK_WORDS, TL_IDS, TL_LOCAL } from '../src/avbd3d/gpu/layout.ts';
 import { targetsWGSL } from '../src/avbd3d/gpu/wgsl-targets.ts';
 import { deviceCapabilities, worldCapabilities } from '../src/lib/capabilities.ts';
@@ -35,7 +35,6 @@ g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 g.GPUMapMode ??= { READ: 1, WRITE: 2 };
 
 const LIMITS = { maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 30, maxComputeWorkgroupsPerDimension: 65535, minUniformBufferOffsetAlignment: 256, maxUniformBufferBindingSize: 65536 };
-const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 /** Logs every buffer, write (with its bytes), module, layout, pipeline, bind group, clear and dispatch. */
 function fakeDevice(storage = 8) {

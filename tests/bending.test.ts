@@ -12,8 +12,8 @@
 // GPU behaviour is in tests-gpu/bending.gpu.test.ts.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { projectionBaselineHash as sha } from './helpers/contact-text.ts';
 import * as THREE from 'three/webgpu';
 import { makeTopologyWGSL } from '../src/core/wgsl-topology.ts';
 import { J_BEND_C, J_BEND_ENDS, J_BEND_K, J_BEND_PENALTY, J_BEND_STIFFNESS, JOINT_FLOATS, PRELUDE_3D, T_BEND, TOPOLOGY_ACCESSORS_3D } from '../src/avbd3d/gpu/layout.ts';
@@ -76,7 +76,6 @@ function loggingDevice() {
   return { device: device as GPUDevice, log, writes };
 }
 
-const sha = (log: string[]) => createHash('sha256').update(log.join('\n')).digest('hex');
 const modules = (log: string[]) => log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
 
 /** tests/cloth-strain-limit.test.ts's scenario: a painted 6 × 6 plane (stretch, cross springs, two pins), stepped, repainted, disabled and enabled, stepped. */

@@ -11,8 +11,8 @@
 // GPU behaviour is in tests-gpu/islands.gpu.test.ts.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { projectionBaselineHash as sha } from './helpers/contact-text.ts';
 import { GpuSolver3D, type GpuSolverOptions } from '../src/avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
 import { DistanceConstraint, Joint, Spring } from '../src/avbd3d/ref/forces.ts';
@@ -30,7 +30,6 @@ g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 g.GPUMapMode ??= { READ: 1, WRITE: 2 };
 
 const LIMITS = { maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 30, maxComputeWorkgroupsPerDimension: 65535, minUniformBufferOffsetAlignment: 256, maxUniformBufferBindingSize: 65536 };
-const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 /** Logs every buffer, write (with its bytes), module, layout, pipeline, bind group (its layout and buffers), clear and dispatch. */
 function fakeDevice(storage = 8) {

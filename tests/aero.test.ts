@@ -8,8 +8,8 @@
 // GPU behaviour is in tests-gpu/aero.gpu.test.ts; the force model in tests/aero-ref.test.ts.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { projectionBaselineHash as sha } from './helpers/contact-text.ts';
 import * as THREE from 'three/webgpu';
 import { makeTopologyWGSL } from '../src/core/wgsl-topology.ts';
 import { J_AERO_DRAG, J_AERO_ENDS, JOINT_FLOATS, PRELUDE_3D, T_AERO, TOPOLOGY_ACCESSORS_3D } from '../src/avbd3d/gpu/layout.ts';
@@ -71,7 +71,6 @@ function loggingDevice() {
   return { device: device as GPUDevice, log, writes };
 }
 
-const sha = (log: string[]) => createHash('sha256').update(log.join('\n')).digest('hex');
 const modules = (log: string[]) => log.filter((l) => l.startsWith('module ')).map((l) => l.slice(7));
 const f32 = (w: { data: Uint8Array }, n: number) => new Float32Array(w.data.buffer.slice(w.data.byteOffset, w.data.byteOffset + 4 * n));
 

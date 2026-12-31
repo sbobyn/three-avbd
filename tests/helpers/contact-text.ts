@@ -2,6 +2,7 @@
 // edge calculation. Match the complete replacement once per query before undoing it.
 // An edit to either the replacement or its surrounding module still fails the pin.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 
 const localEdges = `      // Form each edge before rotating or translating it. Subtracting two rounded world
       // vertices can erase one component of a nearly parallel edge and change the winning axis.
@@ -65,4 +66,10 @@ export function beforeProjection(code: string): string {
 
 export function beforeContactFixes(code: string): string {
   return beforeLocalEdges(beforeProjection(code));
+}
+
+/** The old command-log fingerprints cover shader text as well as writes and dispatches. */
+export function projectionBaselineHash(input: string | readonly string[]): string {
+  const text = typeof input === 'string' ? input : input.join('\n');
+  return createHash('sha256').update(beforeProjection(text)).digest('hex');
 }
