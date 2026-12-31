@@ -2448,7 +2448,7 @@ ${particleArgs}    ` }),
     // and a compound the geometry path's compound variants (STE-3343 WC-10), the one that collides hulls as hulls when
     // native hulls and compounds meet (2026-12-04; recorded first, so a first compound compiles it once)
     const compounds = bodies.some(isCompound);
-    if (this.hulls && (compounds || this.collision.compounds) && (this.nativeHullsSeen || bodies.some((b) => hullOf(b) !== undefined))) this.collision.useCompoundHulls();
+    if (this.hulls && (compounds || this.collision.compounds) && (this.nativeHullsSeen || bodies.some((b) => hullOf(b) !== undefined))) this.collision.useCompoundParts(true);
     if (compounds) this.useCompounds();
     this.manifoldsValid = false;
     this.directEpoch++;
@@ -3255,8 +3255,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       return slot.offset;
     }
     const hulls = shape.children.flatMap((c) => (c.hull ? [c.hull] : []));
-    if (shape.children.some((c) => c.shape === 'capsule')) this.collision.useCompoundCapsules();
-    if (hulls.length > 0) this.collision.useCompoundHulls();
+    this.collision.useCompoundParts(hulls.length > 0, shape.children.some((c) => c.shape === 'capsule'), shape.children.length);
     const taken: HullShape[] = [];
     try {
       const at = new Map<HullShape, number>();
@@ -4923,12 +4922,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   /**
    * @internal prepareGeometry for a compound (World.addCompound): the geometry path and its compound variants, compiled
    * before a slot is taken; with `hulls` (the compound has a hull part), the variant that collides them as hulls; with
-   * `capsules` (it has a capsule part), capsules against hulls where both are in it.
+   * `capsules` (it has a capsule part), capsules against hulls where both are in it. The child count
+   * selects the parallel kernel before compilation.
    */
-  prepareCompounds(hulls = false, capsules = false): void {
-    if (capsules) this.collision.useCompoundCapsules();
-    // (Recorded first, so a first compound compiles the hull part variant once)
-    if (hulls) this.collision.useCompoundHulls();
+  prepareCompounds(hulls = false, capsules = false, children = 0): void {
+    this.collision.useCompoundParts(hulls, capsules, children);
     this.useCompounds();
   }
 

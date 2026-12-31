@@ -30,6 +30,7 @@
 // the nearest slot; STAGED_WALK, a walk flag) without marking the step as an overflow; a full staging buffer
 // is an overflow (OVERFLOW_GEOMETRY), as full contact storage is.
 
+import { WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import { TRI_ACTIVE_EDGE_0, TRI_ACTIVE_VERTEX_0, TRI_DOUBLE_SIDED } from '../../queries/mesh-cook.ts';
 import { GEOMETRY_KIND, MESH_FLAG_DOUBLE_SIDED } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
@@ -37,7 +38,7 @@ import { C_GEOMETRY_PAIRS, C_STAGED, contactBasis, floorContactPenalty, OVERFLOW
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL, polyContactsText } from './wgsl-geometry-poly.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
-import { COMPOUND_BRANCH, makeCompoundWGSL, STAGED_COMPOUND, STAGED_COMPOUND_A, STAGED_COMPOUND_MESH } from './wgsl-compound.ts';
+import { compoundBranch, makeCompoundWGSL, STAGED_COMPOUND, STAGED_COMPOUND_A, STAGED_COMPOUND_MESH } from './wgsl-compound.ts';
 import { COMPOUND_CHILD_MASK, COMPOUND_MESH_CHILD_MASK, COMPOUND_MESH_FOLDED_BIT } from './compound-keys.ts';
 
 /** Vec4s a staged manifold takes: two of header, two per point. */
@@ -427,12 +428,14 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
  * children collide with meshes and heightfields (the capsule and box triangle code is then compiled whatever bodies
  * the solver has). With `compoundHulls` too (a solver that has had a compound with a hull part, 2026-12-04), hull parts
  * collide as hulls (./wgsl-compound.ts; with meshes the triangle code reads hull records whatever bodies the solver has).
- * With `capsuleHulls` too (STE-4440: capsules as well, bodies or parts), those meet hulls there.
+ * With `capsuleHulls` too (STE-4440: capsules as well, bodies or parts), those meet hulls there. A wide
+ * variant still handles WORKGROUP_SIZE pairs per group, one invocation per available slot in each pair.
  */
-export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false, compoundMeshes = false, compoundHulls = false, capsuleHulls = false): string => {
+export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false, compoundMeshes = false, compoundHulls = false, capsuleHulls = false, wideCompounds = false): string => {
   // A compound's children against meshes and heightfields need the capsule and box triangle code whatever bodies the solver has
   const mesh = compounds && compoundMeshes;
   const partHulls = compounds && compoundHulls;
+  const wide = compounds && wideCompounds;
   return /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 const MESH_KIND = ${GEOMETRY_KIND.MESH}u;
@@ -541,13 +544,13 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls || (mesh && partHulls), GEOMETRY_SLOTS, heightfields) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true, partHulls) : null, heightfields, partHulls, partHulls && capsuleHulls) : ''}@compute @workgroup_size(64)
+${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls || (mesh && partHulls), GEOMETRY_SLOTS, heightfields) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true, partHulls) : null, heightfields, partHulls, partHulls && capsuleHulls, wide) : ''}@compute @workgroup_size(${WORKGROUP_SIZE * (wide ? GEOMETRY_SLOTS : 1)})
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
-  let k = gid.x;
+  let k = gid.x${wide ? ' / GEOMETRY_SLOTS' : ''};
   if (k >= min(atomicLoad(&counters[C_GEOMETRY_PAIRS]), cap)) { return; }
   let pr = pairs[cap - 1u - k];
-${compounds ? COMPOUND_BRANCH : ''}  let ga = isGeometry(pr.x);
+${compounds ? compoundBranch(wide) : ''}  let ga = isGeometry(pr.x);
   // (An ordinary pair that took this slot when the regions met, or no geometry body at all: not ours)
   if (ga == isGeometry(pr.y)) { return; }
   let m = select(pr.y, pr.x, ga);

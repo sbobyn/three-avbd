@@ -5480,7 +5480,7 @@ flowchart LR
   a corner, along an edge, a box keeps the corner alone and a hull both ends.
 - **Variants.** [`wgsl-capsule-hull.ts`](../src/avbd3d/gpu/wgsl-capsule-hull.ts) is in a contacts module that has both hulls and
   capsules, and in the geometry module once a capsule (body or part) and a hull that goes through it are both there
-  (`useCompoundCapsules`, sticky, compiled before a slot is taken). Every other module is the text it was. No binding, buffer or layout
+  (`useCompoundParts`, sticky, compiled before a slot is taken). Every other module is the text it was. No binding, buffer or layout
   changes.
 - **Continuous collision** treats the pair as it does a capsule and a box.
 - **Checked** (`tests-gpu/capsule-hull.gpu.test.ts`, M4 Max): 2,000 random poses against exact geometry in f64, 1,400 poses against the box,
@@ -5981,7 +5981,7 @@ Source: `main` at `ba29914` plus the `ste-wc10-hull-children` branch (`main` at 
 `compoundRayHull`), [`compound-keys.ts`](../src/avbd3d/gpu/compound-keys.ts) (`repackHullFeature`, `compoundHullKey`),
 [`wgsl-geometry.ts`](../src/avbd3d/gpu/wgsl-geometry.ts) (`makeGeometryContactsWGSL`'s seventh argument
 `compoundHulls`), [`wgsl-geometry-poly.ts`](../src/avbd3d/gpu/wgsl-geometry-poly.ts) (`polyContactsText`'s
-`childHulls`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useCompoundHulls`),
+`childHulls`), [`collision-stage.ts`](../src/avbd3d/gpu/collision-stage.ts) (`useCompoundParts`),
 [`geometry-buffer.ts`](../src/avbd3d/gpu/geometry-buffer.ts) (`packCompoundShape`'s `hullOffset`),
 [`solver.ts`](../src/avbd3d/gpu/solver.ts), [`ref/compound.ts`](../src/avbd3d/ref/compound.ts) (`hull` children),
 [`world.ts`](../src/lib/world.ts), [`mesh.ts`](../src/lib/mesh.ts), [`query-snapshot.ts`](../src/lib/query-snapshot.ts).
@@ -6001,6 +6001,11 @@ flowchart LR
   Part[hull part: HullShape] --> Rec[hull record in the geometry buffer, one a HullShape, refcounted with hull bodies']
   Rec --> Code[compound record: part code SHAPE_HULL + header offset]
   Code --> CC[geometryContacts, hull part variant: compoundContacts]
+  CC -->|many parts against a body| Mask[childMask tests each part box against the other bounding sphere]
+  Mask -->|up to four survivors| Lanes[one invocation per surviving part]
+  Mask -->|more than four| Serial[one invocation keeps the four deepest hits]
+  Lanes --> Poly
+  Serial --> Poly
   CC -->|box or hull piece| Poly[collidePoly from wgsl-hull.ts, reading the geometry buffer]
   CC -->|sphere piece| SH[sphereHull]
   CC -->|mesh or heightfield| CP[childPolyContacts with geoPieceOf: the WC-6 hull code]
@@ -6034,10 +6039,16 @@ flowchart LR
   stage both points directly in their respective body frames, with 1 in point B's spare w component. The child
   variant applies the part's pose within its parent. `emitStaged` accepts these lever arms directly. A zero
   still selects the world-space conversion for all other producers. No extra bindings or storage.
-- **Variants.** The hull part code compiles from the first compound with a hull part (`useCompoundHulls`, sticky;
-  recorded before the compound variant compiles, so a first compound with a hull part compiles once). Without it,
-  every geometryContacts variant, compound or not, and every emitStaged variant is the text it was. The compound
-  raycast variant gained the hull branch for every compound World (one comparison a part).
+- **Variants.** `useCompoundParts` records hulls, capsules and the child count together before compiling.
+  The compound raycast variant includes the hull branch for every compound World (one comparison a part).
+- **Parallel parts** (STE-4441, 2026-12-30, `collision-stage.ts`, `wgsl-geometry.ts`, `wgsl-compound.ts`,
+  `wgsl-hull.ts`). After the first compound with more than four children, a workgroup of 256 handles the same
+  64 geometry pairs. Up to four surviving parts of a compound against an ordinary body run independently.
+  With more candidates, the first invocation keeps the deepest four contacts by child pair and reports any
+  truncation as before. Pairs of two geometry bodies and non-compound pairs also use only the first invocation.
+  CCD and devices with smaller workgroup limits retain the serial shader. The dispatch counts, storage and
+  WebGPU bindings stay the same. A hull support vertex far enough inside the opposite hull can rule out every
+  edge axis by its clearance from the faces. Near a tie the shader still tests the edges.
 - **Refused until 2026-12-30** (STE-4440): capsules, as bodies or parts, meeting hull parts
   ([Capsules against hulls](#capsules-against-hulls--2026-12-30-ste-4440)). Native hull bodies alongside compounds were refused until
   2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).

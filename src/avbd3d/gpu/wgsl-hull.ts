@@ -19,7 +19,37 @@
 // (4 per vec4) and edges (vertex a, vertex b, face on each side), all in the body's frame. A body
 // is a hull when angVel.w >= SHAPE_HULL, its header at angVel.w - SHAPE_HULL.
 
-export const HULL_WGSL = /* wgsl */ `
+// For a wide compound the few surviving pairs may have hundreds of edge pairs each. If a support
+// vertex of B lies a distance r inside every face of A, A contains the ball of radius r around it.
+// Thus every unit separating axis has separation <= -r. Skip the edge search only when that bound
+// rules out both separation and an edge winning the face bias in collidePoly. An edge or corner
+// approach with no such witness takes the full search, as does a near tie.
+const coveredFaceWGSL = /* wgsl */ `
+const HULL_FACE_BIAS = 0.01;
+fn coveredFace(A: Poly, B: Poly, face: FaceQuery) -> bool {
+  var limit = 0.95 * face.sep + HULL_FACE_BIAS;
+  if ((params.flags & FLAG_FACE_BIAS) == 0u) { limit = (face.sep + HULL_FACE_BIAS) / 0.95; }
+  let scale = max(max(length(A.c), length(B.c)), max(length(A.h), length(B.h)));
+  let safe = min(0.0, limit) - (10.0 * PLANE_EPSILON + 4e-6 * scale);
+  if (face.sep > safe) { return false; }
+  let p = polySupport(B, -facePlane(A, face.face).xyz);
+  for (var f = 0u; f < A.nf; f++) {
+    let plane = facePlane(A, f);
+    if (dot(p, plane.xyz) - plane.w > safe) { return false; }
+  }
+  return true;
+}
+
+fn remainingEdges(A: Poly, B: Poly, fa: FaceQuery, fb: FaceQuery) -> EdgeQuery {
+  var none: EdgeQuery;
+  if (fb.sep > fa.sep) {
+    if (coveredFace(B, A, fb)) { return none; }
+  } else if (coveredFace(A, B, fa)) { return none; }
+  return queryEdges(A, B);
+}
+`;
+
+export const makeHullWGSL = (wide = false): string => /* wgsl */ `
 const MAX_CLIP = 64u;
 const NO_HULL = 0xffffffffu;
 
@@ -321,7 +351,7 @@ fn collidePoly(A: Poly, B: Poly, sat: ptr<function, Sat>) -> Found {
   if (fa.sep > 0.0) { return none; }
   let fb = queryFaces(B, A);
   if (fb.sep > 0.0) { return none; }
-  let eq = queryEdges(A, B);
+  let eq = ${wide ? 'remainingEdges(A, B, fa, fb)' : 'queryEdges(A, B)'};
   if (eq.valid && eq.sep > 0.0) { return none; }
   // Faces are preferred (stabler manifolds) unless an edge axis is clearly better, as in collide
   let faceSep = max(fa.sep, fb.sep);
@@ -403,4 +433,6 @@ fn sphereHull(c: vec3f, r: f32, X: Poly) -> SphereBoxHit {
   out.onSphere = c - n * r;
   return out;
 }
-`;
+${wide ? coveredFaceWGSL : ''}`;
+
+export const HULL_WGSL = makeHullWGSL();
