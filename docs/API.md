@@ -6001,7 +6001,7 @@ flowchart LR
   Part[hull part: HullShape] --> Rec[hull record in the geometry buffer, one a HullShape, refcounted with hull bodies']
   Rec --> Code[compound record: part code SHAPE_HULL + header offset]
   Code --> CC[geometryContacts, hull part variant: compoundContacts]
-  CC -->|many parts against a body| Mask[childMask tests each part box against the other bounding sphere]
+  CC -->|many parts against a body| Mask[childMask tests part boxes and preserves capsule hull face tolerance]
   Mask -->|up to four survivors| Lanes[one invocation per surviving part]
   Mask -->|more than four| Serial[one invocation keeps the four deepest hits]
   Lanes --> Poly
@@ -6050,10 +6050,15 @@ flowchart LR
   CCD and devices with smaller workgroup limits retain the serial shader. The dispatch counts, storage and
   WebGPU bindings stay the same. A hull support vertex far enough inside the opposite hull can rule out every
   edge axis by its clearance from the faces. Near a tie the shader still tests the edges.
+  As of 2026-12-31, `childMask` also checks hull planes before discarding a capsule at a hull child's
+  corner. It keeps capsule children against a native hull for the full narrowphase. This preserves the
+  side-plane tolerance in [`capsuleHull`](../src/avbd3d/gpu/wgsl-capsule-hull.ts). Both the native and
+  compound [edge queries](../src/avbd3d/gpu/wgsl-hull.ts) take vertex differences in each body's frame
+  before rotating them. A small slope no longer depends on subtracting translated vertices.
   [Serial and parallel paths](../tests-gpu/compound-wide.gpu.test.ts) are compared on one adapter, including
   a capsule, a particle within the speculative margin, and an ordinary mesh pair in the same dispatch.
-  [Triangle anchors](../tests-gpu/triangle-anchors.gpu.test.ts) checks a heightfield and a mesh 4,096 m apart
-  from copies at the origin.
+  The [triangle anchor test](../tests-gpu/triangle-anchors.gpu.test.ts) translates a heightfield and a mesh
+  4,096 m from their original positions.
 - **Refused until 2026-12-30** (STE-4440): capsules, as bodies or parts, meeting hull parts
   ([Capsules against hulls](#capsules-against-hulls--2026-12-30-ste-4440)). Native hull bodies alongside compounds were refused until
   2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).

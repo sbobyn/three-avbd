@@ -159,11 +159,12 @@ fn pieceKey(raw: u32, A: Piece, B: Piece) -> u32 {
 }
 `;
 
-const childMaskWGSL = /* wgsl */ `
+const childMaskWGSL = (capsuleHulls: boolean) => /* wgsl */ `
 /** A sphere around the other body in each child's box frame. Keep child order, but close up the gaps
  * before expensive hull tests so neighbouring threads can test their first survivor together. */
-fn childMask(body: u32, header: u32, count: u32, centre: vec3f, radius: f32, lane: u32) -> u32 {
+fn childMask(body: u32, header: u32, count: u32, other: u32, radius: f32, lane: u32) -> u32 {
   if (count <= GEOMETRY_SLOTS) { return select(0u, 1u << lane, lane < count); }
+  let centre = bodies[other].pos.xyz;
   let p = qrotate(qconj(bodies[body].rot), centre - bodies[body].pos.xyz);
   // Allow for roundoff in the two inverse rotations and a large world-space origin.
   let scale = max(max(length(centre), length(bodies[body].pos.xyz)), bodies[body].moment.w);
@@ -171,9 +172,24 @@ fn childMask(body: u32, header: u32, count: u32, centre: vec3f, radius: f32, lan
   var mask = 0u;
   for (var child = 0u; child < count; child++) {
     let off = header + 1u + 3u * child;
-    let local = qrotate(qconj(bitcast<vec4f>(geometry[off + 1u])), p - bitcast<vec3f>(geometry[off].xyz));
+    let place = bitcast<vec4f>(geometry[off]);
+    let local = qrotate(qconj(bitcast<vec4f>(geometry[off + 1u])), p - place.xyz);
     let outside = max(abs(local) - 0.5 * bitcast<vec3f>(geometry[off + 2u].xyz), vec3f(0.0));
-    if (dot(outside, outside) <= reach * reach) { mask |= 1u << child; }
+    var keep = dot(outside, outside) <= reach * reach;${capsuleHulls ? `
+    // hullOver accepts a capsule end just beyond a face boundary. A Euclidean box miss at a
+    // corner cannot rule this out. A hull plane beyond the capsule's whole reach can (least in
+    // capsuleHull). For a capsule child the hull is in the other frame, so keep the serial test.
+    let shape = bodies[other].angVel.w;
+    if (!keep && shape == SHAPE_CAPSULE && place.w >= SHAPE_HULL) {
+      let head = geometry[u32(place.w - SHAPE_HULL + 0.5)];
+      keep = true;
+      for (var f = 0u; f < head.w; f++) {
+        let plane = bitcast<vec4f>(geometry[head.z + 2u * f]);
+        if (dot(local, plane.xyz) > plane.w + reach) { keep = false; break; }
+      }
+    }
+    if (place.w == SHAPE_CAPSULE && shape >= SHAPE_HULL) { keep = true; }` : ''}
+    if (keep) { mask |= 1u << child; }
   }
   if (countOneBits(mask) > GEOMETRY_SLOTS) { return select(0u, mask, lane == 0u); }
   for (var i = 0u; i < lane; i++) { mask &= mask - 1u; }
@@ -339,7 +355,7 @@ struct Piece {
   /** A hull piece's record header (geometry buffer). */
   hull: u32,` : ''}
 }
-${hulls ? pieceHullText(capsuleHulls) : ''}${wide ? childMaskWGSL : ''}
+${hulls ? pieceHullText(capsuleHulls) : ''}${wide ? childMaskWGSL(capsuleHulls) : ''}
 fn isCompound(i: u32) -> bool {
   if (!isGeometry(i)) { return false; }
   return geometry[u32(SHAPE_GEOMETRY - bodies[i].angVel.w + 0.5)].x == COMPOUND_KIND;
@@ -495,7 +511,7 @@ ${hulls ? `  // Native hulls collide as hull pieces (bodyPiece, 2026-12-04)` : `
   var keptSlot: array<u32, GEOMETRY_SLOTS>;
   var keptDepth: array<f32, GEOMETRY_SLOTS>;
 ${wide ? `  var maskA = (1u << na) - 1u;
-  if (!cb) { maskA = childMask(a, ha, na, centreB, reachB + pad, lane); }
+  if (!cb) { maskA = childMask(a, ha, na, b, reachB + pad, lane); }
   while (maskA != 0u) {
     let i = firstTrailingBit(maskA);
     maskA &= maskA - 1u;` : '  for (var i = 0u; i < na; i++) {'}
@@ -506,7 +522,7 @@ ${wide ? `  var maskA = (1u << na) - 1u;
     let dB = A.b.c - centreB;
     if (dot(dB, dB) > (A.reach + reachB) * (A.reach + reachB)) { continue; }
 ${wide ? `    var maskB = (1u << nb) - 1u;
-    if (!ca) { maskB = childMask(b, hb, nb, A.b.c, A.reach, lane); }
+    if (!ca) { maskB = childMask(b, hb, nb, a, A.reach, lane); }
     while (maskB != 0u) {
       let j = firstTrailingBit(maskB);
       maskB &= maskB - 1u;` : '    for (var j = 0u; j < nb; j++) {'}

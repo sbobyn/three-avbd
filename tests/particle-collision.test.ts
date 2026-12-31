@@ -8,6 +8,7 @@
 // GPU behaviour is in tests-gpu/particle-collision.gpu.test.ts.
 
 import assert from 'node:assert/strict';
+import { beforeLocalEdges } from './helpers/hull-edge-text.ts';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { GpuSolver3D, type GpuSolverOptions } from '../src/avbd3d/gpu/solver.ts';
@@ -94,7 +95,7 @@ function fakeDevice(storage = 8) {
   return { device: device as GPUDevice, log, layouts, pipelines, state };
 }
 
-const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
+const sha = (text: string): string => createHash('sha256').update(beforeLocalEdges(text)).digest('hex');
 const tetra = () => convexHull(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]))!;
 
 /** Rigid bodies only: a ground, three boxes, a sphere, a joint, a spring and a world joint. */

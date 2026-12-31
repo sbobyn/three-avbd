@@ -13,6 +13,7 @@
 // GPU behaviour is in tests-gpu/particle-margin.gpu.test.ts.
 
 import assert from 'node:assert/strict';
+import { beforeLocalEdges } from './helpers/hull-edge-text.ts';
 import { test } from 'node:test';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Particle, Rigid } from '../src/avbd3d/ref/body.ts';
@@ -156,7 +157,7 @@ test('pair variant: particleMarginFraction alone matches its pinned shader text;
   const sites: [string, number][] = [[makeParticleContactsWGSL(false, false, false, false), 2], [makeCapsuleContactsWGSL(true, true, true, true, true), 2], [makeEmitStagedWGSL(true), 1]];
   const h = createHash('sha256');
   // (With the capsule code the module had before capsules met hulls, STE-4440)
-  for (const [code, n] of sites) for (const f of [0.1, 0.5]) h.update(beforeCapsuleHull(particleMarginWGSL(code, f, n)));
+  for (const [code, n] of sites) for (const f of [0.1, 0.5]) h.update(beforeLocalEdges(beforeCapsuleHull(particleMarginWGSL(code, f, n))));
   // STE-4444, 2026-12-30. Compound emitStaged with guarded reuse and local anchors.
   // Previous at 7923f257 in test order: 123bfc11.
   assert.equal(h.digest('hex').slice(0, 16), 'd236ef644f5160ab');

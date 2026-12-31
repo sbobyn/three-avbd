@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { COMPOUND_CHILD_A_SHIFT, COMPOUND_CHILD_B_SHIFT, COMPOUND_HULL_VERTEX_BIT } from '../src/avbd3d/gpu/compound-keys.ts';
 import { convexHull, type CompoundPart, type Quat, type Vec3, World } from '../src/lib/index.ts';
-import { axisAngle } from '../tests/helpers/compounds.ts';
+import { axisAngle, qmul } from '../tests/helpers/compounds.ts';
 import { gridMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
 
@@ -56,11 +56,24 @@ async function contacts(gpu: GPUDevice, serial: boolean) {
     world.addParticles({ positions: [0.275, 0.15, 45.275], radius: 0.04, mass: 0.05 });
     world.addStaticMesh(gridMesh(2, 2), { position: [5, 0, 45] });
     world.addBox({ size: [0.2, 0.2, 0.2], position: [5.25, 0.09, 45.25] });
+    // Symmetric ballast inside the main part enables the wide path without moving the centre.
+    const inner: CompoundPart[] = [[0.1, 0, 0], [-0.1, 0, 0], [0, 0.1, 0], [0, -0.1, 0]].map(position =>
+      ({ shape: 'sphere', position: position as Vec3, radius: 0.01 }));
+    const cuboid = (half: Vec3) => convexHull(Array.from({ length: 8 }, (_, i) =>
+      half.map((v, k) => i & (1 << k) ? v : -v)).flat())!;
+    // The long face accepts this capsule end within its side-plane slack. A bare sphere
+    // against the child's box would reject the corner before the hull test saw it.
+    world.addCompound({ parts: [{ shape: 'hull', hull: cuboid([128, 1, 2]) }, ...inner], fixed: true, position: [0, 0, -8] });
+    world.addCapsule({ radius: 0.0014, halfLength: 0.00002, position: [128.00125, 1.00124, -5.99878] });
+    // A near-parallel hull edge with a slope smaller than a world-coordinate ulp at this offset.
+    const rotation = qmul(axisAngle([0, 1, 0], 0.0002), qmul(axisAngle([0, 0, 1], 0.0001), axisAngle([1, 0, 0], Math.PI / 4))) as Quat;
+    world.addHull({ shape: cuboid([0.25, 0.1875, 0.1875]), position: [0, 0, 2049.5], rotation });
+    world.addCompound({ parts: [{ shape: 'box', size: [1.5, 1.5, 0.5] }, ...inner], fixed: true, position: [0, 0, 2049] });
     world.step();
     const counters = await world.solver.readCounters();
     assert.equal(wide, !serial);
     assert.equal(counters.overflow, 0);
-    assert.equal(counters.geometryPairs, rows + 3);
+    assert.equal(counters.geometryPairs, rows + 5);
     assert.equal(counters.geometryTruncated, 2, 'only the slot budget signalled');
     const points = (await world.solver.readContactList()).sort((a, b) => a.a - b.a || a.feature - b.feature);
     for (let i = 0; i < 4; i++) {
@@ -68,6 +81,8 @@ async function contacts(gpu: GPUDevice, serial: boolean) {
       const ids = points.filter(p => p.a === i * 2 + 1).map(p => (p.feature >>> shift) & 15);
       assert.deepEqual(ids, i < 2 ? [5, 6, 9, 10] : [12, 13, 14, 15]);
     }
+    assert.ok(points.some(p => p.b === extra + 4), 'capsule at the hull corner');
+    assert.ok(points.some(p => p.b === extra + 6), 'near-parallel overlap');
     const children = points.filter(p => p.b === extra);
     assert.ok(children.some(p => p.a === extra + 1 && ((p.feature >>> COMPOUND_CHILD_B_SHIFT) & 15) === 5), 'capsule on a hull');
     assert.ok(children.some(p => p.a === world.solver.particleBase && ((p.feature >>> COMPOUND_CHILD_B_SHIFT) & 15) === 10), 'particle in the gap');

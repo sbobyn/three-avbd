@@ -199,17 +199,21 @@ fn queryEdges(A: Poly, B: Poly) -> EdgeQuery {
     for (var j = 0u; j < B.ne; j++) {
       let eb = edgeOf(B, j);
       if (!minkowskiFace(a, b, -faceNormalLocal(B, eb.z), -faceNormalLocal(B, eb.w))) { continue; }
-      let pa = vert(A, ea.x);
-      let qa = vert(A, ea.y);
-      let pb = vert(B, eb.x);
-      let qb = vert(B, eb.y);
-      var n = cross(qa - pa, qb - pb);
+      // Form each edge before rotating or translating it. Subtracting two rounded world
+      // vertices can erase one component of a nearly parallel edge and change the winning axis.
+      let va = vertLocal(A, ea.x);
+      let vb = vertLocal(B, eb.x);
+      let da = qrotate(A.q, vertLocal(A, ea.y) - va);
+      let db = qrotate(B.q, vertLocal(B, eb.y) - vb);
+      var n = cross(da, db);
       let l = length(n);
       // Parallel edges: their faces' normals already cover the axis
-      if (l < 1e-5 * length(qa - pa) * length(qb - pb)) { continue; }
+      if (l <= 1e-5 * length(da) * length(db)) { continue; }
       n /= l;
-      if (dot(n, pa - A.c) < 0.0) { n = -n; }
-      let s = dot(n, pb - pa);
+      let ra = qrotate(A.q, va);
+      let rb = qrotate(B.q, vb);
+      if (dot(n, ra) < 0.0) { n = -n; }
+      let s = dot(n, (B.c - A.c) + (rb - ra));
       if (s > out.sep) { out = EdgeQuery(s, i, j, n, true); }
     }
   }

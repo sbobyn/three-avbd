@@ -13,6 +13,7 @@
 // is in tests-gpu/ccd.gpu.test.ts.
 
 import assert from 'node:assert/strict';
+import { beforeLocalEdges } from './helpers/hull-edge-text.ts';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { ccdBroadphaseWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
@@ -148,12 +149,12 @@ const CCD_TEXT = ['dbf51aba44a44008396377e242e3aee6f747ad4dde1f4728b5aa79b49332c
 
 test('CCD variants preserve the pinned modules outside the sphere impact change', () => {
   const texts = [...broadphases().map(([, code]) => ccdBroadphaseWGSL(code)), ...contacts().map(([, code]) => ccdContactsWGSL(code)), hullVertexContactsWGSL(ccdContactsWGSL(contactsHullWGSL), true)];
-  // Restore only the three native sphere marker sites, and the capsule code of the modules with hulls (STE-4440), then
+  // Restore the three native sphere marker sites, capsule code (STE-4440) and edge calculation (STE-4444), then
   // compare all 59 modules with the original pin. The broadphase has none of these edits.
   const paired = texts.filter((code) => beforeCapsuleHull(code) !== code);
   assert.ok(paired.length > 0 && paired.every((code) => code.includes('fn capsulePair(') && code.includes('fn polyOf(')), 'only modules with both');
   assert.equal(texts.some((code) => beforeCapsuleHull(code).includes('fn capsuleHull(')), false);
-  const prior = texts.map(code => beforeCapsuleHull(code)
+  const prior = texts.map(code => beforeCapsuleHull(beforeLocalEdges(code))
     .replace(' & ~select(0u, SDF_ROLLING_BIT, found.feature[i] == SPHERE_FEATURE)', '')
     .replace('0x40000000u | select(0u, SDF_ROLLING_BIT, found.feature[i] == SPHERE_FEATURE), ccd > 0.0 && dot(basis[0], d) <= 0.0)',
       '0x40000000u, ccd > 0.0 && dot(basis[0], d) <= 0.0 && found.feature[i] != SPHERE_FEATURE)')
