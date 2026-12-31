@@ -958,7 +958,7 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
     if (j < 0 && matchNearest${rolling ? ' && (found.feature[i] & SDF_ROLLING_BIT) == 0u' : ''}) {
       var bestDist = NEAREST_FRACTION * minSide;
       for (var c = prevFirst; c < prevFirst + prevCount; c++) {
-        ${rolling ? 'if ((prevContacts[c].key & SDF_ROLLING_BIT) != 0u) { continue; }\n        ' : ''}let dist = length(prevContacts[c].rA - rA);
+        ${rolling ? 'if ((SDF_ROLLING_BIT & prevContacts[c].key) != 0u) { continue; }\n        ' : ''}let dist = length(prevContacts[c].rA - rA);
         if (dist <= bestDist) {
           bestDist = dist;
           j = i32(c);
