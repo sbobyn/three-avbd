@@ -20,7 +20,6 @@ import { solidHeightfieldsWGSL } from '../src/avbd3d/gpu/wgsl-solid-heightfields
 import { heightfieldColumnsWGSL } from '../src/avbd3d/gpu/wgsl-heightfield-columns.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
-import { beforeExactClips } from './helpers/compound-clip-text.ts';
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const count = (code: string, s: string) => code.split(s).length - 1;
@@ -114,16 +113,18 @@ test('the heightfield columns modules, pinned', () => {
       // '5169b131bb83853cf8fd8a0c687b88c7a35cd76b628f1fae9ab444c50a2c06ad' and 'ce61f9587abfd152d053189adb601e7f59d4287a8a5740188ef2d7528f58e964')
       // The box and hull ones retaken 2026-12-30: a mesh face the centre is beside does not push (STE-4416); were, in
       // order: cebd5760, a04d95c1, ff45b32a, 66d70a6d, b727bf1c, 48ae8ec6
+      // STE-4444, 2026-12-30. Box and hull anchors, including compound clips.
+      // Previous at 7923f257 in test order: 93e009ff, ab800d10, cd0b637c, 6ebdd792, f8fde428, 8f52b13d.
       [[true, true], false, 'a51ad8f8ac8bc2c67a5dd74df9fb6a2fbca1bffb3a63971c287566cc22233408'],
-      [[false, true, true, false], false, '93e009ff0f736efaf3bd12d5aae741e20056de6837c1bfc446e6685b43e53b58'],
-      [[false, true, true, false], true, 'ab800d105801eb094a9367a95608e7a95869345da1df2598511ac610b40dfdf5'],
-      [[true, true, true, true], false, 'cd0b637c9a5ff9207125528a8255434d51844d9a36c1a05101883d21bcc9bc9c'],
-      [[false, true, false, false, true, true, false], false, '6ebdd792693a94b954ba70ae5770001f907e144cfc0809a4ff8fa491481719e3'],
-      [[true, true, true, true, true, true, true], false, 'f8fde428d019574c857ddd2a266cd0d04687937245bb8694f65770d766016580'],
-      [[true, true, true, true, true, true, true], true, '8f52b13daffc53a4c58cb3f89e686e0b9310b0d14d9bf79ffbb465d6d655bc5c'],
+      [[false, true, true, false], false, '3c6f5857d5c1442400d04ac5a828522413d23ddb3298b056113e1339966d1292'],
+      [[false, true, true, false], true, '73ef49cb171999861adf4f5119ae8943740fdfcc7f971cd327a41be7f71012b2'],
+      [[true, true, true, true], false, 'ecf4f8e101785eb4235d8b21e1edfd5bc534790bf95340f6f6b53a8d959799bf'],
+      [[false, true, false, false, true, true, false], false, 'bb1cba3e9812854001c03567937a88ff50f61f14fe64caff1ad86215cba98d62'],
+      [[true, true, true, true, true, true, true], false, '3c71fb78bd20b2456862a77255e9fefe3983ede4fd2ee70698a6bc0143fb7a23'],
+      [[true, true, true, true, true, true, true], true, 'a54b70169c5899c2d1fe12247eb779a0bca8249ee65b1d810e4b532dd18343aa'],
   ];
   for (const [choices, ccd, pin] of PINS) {
-    const base = beforeExactClips(makeGeometryContactsWGSL(...choices));
+    const base = makeGeometryContactsWGSL(...choices);
     assert.equal(sha(heightfieldColumnsWGSL(solidHeightfieldsWGSL(ccd ? ccdGeometryWGSL(base) : base, true), true)), pin, `${choices.join(', ')}${ccd ? ', CCD' : ''}`);
   }
 });

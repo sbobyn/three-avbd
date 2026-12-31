@@ -19,7 +19,6 @@ import { solidHeightfieldsWGSL } from '../src/avbd3d/gpu/wgsl-solid-heightfields
 import { SOLID_HEIGHTFIELDS } from '../src/avbd3d/gpu/layout.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
-import { beforeExactClips } from './helpers/compound-clip-text.ts';
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const OLD_POLY = 'let thickness = min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS);';
@@ -66,16 +65,18 @@ test('the solid heightfields modules, pinned beside those of before', () => {
   // became the default. The module with spheres only has no routine to rewrite (tests/heightfield.test.ts MAIN pins it)
   // The box and hull ones retaken 2026-12-30: a mesh face the centre is beside does not push (STE-4416); were, in
   // order: 8942988f, 47e844d0, 96829e97, 6fc3a063, 9c44a7fb, 92face59, bbd3ba24, 89ec655f
+  // STE-4444, 2026-12-30. Box and hull anchors, including compound clips.
+  // Previous at 7923f257 in test order: c7300bb1, 980ee3f3, 67152415, 18ae65d2, 5b518288, 73054f91, c9f6f259, 682fdaf3.
   const PINS: [Parameters<typeof makeGeometryContactsWGSL>, string, string][] = [
     [[false, true], '5d9bebc36dca9cc688c2199290764914e440f7f592f5317e8b8546de15512922', '5d9bebc36dca9cc688c2199290764914e440f7f592f5317e8b8546de15512922'],
     [[true, true], 'c3e10f09dc6781ae3870190c1fc70263662f64a533334d5d5e227fca74db8640', '8f7047269631b65566af82a5647cf93c3e469d8ea240bde88e980521f5d165dc'],
-    [[false, true, true, false], 'c7300bb1caf9ab6160daae402b0e2c2321e8e157dff53fe597eb3d4cddefb9e5', '980ee3f353dad498f51d53d543d52043ddb215970a666534341b9a3b813415d0'],
-    [[true, true, true, true], '67152415985f43ac45ff7b38115bd96185259da1e281703b88b60c96cfc9c6dd', '18ae65d2a93213292a9fdbe7b3aa74647c4a308547fa09662f722626c2fcf447'],
-    [[false, true, false, false, true, true, false], '5b518288cc3c8aff7a958200b39bc9a82521500c028d204b9e6e8b519edaa4db', '73054f913723b1c85657a282e14729c9fe1dab5e8cb9a3afbbb460bd18f56d1c'],
-    [[true, true, true, true, true, true, true], 'c9f6f25917db90ceb5dc39e3f9da6724d10d5f91c6feadee27b70bf8008af3d1', '682fdaf3e237ce219f13a17739dbc90b37a3d74e5d949a6de45497bb60588f1c'],
+    [[false, true, true, false], '60db1f3e43fe8a9622146391e7ef003fefbf2e6fbe584acd18840190a10a9c58', '813a0ef9da547256dd7167fe3918d21eecdada5b61b4177441609e10f77b5d91'],
+    [[true, true, true, true], '6248a2f1367d15b1a49d7259cec5fc6616274e442be4ff8bec6b0db899d4e348', '89d6b4846ada15949e552f93f042db7d6509f77902c578371a8482b34e93be6f'],
+    [[false, true, false, false, true, true, false], 'ec0ca15367f3900b310d088332bfa78f377b6dbac90d4282d9a30c12ccead449', '18d56eb55ccf04881c38f459616d495d293d15fc90e2bf576fc83cff33971fd8'],
+    [[true, true, true, true, true, true, true], 'f633b6060abf4531ebfc052d3b436b9d488343bb66a37b4539d4871f96963d9a', '12dd865e633506e4b9252b9f13a9c1b06f28e49d351fe5cadc5f0892e93c59ac'],
   ];
   for (const [choices, before, solid] of PINS) {
-    const code = beforeExactClips(makeGeometryContactsWGSL(...choices));
+    const code = makeGeometryContactsWGSL(...choices);
     assert.equal(sha(solidHeightfieldsWGSL(code, false)), before, `${choices.join(', ')}: the opt-out`);
     assert.equal(sha(solidHeightfieldsWGSL(code, true)), solid, `${choices.join(', ')}: the default`);
   }
