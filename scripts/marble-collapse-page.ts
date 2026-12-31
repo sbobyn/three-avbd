@@ -77,8 +77,9 @@ for (const count of counts) {
     const scene = buildMarble(world, mode, count, cut);
     const buildMs = performance.now() - t0;
     const start = scene.pieces.map(b => b.position);
+    const hz = Math.round(1 / world.dt);
     // Settle: 2 s, waiting every 10 steps (as a page's frames do)
-    for (let s = 1; s <= 120; s++) {
+    for (let s = 1; s <= 2 * hz; s++) {
       world.step();
       if (s % 10 === 0) await gpu.queue.onSubmittedWorkDone();
     }
@@ -88,13 +89,14 @@ for (const count of counts) {
       farthest: round(Math.max(...scene.pieces.map((_, i) => moved(i))), 3),
       fastest: round(Math.max(...scene.pieces.map(b => Math.hypot(...b.velocity))), 3),
     };
-    const atRest = await timed(world, 10);
+    // Keep the same time before the throw as the original 100 steps at 60 Hz.
+    const atRest = await timed(world, 10 * hz / 60);
     // Throw a ball at the front face, a third of the way up
     const to: [number, number, number] = [0, BLOCK[1] / 3, BLOCK[2] / 2];
     scene.fire([to[0], to[1] + 1, to[2] + 10], to);
     const collapse: number[] = [];
     for (let r = 0; r < 6; r++) {
-      collapse.push(...await timed(world, 6));
+      collapse.push(...await timed(world, hz / BLOCK_STEPS));
       await world.read();
     }
     if (world.error) throw world.error;
@@ -102,7 +104,7 @@ for (const count of counts) {
     const after = scene.pieces.map((_, i) => moved(i));
     const storage = await world.readContactStorage();
     const row = {
-      count: scene.pieces.length, mode, joints: scene.joints.length, iterations: world.iterations,
+      count: scene.pieces.length, mode, joints: scene.joints.length, hz, iterations: world.iterations, margin: world.contactMargin,
       cutMs: mode === 'bricks' ? 0 : round(cut!.ms, 0), buildMs: round(buildMs, 0),
       corners: mode === 'bricks' ? null : { mean: round(cut!.corners.reduce((a, b) => a + b, 0) / cut!.corners.length, 1), max: Math.max(...cut!.corners), simplified: cut!.simplified },
       rest,

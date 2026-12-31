@@ -10,6 +10,67 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-31 — Resting overlap in a wall and a pile (STE-4405)
+
+M4 Max, Dawn Metal, Node 25.2.1. On `093b1024`, set the solver's existing contact margin directly,
+then checked the two endpoints through the [World option](../src/lib/world.ts) on `physics/ste-4405-world-margin`.
+The [test](../tests-gpu/contact-margin.gpu.test.ts) uses the car yard's 240 Hz step, five iterations,
+body-frame inertia, shared friction penalty and held-up rest start. The bricks have their drawn
+dimensions (440 × 150 × 220 mm), a 1 mm horizontal gap and no mortar. Six brick lengths per course,
+with half bricks at both ends of alternate courses. A first layout with unsupported overhangs fell
+at all four settings. The separate pile drops 48 cubes, 190 mm on a side, into a 1.2 m square bin.
+
+Maximum drop in each top course after six seconds, and maximum centre speeds sampled every
+30 steps over the last second. All measurements in mm and mm/s.
+
+| Margin | 15 brick courses | 8 blocks | 5 crates | Fastest in stacks | Fastest in pile |
+|---:|---:|---:|---:|---:|---:|
+| 10 | 150.77 | 80.32 | 50.11 | 0.92 | 2.61 |
+| 5 | 75.71 | 40.32 | 25.11 | 1.71 | 0.46 |
+| 2 | 30.75 | 16.32 | 10.11 | 2.41 | 0.13 |
+| 1 | 15.74 | 8.32 | 5.12 | 1.26 | 0.18 |
+
+With the same geometry at World defaults (60 Hz, ten iterations, six seconds), the top of the
+brick wall dropped 154.27, 79.93, 35.32 and 20.45 mm in that order. Even zero left 5.70 mm.
+No escapes, storage overflows or held steps in either sweep. A smaller margin reduces the
+overlap per layer. It cannot eliminate solver error. The default remains 10 mm in metre scenes.
+
+At 120 Hz in a single World with a 2 mm margin, the sphere and 60 mm radius particle rested
+within 0.05 mm of 2 mm deep. The 20 mm radius particle rested 1 mm deep on a box and 0.5 mm
+into a pinned particle with radius fractions of 0.05 and 0.025. Restoring a snapshot recovered
+the 2 mm setting. This uses the existing uniform and the existing particle caps.
+
+### When the stack gets deeper
+
+The [marble scene](../examples/marble-collapse-scene.ts) exposed two different failure modes.
+With the default 10 mm margin, a brick in the 1,040-piece block reached 0.338 m/s after two
+seconds in `pnpm check` (limit 0.1 m/s). One of six more starts missed the limit. With a 1 mm
+margin the worst of six was 0.0082 m/s, rounded up. The 60 Hz step, ten iterations and test
+bounds stayed the same. In a Chrome Metal side-by-side run, the largest centre displacement
+after two seconds fell from 87.3 to 19.5 mm for bricks, 90.3 to 28.6 mm for loose hulls and
+13.5 to 6.2 mm for glued hulls. The 18 m/s ball still broke the block.
+
+At 9,996 pieces, switching just the margin to 1 mm made the loose block worse. The farthest
+piece travelled 3.39 m before impact, up from 1.85 m. Even 30 iterations at 60 Hz let pieces
+fall. At 120 Hz, five iterations kept the stack up but one 3,900-piece glued run broke 1,233
+joints without moving a single piece past 0.25 m. The page uses six iterations at 120 Hz for
+the deeper stacks. That costs two collision passes and 12 iterations per 1/60 s of simulation,
+up from one pass and ten iterations. The frame catch-up limit is still 1/60 s.
+
+[Headless measurement](../scripts/marble-collapse-page.ts) on the M4 Max with Dawn Metal,
+`4000,10000`, 1 mm. Centre displacement and speed are maxima after two seconds. After a
+further 1⅔ seconds of timing at rest, throw the same ball. Count centres more than 0.25 m
+from their starting point six seconds later. No lost pieces, held steps or storage overflows.
+
+| Pieces | Shape | Displacement (mm) | Speed (mm/s) | Moved after impact | Broken joints |
+|---:|:---|---:|---:|---:|---:|
+| 3,900 | Loose | 30 | 8 | 2,236 | — |
+| 3,900 | Glued | 9 | 2 | 1,055 | 1,440 |
+| 3,900 | Bricks | 22 | 10 | 2,454 | — |
+| 9,996 | Loose | 32 | 13 | 5,859 | — |
+| 9,996 | Glued | 8 | 2 | 9,721 | 12,909 |
+| 9,996 | Bricks | 32 | 18 | 7,930 | — |
+
 ## 2026-12-31 — All four Vulkan cases and the sliding-anchor pour pass (STE-4444, STE-4441)
 
 `630ceaa5` passed nine GPU tests on a non-fallback RTX 5080 Laptop GPU, driver 617.42,

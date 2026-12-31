@@ -1,11 +1,12 @@
 // The marble collapse page's scene (examples/marble-collapse-scene.ts) through the public World API, headless on Dawn
 // (STE-3785): the block cut into 1,000 Voronoi hulls (1,040 at its grid), loose, glued and as bricks, a ball thrown at
-// it as the page's button throws one. The page itself has not been seen in a browser; this runs the same World setup
-// (worldOptions, buildMarble, fire) and nothing it draws beyond pieceFaces' arrays. M4 Max only.
+// it as the page's button throws one. This runs the page's World setup (worldOptions, buildMarble, fire)
+// and nothing it draws beyond pieceFaces' arrays. M4 Max only.
 //
 // Bounds, stated and committed 2026-12-11 before this test first ran (from scripts/marble-collapse-page.ts runs of the
 // same scene: loose at rest moved at most 0.18 m with one piece past 0.5 m, glued 0.013 m). A missed bound is recorded
-// here with its date, never moved.
+// here with its date, never moved. 2026-12-31: bricks reached 0.338 m/s at the default 10 mm margin.
+// The scene now requests 1 mm for all three modes. Same time step, iterations and bounds here (STE-4405).
 //   1. At rest (2 s, no ball), loose: no piece faster than 0.1 m/s at the end, at most 1% moved more than 0.5 m.
 //      Glued: none moved more than 0.05 m. Bricks: no piece faster than 0.1 m/s.
 //   2. After one ball (3 s more): in every mode no piece is lost (non-finite, or its centre under the floor's top);

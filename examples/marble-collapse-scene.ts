@@ -42,8 +42,8 @@ export const MARBLE = { density: 1, friction: 0.6 } as const;
 export const JITTER = 0.5;
 /** The cut's seed. */
 export const SEED = 7;
-/** One step of 1/60 s, 10 iterations (the World's default). */
-export const WORLD = { dt: 1 / 60, iterations: 10 } as const;
+/** One millimetre of permitted overlap per layer keeps settlement small across the full stack. */
+export const WORLD = { dt: 1 / 60, iterations: 10, contactMargin: 0.001 } as const;
 /** The floor slab: half-width (m) and thickness. */
 export const FLOOR = { half: 30, slab: 1, friction: 0.6 } as const;
 /** Thrown balls: radius (m), density (kg/m³), speed (m/s), and how many stay (the oldest goes). */
@@ -332,8 +332,13 @@ export interface MarbleScene {
  */
 export const STORAGE = { growth: 'adaptive', perBody: { pairs: 16, manifolds: 8, contacts: 32 } } as const;
 
-/** The World options for a count: room for the pieces, the floor and the balls. */
-export const worldOptions = (count: number) => ({ maxBodies: gridFor(count).count + EXTRA_BODIES, ...WORLD, storage: STORAGE }) as const;
+/** Beyond ten layers, two short steps keep the pile standing where even 30 iterations of one long step did not.
+ * Six iterations per short step also let a ball break through the 3,900-piece glued block (STE-4405). */
+export function worldOptions(count: number) {
+  const grid = gridFor(count);
+  const settings = grid.n[1] > 10 ? { ...WORLD, dt: 1 / 120, iterations: 6 } : WORLD;
+  return { maxBodies: grid.count + EXTRA_BODIES, ...settings, storage: STORAGE } as const;
+}
 
 /** Build the scene in `world`: the floor, then the pieces (and the glue), all at rest. `cut` is reused if given. */
 export function buildMarble(world: World, mode: Mode, count: number, cut: Cut | null = null): MarbleScene {
