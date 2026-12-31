@@ -8,11 +8,13 @@ import { create, globals } from 'webgpu';
 
 Object.assign(globalThis, globals);
 const errors: string[] = [];
+/** Dawn's own options, apart by spaces: DAWN_OPTIONS="backend=vulkan", or "enable-dawn-features=use_dxc" (STE-4419). */
+const options = (process.env.DAWN_OPTIONS ?? '').split(' ').filter(Boolean);
 
 export const { device, skip } = await (async (): Promise<{ device: GPUDevice | null; skip: string | false }> => {
   if (process.env.GPU_TESTS_SKIP) return { device: null, skip: 'GPU_TESTS_SKIP is set' };
   try {
-    const gpu = create([]);
+    const gpu = create(options);
     const adapter = await gpu.requestAdapter();
     if (!adapter) return { device: null, skip: 'no WebGPU adapter available' };
     const requiredFeatures = (['timestamp-query'] as GPUFeatureName[]).filter((f) => adapter.features.has(f));
@@ -40,7 +42,7 @@ export const { device, skip } = await (async (): Promise<{ device: GPUDevice | n
 const instances: GPU[] = [];
 (globalThis as { __dawnInstances?: unknown }).__dawnInstances = instances;
 export function createGpu(): GPU {
-  const gpu = create([]);
+  const gpu = create(options);
   instances.push(gpu);
   return gpu;
 }
