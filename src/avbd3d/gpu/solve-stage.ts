@@ -19,6 +19,7 @@
 // encode what they did.
 
 import { ARGS_WORDS, IA_COLOR, IA_CONSTRAINTS, MAX_COLORS, PASS_STRIDE, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
+import { makePipelines, type InitialPipelines } from '../../core/initial-pipelines.ts';
 import { BODY_AUX_BINDING, IA_PCOLOR, SPARSE_COLOR_START } from './layout.ts';
 import { unitsWGSL, type WorldUnits } from './units.ts';
 import { worldAnchorPolicyWGSL } from './wgsl-world-anchor-policy.ts';
@@ -175,6 +176,7 @@ export interface NativeSensorSolve {
 }
 
 export interface SolveStageOptions {
+  initial?: InitialPipelines;
   /** The solve kernels. */
   code: string;
   /** A caller's solve module: the full solve layout everywhere, and no primalSparse. */
@@ -317,11 +319,11 @@ export class SolveStage3D {
   /** Before the iterations, in order. A pass added at the front needs no change to the encoding. */
   readonly prePasses: PrePass[];
   /** Per colour in each iteration, in order. */
-  readonly primalPasses: PrimalPass[];
+  readonly primalPasses: PrimalPass[] = [];
   private primalSparse: GPUComputePipeline | null = null;
-  private dual: GPUComputePipeline;
+  private dual!: GPUComputePipeline;
   restitution?: RestitutionStage;
-  private updateVelocities: GPUComputePipeline;
+  private updateVelocities!: GPUComputePipeline;
   /** The module text `dual` came from (null: a custom solve module); the split duals are made from it. */
   private dualCode: string | null;
   /** The split-iteration duals (./wgsl-split-iterations.ts), made from `dualCode` the first time counts differ. */
@@ -469,7 +471,7 @@ export class SolveStage3D {
     const pipes: Record<string, GPUComputePipeline> = {};
     const make = (layouts: GPUBindGroupLayout[], entries: string[], module: GPUShaderModule) => {
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: layouts });
-      for (const entryPoint of entries) pipes[entryPoint] = device.createComputePipeline({ label: entryPoint, layout: pipelineLayout, compute: { module, entryPoint } });
+      makePipelines(device, pipes, pipelineLayout, module, entries, options.initial);
     };
     const module = device.createShaderModule({ code: unitsWGSL(options.code, this.units) });
     make([this.solveLayout, this.passLayout], ['warmStartJoints', ...(integrate ? [] : ['warmStartBodies']), 'primal', 'dual', 'updateVelocities', ...(!options.custom ? ['primalSparse'] : [])], module);
@@ -490,28 +492,36 @@ export class SolveStage3D {
         ],
       });
     }
-    this.dual = pipes.dual;
     this.dualCode = options.custom ? null : options.code;
-    this.updateVelocities = pipes.updateVelocities;
-    this.primalSparse = pipes.primalSparse ?? null;
     // The direct variants come from their own modules (the default modules' text is untouched)
     if (this.directPrimal) make([this.solveLayout, this.passLayout], ['primalDirect'], device.createShaderModule({ code: unitsWGSL(options.code + DIRECT_PRIMAL_WGSL, this.units) }));
     if (this.directDual) make([this.solveLayout, this.passLayout], ['dualDirect'], device.createShaderModule({ code: unitsWGSL(options.code + DIRECT_DUAL_WGSL, this.units) }));
-    this.dualDirect = pipes.dualDirect ?? null;
-    this.primalPasses = [{ pipeline: pipes.primal, argsSlot: IA_COLOR, direct: pipes.primalDirect ?? null }];
     if (options.particles) {
       if (options.custom) throw new Error('SolveStage3D: a custom solve module has no primalParticles');
       make([this.solveLayout, this.passLayout], ['primalParticles'], device.createShaderModule({ code: unitsWGSL(this.particleCode(this.sensorProof), this.units) }));
       if (this.directPrimal) make([this.solveLayout, this.passLayout], ['primalParticlesDirect'], device.createShaderModule({ code: unitsWGSL(this.particleCode(this.sensorProof) + DIRECT_PRIMAL_PARTICLES_WGSL, this.units) }));
-      this.primalPasses.push({ pipeline: pipes.primalParticles, argsSlot: IA_PCOLOR, direct: pipes.primalParticlesDirect ?? null });
     }
     if (this.rod) this.rodPasses = this.makeRodPasses(options.code);
     this.prePasses = [
-      { label: 'warmStartJoints', pipeline: pipes.warmStartJoints, layout: this.solveLayout, group: null, rebind: false, workgroups: (s) => (s.jointCount > 0 ? groups(s.jointCount) : null) },
+      { label: 'warmStartJoints', pipeline: null, layout: this.solveLayout, group: null, rebind: false, workgroups: (s) => (s.jointCount > 0 ? groups(s.jointCount) : null) },
       // Made when the first world anchor arrives (prepareWorldAnchors)
       { label: 'prepareWorldAnchors', pipeline: null, layout: this.solveLayout, group: null, rebind: false, workgroups: (s) => (s.liveWorldAnchors ? groups(s.jointCount) : null) },
-      { label: 'warmStartBodies', pipeline: pipes.warmStartBodies, layout: integrate ? this.integrateLayout : this.solveLayout, group: this.integrateGroup, rebind: true, workgroups: (s) => groups(s.bodyCount) },
+      { label: 'warmStartBodies', pipeline: null, layout: integrate ? this.integrateLayout : this.solveLayout, group: this.integrateGroup, rebind: true, workgroups: (s) => groups(s.bodyCount) },
     ];
+    // Target passes may be inserted while the World is being built. Keep the original pass objects.
+    const [joints, , bodies] = this.prePasses;
+    const install = () => {
+      joints.pipeline = pipes.warmStartJoints;
+      bodies.pipeline = pipes.warmStartBodies;
+      this.dual = pipes.dual;
+      this.updateVelocities = pipes.updateVelocities;
+      this.primalSparse = pipes.primalSparse ?? null;
+      this.dualDirect = pipes.dualDirect ?? null;
+      this.primalPasses.push({ pipeline: pipes.primal, argsSlot: IA_COLOR, direct: pipes.primalDirect ?? null });
+      if (options.particles) this.primalPasses.push({ pipeline: pipes.primalParticles, argsSlot: IA_PCOLOR, direct: pipes.primalParticlesDirect ?? null });
+    };
+    if (options.initial) options.initial.ready.push(install);
+    else install();
   }
 
   /** The particle primal's module text (with `sensors`: skipping marked contacts), with the strain-limit, bending, damping, aero and tet rows, the update guard and the mesh contact rows (last) when the stage has them. */

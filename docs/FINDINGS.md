@@ -37,6 +37,71 @@ These figures compare the two hull representations on each device. The trajector
 different devices can still differ. The 21-start pile measurements below show why a single
 three-start median cannot establish that one device settles better than the other.
 
+## 2026-12-31 — First World pipeline compilation (STE-4460)
+
+Compared `093b1024` and `c6daa567` on `perf/first-world-pipelines`. Three fresh browser profiles
+per revision and scene, alternating order, then three more Worlds per profile on the same device.
+Times start immediately before `World.create` and include adding the shapes, ten individual steps
+and the first completed `world.read()`. Module import, adapter setup and drawing are outside.
+OS and driver caches were left intact. A fresh profile is not a guaranteed compiler cache miss.
+
+The STE-4445 floor and unit tetrahedron, then the same with a capsule (radius 0.2, half length
+0.5, centre [2, 1.5, 0]) added after the hull. The control replaces the hull with a unit box.
+World defaults, eight body slots, high-performance adapter, maximum storage and buffer limits,
+timestamps enabled. The first box, hull and mixed Worlds used 44, 47 and 50 synchronous compute
+pipeline requests. All three now use 38 concurrent requests and six synchronous ones. Later Worlds
+omit two scans on both revisions.
+
+On Windows, separate traces of the original code found 451.5 ms and 820.8 ms of DXC work in
+intermediate contact variants for the hull and mixed scene. The latter compiled box, capsule,
+then hull plus capsule. The first built-in step now uses the final variant directly. Replaying
+49 explicit-layout descriptors from the original mixed scene on fresh devices gave 4.13 and
+4.30 s synchronously, 2.50 and 2.68 s concurrently, with up to 24 and 27 simultaneous DXC
+calls. These replays isolate compilation and do not measure World startup.
+
+### RTX 5080 Laptop GPU, D3D12 with DXC, Chrome 159.0.8154.113
+
+Windows 11, driver 617.42, non-fallback discrete adapter, 16 storage buffers per shader stage.
+In-memory Vite 8.3.6 bundles of the library from each pinned revision. Three cold times and the
+median of nine subsequent Worlds per revision, in ms.
+
+| Scene | Fresh before | Fresh after | Median before → after | Warm median before → after |
+|---|---|---|---:|---:|
+| Box | 1837.9, 1685.6, 1689.7 | 1069.0, 853.7, 863.3 | 1689.7 → 863.3 | 37.5 → 22.3 |
+| Hull | 3217.7, 3128.3, 3289.8 | 2166.3, 1966.2, 2242.1 | 3217.7 → 2166.3 | 21.7 → 22.4 |
+| Hull and capsule | 6544.6, 4868.9, 7103.0 | 2753.0, 2652.0, 2597.1 | 6544.6 → 2652.0 | 25.9 → 23.1 |
+
+Fresh medians fell by 49%, 33% and 59% respectively. Some of the wait moved earlier.
+`World.create` itself took 515–534 ms on a fresh profile (previously 5.6–6.4 ms).
+On warm devices it took 4.1–4.5 ms (previously 1.0–1.8 ms). Warm box times varied across
+profiles. This measures startup through a read and makes no claim about steady-state frame time.
+
+All 72 Worlds agreed bit for bit within each scene at steps 10 and 60 across position,
+rotation and linear and angular velocity. No device loss, GPU errors, overflows or held steps.
+The run excludes a diagnostic launch and an incomplete run that assumed the hull centre of
+mass was at its input origin. The complete run used the tetrahedron's actual centre offset.
+
+### M4 Max, Metal, Chrome for Testing 156.0.8078.4
+
+In-memory Vite bundles of each revision's library entry. The non-fallback adapter reported
+`apple metal-3` and ten storage buffers per shader stage. Times in ms. The individual
+fresh runs show how much they varied.
+
+| Scene | Fresh before | Fresh after | Median before → after | Warm median before → after |
+|---|---|---|---:|---:|
+| Box | 90.1, 83.0, 75.9 | 54.2, 56.2, 57.9 | 83.0 → 56.2 | 11.0 → 11.6 |
+| Hull | 2228.0, 105.9, 269.9 | 71.1, 260.1, 77.9 | 269.9 → 77.9 | 10.5 → 11.5 |
+| Hull and capsule | 878.9, 374.0, 115.1 | 892.6, 84.0, 360.0 | 374.0 → 360.0 | 10.6 → 12.4 |
+
+All 72 Worlds matched position, rotation and both velocities exactly within each scene at
+steps 10 and 60. No device errors, held steps or overflows. The mixed scene's variation is
+large compared with the change in its median. No reliable mixed-scene speedup follows on Metal.
+
+`World.create` now waits for the independent requests. On Metal that moved median creation
+from 3.6–3.9 to 36.6–38.4 ms in fresh profiles, and from 0.8–0.9 to 2.4–2.5 ms on a warm device.
+Compare through a completed read. The extra warm wait is below the [reuse threshold](STARTUP_PROFILING.md#7-hardware-observations-the-parent-must-make-before-any-optimisation).
+No shared solver pipeline cache or change to steady-state dispatch.
+
 ## 2026-12-31 — The gap between the two anchors (STE-4444)
 
 On `71731ee7` the four [original Vulkan failures](#2026-12-30--compound-contacts-and-the-four-vulkan-failures-ste-4444)

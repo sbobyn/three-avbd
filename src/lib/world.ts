@@ -18,6 +18,7 @@ import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
 import { BodyMover } from '../avbd3d/gpu/body-mover.ts';
 import { B_ANGVEL, B_INERTIAL_POS, B_POS, B_ROT, B_SIZE, B_VEL, BODY_FLOATS, BODY_DISABLED, BODY_COLD } from '../avbd3d/gpu/layout.ts';
+import { InitialPipelines } from '../core/initial-pipelines.ts';
 import { COLOR_WG } from '../core/gpu-layout.ts';
 import { decodeHinge, decodeJoint, decodeSlider, decodeSwingTwist, type HingeState, type JointState, type SliderState, type SwingTwistState } from '../avbd3d/gpu/joints.ts';
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
@@ -25,7 +26,7 @@ import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkDeepContacts, type DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
 import { checkParticleMarginFraction, checkParticlePairMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
 import { chainRest } from '../avbd3d/ref/rod.ts';
-import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkSliderDrive, checkSliderLimits, checkStrainLimit, checkSwingLimit, GpuSolver3D, gpuParams3D, unitParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec, type SliderDrive } from '../avbd3d/gpu/solver.ts';
+import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkSliderDrive, checkSliderLimits, checkStrainLimit, checkSwingLimit, GpuSolver3D, worldPipelines, gpuParams3D, unitParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec, type SliderDrive } from '../avbd3d/gpu/solver.ts';
 import { checkSleepParams } from '../avbd3d/gpu/sleeping.ts';
 import { checkUnits, unitScale, type WorldUnits } from '../avbd3d/gpu/units.ts';
 import { defaultSleep, type SleepParams } from '../avbd3d/ref/sleep.ts';
@@ -2142,7 +2143,7 @@ export class World {
   readonly units: WorldUnits | null;
 
   /** Make a world: `World.create` (async, it may need the renderer's device). */
-  private constructor(device: GPUDevice, options: WorldOptions, attribute: THREE.StorageInstancedBufferAttribute | null, buffer: GPUBuffer | undefined, fixed: FixedStoragePlan | null) {
+  private constructor(device: GPUDevice, options: WorldOptions, attribute: THREE.StorageInstancedBufferAttribute | null, buffer: GPUBuffer | undefined, fixed: FixedStoragePlan | null, initial?: InitialPipelines) {
     this.device = device;
     this.renderer = options.renderer;
     this.maxBodies = options.maxBodies;
@@ -2160,6 +2161,7 @@ export class World {
     const perBody = storagePerBody(options);
     this.scratch.restitutionCombine = options.restitutionCombine ?? 'average';
     this.solver = new GpuSolver3D(device, this.scratch, {
+      [worldPipelines]: initial,
       bodyBuffer: buffer, bodyCapacity: bodySlots(options.maxBodies, this.maxParticles), ...(fixed ? { fixed } : {}),
       ...(perBody ? { capacity: perBody } : {}),
       // An overflowing step is never silent: adaptive storage holds it until storage grows, fixed counts it (STE-3695)
@@ -2398,6 +2400,21 @@ export class World {
     }
     // Checked against the device's negotiated limits before any attribute or buffer is made
     const plan = (device: GPUDevice) => options.storage?.growth === 'fixed' ? resolveFixedStorage(options, options.storage, device.limits) : null;
+    // A fixed World must have every ordinary pipeline before its first step. Synchronous-only
+    // device wrappers also keep the original construction order. No batch lives past this call.
+    const build = async (device: GPUDevice, fixed: FixedStoragePlan | null, attribute: THREE.StorageInstancedBufferAttribute | null, buffer?: GPUBuffer) => {
+      const initial = !fixed && typeof device.createComputePipelineAsync === 'function' ? new InitialPipelines() : undefined;
+      const world = new World(device, options, attribute, buffer, fixed, initial);
+      try {
+        if (initial) await initial.compile(device);
+        world.assertLive('World.create');
+        if (attribute) world.ownStorageAttribute(attribute);
+        return world;
+      } catch (error) {
+        world.destroy();
+        throw error;
+      }
+    };
     if (options.renderer) {
       const renderer = options.renderer;
       try {
@@ -2421,9 +2438,7 @@ export class World {
         backend.createStorageAttribute(attribute);
         const buffer = backend.get(attribute).buffer;
         if (!buffer) throw new Error('World.create: Three.js made no GPU buffer for the bodies');
-        const world = new World(backend.device, options, attribute, buffer, fixed);
-        world.ownStorageAttribute(attribute);
-        return world;
+        return await build(backend.device, fixed, attribute, buffer);
       } catch (error) {
         releaseStorageAttribute(renderer, attribute);
         throw error;
@@ -2431,7 +2446,7 @@ export class World {
     }
     if (!options.device) throw new Error('World.create: pass a renderer or a device');
     checkRequiredHulls(deviceCapabilities(options.device), options.requireHulls);
-    return new World(options.device, options, null, undefined, plan(options.device));
+    return build(options.device, plan(options.device), null);
   }
 
   /** Snapshot of the installed backend; old snapshots do not change after SDF/custom transitions.
@@ -2731,8 +2746,9 @@ export class World {
 
   /**
    * Add a capsule (CapsuleOptions); null when the world is full. Collided exactly against boxes,
-   * spheres, particles, capsules and native hulls (STE-4440) by the capsule variant of the narrowphase, compiled here on
-   * the first capsule (a World that never adds one compiles nothing new). Refused, throwing before anything
+   * spheres, particles, capsules and native hulls (STE-4440) by the capsule variant of the narrowphase.
+   * The first capsule selects the module. During adaptive startup its pipelines are built at the first step.
+   * Refused, throwing before anything
    * changes: with SDF collisions on or preparing, and with a caller's contacts module or collision backend.
    */
   addCapsule(options: CapsuleOptions): Body | null {
@@ -3083,8 +3099,7 @@ export class World {
   }
 
   /**
-   * Refusals of a first or further capsule, then the capsule narrowphase compiled now (once), so the
-   * flush that uploads the capsule cannot fail on it. Throws before any slot or ID is taken.
+   * Check support and select the capsule module before any slot or ID is taken.
    */
   private prepareCapsules(): void {
     if (this.sdfState !== 'off') throw new Error('addCapsule: SDF collisions do not collide capsules; disable them first');
@@ -5574,6 +5589,7 @@ export class World {
     this.drawAlpha = 1;
     const movingKinematics = [...this.moves, ...this.sliding.keys()].some(body => body.enabled) || this.drivenMoving();
     this.flush();
+    this.solver.prepareInitialContacts();
     this.writeTargetPoses();
     this.slide();
     this.push();
