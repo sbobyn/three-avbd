@@ -110,6 +110,31 @@ gpuTest('a rejected compute pipeline releases the new renderer attribute exactly
   assert.equal(destroyed[1], sibling.bodyAttribute);
 });
 
+gpuTest('retrying the first contact pipeline leaves the first step’s force and impulse intact', async device => {
+  const world = await World.create({ device, maxBodies: 4, gravity: [0, 0, 0], dt: 1 / 60 });
+  const compile = device.createComputePipeline;
+  try {
+    const body = world.addBox({ size: [1, 1, 1], density: 1 })!;
+    body.applyForce([60, 0, 0]);
+    body.applyImpulse([0, 2, 0]);
+    device.createComputePipeline = descriptor => {
+      if (descriptor.compute.entryPoint === 'narrowphase') throw new Error('injected contact failure');
+      return compile.call(device, descriptor);
+    };
+    assert.throws(() => world.step(), /injected contact failure/);
+    assert.equal(world.stepCount, 0);
+    device.createComputePipeline = compile;
+    await world.read();
+    assert.deepEqual(body.velocity, [0, 0, 0]);
+    world.step();
+    await world.read();
+    assert.ok(Math.abs(body.velocity[0] - 1) < 1e-5 && Math.abs(body.velocity[1] - 2) < 1e-5, String(body.velocity));
+  } finally {
+    device.createComputePipeline = compile;
+    world.destroy();
+  }
+});
+
 gpuTest('automatic reads retain failures and ignore teardown rejection', async device => {
   const counterWorld = await World.create({ device, maxBodies: 8 });
   counterWorld.addBox({ size: [1, 1, 1] });

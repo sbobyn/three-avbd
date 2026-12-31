@@ -7,7 +7,7 @@ const points = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
 const contacts = new Set(['hashInsert', 'narrowphase', 'reuseManifolds']);
 const fixed = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } as const;
 
-function recording(async: boolean) {
+function recording(parallel: boolean) {
   const { device, log } = fakeDevice(9);
   const built: GPUComputePipelineDescriptor[] = [];
   const sync = device.createComputePipeline;
@@ -15,7 +15,7 @@ function recording(async: boolean) {
     built.push(d);
     return sync(d);
   };
-  if (async) device.createComputePipelineAsync = async d => device.createComputePipeline(d);
+  if (parallel) device.createComputePipelineAsync = async d => device.createComputePipeline(d);
   const narrow = () => built.filter(d => d.compute.entryPoint === 'narrowphase');
   return { device, log, built, narrow };
 }
@@ -55,8 +55,8 @@ test('an adaptive World waits for all independent pipelines, even when they fini
 
 test('hull, capsule, particle speculation and CCD compile only their final contact pipelines, with the same shader and step commands', async () => {
   for (const particles of [false, true]) {
-    const run = async (async: boolean) => {
-      const { device, log, built, narrow } = recording(async);
+    const run = async (parallel: boolean) => {
+      const { device, log, built, narrow } = recording(parallel);
       const world = await World.create({ device, maxBodies: 8, ...(particles ? { maxParticles: 16, particleContactDistance: 0.01, ccd: true } : {}) });
       world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true });
       world.addHull({ points, position: [0, 1.5, 0] });
@@ -67,7 +67,7 @@ test('hull, capsule, particle speculation and CCD compile only their final conta
       world.step({ reuseManifolds: true });
       assert.equal(built.length, count, 'no second build');
       const entries = built.filter(d => contacts.has(d.compute.entryPoint!));
-      assert.equal(narrow().length, async ? 1 : particles ? 5 : 3);
+      assert.equal(narrow().length, parallel ? 1 : particles ? 5 : 3);
       assert.equal(entries.length, 3 * narrow().length);
       world.destroy();
       return {
@@ -126,6 +126,33 @@ test('a failed first narrowphase can be retried, and sensors activated before th
     assert.equal(narrow().length, 1);
     world.destroy();
   }
+});
+
+test('two Worlds can compile on the same device while one fails independently', async () => {
+  const { device, log } = recording(true);
+  const compile = device.createComputePipelineAsync;
+  let rejectFirst!: (error: Error) => void;
+  device.createComputePipelineAsync = d => d.compute.entryPoint === 'primalParticles'
+    ? new Promise((_, reject) => { rejectFirst = reject; })
+    : compile(d);
+  const first = World.create({ device, maxBodies: 8, maxParticles: 8 });
+  const sibling = await World.create({ device, maxBodies: 8 });
+  rejectFirst(new Error('injected particle compiler failure'));
+  await assert.rejects(first, /particle compiler failure/);
+  sibling.addSphere({ radius: 0.5 });
+  sibling.step();
+  assert.ok(log.includes('pipe primal'));
+  assert.ok(!log.includes('pipe primalParticles'));
+  sibling.destroy();
+});
+
+test('a device lost during compilation cannot publish a World even if every pipeline resolves', async () => {
+  const { device } = recording(true);
+  let lose!: (info: GPUDeviceLostInfo) => void;
+  Object.defineProperty(device, 'lost', { value: new Promise<GPUDeviceLostInfo>(resolve => { lose = resolve; }) });
+  const first = World.create({ device, maxBodies: 8 });
+  lose({ reason: 'unknown', message: 'lost during startup' } as GPUDeviceLostInfo);
+  await assert.rejects(first, /lost during startup/);
 });
 
 test('a rejected or throwing compiler releases owned buffers and does not poison the device', async () => {

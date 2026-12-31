@@ -205,7 +205,9 @@ flowchart TD
   releases the new World's buffers and any new renderer attribute. The application still owns the device.
   [CollisionStage3D](../src/avbd3d/gpu/collision-stage.ts) keeps the latest contacts module during setup.
   The first built-in step creates its hash, narrowphase and reuse pipelines after applying the initial
-  shapes, particle contact distance and CCD settings. Native sensors prepare theirs on activation.
+  shapes, particle contact distance and CCD settings, before submitting forces, impulses or target
+  motion. A synchronous error here leaves those commands queued for retry. Native sensors prepare
+  their pipelines on activation.
   Later shape changes still work synchronously. Fixed storage, devices without
   `createComputePipelineAsync` and standalone `GpuSolver3D` construction keep eager preparation.
 - **Public state and commands:** [`World`](../src/lib/world.ts) owns body/joint handles,
@@ -362,7 +364,7 @@ flowchart TD
   writes and dispatches what it did before (fake-device fingerprint against `main`,
   `tests/world-particles.test.ts`). Since STE-3340 (2026-12-03, [SKELETON_COUPLING_DESIGN](SKELETON_COUPLING_DESIGN.md)
   §3.3, D2-4) a body may be a capsule (`SHAPE_CAPSULE = -2` in `angVel.w`; see [Capsules](#capsules)):
-  the first capsule makes `CollisionStage3D` recompile its contacts modules with
+  the first capsule selects the `CollisionStage3D` contacts module with
   [`wgsl-capsule.ts`](../src/avbd3d/gpu/wgsl-capsule.ts) compiled in (`makeCapsuleContactsWGSL(hulls,
   sensors, witness, particles)`, the same composition as the box witness and particle variants), and
   the World's raycasts switch to `makeRaycastWGSL(true)`; the broadphase, the solve module, the

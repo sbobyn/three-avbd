@@ -4785,7 +4785,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   /**
-   * Whether the capsule variants are compiled (sticky from the first capsule, STE-3340): the contacts
+   * Whether the capsule variants are selected (sticky from the first capsule, STE-3340): the contacts
    * module is the capsule one, and raycasts on this solver's buffers need the capsule raycast
    * variant (raycast.ts makeRaycastWGSL), which a solver without capsules never needs.
    */
@@ -4794,12 +4794,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   /**
-   * @internal Compile the capsule narrowphase now (once), before a capsule is added, so its upload
-   * cannot fail on it; refused over a caller's contacts module or a collision backend. Adding a
-   * capsule does this anyway.
+   * @internal Select the capsule module before a capsule is added. Refused over a caller's
+   * contacts module or a collision backend. Adding a capsule does this anyway.
    */
   prepareCapsules(): void {
     this.useCapsules();
+  }
+
+  /** @internal World has flushed its shapes. Finish any deferred pipelines before applying
+   * this step's forces or moving targets, so a failed first compilation can be retried. */
+  prepareInitialContacts(): void {
+    if (!this.collision.contactsPending || this.collisionBackend) return;
+    this.speculativeDistance();
+    this.ccdThreshold();
+    this.collision.prepareContacts();
   }
 
   /**

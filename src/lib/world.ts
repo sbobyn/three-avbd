@@ -2746,8 +2746,9 @@ export class World {
 
   /**
    * Add a capsule (CapsuleOptions); null when the world is full. Collided exactly against boxes,
-   * spheres, particles, capsules and native hulls (STE-4440) by the capsule variant of the narrowphase, compiled here on
-   * the first capsule (a World that never adds one compiles nothing new). Refused, throwing before anything
+   * spheres, particles, capsules and native hulls (STE-4440) by the capsule variant of the narrowphase.
+   * The first capsule selects the module. During adaptive startup its pipelines are built at the first step.
+   * Refused, throwing before anything
    * changes: with SDF collisions on or preparing, and with a caller's contacts module or collision backend.
    */
   addCapsule(options: CapsuleOptions): Body | null {
@@ -3098,8 +3099,7 @@ export class World {
   }
 
   /**
-   * Refusals of a first or further capsule, then the capsule narrowphase compiled now (once), so the
-   * flush that uploads the capsule cannot fail on it. Throws before any slot or ID is taken.
+   * Check support and select the capsule module before any slot or ID is taken.
    */
   private prepareCapsules(): void {
     if (this.sdfState !== 'off') throw new Error('addCapsule: SDF collisions do not collide capsules; disable them first');
@@ -5589,6 +5589,7 @@ export class World {
     this.drawAlpha = 1;
     const movingKinematics = [...this.moves, ...this.sliding.keys()].some(body => body.enabled) || this.drivenMoving();
     this.flush();
+    this.solver.prepareInitialContacts();
     this.writeTargetPoses();
     this.slide();
     this.push();

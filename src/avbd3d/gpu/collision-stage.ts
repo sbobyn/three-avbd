@@ -340,10 +340,14 @@ export class CollisionStage3D {
   }
 
   /** Build the entire set first. A synchronous failure leaves the previous set (or pending module) intact. */
-  private installContacts(module: GPUShaderModule, witness: GPUComputePipeline | null): void {
+  private contactPipelines(module: GPUShaderModule): Record<string, GPUComputePipeline> {
     const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] });
     const pipes: Record<string, GPUComputePipeline> = {};
     makePipelines(this.device, pipes, layout, module, this.contactEntries);
+    return pipes;
+  }
+
+  private installContacts(pipes: Record<string, GPUComputePipeline>, witness: GPUComputePipeline | null): void {
     Object.assign(this.pipes, pipes);
     this.plainNarrowphase = pipes.narrowphase;
     this.witnessNarrowphase = witness;
@@ -351,15 +355,23 @@ export class CollisionStage3D {
     this.pendingContacts = null;
   }
 
-  /** Before the first built-in step (and before switching on the box witness), commit the final initial variant. */
-  prepareContacts(): void {
-    if (this.pendingContacts) this.installContacts(this.pendingContacts, null);
+  get contactsPending(): boolean {
+    return this.pendingContacts !== null;
   }
 
-  /** During setup, another shape, CCD or speculative contacts can supersede this module before a single dispatch. */
-  private replaceContacts(hulls: boolean, sensors: boolean, module = this.shader(this.contactsCode(hulls, sensors, false))): void {
-    if (this.pendingContacts) this.pendingContacts = module;
-    else this.installContacts(module, this.witness ? this.makeNarrowphase(this.contactsCode(hulls, sensors, true)) : null);
+  /** Before the first built-in step (and before switching on the box witness), commit the final initial variant. */
+  prepareContacts(): void {
+    if (this.pendingContacts) this.installContacts(this.contactPipelines(this.pendingContacts), null);
+  }
+
+  /** Adopt only after any companion geometry kernels have also succeeded. During setup another
+   * shape, CCD or particle speculation can supersede this module before a single dispatch. */
+  private stageContacts(hulls = this.hullShaders, sensors = this.sensorContacts): () => void {
+    const module = this.shader(this.contactsCode(hulls, sensors, false));
+    if (this.pendingContacts) return () => { this.pendingContacts = module; };
+    const pipes = this.contactPipelines(module);
+    const witness = this.witness ? this.makeNarrowphase(this.contactsCode(hulls, sensors, true)) : null;
+    return () => this.installContacts(pipes, witness);
   }
 
   /** The `narrowphase` pipeline of a contacts module, made but not adopted. */
@@ -406,7 +418,7 @@ export class CollisionStage3D {
   }
 
   /**
-   * Compile the capsule narrowphase on the first capsule (STE-3340): the contacts module's kernels, and
+   * Select the capsule narrowphase on the first capsule (STE-3340): the contacts module's kernels, and
    * the witness narrowphase if it is on, are remade with the capsule code over the current hull and
    * sensor choices; with the geometry path compiled, geometryContacts too (its capsule variant, WC-5).
    * Everything is made before anything is adopted, so a throw leaves the stage as it was. A caller's
@@ -418,7 +430,7 @@ export class CollisionStage3D {
     this.capsuleShaders = true;
     try {
       const d = this.device;
-      const module = this.shader(this.contactsCode(this.hullShaders, this.sensorContacts, false));
+      const installContacts = this.stageContacts();
       const pipes: Record<string, GPUComputePipeline> = {};
       // With static meshes, geometryContacts' capsule variant too (STE-3343 WC-5)
       if (this.geometryLayouts) {
@@ -426,7 +438,7 @@ export class CollisionStage3D {
         const geometryLayout = d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] });
         pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: geometryLayout, compute: { module: geometry, entryPoint: 'geometryContacts' } });
       }
-      this.replaceContacts(this.hullShaders, this.sensorContacts, module);
+      installContacts();
       Object.assign(this.pipes, pipes);
     } catch (error) {
       this.capsuleShaders = false;
@@ -491,7 +503,8 @@ export class CollisionStage3D {
         for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
       };
       make(this.broadphaseCode(true, true, this.geometryShaders), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
-      this.replaceContacts(this.hullShaders, this.sensorContacts);
+      const installContacts = this.stageContacts();
+      installContacts();
       Object.assign(this.pipes, pipes);
     } catch (error) {
       this.speculativeShaders = false;
@@ -524,13 +537,13 @@ export class CollisionStage3D {
         for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
       };
       make(this.broadphaseCode(this.particles, this.speculativeShaders, this.geometryShaders), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
-      const module = this.shader(this.contactsCode(this.hullShaders, this.sensorContacts, false));
+      const installContacts = this.stageContacts();
       // With the geometry path, geometryContacts and emitStaged too (WC-13)
       if (this.geometryLayouts) {
         make(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders), this.geometryLayouts.geometry, ['geometryContacts']);
         make(this.emitCode(this.compoundShaders), this.layouts.contacts, ['emitStaged']);
       }
-      this.replaceContacts(this.hullShaders, this.sensorContacts, module);
+      installContacts();
       Object.assign(this.pipes, pipes);
     } catch (error) {
       this.ccdShaders = false;
@@ -701,7 +714,8 @@ export class CollisionStage3D {
   /** Compile the hull narrowphase on the first hull (never over a caller's contacts module). */
   useHullNarrowphase(nativeSensors: boolean): void {
     if (this.hullShaders || this.customContacts) return;
-    this.replaceContacts(true, nativeSensors);
+    const installContacts = this.stageContacts(true, nativeSensors);
+    installContacts();
     this.hullShaders = true;
     this.sensorContacts = nativeSensors;
   }
