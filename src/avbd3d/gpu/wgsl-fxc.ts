@@ -32,6 +32,59 @@ const faceVert = (buffer: 'hulls' | 'geometry'): Rewrite => ({
 
 const REWRITES: readonly Rewrite[] = [
   {
+    helper: 'fn collidePoly(',
+    from: `  let fa = queryFaces(A, B);
+  if (fa.sep > 0.0) { return none; }
+  let fb = queryFaces(B, A);
+  if (fb.sep > 0.0) { return none; }
+`,
+    to: `  // One copy of the face and support loops. Test A first and stop on separation.
+  var fa: FaceQuery;
+  var fb: FaceQuery;
+  var first = A;
+  var second = B;
+  for (var side = 0u; side < 2u; side++) {
+    let face = queryFaces(first, second);
+    if (side == 0u) { fa = face; } else { fb = face; }
+    if (face.sep > 0.0) { break; }
+    first = B;
+    second = A;
+  }
+  if (fa.sep > 0.0 || fb.sep > 0.0) { return none; }
+`,
+  },
+  // Keep the pair order and the test against B's bounding sphere. The two edits surround
+  // that test because CCD extends its reach. FXC now sees the collision code inside one loop.
+  {
+    helper: 'fn collideHullPieces(',
+    from: `  for (var i = 0u; i < na; i++) {
+    var A: Piece;
+    if (ca) { A = childPiece(a, ha, i); } else { A = bodyPiece(a); }
+`,
+    to: `  var A: Piece;
+  var i = 0u;
+  var nextB = nb;
+  loop {
+    if (nextB == nb) {
+      if (i >= na || nb == 0u) { break; }
+      if (ca) { A = childPiece(a, ha, i); } else { A = bodyPiece(a); }
+      i++;
+`,
+  },
+  {
+    helper: 'fn collideHullPieces(',
+    from: `    for (var j = 0u; j < nb; j++) {
+      var B: Piece;
+`,
+    to: `      nextB = 0u;
+    }
+    {
+      let j = nextB;
+      nextB++;
+      var B: Piece;
+`,
+  },
+  {
     helper: 'fn hullFaceContact(',
     from: '    n = clipHull(&poly, n, &tmp, s, dot(s, v0));\n',
     to: `    // clipHull, written out (n > 0 here): as a call, both arrays are copied for every plane
