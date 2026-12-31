@@ -20,6 +20,7 @@ import { solidHeightfieldsWGSL } from '../src/avbd3d/gpu/wgsl-solid-heightfields
 import { heightfieldColumnsWGSL } from '../src/avbd3d/gpu/wgsl-heightfield-columns.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
+import { beforeExactClips } from './helpers/compound-clip-text.ts';
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const count = (code: string, s: string) => code.split(s).length - 1;
@@ -122,7 +123,7 @@ test('the heightfield columns modules, pinned', () => {
       [[true, true, true, true, true, true, true], true, '8f52b13daffc53a4c58cb3f89e686e0b9310b0d14d9bf79ffbb465d6d655bc5c'],
   ];
   for (const [choices, ccd, pin] of PINS) {
-    const base = makeGeometryContactsWGSL(...choices);
+    const base = beforeExactClips(makeGeometryContactsWGSL(...choices));
     assert.equal(sha(heightfieldColumnsWGSL(solidHeightfieldsWGSL(ccd ? ccdGeometryWGSL(base) : base, true), true)), pin, `${choices.join(', ')}${ccd ? ', CCD' : ''}`);
   }
 });

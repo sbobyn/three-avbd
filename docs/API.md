@@ -6004,11 +6004,12 @@ flowchart LR
   CC -->|box or hull piece| Poly[collidePoly from wgsl-hull.ts, reading the geometry buffer]
   CC -->|sphere piece| SH[sphereHull]
   CC -->|mesh or heightfield| CP[childPolyContacts with geoPieceOf: the WC-6 hull code]
-  Poly --> Key[compoundHullKey: 18-bit feature, bit 28 when a clip index is hashed]
+  Poly --> Key[compoundHullKey with exact clip group on GPU]
   SH --> Key
   CP --> MK[compoundMeshKey]
-  Key --> ES[emitStaged compound variant: bit 28 matched as nearest only]
-  MK --> ES
+  Key -->|exact point first| ES[emitStaged compound variant]
+  MK -->|distance check for folded triangles| ES
+  ES -->|compoundContactFeature| Read[readContactList with original folded keys]
 ```
 
 - **What collides.** A hull part collides as a native hull body does: against boxes, box parts and other hull parts
@@ -6022,8 +6023,12 @@ flowchart LR
   reference face (10-15), incident face (4-9) and clipped point (0-3), an edge contact's two edges (7-13, 0-6), a
   sphere's kind 3. A hull of at most 32 vertices has at most 60 faces and 90 edges (now checked by `composeCompound`),
   so those are exact. A clipped point's index of 16 or more (`MAX_CLIP` is 64) is hashed into 4 bits,
-  `(p & 15) ^ (p >> 4)`, and sets bit 28 (`COMPOUND_MESH_FOLDED_BIT`): only such keys can repeat, and emitStaged's
-  compound variant (unchanged) matches them only as nearest matching does, so a repeat costs at most a warm start.
+  `(p & 15) ^ (p >> 4)`, and sets bit 28 (`COMPOUND_MESH_FOLDED_BIT`) on readback.
+- **GPU warm starts** (STE-4444, 2026-12-30, `compound-keys.ts`, `wgsl-geometry.ts`, `solver.ts`). Through
+  `7923f257`, folded hull points matched by proximity. The GPU now keeps all 64 clip indices distinct. With
+  bit 28 set, bit 27 marks indices 32–63 and bit 17 distinguishes 48–63. Vertex contacts never set bit 28.
+  `emitStaged` matches the exact clip first, then applies the configured nearest-point fallback. Folded mesh
+  triangles still need a distance check. `readContactList` removes the extra clip bits. Record sizes stay the same.
 - **Variants.** The hull part code compiles from the first compound with a hull part (`useCompoundHulls`, sticky;
   recorded before the compound variant compiles, so a first compound with a hull part compiles once). Without it,
   every geometryContacts variant, compound or not, and every emitStaged variant is the text it was. The compound

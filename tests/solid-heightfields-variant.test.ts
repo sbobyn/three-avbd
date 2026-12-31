@@ -19,6 +19,7 @@ import { solidHeightfieldsWGSL } from '../src/avbd3d/gpu/wgsl-solid-heightfields
 import { SOLID_HEIGHTFIELDS } from '../src/avbd3d/gpu/layout.ts';
 import { World } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-device.ts';
+import { beforeExactClips } from './helpers/compound-clip-text.ts';
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const OLD_POLY = 'let thickness = min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS);';
@@ -74,7 +75,7 @@ test('the solid heightfields modules, pinned beside those of before', () => {
     [[true, true, true, true, true, true, true], 'c9f6f25917db90ceb5dc39e3f9da6724d10d5f91c6feadee27b70bf8008af3d1', '682fdaf3e237ce219f13a17739dbc90b37a3d74e5d949a6de45497bb60588f1c'],
   ];
   for (const [choices, before, solid] of PINS) {
-    const code = makeGeometryContactsWGSL(...choices);
+    const code = beforeExactClips(makeGeometryContactsWGSL(...choices));
     assert.equal(sha(solidHeightfieldsWGSL(code, false)), before, `${choices.join(', ')}: the opt-out`);
     assert.equal(sha(solidHeightfieldsWGSL(code, true)), solid, `${choices.join(', ')}: the default`);
   }

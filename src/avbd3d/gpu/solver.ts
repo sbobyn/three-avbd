@@ -50,7 +50,7 @@ import {
 import { geometryOf, hullOf, isSail, isSphere, type HullShape } from '../shapes.ts';
 import { isCapsule } from '../ref/capsule.ts';
 import { childRolls, isCompound, type CompoundShape } from '../ref/compound.ts';
-import { compoundKey } from './compound-keys.ts';
+import { compoundContactFeature, compoundKey } from './compound-keys.ts';
 import { rotate, vec3 } from '../ref/math.ts';
 import { solveBodyAuxWGSL, sensorProofSolveWGSL, solveWGSLFor, type DistanceCode } from './wgsl-solve.ts';
 import { checkJointTuning, tuneJointsWGSL, type JointTuning } from './wgsl-joint-tuning.ts';
@@ -6077,7 +6077,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       const normal = [...mf.subarray(o + M_GEO, o + M_GEO + 3)];
       for (let c = mu[o + 2]; c < mu[o + 2] + (mu[o + 3] & 15); c++) {
         const k = c * CONTACT_WORDS;
-        const key = cu[k + K_RA + 3];
+        const raw = cu[k + K_RA + 3];
+        const key = this.hasCompoundHulls ? compoundContactFeature(raw) : raw;
         out.push({
           a: mu[o],
           b: mu[o + 1],

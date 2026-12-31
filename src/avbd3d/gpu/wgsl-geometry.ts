@@ -743,9 +743,11 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   var childPm = -1;
   if (childPair) { childPm = previousChildManifold(a, b, COMPOUND_CHILD_MASK, staging[at + 2u].w & COMPOUND_CHILD_MASK, geo.xyz, false); }
   var reuse = -1;
+  var generated = params.step << 4u;
   if (childPm >= 0 && (params.flags & FLAG_REUSE_CONTACTS) != 0u && (head.w & 1u) == 0u
       && (prevManifolds[childPm].ids.w >> 4u) >= max(bitcast<u32>(bodies[a].inertialPos.w), bitcast<u32>(bodies[b].inertialPos.w))) {
     reuse = childPm;
+    generated = prevManifolds[childPm].ids.w & ~15u;
     count = pairCount(prevManifolds[childPm]);
     geo = prevManifolds[childPm].geo;
   }` : /* wgsl */ `let count = min(head.z, ${STAGED_POINTS}u);
@@ -762,7 +764,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     atomicOr(&counters[C_OVERFLOW], 2u);
     kept = 0u;
   }
-  manifolds[m] = Manifold(vec4u(a, b, base, ${compounds ? 'select(kept | (params.step << 4u), (prevManifolds[reuse].ids.w & ~15u) | kept, reuse >= 0)' : 'kept | (params.step << 4u)'}), geo);
+  manifolds[m] = Manifold(vec4u(a, b, base, ${compounds ? 'kept | generated' : 'kept | (params.step << 4u)'}), geo);
   if (kept == 0u) { return; }
 
   let pA = bodies[a].pos.xyz;
@@ -826,7 +828,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     var j = -1;
     for (var c = prevFirst; c < prevFirst + prevCount; c++) {
       ${compounds ? `if ((prevContacts[c].key & ~STICK_BIT) == key) {
-        if ((key & COMPOUND_MESH_FOLDED_BIT) == 0u) { j = i32(c); break; }
+        if (childPair || (key & COMPOUND_MESH_FOLDED_BIT) == 0u) { j = i32(c); break; }
         // A folded compound-mesh key may be another triangle's (compound-keys.ts): matched as nearest matching
         // matches, within NEAREST_FRACTION of the smallest side, the nearest
         let dist = length(prevContacts[c].rA - rA);
