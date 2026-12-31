@@ -3,13 +3,27 @@
 // GPU) `skip` holds the reason and gpuTest registers the test as skipped, never passed.
 // Uncaptured device errors (WGSL compile or validation errors) fail the test.
 import assert from 'node:assert/strict';
+import { copyFileSync, existsSync, renameSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { create, globals } from 'webgpu';
 
 Object.assign(globalThis, globals);
 const errors: string[] = [];
-/** Dawn's own options, apart by spaces: DAWN_OPTIONS="backend=vulkan", or "enable-dawn-features=use_dxc" (STE-4419). */
-const options = (process.env.DAWN_OPTIONS ?? '').split(' ').filter(Boolean);
+/**
+ * Dawn's own options, apart by spaces in DAWN_OPTIONS. On Windows Vulkan unless told otherwise (STE-4419): Dawn's D3D12 there
+ * has FXC alone, Microsoft's older shader compiler, which runs out of memory on the hull narrowphase. Browsers have DXC.
+ */
+const windows = process.platform === 'win32', options = (process.env.DAWN_OPTIONS ?? (windows ? 'backend=vulkan' : '')).split(' ').filter(Boolean);
+if (windows && options.includes('backend=vulkan')) {
+  // Dawn 0.6.1 finds the Vulkan loader beside its own binary, or asks for it by a bare name, which Windows refuses (error 87)
+  const beside = fileURLToPath(new URL(`dist/win32-${process.arch}/vulkan-1.dll`, import.meta.resolve('webgpu')));
+  if (!existsSync(beside)) try {
+    // Whole or not at all: test files start side by side
+    copyFileSync(`${process.env.SystemRoot}\\System32\\vulkan-1.dll`, `${beside}.${process.pid}`);
+    renameSync(`${beside}.${process.pid}`, beside);
+  } catch { /* no loader, or another test file was first: requestAdapter tells */ }
+}
 
 export const { device, skip } = await (async (): Promise<{ device: GPUDevice | null; skip: string | false }> => {
   if (process.env.GPU_TESTS_SKIP) return { device: null, skip: 'GPU_TESTS_SKIP is set' };
