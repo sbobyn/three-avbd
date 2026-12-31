@@ -10,6 +10,67 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+<a id="static-friction-floor"></a>
+## 2026-12-31 — A resting load grips on the first push (STE-4407)
+
+Source `051d3fd0` plus `38ed8f0d`. Headless Dawn on the M4 Max (Metal).
+[Regression cases](../tests-gpu/static-friction.gpu.test.ts) and
+[module coverage](../tests/static-friction-variant.test.ts).
+
+A 0.8 m cube, density 1,000 kg/m³, rests on a fixed box for 60 steps. Both friction coefficients are 0.6.
+One `applyForce` at the centre then supplies a constant horizontal force for 180 steps. World defaults
+(60 Hz, ten iterations) except for the option under test. Travel along the push measured from the rested pose, in mm.
+
+| Force | Floor | First step | Step 10 | Step 60 | Step 180 |
+|---|---|---:|---:|---:|---:|
+| 500 N | Off | 0.2712 | 13.5717 | 20.7452 | 22.7531 |
+| 500 N | On | 0.0008 | 0.0008 | 0.0009 | 0.0009 |
+| 1,500 N | Off | 0.8131 | 34.6147 | 43.3904 | 50.1612 |
+| 1,500 N | On | 0.0025 | 0.0025 | 0.0026 | 0.0027 |
+| 2,900 N | On | 0.0358 | 0.0358 | 0.0274 | 0.0292 |
+| 3,500 N | On | 0.2637 | 14.5022 | 482.5296 | 4295.2757 |
+
+On the RTX 5080 Laptop GPU (Windows, driver 617.42, Dawn Vulkan) the same revision gave 26.0239 and
+53.6296 mm at step 180 with the floor off. With it on the 500, 1,500 and 2,900 N samples agreed with
+Metal to the four decimals shown. At 3,500 N it gave 4,295.2805 mm. The five GPU and two module tests
+passed there, with no skips or reported held steps.
+
+The friction limit is 3,013.632 N. A further sweep of 25 forces from 0 to 4,000 N showed 0.133 mm
+of slip at 3,000 N and 0.382 mm at 3,010 N after three seconds. At 3,025 N travel reached 103.28 mm.
+At 3,500 N the semi-implicit constant-acceleration estimate is 4,298.47 mm, from
+`(F / m − μg) × dt² × 180 × 181 / 2`. At the limit some creep remains. The option does not lock a pose.
+
+**How it works.** On the first push the original normal penalty was 1,843,200 N/m and each tangential penalty
+was about 1 N/m. Those tangents only ramp with slip. The new warm start uses a quarter of the normal mass
+floor (460,800 N/m here) if the previous row stuck, carried compression and remained below 99% of the cone.
+The relative speed bound must be below `REST_SPEED`. It subtracts common translation and includes both
+angular speeds times their bounding radii. The existing mass clamp, unit conversion and friction combine
+rule still apply. No new contact history. New contacts have zero force and start with the usual ramp.
+[API and scope](API.md#static-friction-floor-opt-in--2026-12-31-ste-4407).
+
+**Why these conditions.** The unconditional floor tried on December 4 hurt settling. A trial that changed
+the force evaluation inside the dual let a 15-box stack drift 23 cm. A warm-start floor alone could pull
+a 3 m/s slider back centimetres when it stopped. The option therefore includes `releaseSlidingAnchors`.
+A sticking row can also appear briefly in a collision. Without the relative speed test the 200 ragdolls on
+stairs left 2.45% of bodies moving in the last second (limit 2%). With it, 1.18% moved and the fastest was
+0.82 m/s or rad/s. The speed test uses the existing rest threshold.
+
+**Coupled motion.** A 288 kg platform on a frictionless floor carried a 512 kg box. A force of +1,600 N,
+then −1,600 N, then zero for one second each gave peak relative slip of 39.60 mm by default and 0.026 mm
+with the option (Chrome, Metal, sampled each step). The GPU test checks the centre-of-mass velocity against
+the applied impulse. Another test reverses a diagonal push on a compound carrying a particle on a heightfield,
+with CCD, `stickByForce`, `sharedFrictionPenalty` and minimum friction combining. That test starts at the
+specified resting overlaps. At exact tangency the particle missed its first contact and fell 2.724 mm in
+both modes before the first constraint, a separate normal-contact effect.
+
+**Joint limits.** `scripts/chaotic-bounds.ts stairs --base --from 11 --runs 10`, two `--world` configurations.
+Both passed the base case. With `{"staticFrictionFloor":true}`, five of ten perturbed runs passed. Each even
+run reproduced the previously measured elbow overrun (66.24–66.31° past the limit) and one also exceeded
+2% moving. The median moving share was 0.93%. With `{"staticFrictionFloor":true,"joints":{"alignHinges":true}}`,
+ten of ten passed, with no hinge over 30° past its limit and 1.02% moving at the median. All joints held in
+both sets. Hinge alignment stays independent. These are solver measurements on the named hardware, with no
+performance or universal settling claim.
+
 ## 2026-12-31 — Resting overlap in a wall and a pile (STE-4405)
 
 M4 Max, Dawn Metal, Node 25.2.1. On `093b1024`, set the solver's existing contact margin directly,

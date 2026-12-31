@@ -157,6 +157,7 @@ flowchart TD
   Commands -. "opt-in WorldOptions.ccdCapsuleTouchingFirst with ccd, 2026-12-06 STE-3760 (branch ste-3760-capsule-touching-first): the ccd mesh and heightfield geometry module keeps a touching capsule point in its slot before an open one (text rewrite, no buffer or pass added)" .-> Collision
   Commands -. "opt-in WorldOptions.ccdInertOpenRows, 2026-12-08 STE-3760 (branch ste-3760-ccd-inert-open-rows): the solve module leaves a row ccd padded, open at the step's start and without force, out of the body's system while ccd is on (text rewrite, no buffer or pass added)" .-> Solve
   Commands -. "opt-in WorldOptions.frictionPenaltyCap, 2026-12-06 STE-3763 (branch ste-3763-reset-throws): the contact dual lowers a clamped friction row's penalties to mu times its normal penalty (solve module text only)" .-> Solve
+  Commands -. "opt-in WorldOptions.staticFrictionFloor, 2026-12-31 STE-4407 (wgsl-static-friction.ts): warm-start both tangents on slow, previously held contacts and release sliding anchors" .-> Collision
   Commands -. "opt-in WorldOptions.sharedFrictionPenalty, 2026-12-29 STE-3787 (branch ste-3787-shared-friction-stiffness): the contact dual ramps both tangential penalties together (solve module text only)" .-> Solve
   Commands -. "opt-in WorldOptions.startAtRestHeldUp, 2026-12-29 STE-4395 (branch ste-4395-rest-rule): warmStartBodies reads contacts, adj and manifolds, and starts a slow body at rest only while its contacts hold half its weight ('loose', 2026-12-30: asked only of bodies held by contacts alone)" .-> Solve
   App -. "opt-in WorldOptions.units, 2026-12-30 STE-4434 (branch ste-4434-world-units): the scene's length, mass and time; every shader number and host default that has a unit is scaled to them as modules and parameters are made" .-> World
@@ -1551,6 +1552,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/units.ts`, `src/avbd3d/gpu/wgsl-units.ts` | World units (STE-4434, 2026-12-30). `units.ts` checks and completes `WorldOptions.units` and scales a module's text to them; `wgsl-units.ts` is the table of every shader constant and line that holds a number with a unit, applied last, as a module is made, and only with `units`. The collision, solve, CCD turn, restitution, mesh contact, strand and push modules go through it |
 | `src/avbd3d/gpu/wgsl-rest-support.ts` | Rest start for held-up bodies only (STE-4395, 2026-12-29): the opt-in rewrite of `warmStartBodies`' slow test with `startAtRestHeldUp` (a slow body starts at rest only while its contacts' last forces hold half its weight; `'loose'`, 2026-12-30, asks only bodies held by contacts alone), compiled into `warmStartBodies`' own module on a group with contacts, adjacency and manifolds; composes with the rigid-only and moving-support rewrites; no CPU reference (it has no `startAtRest`); validated by `tests/rest-support-variant.test.ts` and `tests-gpu/rest-support.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
+| `src/avbd3d/gpu/wgsl-static-friction.ts` | Static friction floor (STE-4407, 2026-12-31). `CollisionStage3D` applies the opt-in warm start in the built-in narrowphase, `copyContacts` and `emitStaged`, after the anchor rules and before friction combining and unit scaling. |
 | `src/avbd3d/gpu/wgsl-shared-friction.ts` | Shared friction penalty (STE-3787, 2026-12-29): the opt-in rewrite of `dualManifold`'s two tangential ramp lines with `sharedFrictionPenalty` (both rows ramp by β times the length of the slip), applied to every solve module after the friction reset or cap; no CPU reference counterpart; validated by `tests/shared-friction-variant.test.ts` and `tests-gpu/shared-friction.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-release-sliding-anchors.ts` | Release sliding anchors (STE-3764, 2026-12-05): the opt-in rewrite of the built-in contacts module with `releaseSlidingAnchors` (a contact whose last tangential force was at the cone, `SLIDING_CONE_FRACTION` of μ\|λ_n\|, takes fresh anchors in the narrowphase and has its stick bit cleared and its B anchor moved in `copyContacts`), applied last to every contacts module, and since slice 2 (2026-12-05) `releaseSlidingAnchorsEmitStagedWGSL`, the same two edits in `emitStaged` (meshes, heightfields, compounds: the stick warm start and the compound reuse branch), applied last in `emitCode`; not SDF; the reference is `Solver.releaseSlidingAnchors` (`src/avbd3d/ref/manifold.ts` `initialize`); validated by `tests/release-sliding-anchors-variant.test.ts`, `tests/release-sliding-anchors-ref.test.ts`, `tests-gpu/release-sliding-anchors.gpu.test.ts` and `tests-gpu/release-sliding-anchors-geometry.gpu.test.ts`, the mechanism in `scripts/release-sliding-anchors.ts` and the pours in `scripts/release-sliding-anchors-geometry.ts` |
 | `src/avbd3d/gpu/wgsl-stick-by-force.ts` | Stick by force (STE-3767, 2026-12-05): the opt-in rewrites with `stickByForce`. In `dualManifold` the stick bit is set from the force (\|λ_t\| < `STICK_FORCE_FRACTION` μ\|λ_n\|, λ_n pushing) and cleared otherwise. In `copyContacts` and `emitStaged`'s compound reuse, a contact whose bit is clear has its B anchor moved under A's along the tangents. Applied last to every solve module, contacts module and `emitStaged`. The reference is `Solver.stickByForce`. Validated by `tests/stick-by-force-variant.test.ts` and `tests-gpu/stick-by-force.gpu.test.ts`; the tables, pour and cost are in `scripts/gpu-stick-by-force.ts`. Bound 6 was missed (FINDINGS). Added 2026-12-06: `stickSlipLimitWGSL`, the opt-in `stickSlipLimit` beside it (the bit is also cleared when the anchors are that far apart along the plane; one line of the dual; `tests/stick-slip-limit.test.ts`, `tests-gpu/stick-slip-limit.gpu.test.ts`). |
@@ -3037,6 +3039,37 @@ Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "A deep contact recovers 1% a step"
   chair leaves at 114 rad/s and 6.3 m/s. With `depth: 0.1` the interlock is inside `depth` and the pour's fastest
   body is 0.04 m/s. A lower `speed` does not help: `{ 0.9, 0.05, 0.5 }` still launches at 5.4 m/s, because 2 mm a step
   is under its 8.3 mm cap.
+
+### Static friction floor (opt-in) — 2026-12-31, STE-4407
+
+Use this for a resting load that should resist a steady push or ride a moving support.
+
+```ts
+const world = await World.create({ device, maxBodies, staticFrictionFloor: true });
+```
+
+`WorldOptions` and `GpuSolverOptions` accept the same construction-time boolean, off by default.
+The option implies `releaseSlidingAnchors`, even if explicitly set to false. The solver reports both effective flags.
+A custom contacts shader is incompatible. The CPU reference, SDF bridge and vertex–triangle solver are unchanged.
+
+- At warm start the previous contact must have stuck, carried compression and used less than 99% of its friction
+  limit. The bound on relative speed, `|vA − vB| + |ωA| rA + |ωB| rB`, must be below `REST_SPEED` (0.1 m/s).
+  Subtracting the shared translation lets a moving platform grip its load. The angular terms exclude fast turns.
+- Each qualifying tangent starts at least a quarter as stiff as the normal mass floor (the lighter dynamic mass
+  divided by the squared step duration, clamped to the usual penalty range). Fresh and sliding rows keep their
+  usual warm start. Existing penalties can decay as usual. With `massPenalty` off there is no extra stiffness.
+- This changes how soon the friction force builds. The material coefficient, its combine rule and the Coulomb
+  limit stay the same. At the limit a sliding contact releases its old anchors so the load can stop where it slid.
+  The separate `sharedFrictionPenalty` changes how the two rows grow during the solve.
+- For articulated loads, `joints: { alignHinges: true }` can be selected independently. See
+  [the push and stair measurements](FINDINGS.md#static-friction-floor) before using this across a scene.
+
+Source on 2026-12-31, `051d3fd0` plus STE-4407.
+[World](../src/lib/world.ts) passes the option through [GpuSolver3D](../src/avbd3d/gpu/solver.ts)
+to [CollisionStage3D](../src/avbd3d/gpu/collision-stage.ts).
+[The shader variant](../src/avbd3d/gpu/wgsl-static-friction.ts) uses the existing contact state, with no new
+buffers, bindings or dispatch. See the [module tests](../tests/static-friction-variant.test.ts) and
+[GPU tests](../tests-gpu/static-friction.gpu.test.ts).
 
 ### Shared friction penalty (opt-in) — 2026-12-29, STE-3787
 
