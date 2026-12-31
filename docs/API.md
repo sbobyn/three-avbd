@@ -6037,7 +6037,8 @@ flowchart LR
   Fresh child pairs form the tangent frame from the same normal orientation as the native narrowphase.
 - **Triangle anchors** (STE-4444, 2026-12-30, `wgsl-geometry-poly.ts`, `wgsl-geometry.ts`). Boxes and hulls
   stage both points directly in their respective body frames, with 1 in point B's spare w component. The child
-  variant applies the part's pose within its parent. `emitStaged` accepts these lever arms directly. A zero
+  variant subtracts the mesh origin from the parent position before adding the rotated part offset. It
+  returns the part's point in the parent's frame. `emitStaged` accepts these lever arms directly. A zero
   still selects the world-space conversion for all other producers. No extra bindings or storage.
 - **Variants.** `useCompoundParts` records hulls, capsules and the child count together before compiling.
   The compound raycast variant includes the hull branch for every compound World (one comparison a part).
@@ -6049,6 +6050,10 @@ flowchart LR
   CCD and devices with smaller workgroup limits retain the serial shader. The dispatch counts, storage and
   WebGPU bindings stay the same. A hull support vertex far enough inside the opposite hull can rule out every
   edge axis by its clearance from the faces. Near a tie the shader still tests the edges.
+  [Serial and parallel paths](../tests-gpu/compound-wide.gpu.test.ts) are compared on one adapter, including
+  a capsule, a particle within the speculative margin, and an ordinary mesh pair in the same dispatch.
+  [Triangle anchors](../tests-gpu/triangle-anchors.gpu.test.ts) checks a heightfield and a mesh 4,096 m apart
+  from copies at the origin.
 - **Refused until 2026-12-30** (STE-4440): capsules, as bodies or parts, meeting hull parts
   ([Capsules against hulls](#capsules-against-hulls--2026-12-30-ste-4440)). Native hull bodies alongside compounds were refused until
   2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).

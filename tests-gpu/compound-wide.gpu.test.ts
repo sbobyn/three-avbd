@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { COMPOUND_CHILD_A_SHIFT, COMPOUND_CHILD_B_SHIFT, COMPOUND_HULL_VERTEX_BIT } from '../src/avbd3d/gpu/compound-keys.ts';
 import { convexHull, type CompoundPart, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { axisAngle } from '../tests/helpers/compounds.ts';
+import { gridMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
 
 async function contacts(gpu: GPUDevice, serial: boolean) {
@@ -22,7 +23,7 @@ async function contacts(gpu: GPUDevice, serial: boolean) {
       return typeof value === 'function' ? value.bind(t) : value;
     },
   });
-  const world = await World.create({ device, maxBodies: 160, requireHulls: true, storage: { growth: 'adaptive', perBody: { staged: 4 } } });
+  const world = await World.create({ device, maxBodies: 160, maxParticles: 4, particleContactDistance: 0.02, requireHulls: true, storage: { growth: 'adaptive', perBody: { staged: 4 } } });
   try {
     const cube = convexHull(Array.from({ length: 8 }, (_, i) => [1, 2, 4].map(b => (i & b ? 0.08 : -0.08))).flat())!;
     const parts = (hulls: boolean): CompoundPart[] => Array.from({ length: 16 }, (_, i) => {
@@ -46,11 +47,20 @@ async function contacts(gpu: GPUDevice, serial: boolean) {
       };
       if (i % 2) { moving(); base(); } else { base(); moving(); }
     }
+    // An upright capsule touches part 5. The particle is 1 cm above part 10. Only the 2 cm
+    // speculative margin brings its sphere within that part's box. Include an ordinary mesh pair
+    // in the same dispatch to catch work repeated by multiple lanes.
+    const extra = 2 * rows;
+    world.addCompound({ parts: parts(true), position: [0, 0, 45], fixed: true });
+    world.addCapsule({ radius: 0.05, halfLength: 0.07, position: [-0.275, 0.18, 44.725] });
+    world.addParticles({ positions: [0.275, 0.15, 45.275], radius: 0.04, mass: 0.05 });
+    world.addStaticMesh(gridMesh(2, 2), { position: [5, 0, 45] });
+    world.addBox({ size: [0.2, 0.2, 0.2], position: [5.25, 0.09, 45.25] });
     world.step();
     const counters = await world.solver.readCounters();
     assert.equal(wide, !serial);
     assert.equal(counters.overflow, 0);
-    assert.equal(counters.geometryPairs, rows);
+    assert.equal(counters.geometryPairs, rows + 3);
     assert.equal(counters.geometryTruncated, 2, 'only the slot budget signalled');
     const points = (await world.solver.readContactList()).sort((a, b) => a.a - b.a || a.feature - b.feature);
     for (let i = 0; i < 4; i++) {
@@ -58,8 +68,12 @@ async function contacts(gpu: GPUDevice, serial: boolean) {
       const ids = points.filter(p => p.a === i * 2 + 1).map(p => (p.feature >>> shift) & 15);
       assert.deepEqual(ids, i < 2 ? [5, 6, 9, 10] : [12, 13, 14, 15]);
     }
-    assert.ok(points.some(p => p.a >= 128), 'contacts beyond the first workgroup');
-    assert.ok(points.some(p => p.a >= 8 && !(p.feature & COMPOUND_HULL_VERTEX_BIT) && ((p.feature >>> 16) & 3) === 2), 'edge contacts');
+    const children = points.filter(p => p.b === extra);
+    assert.ok(children.some(p => p.a === extra + 1 && ((p.feature >>> COMPOUND_CHILD_B_SHIFT) & 15) === 5), 'capsule on a hull');
+    assert.ok(children.some(p => p.a === world.solver.particleBase && ((p.feature >>> COMPOUND_CHILD_B_SHIFT) & 15) === 10), 'particle in the gap');
+    assert.equal(points.filter(p => p.b === extra + 2).length, 4, 'only one lane stages a plain box on a mesh');
+    assert.ok(points.some(p => p.a >= 128 && p.a < extra), 'contacts beyond the first workgroup');
+    assert.ok(points.some(p => p.a >= 8 && p.a < extra && !(p.feature & COMPOUND_HULL_VERTEX_BIT) && ((p.feature >>> 16) & 3) === 2), 'edge contacts');
     return points;
   } finally {
     world.destroy();

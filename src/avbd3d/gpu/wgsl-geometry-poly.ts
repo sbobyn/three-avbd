@@ -100,19 +100,19 @@ fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
   let qm = bodies[m].rot;
   let cm = bodies[m].pos.xyz;
   let qo = ${child ? 'C.q' : 'bodies[o].rot'};
-  let co = ${child ? 'C.b.c' : 'bodies[o].pos.xyz'};
 ${child ? `  // A part's point in its parent frame, without adding and subtracting the world's translation.
   let part = u32(SHAPE_GEOMETRY - bodies[o].angVel.w + 0.5) + 1u + 3u * C.child;
   let partPosition = bitcast<vec3f>(geometry[part].xyz);
   let partRotation = bitcast<vec4f>(geometry[part + 1u]);
-` : ''}  // Mesh-local to the shape's frame: x = qrotate(qs, x_mesh) + ts
+  let offset = bodies[o].pos.xyz - cm + qrotate(bodies[o].rot, partPosition);
+` : '  let offset = bodies[o].pos.xyz - cm;\n'}  // Mesh-local to the shape's frame: x = qrotate(qs, x_mesh) + ts
   let qs = qmul(qconj(qo), qm);
-  let ts = qrotate(qconj(qo), cm - co);
+  let ts = qrotate(qconj(qo), -offset);
   // The walk's box: the shape's own box turned into the mesh's frame
   let he = obbPad(P.h);
   let toMesh = qconj(qs);
   let ext = abs(qrotate(toMesh, vec3f(he.x, 0.0, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, he.y, 0.0))) + abs(qrotate(toMesh, vec3f(0.0, 0.0, he.z)));
-  let centre = qrotate(qconj(qm), co - cm);
+  let centre = qrotate(qconj(qm), offset);
   let thickness = min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS);
   let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
 

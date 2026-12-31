@@ -116,12 +116,12 @@ test('the heightfield columns modules, pinned', () => {
       // STE-4444, 2026-12-30. Box and hull anchors, including compound clips.
       // Previous at 7923f257 in test order: 93e009ff, ab800d10, cd0b637c, 6ebdd792, f8fde428, 8f52b13d.
       [[true, true], false, 'a51ad8f8ac8bc2c67a5dd74df9fb6a2fbca1bffb3a63971c287566cc22233408'],
-      [[false, true, true, false], false, '3c6f5857d5c1442400d04ac5a828522413d23ddb3298b056113e1339966d1292'],
-      [[false, true, true, false], true, '73ef49cb171999861adf4f5119ae8943740fdfcc7f971cd327a41be7f71012b2'],
-      [[true, true, true, true], false, 'ecf4f8e101785eb4235d8b21e1edfd5bc534790bf95340f6f6b53a8d959799bf'],
-      [[false, true, false, false, true, true, false], false, 'bb1cba3e9812854001c03567937a88ff50f61f14fe64caff1ad86215cba98d62'],
-      [[true, true, true, true, true, true, true], false, '3c71fb78bd20b2456862a77255e9fefe3983ede4fd2ee70698a6bc0143fb7a23'],
-      [[true, true, true, true, true, true, true], true, 'a54b70169c5899c2d1fe12247eb779a0bca8249ee65b1d810e4b532dd18343aa'],
+      [[false, true, true, false], false, 'd1ce98ccbb631aeeeaf8d53e5e8ff9d3218991ea31522d9381c258f85ae49b1f'],
+      [[false, true, true, false], true, '55b2efbb92ec6110cfe7b6c9e7f3b6711f5883bce944440a14fe5a468fabbd9e'],
+      [[true, true, true, true], false, '21716cad373718234d8bc6e635abe6b1bd92cde85bbdfa226e14cddbd9d4c5a2'],
+      [[false, true, false, false, true, true, false], false, '805f2529d03895b5177d1e47fa304eff03653279cb51167cf9c29b103ee8ea1f'],
+      [[true, true, true, true, true, true, true], false, 'd4c5084b7d7305e61735c1dece1016d400f377a6a399b5e46aa18f16f03dc59b'],
+      [[true, true, true, true, true, true, true], true, '3e203dc7c4ad93f357f3b60f8d889b04d5c57ec1a523381efa0384f23eae1396'],
   ];
   for (const [choices, ccd, pin] of PINS) {
     const base = makeGeometryContactsWGSL(...choices);

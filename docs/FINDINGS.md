@@ -10,6 +10,36 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-30 — Compound contacts and the four Vulkan failures (STE-4444)
+
+The baseline is the STE-4419 table below. On the RTX 5080 Laptop GPU (617.42, Dawn Vulkan, Node 25.2.1),
+`9e340603` separated two sources of drift. The old path folded clip indices 16–63 into four bits, then
+searched by distance. Two points could inherit each other's sticking anchors. The internal keys now
+distinguish all 64 clips and 32 vertices on either reference face (192 distinct keys in
+[`compound-clip-keys`](../tests-gpu/compound-clip-keys.gpu.test.ts)). Readback keeps the old format.
+The shader also read `prevManifolds[-1]` as an operand of `select` on a fresh manifold. It now reads
+the generating step only inside the reuse branch.
+
+- **Spinning cone.** With those changes the two Vulkan paths matched contacts for all 120 steps, with
+  reuse both off and on. Final quaternion components matched. The test's unnormalised dot product still
+  reported 0.000897 and 0.000461 rad respectively. This run does not isolate which change fixed the cone.
+- **One hull part on a mesh.** With default policies the first Vulkan difference was in force at step 47
+  (zero based), 0.0000931 on pair 4–1. Poses, anchors and normals still agreed. At step 133 the compound had
+  17 contacts and the native hull had 16. On Metal the first differences were in the projection of the
+  initial error on a fresh pair's tangent frame. Forming the frame from the same normal orientation as the
+  native narrowphase removed that discrepancy. Fused multiply-add rounding is a possible explanation.
+- **Tumbling along x.** The Vulkan box was 1.00730 mm above rest at step 300 and 0.95793 mm at 305.
+  The triangulated mesh gave the same heights. Keeping the box and hull anchors in body space avoids
+  adding the world's translation and subtracting it again. In a separate Metal check a common translation
+  of 4,096 m still shifted a compound's mesh anchors by 0.057 mm. Subtracting the mesh origin before
+  adding the parts' offsets gave identical points at both locations.
+- **Pile.** After 20 seconds the numbers above 2 cm/s at gravity perturbations 0–20 were
+  `6 8 0 0 1 1 0 3 1 1 1 3 16 3 30 0 1 2 15 0 1`. All 21 stayed in the bin without overflow or held steps.
+  The first three had median 6, the full sample median 1 and maximum 30. The first three alone do not
+  establish worse settling on this adapter. The regression test still uses those three and a limit of five.
+  On the M4 Max with the updated tangent frame (`2ae7f138`, Dawn Metal), the same 21 starts gave
+  `1 5 13 1 0 2 17 1 3 10 4 1 0 1 1 12 1 7 7 3 2`, median 2, again without escapes, overflow or held steps.
+
 ## 2026-12-30 — Windows Chrome spends seconds compiling the first World (STE-4445)
 
 At `7923f257`, headless Chrome 159.0.8154.113 on Windows 11, RTX 5080 Laptop GPU (617.42), high performance

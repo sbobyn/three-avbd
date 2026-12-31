@@ -70,10 +70,10 @@ test('the solid heightfields modules, pinned beside those of before', () => {
   const PINS: [Parameters<typeof makeGeometryContactsWGSL>, string, string][] = [
     [[false, true], '5d9bebc36dca9cc688c2199290764914e440f7f592f5317e8b8546de15512922', '5d9bebc36dca9cc688c2199290764914e440f7f592f5317e8b8546de15512922'],
     [[true, true], 'c3e10f09dc6781ae3870190c1fc70263662f64a533334d5d5e227fca74db8640', '8f7047269631b65566af82a5647cf93c3e469d8ea240bde88e980521f5d165dc'],
-    [[false, true, true, false], '60db1f3e43fe8a9622146391e7ef003fefbf2e6fbe584acd18840190a10a9c58', '813a0ef9da547256dd7167fe3918d21eecdada5b61b4177441609e10f77b5d91'],
-    [[true, true, true, true], '6248a2f1367d15b1a49d7259cec5fc6616274e442be4ff8bec6b0db899d4e348', '89d6b4846ada15949e552f93f042db7d6509f77902c578371a8482b34e93be6f'],
-    [[false, true, false, false, true, true, false], 'ec0ca15367f3900b310d088332bfa78f377b6dbac90d4282d9a30c12ccead449', '18d56eb55ccf04881c38f459616d495d293d15fc90e2bf576fc83cff33971fd8'],
-    [[true, true, true, true, true, true, true], 'f633b6060abf4531ebfc052d3b436b9d488343bb66a37b4539d4871f96963d9a', '12dd865e633506e4b9252b9f13a9c1b06f28e49d351fe5cadc5f0892e93c59ac'],
+    [[false, true, true, false], '80f063e2241ff295609ebd79c97b372ea7437f1ea35189a8dc7d1a4c7a9527aa', 'de642c20ba58078dbdef1534373f297e60532caeddeb3b8bfce92a92a71dad44'],
+    [[true, true, true, true], 'cff47af9d4fdc142e6a2aa3ebf0ad36970dd028e1348e890c078ea1b7209256a', 'ec55607ab2503af35dd49afde6411d13bec3ed49bcc16cd759a601b322b123dd'],
+    [[false, true, false, false, true, true, false], '4c4b94e92b2cb9f9164a928cbc31d93522a8ebafd1b8d5c202b0a86eb21c8095', '98300738701a1e72851942968fc72fd87b56db46f96fe76683a479e510072ad6'],
+    [[true, true, true, true, true, true, true], '96957c82c543e71abad00b3b7bb20f462e2f320f35dbf662242d1843c9d4abdd', 'ac3320f23797a362d5f9eede896423e2c7a67fbb229a21e9c8413b7538053541'],
   ];
   for (const [choices, before, solid] of PINS) {
     const code = makeGeometryContactsWGSL(...choices);
