@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { World } from '../src/lib/index.ts';
+import { fakeDevice } from './helpers/fake-gpu-log.ts';
+
+const points = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+const contacts = new Set(['hashInsert', 'narrowphase', 'reuseManifolds']);
+const fixed = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } as const;
+
+function recording(async: boolean) {
+  const { device, log } = fakeDevice(9);
+  const built: GPUComputePipelineDescriptor[] = [];
+  const sync = device.createComputePipeline;
+  device.createComputePipeline = d => {
+    built.push(d);
+    return sync(d);
+  };
+  if (async) device.createComputePipelineAsync = async d => device.createComputePipeline(d);
+  const narrow = () => built.filter(d => d.compute.entryPoint === 'narrowphase');
+  return { device, log, built, narrow };
+}
+
+test('an adaptive World waits for all independent pipelines, even when they finish in reverse order', async () => {
+  const { device, log, narrow } = recording(true);
+  const pending: (() => void)[] = [];
+  const requested: string[] = [];
+  device.createComputePipelineAsync = d => {
+    assert.notEqual(d.layout, 'auto');
+    requested.push(d.compute.entryPoint!);
+    return new Promise(resolve => pending.push(() => resolve(device.createComputePipeline(d))));
+  };
+  let published = false;
+  const started = World.create({ device, maxBodies: 8, maxParticles: 64, maxTargets: 2 }).then(w => { published = true; return w; });
+  for (const entry of ['findPairs', 'argsColors', 'colorScatter', 'primal', 'primalParticles', 'dualDirect', 'rewindContacts']) {
+    assert.ok(requested.includes(entry), entry);
+  }
+  assert.ok(!requested.some(name => contacts.has(name)));
+  const first = pending.shift()!;
+  for (const complete of pending.reverse()) complete();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(published, false);
+  first();
+  const world = await started;
+  assert.equal(narrow().length, 0);
+  world.addBox({ size: [1, 1, 1] });
+  const set = world.addParticles({ positions: [0, 2, 0], radius: 0.1 })!;
+  world.attach(set, 0, world.addTarget({ position: [0, 2, 0] })!);
+  world.step();
+  for (const entry of ['applyTargets', 'moveTargetAnchors', 'warmStartBodies', 'primal', 'primalParticles', 'dual', 'updateVelocities']) {
+    assert.ok(log.includes(`pipe ${entry}`), entry);
+  }
+  assert.equal(narrow().length, 1);
+  world.destroy();
+});
+
+test('hull, capsule, particle speculation and CCD compile only their final contact pipelines, with the same shader and step commands', async () => {
+  for (const particles of [false, true]) {
+    const run = async (async: boolean) => {
+      const { device, log, built, narrow } = recording(async);
+      const world = await World.create({ device, maxBodies: 8, ...(particles ? { maxParticles: 16, particleContactDistance: 0.01, ccd: true } : {}) });
+      world.addBox({ size: [20, 1, 20], position: [0, -0.5, 0], fixed: true });
+      world.addHull({ points, position: [0, 1.5, 0] });
+      world.addCapsule({ radius: 0.2, halfLength: 0.5, position: [2, 1.5, 0] });
+      if (particles) world.addParticles({ positions: [0, 2, 0], radius: 0.02 });
+      world.step();
+      const count = built.length;
+      world.step({ reuseManifolds: true });
+      assert.equal(built.length, count, 'no second build');
+      const entries = built.filter(d => contacts.has(d.compute.entryPoint!));
+      assert.equal(narrow().length, async ? 1 : particles ? 5 : 3);
+      assert.equal(entries.length, 3 * narrow().length);
+      world.destroy();
+      return {
+        final: entries.slice(-3),
+        other: built.filter(d => !contacts.has(d.compute.entryPoint!)).sort((a, b) => (a.label ?? '').localeCompare(b.label ?? '')),
+        operations: log.filter(line => !line.startsWith('pipeline ')),
+      };
+    };
+    assert.deepEqual(await run(true), await run(false));
+  }
+});
+
+test('fixed storage stays eager, a replacement backend avoids native contact pipelines until it is removed', async () => {
+  const f = recording(true);
+  f.device.createComputePipelineAsync = () => { throw new Error('unexpected async build'); };
+  const pooled = await World.create({ device: f.device, maxBodies: 8, storage: fixed });
+  assert.equal(f.narrow().length, 1);
+  pooled.destroy();
+
+  const { device, narrow } = recording(true);
+  const world = await World.create({ device, maxBodies: 8 });
+  world.addBox({ size: [1, 1, 1] });
+  world.solver.setCollisionBackend({ prepare() {}, encode() {}, destroy() {} });
+  world.step();
+  assert.equal(narrow().length, 0);
+  world.solver.setCollisionBackend(null);
+  world.step();
+  assert.equal(narrow().length, 1);
+  world.solver.params.deepestBoxWitness = true;
+  world.step();
+  world.solver.params.deepestBoxWitness = false;
+  world.step();
+  assert.equal(narrow().length, 2, 'the plain pipeline survives toggling the witness');
+  world.destroy();
+});
+
+test('a failed first narrowphase can be retried, and sensors activated before the first step retain their pipeline', async () => {
+  for (const sensor of [false, true]) {
+    const { device, log, narrow } = recording(true);
+    const world = await World.create({ device, maxBodies: 8 });
+    world.addBox({ size: [1, 1, 1], sensor });
+    const original = device.createComputePipeline;
+    device.createComputePipeline = d => {
+      if (d.compute.entryPoint === 'narrowphase') throw new Error('injected narrowphase error');
+      return original(d);
+    };
+    if (!sensor) {
+      assert.throws(() => world.step(), /injected narrowphase/);
+      assert.equal(world.stepCount, 0);
+      assert.ok(!log.includes('pipe beginFrame'));
+      device.createComputePipeline = original;
+    }
+    world.step();
+    assert.equal(log.includes('pipe prepareSensors'), sensor);
+    assert.ok(log.includes('pipe hashInsert'));
+    assert.equal(narrow().length, 1);
+    world.destroy();
+  }
+});
+
+test('a rejected or throwing compiler releases owned buffers and does not poison the device', async () => {
+  for (const sync of [false, true]) {
+    const { device } = recording(true);
+    const make = device.createBuffer;
+    const live = new Set<GPUBuffer>();
+    device.createBuffer = descriptor => {
+      const buffer = make(descriptor);
+      live.add(buffer);
+      buffer.destroy = () => { live.delete(buffer); };
+      return buffer;
+    };
+    const compile = device.createComputePipelineAsync;
+    const failure = new Error('injected pipeline error');
+    device.createComputePipelineAsync = d => {
+      if (d.compute.entryPoint === 'primal') {
+        if (sync) throw failure;
+        return Promise.reject(failure);
+      }
+      return compile(d);
+    };
+    await assert.rejects(World.create({ device, maxBodies: 8 }), failure);
+    assert.equal(live.size, 0);
+    device.createComputePipelineAsync = compile;
+    const next = await World.create({ device, maxBodies: 8 });
+    next.addSphere({ radius: 0.5 });
+    next.step();
+    next.destroy();
+    assert.equal(live.size, 0);
+  }
+});

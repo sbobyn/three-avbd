@@ -82,6 +82,34 @@ gpuTest('renderer storage: never rendered and failed eager allocation release th
   mesh.material.dispose();
 });
 
+gpuTest('a rejected compute pipeline releases the new renderer attribute exactly once and leaves its sibling live', async device => {
+  const { renderer, backend } = rendererFor(device);
+  const sibling = await World.create({ renderer, maxBodies: 4 });
+  const destroy = backend.destroyAttribute.bind(backend);
+  const destroyed: object[] = [];
+  backend.destroyAttribute = (attribute: object) => { destroyed.push(attribute); destroy(attribute); };
+  const compile = device.createComputePipelineAsync;
+  try {
+    device.createComputePipelineAsync = descriptor => descriptor.compute.entryPoint === 'primal'
+      ? Promise.reject(new Error('injected primal failure')) : compile.call(device, descriptor);
+    await assert.rejects(World.create({ renderer, maxBodies: 4 }), /injected primal failure/);
+  } finally {
+    device.createComputePipelineAsync = compile;
+  }
+  try {
+    assert.equal(destroyed.length, 1);
+    assert.notEqual(destroyed[0], sibling.bodyAttribute);
+    assert.ok(!backend.has(destroyed[0]));
+    sibling.addBox({ size: [1, 1, 1] });
+    sibling.step();
+    await sibling.read();
+  } finally {
+    sibling.destroy();
+  }
+  assert.equal(destroyed.length, 2);
+  assert.equal(destroyed[1], sibling.bodyAttribute);
+});
+
 gpuTest('automatic reads retain failures and ignore teardown rejection', async device => {
   const counterWorld = await World.create({ device, maxBodies: 8 });
   counterWorld.addBox({ size: [1, 1, 1] });

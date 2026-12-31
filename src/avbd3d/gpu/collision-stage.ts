@@ -10,6 +10,7 @@
 // stage) lives here, since collision dispatches three of its four kernels.
 
 import { IA_CONTACTS, IA_PAIRS, IA_PREV, WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
+import { makePipelines, type InitialPipelines } from '../../core/initial-pipelines.ts';
 import type { PrefixScan } from '../../core/scan.ts';
 import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
 import { ccdBroadphaseWGSL, ccdCapsuleTouchingFirstWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from './wgsl-ccd.ts';
@@ -55,6 +56,8 @@ export interface CollisionStorage {
 }
 
 export interface CollisionStageOptions {
+  /** An adaptive World starts empty. Keep only the last contacts module until its first built-in step. */
+  initial?: InitialPipelines;
   /** The contacts layout binds the hull buffer as a ninth storage buffer. */
   hulls: boolean;
   /** The experimental sensor proof: its contacts module and its sensor preparation from the start. */
@@ -121,8 +124,8 @@ export interface CollisionInput {
 
 /** The native-sensor narrowphase and sensor preparation; adopt them with useNativeSensorPipelines. */
 export interface NativeSensorCollision {
-  narrowphase: GPUComputePipeline;
-  prepareSensors: GPUComputePipeline;
+  /** Also includes hashInsert and reuseManifolds when sensors precede the first built-in step. */
+  pipes: Record<string, GPUComputePipeline>;
   layout: GPUBindGroupLayout;
   groups: GPUBindGroup[];
   /** The box-witness narrowphase of the native module, made only while the witness is on. */
@@ -178,6 +181,8 @@ export class CollisionStage3D {
   /** The particleCcd rewrites' scope. */
   private readonly particleCcdScope: ParticleCcdScope;
   private readonly contactEntries: string[];
+  /** Uncompiled entry points for the initial shape mix. Null once the first pipelines are installed. */
+  private pendingContacts: GPUShaderModule | null = null;
   private hullShaders = false;
   /** The capsule narrowphase is compiled into every contacts module from now on (useCapsuleNarrowphase). */
   private capsuleShaders = false;
@@ -265,15 +270,19 @@ export class CollisionStage3D {
       this.sensorLayout = sensorLayout(device);
       this.make(sensorPreparationWGSL, [this.sensorLayout], ['prepareSensors']);
     }
-    this.make(this.particleCcd ? this.broadphaseCode(true, true, false) : this.particles ? makeBroadphaseWGSL(true) : broadphaseWGSL, [L.broad], ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
-    this.make(refsWGSL, [L.refs], ['updateRefs']);
+    this.make(this.particleCcd ? this.broadphaseCode(true, true, false) : this.particles ? makeBroadphaseWGSL(true) : broadphaseWGSL, [L.broad], ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge'], options.initial);
+    this.make(refsWGSL, [L.refs], ['updateRefs'], options.initial);
     // The hull narrowphase costs box scenes a few % of collision time (register pressure): it is
     // compiled when the first hull arrives (useHullNarrowphase). The layout binds the hull buffer anyway.
     this.contactEntries = ['hashInsert', 'narrowphase', ...(!this.customContacts ? ['reuseManifolds'] : [])];
     const builtIn = this.particleCcd ? this.contactsCode(false, options.sensorProof, false) : stickByForceContactsWGSL(releaseSlidingAnchorsWGSL(this.particles ? particleMarginWGSL(makeParticleContactsWGSL(false, options.sensorProof, false), this.particleMargin, 2, this.particlePairMargin) : options.sensorProof ? sensorProofContactsWGSL : contactsWGSL, this.releaseSliding), this.stickByForce);
-    this.make(options.contacts ?? builtIn, [L.contacts], this.contactEntries);
-    this.plainNarrowphase = this.pipes.narrowphase;
-    this.make(options.argsCode, [L.args], ['argsPrev', 'argsPairs', 'argsContacts', 'argsColors']);
+    if (options.initial && !this.customContacts && !options.sensorProof) {
+      this.pendingContacts = this.shader(builtIn);
+    } else {
+      this.make(options.contacts ?? builtIn, [L.contacts], this.contactEntries);
+      this.plainNarrowphase = this.pipes.narrowphase;
+    }
+    this.make(options.argsCode, [L.args], ['argsPrev', 'argsPairs', 'argsContacts', 'argsColors'], options.initial);
   }
 
   /** The built-in contacts module with the hull narrowphase, the sensors' contact key and the box witness as asked (the particle variant in a particle solver). */
@@ -323,11 +332,34 @@ export class CollisionStage3D {
     return this.device.createShaderModule({ code: unitsWGSL(frictionCombineWGSL(code, this.frictionCombine), this.units) });
   }
 
-  private make(code: string, layouts: GPUBindGroupLayout[], entries: string[]): void {
+  private make(code: string, layouts: GPUBindGroupLayout[], entries: string[], initial?: InitialPipelines): void {
     const d = this.device;
     const module = this.shader(code);
     const layout = d.createPipelineLayout({ bindGroupLayouts: layouts });
-    for (const entryPoint of entries) this.pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+    makePipelines(d, this.pipes, layout, module, entries, initial);
+  }
+
+  /** Build the entire set first. A synchronous failure leaves the previous set (or pending module) intact. */
+  private installContacts(module: GPUShaderModule, witness: GPUComputePipeline | null): void {
+    const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] });
+    const pipes: Record<string, GPUComputePipeline> = {};
+    makePipelines(this.device, pipes, layout, module, this.contactEntries);
+    Object.assign(this.pipes, pipes);
+    this.plainNarrowphase = pipes.narrowphase;
+    this.witnessNarrowphase = witness;
+    if (witness) this.pipes.narrowphase = witness;
+    this.pendingContacts = null;
+  }
+
+  /** Before the first built-in step (and before switching on the box witness), commit the final initial variant. */
+  prepareContacts(): void {
+    if (this.pendingContacts) this.installContacts(this.pendingContacts, null);
+  }
+
+  /** During setup, another shape, CCD or speculative contacts can supersede this module before a single dispatch. */
+  private replaceContacts(hulls: boolean, sensors: boolean, module = this.shader(this.contactsCode(hulls, sensors, false))): void {
+    if (this.pendingContacts) this.pendingContacts = module;
+    else this.installContacts(module, this.witness ? this.makeNarrowphase(this.contactsCode(hulls, sensors, true)) : null);
   }
 
   /** The `narrowphase` pipeline of a contacts module, made but not adopted. */
@@ -387,21 +419,15 @@ export class CollisionStage3D {
     try {
       const d = this.device;
       const module = this.shader(this.contactsCode(this.hullShaders, this.sensorContacts, false));
-      const layout = d.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] });
       const pipes: Record<string, GPUComputePipeline> = {};
-      for (const entryPoint of this.contactEntries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
-      const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
       // With static meshes, geometryContacts' capsule variant too (STE-3343 WC-5)
       if (this.geometryLayouts) {
         const geometry = this.shader(this.geometryCode(true, this.heightfieldShaders, ...this.polyShapes(), this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders));
         const geometryLayout = d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] });
         pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: geometryLayout, compute: { module: geometry, entryPoint: 'geometryContacts' } });
       }
+      this.replaceContacts(this.hullShaders, this.sensorContacts, module);
       Object.assign(this.pipes, pipes);
-      this.plainNarrowphase = pipes.narrowphase;
-      // (A witness pipeline made while off belonged to the module without capsules)
-      this.witnessNarrowphase = witnessNarrowphase;
-      if (witnessNarrowphase) this.pipes.narrowphase = witnessNarrowphase;
     } catch (error) {
       this.capsuleShaders = false;
       throw error;
@@ -465,13 +491,8 @@ export class CollisionStage3D {
         for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
       };
       make(this.broadphaseCode(true, true, this.geometryShaders), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
-      make(this.contactsCode(this.hullShaders, this.sensorContacts, false), this.layouts.contacts, this.contactEntries);
-      const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
+      this.replaceContacts(this.hullShaders, this.sensorContacts);
       Object.assign(this.pipes, pipes);
-      this.plainNarrowphase = pipes.narrowphase;
-      // (A witness pipeline made while off belonged to the module without the speculative code)
-      this.witnessNarrowphase = witnessNarrowphase;
-      if (witnessNarrowphase) this.pipes.narrowphase = witnessNarrowphase;
     } catch (error) {
       this.speculativeShaders = false;
       throw error;
@@ -503,18 +524,14 @@ export class CollisionStage3D {
         for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout: pipeline, compute: { module, entryPoint } });
       };
       make(this.broadphaseCode(this.particles, this.speculativeShaders, this.geometryShaders), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
-      make(this.contactsCode(this.hullShaders, this.sensorContacts, false), this.layouts.contacts, this.contactEntries);
+      const module = this.shader(this.contactsCode(this.hullShaders, this.sensorContacts, false));
       // With the geometry path, geometryContacts and emitStaged too (WC-13)
       if (this.geometryLayouts) {
         make(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders), this.geometryLayouts.geometry, ['geometryContacts']);
         make(this.emitCode(this.compoundShaders), this.layouts.contacts, ['emitStaged']);
       }
-      const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, this.sensorContacts, true)) : null;
+      this.replaceContacts(this.hullShaders, this.sensorContacts, module);
       Object.assign(this.pipes, pipes);
-      this.plainNarrowphase = pipes.narrowphase;
-      // (A witness pipeline made while off belonged to the module without the CCD code)
-      this.witnessNarrowphase = witnessNarrowphase;
-      if (witnessNarrowphase) this.pipes.narrowphase = witnessNarrowphase;
     } catch (error) {
       this.ccdShaders = false;
       throw error;
@@ -684,14 +701,9 @@ export class CollisionStage3D {
   /** Compile the hull narrowphase on the first hull (never over a caller's contacts module). */
   useHullNarrowphase(nativeSensors: boolean): void {
     if (this.hullShaders || this.customContacts) return;
-    // The witness narrowphase of the hull module (if it is on) is made before anything is replaced
-    const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(true, nativeSensors, true)) : null;
-    this.make(this.contactsCode(true, nativeSensors, false), [this.layouts.contacts], this.contactEntries);
+    this.replaceContacts(true, nativeSensors);
     this.hullShaders = true;
     this.sensorContacts = nativeSensors;
-    this.plainNarrowphase = this.pipes.narrowphase;
-    this.witnessNarrowphase = witnessNarrowphase;
-    if (witnessNarrowphase) this.pipes.narrowphase = witnessNarrowphase;
   }
 
   /**
@@ -708,20 +720,21 @@ export class CollisionStage3D {
       const layout = d.createPipelineLayout({ bindGroupLayouts: layouts });
       for (const entryPoint of entries) pipes[entryPoint] = d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
     };
-    make(this.contactsCode(this.hullShaders, true, false), [this.layouts.contacts], ['narrowphase']);
+    make(this.contactsCode(this.hullShaders, true, false), [this.layouts.contacts], this.pendingContacts ? this.contactEntries : ['narrowphase']);
     const witnessNarrowphase = this.witness ? this.makeNarrowphase(this.contactsCode(this.hullShaders, true, true)) : null;
     const layout = sensorLayout(d);
     make(sensorPreparationWGSL, [layout], ['prepareSensors']);
     const groups = [0, 1].map(i => d.createBindGroup({ layout, entries: [s.paramsBuffer, s.bodyBuffer, s.auxBuffer, s.manifoldBuffers[i], s.counterBuffer, s.contactBuffers[i]].map((buffer, binding) => ({ binding, resource: { buffer } })) }));
-    return { narrowphase: pipes.narrowphase, prepareSensors: pipes.prepareSensors, layout, groups, witnessNarrowphase };
+    return { pipes, layout, groups, witnessNarrowphase };
   }
 
   useNativeSensorPipelines(native: NativeSensorCollision): void {
-    this.plainNarrowphase = native.narrowphase;
+    Object.assign(this.pipes, native.pipes);
+    this.pendingContacts = null;
+    this.plainNarrowphase = native.pipes.narrowphase;
     this.witnessNarrowphase = native.witnessNarrowphase;
     this.sensorContacts = true;
-    this.pipes.narrowphase = native.witnessNarrowphase ?? native.narrowphase;
-    this.pipes.prepareSensors = native.prepareSensors;
+    if (native.witnessNarrowphase) this.pipes.narrowphase = native.witnessNarrowphase;
     this.sensorLayout = native.layout;
     this.sensorGroups = native.groups;
   }

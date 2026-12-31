@@ -8,6 +8,7 @@
 // accessors) and any bindings past the shared eight. Both the 2D and 3D GPU solvers use it.
 
 import { IA_CONTACTS, WORKGROUP_SIZE } from './gpu-layout.ts';
+import { makePipelines, type InitialPipelines } from './initial-pipelines.ts';
 import type { PrefixScan } from './scan.ts';
 
 const groups = (n: number): number => Math.ceil(n / WORKGROUP_SIZE);
@@ -28,6 +29,7 @@ export interface TopologyStorage {
 }
 
 export interface TopologyStageOptions {
+  initial?: InitialPipelines;
   /** The layout's label. */
   label: string;
   /** The topology kernels (makeTopologyWGSL). */
@@ -66,13 +68,13 @@ export class TopologyStage {
       label: options.label,
       entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
     });
-    this.compile(options.code);
+    this.compile(options.code, options.initial);
   }
 
-  private compile(code: string): void {
+  private compile(code: string, initial?: InitialPipelines): void {
     const module = this.device.createShaderModule({ code });
     const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
-    for (const entryPoint of ENTRIES) this.pipes[entryPoint] = this.device.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+    makePipelines(this.device, this.pipes, layout, module, ENTRIES, initial);
   }
 
   /**
