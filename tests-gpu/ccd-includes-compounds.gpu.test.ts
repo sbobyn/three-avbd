@@ -13,10 +13,9 @@
 // The text is tests/ccd-includes-compounds.test.ts.
 
 import assert from 'node:assert/strict';
-import { create } from 'webgpu';
 import { type Quat, World, type WorldOptions } from '../src/lib/index.ts';
 import { axisAngle, L_PARTS } from '../tests/helpers/compounds.ts';
-import { gpuTest } from './device.ts';
+import { createGpu, gpuTest } from './device.ts';
 
 const TETRA = [0, 0, 0, 0.3, 0, 0, 0, 0.3, 0, 0, 0, 0.3];
 
@@ -59,8 +58,7 @@ gpuTest('ccd on: the default steps bit for bit as ccdTurnCompounds: true, differ
 });
 
 gpuTest('ccd on, ccdTurnCompounds absent: a box, sphere and hull compound steps on an 8-storage-buffer device with no validation error', async () => {
-  // The instance is kept referenced until the end: collected while its device works, Dawn crashes (exit 139)
-  const instance = create([]);
+  const instance = createGpu();
   const adapter = await instance.requestAdapter();
   assert.ok(adapter);
   const device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: 8 } });

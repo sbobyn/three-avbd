@@ -3,18 +3,42 @@
 // GPU) `skip` holds the reason and gpuTest registers the test as skipped, never passed.
 // Uncaptured device errors (WGSL compile or validation errors) fail the test.
 import assert from 'node:assert/strict';
+import { copyFileSync, existsSync, renameSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { create, globals } from 'webgpu';
 
 Object.assign(globalThis, globals);
 const errors: string[] = [];
+const windows = process.platform === 'win32';
+/**
+ * Dawn's own options, separated by spaces in DAWN_OPTIONS. Vulkan by default on Windows (STE-4419): Dawn's D3D12 has only
+ * FXC there, Microsoft's older shader compiler, which runs out of memory on the hull narrowphase. Browsers have DXC.
+ */
+const options = (process.env.DAWN_OPTIONS ?? (windows ? 'backend=vulkan' : '')).split(' ').filter(Boolean);
+if (windows && options.includes('backend=vulkan')) {
+  // Dawn 0.6.1 finds the Vulkan loader beside its own binary, or asks for it by a bare name, which Windows refuses (error 87)
+  const beside = fileURLToPath(new URL(`dist/win32-${process.arch}/vulkan-1.dll`, import.meta.resolve('webgpu')));
+  if (!existsSync(beside)) try {
+    // Whole or not at all: test files start side by side
+    copyFileSync(`${process.env.SystemRoot}\\System32\\vulkan-1.dll`, `${beside}.${process.pid}`);
+    renameSync(`${beside}.${process.pid}`, beside);
+  } catch { /* no loader, or another test file was first: requestAdapter tells */ }
+}
+/** Dawn, asked for the fast GPU by default: on a laptop with two, its Vulkan takes the integrated one otherwise. */
+function openGpu(): GPU {
+  const gpu = create(options), request = gpu.requestAdapter.bind(gpu);
+  gpu.requestAdapter = (o) => request({ powerPreference: 'high-performance', ...o });
+  return gpu;
+}
 
 export const { device, skip } = await (async (): Promise<{ device: GPUDevice | null; skip: string | false }> => {
   if (process.env.GPU_TESTS_SKIP) return { device: null, skip: 'GPU_TESTS_SKIP is set' };
   try {
-    const gpu = create([]);
+    const gpu = openGpu();
     const adapter = await gpu.requestAdapter();
     if (!adapter) return { device: null, skip: 'no WebGPU adapter available' };
+    if (windows) console.log(`GPU: ${adapter.info.device} (${adapter.info.description})`); // laptops there often have two
     const requiredFeatures = (['timestamp-query'] as GPUFeatureName[]).filter((f) => adapter.features.has(f));
     // The solver's big scenes need more than the 128 MB default per storage binding; hull
     // contacts a ninth storage buffer per stage (GpuSolver3D.hulls)
@@ -40,7 +64,7 @@ export const { device, skip } = await (async (): Promise<{ device: GPUDevice | n
 const instances: GPU[] = [];
 (globalThis as { __dawnInstances?: unknown }).__dawnInstances = instances;
 export function createGpu(): GPU {
-  const gpu = create([]);
+  const gpu = openGpu();
   instances.push(gpu);
   return gpu;
 }
