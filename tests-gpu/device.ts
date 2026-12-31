@@ -25,13 +25,20 @@ if (windows && options.includes('backend=vulkan')) {
     renameSync(`${beside}.${process.pid}`, beside);
   } catch { /* no loader, or another test file was first: requestAdapter tells */ }
 }
+/** Dawn, asked for the fast GPU by default: on a laptop with two, its Vulkan takes the integrated one otherwise. */
+function openGpu(): GPU {
+  const gpu = create(options), request = gpu.requestAdapter.bind(gpu);
+  gpu.requestAdapter = (o) => request({ powerPreference: 'high-performance', ...o });
+  return gpu;
+}
 
 export const { device, skip } = await (async (): Promise<{ device: GPUDevice | null; skip: string | false }> => {
   if (process.env.GPU_TESTS_SKIP) return { device: null, skip: 'GPU_TESTS_SKIP is set' };
   try {
-    const gpu = create(options);
+    const gpu = openGpu();
     const adapter = await gpu.requestAdapter();
     if (!adapter) return { device: null, skip: 'no WebGPU adapter available' };
+    if (windows) console.log(`GPU: ${adapter.info.device} (${adapter.info.description})`); // laptops there often have two
     const requiredFeatures = (['timestamp-query'] as GPUFeatureName[]).filter((f) => adapter.features.has(f));
     // The solver's big scenes need more than the 128 MB default per storage binding; hull
     // contacts a ninth storage buffer per stage (GpuSolver3D.hulls)
@@ -57,7 +64,7 @@ export const { device, skip } = await (async (): Promise<{ device: GPUDevice | n
 const instances: GPU[] = [];
 (globalThis as { __dawnInstances?: unknown }).__dawnInstances = instances;
 export function createGpu(): GPU {
-  const gpu = create(options);
+  const gpu = openGpu();
   instances.push(gpu);
   return gpu;
 }
