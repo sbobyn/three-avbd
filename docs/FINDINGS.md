@@ -10,6 +10,35 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-30 — Windows Chrome spends seconds compiling the first World (STE-4445)
+
+At `7923f257`, headless Chrome 159.0.8154.113 on Windows 11, RTX 5080 Laptop GPU (617.42), high performance
+adapter, Dawn D3D12 and DXC confirmed by the GPU trace. Vite served `src/lib/index.ts`. A default World with
+`maxBodies: 8`, a fixed box of size [20, 1, 20] at [0, −0.5, 0] and a unit tetrahedron (origin and the three
+unit axes) at [0, 1.5, 0]. The device enabled timestamps and the adapter's storage and buffer limits.
+
+Three fresh profiles took 6.444, 2.994 and 2.997 s from creation through the first read after ten steps.
+Creating the World and adding the bodies took only 9.6 ms of JavaScript in the first run. A separate trace
+found 2.886 s in 47 compute pipeline creations, including 2.710 s in DXC and 1.133 s for the hull narrowphase.
+Even a read before stepping paid for queued setup work.
+
+Median wall time across 15 warm Worlds, ten steps per block including one awaited `world.read()` at the end.
+
+| Steps | Direct dispatches per step | Indirect per step | ms per step |
+|---|---:|---:|---:|
+| 1–10 | 39 | 95 | 1.941 |
+| 11–20 | 129 | 5 | 0.707 |
+| 21–30 | 129 | 5 | 0.700 |
+| 31–40 | 45 | 45 | 1.198 |
+| 41–50 | 85 | 5 | 0.633 |
+| 51–60 | 85 | 5 | 0.678 |
+
+With the first read delayed to step 50, the first 50 steps averaged 1.789 ms each (median of nine warm runs,
+95 indirect dispatches per step). With a read every step, the slowest of 180 warm steps took 7.325 ms.
+All 51 Worlds completed at the same final positions without overflow, held steps or device errors.
+The recurring 50 ms cost below did not reproduce in Chrome. Keep the dispatch policy for now and target cold
+pipeline creation separately. These measurements exclude drawing and presentation.
+
 ## 2026-12-30 — The GPU tests in Node on Windows: Vulkan, not Direct3D (STE-4419)
 
 The hull tests could not run in Node on Windows. Dawn (`webgpu` 0.6.1) uses Direct3D 12 there and has only FXC, Microsoft's
