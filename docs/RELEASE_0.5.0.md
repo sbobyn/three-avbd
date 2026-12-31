@@ -1,9 +1,8 @@
 # three-avbd 0.5.0-rc.1
 
 **Unreleased candidate.** This follows 0.4.0-rc.1 and includes the work planned for 0.4.0-rc.2.
-The December 12 snapshot covers changes through #486 at `39fb92fe`. Development continued
-after that snapshot, including [hair authoring](HAIR_AUTHORING.md) and
-[robotics examples](ROBOTICS.md). Recheck the exact archive before release. See the [changelog](../CHANGELOG.md) for migration details. Measurements come
+These notes cover changes through #519 (December 30). The archives checked below are older: the last is from
+December 12 (#486), so check the exact archive again before release. See the [changelog](../CHANGELOG.md) for migration details. Measurements come
 from one Apple M4 Max, mostly using headless Dawn under Node.
 
 ## Try the candidate locally
@@ -58,6 +57,39 @@ Destruction #223 merged at `7bf0448` and accepts both exact versions without cha
 This rehearsal left the source version at the RC.
 
 ## What's new
+
+### Since the December 12 snapshot
+
+A World that uses none of these runs the same shaders as before.
+
+- **A walking character.** [`CharacterController`](API.md#walking-character--2026-12-29-ste-3787) walks, jumps, climbs steps,
+  keeps to slopes, slides along walls, rides moving floors and pushes what is loose.
+- **Sliders.** [`addJoint(a, b, { type: 'slider' })`](API.md#sliders-ste-3339-2026-12-29) with limits, a velocity motor, a position
+  motor, or a spring and damper. A scene file cannot hold one yet.
+- **Capsules and convex hulls together.** [They collide](API.md#capsules-against-hulls--2026-12-30-ste-4440), as bodies and as compound
+  parts, so ragdolls and characters can share a scene with hull rocks, cylinders and cones. A World refused to hold both before.
+- **Bouncing.** Set [`restitution`](API.md#rigid-contact-restitution-opt-in--2026-12-29-ste-3329) from 0 to 1 on a body. It acts on
+  impacts above 1 m/s between rigid bodies.
+- **Scenes of any size.** [`World.create({ units: { length: 0.01 } })`](API.md#world-units-opt-in--2026-12-30-ste-4434) makes 1 cm
+  blocks stack and pile like 1 m ones. Without it they sink into each other. Shorten the time step to match.
+- **Straighter sliding, and boxes that fall when they should.** `sharedFrictionPenalty` keeps a fast sliding box on its line (0.00° off against 8.64°
+  at 50 m/s). `startAtRestHeldUp` lets touching boxes fall when they lose their support instead of hanging in the air. Both
+  stay off: some of the settling tests do not pass with them on ([Findings](FINDINGS.md), 2026-12-30).
+- **Hair and robots.** Guide cooking, cards, follower ribbons and GPU deformation ([hair authoring](HAIR_AUTHORING.md)), and
+  [robot examples](ROBOTICS.md) that pick up cloth and props.
+
+**Fixed for every World:**
+
+- A box dropped down the side of a mesh wall could be pushed into the floor and pop out (8 of 72 drops). It now lands and stays.
+- Making any body a sensor made hinge position motors let go of their load, and joints with a pull threshold stop breaking.
+- Adding bodies while a simulation runs no longer compiles shaders again.
+
+**New examples to play:** [drive through a wall](https://three-avbd.vercel.app/examples/car.html) and get out to walk,
+[the same tower at any size](https://three-avbd.vercel.app/examples/any-size.html),
+[a jar of sweets](https://three-avbd.vercel.app/examples/sweets.html) to tip out, and
+[Rapier's own demos in both engines](https://three-avbd.vercel.app/examples/rapier-demos.html), side by side.
+
+### Up to December 12
 
 - **Experimental mesh and character tools (#483–486).** Use
   [addPhysicsMesh](USER_GUIDE.md#physics-for-a-loaded-mesh) from `three-avbd/cook` for a
@@ -174,6 +206,8 @@ Existing 3D links with a scene parameter still open that scene. Use `/index.html
 
 ## Known limits
 
+- **Contact stiffness is in newtons and metres.** Bodies much smaller than 1 m sink into each other unless the World has `units`.
+- **Not combined yet.** Sliders and `units` are refused with SDF collisions, and `units` with custom shaders.
 - **Wall Smash.** One brick passed through the floor in the original parallel solver.
   After #478, the 2k wall held in [80 M4 Max trials](FINDINGS.md#2026-12-12--wall-smash-2k-order-small-clashing-rigid-colours-ste-3768).
   This result covers one fixture and does not rule out tunnelling in other scenes.
