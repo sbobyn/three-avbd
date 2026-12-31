@@ -29,7 +29,8 @@ gpuTest('car: powered cylinder treads carry the pickup as fast as spheres withou
       const surface = car.corners.map(({ wheel }) => wheel.angularVelocity[0] * CAR.radius);
       const slip = Math.max(...surface.map(v => Math.abs(v - car.speed)));
       const storage = await world.readContactStorage();
-      assert.equal(storage.heldSteps + storage.overflowSteps, 0);
+      assert.equal(storage.heldSteps, 0);
+      assert.equal(storage.overflowSteps, 0);
       console.log(`${shape} μ=${friction}: ${car.speed.toFixed(2)} m/s, worst slip ${slip.toFixed(2)} m/s`);
       return { speed: car.speed, slip, drift: Math.abs(car.chassis.position[0]) };
     } finally {

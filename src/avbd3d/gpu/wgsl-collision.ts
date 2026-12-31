@@ -773,7 +773,9 @@ fn reuseContacts(a: u32, b: u32) -> bool {
   let count = pairCount(prev);
   let generated = prev.ids.w >> 4u;
   let moved = max(bitcast<u32>(bodies[a].inertialPos.w), bitcast<u32>(bodies[b].inertialPos.w));
-  if (count == 0u || generated < moved) { return false; }
+  if (count == 0u || generated < moved) { return false; }${rolling ? `
+  // Even a small turn changes the material points touching a rolling tread.
+  if (isTreadKey(prevContacts[prev.ids.z].key)) { return false; }` : ''}
 
   copyContacts(prev);
   return true;
@@ -928,8 +930,9 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
 
   let qA = bodies[a].rot;
   let qB = bodies[b].rot;
-  let basis = ${contactBasis('n')};
-  let anySphere = sphereA || sphereB${rolling ? ' || (found.feature[0] & SDF_ROLLING_BIT) != 0u' : ''}${capsules ? ' || isCapsule(a) || isCapsule(b)' : ''};
+  let basis = ${contactBasis('n')};${rolling ? `
+  let onTread = isTreadKey(found.feature[0]);` : ''}
+  let anySphere = sphereA || sphereB${rolling ? ' || onTread' : ''}${capsules ? ' || isCapsule(a) || isCapsule(b)' : ''};
   // Last step's contacts of this pair (at most 8, consecutive)
   var prevFirst = 0u;
   var prevCount = 0u;
@@ -938,9 +941,15 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
     prevFirst = prevManifolds[pm].ids.z;
     prevCount = pairCount(prevManifolds[pm]);
   }
-  let matchNearest = (params.flags & FLAG_MATCH_NEAREST) != 0u;
+  let matchNearest = (params.flags & FLAG_MATCH_NEAREST) != 0u${rolling ? `
+      // Do not carry loads across a change of face or between SAT and the tread.
+      && !onTread && (prevCount == 0u || !isTreadKey(prevContacts[prevFirst].key))` : ''};
   let minSide = min(min(min(A.h.x, A.h.y), A.h.z), min(min(B.h.x, B.h.y), B.h.z)) * 2.0;
-  let penaltyMin = contactPenaltyMin(a, b);
+  let penaltyMin = contactPenaltyMin(a, b);${rolling ? /* wgsl */ `
+  var treadPenalty = 0.0;
+  if (onTread && manifolds[m].geo.w > 0.0) {
+    treadPenalty = rollingPenalty(select(b, a, isHull(a)), select(a, b, isHull(a)), count);
+  }` : ''}
 
   for (var i = 0u; i < count; i++) {
     var rA = qrotate(qconj(qA), found.xA[i] - A.c);
@@ -955,10 +964,10 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
     for (var c = prevFirst; c < prevFirst + prevCount; c++) {
       if ((prevContacts[c].key & ${sensorProof ? '~(STICK_BIT | 0x04000000u)' : '~STICK_BIT'}) == found.feature[i]) { j = i32(c); break; }
     }
-    if (j < 0 && matchNearest${rolling ? ' && (found.feature[i] & SDF_ROLLING_BIT) == 0u' : ''}) {
+    if (j < 0 && matchNearest) {
       var bestDist = NEAREST_FRACTION * minSide;
       for (var c = prevFirst; c < prevFirst + prevCount; c++) {
-        ${rolling ? 'if ((SDF_ROLLING_BIT & prevContacts[c].key) != 0u) { continue; }\n        ' : ''}let dist = length(prevContacts[c].rA - rA);
+        let dist = length(prevContacts[c].rA - rA);
         if (dist <= bestDist) {
           bestDist = dist;
           j = i32(c);
@@ -989,7 +998,8 @@ fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
     // Warm start the dual variables and penalty parameters (Eq. 19)
     lam = lam * params.alpha * params.gamma;
     pen = clamp(pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
-    ${floorContactPenalty('pen', 'penaltyMin')}
+    ${floorContactPenalty('pen', 'penaltyMin')}${rolling ? `
+    pen = max(pen, vec3f(0.0, treadPenalty, treadPenalty));` : ''}
 
     contacts[base + i] = Contact(rA, found.feature[i] | stick, rB, c0.x, pen, c0.y, lam, c0.z);
   }

@@ -21,8 +21,10 @@ export interface HullShape {
   /** Volume, and principal moments of inertia per unit density. */
   volume: number;
   moments: [number, number, number];
-  /** Full widths of the vertices' bounds along the principal axes (symmetric about the centre of mass). */
+  /** Full widths in the principal frame, including the circular tread of a rolling cylinder. */
   size: [number, number, number];
+  /** Cylinder with a smooth tread on box faces, local y axle and radius size[0] / 2. Set by cylinderHull. */
+  readonly rollingCylinder?: true;
   /** Distance of the farthest vertex from the centre of mass. */
   radius: number;
   /** Where the principal frame sits in the input points' frame: centre of mass and rotation (x, y, z, w). */
@@ -538,10 +540,11 @@ export const DEFAULT_ROUND_SEGMENTS = 16;
  * (radius sin θ, y, radius cos θ), θ = 2πk/segments, as three.js CylinderGeometry places them. Mass properties are
  * the prism's own (its volume is (segments/2π) sin(2π/segments) of the round cylinder's: 2.6 % less at 16). Its frame
  * is the axis frame (`rotation` identity, `center` the origin up to round-off), so a body made from it keeps the
- * rotation it was given.
+ * rotation it was given. With `{ rolling: true }`, a native hull body has the same box-face tread as
+ * `World.addCylinder({ rolling: true, ... })`. Its cap, edge, compound and query geometry stays faceted.
  */
-export function cylinderHull(radius: number, halfHeight: number, segments = DEFAULT_ROUND_SEGMENTS): HullShape {
-  return roundShape('cylinder', radius, halfHeight, segments, 'cylinderHull');
+export function cylinderHull(radius: number, halfHeight: number, segments = DEFAULT_ROUND_SEGMENTS, options: { rolling?: boolean } = {}): HullShape {
+  return roundShape('cylinder', radius, halfHeight, segments, 'cylinderHull', options.rolling);
 }
 
 /**
@@ -554,14 +557,9 @@ export function coneHull(radius: number, halfHeight: number, segments = DEFAULT_
   return roundShape('cone', radius, halfHeight, segments, 'coneHull');
 }
 
-// Only a cylinder built here has a known circular section and its axle along body y.
-// Two identical prisms can opt into different contacts. Never infer a wheel from its vertices.
-const rollingCylinders = new WeakSet<HullShape>();
-/** @internal Native hull header flag, independent of a body's slot or lifetime. */
-export const isRollingCylinder = (shape: HullShape): boolean => rollingCylinders.has(shape);
-
 /** @internal cylinderHull or coneHull, its errors naming `what` (World.addCylinder, say). Inputs checked first. */
 export function roundShape(kind: 'cylinder' | 'cone', radius: number, halfHeight: number, segments: number, what: string, rolling = false): HullShape {
+  if (typeof rolling !== 'boolean') throw new TypeError(`${what}: rolling must be a boolean`);
   const max = kind === 'cylinder' ? MAX_CYLINDER_SEGMENTS : MAX_CONE_SEGMENTS;
   for (const [name, v] of [['radius', radius], ['halfHeight', halfHeight]] as const) {
     if (typeof v !== 'number' || !(Math.fround(v) > 0) || !Number.isFinite(Math.fround(2 * v))) throw new RangeError(`${what}: ${name} must be finite and positive (as f32), not ${String(v)}`);
@@ -571,8 +569,7 @@ export function roundShape(kind: 'cylinder' | 'cone', radius: number, halfHeight
   const shape = roundHull(points, what);
   if (kind === 'cylinder' && rolling) {
     // Non-quarter rings can be narrower than the circle. Bound the entire swept tread.
-    shape.size = [2 * radius, 2 * halfHeight, 2 * radius];
-    rollingCylinders.add(shape);
+    return { ...shape, size: [2 * radius, 2 * halfHeight, 2 * radius], rollingCylinder: true };
   }
   return shape;
 }

@@ -22,6 +22,30 @@
 // STE-4406. Compiled only after the first cylinder with rolling enabled. The cylinder is
 // inscribed in its circular envelope so a separating box face also rules out the prism.
 export const ROLLING_CYLINDER_WGSL = /* wgsl */ `
+// Bit 29 also marks capsule contacts and CCD sphere impacts. Keep a separate range
+// under the sphere tag, above the capsule features, leaving four bits for face/end.
+const TREAD_FEATURE = SDF_ROLLING_BIT | SPHERE_FEATURE | 0x1000u;
+fn isTreadKey(key: u32) -> bool {
+  return (key & (SDF_ROLLING_BIT | 0x03fffff0u)) == TREAD_FEATURE;
+}
+
+// A tangential impulse J changes tread speed by J (1/m + r²/Iaxle). Start the
+// friction rows at that effective mass over dt², shared across the line. Otherwise
+// under drive the load can seesaw from end to end before the slip ramp catches up.
+// The normal penalty and the Coulomb force bound are unchanged.
+fn rollingPenalty(c: u32, box: u32, count: u32) -> f32 {
+  if ((params.flags & FLAG_MASS_PENALTY) == 0u) { return 0.0; }
+  let m = bodies[c].size.w;
+  let axle = bodies[c].moment.y;
+  let r = bodies[c].size.x * 0.5;
+  var inv = 0.0;
+  if (m > 0.0 && axle > 0.0) { inv = 1.0 / m + r * r / axle; }
+  let other = bodies[box].size.w;
+  if (other > 0.0) { inv += 1.0 / other; }
+  if (inv == 0.0) { return 0.0; }
+  return min(PENALTY_MAX, 1.0 / (params.dt * params.dt * inv * f32(count)));
+}
+
 fn rollingTread(c: u32, C: Box, X: Box, first: bool, sat: ptr<function, Sat>, found: ptr<function, Found>) -> bool {
   let header = u32(bodies[c].angVel.w - SHAPE_HULL + 0.5);
   if (hulls[header + 1u].w == 0u) { return false; }
@@ -51,7 +75,7 @@ fn rollingTread(c: u32, C: Box, X: Box, first: bool, sat: ptr<function, Sat>, fo
   (*sat).n = select(n, -n, first);
   // One stable key per end and signed box face, independent of spin. Recompute the
   // material points each step. A tilted axle might touch at only one end.
-  let key = (SPHERE_FEATURE + 1u + 4u * face + select(0u, 2u, side >= 0.0)) | SDF_ROLLING_BIT;
+  let key = TREAD_FEATURE + 4u * face + select(0u, 2u, side >= 0.0);
   for (var end = 0u; end < 2u; end++) {
     let arm = radial + axis * select(-C.h.y, C.h.y, end != 0u);
     let d = dot(delta + arm, n) - X.h[face];

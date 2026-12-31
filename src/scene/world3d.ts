@@ -287,8 +287,9 @@ export function loadSceneIntoWorld(world: World, spec: SceneSpec3D, assets?: Res
 
   // Each spec hull once, made on first use, in its own principal frame (the body's pose is that frame)
   const hullShapes: (HullShape | undefined)[] = [];
-  const hullShape = (k: number): HullShape => hullShapes[k] ??= (({ vertices, faces, edges, volume, moments, size, radius }) => ({
+  const hullShape = (k: number): HullShape => hullShapes[k] ??= (({ vertices, faces, edges, volume, moments, size, radius, rollingCylinder }) => ({
     vertices: Float32Array.from(vertices),
+    ...(rollingCylinder ? { rollingCylinder } : {}),
     faces: faces.map((f) => ({ normal: [...f.normal] as Vec3, d: f.d, verts: [...f.verts] })),
     edges: edges.map((e) => [...e] as [number, number, number, number]),
     volume, moments: [...moments] as Vec3, size: [...size] as Vec3, radius, center: [0, 0, 0], rotation: [0, 0, 0, 1],

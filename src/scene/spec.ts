@@ -36,6 +36,8 @@ export type Quat4 = [number, number, number, number];
 
 /** A convex hull in its principal frame, as the solver collides it (src/avbd3d/hull.ts HullShape). */
 export interface HullSpec {
+  /** Version 4. A native cylinder body rolls on a circular tread against a box face. */
+  rollingCylinder?: true;
   /** x, y, z per vertex. */
   vertices: number[];
   faces: { normal: Vec3; d: number; verts: number[] }[];
@@ -576,6 +578,8 @@ export function worldFeatures(spec: SceneSpec): string[] {
   if (spec.dimension !== '3d') return [];
   const found: string[] = [];
   if (Array.isArray(spec.gravity)) found.push('gravity (vector)');
+  const tread = Array.isArray(spec.hulls) ? spec.hulls.findIndex(h => h?.rollingCylinder !== undefined) : -1;
+  if (tread >= 0) found.push(`hulls[${tread}].rollingCylinder`);
   const has = (x: unknown, k: string) => !!x && typeof x === 'object' && (x as Record<string, unknown>)[k] !== undefined;
   for (const shape of ['mesh', 'heightfield', 'compound'] as const) {
     const i = Array.isArray(spec.bodies) ? spec.bodies.findIndex((b) => b && b.shape === shape) : -1;
@@ -769,6 +773,12 @@ export function validateSceneSpec(value: unknown): SceneSpec {
     else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) finite(x, `${path}.${k}`);
   };
   finite(spec, 'spec');
+  if (spec.dimension === '3d') spec.hulls.forEach((h, i) => {
+    if (h?.rollingCylinder === undefined) return;
+    if (h.rollingCylinder !== true || !isVec3(h.size) || h.size[0] !== h.size[2] || h.size[0] <= 0 || h.size[1] <= 0) {
+      throw new Error(`scene spec: hulls[${i}].rollingCylinder requires true and a positive cylinder size [diameter, height, diameter]`);
+    }
+  });
   if (spec.dimension === '3d' && spec.spawns !== undefined) {
     if (!Array.isArray(spec.spawns)) throw new Error('scene spec: spawns must be an array');
     let next = spec.spawns.length ? spec.spawns[0].first : spec.bodies.length, step = -1;
