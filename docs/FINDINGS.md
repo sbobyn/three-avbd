@@ -10,11 +10,75 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-31 — The gap between the two anchors (STE-4444)
+
+On `71731ee7` the four [original Vulkan failures](#2026-12-30--compound-contacts-and-the-four-vulkan-failures-ste-4444)
+passed on the RTX 5080 Laptop GPU, driver 617.42, Dawn Vulkan, Node 25.2.1. None of their limits changed.
+
+- The [one-hull comparison](../tests-gpu/compound-hulls.gpu.test.ts) tracked three surfaces with both
+  warm-start policies off and with defaults, 180 steps each. Each World produced 12,264 contacts.
+  Positions and contact points matched in all six cases, including a separate check of the default
+  floor points. All three components of the initial error matched on 8,670 triangle contacts. The
+  second tangent still differed on 66 body contacts, without a difference in matched forces.
+- The cone finished 0.000897 and 0.000461 rad apart with those settings. The three
+  [1,000-body piles](../tests-gpu/compounds.gpu.test.ts) finished with 1, 1 and 2 moving above 2 cm/s.
+  The [tumbling box](../tests-gpu/heightfield-box-hull.gpu.test.ts) finished at 0.19073 m along x
+  and 0.19091 m diagonally.
+
+An additional [2,000-compound pour](../tests-gpu/release-sliding-anchors-geometry.gpu.test.ts) caught a
+regression on Vulkan. The test compares the deepest point at step 600, with sliding anchors released
+and with defaults. On `7923f257` the depths were 13.13 and 15.33 mm. On `aee7da8b` they were 20.94 and
+25.91 mm. On `71731ee7`, which fixed the second tangent on triangle contacts, they were 27.12 and
+18.48 mm (limit 20.32). In each run no body was lost and all 18 overflowing steps were held.
+
+Only corner 7 of table 9's top exceeded that limit. The table tipped with chair 1033 against it.
+The two settings took the corner from 14.97 and 24.91 mm above the ground at step 569 to 32.77 and
+22.23 mm below at step 570. The table had two ground contacts until the impact, then four and five
+respectively at step 571. Held steps were 43–60. The trace found no missing manifold. Using the
+ordered projection when releasing a reused anchor ended at the same depths. On Metal the corresponding
+corner hit a step later with the option than without it, at 564 and 563, and ended at 20.96 and 20.83 mm.
+
+The local points still took a trip through world space to compute their separation. In a first-step
+Metal probe, translating the [two horizontal surfaces and their boxes](../tests-gpu/triangle-anchors.gpu.test.ts)
+4,096 m along both x and y kept their anchors but changed the initial normal error by up to 97.66 µm
+and introduced up to 183.55 µm of tangential error. The known overlap was 6.25 mm. A fresh point's
+partner is constructed by projecting it along the slot normal, so the exact initial tangential error
+is zero. Staging the signed separation used for that projection reduced the maximum normal error
+to 1.71 nm and the tangential error to zero over those 24 contacts. The regression keeps the horizontal
+translation as well. A sticking contact still measures both of its carried anchors at the current poses.
+The [staging record](API.md#compound-hull-parts-wc-10-2026-12-04-ste-3343) uses the same space as before.
+
+On Metal an experiment that zeroed only the fresh tangential error failed the pour (26.45 against
+11.76 mm). Reconstructing both anchors via the parent rotation also failed (21.29 against 16.44 mm).
+With the full local separation the pour finished at 11.80 against 17.08 mm. These final-frame
+measurements are sensitive to when the table falls and which of its corners hits first.
+
+A further check put the same bodies under gravity and compared stored errors against the previous
+poses and local anchors, transformed on the CPU in double precision. All 36 contacts stuck after
+one step. In `d53a0fbe` the next step's maximum errors were 97.65 µm along the normal and
+183.51 µm in the tangential magnitude. Computing the two centres relative to the shape before
+adding the rotated anchors brought them down to 0.18 and 10.89 nm in the probe. The test uses
+a 1 µm limit in each direction and checks both body orders. It adds a small lateral impulse
+(0.3 mm/s before friction) to ensure genuine tangential displacement survives. It uses the actual
+prior poses because motion itself can round differently at altitude.
+
+On `630ceaa5` (Dawn Metal, M4 Max), all six native and compound trajectories agreed at every
+sample. The cones finished 0 and 0.00030 rad apart. The 1,000-body piles had 1, 0 and 1 moving
+above 2 cm/s. The box finished at 0.19073 m and 0.19091 m in the two directions. The
+2,000-compound pour ended at 11.83 mm with the option and 17.08 mm without. Both runs lost
+zero bodies, ended with none moving above 0.5 m/s and held all 18 overflowing steps. The
+[255-sweet test](../tests-gpu/sweets.gpu.test.ts) landed 249 on the tray, zero underneath and refilled.
+
 ## 2026-12-31 — One compound meets the jar collision target (STE-4441)
 
-On `aee7da8b` (M4 Max, Dawn Metal, isolated), the [filled jar](../scripts/compound-jar.ts) with
-255 sweets took 1.43 times the collision time of the 16 separate bodies, below the limit of twice.
-GPU timestamp samples in milliseconds, 81 steps per World after filling, rotating the order each step.
+On `630ceaa5` and `71731ee7` (M4 Max, Dawn Metal, isolated), [the two-World benchmark](../scripts/compound-jar.ts)
+measured 0.393 ms for collision with 16 separate bodies and 0.655 ms with one compound, a ratio of
+1.67 against a limit of 2. Whole steps took 1.376 and 1.704 ms respectively. These are medians of
+81 GPU timestamp samples per World after filling with 255 sweets, alternating order. Both fills had
+zero overflow and held steps. The compound had 255 geometry pairs, 141 staged manifolds and no truncation.
+
+An earlier isolated run on the same machine (`aee7da8b`) included a third World to measure the cost
+of the edge tests. GPU timestamps in milliseconds, 81 steps per World, rotating the order each step.
 The third World used the same compound with `queryEdges` in place of `remainingEdges` in the generated
 shader. These timings exclude rendering, presentation and shader compilation.
 
@@ -24,7 +88,7 @@ shader. These timings exclude rendering, presentation and shader compilation.
 | One compound | 0.655 | 0.721 | 1.704 | 1.769 |
 | One compound, full edge search | 0.852 | 0.918 | 1.901 | 1.966 |
 
-The 1.43 ratio divides the medians. The median of the 81 individual ratios was 1.57.
+In this three-World run the collision ratio from the medians was 1.43. The median of the 81 individual ratios was 1.57.
 Both compound runs finished with 255 geometry pairs, 142 staged manifolds, 1,062 contacts and
 no truncation. None of the three runs overflowed or held a step.
 
@@ -66,6 +130,20 @@ the instructions the driver generated.
 The three components accumulate in the same order. Speculation and CCD use the same normal gap
 before adding the contact margin. This does not guarantee identical trajectories across adapters.
 
+On the RTX 5080 Laptop GPU, `aee7da8b` eliminated the mesh and heightfield differences at steps 33
+and 35. With reuse and nearest matching off, the heightfield still disagreed on one key at step 178
+despite equal contact counts and a maximum path difference of 1.10 µm. The second tangent's initial
+error differed at step 16. The first force difference, one float32 step, came at step 142. Rounding
+the two products of the cross product in opposite orders explained all 2,716 differing second-tangent
+values in a replay of 10,566 paired contacts. Forcing the partial sum of the projection to round
+before adding its last term left the traces unchanged.
+
+[Triangle contacts](../src/avbd3d/gpu/wgsl-geometry.ts) now construct the second tangent with
+an explicit multiply-add order in both variants of `emitStaged`. Body pairs retain the frame used by
+the native narrowphase. Changing every basis affected unrelated Metal piles. A trial with the opposite
+order for all contacts also failed the 2,000-body comparison (25.40 against 14.72 mm) and the sweets
+test (242 on the tray, with 243 required). Neither the original tests nor their tolerances changed.
+
 ## 2026-12-31 — The same contact in a native hull and a compound (STE-4444, STE-4441)
 
 On the M4 Max (Dawn Metal), `eb97b219` passed the existing tests but the two hulls on the box floor
@@ -98,10 +176,13 @@ and no truncation. Neither fill had overflow or held steps.
 This was a shared machine without an exclusive timing reservation.
 
 For the [sweets example](../examples/sweets-scene.ts), the two pours recorded at `00a459ad` were
-replayed against `aee7da8b` on Dawn Metal. Each replay used its original jar mode and the filmed
+replayed against `aee7da8b` and `630ceaa5` on Dawn Metal. Each replay used its original jar mode and the filmed
 tilt schedule, four 1/240 s steps per frame up to 120°. Across 360 frames per mode and 255 sweets,
-all 183,600 positions and quaternions matched their earlier build exactly. The two jar modes need
-not produce the same trajectory as each other.
+all 183,600 positions and quaternions matched their earlier build exactly for each comparison. In the
+second comparison both modes had zero overflow and held steps. The compound reported zero truncation.
+The separate-body replay initially checked this counter too, which failed because
+[`readCounters`](../src/avbd3d/gpu/solver.ts) omits it in a World without geometry pairs. The
+recorded comparison and both applicable counters passed. Each mode is compared to itself across builds.
 
 ## 2026-12-30 — One 16-part jar for 255 sweets (STE-4441)
 
