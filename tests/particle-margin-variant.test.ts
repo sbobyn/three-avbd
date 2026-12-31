@@ -24,6 +24,7 @@ import { checkParticleMarginFraction, checkParticlePairMarginFraction, particleM
 import { World } from '../src/lib/world.ts';
 import { L_PARTS } from './helpers/compounds.ts';
 import { gridMesh } from './helpers/meshes.ts';
+import { beforeCapsuleHull } from './helpers/capsule-hull-text.ts';
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -154,7 +155,8 @@ test('refusals: out of range, without particles, or with a custom contacts modul
 test('pair variant: particleMarginFraction alone is the text it was (pinned on main at fa8b99e); pair alone and both', () => {
   const sites: [string, number][] = [[makeParticleContactsWGSL(false, false, false, false), 2], [makeCapsuleContactsWGSL(true, true, true, true, true), 2], [makeEmitStagedWGSL(true), 1]];
   const h = createHash('sha256');
-  for (const [code, n] of sites) for (const f of [0.1, 0.5]) h.update(particleMarginWGSL(code, f, n));
+  // (With the capsule code the module had before capsules met hulls, STE-4440)
+  for (const [code, n] of sites) for (const f of [0.1, 0.5]) h.update(beforeCapsuleHull(particleMarginWGSL(code, f, n)));
   assert.equal(h.digest('hex').slice(0, 16), '123bfc116e57465d');
   for (const [code, n] of sites) {
     assert.equal(particleMarginWGSL(code, undefined, n, undefined), code);

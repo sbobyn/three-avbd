@@ -349,7 +349,6 @@ try {
     try {
       const modes = selectors.map(s => s.value as Mode);
       if (mode === 'mesh' && modes.every(m => m === 'skip')) throw new Error('Choose a physics mode for at least one part');
-      if (modes.includes('hull') && modes.includes('capsule')) throw new Error('Choose hulls or capsules in one world');
       const particles = parts.reduce((n, p, i) => {
         const count = p.geometry.attributes.position.count;
         return n + (modes[i] === 'cloth' ? count : modes[i] === 'soft' ? count + 1 : 0);

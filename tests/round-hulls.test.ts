@@ -131,21 +131,14 @@ test('World.addCylinder and addCone: hull bodies at the given pose, the cone at 
   }
 });
 
-test('cylinders and cones refuse capsules and are refused by them where hulls are native, as hulls are', async () => {
+test('cylinders and cones share a World with capsules, as hulls do (STE-4440; refused until 2026-12-30)', async () => {
   const world = await World.create({ device: fakeDevice(9), maxBodies: 16 });
   try {
     assert.equal(world.hullsEnabled, true);
-    const capsule = world.addCapsule({ radius: 0.1, halfLength: 0.2 })!;
-    assert.throws(() => world.addCylinder({ radius: 0.2, halfHeight: 0.3 }), /addCylinder: this World has live capsules, and capsule-hull pairs are not collided/);
-    assert.throws(() => world.addCone({ radius: 0.2, halfHeight: 0.3 }), /addCone: this World has live capsules, and capsule-hull pairs are not collided/);
-    capsule.remove();
-    const cyl = world.addCylinder({ radius: 0.2, halfHeight: 0.3 })!;
-    assert.throws(() => world.addCapsule({ radius: 0.1, halfLength: 0.2 }), /capsule-hull pairs are not collided/);
-    cyl.remove();
-    const cone = world.addCone({ radius: 0.2, halfHeight: 0.3 })!;
-    assert.throws(() => world.addCapsule({ radius: 0.1, halfLength: 0.2 }), /capsule-hull pairs are not collided/);
-    cone.remove();
-    world.addCapsule({ radius: 0.1, halfLength: 0.2 });
+    assert.ok(world.addCapsule({ radius: 0.1, halfLength: 0.2 }));
+    assert.ok(world.addCylinder({ radius: 0.2, halfHeight: 0.3 }));
+    assert.ok(world.addCone({ radius: 0.2, halfHeight: 0.3 }));
+    assert.ok(world.addCapsule({ radius: 0.1, halfLength: 0.2 }));
   } finally {
     world.destroy();
   }

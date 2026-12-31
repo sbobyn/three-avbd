@@ -795,7 +795,7 @@ fingerprints taken at `46a00a8`, `tests/capsule-variant.test.ts`). Reference: [A
 "Capsules", [FINDINGS](FINDINGS.md) 2026-12-03 "Capsules". Departures and corrections:
 - **Departure: dynamic capsules** (the brief asked for them beyond §3.3's fixed and kinematic), with
   capsule–box and capsule–capsule contacts; capsule–hull pairs are refused both ways where hulls are
-  native (no capsule–hull narrowphase), and SDF collisions, collision backends and custom contact
+  native (no capsule–hull narrowphase; since 2026-12-30, STE-4440, there is one and they collide), and SDF collisions, collision backends and custom contact
   shaders refuse capsules.
 - **Departure: the CPU closest-point code is an opt-in part of the reference** (`ref/capsule.ts`, used
   by `collide()` only when a body is a `Capsule`), not a separate `src/avbd3d/capsule.ts` (§9.1). The

@@ -1525,6 +1525,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05; the World default since 2026-12-08, STE-3773, opt-in on `GpuSolver3D`): the rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
 | `src/avbd3d/gpu/wgsl-particle-guess.ts` | Inertial initial guess for particles (STE-3657, 2026-12-11): the opt-in line after `warmStartBodies`' adaptive weight with World `particleGuess: 'inertial'` (`inertialParticleGuess`: a particle starts from the full prediction, w = 1; rigid bodies keep the adaptive guess), compiled into `warmStartBodies`' own module on the default's group; composes with the rest-start and moving-support rewrites; GPU only (the CPU reference keeps the adaptive guess); validated by `tests/particle-guess-variant.test.ts` and `tests-gpu/particle-guess.gpu.test.ts`, the hair scene in `scripts/strand-eval.ts` (RODS_DESIGN §8.13) |
 | `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
+| `src/avbd3d/gpu/wgsl-capsule-hull.ts` | Capsule against convex hull (STE-4440, 2026-12-30): `capsuleHull` for the contacts modules with native hulls and capsules (`CAPSULE_AND_HULL_WGSL`, in place of `CAPSULE_WGSL`) and for the geometry module's compound variant (`COMPOUND_CAPSULE_HULL_WGSL`); its keys are in `compound-keys.ts` (`CAPSULE_HULL_EDGE`, `CAPSULE_HULL_POINT`). No CPU reference (it has no hull narrowphase); validated against exact geometry by `tests-gpu/capsule-hull.gpu.test.ts` |
 | `src/avbd3d/gpu/units.ts`, `src/avbd3d/gpu/wgsl-units.ts` | World units (STE-4434, 2026-12-30). `units.ts` checks and completes `WorldOptions.units` and scales a module's text to them; `wgsl-units.ts` is the table of every shader constant and line that holds a number with a unit, applied last, as a module is made, and only with `units`. The collision, solve, CCD turn, restitution, mesh contact, strand and push modules go through it |
 | `src/avbd3d/gpu/wgsl-rest-support.ts` | Rest start for held-up bodies only (STE-4395, 2026-12-29): the opt-in rewrite of `warmStartBodies`' slow test with `startAtRestHeldUp` (a slow body starts at rest only while its contacts' last forces hold half its weight; `'loose'`, 2026-12-30, asks only bodies held by contacts alone), compiled into `warmStartBodies`' own module on a group with contacts, adjacency and manifolds; composes with the rigid-only and moving-support rewrites; no CPU reference (it has no `startAtRest`); validated by `tests/rest-support-variant.test.ts` and `tests-gpu/rest-support.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
@@ -3262,7 +3263,7 @@ person.position.set(...who.position);
 | `skin` | 0.02 m | The gap it keeps from every surface |
 | `airControl` | 12 m/s² | How fast it can change its speed in the air |
 | `mass`, `pushForce` | 75 kg, 500 N | Its weight on what it stands on and the most it pushes with; `mass: 0` acts on nothing |
-| `collider` | `true` | Keep a fixed capsule in the World where it is, for bodies, cloth and particles to meet; `false` with hull bodies, which refuse capsules |
+| `collider` | `true` | Keep a fixed capsule in the World where it is, for bodies, cloth and particles to meet |
 
 Read back `position` (feet), `velocity`, `ground` (`'ground'`, `'steep'` or `'air'`), `groundBody`, `groundNormal`,
 `groundVelocity`, `turned` (how far a turning floor turned it) and `touching`. `teleport` puts it elsewhere, `dispose` takes its
@@ -3772,8 +3773,7 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   re-expressed in their axis frame: a regular polygon's in-plane moments are equal, so any frame about the axis is
   principal); a cylinder's body sits there, a cone's at its centre of mass, `halfHeight / 2` lower along its axis.
   **They inherit the hull limits**: native hull collision needs the ninth storage buffer (else bounding-box fallback,
-  with the same one-time warning, and `requireHulls` refuses it); capsule–hull pairs are refused in either order
-  where hulls are native, the error naming `addCylinder` or `addCone`; no hull-against-fixed-hull CCD. Each call
+  with the same one-time warning, and `requireHulls` refuses it); no hull-against-fixed-hull CCD. Each call
   makes its own shape and GPU record; for many alike, `addHull({ shape: cylinderHull(r, h, n) })` (or `coneHull`,
   both exported from the package) shares one, and either shape can be a compound's hull part or a pool's shape.
   `World.describe` writes them as hulls (the spec has no cylinder or cone), and `BodyMesh` draws them as hulls
@@ -3985,9 +3985,8 @@ flowchart LR
   inside points away from the segment; and its world box is the exact `|R_k,y| h + r` about its
   position (a kernel's optional `worldBounds`: the turned bounding box of the cylinder is looser
   on almost every axis once the capsule leans, measured 1,470 of 1,500 axes by more than 1e-3).
-  Capsules and native hulls cannot share a World (see [Capsules](#capsules)), so a snapshot with
-  both exists only for hulls that collide as their box, or in the CPU tests; the query shapes are
-  still sphere, box and capsule (there is no hull query shape).
+  Capsules and native hulls share a World since 2026-12-30 (STE-4440, see [Capsules](#capsules)), so a snapshot can hold
+  both; the query shapes are still sphere, box and capsule (there is no hull query shape).
 - **A new world shape needs its snapshot kernel before it counts as supported.** Add one file
   beside [`box.ts`](../src/queries/snapshot/box.ts) implementing `ShapeKernel`
   ([`data.ts`](../src/queries/snapshot/data.ts): `encode`, `localBounds`, `support`, `ray`,
@@ -5437,15 +5436,15 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   Since STE-3696 (2026-12-03), opt-in `bodyFrameInertia` applies them about the capsule's own axes: it
   then rolls at 1.144 m/s² ([Body-frame inertia](#body-frame-inertia-opt-in--2026-12-03-ste-3696)).
 - **Pairs.** Capsule with box (face: two clipped ends; edge parallel within `|cos| > 0.99`: two;
-  else one point), sphere (one), particle (one), capsule (one, or up to three when nearly parallel), static mesh
+  else one point), convex hull (the same, over the hull's faces and edges:
+  [Capsules against hulls](#capsules-against-hulls--2026-12-30-ste-4440)), sphere (one), particle (one), capsule (one, or
+  up to three when nearly parallel), static mesh
   (since WC-5, 2026-12-03: up to four manifolds of one or two points;
   [Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)).
   Checked against the f64 reference and a closest-point oracle on 300 random pairs per kind
   (`tests-gpu/capsules.gpu.test.ts`). Capsule contacts are evaluated at the step-start rotation, like
   sphere contacts, and keep no sticking anchors.
-- **Refused, with an error naming the reason:** capsule–hull pairs where hulls are native (adding a
-  capsule while a hull is live or reserved, or a hull or hull pool while a capsule is live; on an
-  eight-buffer device a hull collides as its box and capsules are allowed); SDF collisions
+- **Refused, with an error naming the reason:** SDF collisions
   (`enableSdfCollisions` with a live capsule, `addCapsule` under SDF); collision backends; custom
   contact shaders. `capabilities.capsules` and `capabilities.capsuleHullCollisions` report this.
 - **Variants.** The first capsule recompiles the contacts modules with the capsule code; no storage
@@ -5458,6 +5457,34 @@ bones.setMatrices(boneMatrices);                                  // each frame,
   binding. (Query snapshots cover capsule bodies since 2026-12-03, STE-3344:
   [Query snapshots](#query-snapshots--2026-12-03-ste-3344); speculative particle contacts, D2-5:
   [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655).)
+
+
+### Capsules against hulls — 2026-12-30, STE-4440
+
+Source `main` at `55cb7471` plus the `ste-4440-capsule-hull` branch. Until then a World refused to hold the two together. Now
+they collide wherever hulls do, as bodies or as compound parts, in any mix and any order of adding. Nothing to turn on;
+`capabilities.capsuleHullCollisions` says whether the World's hulls are native (else the capsule meets the hull's box).
+
+```mermaid
+flowchart LR
+  C[capsule body] --> P{pair}
+  H[native hull body] --> P
+  P -- "both bodies" --> N["contacts module: capsulePair → capsuleHull"]
+  P -- "either is a compound part" --> G["geometry module: collideHullPieces → capsuleHull, keys repacked for the parts"]
+```
+
+- **Contacts.** The normal is the direction between the closest points; with the capsule's axis through the hull, the shortest way out
+  (faces, and an edge across the axis when it is over 5 % shorter). A capsule lying on a face gets a contact at each end of the
+  part over the face, one along an edge (within 8°) at each end of the shared length and at the closest point, and any other
+  the closest point alone. These are the box's rules, so a box made as a hull rests a capsule as the box does, but for one case: past
+  a corner, along an edge, a box keeps the corner alone and a hull both ends.
+- **Variants.** [`wgsl-capsule-hull.ts`](../src/avbd3d/gpu/wgsl-capsule-hull.ts) is in a contacts module that has both hulls and
+  capsules, and in the geometry module once a capsule (body or part) and a hull that goes through it are both there
+  (`useCompoundCapsules`, sticky, compiled before a slot is taken). Every other module is the text it was. No binding, buffer or layout
+  changes.
+- **Continuous collision** treats the pair as it does a capsule and a box.
+- **Checked** (`tests-gpu/capsule-hull.gpu.test.ts`, M4 Max): 2,000 random poses against exact geometry in f64, 1,400 poses against the box,
+  rest and rolling, compounds, and a heap; `tests-gpu/units.gpu.test.ts` for scale.
 
 ### Static meshes (WC-4, 2026-12-03, STE-3343)
 
@@ -6000,9 +6027,8 @@ flowchart LR
   recorded before the compound variant compiles, so a first compound with a hull part compiles once). Without it,
   every geometryContacts variant, compound or not, and every emitStaged variant is the text it was. The compound
   raycast variant gained the hull branch for every compound World (one comparison a part).
-- **Refused:** capsules and hull parts never meet (capsule-hull pairs are not collided, as for native hulls): a
-  compound with both, with hull parts where capsule bodies or capsule parts are live, with capsule parts where hull
-  parts are, and `addCapsule` where hull parts are live. Native hull bodies alongside compounds were refused until
+- **Refused until 2026-12-30** (STE-4440): capsules, as bodies or parts, meeting hull parts
+  ([Capsules against hulls](#capsules-against-hulls--2026-12-30-ste-4440)). Native hull bodies alongside compounds were refused until
   2026-12-04 ([Native hulls beside compounds](#native-hulls-beside-compounds-wc-10-2026-12-04-ste-3343)).
 - **Checked:** `tests-gpu/compound-hulls.gpu.test.ts` (a one-hull-part compound against the native hull body on a
   floor, a mesh and a heightfield, under a sphere, a box and a second hull: the same contacts every step and the same
@@ -6070,14 +6096,13 @@ flowchart LR
 ```
 
 - **What collides.** A native hull body against a compound's parts collides as a hull piece of the compound variant,
-  exactly as a one-part compound of its hull does (box, hull and sphere parts; capsule parts never meet hulls, as
-  before). Its pairs with non-compound bodies stay on the contacts module.
+  exactly as a one-part compound of its hull does (box, hull and sphere parts, and capsule parts
+  since STE-4440). Its pairs with non-compound bodies stay on the contacts module.
 - **What compiles.** The compound variant with hull parts, once, as soon as a native hull and a compound are both
   present (either order), with hull vertex contacts and CCD as configured. Every other module is byte-identical; in
   the hull part variant, `bodyPiece` gains the native hull branch and `compoundContacts` loses its early return for
   native hulls.
-- **No longer refused:** `addHull` with live compounds and `addCompound` with live or reserved native hulls. Still
-  refused: capsule parts where native hulls are live or reserved, and native hulls where capsule parts are live.
+- **No longer refused:** `addHull` with live compounds and `addCompound` with live or reserved native hulls.
   Box-fallback hulls (8-buffer devices) collide as boxes, as before.
 - **Cost.** A pile of half native hulls and half compounds steps 6-14% slower than the same pile with each native hull
   a one-part compound of its hull (1,000 and 4,000 bodies). **One-part compounds are the faster way to mix hulls with
@@ -6806,8 +6831,7 @@ scene.world.destroy();
   its bodies. Native where the device allows, else boxes, as `addHull` everywhere (`requireHulls` refuses
   the fallback). Matches a scene built with `addHull({ points, position, rotation })` bit for bit over 120
   steps on Dawn (`tests-gpu/scene-world-hulls.gpu.test.ts`); `scripts/collapse-bench.ts` loads through it.
-- Refused, naming the entry: SDF, materials, spawns, sail bodies, hulls and capsules in one spec
-  (capsule-hull pairs are not collided where hulls are native), `ignoreCollision`, constraints attached
+- Refused, naming the entry: SDF, materials, spawns, sail bodies, `ignoreCollision`, constraints attached
   to the world, hard springs, soft joints, a distance element on a target, distance elements between
   rigid bodies, attachments between particles.
 - **Matches the call-by-call World bit for bit** on Dawn (M4 Max): capsules, hinges, particle sets
@@ -7009,8 +7033,7 @@ HingePositionMotor              -> hinge motor { type: 'position' }  both (refus
     both, and describes after stepping to the spec's assets and frames.
 - **Compounds (STE-3733, fourth PR, 2026-12-04):** branch `ste-3733-spec-compounds` from `main` at `749b37a`.
   Additive: no solver call, WGSL, buffer or default result changed. New: `compound` bodies, `CompoundSpec` and
-  `CompoundPartSpec` (root type exports) in [`spec.ts`](../src/scene/spec.ts); the loader's compound branch and the
-  capsule-hull rule over parts in [`world3d.ts`](../src/scene/world3d.ts); `compoundPose` and `hullOf` in
+  `CompoundPartSpec` (root type exports) in [`spec.ts`](../src/scene/spec.ts); the loader's compound branch in [`world3d.ts`](../src/scene/world3d.ts); `compoundPose` and `hullOf` in
   [`describe.ts`](../src/lib/describe.ts); `compoundGiven` / `CompoundGiven` and `compoundFrame` in
   [`compound.ts`](../src/lib/compound.ts), recorded by `addCompound` on `Body.compound.given` (internal).
   Format: [SCENE_SPEC](SCENE_SPEC.md#compounds-2026-12-04-ste-3733-slice-4).
@@ -7938,8 +7961,8 @@ option checks initial standard support, and does not prohibit later backend swit
 native hull SAT is running. SDF fields replace collision geometry only; mass,
 inertia and meshes remain caller-owned. `boxes`/`spheres` report built-in support
 and are false (unverified) for custom backends. `capsules` (2026-12-03, STE-3340) is true for
-the standard backend with built-in shaders; `capsuleHullCollisions` is false (capsule–hull
-pairs are refused, see [Capsules](#capsules)); `compounds` (since WC-10, 2026-12-04; particles allowed since slice 3) is true on the standard backend with built-in shaders and adaptive storage ([Compounds on the GPU](#compounds-on-the-gpu-wc-10-slice-2-2026-12-04-ste-3343)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
+the standard backend with built-in shaders; `capsuleHullCollisions` (true since 2026-12-30, STE-4440) also needs native
+hulls: where hulls fall back to boxes, a capsule meets the box ([Capsules](#capsules)); `compounds` (since WC-10, 2026-12-04; particles allowed since slice 3) is true on the standard backend with built-in shaders and adaptive storage ([Compounds on the GPU](#compounds-on-the-gpu-wc-10-slice-2-2026-12-04-ste-3343)). `particles` and `targets` (2026-12-03, D1-7) are true only for a World made with
 `maxParticles` / `maxTargets` on adaptive storage, built-in shaders and the standard backend.
 `staticMeshes` (2026-12-03, STE-3343) is true on the standard backend with built-in shaders and adaptive
 storage ([Static meshes](#static-meshes-wc-4-2026-12-03-ste-3343)); `heightfields` (2026-12-03, STE-3343

@@ -24,6 +24,8 @@
 //      hull rolls down it as far as on the same slope made of a box, within 1%.
 //   4. The same pair where either or both are parts of a compound: the lying capsule within 1 mm of a plain one on a box.
 //   5. A heap of capsules, hulls, boxes and compounds of both falls into a tray, and nothing ends under its floor.
+//   6. With `ccd`, bodies at 40, 90 and 200 m/s, 16 phases of a step each, stay on their side of a 2 cm hull plate (capsules) and a rod
+//      3 cm in radius (hulls), as bodies and as parts of compounds; without it, more than half go through.
 
 import assert from 'node:assert/strict';
 import { CAPSULE_HULL_EDGE, CAPSULE_HULL_POINT } from '../src/avbd3d/gpu/compound-keys.ts';
@@ -271,6 +273,33 @@ gpuTest('compounds: capsule parts on hulls, capsules on hull parts, and part on 
     await run(w, 120);
     assert.ok(len(sub([...c.position], sub([...plain.position], [10, 0, 0]))) < 1e-3, `${name}: at ${[...c.position]}, on a box ${[...plain.position]}`);
     w.destroy();
+  }
+});
+
+gpuTest('fast capsules stop at a thin hull plate, and fast hulls at a thin capsule rod, with ccd', async () => {
+  const cube = points(0.3, 0.3, 0.3), plate = points(0.02, 4, 200), bar = { radius: 0.1, halfLength: 0.15 }, rod = { radius: 0.03, halfLength: 100 };
+  const along: Q = [Math.SQRT1_2, 0, 0, Math.SQRT1_2]; // Local y along z
+  for (const [name, mover, fixed] of [['capsules at a plate', 'capsule', 'hull'], ['hulls at a rod', 'hull', 'capsule']] as const) for (const parts of [false, true]) {
+    const through: number[] = [];
+    for (const ccd of [true, false]) {
+      const w = await World.create({ device: device!, maxBodies: 128, requireHulls: true, gravity: [0, 0, 0], ...(ccd ? { ccd: true } : {}) });
+      if (fixed === 'hull') { if (parts) w.addCompound({ parts: [{ shape: 'hull', points: plate }], fixed: true }); else w.addHull({ points: plate, fixed: true }); }
+      else if (parts) w.addCompound({ parts: [{ shape: 'capsule', ...rod }], rotation: along, fixed: true }); else w.addCapsule({ ...rod, rotation: along, fixed: true });
+      const all: Body[] = [];
+      for (const [k, speed] of [40, 90, 200].entries()) for (let i = 0; i < 16; i++) {
+        const position: Vec3 = [-2 - (speed / 60) * (i / 16), 0, 2 * (16 * k + i) - 48], velocity: Vec3 = [speed, 0, 0];
+        const b = mover === 'capsule'
+          ? (parts ? w.addCompound({ parts: [{ shape: 'capsule', ...bar }], position, velocity }) : w.addCapsule({ ...bar, position, velocity }))
+          : (parts ? w.addCompound({ parts: [{ shape: 'hull', points: cube }], position, velocity }) : w.addHull({ points: cube, position, velocity }));
+        all.push(b!);
+      }
+      await run(w, 60);
+      through.push(all.filter((b) => b.position[0] > 0).length);
+      w.destroy();
+    }
+    console.log(`${name}${parts ? ', as parts' : ''}: ${through[0]} of 48 through with ccd, ${through[1]} without`);
+    assert.equal(through[0], 0, name);
+    assert.ok(through[1] > 24, `${name}: the control`);
   }
 });
 

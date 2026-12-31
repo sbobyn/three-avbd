@@ -361,7 +361,7 @@ export const ENTRIES: Entry[] = [
     links: [{ label: 'Try your GLB', href: './physics-lab.html?mode=mesh' }],
     description: 'Compare the simple colliders fitted by three-avbd/cook to rocks, cups, rings and other props.',
     href: './cooked-props.html', source: 'examples/cooked-props.ts', thumbKind: 'capture',
-    limits: 'Starts at 2,000 props. One convex collider each: a ring\'s hole and a cup\'s hollow are filled (a hull holds 1.2 and 3.6 times the mesh\'s volume), so nothing threads or nests. Capsules and hulls cannot share a World, so a capsule level applies to every model. Mass comes from the mesh but the body sits at the collider\'s centre.',
+    limits: 'Starts at 2,000 props. One convex collider each: a ring\'s hole and a cup\'s hollow are filled (a hull holds 1.2 and 3.6 times the mesh\'s volume), so nothing threads or nests. Mass comes from the mesh but the body sits at the collider\'s centre.',
   },
   {
     id: 'flag-field', libraryExample: true, title: 'Flag field', group: 'fabric', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
