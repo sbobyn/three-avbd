@@ -10,6 +10,33 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-31 — One compound meets the jar collision target (STE-4441)
+
+On `aee7da8b` (M4 Max, Dawn Metal, isolated), the [filled jar](../scripts/compound-jar.ts) with
+255 sweets took 1.43 times the collision time of the 16 separate bodies, below the limit of twice.
+GPU timestamp samples in milliseconds, 81 steps per World after filling, rotating the order each step.
+The third World used the same compound with `queryEdges` in place of `remainingEdges` in the generated
+shader. These timings exclude rendering, presentation and shader compilation.
+
+| Jar | Median collision | p95 collision | Median whole step | p95 whole step |
+|---|---:|---:|---:|---:|
+| 16 bodies | 0.459 | 0.524 | 1.376 | 1.573 |
+| One compound | 0.655 | 0.721 | 1.704 | 1.769 |
+| One compound, full edge search | 0.852 | 0.918 | 1.901 | 1.966 |
+
+The 1.43 ratio divides the medians. The median of the 81 individual ratios was 1.57.
+Both compound runs finished with 255 geometry pairs, 142 staged manifolds, 1,062 contacts and
+no truncation. None of the three runs overflowed or held a step.
+
+Two additional Metal runs expanded the [serial comparison](../tests-gpu/compound-wide.gpu.test.ts)
+from 77 to 1,037 pairs. The extra 960 pairs used the same approach distances and body order, with
+rotation axis `[cos(0.53i), sin(0.27i), 0.31]` and angle `2.399963229728653i` radians for rows 72–1,031.
+They occupied a grid of 32 columns at 5 m spacing. With face bias off and the grid starting at
+x = 200, z = 100, both shaders returned 2,738 contacts. With default bias, the jar's length unit
+0.02 and the grid at x = −960, z = −576, both returned 2,463. Each comparison matched features exactly
+and each component of the normals and local anchors within 1e−5. The deliberately dense pairs set
+the four-manifold limit flag in both variants. There was no overflow or held step.
+
 ## 2026-12-31 — Cross-checking the contact fixes (STE-4444)
 
 An intermediate build (`eb97b219`) passed the default mesh scene on the RTX 5080 Laptop GPU. With contact
@@ -25,6 +52,19 @@ Rotating around the shape first, adding the offset from the mesh origin and then
 mesh rotation (`327a6100`) gave 20.96 and 20.83 mm respectively. Neither run lost a body. Both held all 18 steps
 that overflowed contact storage. The [translation test](../tests-gpu/triangle-anchors.gpu.test.ts)
 checks both reconstructed points against the box and plane as well as their invariance at 4,096 m.
+
+On the RTX 5080 Laptop GPU, `327a6100` moved the first heightfield force difference to step 35.
+Both the mesh (step 33) and heightfield (step 35) now first differed in force on body pair 2–1
+with identical input poses, anchors, normals and generation. The differences in the initial normal
+error were 7.45 nm and 1.86 nm. Changing the triangle projection to use `fma` left all 24,524
+diagnostic rows unchanged. Replaying the arithmetic in float32 gave a more specific lead. Among
+121 later fresh body contacts per path, all 24 native contacts that distinguished the candidate
+orders fit x, z, y, and all 19 such compound contacts fit x, y, z. This observation cannot identify
+the instructions the driver generated.
+
+`cbbc74be` shares the [projection](../src/avbd3d/gpu/layout.ts) between native and staged contacts.
+The three components accumulate in the same order. Speculation and CCD use the same normal gap
+before adding the contact margin. This does not guarantee identical trajectories across adapters.
 
 ## 2026-12-31 — The same contact in a native hull and a compound (STE-4444, STE-4441)
 
@@ -56,6 +96,12 @@ jar gave median collision times of 0.328 ms for the 16 bodies and 0.524 ms for o
 steps took 1.114 and 1.311 ms respectively. The compound had 255 geometry pairs, 139 staged manifolds
 and no truncation. Neither fill had overflow or held steps.
 This was a shared machine without an exclusive timing reservation.
+
+For the [sweets example](../examples/sweets-scene.ts), the two pours recorded at `00a459ad` were
+replayed against `aee7da8b` on Dawn Metal. Each replay used its original jar mode and the filmed
+tilt schedule, four 1/240 s steps per frame up to 120°. Across 360 frames per mode and 255 sweets,
+all 183,600 positions and quaternions matched their earlier build exactly. The two jar modes need
+not produce the same trajectory as each other.
 
 ## 2026-12-30 — One 16-part jar for 255 sweets (STE-4441)
 

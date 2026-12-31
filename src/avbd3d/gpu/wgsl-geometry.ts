@@ -737,6 +737,14 @@ fn previousChildManifold(a: u32, b: u32, mask: u32, children: u32, n: vec3f, mes
 }
 
 ` : ''}${CONTACT_PROJECTION_WGSL}
+// Mesh and heightfield normals arrive already rounded in staging. Fix which product
+// is added last so compiling the compound variant cannot change the second tangent.
+fn triangleFrame(n: vec3f) -> mat3x3f {
+  let t1 = ${contactBasis('n')}[1];
+  let t2 = fma(n.yzx, t1.zxy, -n.zxy * t1.yzx);
+  return mat3x3f(n, t1, t2);
+}
+
 fn stagedAnchor(point: vec3u, p: vec3f, q: vec4f, space: u32) -> vec3f {
   let x = bitcast<vec3f>(point);
   if (space == 1u) { return x; }
@@ -790,12 +798,14 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let pB = bodies[b].pos.xyz;
   let qB = bodies[b].rot;
   ${compounds ? `var basis = ${contactBasis('n')};
-  if (childPair && reuse < 0) {
+  if (!childPair) {
+    basis = triangleFrame(n);
+  } else if (reuse < 0) {
     // The native narrowphase starts from sat.n, opposite the stored normal. Use the same
     // orientation for the cross product. Reversing n also reverses t1 and leaves t2 unchanged.
     let frame = ${contactBasis('-n')};
     basis = mat3x3f(n, -frame[1], frame[2]);
-  }` : `let basis = ${contactBasis('n')};`}
+  }` : `let basis = triangleFrame(n);`}
   var prevFirst = 0u;
   var prevCount = 0u;
   ${compounds ? /* wgsl */ `var pm = -1;

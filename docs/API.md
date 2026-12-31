@@ -6038,6 +6038,9 @@ flowchart LR
   `emitStaged` matches the exact clip first, then applies the configured nearest-point fallback. Folded mesh
   triangles still need a distance check. `readContactList` removes the extra clip bits. Record sizes stay the same.
   Fresh child pairs form the tangent frame from the same normal orientation as the native narrowphase.
+  Both [triangle writers](../src/avbd3d/gpu/wgsl-geometry.ts) use `triangleFrame` for mesh and heightfield
+  contacts. The second tangent uses an explicitly ordered cross product of the staged normal and first
+  tangent (2026-12-31, STE-4444). The body-pair frame is unchanged.
   As of 2026-12-31, `emitStaged` projects the displacement inside the fresh or reused branch.
   The native `narrowphase`, `copyContacts` and `emitStaged` all use the same
   [projection](../src/avbd3d/gpu/layout.ts) in x, y, z order (STE-4444). The normal component before
@@ -6170,7 +6173,7 @@ flowchart LR
   Opt[hullVertexContacts, default on] --> CM[contacts modules: hullVertexContactsWGSL, as before]
   Opt --> GC{geometryContacts with compounds and hull parts?}
   GC -->|yes| R1[hullVertexContactsWGSL on its hullFaceContact: vertex contacts at index 128 + v]
-  R1 --> R2[compoundHullVertexKeysWGSL: repackHullFeature keys them exactly, bit 27]
+  R1 --> R2[compoundHullVertexKeysWGSL: exact vertex index, bit 27 set and bit 28 clear]
   GC -->|no, or the option false| Same[the module of before, byte for byte]
 ```
 
@@ -6178,9 +6181,11 @@ flowchart LR
   shape's vertices behind the reference face, as a native hull's does (Hull vertex contacts above). Spheres, meshes
   and heightfields are unchanged, as for native hulls.
 - **Keys.** The narrowphase keys a vertex contact `HULL_VERTEX_INDEX` (128) + the vertex. `repackHullFeature` keeps it
-  exactly under `COMPOUND_HULL_VERTEX_BIT` (bit 27, clear in every other compound key): kind (0 or 1) at bit 17,
-  reference face 11-16, incident face 5-10, vertex 0-4 (a hull has at most 32 vertices). Without the variant,
-  index 128 + v would have been hashed and flagged folded, so it could only warm-start by nearest matching.
+  exactly under `COMPOUND_HULL_VERTEX_BIT` (bit 27), with kind (0 or 1) at bit 17, reference face 11–16,
+  incident face 5–10 and vertex 0–4 (a hull has at most 32 vertices). As of 2026-12-31 (STE-4444),
+  readers of the raw contact buffer must also check that bit 28 is clear. With both bits set the point is
+  a clip in the range 32–63. [The solver](../src/avbd3d/gpu/solver.ts) still returns bit 27 only for
+  vertex contacts in `readContactList`.
 - **Text.** `CollisionStage3D.geometryCode` applies the rewrite wherever it compiles geometryContacts with compounds
   and hull parts. Every other geometryContacts variant, every emitStaged variant and, with `hullVertexContacts:
   false`, the hull part variant too, are the text they were. Both rewrites throw if their anchor is not found exactly
