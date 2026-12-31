@@ -471,11 +471,10 @@ gpuTest('loading into a World without room names the entry that does not fit, an
   // A spec the World cannot hold is refused before the World is touched
   const world = await World.create({ device, dt: DT, maxBodies: 8, maxParticles: 25, maxTargets: 4 });
   try {
-    const hull = structuredClone(doc);
-    hull.bodies[4].shape = 'hull';
-    hull.bodies[4].hull = 0;
-    hull.hulls = [{ vertices: [], faces: [], edges: [], volume: 1, moments: [1, 1, 1], size: [1, 1, 1], radius: 1, center: [0, 0, 0], rotation: IDENTITY }];
-    assert.throws(() => loadSceneIntoWorld(world, hull), /loadSceneIntoWorld: bodies\[\d+\] is a (hull|capsule) in a spec with (capsules|hulls)/);
+    // (A hull among its capsules was the example until 2026-12-30, STE-4440: they load together now)
+    const sail = structuredClone(doc);
+    sail.bodies[4].sail = true;
+    assert.throws(() => loadSceneIntoWorld(world, sail), /loadSceneIntoWorld: bodies\[4\] is a sail/);
     assert.equal(world.bodies.length, 0);
   } finally {
     world.destroy();

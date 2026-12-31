@@ -145,6 +145,12 @@ export const ENTRIES: Entry[] = [
     limits: 'The time step follows the size: 1/1200 s for blocks of 1 cm, played ten times slower than life.',
   },
   {
+    id: 'sweets', libraryExample: true, title: 'A jar of sweets', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A glass jar of 255 jelly beans and cut-sugar gems, tipped out onto a tray at true size and speed. The beans are capsules, the gems and the glass are convex hulls. Slide to tip the jar, click a sweet to flick it.',
+    href: './sweets.html', source: 'examples/sweets.ts', thumbKind: 'capture',
+    limits: 'The jar is 16 hulls moved together. A few sweets roll over the rim of the tray.',
+  },
+  {
     id: 'joints-2d', title: 'Ropes, nets and motors in 2D', group: 'joints', kind: 'playable', engines: ['avbd'], requires: 'webgpu-or-cpu', dimension: '2D',
     description: 'Shake a Net, drive the Motor, or break a jointed block apart in Fracture. Drag any body to pull it.',
     href: '../2d.html?scene=Rope', source: 'src/avbd2d/ref/scenes.ts', thumbKind: 'capture',
@@ -361,7 +367,7 @@ export const ENTRIES: Entry[] = [
     links: [{ label: 'Try your GLB', href: './physics-lab.html?mode=mesh' }],
     description: 'Compare the simple colliders fitted by three-avbd/cook to rocks, cups, rings and other props.',
     href: './cooked-props.html', source: 'examples/cooked-props.ts', thumbKind: 'capture',
-    limits: 'Starts at 2,000 props. One convex collider each: a ring\'s hole and a cup\'s hollow are filled (a hull holds 1.2 and 3.6 times the mesh\'s volume), so nothing threads or nests. Capsules and hulls cannot share a World, so a capsule level applies to every model. Mass comes from the mesh but the body sits at the collider\'s centre.',
+    limits: 'Starts at 2,000 props. One convex collider each: a ring\'s hole and a cup\'s hollow are filled (a hull holds 1.2 and 3.6 times the mesh\'s volume), so nothing threads or nests. Mass comes from the mesh but the body sits at the collider\'s centre.',
   },
   {
     id: 'flag-field', libraryExample: true, title: 'Flag field', group: 'fabric', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',

@@ -42,7 +42,6 @@ export interface CharacterOptions {
   ignore?: readonly Body[];
   /**
    * Keep a fixed capsule in the World where it stands, so that bodies, cloth and particles meet it (default true).
-   * `false` in a World with hull bodies, which refuses capsules.
    */
   collider?: boolean;
 }

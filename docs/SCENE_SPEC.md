@@ -252,7 +252,7 @@ the departures in its D2-7 note (§10). An example document that uses every enti
   fractions and otherwise off by an ulp.
 - **Not described:** skeleton structure (a skeleton is targets with tracks), `ParticleSet.transform`,
   looping tracks, per-track clocks, and, in the World loader, SDF, materials, spawns, sail bodies,
-  hulls with capsules in one spec (hull bodies load since 2026-12-04, STE-3664), `ignoreCollision`, world-attached constraints, hard springs, soft joints, distance elements
+  `ignoreCollision`, world-attached constraints, hard springs, soft joints, distance elements
   on a target, rigid–rigid distance elements and particle–particle attachments.
 
 ## Version 4: World body and joint options (2026-12-04, STE-3733 slice 1)
@@ -368,9 +368,8 @@ does.
   points' frame. A hull body's entry has none (its pose is the principal frame), so a hull shared by a hull body
   and a compound part is written twice unless its centre and rotation are none. Parts that share a hull in the
   World share one entry, and the loaded parts share one hull again.
-- **Capsules and hulls never meet.** As bodies or as parts, a spec with both is refused by the World loader,
-  naming the later entry (`bodies[1] is a compound with capsule parts in a spec with hulls`), as `addCompound`
-  refuses them.
+- **Capsules and hulls** load together, as bodies or as parts, since 2026-12-30 (STE-4440). Until then the World loader
+  refused a spec with both.
 - **Loaders.** The CPU reference, `avbd-gpu-3d` and Rapier refuse compound bodies, naming them.
 - **Describing.** `world.describe()` writes the parts and pose a compound was given (`addCompound` records them).
   While the body is where it was added, the pose is the one given, so a load composes and places it as the

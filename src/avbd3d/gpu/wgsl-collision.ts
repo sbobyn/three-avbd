@@ -10,6 +10,7 @@
 
 import { BODY_LIFECYCLE_WGSL, BOX_DEPTH_WITNESS_FEATURE, C_GEOMETRY_PAIRS, C_STAGED, contactBasis, floorContactPenalty, PRELUDE_3D, REUSE_ANG_TOL, REUSE_LIN_TOL, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CAPSULE_WGSL } from './wgsl-capsule.ts';
+import { CAPSULE_AND_HULL_WGSL } from './wgsl-capsule-hull.ts';
 import { HULL_WGSL } from './wgsl-hull.ts';
 
 /**
@@ -837,7 +838,7 @@ fn reuseManifolds(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 ${hulls ? HULL_WGSL : 'fn isHull(i: u32) -> bool { return false; }'}
-${capsules ? CAPSULE_WGSL : ''}
+${capsules ? (hulls ? CAPSULE_AND_HULL_WGSL : CAPSULE_WGSL) : ''}
 @compute @workgroup_size(64)
 fn narrowphase(@builtin(global_invocation_id) gid: vec3u) {
   let p = gid.x;
@@ -1011,7 +1012,7 @@ export const makeParticleContactsWGSL = (hulls: boolean, sensors: boolean, witne
 
 /**
  * The contacts module of a solver with a capsule (STE-3340, ./wgsl-capsule.ts): capsule pairs with
- * capsules, spheres, particles and box-collided bodies, in every combination of the other variants
+ * capsules, spheres, particles, box-collided bodies and (with `hulls`, STE-4440) native hulls, in every combination of the other variants
  * (the hull narrowphase, the sensors' contact key, the box witness, particles). A solver compiles it
  * when its first capsule arrives; without one, its modules are those above, unchanged. `speculative` as
  * for makeParticleContactsWGSL (particles only).

@@ -648,21 +648,17 @@ test('World.addCompound: invalid input fails with the specific error, changing n
   assert.throws(() => world.addCompound({ parts: goodParts }), /World destroyed/);
 });
 
-test('World.addCompound: capsule and hull parts are refused together (hull parts are hulls on every device)', async () => {
-  const hullParts: CompoundPart[] = [hullPart(), { shape: 'capsule', radius: 0.1, halfLength: 0.4 }];
-  for (const [storage, refused] of [[9, true], [8, false]] as const) {
-    const f = fakeDevice(storage);
-    const world = await World.create({ device: f.device, maxBodies: 16 });
-    // (Hull parts collide as hulls where native hulls fall back to boxes too, 2026-12-04: refused with capsules on both)
-    assert.throws(() => world.addCompound({ parts: hullParts }), /capsule and hull parts cannot meet/);
-    // A live hull and a capsule part, and a live capsule and a hull part
+test('World.addCompound: capsule and hull parts together, and beside live hulls and capsules (STE-4440; refused until 2026-12-30)', async () => {
+  const capsulePart: CompoundPart = { shape: 'capsule', radius: 0.1, halfLength: 0.4 };
+  for (const storage of [9, 8]) {
+    const world = await World.create({ device: fakeDevice(storage).device, maxBodies: 16 });
+    const both = world.addCompound({ parts: [hullPart(), capsulePart] })!;
+    // Its mass is its parts'
+    const alone = [hullPart(), capsulePart].map((p) => world.addCompound({ parts: [p] })!.mass);
+    assert.ok(Math.abs(both.mass - alone[0] - alone[1]) < 1e-9 * both.mass, `${both.mass} against ${alone}`);
     world.addHull({ points: [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4] });
-    if (refused) assert.throws(() => world.addCompound({ parts: [{ shape: 'capsule', radius: 0.1, halfLength: 0.4 }] }), /capsule and hull parts cannot meet/);
-    else assert.equal(world.addCompound({ parts: [{ shape: 'capsule', radius: 0.1, halfLength: 0.4 }] })!.shape, 'compound');
+    world.addCapsule({ radius: 0.1, halfLength: 0.3 });
+    for (const parts of [[capsulePart], [hullPart()], [hullPart(), capsulePart]]) assert.equal(world.addCompound({ parts })!.shape, 'compound');
+    world.destroy();
   }
-  const f = fakeDevice(9);
-  const world = await World.create({ device: f.device, maxBodies: 16 });
-  world.addCapsule({ radius: 0.1, halfLength: 0.3 });
-  assert.throws(() => world.addCompound({ parts: [hullPart()] }), /capsule and hull parts cannot meet/);
-  assert.equal(world.addCompound({ parts: [{ shape: 'box', size: [1, 1, 1] }, { shape: 'capsule', radius: 0.1, halfLength: 0.3 }] })!.shape, 'compound');
 });

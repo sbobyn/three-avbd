@@ -232,31 +232,34 @@ test('the capsule contacts and raycast modules are compiled only once a capsule 
   }
 });
 
-test('capsules and native hulls refuse each other in either order, and removal lifts the refusal', async () => {
-  const world = await World.create({ device: fakeDevice(9).device, maxBodies: 16 });
-  assert.equal(world.solver.hulls, true);
+test('capsules and native hulls share a World in either order (STE-4440; refused until 2026-12-30), and the contacts module collides them', async () => {
   const points = [0, 0, 0, 0.4, 0, 0, 0, 0.4, 0, 0, 0, 0.4];
-  const hull = world.addHull({ points })!;
-  assert.throws(() => world.addCapsule({ radius: 0.1, halfLength: 0.2 }), /capsule-hull pairs are not collided/);
-  hull.remove();
-  const capsule = world.addCapsule({ radius: 0.1, halfLength: 0.2 })!;
-  assert.throws(() => world.addHull({ points }), /capsule-hull pairs are not collided/);
-  capsule.remove();
-  world.addHull({ points });
-  world.destroy();
+  for (const first of ['hull', 'capsule']) {
+    const f = fakeDevice(9);
+    const world = await World.create({ device: f.device, maxBodies: 16 });
+    assert.equal(world.solver.hulls, true);
+    assert.equal(world.capabilities.capsuleHullCollisions, true);
+    if (first === 'hull') world.addHull({ points });
+    assert.ok(world.addCapsule({ radius: 0.1, halfLength: 0.2 }));
+    if (first === 'capsule') assert.ok(world.addHull({ points }));
+    world.step();
+    assert.ok(f.modules.some((code) => code.includes('fn narrowphase(') && code.includes('hit = capsuleHull(segmentOf(C), polyOf(o));')), `${first} first`);
+    world.destroy();
+  }
   // The same for pool reservations (fixed storage)
   const fixed = await World.create({ device: fakeDevice(9).device, maxBodies: 16, storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } });
   const reserved = fixed.reserveBodies(2, convexHull(points)) as Any;
   assert.equal(typeof reserved, 'object');
-  assert.throws(() => fixed.addCapsule({ radius: 0.1, halfLength: 0.2 }), /capsule-hull pairs are not collided/);
+  assert.ok(fixed.addCapsule({ radius: 0.1, halfLength: 0.2 }));
   fixed.destroy();
   const pooled = await World.create({ device: fakeDevice(9).device, maxBodies: 16, storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } });
   pooled.addCapsule({ radius: 0.1, halfLength: 0.2 });
-  assert.throws(() => pooled.reserveBodies(2, convexHull(points)), /capsule-hull pairs are not collided/);
+  assert.equal(typeof pooled.reserveBodies(2, convexHull(points)), 'object');
   pooled.destroy();
   // Without native hulls (8 storage buffers) a hull collides as its bounding box, and capsules join it
   const boxed = await World.create({ device: fakeDevice(8).device, maxBodies: 16 });
   assert.equal(boxed.solver.hulls, false);
+  assert.equal(boxed.capabilities.capsuleHullCollisions, false);
   boxed.addHull({ points });
   boxed.addCapsule({ radius: 0.1, halfLength: 0.2 });
   boxed.step();

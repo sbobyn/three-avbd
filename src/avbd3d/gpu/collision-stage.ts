@@ -206,6 +206,8 @@ export class CollisionStage3D {
   private compoundShaders = false;
   /** Its compound variant collides hull parts as hulls (useCompoundHulls; sticky). */
   private compoundHullShaders = false;
+  /** A compound has had a capsule part (useCompoundCapsules; sticky): with hulls too, the compound variant collides the two. */
+  private compoundCapsuleShaders = false;
   /** The geometry layouts (geometryContacts; the two args kernels), made by useGeometry. */
   private geometryLayouts: { geometry: GPUBindGroupLayout; args: GPUBindGroupLayout } | null = null;
   /** Their groups, and emitStaged's per contact parity on the contacts layout; remade by bind. */
@@ -289,9 +291,10 @@ export class CollisionStage3D {
    * modules' rewrites (contactsCode); then, with heightfields, solid heightfields as asked (solidHeightfieldsWGSL), and
    * their columns with 'columns' (heightfieldColumnsWGSL, after CCD's rewrites, which it composes with).
    */
-  private geometryCode(...choices: Parameters<typeof makeGeometryContactsWGSL>): string {
-    const [, heightfields, , , compounds, , compoundHulls] = choices;
-    const code = makeGeometryContactsWGSL(...choices);
+  private geometryCode(...choices: [capsules: boolean, heightfields: boolean, boxes: boolean, hulls: boolean, compounds: boolean, compoundMeshes: boolean, compoundHulls: boolean]): string {
+    const [capsules, heightfields, , , compounds, , compoundHulls] = choices;
+    // (Capsules and hulls meet there once compounds, hulls and either kind of capsule are in it, STE-4440)
+    const code = makeGeometryContactsWGSL(...choices, compounds && compoundHulls && (capsules || this.compoundCapsuleShaders));
     const vertices = compoundHullVertexContactsWGSL(this.ccdShaders ? ccdCapsuleTouchingFirstWGSL(ccdGeometryWGSL(code), this.capsuleTouchingFirst) : code, (compounds ?? false) && (compoundHulls ?? false) && this.hullVertices);
     const solid = solidHeightfieldsWGSL(vertices, (heightfields ?? false) && this.solidHeightfields !== false);
     return heightfieldColumnsWGSL(solid, (heightfields ?? false) && this.solidHeightfields === 'columns');
@@ -651,6 +654,25 @@ export class CollisionStage3D {
       this.pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] }), compute: { module, entryPoint: 'geometryContacts' } });
     }
     this.compoundHullShaders = true;
+  }
+
+  /**
+   * A compound has a capsule part (STE-4440): with the hull part variant compiled and no capsule body yet, the compound
+   * variant is remade with capsules against hulls (before it is adopted, so a throw leaves the stage as it was); else
+   * recorded, and the next variant that needs it includes it. Never undone.
+   */
+  useCompoundCapsules(): void {
+    if (this.compoundCapsuleShaders) return;
+    this.compoundCapsuleShaders = true;
+    if (!this.compoundShaders || !this.compoundHullShaders || this.capsuleShaders || !this.geometryLayouts) return;
+    try {
+      const d = this.device;
+      const module = this.shader(this.geometryCode(false, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(), true));
+      this.pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] }), compute: { module, entryPoint: 'geometryContacts' } });
+    } catch (error) {
+      this.compoundCapsuleShaders = false;
+      throw error;
+    }
   }
 
   /** Whether geometryContacts' compound variant collides hull parts as hulls. */

@@ -27,19 +27,18 @@ export interface WorldCapabilities extends DeviceCapabilities {
   readonly sdfFields: boolean;
   /**
    * Capsules (World.addCapsule): fixed, kinematic and dynamic, collided against boxes, spheres,
-   * particles and capsules, and hit by raycasts. The standard backend with built-in shaders only; SDF
+   * particles, capsules and hulls, and hit by raycasts. The standard backend with built-in shaders only; SDF
    * collisions refuse them.
    */
   readonly capsules: boolean;
   /**
-   * Capsule-hull pairs are never collided: a World refuses capsules while native hulls are live or
-   * reserved, and native hulls while capsules are live (where hulls fall back to boxes, they collide
-   * with capsules as boxes).
+   * Capsules collide with native hulls as hulls (STE-4440, 2026-12-30; until then a World refused the two together).
+   * False where hulls fall back to boxes: capsules meet those as boxes.
    */
-  readonly capsuleHullCollisions: false;
+  readonly capsuleHullCollisions: boolean;
   /**
    * Compound bodies (World.addCompound, STE-3343 WC-10): box, sphere, capsule and hull parts (hull parts as hulls on
-   * every device, never meeting capsules), collided against floors, boxes, spheres, capsules, particles, other
+   * every device), collided against floors, boxes, spheres, capsules, particles, other
    * compounds, static meshes and heightfields and hit by raycasts. The standard backend with built-in shaders on
    * adaptive storage; native hulls are refused alongside them until a later WC-10 slice, and sensors as for meshes.
    */
@@ -85,7 +84,7 @@ export function worldCapabilities(device: DeviceCapabilities, backend: WorldCapa
     bodyPooling: fixedStorage && backend === 'standard' && !customShaders, nativeSleeping: sleeping && backend === 'standard' && !customShaders && !fixedStorage, lifecycleAbi: 1,
     hullCollisions: backend === 'sdf' ? 'explicit-sdf-field' : backend === 'custom' ? 'unknown' : hulls ? 'native' : 'box-fallback',
     boxes: backend !== 'custom', spheres: backend !== 'custom', sdfFields: backend === 'sdf',
-    capsules: backend === 'standard' && !customShaders, capsuleHullCollisions: false,
+    capsules: backend === 'standard' && !customShaders, capsuleHullCollisions: hulls && backend === 'standard' && !customShaders,
     compounds: backend === 'standard' && !customShaders && !fixedStorage,
     staticMeshes: backend === 'standard' && !customShaders && !fixedStorage,
     heightfields: backend === 'standard' && !customShaders && !fixedStorage, sensors: backend === 'standard' && !customShaders && nativeSensors,

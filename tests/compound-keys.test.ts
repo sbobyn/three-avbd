@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  boxFamilyKeys, COMPOUND_CHILD_A_SHIFT, COMPOUND_CHILD_B_SHIFT, COMPOUND_CHILD_MASK, COMPOUND_FEATURE_MASK, COMPOUND_MESH_CHILD_MASK,
+  boxFamilyKeys, CAPSULE_HULL_POINT, capsuleHullKeys, COMPOUND_CHILD_A_SHIFT, COMPOUND_CHILD_B_SHIFT, COMPOUND_CHILD_MASK, COMPOUND_FEATURE_MASK, COMPOUND_MESH_CHILD_MASK,
   COMPOUND_HULL_VERTEX_BIT, COMPOUND_MESH_FOLDED_BIT, COMPOUND_MESH_TRIANGLE_BITS, compoundHullKey, compoundHullVertexKeysWGSL, HULL_VERTEX_INDEX, hullVertexKeys, compoundKey, compoundMeshKey, foldTriangle, HULL_EXACT_CLIP,
   HULL_MAX_EDGES, HULL_MAX_FACES, hullFamilyKeys, repackFeature, repackHullFeature,
 } from '../src/avbd3d/gpu/compound-keys.ts';
@@ -49,6 +49,17 @@ test('keys are unique per child pair, carry both children, and keep the stick an
     }
   }
   assert.equal(seen.size, 256 * raw.length * 2);
+});
+
+test('a capsule against a hull (STE-4440): keys distinct among themselves and from every other hull feature, within their bits', () => {
+  const raw = capsuleHullKeys();
+  // Two ends for each of 60 faces and 90 edges, and the one point
+  assert.equal(raw.length, 2 * HULL_MAX_FACES + 2 * HULL_MAX_EDGES + 1);
+  assert.equal(new Set(raw).size, raw.length);
+  assert.ok(raw.every((k) => (k & 0x1ff) <= CAPSULE_HULL_POINT));
+  const packed = raw.map(repackHullFeature), others = new Set(hullFamilyKeys().filter((k) => k !== SPHERE_FEATURE && !raw.includes(k)).map(repackHullFeature));
+  assert.equal(new Set(packed).size, raw.length, 'repacked one-to-one');
+  for (const p of packed) assert.ok((p & ~COMPOUND_FEATURE_MASK) === 0 && !others.has(p), `feature ${p.toString(16)}`);
 });
 
 test('mesh keys: the raw key with the child, below 2^17 triangles; folded and flagged above; distinct per child; within their bits', () => {
