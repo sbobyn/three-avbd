@@ -16,7 +16,7 @@ import { ccdBroadphaseWGSL, ccdCapsuleTouchingFirstWGSL, ccdContactsWGSL, ccdEmi
 import { ccdDynamicBroadphaseWGSL, ccdDynamicContactsWGSL } from './wgsl-ccd-dynamic.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
-import { geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
+import { GEOMETRY_SLOTS, geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
 import { compoundHullVertexContactsWGSL, hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
 import { releaseSlidingAnchorsEmitStagedWGSL, releaseSlidingAnchorsWGSL } from './wgsl-release-sliding-anchors.ts';
 import { stickByForceContactsWGSL, stickByForceEmitStagedWGSL } from './wgsl-stick-by-force.ts';
@@ -204,9 +204,11 @@ export class CollisionStage3D {
   private geometryMeshes = false;
   /** geometryContacts walks compound children and emitStaged matches their manifolds (useCompounds; sticky). */
   private compoundShaders = false;
-  /** Its compound variant collides hull parts as hulls (useCompoundHulls; sticky). */
+  /** A compound has more children than staging slots. Its non-CCD kernel can test survivors in parallel. */
+  private wideCompounds = false;
+  /** Its compound variant collides hull parts as hulls (useCompoundParts; sticky). */
   private compoundHullShaders = false;
-  /** A compound has had a capsule part (useCompoundCapsules; sticky): with hulls too, the compound variant collides the two. */
+  /** A compound has had a capsule part (useCompoundParts; sticky): with hulls too, the compound variant collides the two. */
   private compoundCapsuleShaders = false;
   /** The geometry layouts (geometryContacts; the two args kernels), made by useGeometry. */
   private geometryLayouts: { geometry: GPUBindGroupLayout; args: GPUBindGroupLayout } | null = null;
@@ -294,7 +296,7 @@ export class CollisionStage3D {
   private geometryCode(...choices: [capsules: boolean, heightfields: boolean, boxes: boolean, hulls: boolean, compounds: boolean, compoundMeshes: boolean, compoundHulls: boolean]): string {
     const [capsules, heightfields, , , compounds, , compoundHulls] = choices;
     // (Capsules and hulls meet there once compounds, hulls and either kind of capsule are in it, STE-4440)
-    const code = makeGeometryContactsWGSL(...choices, compounds && compoundHulls && (capsules || this.compoundCapsuleShaders));
+    const code = makeGeometryContactsWGSL(...choices, compounds && compoundHulls && (capsules || this.compoundCapsuleShaders), this.wideCompounds && !this.ccdShaders);
     const vertices = compoundHullVertexContactsWGSL(this.ccdShaders ? ccdCapsuleTouchingFirstWGSL(ccdGeometryWGSL(code), this.capsuleTouchingFirst) : code, (compounds ?? false) && (compoundHulls ?? false) && this.hullVertices);
     const solid = solidHeightfieldsWGSL(vertices, (heightfields ?? false) && this.solidHeightfields !== false);
     return heightfieldColumnsWGSL(solid, (heightfields ?? false) && this.solidHeightfields === 'columns');
@@ -641,38 +643,32 @@ export class CollisionStage3D {
   }
 
   /**
-   * Hull parts collide as hulls (2026-12-04, ./wgsl-compound.ts): geometryContacts' compound variant with the hull
-   * narrowphase, reading hull records from the geometry buffer it binds already (the layout is unchanged, so the bind
-   * groups stand). Recompiled now if the compound variant is (made before it is adopted, so a throw leaves the stage as
-   * it was); else recorded for useGeometry or useCompounds to include. Never undone.
+   * Record the new compound's requirements together. Adding a many-part body with hulls and
+   * capsules to a running world must build only the final geometry pipeline. No layout or
+   * dispatch change. CCD keeps the original serial loop, which inflates each piece separately.
    */
-  useCompoundHulls(): void {
-    if (this.compoundHullShaders) return;
-    if (this.compoundShaders && this.geometryLayouts) {
-      const d = this.device;
-      const module = this.shader(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(), true));
-      this.pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] }), compute: { module, entryPoint: 'geometryContacts' } });
+  useCompoundParts(hulls: boolean, capsules = false, count = 0): void {
+    const d = this.device;
+    const width = WORKGROUP_SIZE * GEOMETRY_SLOTS;
+    const addWide = count > GEOMETRY_SLOTS && !this.wideCompounds && !this.ccdShaders
+      && d.limits.maxComputeWorkgroupSizeX >= width && d.limits.maxComputeInvocationsPerWorkgroup >= width;
+    const addHulls = hulls && !this.compoundHullShaders;
+    const addCapsules = capsules && !this.compoundCapsuleShaders;
+    if (!addWide && !addHulls && !addCapsules) return;
+    this.wideCompounds ||= addWide;
+    this.compoundCapsuleShaders ||= addCapsules;
+    const rebuild = addWide || addHulls || (this.compoundHullShaders && addCapsules && !this.capsuleShaders);
+    if (rebuild && this.compoundShaders && this.geometryLayouts) {
+      try {
+        const module = this.shader(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(), this.compoundHullShaders || addHulls));
+        this.pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] }), compute: { module, entryPoint: 'geometryContacts' } });
+      } catch (error) {
+        if (addWide) this.wideCompounds = false;
+        if (addCapsules) this.compoundCapsuleShaders = false;
+        throw error;
+      }
     }
-    this.compoundHullShaders = true;
-  }
-
-  /**
-   * A compound has a capsule part (STE-4440): with the hull part variant compiled and no capsule body yet, the compound
-   * variant is remade with capsules against hulls (before it is adopted, so a throw leaves the stage as it was); else
-   * recorded, and the next variant that needs it includes it. Never undone.
-   */
-  useCompoundCapsules(): void {
-    if (this.compoundCapsuleShaders) return;
-    this.compoundCapsuleShaders = true;
-    if (!this.compoundShaders || !this.compoundHullShaders || this.capsuleShaders || !this.geometryLayouts) return;
-    try {
-      const d = this.device;
-      const module = this.shader(this.geometryCode(false, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(), true));
-      this.pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] }), compute: { module, entryPoint: 'geometryContacts' } });
-    } catch (error) {
-      this.compoundCapsuleShaders = false;
-      throw error;
-    }
+    this.compoundHullShaders ||= addHulls;
   }
 
   /** Whether geometryContacts' compound variant collides hull parts as hulls. */

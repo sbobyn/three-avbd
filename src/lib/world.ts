@@ -2956,7 +2956,7 @@ export class World {
     const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction, ...(c.hull ? { hull: c.hull } : {}) })));
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
-    this.solver.prepareCompounds(hasHull || nativeHulls, hasCapsule);
+    this.solver.prepareCompounds(hasHull || nativeHulls, hasCapsule, compound.children.length);
     // What it was given, for describe (STE-3733): parts resolved, the pose as given, and the body's pose as added
     const given = compoundGiven(options.parts, compound, { density: options.density, friction: options.friction }, options.position, options.rotation);
     const body = this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments, given });
