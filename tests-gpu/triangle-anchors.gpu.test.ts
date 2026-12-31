@@ -1,6 +1,7 @@
 // A surface and its box have exactly the same relative pose here and 4 km away (STE-4444).
 // A 0.31 m child offset and the contact points themselves do not round-trip via a world-space f32.
 import assert from 'node:assert/strict';
+import { transform, vec3 } from '../src/avbd3d/ref/math.ts';
 import { type CompoundPart, type Quat, type Vec3, World } from '../src/lib/index.ts';
 import { axisAngle } from '../tests/helpers/compounds.ts';
 import { gridMesh } from '../tests/helpers/meshes.ts';
@@ -21,6 +22,17 @@ gpuTest('local triangle anchors survive a common translation for a box on a heig
     }
     w.step();
     const contacts = await w.solver.readContactList();
+    // Check the geometry independently of translation invariance. Both planes are horizontal.
+    // The bottom of each box is 6.25 mm below its plane, directly below the mesh anchor.
+    const bodies = w.bodies;
+    for (const p of contacts) {
+      const a = bodies[p.a], b = bodies[p.b];
+      const x = transform(vec3(), a.position, a.rotation, p.rA);
+      const y = transform(vec3(), b.position, b.rotation, p.rB);
+      const [surface, box] = a.fixed ? [x, y] : [y, x];
+      assert.ok(Math.abs(surface[1]) < 1e-6 && Math.abs(box[1] + 0.00625) < 1e-6, 'surface and box heights');
+      assert.ok(Math.hypot(x[0] - y[0], x[2] - y[2]) < 1e-6, 'no spurious tangential offset');
+    }
     for (const a of [1, 3]) {
       const points = (id: number) => contacts.filter(c => c.a === id).sort((p, q) => p.feature - q.feature);
       const near = points(a), far = points(a + 4);

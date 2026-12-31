@@ -10,6 +10,31 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2026-12-31 — The same contact in a native hull and a compound (STE-4444, STE-4441)
+
+On the M4 Max (Dawn Metal), `eb97b219` passed the existing tests but the two hulls on the box floor
+still took paths up to 1.95 mm apart with default warm starts. The first difference in the
+[one-part test](../tests-gpu/compound-hulls.gpu.test.ts) was 28 nm in the tangential component of
+the initial error, on a reused contact at step 26 (zero based). Local points and normals still
+matched. At step 101 the two paths reused contacts of different ages. Moving only the displacement
+calculation inside the branch did not fix this. Projecting it there too, as the native contact code does,
+removed the observed difference. The trace does not identify which compiler operations rounded
+differently.
+
+With that change (`00a459ad`), all six paths matched at every sampled position for three seconds, on
+the floor, mesh and heightfield with default warm starts and with both policies off. Both spinning cone
+tests matched the native contact set through the last step. The default case reported a turn difference
+of 0.000300 rad. The three pile counts were 1, 0 and 1, with no escape, overflow or held step. The
+[255-sweet pour](../tests-gpu/sweets.gpu.test.ts) put 249 on the tray and none underneath it, then
+refilled the jar. These results describe the specified starts. See the 21-start samples below for how
+much the pile varies.
+
+The [wide-compound test](../tests-gpu/compound-wide.gpu.test.ts) compares 77 geometry pairs on the
+serial and parallel paths. A capsule near a 256 m hull's corner exposed an over-aggressive box rejection
+(12 contact points instead of 13 in the reproducer). The mask now accounts for the hull's face tolerance.
+The test also includes almost parallel edges at a 2,049 m offset. Both paths form edge directions in
+local space before rotating them, avoiding subtraction of vertices rounded at world scale.
+
 ## 2026-12-30 — One 16-part jar for 255 sweets (STE-4441)
 
 On `9a2a74f3`, M4 Max, Dawn Metal, isolated GPU timing with [`scripts/compound-jar.ts`](../scripts/compound-jar.ts).

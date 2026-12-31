@@ -196,7 +196,9 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
       // Both points are known in local coordinates. A round trip via world space would lose the
       // low bits of the lever arm, especially on a small, tumbling body far from the origin.
       let onShape = ${child ? 'partPosition + qrotate(partRotation, q)' : 'q'};
-      let onMesh = centre + qrotate(toMesh, q - nl * dot(q - S.w[j], nl));
+      // Use the shape rotation used by the solver, then change frames at the mesh origin.
+      // Composing the rotations first rounds the lever arm differently on a tumbling body.
+      let onMesh = qrotate(qconj(qm), offset + qrotate(qo, q - nl * dot(q - S.w[j], nl)));
       staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), ${child ? 'compoundMeshKey(S.key[j], C.child)' : 'S.key[j]'});
       staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), 1u);
     }

@@ -6041,7 +6041,9 @@ flowchart LR
 - **Triangle anchors** (STE-4444, 2026-12-30, `wgsl-geometry-poly.ts`, `wgsl-geometry.ts`). Boxes and hulls
   stage both points directly in their respective body frames, with 1 in point B's spare w component. The child
   variant subtracts the mesh origin from the parent position before adding the rotated part offset. It
-  returns the part's point in the parent's frame. `emitStaged` accepts these lever arms directly. A zero
+  returns the part's point in the parent's frame. As of 2026-12-31, the triangle point is rotated by
+  the shape's own rotation before the offset is added and the mesh rotation inverted. This agrees with
+  how the solver rotates the lever arm. `emitStaged` accepts these lever arms directly. A zero
   still selects the world-space conversion for all other producers. No extra bindings or storage.
 - **Variants.** `useCompoundParts` records hulls, capsules and the child count together before compiling.
   The compound raycast variant includes the hull branch for every compound World (one comparison a part).

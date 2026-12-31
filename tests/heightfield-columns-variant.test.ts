@@ -114,15 +114,15 @@ test('the heightfield columns modules, pinned', () => {
       // '5169b131bb83853cf8fd8a0c687b88c7a35cd76b628f1fae9ab444c50a2c06ad' and 'ce61f9587abfd152d053189adb601e7f59d4287a8a5740188ef2d7528f58e964')
       // The box and hull ones retaken 2026-12-30: a mesh face the centre is beside does not push (STE-4416); were, in
       // order: cebd5760, a04d95c1, ff45b32a, 66d70a6d, b727bf1c, 48ae8ec6
-      // STE-4444, 2026-12-30. Box and hull anchors, including compound clips.
+      // STE-4444, 2026-12-31. Body-local anchors with the shape rotation applied before the mesh rotation.
       // Previous at 7923f257 in test order: 93e009ff, ab800d10, cd0b637c, 6ebdd792, f8fde428, 8f52b13d.
       [[true, true], false, 'a51ad8f8ac8bc2c67a5dd74df9fb6a2fbca1bffb3a63971c287566cc22233408'],
-      [[false, true, true, false], false, 'd1ce98ccbb631aeeeaf8d53e5e8ff9d3218991ea31522d9381c258f85ae49b1f'],
-      [[false, true, true, false], true, '55b2efbb92ec6110cfe7b6c9e7f3b6711f5883bce944440a14fe5a468fabbd9e'],
-      [[true, true, true, true], false, '21716cad373718234d8bc6e635abe6b1bd92cde85bbdfa226e14cddbd9d4c5a2'],
-      [[false, true, false, false, true, true, false], false, '805f2529d03895b5177d1e47fa304eff03653279cb51167cf9c29b103ee8ea1f'],
-      [[true, true, true, true, true, true, true], false, 'd4c5084b7d7305e61735c1dece1016d400f377a6a399b5e46aa18f16f03dc59b'],
-      [[true, true, true, true, true, true, true], true, '3e203dc7c4ad93f357f3b60f8d889b04d5c57ec1a523381efa0384f23eae1396'],
+      [[false, true, true, false], false, '53d744b2ad7cb9a782b40a463624b39c113e27b3246f7b8757561b46a8a3f13e'],
+      [[false, true, true, false], true, '3a57ed70769ee7e60b6bf4df27253f8bfb9945e43fa2b16cc3b24b17831f608a'],
+      [[true, true, true, true], false, '03e713a8f25942e6345094f17cdfdc43523bb0b0c7d9ff0695463f780cc02c05'],
+      [[false, true, false, false, true, true, false], false, '02a38469d9f310932d99f166ecad71f59efa5ddcd3624a76b1ff90a634b0d9cb'],
+      [[true, true, true, true, true, true, true], false, '786fa73f8aef6a33c7a2f9d1880a2ddcba7c414ff023b1843783b08e8352f111'],
+      [[true, true, true, true, true, true, true], true, '908ef2ee321b19d11947e81e334a0e7aaa0d57814c36c593e428714961a0f5d0'],
   ];
   for (const [choices, ccd, pin] of PINS) {
     const base = makeGeometryContactsWGSL(...choices);
