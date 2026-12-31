@@ -106,7 +106,8 @@ async function main() {
     eye.lerp(want, ease);
     aim.lerp(at.clone().addScaledVector(forward, 3.2).setY(1.25), Math.min(1, ease * 1.6));
     camera.position.copy(eye);
-    camera.fov = 50 + Math.min(14, speed * 0.45);
+    // Eased as well: a wall takes a quarter of the speed at once
+    camera.fov += (50 + Math.min(14, speed * 0.45) - camera.fov) * ease;
     camera.lookAt(aim);
     camera.updateProjectionMatrix();
     look.focus(at);
