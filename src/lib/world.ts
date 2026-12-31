@@ -253,7 +253,7 @@ export interface WorldOptions {
    */
   sharedFrictionPenalty?: boolean;
   /**
-   * Help resting bodies grip immediately under load. A sticking contact well inside its friction cone starts
+   * Help resting bodies grip immediately under load. A slow, sticking contact well inside its friction cone starts
    * the next step with tangential penalties of at least a quarter of the normal mass floor. Also enables
    * releaseSlidingAnchors so a slide can stop without springing back. Built-in GPU contacts and staged geometry
    * only (GpuSolverOptions.staticFrictionFloor). Default false.

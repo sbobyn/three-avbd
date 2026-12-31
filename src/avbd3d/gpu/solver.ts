@@ -1051,7 +1051,8 @@ export interface GpuSolverOptions {
   sharedFrictionPenalty?: boolean;
   /**
    * Opt-in, default false (STE-4407). At warm start, floor both tangents at ¼ of the normal mass floor on
-   * sticking rows that carried compression and less than 99% of the friction limit. Implies releaseSlidingAnchors.
+   * sticking rows that carried compression and less than 99% of the friction limit, if the pair's relative
+   * speed bound is below REST_SPEED. Implies releaseSlidingAnchors.
    * Uses the same built-in contacts and staged geometry paths, excluding SDF and vertex-triangle contacts.
    * No extra floor with massPenalty off. Incompatible with custom contacts.
    */
