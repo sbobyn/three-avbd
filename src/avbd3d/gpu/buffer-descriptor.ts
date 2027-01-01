@@ -52,7 +52,7 @@ export interface BufferCapacities3D {
    * particles a record; STE-3653 D3-3), else absent (2).
    */
   readonly jointArity?: number;
-  /** Words of the counter block: two more than COUNTER_WORDS with particleCcd's counts (STE-3728), else absent. */
+  /** Counter block length. particleCcd adds two counts. ccdDynamic reserves those slots and one grid reach mask. */
   readonly counterWords?: number;
   /** Adjacency entries a manifold may make: 4 with mesh contact (a vertex and three triangle corners; STE-3691), else absent (2). */
   readonly manifoldArity?: number;

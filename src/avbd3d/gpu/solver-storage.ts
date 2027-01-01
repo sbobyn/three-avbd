@@ -84,7 +84,7 @@ export class SolverStorage3D {
   manifoldArity = 2;
   /** Mesh contact candidates the pairs buffer holds past its pairs (GpuSolver3D.setMeshContact), else 0. */
   meshCandidates = 0;
-  /** Counter words: COUNTER_WORDS, or two more with particleCcd (BufferCapacities3D.counterWords). */
+  /** Includes optional particle CCD counts and dynamic CCD reach (BufferCapacities3D.counterWords). */
   readonly counterWords: number;
   targetLinkBuffer: GPUBuffer | null = null;
 

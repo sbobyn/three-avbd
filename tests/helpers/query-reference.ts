@@ -204,8 +204,8 @@ function edgeDirections(b: RefBody): Vec3[] {
   return out;
 }
 
-/** Separating axis test of two convex polytopes (face normals, then all edge pairs). */
-function polytopesOverlap(a: RefBody, b: RefBody): boolean {
+/** Face normals, then every nonparallel pair of triangle edges, including face diagonals. */
+function polytopeAxes(a: RefBody, b: RefBody): Vec3[] {
   const axes: Vec3[] = [...a.normals, ...b.normals];
   const ea = edgeDirections(a);
   const eb = edgeDirections(b);
@@ -213,7 +213,31 @@ function polytopesOverlap(a: RefBody, b: RefBody): boolean {
     const c = cross(x, y);
     if (len(c) > 1e-9 * len(x) * len(y)) axes.push(unit(c));
   }
-  for (const axis of axes) {
+  return axes;
+}
+
+/** First contact of two translating polytopes over one step. Project every
+ * vertex on every axis, independent of the GPU support and Gauss-map tests. */
+export function refPolySweep(a: RefBody, b: RefBody, travel: Vec3): number | null {
+  let enter = 0, exit = 1;
+  for (const axis of polytopeAxes(a, b)) {
+    const [a0, a1] = projection(a.vertices, axis);
+    const [b0, b1] = projection(b.vertices, axis);
+    const v = dot(axis, travel);
+    if (v === 0) {
+      if (a1 < b0 || b1 < a0) return null;
+      continue;
+    }
+    const lo = (b0 - a1) / v, hi = (b1 - a0) / v;
+    enter = Math.max(enter, Math.min(lo, hi));
+    exit = Math.min(exit, Math.max(lo, hi));
+    if (enter > exit) return null;
+  }
+  return enter;
+}
+
+function polytopesOverlap(a: RefBody, b: RefBody): boolean {
+  for (const axis of polytopeAxes(a, b)) {
     const [a0, a1] = projection(a.vertices, axis);
     const [b0, b1] = projection(b.vertices, axis);
     if (a1 < b0 || b1 < a0) return false;
