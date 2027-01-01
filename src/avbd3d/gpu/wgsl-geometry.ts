@@ -20,6 +20,8 @@
 // Layouts (storage buffers): geometry 5 (bodies, pairs, geometry, staging, counters), args 2 (counters, the
 // geometry args), emit = the contacts layout (8, 9 with native hulls). None is added to an existing layout.
 //
+// A compound tread uses at most three of eight point slots. Its last unused word
+// holds the friction penalty computed with the child's pose (unavailable in emitStaged).
 // Staged manifold, STAGED_VEC4S vec4 (u32, floats bitcast): a, b (a > b), count, flags (bit 0: speculative);
 // normal B to A xyz, friction; then per point: point on A xyz, key; point on B xyz, signed separation.
 // STAGED_LOCAL (bit 4) marks body-local points with a separation measured in the shape's frame (a box or
@@ -39,7 +41,7 @@ import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
 import { C_GEOMETRY_PAIRS, C_STAGED, CONTACT_PROJECTION_WGSL, contactBasis, floorContactPenalty, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL, polyContactsText, STAGED_LOCAL } from './wgsl-geometry-poly.ts';
-import { ROLLING_PENALTY_WGSL } from './wgsl-hull.ts';
+import { ROLLING_PENALTY_WGSL, TREAD_EDGE_WGSL } from './wgsl-tread.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
 import { compoundBranch, makeCompoundWGSL, STAGED_COMPOUND, STAGED_COMPOUND_A, STAGED_COMPOUND_MESH } from './wgsl-compound.ts';
 import { COMPOUND_CHILD_MASK, COMPOUND_MESH_CHILD_MASK, COMPOUND_MESH_FOLDED_BIT } from './compound-keys.ts';
@@ -547,7 +549,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls || (mesh && partHulls), GEOMETRY_SLOTS, heightfields, rolling && hulls) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true, partHulls) : null, heightfields, partHulls, partHulls && capsuleHulls, wide) : ''}@compute @workgroup_size(${WORKGROUP_SIZE * (wide ? GEOMETRY_SLOTS : 1)})
+${rolling && (hulls || partHulls) ? TREAD_EDGE_WGSL : ''}${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls || (mesh && partHulls), GEOMETRY_SLOTS, heightfields, rolling && (hulls || (mesh && partHulls))) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true, partHulls, rolling && partHulls) : null, heightfields, partHulls, partHulls && capsuleHulls, wide, rolling) : ''}@compute @workgroup_size(${WORKGROUP_SIZE * (wide ? GEOMETRY_SLOTS : 1)})
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x${wide ? ' / GEOMETRY_SLOTS' : ''};
@@ -747,7 +749,12 @@ fn triangleFrame(n: vec3f) -> mat3x3f {
   return mat3x3f(n, t1, t2);
 }
 
-const STAGED_LOCAL = ${STAGED_LOCAL}u;
+const STAGED_LOCAL = ${STAGED_LOCAL}u;${rolling && compounds ? `
+// Compound hull kind 3 with the tread marker. The low nine bits and both
+// child indices vary. Spheres and capsules can also carry the rolling bit.
+fn isChildTread(key: u32) -> bool {
+  return (key & (SDF_ROLLING_BIT | 0x3fe00u)) == (SDF_ROLLING_BIT | 0x31000u);
+}` : ''}
 fn stagedAnchor(point: vec3u, p: vec3f, q: vec4f, local: bool) -> vec3f {
   let x = bitcast<vec3f>(point);
   if (local) { return x; }
@@ -772,8 +779,11 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   var childPm = -1;
   if (childPair) { childPm = previousChildManifold(a, b, COMPOUND_CHILD_MASK, staging[at + 2u].w & COMPOUND_CHILD_MASK, geo.xyz, false); }
   var reuse = -1;
-  var generated = params.step << 4u;
-  if (childPm >= 0 && (params.flags & FLAG_REUSE_CONTACTS) != 0u && (head.w & 1u) == 0u
+  var generated = params.step << 4u;${rolling ? `
+  // Even a small spin replaces the material points on the tread.
+  let childTread = childPair && isChildTread(staging[at + 2u].w);
+  let oldChildTread = childPm >= 0 && isChildTread(prevContacts[prevManifolds[childPm].ids.z].key);` : ''}
+  if (childPm >= 0${rolling ? ' && !childTread && !oldChildTread' : ''} && (params.flags & FLAG_REUSE_CONTACTS) != 0u && (head.w & 1u) == 0u
       && (prevManifolds[childPm].ids.w >> 4u) >= max(bitcast<u32>(bodies[a].inertialPos.w), bitcast<u32>(bodies[b].inertialPos.w))) {
     reuse = childPm;
     generated = prevManifolds[childPm].ids.w & ~15u;
@@ -829,14 +839,13 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   let penaltyMin = contactPenaltyMin(a, b);
   let speculative = (head.w & 1u) != 0u;
   let local = (head.w & STAGED_LOCAL) != 0u;${rolling ? `
-  // Only native poly manifolds use local anchors and rolling keys together. Spheres
-  // and capsules also set bit 29, but use world-space staging.
-  let poly = local${compounds ? ' && (head.w & STAGED_COMPOUND) == 0u' : ''};
-  let tread = poly && (staging[at + 2u].w & SDF_ROLLING_BIT) != 0u;
-  let wasTread = poly && prevCount > 0u && (prevContacts[prevFirst].key & SDF_ROLLING_BIT) != 0u;
+  // Mesh treads have local anchors. Body pairs carry a packed hull key.
+  let tread = ${compounds ? 'childTread || ' : ''}(local && (staging[at + 2u].w & SDF_ROLLING_BIT) != 0u);
+  let wasTread = ${compounds ? 'oldChildTread || ' : ''}(local && prevCount > 0u && (prevContacts[prevFirst].key & SDF_ROLLING_BIT) != 0u);
   var treadPenalty = 0.0;
   if (tread && geo.w > 0.0) {
-    treadPenalty = rollingPenalty(other, select(a, b, other == a), kept);
+    ${compounds ? `if ((head.w & STAGED_COMPOUND) != 0u) { treadPenalty = bitcast<f32>(staging[at + STAGED_VEC4S - 1u].w); }
+    else { treadPenalty = rollingPenalty(other, select(a, b, other == a), kept); }` : 'treadPenalty = rollingPenalty(other, select(a, b, other == a), kept);'}
   }` : ''}
   // For carried triangle anchors, put the origin at the shape. The relative position and
   // mesh arm then cancel before the shape arm is subtracted, even far from the world origin.
@@ -882,7 +891,7 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     for (var c = prevFirst; c < prevFirst + prevCount; c++) {${rolling ? `
       // The pair and normal matched above. Carry each end across a triangle seam
       // while leaving the triangle id intact in the public contact feature.
-      if (tread && wasTread && (prevContacts[c].key & 24u) == (key & 24u)) { j = i32(c); break; }` : ''}
+      if (local && tread && wasTread && (prevContacts[c].key & 24u) == (key & 24u)) { j = i32(c); break; }` : ''}
       ${compounds ? `if ((prevContacts[c].key & ~STICK_BIT) == key) {
         if (childPair || (key & COMPOUND_MESH_FOLDED_BIT) == 0u) { j = i32(c); break; }
         // A folded compound-mesh key may be another triangle's (compound-keys.ts): matched as nearest matching

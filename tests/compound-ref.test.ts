@@ -11,6 +11,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { cylinderHull } from '../src/avbd3d/hull.ts';
 import { Rigid } from '../src/avbd3d/ref/body.ts';
 import { Capsule } from '../src/avbd3d/ref/capsule.ts';
 import { Compound, compoundShape } from '../src/avbd3d/ref/compound.ts';
@@ -129,6 +130,21 @@ test('an L and a dumbbell against the same parts welded with fixed joints: withi
     }
   }
   console.log(`reference compound against welded parts, worst over 2 s: ${rows.join('; ')}`);
+});
+
+test('compound bounds include the round tread between vertices and the far rim of an offset wheel', () => {
+  const rotation = axisAngle([0, 1, 0], Math.PI / 8);
+  const wheels = (rolling: boolean) => composeCompound([-1, 1].map(x => ({
+    shape: 'hull', hull: cylinderHull(0.5, 0.2, 8, { rolling }), position: [x, 0, 0], rotation,
+  })));
+  const round = wheels(true), plain = wheels(false);
+  const record = compoundShape(round.children.map(c => ({ ...c, hull: c.hull! })));
+  for (const body of [record, round]) {
+    [3, 0.4, 1].forEach((width, i) => assert.ok(Math.abs(body.size[i] - width) < 1e-12));
+    assert.ok(Math.abs(body.radius - Math.hypot(1.5, 0.2)) < 1e-12);
+  }
+  assert.ok(plain.size[0] < 2.95 && plain.radius < round.radius);
+  assert.deepEqual(plain.moments, round.moments);
 });
 
 test('compoundShape\'s size and radius are composeCompound\'s', () => {

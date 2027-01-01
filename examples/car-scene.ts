@@ -3,7 +3,7 @@
 // Each corner has a carrier that rides a slider on the chassis (the strut: a spring and damper between two stops) and a
 // wheel on an axle (the drive and the brakes, a velocity motor). In front a hub between the two turns on the carrier about
 // the upright (the steering, a position motor). +z is forward, +y up, +x the car's left.
-import type { Body, Joint, World } from 'three-avbd';
+import { convexHull, type Body, type Joint, type World } from 'three-avbd';
 
 export type V3 = [number, number, number];
 type Q4 = readonly number[];
@@ -21,13 +21,60 @@ export const CAR = {
 /** Collision groups: a car's wheels and links never touch its body. */
 export const GROUP = { world: 1, body: 2, wheel: 4 } as const;
 
-export type Road = 'flat' | 'mesh' | 'heightfield';
+/** A balanced tilting bridge. The pickup's weight tips it between two stops.
+ * The two approach wedges are separate hulls. Only the deck and its two
+ * longitudinal beams move together. Dimensions here also drive the drawing. */
+export const BRIDGE = {
+  z: 12, halfLength: 5.9, halfWidth: 2.65, depth: 0.18, bevel: 0.12,
+  ramp: 3.5, rise: 0.34, gap: 0.05, tilt: 0.092, beamX: 2, beamDepth: 0.16, beamWidth: 0.24, inset: 0.4,
+} as const;
+
+function buildBridge(world: World) {
+  const b = BRIDGE, { halfWidth: w, halfLength: l } = b;
+  for (const sign of [-1, 1]) {
+    const points: number[] = [];
+    const edge = sign * b.ramp / 2;
+    for (const x of [-w, w]) points.push(x, -0.15, -edge, x, -0.15, edge, x, 0, edge, x, b.rise, -edge);
+    const floor = { position: [0, 0, b.z + sign * (l + b.gap + b.ramp / 2)] as V3, fixed: true, friction: 1 };
+    // A one-part compound also has real hull faces on eight-buffer devices.
+    if (world.hullsEnabled) world.addHull({ ...floor, shape: convexHull(points)! });
+    else world.addCompound({ ...floor, parts: [{ shape: 'hull', points }] });
+  }
+  const deckPoints: number[] = [];
+  for (const x of [-1, 1]) for (const z of [-l, l]) deckPoints.push(x * w, 0, z, x * (w - b.bevel), -b.depth, z);
+  const top = b.rise + Math.sin(b.tilt) * l;
+  const deck = world.addCompound({
+    position: [0, top, b.z], rotation: [-Math.sin(b.tilt / 2), 0, 0, Math.cos(b.tilt / 2)], density: 105, friction: 1,
+    parts: [
+      { shape: 'hull', points: deckPoints },
+      ...[-1, 1].map(side => ({ shape: 'box' as const, position: [side * b.beamX, -b.depth - b.beamDepth / 2, 0] as V3,
+        size: [b.beamWidth, b.beamDepth, 2 * (l - b.inset)] as V3 })),
+    ],
+  })!;
+  // The beams are symmetric. The centre of mass is directly below the deck surface.
+  const offset = (top - deck.position[1]) / Math.cos(b.tilt);
+  const pivot = world.addBox({ size: [0.1, 0.1, 0.1], position: [...deck.position], fixed: true, collidesWith: 0 })!;
+  world.addJoint(pivot, deck, { type: 'hinge', axisA: [1, 0, 0], limits: [0, 2 * b.tilt],
+    motor: { type: 'velocity', speed: 0, maxTorque: 900 } }); // bearing friction
+  return { kind: 'bridge' as const, deck, pivot, offset, height(z: number, x = 0) {
+    if (Math.abs(x) > w) return 0;
+    const d = Math.abs(z - b.z) - l;
+    if (d > 0) return Math.max(0, b.rise * (1 - Math.max(0, d - b.gap) / b.ramp));
+    const n = turnBy(deck.rotation, [0, 1, 0]), p = deck.position;
+    return p[1] + (offset - n[0] * (x - p[0]) - n[2] * (z - p[2])) / n[1];
+  } };
+}
+
+export type Road = 'flat' | 'mesh' | 'heightfield' | 'bridge';
 
 /** Two speed humps before the wall. All the way across the runway, so the road, paint
  * and tyre effects can share this one profile. There is no box under the test strip. */
 export function buildRoad(world: World, kind: Road) {
   const slab = (a: number, b: number) => world.addBox({ size: [400, 1, b - a], position: [0, -0.5, (a + b) / 2], fixed: true, friction: 1 });
-  if (kind === 'flat') { slab(-200, 200); return; }
+  if (kind === 'flat' || kind === 'bridge') {
+    slab(-200, 200);
+    return kind === 'bridge' ? buildBridge(world) : undefined;
+  }
   const first = -6, last = 22, step = 0.5, rows = (last - first) / step + 1, columns = 101;
   const hump = (z: number, centre: number, width: number) =>
     Math.abs(z - centre) < width / 2 ? Math.cos((z - centre) * Math.PI / width) ** 2 : 0;
@@ -52,7 +99,7 @@ export function buildRoad(world: World, kind: Road) {
     }
     world.addStaticMesh({ positions, indices }, { friction: 1 });
   }
-  return { first, step, profile, height(z: number) {
+  return { kind, first, step, profile, height(z: number) {
     const t = (z - first) / step, i = Math.floor(t);
     return i < 0 || i >= rows - 1 ? 0 : profile[i] + (t - i) * (profile[i + 1] - profile[i]);
   } };

@@ -3278,7 +3278,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       return slot.offset;
     }
     const hulls = shape.children.flatMap((c) => (c.hull ? [c.hull] : []));
-    this.collision.useCompoundParts(hulls.length > 0, shape.children.some((c) => c.shape === 'capsule'), shape.children.length);
+    this.collision.useCompoundParts(hulls.length > 0, shape.children.some((c) => c.shape === 'capsule'), shape.children.length, hulls.some((h) => h.rollingCylinder));
     const taken: HullShape[] = [];
     try {
       const at = new Map<HullShape, number>();
@@ -4956,8 +4956,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
    * `capsules` (it has a capsule part), capsules against hulls where both are in it. The child count
    * selects the parallel kernel before compilation.
    */
-  prepareCompounds(hulls = false, capsules = false, children = 0): void {
-    this.collision.useCompoundParts(hulls, capsules, children);
+  prepareCompounds(hulls = false, capsules = false, children = 0, rolling = false): void {
+    this.collision.useCompoundParts(hulls, capsules, children, rolling);
     this.useCompounds();
   }
 

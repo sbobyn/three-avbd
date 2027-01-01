@@ -10,6 +10,47 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+<a id="rolling-cylinder-convex"></a>
+## 2026-12-31 — Powered wheels, convex decks and paired shafts (STE-4474)
+
+Source `c0e9e64e` to `f0ab72e9`. [Pickup](../tests-gpu/car.gpu.test.ts) and
+[finite treads](../tests-gpu/rolling-convex.gpu.test.ts). Both run at 240 Hz.
+The numbers below describe motion in the simulation, independent of rendering speed.
+
+**Powered launch.** Run the pickup at full throttle for three seconds with eight solver
+iterations and unit road friction. Use a 44 m long trapezoidal hull on its own, then a box
+or that hull as the second part of a fixed compound. Sample the absolute difference between
+each wheel's tread speed and the truck's speed every eight steps from 0.5 s onward.
+
+On the previous version the wheels spun on all three surfaces. Peak slip exceeded 31 m/s on
+both M4 Max Metal and RTX 5080 Laptop Vulkan. On the compound hull the truck only reached
+4.34 m/s on Metal and 4.44 m/s on Vulkan. Clipping the circular tread to the supporting face
+and using the same grip rule as on a box brought all three Metal launches to 18.49 m/s with
+peak slip below 0.003 m/s. The motor, step size and coefficient of friction stayed unchanged.
+On the frictionless compound hull the truck stayed still with 32.91 m/s of peak slip.
+No steps were held or overflowed.
+
+**Torque transfer.** Each of two hinged shafts carries a pair of 0.5 m radius rollers. Only
+one shaft has a motor. With unit friction it turned at 6.000 rad/s and drove the other at
+−6.000 rad/s on Metal. At zero friction the follower stayed at rest. The four contact keys
+distinguish both parts and both ends. Even when the tangents stick, the local anchors must
+move around the rims as the shafts turn. Reusing the previous material points would pin them.
+
+**Fast impacts and near misses.** Drop a 0.5 m radius wheel from y = 0.645 m at 70 m/s
+with six iterations and zero gravity. Without the tread sweep the first step ended at
+y = 0.353 m. With it, the wheel ended at y = 0.490 m on a thin hull, a ridge and another
+roller, both standalone and in compounds on Metal. A first attempt that tested only the
+initial tangent plane kicked a spinning wheel upwards by 2.70 m/s as it passed 1 cm clear
+of another roller. Checking the closest radial approach and excluding pure axle spin
+from the turn allowance left the passing wheel at zero vertical speed with no contacts.
+
+**Moving support.** The [tilt bridge](../examples/car.html?road=bridge) has a hinged
+convex deck and two beams. The unloaded deck stays at the entry stop. All four wheels
+load it in turn, it tips to the exit stop, and the truck clears the far ramp. At the page's
+five solver iterations the Metal run reached 16.54 m/s after 800 steps with at most
+0.084 mm of sampled hinge displacement. The vertical wheel gap ranged from −0.017 to
+0.968 m, including the jump.
+
 <a id="rolling-cylinder-terrain"></a>
 ## 2026-12-31 — Grip across mesh and heightfield seams (STE-4471)
 

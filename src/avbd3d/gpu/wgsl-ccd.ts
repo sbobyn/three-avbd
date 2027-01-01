@@ -32,7 +32,8 @@
 // plane separates them), clipped where its sweep meets the plane. The triangle walks follow the sweep. A
 // compound's children do as bodies of their shape against meshes. Against a fixed body (compoundContacts) a
 // round piece of the mover grows, else the fixed piece it meets, unless that is a hull part (two hull pieces get
-// no pad). Every such manifold is staged speculative (header bit 0), and emitStaged pins no static-friction
+// no inflation). A rolling tread tests its sweep against actual faces, edges or a second roller (STE-4474).
+// Each speculative manifold sets header bit 0 so emitStaged pins no static-friction
 // anchors for them.
 //
 // The turn check (STE-3746, makeCcdTurnWGSL, its own pass after the solve): a pad holds the turn at the body's
@@ -47,7 +48,7 @@
 // threshold, as its pad holds both: a thin part turned into a surface at less than the speed is padded too.
 //
 // Not covered: two dynamic bodies (unless GpuSolverOptions.ccdDynamic, STE-3760: ./wgsl-ccd-dynamic.ts rewrites these
-// variants), hull against hull, and the turn of spheres, capsules, sails and compounds (the sweep is the centre's; the
+// variants), ordinary hull against hull, and the turn of spheres, capsules, sails and compounds (the sweep is the centre's; the
 // turn check is for boxes and hulls).
 
 import { BODY_LIFECYCLE_WGSL, C_STAGED, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
@@ -197,6 +198,36 @@ fn ccdPoly(i: u32, pad: f32) -> Poly {
 }
 `;
 
+// Both hulls keep their true dimensions. The analytic tread can test its own
+// sweep without displacing either support plane, unlike the general SAT path.
+const TREAD_SWEEP_WGSL = /* wgsl */ `
+fn ccdTreadMove(i: u32, j: u32, M: Poly, F: Poly, sign: f32) -> vec4f {
+  // Spin about a circular tread's own axle moves material, but cannot
+  // close a gap. Keep the tilt and any orbit of an offset child.
+  let wi = bodies[i].angVel.xyz;
+  var turn = length(wi) * bodies[i].moment.w;
+  if (hasTread(M)) {
+    let axis = qrotate(M.q, vec3f(0.0, 1.0, 0.0));
+    turn = length(cross(wi, M.c - bodies[i].pos.xyz)) + length(cross(wi, axis)) * length(M.h.xy);
+  }
+  var sweep = ccdSweepTo(i, j);
+  var wj = bodies[j].angVel.xyz;
+  if (hasTread(F)) {
+    let axis = qrotate(F.q, vec3f(0.0, 1.0, 0.0));
+    let spin = axis * dot(axis, wj);
+    sweep += cross(spin, bodies[i].pos.xyz - F.c) * params.dt;
+    wj -= spin;
+  }
+  return vec4f(sign * sweep, (turn + length(wj) * bodies[i].moment.w) * params.dt);
+}
+
+fn ccdTreadSweep(a: u32, b: u32, A: Poly, B: Poly) -> vec4f {
+  if (bodies[b].size.w <= 0.0 && ccdMoverTo(a, b)) { return ccdTreadMove(a, b, A, B, 1.0); }
+  if (bodies[a].size.w <= 0.0 && ccdMoverTo(b, a)) { return ccdTreadMove(b, a, B, A, -1.0); }
+  return vec4f(0.0);
+}
+`;
+
 const makeContactsCcdWGSL = (hulls: boolean): string => /* wgsl */ `${CCD_BODY_WGSL}${hulls ? CCD_POLY_WGSL : ''}
 /**
  * Body i's pad against j: its sweep's length when i sweeps, j is fixed, not a particle and not a hull as well
@@ -331,6 +362,15 @@ export function ccdContactsWGSL(code: string): string {
   );
   // The hull narrowphase reads polyOf, not A and B
   if (hulls) {
+    if (s.includes('fn rollingPair(')) {
+      s += TREAD_SWEEP_WGSL;
+      s = rewrite(s, '  let ccd = max(ccdA, ccdB);', `  var ccd = max(ccdA, ccdB);
+  if (isHull(a) && isHull(b)) { treadSweep = ccdTreadSweep(a, b, polyOf(a), polyOf(b)); }`, 'the tread sweep', m);
+      // Mark the row only after the grow/back projection for ordinary shapes.
+      s = rewrite(s, '  let onTread = isTreadKey(found.feature[0]);', `  let onTread = isTreadKey(found.feature[0]);
+  if (onTread) { ccd = max(ccd, length(treadSweep.xyz) + treadSweep.w); }`, 'the tread gap', m);
+      s = rewrite(s, 'rollingPair(polyOf(a), polyOf(b),', 'rollingPair(ccdPoly(a, growA), ccdPoly(b, growB),', 'the rolling pair', m);
+    }
     s = rewrite(s, '      found = collidePoly(polyOf(a), polyOf(b), &sat);\n', '      found = collidePoly(ccdPoly(a, growA), ccdPoly(b, growB), &sat);\n', 'the poly pair', m);
   }
   s = rewrite(
@@ -726,7 +766,20 @@ export function ccdGeometryWGSL(code: string): string {
       'the points moved back',
       m,
     );
-    s = rewrite(s, 'STAGED_COMPOUND | select(0u, 1u, pad > 0.0));', 'STAGED_COMPOUND | select(0u, 1u, pad > 0.0 || ccd > 0.0));', 'the compound header', m);
+    const treads = has('rollingPair');
+    if (treads) {
+      s += TREAD_SWEEP_WGSL;
+      // One invocation tests several child pairs. Reset between pairs so a
+      // hull sweep cannot leak into an inflated box test on the same body.
+      s = rewrite(s, '      var ccdPB = B;', `      var ccdPB = B;
+      treadSweep = vec4f(0.0);
+      if (ccdA + ccdB > 0.0 && A.kind == PIECE_HULL && B.kind == PIECE_HULL && (hasTread(polyOfPiece(A)) || hasTread(polyOfPiece(B)))) {
+        treadSweep = ccdTreadSweep(a, b, polyOfPiece(A), polyOfPiece(B));
+        ccdPA.reach += ccdA + ccdB;
+      }`, 'the compound tread sweep', m);
+    }
+    const swept = treads ? ' || (isTreadKey(found.feature[0]) && any(treadSweep != vec4f(0.0)))' : '';
+    s = rewrite(s, 'STAGED_COMPOUND | select(0u, 1u, pad > 0.0));', `STAGED_COMPOUND | select(0u, 1u, pad > 0.0 || ccd > 0.0${swept}));`, 'the compound header', m);
   }
   return s;
 }

@@ -160,6 +160,7 @@ flowchart TD
   Commands -. "opt-in WorldOptions.staticFrictionFloor, 2026-12-31 STE-4407 (wgsl-static-friction.ts): warm-start both tangents on slow, previously held contacts and release sliding anchors" .-> Collision
   Commands -. "2026-12-31 STE-4406 (dab19765) addCylinder with rolling enabled marks the hull header" .-> Collision
   Collision -. "wgsl-hull.ts computes up to two tread points on a box face with stable end keys and step-start lever arms" .-> Solve
+  Collision -. "2026-12-31 STE-4474 (f0ab72e9) wgsl-tread.ts clips the tread to a convex face, an edge or a second roller" .-> Solve
   Commands -. "opt-in WorldOptions.sharedFrictionPenalty, 2026-12-29 STE-3787 (branch ste-3787-shared-friction-stiffness): the contact dual ramps both tangential penalties together (solve module text only)" .-> Solve
   Commands -. "opt-in WorldOptions.startAtRestHeldUp, 2026-12-29 STE-4395 (branch ste-4395-rest-rule): warmStartBodies reads contacts, adj and manifolds, and starts a slow body at rest only while its contacts hold half its weight ('loose', 2026-12-30: asked only of bodies held by contacts alone)" .-> Solve
   App -. "opt-in WorldOptions.units, 2026-12-30 STE-4434 (branch ste-4434-world-units): the scene's length, mass and time; every shader number and host default that has a unit is scaled to them as modules and parameters are made" .-> World
@@ -191,6 +192,7 @@ flowchart TD
   Walk --> GeoContacts
   GeoContacts -->|"world points or local points plus gap (STE-4444, 2026-12-31)"| Emit["emitStaged on the contacts layout: manifolds, warm start"]
   Emit -. "STE-4471 (034c8d57) match tread endpoints across seams and share the tangential penalty using wgsl-hull.ts" .-> Solve
+  GeoContacts -. "2026-12-31 STE-4474 (f0ab72e9) compound pairs share the tread test and stage the friction penalty computed from the parent bodies" .-> Emit
   Emit --> Guard
   Walk --> MeshRays["Raycast geometry variant (WC-4)"]
   World -- "addHeightfield (WC-8)" --> HfPrep["prepareHeightfield: u16/f32 heights, holes"]
@@ -1552,6 +1554,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-moving-support.ts` | Moving support (STE-3761, 2026-12-05; the World default since 2026-12-08, STE-3773, opt-in on `GpuSolver3D`): the rewrite of `warmStartBodies`' rest test with `startAtRestMovingSupport` (not started at rest against a fixed body moving by its velocity), compiled into `warmStartBodies`' own module, whose group gains adjacency and manifolds; no CPU reference (it has no `startAtRest`); validated by `tests/moving-support-variant.test.ts` and `tests-gpu/moving-support.gpu.test.ts`, the brick rings and cost in `scripts/moving-support.ts` |
 | `src/avbd3d/gpu/wgsl-particle-guess.ts` | Inertial initial guess for particles (STE-3657, 2026-12-11): the opt-in line after `warmStartBodies`' adaptive weight with World `particleGuess: 'inertial'` (`inertialParticleGuess`: a particle starts from the full prediction, w = 1; rigid bodies keep the adaptive guess), compiled into `warmStartBodies`' own module on the default's group; composes with the rest-start and moving-support rewrites; GPU only (the CPU reference keeps the adaptive guess); validated by `tests/particle-guess-variant.test.ts` and `tests-gpu/particle-guess.gpu.test.ts`, the hair scene in `scripts/strand-eval.ts` (RODS_DESIGN §8.13) |
 | `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
+| `src/avbd3d/gpu/wgsl-tread.ts` | Finite rolling treads (STE-4474, 2026-12-31, `f0ab72e9`). Native and compound convex pairs share `rollingPair`. The terrain path shares the edge and friction helpers. `wgsl-ccd.ts` adds the relative sweep against a fixed hull. |
 | `src/avbd3d/gpu/wgsl-capsule-hull.ts` | Capsule against convex hull (STE-4440, 2026-12-30): `capsuleHull` for the contacts modules with native hulls and capsules (`CAPSULE_AND_HULL_WGSL`, in place of `CAPSULE_WGSL`) and for the geometry module's compound variant (`COMPOUND_CAPSULE_HULL_WGSL`); its keys are in `compound-keys.ts` (`CAPSULE_HULL_EDGE`, `CAPSULE_HULL_POINT`). No CPU reference (it has no hull narrowphase); validated against exact geometry by `tests-gpu/capsule-hull.gpu.test.ts` |
 | `src/avbd3d/gpu/units.ts`, `src/avbd3d/gpu/wgsl-units.ts` | World units (STE-4434, 2026-12-30). `units.ts` checks and completes `WorldOptions.units` and scales a module's text to them; `wgsl-units.ts` is the table of every shader constant and line that holds a number with a unit, applied last, as a module is made, and only with `units`. The collision, solve, CCD turn, restitution, mesh contact, strand and push modules go through it |
 | `src/avbd3d/gpu/wgsl-rest-support.ts` | Rest start for held-up bodies only (STE-4395, 2026-12-29): the opt-in rewrite of `warmStartBodies`' slow test with `startAtRestHeldUp` (a slow body starts at rest only while its contacts' last forces hold half its weight; `'loose'`, 2026-12-30, asks only bodies held by contacts alone), compiled into `warmStartBodies`' own module on a group with contacts, adjacency and manifolds; composes with the rigid-only and moving-support rewrites; no CPU reference (it has no `startAtRest`); validated by `tests/rest-support-variant.test.ts` and `tests-gpu/rest-support.gpu.test.ts` |
@@ -3844,7 +3847,7 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   re-expressed in their axis frame: a regular polygon's in-plane moments are equal, so any frame about the axis is
   principal); a cylinder's body sits there, a cone's at its centre of mass, `halfHeight / 2` lower along its axis.
   **They inherit the hull limits**: native hull collision needs the ninth storage buffer (else bounding-box fallback,
-  with the same one-time warning, and `requireHulls` refuses it); no hull-against-fixed-hull CCD. Each call
+  with the same one-time warning, and `requireHulls` refuses it). Only rolling treads support CCD against a fixed hull (STE-4474). Each call
   makes its own shape and GPU record; for many alike, `addHull({ shape: cylinderHull(r, h, n) })` (or `coneHull`,
   both exported from the package) shares one, and either shape can be a compound's hull part or a pool's shape.
   `World.describe` writes them as hulls (the spec has no cylinder or cone), and `BodyMesh` draws them as hulls
@@ -3854,14 +3857,24 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   `world.addCylinder({ radius, halfHeight, rolling: true })` for a wheel. To share the geometry, use
   `const shape = cylinderHull(radius, halfHeight, 16, { rolling: true })` and `world.addHull({ shape, ... })`.
   The axle is local y. A cylinder lying across x can use `rotation: [0, 0, -Math.SQRT1_2, Math.SQRT1_2]`.
-  The default stays faceted. Rolling requires native hulls (`world.hullsEnabled`) and the built-in collision
-  and solve shaders. The [pickup](../examples/car-scene.ts) keeps its sphere fallback on eight-buffer devices.
-  - On a box face the solver uses the circle's radius and the finite width of the tread, even between
-    polygon vertices. It tests both ends against the face. A tilted wheel can touch at one end.
-    The cylinder centre must be outside the face, the axle less than 45° from its plane, and both
-    projected ends within its bounds. Caps, box edges, other shape pairs and compound parts use the
-    existing hull contacts. Queries, rendering and mass properties still use the polygon. The bounds
-    include the full diameter on x and z, even for an odd segment count.
+  The default stays faceted. Use the built-in collision and solve shaders. A standalone wheel requires
+  native hulls (`world.hullsEnabled`). The [pickup](../examples/car-scene.ts) keeps its sphere fallback
+  on eight-buffer devices. Queries, rendering and mass properties use the polygon. The bounds include
+  the full diameter on x and z, even for an odd segment count.
+  - **Convex faces, edges and rollers** (2026-12-31, STE-4474, source `f0ab72e9`). On a box or convex
+    hull the solver clips the tread's finite line of support to the face. A wheel can overhang the
+    face or touch at just one end. If the line misses, the nearest boundary edge between the cap
+    planes can carry the tread. The centre must be outside the face and the axle less than 45° from
+    its plane. Parallel rolling cylinders contact at the ends of their overlap. Skew rollers contact
+    at the common perpendicular when it meets both finite axles. Cap contacts, deep overlaps with
+    the centre inside the hull, and sphere or capsule pairs use the polygon.
+  - **Compound parts** (STE-4474). Pass the same marked shape to
+    `world.addCompound({ parts: [{ shape: 'hull', hull: shape }] })`. The geometry buffer carries
+    the marker even without a native hull binding. A part can roll on another part, a standalone
+    box or hull, a mesh or a heightfield. Both child indices distinguish the contact keys. The
+    friction penalty uses the parent mass and the wheel's lever arm in the parent's inertia frame.
+    It travels in the last unused word of the staged manifold. Try the
+    [tilt bridge](../examples/car.html?road=bridge) for a hinged compound deck with a convex top.
   - **Static meshes and heightfields** (2026-12-31, STE-4471, source `034c8d57`). The same opt-in
     clips the finite line of support against each triangle. A normal slot keeps the two axial extremes
     and, if distinctly deeper, an interior point. If neither face supports the wheel on a convex ridge,
@@ -3873,13 +3886,16 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
     in the pickup. Both use the same sampled road profile. The default yard stays flat.
   - The first such body selects the tread variant of the hull narrowphase. The hull header's second
     `vec4u.w` is 1 for a rolling cylinder. No new binding or pass is needed. Tread keys use bit 29.
-    Boxes use the sphere tag with `0x1000 + 2 * signedFace + end`. Terrain keeps the source triangle
-    in `feature >>> 5`, the face or edge in `feature & 7`, and the tread point in `feature & 24`
+    Boxes and hulls use the sphere tag with `0x1000` plus `2 * face + end` (signed face on a box),
+    `128 + end` on a second roller or `256 + 2 * edge + end` on a boundary. Compound hull pairs
+    retain the marker in bit 12 and the endpoint code in the low nine bits of kind 3.
+    Terrain keeps the source triangle in `feature >>> 5`, the face or edge in `feature & 7`, and
+    the tread point in `feature & 24`
     (0 low, 8 high, 16 interior). On a matching pair and normal the two ends keep their previous
     forces as the triangle changes. The anchors follow the spinning wheel. With mass penalties
     enabled, the tangential rows share the effective mass at the tread. Friction still obeys the
-    pair's Coulomb limit. See the [box](FINDINGS.md#rolling-cylinder-grip) and
-    [terrain](FINDINGS.md#rolling-cylinder-terrain) measurements.
+    pair's Coulomb limit. See the [box](FINDINGS.md#rolling-cylinder-grip),
+    [terrain](FINDINGS.md#rolling-cylinder-terrain) and [convex](FINDINGS.md#rolling-cylinder-convex) measurements.
   - `World.describe()` records `hulls[].rollingCylinder: true` in a [version 4 scene](SCENE_SPEC.md).
     `World.load`, body pools and snapshot compatibility checks preserve the distinction.
 - A handle's `index` is its slot in the GPU buffer, for custom shaders. It's stable for the
@@ -6110,6 +6126,9 @@ flowchart LR
   Lanes --> Poly
   Serial --> Poly
   CC -->|box or hull piece| Poly[collidePoly from wgsl-hull.ts, reading the geometry buffer]
+  CC -->|marked hull on a box or hull| Tread["rollingPair in wgsl-tread.ts, STE-4474 (2026-12-31, f0ab72e9)"]
+  Tread -->|cap or fallback| Poly
+  Tread -->|part ids and endpoint| Key
   CC -->|sphere piece| SH[sphereHull]
   CC -->|mesh or heightfield| CP[childPolyContacts with geoPieceOf: the WC-6 hull code]
   Poly --> Key[compoundHullKey with exact clip group on GPU]
@@ -6127,16 +6146,18 @@ flowchart LR
   ES -->|compoundContactFeature| Read[readContactList with original folded keys]
 ```
 
-- **What collides.** A hull part collides as a native hull body does: against boxes, box parts and other hull parts
-  by `collidePoly` (SAT and clipping, `wgsl-hull.ts`), against spheres, particles and sphere parts by `sphereHull`,
-  against static meshes and heightfields by the WC-6 poly–triangle code with the part's hull. Raycasts trace its face
-  planes; `QuerySnapshot` answers through the hull kernel; a hull-shape `BodyMesh` draws parts made from its hull.
+- **What collides.** A hull part uses the same tests as a native hull body. Boxes, box parts and
+  other hulls use `collidePoly` (SAT and clipping, `wgsl-hull.ts`). Spheres, particles and sphere
+  parts use `sphereHull`. Static meshes and heightfields use the WC-6 poly–triangle code with the
+  part's hull. A marked tread can replace the polygon test on convex supports and triangles
+  (STE-4474, 2026-12-31, `f0ab72e9`). Raycasts, `QuerySnapshot` and `BodyMesh` use the polygon.
 - **On every device.** A part's hull record goes into the geometry buffer, which geometryContacts already binds
   (binding 3; 5 storage buffers of its 6), so no ninth storage buffer is needed: hull parts are hulls on 8-buffer
   devices too, where native hulls fall back to boxes. No layout or binding is added.
 - **Keys** (`compoundHullKey`): children as `compoundKey`; the feature in 18 bits, kind in 16-17, a face contact's
   reference face (10-15), incident face (4-9) and clipped point (0-3), an edge contact's two edges (7-13, 0-6), a
-  sphere's kind 3. A hull of at most 32 vertices has at most 60 faces and 90 edges (now checked by `composeCompound`),
+  sphere's kind 3. Marked treads use kind 3 with bit 12 set (STE-4474). A hull of at most 32 vertices
+  has at most 60 faces and 90 edges (now checked by `composeCompound`),
   so those are exact. A clipped point's index of 16 or more (`MAX_CLIP` is 64) is hashed into 4 bits,
   `(p & 15) ^ (p >> 4)`, and sets bit 28 (`COMPOUND_MESH_FOLDED_BIT`) on readback.
 - **GPU warm starts** (STE-4444, 2026-12-30, `compound-keys.ts`, `wgsl-geometry.ts`, `solver.ts`). Through
@@ -6390,8 +6411,13 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
   - Movers: a dynamic box, sail, sphere, capsule or hull, and since WC-13 slice 2 a dynamic compound.
   - Against: fixed (or kinematic) boxes, spheres, capsules and hulls, including floors and walls, and since WC-13
     slice 2 static meshes (one-sided, double-sided, closed), heightfields and fixed compounds.
+  - **Rolling cylinders** (2026-12-31, STE-4474, source `f0ab72e9`). Against a fixed or kinematic
+    hull, a marked tread can sweep a face, a boundary or a second tread, including compound parts.
+    The test uses relative translation and the orientation at step start. The turn allowance includes
+    tilt and the orbit of an offset wheel, excluding spin about the tread's own axle. These rows
+    retain their open gap for the speculative solve. They do not compute an exact time of impact.
   - Not covered:
-    - hull against hull (a hull body against a fixed hull, and a compound's hull part against a fixed hull part);
+    - ordinary hull against hull, including hull parts and the polygon fallback for cylinder caps;
     - two dynamic bodies, unless `ccdDynamic` is on (opt-in, 2026-12-06, STE-3760: "Two dynamic bodies" below);
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
@@ -6602,7 +6628,8 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     or hull keeps the triangle face's points within the pad of its plane, clipped where its sweep meets the plane.
     The triangle walks (BVH and heightfield cells) follow the sweep.
   - A compound's children do the same against meshes and heightfields. Against a fixed body, a sphere or capsule
-    part of the mover grows, or else the fixed piece it meets; a hull part against a fixed hull part gets no pad.
+    part of the mover grows, or else the fixed piece it meets. A hull part against a fixed hull part gets
+    no inflation. A rolling tread can test that pair directly with the relative sweep (STE-4474).
   - Measured on the M4 Max (FINDINGS 2026-12-04 "Continuous collision, second slice"): bullets of 5-10 cm at
     50-200 m/s stop at one-sided, double-sided and closed mesh walls at the 10 mm margin, and none passes the hilly
     heightfield; thin compounds at 10-100 m/s stop at box and mesh walls.

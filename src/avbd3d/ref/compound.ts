@@ -19,7 +19,7 @@
 
 import { Rigid } from './body.ts';
 import { Capsule, isCapsule } from './capsule.ts';
-import type { HullShape } from '../hull.ts';
+import { cylinderBounds, type HullShape } from '../hull.ts';
 import { collide, type RawContact } from './collide.ts';
 import { qmul, rotate, transform, vec3, type M3, type V3 } from './math.ts';
 import type { Solver } from './solver.ts';
@@ -134,9 +134,10 @@ export function compoundShape(children: readonly CompoundChild[]): CompoundShape
       friction: c.friction,
       ...(c.hull ? { hull: c.hull } : {}),
     });
-    const e = childExtent(child);
+    const tread = c.hull?.rollingCylinder ? cylinderBounds(c.size, rotate(vec3(), c.rotation, [0, 1, 0]), c.position) : null;
+    const e = tread?.half ?? childExtent(child);
     for (let k = 0; k < 3; k++) size[k] = Math.max(size[k], 2 * (Math.abs(child.position[k]) + e[k]));
-    radius = Math.max(radius, childReach(child));
+    radius = Math.max(radius, tread?.radius ?? childReach(child));
     return child;
   });
   return Object.freeze({ children: Object.freeze(frozen), size: Object.freeze([size[0], size[1], size[2]] as const), radius });

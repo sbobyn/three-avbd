@@ -5,7 +5,7 @@ import { abs, attribute, cross, float, Fn, fract, hash, instanceIndex, luminance
 import * as THREE from 'three/webgpu';
 import type { World } from 'three-avbd';
 import pickup from './car/pickup.bin?url';
-import type { BlockSet, Car, RoadProfile, V3 } from './car-scene.ts';
+import { BRIDGE, CAR, type BlockSet, type Car, type RoadProfile, type V3 } from './car-scene.ts';
 
 type Vec3 = THREE.Node<'vec3'>;
 type Vec4 = THREE.Node<'vec4'>;
@@ -202,11 +202,70 @@ export function blockMesh(of: Poses, set: BlockSet, skin: Skin): THREE.Mesh {
   return mesh;
 }
 
+/** Painted steel over the two approach hulls and the moving three-part deck.
+ * Deck vertices and normals follow the solver buffer, including in the shadow pass. */
+export function bridgeView(of: Poses, bridge: Extract<RoadProfile, { kind: 'bridge' }>): THREE.Group {
+  const group = new THREE.Group(), b = BRIDGE, { halfLength: l, halfWidth: w } = b;
+  const add = (geometry: THREE.BufferGeometry, material: THREE.Material, moving = false) => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.frustumCulled = !moving;
+    group.add(mesh);
+  };
+  const moving = (material: THREE.MeshStandardNodeMaterial) => {
+    ride(material, of, bridge.deck.index, [0, bridge.offset, 0], [0, 0, 0, 1]);
+    return material;
+  };
+  // Paint and wear in the plate's frame, so the stripes tip with it.
+  const plate = () => {
+    const m = new THREE.MeshStandardNodeMaterial({ metalness: 0.32, roughness: 0.64 });
+    const p = varying(positionGeometry) as unknown as Vec3, x = abs(p.x), edge = float(w).sub(x);
+    const scuff = mx_noise_float(p.mul(11)).mul(0.12).add(mx_noise_float(p.mul(2.5)).mul(0.14)).add(0.9);
+    const path = smoothstep(0.42, 0.12, abs(x.sub(CAR.track / 2)));
+    const seam = smoothstep(0.473, 0.493, abs(fract(p.z.div(1.48).add(0.5)).sub(0.5)));
+    const steel = mix(vec3(0.17, 0.205, 0.235), vec3(0.08, 0.092, 0.10), path).mul(seam.mul(-0.42).add(1));
+    const dash = smoothstep(0.078, 0.067, x).mul(smoothstep(0.24, 0.22, abs(fract(p.z.div(3)).sub(0.5))));
+    const slant = smoothstep(0.27, 0.23, abs(fract(p.z.add(edge).div(0.78)).sub(0.5)));
+    const band = mix(vec3(0.019, 0.024, 0.027), vec3(1, 0.51, 0.037), max(slant, smoothstep(0.09, 0.07, edge)));
+    m.colorNode = mix(mix(steel, vec3(0.8, 0.79, 0.7), dash), band, smoothstep(0.52, 0.505, edge)).mul(scuff) as unknown as THREE.Node<'color'>;
+    return m;
+  };
+  const deck = new THREE.BoxGeometry(2 * w, b.depth, 2 * l).translate(0, -b.depth / 2, 0);
+  const dp = deck.getAttribute('position');
+  for (let i = 0; i < dp.count; i++) if (dp.getY(i) < -b.depth / 2) dp.setX(i, Math.sign(dp.getX(i)) * (w - b.bevel));
+  deck.computeVertexNormals();
+  add(deck, moving(plate()), true);
+  const rampPaint = plate();
+  const beams = moving(new THREE.MeshStandardNodeMaterial({ color: 0x383f43, metalness: 0.5, roughness: 0.6 }));
+  const charcoal = new THREE.MeshStandardMaterial({ color: 0x272f35, metalness: 0.5, roughness: 0.53 });
+  const yellow = new THREE.MeshStandardMaterial({ color: 0xf2a422, metalness: 0.28, roughness: 0.49 });
+  const [, y, z] = bridge.pivot.position;
+  for (const side of [-1, 1]) {
+    const ramp = new THREE.BoxGeometry(2 * w, 1, b.ramp), p = ramp.getAttribute('position');
+    for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) < 0 ? -0.15 : p.getZ(i) * side < 0 ? b.rise : 0);
+    ramp.computeVertexNormals();
+    ramp.translate(0, 0, b.z + side * (l + b.gap + b.ramp / 2));
+    add(ramp, rampPaint);
+    add(new THREE.BoxGeometry(b.beamWidth, b.beamDepth, 2 * (l - b.inset))
+      .translate(side * b.beamX, -b.depth - b.beamDepth / 2, 0), beams, true);
+    // The bearing sits just outboard of the swinging bevel.
+    const x = side * (w + 0.14);
+    add(new THREE.BoxGeometry(0.33, 0.14, 1.6).translate(x, 0.07, z), charcoal);
+    add(new THREE.CylinderGeometry(0.3, 0.68, y, 4, 1, false, Math.PI / 4).scale(0.36, 1, 1.35).translate(x, y / 2, z), yellow);
+    const pin = (r: number, depth: number, at: number) => new THREE.CylinderGeometry(r, r, depth, 32).rotateZ(Math.PI / 2).translate(side * at, y, z);
+    add(pin(0.26, 0.28, w + 0.14), charcoal);
+    add(pin(0.18, 0.32, w + 0.15), yellow);
+    add(pin(0.10, 0.35, w + 0.16), charcoal);
+  }
+  return group;
+}
+
 /** Half the runway's width (m). */
 export const RUNWAY = 15;
 
 /** An old runway along z: worn asphalt, a dashed centre line and edge lines, then gravel and dry grass. */
-export function ground(reach: number, track?: RoadProfile): THREE.Mesh {
+export function ground(reach: number, surfaceProfile?: RoadProfile): THREE.Mesh {
+  const track = surfaceProfile?.kind === 'bridge' ? undefined : surfaceProfile;
   const m = new THREE.MeshStandardNodeMaterial({ metalness: 0 }), p = positionWorld, flat = vec3(p.x, 0, p.z);
   const noise = (scale: number, shift = 0) => mx_noise_float(flat.mul(scale).add(shift)).mul(0.5).add(0.5) as unknown as Float;
   const broad = noise(0.12), patch = noise(0.55, 9), grain = noise(26), stone = noise(70, 3), x = abs(p.x) as unknown as Float;

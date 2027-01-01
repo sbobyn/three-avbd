@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { World, convexHull, sceneSpecToJSON, type Body, type SceneSpec3D, type Vec3 } from '../src/lib/index.ts';
+import { World, convexHull, cylinderHull, sceneSpecToJSON, type Body, type SceneSpec3D, type Vec3 } from '../src/lib/index.ts';
 import { avbdGpu3D, avbdReference3D, rapier3D } from '../src/harness/backend.ts';
 import { referenceUnsupported } from '../src/scene/reference3d.ts';
 import { worldUnsupported } from '../src/scene/world3d.ts';
@@ -135,6 +135,23 @@ test('describe → World.load → describe: compounds of primitive parts, writte
   } finally {
     world.destroy();
   }
+});
+
+test('a rolling hull child survives scene v4 roundtrip on an eight-buffer device without a native hull binding', async () => {
+  const world = await World.create({ device: fakeDevice(8), maxBodies: 4 });
+  try {
+    assert.equal(world.hullsEnabled, false);
+    const hull = cylinderHull(0.5, 0.2, 7, { rolling: true });
+    world.addCompound({ parts: [
+      { shape: 'hull', hull, position: [1, 0, 0], rotation: [0.5, 0, 0, 1] },
+      { shape: 'hull', hull, position: [-1, 0, 0], rotation: [0.5, 0, 0, 1] },
+    ] });
+    const spec = world.describe();
+    assert.equal(spec.version, 4);
+    assert.deepEqual(spec.hulls.map(h => h.rollingCylinder), [true]);
+    const loaded = await World.load(sceneSpecToJSON(spec), { device: fakeDevice(8) });
+    try { assert.deepEqual(loaded.world.describe(), spec); } finally { loaded.world.destroy(); }
+  } finally { world.destroy(); }
 });
 
 test('describe → World.load → describe: hull parts go through hulls with their centre and rotation, beside native hull bodies sharing a hull', async () => {

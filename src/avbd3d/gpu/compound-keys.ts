@@ -77,6 +77,7 @@ export function compoundKey(raw: number, childA: number, childB: number, rolling
 //   edge:       bits 7-13 edge of A, 0-6 edge of B
 //   sphere:     (a sphere against a hull, sphereHull: SPHERE_FEATURE) kind 3, the feature's low 7 bits
 //   capsule:    (a capsule against a hull, ./wgsl-capsule-hull.ts, STE-4440) kind 3, the feature's low 9 bits
+//   tread:      (a rolling cylinder against a box or hull, STE-4474) kind 3, bit 12 and the low 9 bits
 //
 // exactly, but for a clipped point's index of 16 or more, which is hashed into 4 bits, (p & 15) ^ (p >> 4), and sets
 // bit 28 (COMPOUND_MESH_FOLDED_BIT, below). This is the readback format. For warm starts the GPU also keeps the
@@ -114,7 +115,7 @@ export function compoundContactFeature(key: number): number {
 /** A hull narrowphase key (wgsl-hull.ts) in 18 bits, with bit 28 when the clipped point's index was hashed (bit 27 for a vertex contact's). */
 export function repackHullFeature(raw: number): number {
   const kind = (raw >>> 24) & 3;
-  if (kind === KIND_SPHERE) return ((kind << 16) | (raw & 0x1ff)) >>> 0;
+  if (kind === KIND_SPHERE) return ((kind << 16) | (raw & 0x11ff)) >>> 0;
   if (kind === 2) return ((kind << 16) | (((raw >>> 8) & 0x7f) << 7) | (raw & 0x7f)) >>> 0;
   const p = raw & 0xff;
   if (p >= HULL_VERTEX_INDEX) return (COMPOUND_HULL_VERTEX_BIT | (kind << 17) | (((raw >>> 16) & 0x3f) << 11) | (((raw >>> 8) & 0x3f) << 5) | (p - HULL_VERTEX_INDEX)) >>> 0;
