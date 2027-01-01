@@ -7,11 +7,19 @@ import { CarFx } from './car-fx.ts';
 import { CarSound, type Levels } from './car-sound.ts';
 import { OnFoot, type Stride } from './car-walk.ts';
 import { blockMesh, CarView, ground, hills, lapse, loadSkin, poses } from './car-view.ts';
-import { buildYard, Car, type Controls } from './car-scene.ts';
+import { buildRoad, buildYard, Car, type Controls } from './car-scene.ts';
 
 const RATE = 240, DT = 1 / RATE;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const params = new URLSearchParams(location.search);
+const road = params.get('road');
+const surface = road === 'mesh' || road === 'heightfield' ? road : 'flat';
+for (const link of document.querySelectorAll<HTMLAnchorElement>('#links a[data-road]')) {
+  const url = new URL(location.href);
+  url.searchParams.set('road', link.dataset.road!);
+  link.href = url.href;
+  if (link.dataset.road === surface) link.setAttribute('aria-current', 'page');
+}
 
 async function main() {
   const canvas = $<HTMLCanvasElement>('view');
@@ -27,13 +35,13 @@ async function main() {
     world?.destroy();
     scene = new THREE.Scene();
     world = await World.create({ renderer, maxBodies: 1400, dt: DT, iterations: Number(params.get('its') ?? 5), bodyFrameInertia: true, sharedFrictionPenalty: true, startAtRestHeldUp: true });
-    world.addBox({ size: [400, 1, 400], position: [0, -0.5, 0], fixed: true, friction: 1 });
+    const track = buildRoad(world, surface);
     car = new Car(world, [0, 0.01, 0]);
     const yard = buildYard(world), of = poses(world);
     view = await CarView.create(world, car);
-    scene.add(ground(700), hills(), view.group, ...yard.sets.filter((s) => s.bodies.length).map((s) => blockMesh(of, s, skin)));
+    scene.add(ground(700, track), hills(), view.group, ...yard.sets.filter((s) => s.bodies.length).map((s) => blockMesh(of, s, skin)));
     look = createLook({ renderer, scene, camera, look: { look: params.get('look') ?? 'golden', hour: Number(params.get('hour') ?? 16.7), bearing: Number(params.get('sun') ?? 2.5) }, center: [0, 0, 20], radius: 26 });
-    fx = new CarFx(renderer, car, yard.sets, look.uniforms.toSun.value);
+    fx = new CarFx(renderer, car, yard.sets, look.uniforms.toSun.value, track);
     scene.add(fx.group);
     world.onBreak((joint) => fx.gave(joint));
     foot = new OnFoot(world, car, yard.sets);
@@ -223,7 +231,7 @@ async function main() {
   });
   if (import.meta.env.DEV && ['localhost', '127.0.0.1'].includes(location.hostname) && params.has('review')) {
     Object.assign(window, { __review: () => ({
-      step: world.stepCount, speed: car.speed, wheel: car.corners[0].wheel.shape, camera: camera.position.toArray(),
+      step: world.stepCount, speed: car.speed, wheel: car.corners[0].wheel.shape, road: surface, camera: camera.position.toArray(),
     }) });
     const review = document.createElement('script');
     review.type = 'module';

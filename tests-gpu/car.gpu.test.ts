@@ -1,7 +1,8 @@
 // The drivable pickup and its walls (examples/car-scene.ts, STE-4404), headless on Dawn at the page's own step.
 import assert from 'node:assert/strict';
 import { World } from '../src/lib/index.ts';
-import { buildYard, Car, CAR, type Controls, turnBy } from '../examples/car-scene.ts';
+import { buildRoad, buildYard, Car, CAR, type Controls, turnBy } from '../examples/car-scene.ts';
+import { gridMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
 
 const RATE = 240, DT = 1 / RATE;
@@ -15,24 +16,32 @@ async function yard(device: GPUDevice, maxBodies: number) {
 }
 
 gpuTest('car: powered cylinder treads carry the pickup as fast as spheres without spinning away', async (device) => {
-  const launch = async (shape: 'cylinder' | 'sphere', friction: number) => {
+  const launch = async (shape: 'cylinder' | 'sphere', friction: number, road: 'box' | 'mesh' | 'heightfield' = 'box') => {
     const world = await World.create({ device, maxBodies: 32, ...options, iterations: 8, requireHulls: true });
     try {
-      world.addBox({ size: [400, 1, 400], position: [0, -0.5, 0], fixed: true, friction });
+      const position: [number, number, number] = [0, 0, 16];
+      if (road === 'mesh') world.addStaticMesh(gridMesh(12, 44, 1, undefined, true), { position, friction });
+      else if (road === 'heightfield') world.addHeightfield({ heights: new Float32Array(45 * 13), rows: 45, columns: 13, size: [12, 44], position, friction });
+      else world.addBox({ size: [400, 1, 400], position: [0, -0.5, 0], fixed: true, friction });
       const car = new Car(world, [0, 0.01, 0], shape);
       const input = { throttle: 1, brake: 0, steer: 0 };
+      let peakSlip = 0;
       for (let i = 1; i <= 3 * RATE; i++) {
         car.drive(input, DT);
         world.step();
-        if (i % 8 === 0) await world.read();
+        if (i % 8 !== 0) continue;
+        await world.read();
+        if (i >= RATE / 2) for (const { wheel } of car.corners) {
+          peakSlip = Math.max(peakSlip, Math.abs(wheel.angularVelocity[0] * CAR.radius - car.speed));
+        }
       }
       const surface = car.corners.map(({ wheel }) => wheel.angularVelocity[0] * CAR.radius);
       const slip = Math.max(...surface.map(v => Math.abs(v - car.speed)));
       const storage = await world.readContactStorage();
       assert.equal(storage.heldSteps, 0);
       assert.equal(storage.overflowSteps, 0);
-      console.log(`${shape} μ=${friction}: ${car.speed.toFixed(2)} m/s, worst slip ${slip.toFixed(2)} m/s`);
-      return { speed: car.speed, slip, drift: Math.abs(car.chassis.position[0]) };
+      console.log(`${road} ${shape} μ=${friction}: ${car.speed.toFixed(2)} m/s, peak slip after launch ${peakSlip.toFixed(3)} m/s`);
+      return { speed: car.speed, slip, peakSlip, drift: Math.abs(car.chassis.position[0]) };
     } finally {
       world.destroy();
     }
@@ -43,6 +52,50 @@ gpuTest('car: powered cylinder treads carry the pickup as fast as spheres withou
   assert.ok(tread.slip < 0.5 && tread.drift < 0.05);
   const ice = await launch('cylinder', 0);
   assert.ok(Math.abs(ice.speed) < 0.1 && ice.slip > 20);
+  for (const road of ['mesh', 'heightfield'] as const) {
+    const run = await launch('cylinder', 1, road);
+    assert.ok(Math.abs(run.speed - tread.speed) < 0.2, road);
+    assert.ok(run.peakSlip < 0.5 && run.drift < 0.05, road);
+  }
+  const icyMesh = await launch('cylinder', 0, 'mesh');
+  assert.ok(Math.abs(icyMesh.speed) < 0.1 && icyMesh.slip > 20);
+});
+
+gpuTest('car: powered treads take both rises, land and cross back onto the flat yard', async (device) => {
+  const speeds: number[] = [];
+  for (const kind of ['mesh', 'heightfield'] as const) {
+    const world = await World.create({ device, maxBodies: 32, ...options, requireHulls: true });
+    try {
+      const road = buildRoad(world, kind)!, car = new Car(world, [0, 0.01, 0]);
+      let low = 0, lift = 0, drift = 0, pitch = 0, gap = 0;
+      for (let i = 1; i <= 3 * RATE; i++) {
+        car.drive({ throttle: 1, brake: 0, steer: 0 }, DT);
+        world.step();
+        if (i % 4) continue;
+        await world.read();
+        drift = Math.max(drift, Math.abs(car.chassis.position[0]));
+        pitch = Math.max(pitch, Math.abs(car.forward[1]));
+        for (const { hub, wheel } of car.corners) {
+          const p = wheel.position, clear = p[1] - CAR.radius - road.height(p[2]);
+          low = Math.min(low, clear);
+          lift = Math.max(lift, clear);
+          gap = Math.max(gap, Math.hypot(...p.map((v, k) => v - hub.position[k])));
+        }
+      }
+      console.log(`${kind} rises: ${car.speed.toFixed(2)} m/s, ${drift.toFixed(3)} m off line, clearance ${low.toFixed(3)} to ${lift.toFixed(3)} m`);
+      assert.ok(car.chassis.position[2] > 25 && car.speed > 15 && drift < 0.15, kind);
+      assert.ok(pitch > 0.05 && pitch < 0.15 && gap < 0.01, kind);
+      assert.ok(low > -0.025 && lift > 0.04 && lift < 0.2, kind);
+      assert.ok(car.corners.every(({ wheel }) => Math.abs(wheel.position[1] - CAR.radius) < 0.02), kind);
+      const stats = await world.readContactStorage();
+      assert.equal(stats.heldSteps, 0);
+      assert.equal(stats.overflowSteps, 0);
+      speeds.push(car.speed);
+    } finally {
+      world.destroy();
+    }
+  }
+  assert.ok(Math.abs(speeds[1] - speeds[0]) < 0.3);
 });
 
 gpuTest('car: it drives off, turns the way it is steered, stops, and its joints hold', async (device) => {

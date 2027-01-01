@@ -39,6 +39,7 @@ import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
 import { C_GEOMETRY_PAIRS, C_STAGED, CONTACT_PROJECTION_WGSL, contactBasis, floorContactPenalty, OVERFLOW_GEOMETRY, PRELUDE_3D, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { CLOSEST_SEGMENT_PARAMS_WGSL } from './wgsl-capsule.ts';
 import { GEOMETRY_OBB_WGSL, makePolyBranchWGSL, makePolyTriangleWGSL, polyContactsText, STAGED_LOCAL } from './wgsl-geometry-poly.ts';
+import { ROLLING_PENALTY_WGSL } from './wgsl-hull.ts';
 import { makeMeshWalkWGSL } from './wgsl-mesh.ts';
 import { compoundBranch, makeCompoundWGSL, STAGED_COMPOUND, STAGED_COMPOUND_A, STAGED_COMPOUND_MESH } from './wgsl-compound.ts';
 import { COMPOUND_CHILD_MASK, COMPOUND_MESH_CHILD_MASK, COMPOUND_MESH_FOLDED_BIT } from './compound-keys.ts';
@@ -433,7 +434,7 @@ const CAPSULE_BRANCH = `  // Capsules (WC-5): their own walk, triangle test and 
  * With `capsuleHulls` too (STE-4440: capsules as well, bodies or parts), those meet hulls there. A wide
  * variant still handles WORKGROUP_SIZE pairs per group, one invocation per available slot in each pair.
  */
-export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false, compoundMeshes = false, compoundHulls = false, capsuleHulls = false, wideCompounds = false): string => {
+export const makeGeometryContactsWGSL = (capsules = false, heightfields = false, boxes = false, hulls = false, compounds = false, compoundMeshes = false, compoundHulls = false, capsuleHulls = false, wideCompounds = false, rolling = false): string => {
   // A compound's children against meshes and heightfields need the capsule and box triangle code whatever bodies the solver has
   const mesh = compounds && compoundMeshes;
   const partHulls = compounds && compoundHulls;
@@ -546,7 +547,7 @@ fn sphereTriangle(p: vec3f, R: f32, thickness: f32, a: vec3f, b: vec3f, c: vec3f
   return out;
 }
 
-${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls || (mesh && partHulls), GEOMETRY_SLOTS, heightfields) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true, partHulls) : null, heightfields, partHulls, partHulls && capsuleHulls, wide) : ''}@compute @workgroup_size(${WORKGROUP_SIZE * (wide ? GEOMETRY_SLOTS : 1)})
+${capsules || boxes || hulls || mesh ? GEOMETRY_OBB_WGSL : ''}${capsules || mesh ? CAPSULE_TRIANGLE_WGSL(heightfields) : ''}${boxes || hulls || mesh ? makePolyTriangleWGSL(hulls || (mesh && partHulls), GEOMETRY_SLOTS, heightfields, rolling && hulls) : ''}${compounds ? makeCompoundWGSL(capsules || mesh, mesh ? capsuleContactsText(heightfields, true) + polyContactsText(heightfields, true, partHulls) : null, heightfields, partHulls, partHulls && capsuleHulls, wide) : ''}@compute @workgroup_size(${WORKGROUP_SIZE * (wide ? GEOMETRY_SLOTS : 1)})
 fn geometryContacts(@builtin(global_invocation_id) gid: vec3u) {
   let cap = params.pairCapacity;
   let k = gid.x${wide ? ' / GEOMETRY_SLOTS' : ''};
@@ -659,7 +660,7 @@ const PROJECT_ANCHORS = /* wgsl */ `let d = (qrotate(qA, rA) + pA) - (qrotate(qB
  * (reuseContacts, copyContacts), nearest matching is scaled by the smaller of both bodies' smallest sides, and a lone
  * contact does not follow a lone contact. Without, the text is WC-4's.
  */
-export const makeEmitStagedWGSL = (compounds = false): string => /* wgsl */ `
+export const makeEmitStagedWGSL = (compounds = false, rolling = false): string => /* wgsl */ `
 ${PRELUDE_3D}${CONSTANTS}
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> bodies: array<Body>;
@@ -827,7 +828,16 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
   if (childPair) { minSide = min(min(min(bodies[a].size.x, bodies[a].size.y), bodies[a].size.z), min(min(bodies[b].size.x, bodies[b].size.y), bodies[b].size.z)); }` : 'let minSide = min(min(bodies[other].size.x, bodies[other].size.y), bodies[other].size.z);'}
   let penaltyMin = contactPenaltyMin(a, b);
   let speculative = (head.w & 1u) != 0u;
-  let local = (head.w & STAGED_LOCAL) != 0u;
+  let local = (head.w & STAGED_LOCAL) != 0u;${rolling ? `
+  // Only native poly manifolds use local anchors and rolling keys together. Spheres
+  // and capsules also set bit 29, but use world-space staging.
+  let poly = local${compounds ? ' && (head.w & STAGED_COMPOUND) == 0u' : ''};
+  let tread = poly && (staging[at + 2u].w & SDF_ROLLING_BIT) != 0u;
+  let wasTread = poly && prevCount > 0u && (prevContacts[prevFirst].key & SDF_ROLLING_BIT) != 0u;
+  var treadPenalty = 0.0;
+  if (tread && geo.w > 0.0) {
+    treadPenalty = rollingPenalty(other, select(a, b, other == a), kept);
+  }` : ''}
   // For carried triangle anchors, put the origin at the shape. The relative position and
   // mesh arm then cancel before the shape arm is subtracted, even far from the world origin.
   let delta = bodies[a].pos.xyz - bodies[b].pos.xyz;
@@ -869,7 +879,10 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     // Warm start: the same key in the matched manifold; a lone contact follows a lone contact (a sphere
     // rolling onto the next triangle); with matchNearest, the nearest A-local anchor
     var j = -1;
-    for (var c = prevFirst; c < prevFirst + prevCount; c++) {
+    for (var c = prevFirst; c < prevFirst + prevCount; c++) {${rolling ? `
+      // The pair and normal matched above. Carry each end across a triangle seam
+      // while leaving the triangle id intact in the public contact feature.
+      if (tread && wasTread && (prevContacts[c].key & 24u) == (key & 24u)) { j = i32(c); break; }` : ''}
       ${compounds ? `if ((prevContacts[c].key & ~STICK_BIT) == key) {
         if (childPair || (key & COMPOUND_MESH_FOLDED_BIT) == 0u) { j = i32(c); break; }
         // A folded compound-mesh key may be another triangle's (compound-keys.ts): matched as nearest matching
@@ -878,8 +891,8 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
         if (dist <= NEAREST_FRACTION * minSide && (j < 0 || dist < length(prevContacts[j].rA - rA))) { j = i32(c); }
       }` : `if ((prevContacts[c].key & ~STICK_BIT) == key) { j = i32(c); break; }`}
     }
-    if (j < 0${compounds ? ' && !childPair' : ''} && prevCount == 1u && kept == 1u) { j = i32(prevFirst); }
-    if (j < 0 && matchNearest) {
+    if (j < 0${compounds ? ' && !childPair' : ''}${rolling ? ' && !tread && !wasTread' : ''} && prevCount == 1u && kept == 1u) { j = i32(prevFirst); }
+    if (j < 0 && matchNearest${rolling ? ' && !tread && !wasTread' : ''}) {
       var bestDist = NEAREST_FRACTION * minSide;
       for (var c = prevFirst; c < prevFirst + prevCount; c++) {
         let dist = length(prevContacts[c].rA - rA);
@@ -910,10 +923,11 @@ fn emitStaged(@builtin(global_invocation_id) gid: vec3u) {
     if (speculative && gap.x > 0.0) { c0.x = c0.x / (1.0 - params.alpha); }
     lam = lam * params.alpha * params.gamma;
     pen = clamp(pen * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));
-    ${floorContactPenalty('pen', 'penaltyMin')}
+    ${floorContactPenalty('pen', 'penaltyMin')}${rolling ? `
+    pen = max(pen, vec3f(0.0, treadPenalty, treadPenalty));` : ''}
     contacts[base + i] = Contact(rA, key | stick, rB, c0.x, pen, c0.y, lam, c0.z);
   }
 }
-`;
+${rolling ? ROLLING_PENALTY_WGSL : ''}`;
 
 export const emitStagedWGSL = makeEmitStagedWGSL(false);

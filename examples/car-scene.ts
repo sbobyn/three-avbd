@@ -21,6 +21,44 @@ export const CAR = {
 /** Collision groups: a car's wheels and links never touch its body. */
 export const GROUP = { world: 1, body: 2, wheel: 4 } as const;
 
+export type Road = 'flat' | 'mesh' | 'heightfield';
+
+/** Two speed humps before the wall. All the way across the runway, so the road, paint
+ * and tyre effects can share this one profile. There is no box under the test strip. */
+export function buildRoad(world: World, kind: Road) {
+  const slab = (a: number, b: number) => world.addBox({ size: [400, 1, b - a], position: [0, -0.5, (a + b) / 2], fixed: true, friction: 1 });
+  if (kind === 'flat') { slab(-200, 200); return; }
+  const first = -6, last = 22, step = 0.5, rows = (last - first) / step + 1, columns = 101;
+  const hump = (z: number, centre: number, width: number) =>
+    Math.abs(z - centre) < width / 2 ? Math.cos((z - centre) * Math.PI / width) ** 2 : 0;
+  const profile = Float32Array.from({ length: rows }, (_, i) => {
+    const z = first + step * i;
+    return 0.24 * hump(z, 8, 8) + 0.16 * hump(z, 16, 6);
+  });
+  slab(-200, first);
+  slab(last, 200);
+  if (kind === 'heightfield') {
+    const heights = Float32Array.from({ length: rows * columns }, (_, i) => profile[Math.floor(i / columns)]);
+    world.addHeightfield({ rows, columns, heights, size: [400, last - first], position: [0, 0, (first + last) / 2], friction: 1 });
+  } else {
+    const positions = new Float32Array(rows * columns * 3), indices = new Uint32Array((rows - 1) * (columns - 1) * 6);
+    for (let i = 0, k = 0; i < rows; i++) for (let j = 0; j < columns; j++) {
+      const a = i * columns + j, b = a + columns;
+      positions.set([400 * j / (columns - 1) - 200, profile[i], first + i * step], 3 * a);
+      if (j + 1 < columns && i + 1 < rows) {
+        indices.set([a, b + 1, a + 1, a, b, b + 1], k); // Same split as the heightfield.
+        k += 6;
+      }
+    }
+    world.addStaticMesh({ positions, indices }, { friction: 1 });
+  }
+  return { first, step, profile, height(z: number) {
+    const t = (z - first) / step, i = Math.floor(t);
+    return i < 0 || i >= rows - 1 ? 0 : profile[i] + (t - i) * (profile[i + 1] - profile[i]);
+  } };
+}
+export type RoadProfile = ReturnType<typeof buildRoad>;
+
 export interface Corner { carrier: Body; hub: Body; wheel: Body; strut: Joint; steer: Joint | null; axle: Joint; front: boolean; side: 1 | -1 }
 
 export interface Controls {

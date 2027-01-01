@@ -23,7 +23,7 @@ export interface HullShape {
   moments: [number, number, number];
   /** Full widths in the principal frame, including the circular tread of a rolling cylinder. */
   size: [number, number, number];
-  /** Cylinder with a smooth tread on box faces, local y axle and radius size[0] / 2. Set by cylinderHull. */
+  /** Smooth tread on box faces, meshes and heightfields, local y axle and radius size[0] / 2. Set by cylinderHull. */
   readonly rollingCylinder?: true;
   /** Distance of the farthest vertex from the centre of mass. */
   radius: number;
@@ -540,8 +540,8 @@ export const DEFAULT_ROUND_SEGMENTS = 16;
  * (radius sin θ, y, radius cos θ), θ = 2πk/segments, as three.js CylinderGeometry places them. Mass properties are
  * the prism's own (its volume is (segments/2π) sin(2π/segments) of the round cylinder's: 2.6 % less at 16). Its frame
  * is the axis frame (`rotation` identity, `center` the origin up to round-off), so a body made from it keeps the
- * rotation it was given. With `{ rolling: true }`, a native hull body has the same box-face tread as
- * `World.addCylinder({ rolling: true, ... })`. Its cap, edge, compound and query geometry stays faceted.
+ * rotation it was given. With `{ rolling: true }`, a native hull body rolls on box faces, static meshes and
+ * heightfields as in `World.addCylinder({ rolling: true, ... })`. Caps, box edges, compound parts and queries stay faceted.
  */
 export function cylinderHull(radius: number, halfHeight: number, segments = DEFAULT_ROUND_SEGMENTS, options: { rolling?: boolean } = {}): HullShape {
   return roundShape('cylinder', radius, halfHeight, segments, 'cylinderHull', options.rolling);

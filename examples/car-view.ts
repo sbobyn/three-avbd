@@ -5,7 +5,7 @@ import { abs, attribute, cross, float, Fn, fract, hash, instanceIndex, luminance
 import * as THREE from 'three/webgpu';
 import type { World } from 'three-avbd';
 import pickup from './car/pickup.bin?url';
-import type { BlockSet, Car, V3 } from './car-scene.ts';
+import type { BlockSet, Car, RoadProfile, V3 } from './car-scene.ts';
 
 type Vec3 = THREE.Node<'vec3'>;
 type Vec4 = THREE.Node<'vec4'>;
@@ -206,7 +206,7 @@ export function blockMesh(of: Poses, set: BlockSet, skin: Skin): THREE.Mesh {
 export const RUNWAY = 15;
 
 /** An old runway along z: worn asphalt, a dashed centre line and edge lines, then gravel and dry grass. */
-export function ground(reach: number): THREE.Mesh {
+export function ground(reach: number, track?: RoadProfile): THREE.Mesh {
   const m = new THREE.MeshStandardNodeMaterial({ metalness: 0 }), p = positionWorld, flat = vec3(p.x, 0, p.z);
   const noise = (scale: number, shift = 0) => mx_noise_float(flat.mul(scale).add(shift)).mul(0.5).add(0.5) as unknown as Float;
   const broad = noise(0.12), patch = noise(0.55, 9), grain = noise(26), stone = noise(70, 3), x = abs(p.x) as unknown as Float;
@@ -222,14 +222,29 @@ export function ground(reach: number): THREE.Mesh {
   // Paint, worn through to the stones
   const dash = smoothstep(0.17, 0.155, x).mul(smoothstep(0.5, 0.496, abs(fract(p.z.div(9)).sub(0.5)).mul(2))), edge = smoothstep(0.17, 0.155, abs(x.sub(RUNWAY - 1)));
   const worn = smoothstep(0.32, 0.55, patch.mul(0.5).add(grain.mul(0.28)).add(stone.mul(0.22))) as unknown as Float, paint = max(dash, edge).mul(worn).mul(0.85) as unknown as Float;
-  const road = mix(asphalt, vec3(0.62, 0.61, 0.57), paint);
+  let road = mix(asphalt, vec3(0.62, 0.61, 0.57), paint);
+  if (track) {
+    // Worn yellow chevrons over the rises, visible from the chase camera.
+    const band = abs(fract(p.z.add(x.mul(0.55)).div(1.7)).sub(0.5));
+    const mark = smoothstep(0.12, 0.105, band).mul(smoothstep(0.025, 0.06, p.y)).mul(smoothstep(3.35, 3.3, x));
+    road = mix(road, vec3(0.94, 0.53, 0.065), mark.mul(worn));
+  }
   const verge = mix(vec3(0.3, 0.27, 0.22), vec3(0.42, 0.38, 0.31), grain).mul(mix(float(0.75), float(1.1), stone));
   const grass = mix(vec3(0.2, 0.2, 0.085), vec3(0.42, 0.37, 0.17), noise(0.3, 4).mul(0.6).add(grain.mul(0.4))).mul(mix(float(0.7), float(1.12), noise(7, 2)));
   const rag = noise(0.8, 5).sub(0.5).mul(1.6).add(grain.sub(0.5).mul(0.7));
   const off = smoothstep(RUNWAY - 0.15, RUNWAY + 0.15, x.add(rag.mul(0.25))) as unknown as Float, green = smoothstep(RUNWAY + 1, RUNWAY + 2.6, x.add(rag)) as unknown as Float;
   m.colorNode = mix(road, mix(verge, grass, green), off) as unknown as THREE.Node<'color'>;
   m.roughnessNode = mix(mix(float(0.93), float(0.7), smoothstep(0.62, 0.85, patch)), float(1), off);
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(reach * 2, reach * 2).rotateX(-Math.PI / 2), m);
+  // The same rows as the collider, with two extra flat stretches to the horizon.
+  const surface = new THREE.PlaneGeometry(reach * 2, reach * 2, 1, track ? track.profile.length + 1 : 1).rotateX(-Math.PI / 2);
+  if (track) {
+    const p = surface.getAttribute('position');
+    for (let i = 0; i < track.profile.length; i++) for (let side = 0; side < 2; side++) {
+      p.setXYZ(2 * (i + 1) + side, side ? reach : -reach, track.profile[i], track.first + i * track.step);
+    }
+    surface.computeVertexNormals();
+  }
+  const mesh = new THREE.Mesh(surface, m);
   mesh.receiveShadow = true;
   return mesh;
 }

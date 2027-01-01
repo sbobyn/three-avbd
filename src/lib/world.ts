@@ -700,8 +700,8 @@ export interface CylinderOptions extends BodyOptions {
   halfHeight: number;
   segments?: number;
   /**
-   * Smooth rolling contact on box faces (default false). The tread spans both ends of the axle.
-   * Caps, edges, other shape pairs, scene queries and mass properties keep the faceted hull.
+   * Smooth finite-width tread on box faces, static meshes and heightfields (default false).
+   * Caps, box edges, other shape pairs, scene queries and mass properties keep the faceted hull.
    * Requires native hull collisions (World.hullsEnabled).
    */
   rolling?: boolean;
@@ -2804,7 +2804,8 @@ export class World {
    * Add a faceted cylinder (CylinderOptions, STE-3288): `addHull` of `cylinderHull(radius, halfHeight, segments)`, so
    * it collides as a hull where the device allows (else as its bounding box), its mass and inertia are the prism's,
    * and it is refused where a hull is. Each call makes its own shape (one GPU record); for many
-   * alike, `addHull({ shape: cylinderHull(...) })` shares one. Null when the world is full.
+   * alike, `addHull({ shape: cylinderHull(...) })` shares one. Set `rolling: true` for circular tread
+   * contacts on box faces, static meshes and heightfields. Null when the world is full.
    */
   addCylinder(options: CylinderOptions): Body | null {
     this.assertLive('addCylinder');

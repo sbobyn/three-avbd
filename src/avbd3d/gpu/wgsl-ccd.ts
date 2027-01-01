@@ -588,6 +588,13 @@ export function ccdGeometryWGSL(code: string): string {
 
   // Boxes and hulls (bodies, compounds' box children): the shape's box covers the sweep; polyTriangle keeps the
   // triangle face's points within the pad of its plane
+  if (has('treadTriangle')) {
+    s = rewrite(s, '  let pad = 0.0;\n  let shift = vec3f(0.0);\n  let sweep = vec2f(0.0);\n',
+      '  let pad = ccdTriPad(vec3f(0.0), ccdSweepS, ccdTurnS, length(h), a, b, c, twoSided);\n' +
+      '  let shift = -ccdSweepS * clamp(sep / max(-dot(ccdSweepS, n), 1e-9), 0.0, 1.0);\n' +
+      '  let sweep = ccdSweepS.xz;\n',
+      'the tread sweep', m);
+  }
   if (polys > 0) {
     s = rewrite(
       s,
