@@ -187,8 +187,10 @@ flowchart TD
   Collision -. "first static mesh: routing broadphase (WC-4)" .-> GeoPairs["Geometry pairs, top of the pair buffer"]
   GeoPairs --> GeoContacts["geometryContacts: walk + sphere/particle-triangle (+ capsule-triangle variant, WC-5; box/hull-triangle variants, WC-6), staging buffer"]
   Poly["wgsl-geometry-poly.ts: shape-box filter, box/hull SAT and slots (WC-6)"] --> GeoContacts
+  Poly -. "2026-12-31 STE-4471 (034c8d57) rolling native cylinders clip the tread to mesh and heightfield triangles, including split ridges" .-> GeoContacts
   Walk --> GeoContacts
   GeoContacts -->|"world points or local points plus gap (STE-4444, 2026-12-31)"| Emit["emitStaged on the contacts layout: manifolds, warm start"]
+  Emit -. "STE-4471 (034c8d57) match tread endpoints across seams and share the tangential penalty using wgsl-hull.ts" .-> Solve
   Emit --> Guard
   Walk --> MeshRays["Raycast geometry variant (WC-4)"]
   World -- "addHeightfield (WC-8)" --> HfPrep["prepareHeightfield: u16/f32 heights, holes"]
@@ -3857,15 +3859,27 @@ surfaces, with at most 256 rays per call. Field rotation maps into the body prin
   - On a box face the solver uses the circle's radius and the finite width of the tread, even between
     polygon vertices. It tests both ends against the face. A tilted wheel can touch at one end.
     The cylinder centre must be outside the face, the axle less than 45° from its plane, and both
-    projected ends within its bounds. For a cap, an edge, another shape or a compound part it uses the
+    projected ends within its bounds. Caps, box edges, other shape pairs and compound parts use the
     existing hull contacts. Queries, rendering and mass properties still use the polygon. The bounds
     include the full diameter on x and z, even for an odd segment count.
+  - **Static meshes and heightfields** (2026-12-31, STE-4471, source `034c8d57`). The same opt-in
+    clips the finite line of support against each triangle. A normal slot keeps the two axial extremes
+    and, if distinctly deeper, an interior point. If neither face supports the wheel on a convex ridge,
+    the closest edge inside the cap planes can support one or both ends. Holes stay open. A cap-facing
+    triangle (axle at 45° or more to its plane) uses the polygon test. CCD includes projected face
+    crossings and radial sweeps against edges. It remains a speculative contact test, with the wheel
+    orientation taken at the beginning of the step.
+    Try [the mesh](../examples/car.html?road=mesh) or [the heightfield](../examples/car.html?road=heightfield)
+    in the pickup. Both use the same sampled road profile. The default yard stays flat.
   - The first such body selects the tread variant of the hull narrowphase. The hull header's second
-    `vec4u.w` is 1 for a rolling cylinder. No new binding or pass is needed. Tread keys use bit 29 and
-    the sphere tag with `0x1000 + 2 * signedFace + end`, so spin keeps the previous force while the
-    contact points move. With mass penalties enabled, the tangential rows share the effective mass
-    at the tread. Friction still obeys the pair's Coulomb limit. See the
-    [measurements](FINDINGS.md#rolling-cylinder-grip).
+    `vec4u.w` is 1 for a rolling cylinder. No new binding or pass is needed. Tread keys use bit 29.
+    Boxes use the sphere tag with `0x1000 + 2 * signedFace + end`. Terrain keeps the source triangle
+    in `feature >>> 5`, the face or edge in `feature & 7`, and the tread point in `feature & 24`
+    (0 low, 8 high, 16 interior). On a matching pair and normal the two ends keep their previous
+    forces as the triangle changes. The anchors follow the spinning wheel. With mass penalties
+    enabled, the tangential rows share the effective mass at the tread. Friction still obeys the
+    pair's Coulomb limit. See the [box](FINDINGS.md#rolling-cylinder-grip) and
+    [terrain](FINDINGS.md#rolling-cylinder-terrain) measurements.
   - `World.describe()` records `hulls[].rollingCylinder: true` in a [version 4 scene](SCENE_SPEC.md).
     `World.load`, body pools and snapshot compatibility checks preserve the distinction.
 - A handle's `index` is its slot in the GPU buffer, for custom shaders. It's stable for the

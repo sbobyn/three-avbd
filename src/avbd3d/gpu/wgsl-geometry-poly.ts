@@ -37,7 +37,8 @@
 // along one go to the next direction, so an aligned box keeps its four corners); at staging, points within
 // POLY_SAME_POINT of one kept before are dropped, and the deepest unless POLY_DEEPEST_MARGIN deeper than every
 // extreme kept (on a face lying flat f32 picks any point as deepest), so a slot stages at most 5 points. Keys: (triangle << 5) |
-// feature; not rolling, so static friction can pin the anchors as box contacts do, and so a key must stay with its
+// feature. A native rolling cylinder's tread (STE-4471) keeps the axial extremes and sets bit 29 so anchors
+// follow the wheel. Otherwise static friction can pin the anchors as box contacts do, so a key must stay with its
 // point: the triangle's face keys a shape vertex POLY_TRI_FACE + its index mod 15 and a clipped point one of
 // POLY_SHAPE_FACE's 14 by (incident face, clip index) (polyTriKey); the shape's face POLY_SHAPE_FACE + clip index
 // (16-29); an edge pair POLY_EDGE (30).
@@ -93,7 +94,7 @@ export const makePolyBranchWGSL = (boxes: boolean, hulls: boolean): string => {
  * same for a compound's box child C (a Piece, ./wgsl-compound.ts) of body o, through geoBoxOf (with `childHulls`,
  * 2026-12-04: a box or hull child, through geoPieceOf). Without `child` the text is WC-6's (and WC-8's), byte for byte.
  */
-export const polyContactsText = (heightfields: boolean, child: boolean, childHulls = false): string => /* wgsl */ `${child ? `/** Box${childHulls ? ' or hull' : ''} child C of compound o against mesh body m (WC-10): as polyContacts, staged as the child's (compound-keys.ts compoundMeshKey), at most COMPOUND_MESH_SLOTS a body pair (*made). */
+export const polyContactsText = (heightfields: boolean, child: boolean, childHulls = false, rolling = false): string => /* wgsl */ `${child ? `/** Box${childHulls ? ' or hull' : ''} child C of compound o against mesh body m (WC-10): as polyContacts, staged as the child's (compound-keys.ts compoundMeshKey), at most COMPOUND_MESH_SLOTS a body pair (*made). */
 fn childPolyContacts(pr: vec2u, m: u32, o: u32, C: Piece, made: ptr<function, u32>) {` : `/** A box's or hull's geometry pair (body o against mesh body m): the walk, polyTriangle per candidate, slots, staging. */
 fn polyContacts(pr: vec2u, m: u32, o: u32) {`}
   let h = u32(SHAPE_GEOMETRY - bodies[m].angVel.w + 0.5);
@@ -119,7 +120,9 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
   let thickness = min(min(min(P.h.x, P.h.y), P.h.z), GEOMETRY_THICKNESS);
   let meshDouble = (h1.w & MESH_FLAG_DOUBLE_SIDED) != 0u;
 
-  var S: PolySlots;
+  var S: PolySlots;${rolling ? `
+  let tread = P.hull != POLY_BOX && geometry[P.hull + 1u].w != 0u;
+  var ridge: TreadEdge;` : ''}
   var tested = 0u;
   var walk = meshBoxWalk(h, centre - ext, centre + ext);
   // Twice only when the first walk finds the centre beside a face it is behind (polyBeside)
@@ -143,16 +146,19 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
     // The staged normal of a triangle's face: from its mesh-local corners, the same every step (the shape-frame
     // one carries the shape's turn in f32, and emitStaged's tangent basis flips by the sign of that noise on an
     // axis-aligned face, turning the warm-started friction by 90 degrees)
-    S.triWorld = qrotate(qm, normalize(cross(vb - va, vc - va)));
+    S.triWorld = qrotate(qm, normalize(cross(vb - va, vc - va)));${rolling ? `
+    if (tread && treadTriangle(P.h, a, b, c, qrotate(qconj(qo), S.triWorld),
+        meshDouble || (tv.w & TRI_DOUBLE_SIDED) != 0u, t, &ridge, &S)) { continue; }` : ''}
     polyTriangle(P, a, b, c, tv.w, meshDouble, thickness, t, &S);
   }
   if (turn == 1u || ${heightfields ? 'geometry[h].x != MESH_KIND || ' : ''}!polyBesideAny(&S)) { break; }
   S.count = 0u;
-  S.again = true;
+  S.again = true;${rolling ? ' ridge = TreadEdge();' : ''}
   tested = 0u;
   walk = meshBoxWalk(h, centre - ext, centre + ext);
   }
-  if (walk.flags != 0u) { S.report |= STAGED_WALK; }
+  ${rolling ? `if (ridge.hit && !ridge.covered) { treadEdgePoints(P.h.x, ridge, &S); }
+  ` : ''}if (walk.flags != 0u) { S.report |= STAGED_WALK; }
   if (S.report != 0u) { atomicOr(&counters[C_STAGED], S.report); }
   if (S.count == 0u) { return; }
 
@@ -180,7 +186,8 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
     var count = 0u;
     var deepestKept = -3.0e38;
     for (var k = 0u; k < POLY_POINTS; k++) {
-      let j = i * POLY_POINTS + k;
+      let j = i * POLY_POINTS + k;${rolling ? `
+      if (k >= 2u && k < 4u && (S.key[i * POLY_POINTS] & SDF_ROLLING_BIT) != 0u) { continue; }` : ''}
       var same = k == 4u && dot(S.w[j] - S.q[j], nl) <= deepestKept + POLY_DEEPEST_MARGIN;
       for (var c = 0u; c < count; c++) { if (length(S.q[j] - S.q[pick[c]]) <= POLY_SAME_POINT) { same = true; } }
       if (!same) {
@@ -202,8 +209,15 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
       // Use the shape rotation used by the solver, then change frames at the mesh origin.
       // Composing the rotations first rounds the lever arm differently on a tumbling body.
       let separation = dot(q - S.w[j], nl);
-      let onMesh = qrotate(qconj(qm), offset + qrotate(qo, q - nl * separation));
-      staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), ${child ? 'compoundMeshKey(S.key[j], C.child)' : 'S.key[j]'});
+      let onMesh = qrotate(qconj(qm), offset + qrotate(qo, q - nl * separation));${rolling ? `
+      var feature = S.key[j];
+      if ((feature & SDF_ROLLING_BIT) != 0u) {
+        // The two axial extremes have distinct identities even when both are on one half of the
+        // tire. Keep the source triangle in the key for diagnostics. A crest can add a middle point.
+        let high = select(j % POLY_POINTS == 0u, q.y >= 0.0, count == 1u);
+        feature |= select(select(0u, 8u, high), 16u, count > 1u && j % POLY_POINTS == 4u);
+      }` : ''}
+      staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), ${child ? 'compoundMeshKey(S.key[j], C.child)' : rolling ? 'feature' : 'S.key[j]'});
       staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), bitcast<u32>(separation));
     }
   }
@@ -216,7 +230,7 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
  * `heightfields`: polyContacts admits heightfield records too (STE-3343 WC-8), whose cells the walk turns into
  * triangles as a mesh's (as capsuleContacts does); without, the text is WC-6's.
  */
-export const makePolyTriangleWGSL = (hulls: boolean, slots: number, heightfields = false): string => /* wgsl */ `
+export const makePolyTriangleWGSL = (hulls: boolean, slots: number, heightfields = false, rolling = false): string => /* wgsl */ `
 // --- Boxes and hulls against triangles (WC-6) --------------------------------------------------------------
 const POLY_BOX = 0xffffffffu;
 const STAGED_LOCAL = ${STAGED_LOCAL}u;
@@ -407,7 +421,16 @@ fn polySlotOf(S: ptr<function, PolySlots>, n: vec3f) -> u32 {
 /** A contact (q on the shape, w on the triangle's side, n from the triangle towards the shape) into slot i. */
 fn polyPoint(S: ptr<function, PolySlots>, i: u32, n: vec3f, nw: vec3f, q: vec3f, w: vec3f, key: u32) {
   let at = i * POLY_POINTS;
-  let depth = dot(w - q, n);
+  let depth = dot(w - q, n);${rolling ? `
+  // A clipped tread takes precedence over prism points from adjacent triangles in this
+  // normal slot. Fold coplanar pieces into the two axial extremes, independent of spin.
+  let tread = (key & SDF_ROLLING_BIT) != 0u;
+  let prev = (*S).key[at + 4u];
+  if (prev != 0xffffffffu && ((prev & SDF_ROLLING_BIT) != 0u) != tread) {
+    if (!tread) { return; }
+    (*S).depth[i] = -3.0e38;
+    for (var k = 0u; k < 4u; k++) { (*S).score[at + k] = -3.0e38; }
+  }` : ''}
   // The deepest point's normal speaks for the slot (ties: the lower key)
   if (depth > (*S).depth[i] || (depth == (*S).depth[i] && key < (*S).key[at + 4u])) {
     (*S).depth[i] = depth;
@@ -419,8 +442,8 @@ fn polyPoint(S: ptr<function, PolySlots>, i: u32, n: vec3f, nw: vec3f, q: vec3f,
   }
   // The extremes along t1, t2, -t1, -t2; ties along one go to the next direction
   var dirs = array<vec3f, 4>((*S).t1[i], (*S).t2[i], -(*S).t1[i], -(*S).t2[i]);
-  for (var k = 0u; k < 4u; k++) {
-    let score = dot(q, dirs[k]) + 1.0e-3 * dot(q, dirs[(k + 1u) % 4u]);
+  for (var k = 0u; k < ${rolling ? 'select(4u, 2u, tread)' : '4u'}; k++) {
+    let score = ${rolling ? 'select(' : ''}dot(q, dirs[k]) + 1.0e-3 * dot(q, dirs[(k + 1u) % 4u])${rolling ? ', select(-q.y, q.y, k == 0u), tread)' : ''};
     let j = at + k;
     if (score > (*S).score[j] || (score == (*S).score[j] && key < (*S).key[j])) {
       (*S).score[j] = score;
@@ -699,4 +722,122 @@ fn polyTriangle(P: GeoPoly, a: vec3f, b: vec3f, c: vec3f, flags: u32, meshDouble
   else if (!made && !shapeFace) { polyTriVertices(P, tv, nf, tri, S); }
 }
 
-${polyContactsText(heightfields, false)}`;
+${rolling ? TREAD_TRIANGLE_WGSL : ''}${polyContactsText(heightfields, false, false, rolling)}`;
+
+// STE-4471. Work in the wheel's principal frame. The circular support line runs along y.
+// Clip by all three sides in projection, including shared edges. A cell diagonal must
+// partition the line, never give a second pair of friction rows.
+const TREAD_TRIANGLE_WGSL = /* wgsl */ `
+// At a convex crest, the support line can miss both faces. Keep the closest
+// radial point on the edges inside the two cap planes. Only use it if no face
+// supports the tire, so an interior diagonal can never act as a speed bump.
+struct TreadEdge {
+  hit: bool, covered: bool,
+  radial: vec2f, lo: vec3f, hi: vec3f, keys: vec2u,
+}
+
+fn treadReaches(p: vec2f, r2: f32, sweep: vec2f) -> bool {
+  if (dot(p, p) <= r2) { return true; }
+  // A speculative edge must actually enter the swept circle.
+  let along = dot(p, sweep);
+  if (along <= 0.0) { return false; }
+  let closest = p - sweep * min(along / dot(sweep, sweep), 1.0);
+  return dot(closest, closest) <= r2;
+}
+
+fn treadEdges(h: vec3f, tv: array<vec3f, 3>, n: vec3f, tri: u32, sweep: vec2f, ridge: ptr<function, TreadEdge>) {
+  if ((*ridge).covered) { return; }
+  let r2 = h.x * h.x;
+  for (var i = 0u; i < 3u; i++) {
+    let a = tv[i];
+    let b = tv[(i + 1u) % 3u];
+    if (min(a.y, b.y) > h.y || max(a.y, b.y) < -h.y) { continue; }
+    let e = b - a;
+    var interval = vec2f(0.0, 1.0);
+    if (e.y != 0.0) {
+      let t = (vec2f(-h.y, h.y) - a.y) / e.y;
+      interval = clamp(vec2f(min(t.x, t.y), max(t.x, t.y)), vec2f(0.0), vec2f(1.0));
+    }
+    let l2 = dot(e.xz, e.xz);
+    var t = interval.x;
+    if (l2 > 0.0) { t = clamp(-dot(a.xz, e.xz) / l2, interval.x, interval.y); }
+    var lo = a + e * t;
+    var hi = lo;
+    let p = lo.xz;
+    let d2 = dot(p, p);
+    if (d2 <= 1e-12 * r2 || dot(p, n.xz) >= 0.0 || !treadReaches(p, r2, sweep)) { continue; }
+    // A nearly parallel crest can carry both ends. A tiny steering angle must
+    // not move the whole load to one side. Test each end at its actual height.
+    if (e.y * e.y >= GEOMETRY_MERGE_COS * GEOMETRY_MERGE_COS * dot(e, e)) {
+      let ends = select(interval.yx, interval, e.y >= 0.0);
+      let l = a + e * ends.x;
+      let u = a + e * ends.y;
+      if (treadReaches(l.xz, r2, sweep)) { lo = l; }
+      if (treadReaches(u.xz, r2, sweep)) { hi = u; }
+    }
+    let key = SDF_ROLLING_BIT | (tri << GEOMETRY_KEY_SHIFT) | (GEOMETRY_EDGE_0 + i);
+    let old = (*ridge).radial;
+    let eps = 1e-5 * h.x;
+    if ((*ridge).hit && (length(p - old) <= eps || length(lo - (*ridge).hi) <= eps || length(hi - (*ridge).lo) <= eps)) {
+      if (lo.y < (*ridge).lo.y) { (*ridge).lo = lo; (*ridge).keys.x = key; }
+      if (hi.y > (*ridge).hi.y) { (*ridge).hi = hi; (*ridge).keys.y = key; }
+      if (d2 < dot(old, old)) { (*ridge).radial = p; }
+    } else if (!(*ridge).hit || d2 < dot(old, old)) {
+      (*ridge).hit = true;
+      (*ridge).radial = p;
+      (*ridge).lo = lo;
+      (*ridge).hi = hi;
+      (*ridge).keys = vec2u(key);
+    }
+  }
+}
+
+fn treadEdgePoints(radius: f32, ridge: TreadEdge, S: ptr<function, PolySlots>) {
+  for (var end = 0u; end < 2u; end++) {
+    let w = select(ridge.lo, ridge.hi, end != 0u);
+    let n = -normalize(vec3f(w.x, 0.0, w.z));
+    let q = vec3f(0.0, w.y, 0.0) - radius * n;
+    polyPoint(S, polySlotOf(S, n), n, vec3f(0.0), q, w, ridge.keys[end]);
+  }
+}
+
+fn treadTriangle(h: vec3f, a: vec3f, b: vec3f, c: vec3f, winding: vec3f, twoSided: bool,
+                 tri: u32, ridge: ptr<function, TreadEdge>, S: ptr<function, PolySlots>) -> bool {
+  let back = dot(a, winding) > 0.0;
+  // Caps and deep overlaps behind one-sided faces keep the polygon test.
+  if (winding.y * winding.y >= 0.5 || (back && !twoSided)) { return false; }
+  let n = select(winding, -winding, back);
+  let radial = -h.x * normalize(vec3f(n.x, 0.0, n.z));
+  let gap = dot(radial - a, n);
+  let sep = gap - h.y * abs(n.y);
+  let pad = 0.0;
+  let shift = vec3f(0.0);
+  let sweep = vec2f(0.0);
+  if (sep > pad) { return true; }
+  var lo = -h.y;
+  var hi = h.y;
+  let tv = array<vec3f, 3>(a, b, c);
+  for (var i = 0u; i < 3u; i++) {
+    let side = cross(winding, tv[(i + 1u) % 3u] - tv[i]);
+    let f = dot(side, radial - tv[i] - shift);
+    if (side.y > 0.0) { lo = max(lo, -f / side.y); }
+    else if (side.y < 0.0) { hi = min(hi, -f / side.y); }
+    else if (f < 0.0) { lo = h.y; hi = -h.y; break; }
+  }
+  if (lo > hi || gap + min(n.y * lo, n.y * hi) > pad) {
+    treadEdges(h, tv, n, tri, sweep, ridge);
+    return true;
+  }
+  let nw = select((*S).triWorld, -(*S).triWorld, back);
+  for (var end = 0u; end < 2u; end++) {
+    let y = select(lo, hi, end != 0u);
+    let d = gap + n.y * y;
+    if (d > pad) { continue; }
+    let q = radial + vec3f(0.0, y, 0.0);
+    let slot = polySlotOf(S, n);
+    polyPoint(S, slot, n, nw, q, q - d * n, (tri << GEOMETRY_KEY_SHIFT) | GEOMETRY_FACE | SDF_ROLLING_BIT);
+    (*ridge).covered = true;
+  }
+  return true;
+}
+`;

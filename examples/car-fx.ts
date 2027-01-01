@@ -3,7 +3,7 @@
 import * as THREE from 'three/webgpu';
 import type { Body, Joint } from 'three-avbd';
 import { Smoke } from './car/smoke.ts';
-import { CAR, turnBy, type BlockSet, type Car, type V3 } from './car-scene.ts';
+import { CAR, turnBy, type BlockSet, type Car, type RoadProfile, type V3 } from './car-scene.ts';
 import type { Cue } from './car-sound.ts';
 
 type Kind = BlockSet['kind'];
@@ -98,10 +98,12 @@ export class CarFx {
 
   private readonly renderer: THREE.WebGPURenderer;
   private readonly car: Car;
+  private readonly track: RoadProfile;
 
-  constructor(renderer: THREE.WebGPURenderer, car: Car, sets: readonly BlockSet[], sun: { x: number; y: number; z: number }) {
+  constructor(renderer: THREE.WebGPURenderer, car: Car, sets: readonly BlockSet[], sun: { x: number; y: number; z: number }, track?: RoadProfile) {
     this.renderer = renderer;
     this.car = car;
+    this.track = track;
     const density: Record<Kind, number> = { concrete: 1300, brick: 1700, crate: 110 };
     this.blocks = sets.flatMap((s) => s.bodies.map((body) => ({ body, kind: s.kind, mass: density[s.kind] * s.size[0] * s.size[1] * s.size[2], last: [0, 0, 0] as V3 })));
     for (const b of this.blocks) this.kinds.set(b.body, b.kind);
@@ -164,13 +166,14 @@ export class CarFx {
     // Tyres: what the tread does against the ground
     this.slide = 0;
     for (const c of this.car.corners) {
+      const p = c.wheel.position, ground = this.track?.height(p[2]) ?? 0;
+      if (p[1] >= ground + CAR.radius + 0.06) continue;
       const across = turnBy(c.hub.rotation, [1, 0, 0]), u = c.wheel.velocity, along = [across[2] * -1, 0, across[0]], spin = c.wheel.angularVelocity;
       const turning = (spin[0] * across[0] + spin[1] * across[1] + spin[2] * across[2]) * CAR.radius;
       const slip = Math.hypot(u[0] * along[0] + u[2] * along[2] - turning, u[0] * across[0] + u[2] * across[2]);
       this.slide = Math.max(this.slide, slip);
-      if (slip > 3.2 && c.wheel.position[1] < CAR.radius + 0.06 && random() < 0.55) {
-        const p = c.wheel.position;
-        this.smoke.puff({ point: { x: p[0], y: 0.12, z: p[2] }, direction: { x: -u[0] * 0.2, y: 1, z: -u[2] * 0.2 }, count: 1, speed: 0.9, spread: 0.6, size: 0.2, grow: 6, lifetime: 1.5, drag: 1.6, rise: 0.25, opacity: Math.min(0.24, slip * 0.022), color: 0xb9b5ae });
+      if (slip > 3.2 && random() < 0.55) {
+        this.smoke.puff({ point: { x: p[0], y: ground + 0.12, z: p[2] }, direction: { x: -u[0] * 0.2, y: 1, z: -u[2] * 0.2 }, count: 1, speed: 0.9, spread: 0.6, size: 0.2, grow: 6, lifetime: 1.5, drag: 1.6, rise: 0.25, opacity: Math.min(0.24, slip * 0.022), color: 0xb9b5ae });
       }
     }
     this.crumbs.update(dt);

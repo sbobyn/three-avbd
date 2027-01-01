@@ -19,6 +19,26 @@
 // (4 per vec4) and edges (vertex a, vertex b, face on each side), all in the body's frame. A body
 // is a hull when angVel.w >= SHAPE_HULL, its header at angVel.w - SHAPE_HULL.
 
+/** Shared by the box narrowphase and the mesh/heightfield contact writer. */
+export const ROLLING_PENALTY_WGSL = /* wgsl */ `
+// A tangential impulse J changes tread speed by J (1/m + r²/Iaxle). Start the
+// friction rows at that effective mass over dt², shared across the line. Otherwise
+// under drive the load can seesaw from end to end before the slip ramp catches up.
+// The normal penalty and the Coulomb force bound are unchanged.
+fn rollingPenalty(c: u32, support: u32, count: u32) -> f32 {
+  if ((params.flags & FLAG_MASS_PENALTY) == 0u) { return 0.0; }
+  let m = bodies[c].size.w;
+  let axle = bodies[c].moment.y;
+  let r = bodies[c].size.x * 0.5;
+  var inv = 0.0;
+  if (m > 0.0 && axle > 0.0) { inv = 1.0 / m + r * r / axle; }
+  let other = bodies[support].size.w;
+  if (other > 0.0) { inv += 1.0 / other; }
+  if (inv == 0.0) { return 0.0; }
+  return min(PENALTY_MAX, 1.0 / (params.dt * params.dt * inv * f32(count)));
+}
+`;
+
 // STE-4406. Compiled only after the first cylinder with rolling enabled. The cylinder is
 // inscribed in its circular envelope so a separating box face also rules out the prism.
 export const ROLLING_CYLINDER_WGSL = /* wgsl */ `
@@ -28,24 +48,7 @@ const TREAD_FEATURE = SDF_ROLLING_BIT | SPHERE_FEATURE | 0x1000u;
 fn isTreadKey(key: u32) -> bool {
   return (key & (SDF_ROLLING_BIT | 0x03fffff0u)) == TREAD_FEATURE;
 }
-
-// A tangential impulse J changes tread speed by J (1/m + r²/Iaxle). Start the
-// friction rows at that effective mass over dt², shared across the line. Otherwise
-// under drive the load can seesaw from end to end before the slip ramp catches up.
-// The normal penalty and the Coulomb force bound are unchanged.
-fn rollingPenalty(c: u32, box: u32, count: u32) -> f32 {
-  if ((params.flags & FLAG_MASS_PENALTY) == 0u) { return 0.0; }
-  let m = bodies[c].size.w;
-  let axle = bodies[c].moment.y;
-  let r = bodies[c].size.x * 0.5;
-  var inv = 0.0;
-  if (m > 0.0 && axle > 0.0) { inv = 1.0 / m + r * r / axle; }
-  let other = bodies[box].size.w;
-  if (other > 0.0) { inv += 1.0 / other; }
-  if (inv == 0.0) { return 0.0; }
-  return min(PENALTY_MAX, 1.0 / (params.dt * params.dt * inv * f32(count)));
-}
-
+${ROLLING_PENALTY_WGSL}
 fn rollingTread(c: u32, C: Box, X: Box, first: bool, sat: ptr<function, Sat>, found: ptr<function, Found>) -> bool {
   let header = u32(bodies[c].angVel.w - SHAPE_HULL + 0.5);
   if (hulls[header + 1u].w == 0u) { return false; }

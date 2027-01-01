@@ -402,8 +402,10 @@ export const PARAMS_FLAG_BITS_3D = Object.freeze({
  * only in a solver that has had a capsule: ref/capsule.ts) other than capsule–sphere and
  * capsule–particle, which are SPHERE_FEATURE, set `sdfRolling` (bit 29) with the sphere tag 3 << 24
  * and their own low bits (16-63: capsule–box face, edge and point; 64-66: capsule–capsule), so the
- * solve evaluates them at the step-start rotation. Cylinder treads (STE-4406) use the same bit and sphere
- * tag with 0x1000 plus the signed face × 2 and endpoint. CCD sphere impacts also carry bit 29.
+ * solve evaluates them at the step-start rotation. Cylinder treads also set bit 29. Against a box (STE-4406)
+ * they use the sphere tag with 0x1000 plus the signed face × 2 and endpoint. Against mesh and heightfield
+ * triangles (STE-4471) they keep the triangle id above the five feature bits, with bits 3–4 for the tread
+ * point and bits 0–2 for the face or edge. CCD sphere impacts also carry bit 29.
  * With CCD on (2026-12-04, STE-3732) built-in contacts may also carry bit 30, CCD_IMPACT_BIT (wgsl-ccd.ts): a closed
  * contact of a sweeping pair in the step that stopped it, warm-started at λ 0 the next step. CCD refuses SDF backends,
  * whose ids use the bit. Like the compound bits 27-28, it is not listed below.
