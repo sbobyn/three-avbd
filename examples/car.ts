@@ -6,14 +6,14 @@ import { createLook } from './car/look.mjs';
 import { CarFx } from './car-fx.ts';
 import { CarSound, type Levels } from './car-sound.ts';
 import { OnFoot, type Stride } from './car-walk.ts';
-import { blockMesh, CarView, ground, hills, lapse, loadSkin, poses } from './car-view.ts';
-import { buildRoad, buildYard, Car, type Controls } from './car-scene.ts';
+import { blockMesh, bridgeView, CarView, ground, hills, lapse, loadSkin, poses } from './car-view.ts';
+import { BRIDGE, buildRoad, buildYard, Car, type Controls } from './car-scene.ts';
 
 const RATE = 240, DT = 1 / RATE;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const params = new URLSearchParams(location.search);
 const road = params.get('road');
-const surface = road === 'mesh' || road === 'heightfield' ? road : 'flat';
+const surface = road === 'mesh' || road === 'heightfield' || road === 'bridge' ? road : 'flat';
 for (const link of document.querySelectorAll<HTMLAnchorElement>('#links a[data-road]')) {
   const url = new URL(location.href);
   url.searchParams.set('road', link.dataset.road!);
@@ -39,6 +39,7 @@ async function main() {
     car = new Car(world, [0, 0.01, 0]);
     const yard = buildYard(world), of = poses(world);
     view = await CarView.create(world, car);
+    if (track?.kind === 'bridge') scene.add(bridgeView(of, track));
     scene.add(ground(700, track), hills(), view.group, ...yard.sets.filter((s) => s.bodies.length).map((s) => blockMesh(of, s, skin)));
     look = createLook({ renderer, scene, camera, look: { look: params.get('look') ?? 'golden', hour: Number(params.get('hour') ?? 16.7), bearing: Number(params.get('sun') ?? 2.5) }, center: [0, 0, 20], radius: 26 });
     fx = new CarFx(renderer, car, yard.sets, look.uniforms.toSun.value, track);
@@ -110,9 +111,12 @@ async function main() {
     at.set(...car.chassis.position);
     forward.set(...car.forward).setY(0).normalize();
     const speed = Math.abs(car.speed);
-    const want = at.clone().addScaledVector(forward, -(7.2 + speed * 0.06)).setY(2.5 + speed * 0.012);
+    // See the fulcrum ahead and keep the deck in view as the nose lifts.
+    const crossing = surface === 'bridge' ? THREE.MathUtils.smoothstep(26 - Math.abs(at.z - BRIDGE.z), 0, 14) : 0;
+    const rise = crossing * Math.max(0, at.y - 0.78);
+    const want = at.clone().addScaledVector(forward, -(7.2 + speed * 0.06)).setY(2.5 + speed * 0.012 + crossing + rise);
     eye.lerp(want, ease);
-    aim.lerp(at.clone().addScaledVector(forward, 3.2).setY(1.25), Math.min(1, ease * 1.6));
+    aim.lerp(at.clone().addScaledVector(forward, 3.2).setY(1.25 + rise), Math.min(1, ease * 1.6));
     camera.position.copy(eye);
     // Eased as well: a wall takes a quarter of the speed at once
     camera.fov += (50 + Math.min(14, speed * 0.45) - camera.fov) * ease;

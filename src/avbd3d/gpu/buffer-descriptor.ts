@@ -405,7 +405,9 @@ export const PARAMS_FLAG_BITS_3D = Object.freeze({
  * solve evaluates them at the step-start rotation. Cylinder treads also set bit 29. Against a box (STE-4406)
  * they use the sphere tag with 0x1000 plus the signed face × 2 and endpoint. Against mesh and heightfield
  * triangles (STE-4471) they keep the triangle id above the five feature bits, with bits 3–4 for the tread
- * point and bits 0–2 for the face or edge. CCD sphere impacts also carry bit 29.
+ * point and bits 0–2 for the face or edge. Convex supports (STE-4474) use twice the face index, 128 for a
+ * second tread or 256 + twice the edge index, plus the endpoint. Compound keys keep the 0x1000
+ * marker and the low nine bits under kind 3, alongside both child ids. CCD sphere impacts also carry bit 29.
  * With CCD on (2026-12-04, STE-3732) built-in contacts may also carry bit 30, CCD_IMPACT_BIT (wgsl-ccd.ts): a closed
  * contact of a sweeping pair in the step that stopped it, warm-started at λ 0 the next step. CCD refuses SDF backends,
  * whose ids use the bit. Like the compound bits 27-28, it is not listed below.

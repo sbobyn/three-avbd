@@ -36,7 +36,7 @@ export type Quat4 = [number, number, number, number];
 
 /** A convex hull in its principal frame, as the solver collides it (src/avbd3d/hull.ts HullShape). */
 export interface HullSpec {
-  /** Version 4. A native cylinder body rolls on a circular tread on box faces, static meshes and heightfields. */
+  /** Version 4. A cylinder body or hull part has a circular tread on convex supports, rollers and terrain. */
   rollingCylinder?: true;
   /** x, y, z per vertex. */
   vertices: number[];

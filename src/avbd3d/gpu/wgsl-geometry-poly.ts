@@ -199,7 +199,10 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
     let n = select(qrotate(qo, nl), nw, dot(nw, nw) > 0.5);
     let at = s * STAGED_VEC4S;
     staging[at] = vec4u(ia, ib, count, STAGED_LOCAL${child ? ' | STAGED_COMPOUND | STAGED_COMPOUND_MESH | select(0u, STAGED_COMPOUND_A, shapeIsA)' : ''});
-    staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, shapeIsA), friction));
+    staging[at + 1u] = bitcast<vec4u>(vec4f(select(-n, n, shapeIsA), friction));${child && rolling ? `
+    if ((S.key[pick[0]] & SDF_ROLLING_BIT) != 0u) {
+      staging[at + STAGED_VEC4S - 1u].w = bitcast<u32>(rollingFloor(treadInverse(o, polyOfPiece(C), -n), count));
+    }` : ''}
     for (var c = 0u; c < count; c++) {
       let j = pick[c];
       let q = S.q[j];
@@ -217,7 +220,7 @@ ${child ? `  // A part's point in its parent frame, without adding and subtracti
         let high = select(j % POLY_POINTS == 0u, q.y >= 0.0, count == 1u);
         feature |= select(select(0u, 8u, high), 16u, count > 1u && j % POLY_POINTS == 4u);
       }` : ''}
-      staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), ${child ? 'compoundMeshKey(S.key[j], C.child)' : rolling ? 'feature' : 'S.key[j]'});
+      staging[at + 2u + 2u * c] = vec4u(bitcast<vec3u>(select(onMesh, onShape, shapeIsA)), ${child ? `compoundMeshKey(${rolling ? 'feature' : 'S.key[j]'}, C.child)` : rolling ? 'feature' : 'S.key[j]'});
       staging[at + 3u + 2u * c] = vec4u(bitcast<vec3u>(select(onShape, onMesh, shapeIsA)), bitcast<u32>(separation));
     }
   }
@@ -728,67 +731,11 @@ ${rolling ? TREAD_TRIANGLE_WGSL : ''}${polyContactsText(heightfields, false, fal
 // Clip by all three sides in projection, including shared edges. A cell diagonal must
 // partition the line, never give a second pair of friction rows.
 const TREAD_TRIANGLE_WGSL = /* wgsl */ `
-// At a convex crest, the support line can miss both faces. Keep the closest
-// radial point on the edges inside the two cap planes. Only use it if no face
-// supports the tire, so an interior diagonal can never act as a speed bump.
-struct TreadEdge {
-  hit: bool, covered: bool,
-  radial: vec2f, lo: vec3f, hi: vec3f, keys: vec2u,
-}
-
-fn treadReaches(p: vec2f, r2: f32, sweep: vec2f) -> bool {
-  if (dot(p, p) <= r2) { return true; }
-  // A speculative edge must actually enter the swept circle.
-  let along = dot(p, sweep);
-  if (along <= 0.0) { return false; }
-  let closest = p - sweep * min(along / dot(sweep, sweep), 1.0);
-  return dot(closest, closest) <= r2;
-}
-
 fn treadEdges(h: vec3f, tv: array<vec3f, 3>, n: vec3f, tri: u32, sweep: vec2f, ridge: ptr<function, TreadEdge>) {
   if ((*ridge).covered) { return; }
-  let r2 = h.x * h.x;
   for (var i = 0u; i < 3u; i++) {
-    let a = tv[i];
-    let b = tv[(i + 1u) % 3u];
-    if (min(a.y, b.y) > h.y || max(a.y, b.y) < -h.y) { continue; }
-    let e = b - a;
-    var interval = vec2f(0.0, 1.0);
-    if (e.y != 0.0) {
-      let t = (vec2f(-h.y, h.y) - a.y) / e.y;
-      interval = clamp(vec2f(min(t.x, t.y), max(t.x, t.y)), vec2f(0.0), vec2f(1.0));
-    }
-    let l2 = dot(e.xz, e.xz);
-    var t = interval.x;
-    if (l2 > 0.0) { t = clamp(-dot(a.xz, e.xz) / l2, interval.x, interval.y); }
-    var lo = a + e * t;
-    var hi = lo;
-    let p = lo.xz;
-    let d2 = dot(p, p);
-    if (d2 <= 1e-12 * r2 || dot(p, n.xz) >= 0.0 || !treadReaches(p, r2, sweep)) { continue; }
-    // A nearly parallel crest can carry both ends. A tiny steering angle must
-    // not move the whole load to one side. Test each end at its actual height.
-    if (e.y * e.y >= GEOMETRY_MERGE_COS * GEOMETRY_MERGE_COS * dot(e, e)) {
-      let ends = select(interval.yx, interval, e.y >= 0.0);
-      let l = a + e * ends.x;
-      let u = a + e * ends.y;
-      if (treadReaches(l.xz, r2, sweep)) { lo = l; }
-      if (treadReaches(u.xz, r2, sweep)) { hi = u; }
-    }
     let key = SDF_ROLLING_BIT | (tri << GEOMETRY_KEY_SHIFT) | (GEOMETRY_EDGE_0 + i);
-    let old = (*ridge).radial;
-    let eps = 1e-5 * h.x;
-    if ((*ridge).hit && (length(p - old) <= eps || length(lo - (*ridge).hi) <= eps || length(hi - (*ridge).lo) <= eps)) {
-      if (lo.y < (*ridge).lo.y) { (*ridge).lo = lo; (*ridge).keys.x = key; }
-      if (hi.y > (*ridge).hi.y) { (*ridge).hi = hi; (*ridge).keys.y = key; }
-      if (d2 < dot(old, old)) { (*ridge).radial = p; }
-    } else if (!(*ridge).hit || d2 < dot(old, old)) {
-      (*ridge).hit = true;
-      (*ridge).radial = p;
-      (*ridge).lo = lo;
-      (*ridge).hi = hi;
-      (*ridge).keys = vec2u(key);
-    }
+    treadSegment(h, tv[i], tv[(i + 1u) % 3u], n, key, sweep, ridge);
   }
 }
 

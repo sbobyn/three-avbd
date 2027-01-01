@@ -166,7 +166,7 @@ export class CarFx {
     // Tyres: what the tread does against the ground
     this.slide = 0;
     for (const c of this.car.corners) {
-      const p = c.wheel.position, ground = this.track?.height(p[2]) ?? 0;
+      const p = c.wheel.position, ground = this.track?.height(p[2], p[0]) ?? 0;
       if (p[1] >= ground + CAR.radius + 0.06) continue;
       const across = turnBy(c.hub.rotation, [1, 0, 0]), u = c.wheel.velocity, along = [across[2] * -1, 0, across[0]], spin = c.wheel.angularVelocity;
       const turning = (spin[0] * across[0] + spin[1] * across[1] + spin[2] * across[2]) * CAR.radius;

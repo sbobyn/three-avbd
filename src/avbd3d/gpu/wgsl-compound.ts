@@ -49,6 +49,7 @@ import { GEOMETRY_KIND } from './geometry-buffer.ts';
 import { CAPSULE_PARALLEL } from '../ref/capsule.ts';
 import { SHAPE_CAPSULE, SHAPE_HULL, SHAPE_SPHERE } from './layout.ts';
 import { makeHullWGSL } from './wgsl-hull.ts';
+import { ROLLING_CYLINDER_WGSL } from './wgsl-tread.ts';
 
 /** Staged manifold flag (header w, bit 1): a compound child pair's, keys as compound-keys.ts. */
 export const STAGED_COMPOUND = 2;
@@ -94,7 +95,7 @@ const hullText = (wide: boolean): string => {
 };
 
 /** Hull pieces: polyOfPiece (a box or hull piece as wgsl-hull.ts's Poly) and the hull part pair's key; `capsules`: capsules meet them. */
-const pieceHullText = (capsules: boolean): string => /* wgsl */ `
+const pieceHullText = (capsules: boolean, treads: boolean): string => /* wgsl */ `
 const PIECE_HULL = 3u;
 
 /** A box or hull piece as the hull narrowphase's Poly. */
@@ -148,11 +149,15 @@ ${capsules ? `  if (A.kind == PIECE_CAPSULE) {
   }
 ` : `  // A capsule never meets a hull (World refuses them together)
   if (A.kind == PIECE_CAPSULE || B.kind == PIECE_CAPSULE) { return found; }
-`}  return collidePoly(polyOfPiece(A), polyOfPiece(B), sat);
+`}${treads ? `  if (rollingPair(polyOfPiece(A), polyOfPiece(B), sat, &found)) { return found; }
+` : ''}  return collidePoly(polyOfPiece(A), polyOfPiece(B), sat);
 }
 
 /** A part pair's contact key: compoundHullKey's with a hull piece, else compoundKey's; rolling with a sphere or capsule. */
-fn pieceKey(raw: u32, A: Piece, B: Piece) -> u32 {
+fn pieceKey(raw: u32, A: Piece, B: Piece) -> u32 {${treads ? `
+  // Kind 3 also carries spheres and capsule features. Preserve the tread
+  // marker (bit 12) plus its face/edge and endpoint in the low nine bits.
+  if (isTreadKey(raw)) { return compoundHullKey(raw, A.child, B.child, true) | (raw & 0x11ffu); }` : ''}
   let rolling = A.kind == PIECE_SPHERE || A.kind == PIECE_CAPSULE || B.kind == PIECE_SPHERE || B.kind == PIECE_CAPSULE;
   if (A.kind == PIECE_HULL || B.kind == PIECE_HULL) { return compoundHullKey(raw, A.child, B.child, rolling); }
   return compoundKey(raw, A.child, B.child, rolling);
@@ -331,13 +336,14 @@ fn compoundGeometryContacts(pr: vec2u, m: u32, o: u32) {
  * null: such pairs are skipped. `hulls` (2026-12-04): hull children (the file's comment; `meshChildren` must then be
  * the `childHulls` text). `capsuleHulls` (STE-4440, with `hulls`): capsules and hulls collide.
  */
-export const makeCompoundWGSL = (capsuleTriangles: boolean, meshChildren: string | null = null, heightfields = false, hulls = false, capsuleHulls = false, wide = false): string => {
+export const makeCompoundWGSL = (capsuleTriangles: boolean, meshChildren: string | null = null, heightfields = false, hulls = false, capsuleHulls = false, wide = false, rolling = false): string => {
+  const treads = rolling && hulls;
   const meshes = meshChildren !== null;
   return /* wgsl */ `
 // --- Compounds (WC-10, ./wgsl-compound.ts) -------------------------------------------------------------------
 ${makeBoxNarrowphaseWGSL(false)}
 ${capsuleText(capsuleTriangles)}
-${COMPOUND_KEYS_WGSL}${hulls ? (capsuleHulls ? COMPOUND_CAPSULE_HULL_KEYS_WGSL + hullText(wide) + COMPOUND_CAPSULE_HULL_WGSL : COMPOUND_HULL_KEYS_WGSL + hullText(wide)) : ''}
+${COMPOUND_KEYS_WGSL}${hulls ? (capsuleHulls ? COMPOUND_CAPSULE_HULL_KEYS_WGSL + hullText(wide) + COMPOUND_CAPSULE_HULL_WGSL : COMPOUND_HULL_KEYS_WGSL + hullText(wide)) : ''}${treads ? ROLLING_CYLINDER_WGSL.replaceAll('hulls[', 'geometry[') : ''}
 const COMPOUND_KIND = ${GEOMETRY_KIND.COMPOUND}u;
 const STAGED_COMPOUND = ${STAGED_COMPOUND}u;
 const PIECE_BOX = 0u;
@@ -355,7 +361,7 @@ struct Piece {
   /** A hull piece's record header (geometry buffer). */
   hull: u32,` : ''}
 }
-${hulls ? pieceHullText(capsuleHulls) : ''}${wide ? childMaskWGSL(capsuleHulls) : ''}
+${hulls ? pieceHullText(capsuleHulls, treads) : ''}${wide ? childMaskWGSL(capsuleHulls) : ''}
 fn isCompound(i: u32) -> bool {
   if (!isGeometry(i)) { return false; }
   return geometry[u32(SHAPE_GEOMETRY - bodies[i].angVel.w + 0.5)].x == COMPOUND_KIND;
@@ -563,7 +569,10 @@ ${wide ? `    var maskB = (1u << nb) - 1u;
 ${hulls ? '' : `      let rolling = A.kind != PIECE_BOX || B.kind != PIECE_BOX;
 `}      let at = s * STAGED_VEC4S;
       staging[at] = vec4u(a, b, found.count, STAGED_COMPOUND | select(0u, 1u, pad > 0.0));
-      staging[at + 1u] = bitcast<vec4u>(vec4f(-sat.n, sqrt(A.friction * B.friction)));
+      staging[at + 1u] = bitcast<vec4u>(vec4f(-sat.n, sqrt(A.friction * B.friction)));${treads ? `
+      if (isTreadKey(found.feature[0])) {
+        staging[at + STAGED_VEC4S - 1u].w = bitcast<u32>(treadPairPenalty(a, b, polyOfPiece(A), polyOfPiece(B), sat.n, found.count));
+      }` : ''}
       for (var k = 0u; k < found.count; k++) {
         staging[at + 2u + 2u * k] = vec4u(bitcast<vec3u>(found.xA[k]), ${hulls ? 'pieceKey(found.feature[k], A, B)' : 'compoundKey(found.feature[k], A.child, B.child, rolling)'});
         staging[at + 3u + 2u * k] = vec4u(bitcast<vec3u>(found.xB[k]), 0u);

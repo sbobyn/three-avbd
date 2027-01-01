@@ -12,7 +12,7 @@
 // for its moments to mean what they say; see composeCompound's `rotation` and `placeCompound`.
 
 import { capsuleMassProperties } from '../avbd3d/ref/capsule.ts';
-import { convexHull, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
+import { convexHull, cylinderBounds, MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
 import { HULL_MAX_EDGES, HULL_MAX_FACES } from '../avbd3d/gpu/compound-keys.ts';
 import { SHAPE_BOX, SHAPE_CAPSULE, SHAPE_HULL, SHAPE_SPHERE } from '../avbd3d/gpu/layout.ts';
 import { principalInertia } from './inertia.ts';
@@ -68,7 +68,7 @@ interface CheckedPart {
   moments: Vec3;
   friction: number;
   hull: HullShape | null;
-  /** Points of the child in its own principal frame, and a radius to inflate each by: their Minkowski sum is the child (exact support for every shape). */
+  /** Points of the child in its own principal frame, and a radius to inflate each by: rolling cylinders use their exact bound instead. */
   points: Vec3[];
   inflate: number;
 }
@@ -238,7 +238,9 @@ function checkParts(parts: unknown, what: string, density: number, friction: num
     // The points' frame placed as asked; the child sits at the hull's centre of mass on its principal axes (as addHull)
     const c = qrot(q, hull.center);
     const points: Vec3[] = [];
-    for (let k = 0; k < hull.vertices.length; k += 3) points.push([hull.vertices[k], hull.vertices[k + 1], hull.vertices[k + 2]]);
+    if (!hull.rollingCylinder) {
+      for (let k = 0; k < hull.vertices.length; k += 3) points.push([hull.vertices[k], hull.vertices[k + 1], hull.vertices[k + 2]]);
+    }
     return {
       ...base, hull, size: [hull.size[0], hull.size[1], hull.size[2]],
       position: [p[0] + c[0], p[1] + c[1], p[2] + c[2]], rotation: qnorm(qmul(q, hull.rotation as Quat)),
@@ -345,6 +347,11 @@ export function composeCompound(parts: readonly CompoundPart[], defaults: { dens
     const rotation = qnorm(qmul(inverse, c.rotation));
     // Bounds: the child's points turned into the principal frame, inflated by its radius
     const R = qmatrix(rotation);
+    if (c.hull?.rollingCylinder) {
+      const bound = cylinderBounds(c.size, [R[1], R[4], R[7]], position);
+      for (let i = 0; i < 3; i++) half[i] = Math.max(half[i], Math.abs(position[i]) + bound.half[i]);
+      radius = Math.max(radius, bound.radius);
+    }
     for (const pt of c.points) {
       const w = [0, 1, 2].map((i) => position[i] + R[3 * i] * pt[0] + R[3 * i + 1] * pt[1] + R[3 * i + 2] * pt[2]);
       for (let i = 0; i < 3; i++) half[i] = Math.max(half[i], Math.abs(w[i]) + c.inflate);

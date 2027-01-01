@@ -23,7 +23,7 @@ export interface HullShape {
   moments: [number, number, number];
   /** Full widths in the principal frame, including the circular tread of a rolling cylinder. */
   size: [number, number, number];
-  /** Smooth tread on box faces, meshes and heightfields, local y axle and radius size[0] / 2. Set by cylinderHull. */
+  /** Smooth tread on convex supports, meshes and heightfields, local y axle and radius size[0] / 2. Set by cylinderHull. */
   readonly rollingCylinder?: true;
   /** Distance of the farthest vertex from the centre of mass. */
   radius: number;
@@ -535,13 +535,27 @@ export const MAX_CONE_SEGMENTS = MAX_HULL_VERTICES - 1;
 export const DEFAULT_ROUND_SEGMENTS = 16;
 
 /**
+ * @internal Exact bounds in a compound's principal frame. An inscribed prism
+ * misses the tread between vertices, particularly on an off-centre wheel.
+ * A disk projects by r sin(angle to its axle). Its farthest point is on the
+ * more distant cap, one radius beyond the radial offset of its centre.
+ */
+export function cylinderBounds(size: ArrayLike<number>, axis: ArrayLike<number>, p: ArrayLike<number>) {
+  const r = size[0] / 2, h = size[1] / 2;
+  const half = [0, 1, 2].map(i => h * Math.abs(axis[i]) + r * Math.hypot(axis[(i + 1) % 3], axis[(i + 2) % 3]));
+  const axial = Math.abs(p[0] * axis[0] + p[1] * axis[1] + p[2] * axis[2]);
+  const radial = Math.hypot(p[1] * axis[2] - p[2] * axis[1], p[2] * axis[0] - p[0] * axis[2], p[0] * axis[1] - p[1] * axis[0]);
+  return { half, radius: Math.hypot(axial + h, radial + r) };
+}
+
+/**
  * A faceted cylinder (STE-3288): a prism on a regular `segments`-gon (3 to MAX_CYLINDER_SEGMENTS, default 16)
  * inscribed in a circle of `radius`, along its local y from -halfHeight to +halfHeight. The ring's vertices are at
  * (radius sin θ, y, radius cos θ), θ = 2πk/segments, as three.js CylinderGeometry places them. Mass properties are
  * the prism's own (its volume is (segments/2π) sin(2π/segments) of the round cylinder's: 2.6 % less at 16). Its frame
  * is the axis frame (`rotation` identity, `center` the origin up to round-off), so a body made from it keeps the
- * rotation it was given. With `{ rolling: true }`, a native hull body rolls on box faces, static meshes and
- * heightfields as in `World.addCylinder({ rolling: true, ... })`. Caps, box edges, compound parts and queries stay faceted.
+ * rotation it was given. With `{ rolling: true }`, use the shape as a native body or a compound hull part.
+ * It rolls on boxes, convex hulls, other treads, meshes and heightfields. Flat caps and queries stay faceted.
  */
 export function cylinderHull(radius: number, halfHeight: number, segments = DEFAULT_ROUND_SEGMENTS, options: { rolling?: boolean } = {}): HullShape {
   return roundShape('cylinder', radius, halfHeight, segments, 'cylinderHull', options.rolling);

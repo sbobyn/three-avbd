@@ -1,7 +1,7 @@
 // The drivable pickup and its walls (examples/car-scene.ts, STE-4404), headless on Dawn at the page's own step.
 import assert from 'node:assert/strict';
-import { World } from '../src/lib/index.ts';
-import { buildRoad, buildYard, Car, CAR, type Controls, turnBy } from '../examples/car-scene.ts';
+import { convexHull, World, type Vec3 } from '../src/lib/index.ts';
+import { BRIDGE, buildRoad, buildYard, Car, CAR, type Controls, turnBy } from '../examples/car-scene.ts';
 import { gridMesh } from '../tests/helpers/meshes.ts';
 import { gpuTest } from './device.ts';
 
@@ -16,13 +16,25 @@ async function yard(device: GPUDevice, maxBodies: number) {
 }
 
 gpuTest('car: powered cylinder treads carry the pickup as fast as spheres without spinning away', async (device) => {
-  const launch = async (shape: 'cylinder' | 'sphere', friction: number, road: 'box' | 'mesh' | 'heightfield' = 'box') => {
+  const launch = async (shape: 'cylinder' | 'sphere', friction: number, road: 'box' | 'mesh' | 'heightfield' | 'hull' | 'compound box' | 'compound hull' = 'box') => {
     const world = await World.create({ device, maxBodies: 32, ...options, iterations: 8, requireHulls: true });
     try {
       const position: [number, number, number] = [0, 0, 16];
       if (road === 'mesh') world.addStaticMesh(gridMesh(12, 44, 1, undefined, true), { position, friction });
       else if (road === 'heightfield') world.addHeightfield({ heights: new Float32Array(45 * 13), rows: 45, columns: 13, size: [12, 44], position, friction });
-      else world.addBox({ size: [400, 1, 400], position: [0, -0.5, 0], fixed: true, friction });
+      else if (road === 'box') world.addBox({ size: [400, 1, 400], position: [0, -0.5, 0], fixed: true, friction });
+      else {
+        // A trapezoidal deck, either standalone or the second child above a narrower base.
+        const points: number[] = [];
+        for (const y of [-0.5, 0.5]) for (const z of [-22, 22]) for (const x of [-1, 1]) points.push(x * (y < 0 ? 6 : 5.6), y, z);
+        const hull = convexHull(points)!;
+        const floor = { position: [0, -0.5, 16] as Vec3, fixed: true, friction };
+        if (road === 'hull') world.addHull({ ...floor, shape: hull });
+        else world.addCompound({ ...floor, parts: [
+          { shape: 'box', size: [2, 1, 12], position: [0, -1, 0] },
+          road === 'compound box' ? { shape: 'box', size: [12, 1, 44] } : { shape: 'hull', hull },
+        ] });
+      }
       const car = new Car(world, [0, 0.01, 0], shape);
       const input = { throttle: 1, brake: 0, steer: 0 };
       let peakSlip = 0;
@@ -52,13 +64,54 @@ gpuTest('car: powered cylinder treads carry the pickup as fast as spheres withou
   assert.ok(tread.slip < 0.5 && tread.drift < 0.05);
   const ice = await launch('cylinder', 0);
   assert.ok(Math.abs(ice.speed) < 0.1 && ice.slip > 20);
-  for (const road of ['mesh', 'heightfield'] as const) {
+  for (const road of ['mesh', 'heightfield', 'hull', 'compound box', 'compound hull'] as const) {
     const run = await launch('cylinder', 1, road);
     assert.ok(Math.abs(run.speed - tread.speed) < 0.2, road);
     assert.ok(run.peakSlip < 0.5 && run.drift < 0.05, road);
   }
+  const icyDeck = await launch('cylinder', 0, 'compound hull');
+  assert.ok(Math.abs(icyDeck.speed) < 0.1 && icyDeck.slip > 20);
   const icyMesh = await launch('cylinder', 0, 'mesh');
   assert.ok(Math.abs(icyMesh.speed) < 0.1 && icyMesh.slip > 20);
+});
+
+gpuTest('car: the wheel load tips a hinged compound deck and the pickup clears the exit', async device => {
+  const world = await World.create({ device, maxBodies: 32, ...options, requireHulls: true });
+  try {
+    const road = buildRoad(world, 'bridge');
+    assert.ok(road?.kind === 'bridge');
+    const car = new Car(world, [0, 0.01, 0]), { deck, pivot } = road;
+    const wheels = new Set(car.corners.map(c => c.wheel.index)), touched = new Set<number>();
+    let anchorError = 0, low = 0, lift = 0, tip = 0;
+    for (let i = 1; i <= 800; i++) {
+      car.drive({ throttle: 1, brake: 0, steer: 0 }, DT);
+      world.step();
+      if (i % 8) continue;
+      await world.read();
+      anchorError = Math.max(anchorError, Math.hypot(...deck.position.map((v, k) => v - pivot.position[k])));
+      const angle = 2 * Math.atan2(deck.rotation[0], deck.rotation[3]);
+      if (i <= RATE) assert.ok(Math.abs(angle + BRIDGE.tilt) < 0.003, 'unloaded deck remains at the entry stop');
+      tip = Math.max(tip, Math.abs(angle));
+      for (const { wheel } of car.corners) {
+        const [x, y, z] = wheel.position;
+        const gap = y - CAR.radius - road.height(z, x);
+        low = Math.min(low, gap);
+        lift = Math.max(lift, gap);
+      }
+      if (i % 24 === 0) for (const k of await world.solver.readContactList()) {
+        if (k.b === deck.index && wheels.has(k.a) && k.rolling && k.lam[0] < 0) touched.add(k.a);
+      }
+    }
+    const p = car.chassis.position;
+    console.log(`tilt bridge: ${car.speed.toFixed(2)} m/s, hinge error ${(1000 * anchorError).toFixed(3)} mm, vertical clearance ${low.toFixed(3)} to ${lift.toFixed(3)} m`);
+    assert.deepEqual(touched, wheels);
+    assert.ok(deck.rotation[0] > 0.04 && tip < BRIDGE.tilt + 0.01 && anchorError < 0.002);
+    assert.ok(p[2] > 28 && Math.abs(p[0]) < 0.15 && car.speed > 14);
+    assert.ok(low > -0.05 && lift > 0.3 && lift < 1.3);
+    const storage = await world.readContactStorage();
+    assert.equal(storage.heldSteps, 0);
+    assert.equal(storage.overflowSteps, 0);
+  } finally { world.destroy(); }
 });
 
 gpuTest('car: powered treads take both rises, land and cross back onto the flat yard', async (device) => {

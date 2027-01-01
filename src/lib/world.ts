@@ -700,8 +700,9 @@ export interface CylinderOptions extends BodyOptions {
   halfHeight: number;
   segments?: number;
   /**
-   * Smooth finite-width tread on box faces, static meshes and heightfields (default false).
-   * Caps, box edges, other shape pairs, scene queries and mass properties keep the faceted hull.
+   * Smooth finite-width tread on boxes, convex hulls, other rolling cylinders, static meshes and
+   * heightfields, including compound parts (default false). Caps, sphere and capsule pairs,
+   * scene queries and mass properties keep the faceted hull.
    * Requires native hull collisions (World.hullsEnabled).
    */
   rolling?: boolean;
@@ -2805,7 +2806,7 @@ export class World {
    * it collides as a hull where the device allows (else as its bounding box), its mass and inertia are the prism's,
    * and it is refused where a hull is. Each call makes its own shape (one GPU record); for many
    * alike, `addHull({ shape: cylinderHull(...) })` shares one. Set `rolling: true` for circular tread
-   * contacts on box faces, static meshes and heightfields. Null when the world is full.
+   * contacts on convex supports, other treads and terrain. Null when the world is full.
    */
   addCylinder(options: CylinderOptions): Body | null {
     this.assertLive('addCylinder');
@@ -3006,7 +3007,7 @@ export class World {
     const shape = compoundShape(compound.children.map((c) => ({ shape: c.shape, position: c.position, rotation: c.rotation, size: c.size, friction: c.friction, ...(c.hull ? { hull: c.hull } : {}) })));
     const place = placeCompound(compound, pose.position ?? [0, 0, 0], pose.rotation ?? [0, 0, 0, 1]);
     // Compiled before any slot is taken, so the flush that uploads the compound cannot fail on it
-    this.solver.prepareCompounds(hasHull || nativeHulls, hasCapsule, compound.children.length);
+    this.solver.prepareCompounds(hasHull || nativeHulls, hasCapsule, compound.children.length, compound.children.some((c) => c.hull?.rollingCylinder));
     // What it was given, for describe (STE-3733): parts resolved, the pose as given, and the body's pose as added
     const given = compoundGiven(options.parts, compound, { density: options.density, friction: options.friction }, options.position, options.rotation);
     const body = this.add('compound', [...shape.size] as Vec3, { ...options, position: place.position, rotation: place.rotation }, null, null, null, { shape, mass: compound.mass, moments: compound.moments, given });
