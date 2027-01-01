@@ -10,6 +10,45 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+<a id="rolling-cylinder-terrain"></a>
+## 2026-12-31 — Grip across mesh and heightfield seams (STE-4471)
+
+Source `62ae83b3` to `034c8d57`. [Pickup](../tests-gpu/car.gpu.test.ts) and
+[rolling terrain contacts](../tests-gpu/rolling-terrain.gpu.test.ts). Speeds are simulated metres
+per second. All runs used 240 Hz.
+
+**Reproduction.** The previous rolling option only reached the box narrowphase. At eight iterations,
+after three seconds at full throttle, the pickup reached 18.48 on a box, 4.78 on flat mesh and 4.92
+on flat heightfield. On the latter two roads the treads were moving at 32.0. These are diagnostic
+samples from Dawn Vulkan on an RTX 5080 Laptop. The post-run thermal monitor reported a software
+slowdown. An independent browser comparison on M4 Max (Metal) with one-metre mesh cells gave
+7.30 m travelled with faceted contacts and 28.30 m with the circular tread.
+
+**Contact rule.** Clip the circular support line to real triangles. Reduce the pieces to axial
+extremes in each normal slot, keep the triangle ids for inspection and carry force by tread end
+across matching normals. Use the same effective tangential mass and rolling lever arms as on a box.
+No changes to motor torque, friction coefficients, substeps or the normal penalty.
+
+**Why edges matter.** At a convex crest neither face necessarily contains its own projected
+support line. A 0.5 m radius octagon overlapping the ridge by 5 mm lost both contacts even on
+a 1° slope. At 70 m/s straight down from y = 0.645 m, the first face-only CCD step ended at
+y = 0.353 m. Clipping edges to the cap planes and testing the radial sweep ended at 0.490 m,
+as on flat ground. Keeping both touching ends on a nearly parallel ridge avoids shifting the
+entire load to one side after a small steering input.
+
+**M4 Max Metal and RTX 5080 Laptop Vulkan.** With the new contacts the eight-iteration pickup
+reached 18.48 on all three level roads on both adapters. The largest
+speed difference between tread and body sampled every eight steps from 0.5 s was 0.002 on both
+triangle roads. With zero road friction on the mesh the truck stayed still while the treads
+reached 32.91. A seven-sided wheel rolled across at least 19 distinct triangles in two seconds
+on each 5° incline, reaching 1.188 against the no-slip prediction of 1.190.
+
+At the page's five iterations the pickup drove over the 24 cm and 16 cm rises, lifted clear of
+the second crest and landed on the approach to the wall. With the wall omitted it returned to
+the box at the end of the strip. At three seconds it reached 16.98 on mesh and 17.00 on heightfield
+on Metal, and 16.95 on both courses on Vulkan. No held steps or contact overflows. The final
+Vulkan run passed all seven tests without an active thermal warning.
+
 <a id="rolling-cylinder-grip"></a>
 ## 2026-12-31 — Powered wheels need both a round tread and a rolling lever arm (STE-4406)
 
