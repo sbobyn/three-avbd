@@ -984,7 +984,7 @@ export interface GpuSolverOptions {
    * across the impact patch. Fixed at construction, default false. See docs/API.md, “CCD between dynamic bodies”.
    */
   ccdDynamic?: boolean;
-  /** Sweep rotating boxes and convex hulls (including compound children) through the predicted
+  /** Sweep boxes, convex hulls, capsules and spheres (including compound children) through the predicted
    * turn when tangential speed exceeds the CCD threshold. Requires positive `ccdMinSpeed` to act.
    * Set `ccdDynamic` too for two moving bodies. Off by default. */
   ccdRotation?: boolean;

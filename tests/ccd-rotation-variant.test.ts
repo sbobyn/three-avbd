@@ -41,6 +41,29 @@ test('rotational CCD is optional, validates its shaders and shares the current b
   assert.ok(!(await modules({ ccdRotation: true })).some(code => code.includes('fn turnSweep(')));
 });
 
+test('compound turns reuse the emit argument slot and fall back on smaller workgroups', async () => {
+  for (const [enabled, limit] of [[false, 256], [true, 128], [true, 256]] as const) {
+    const f = fakeDevice(8);
+    Object.assign(f.device.limits, { maxComputeWorkgroupSizeX: limit, maxComputeInvocationsPerWorkgroup: limit });
+    const world = await World.create({ device: f.device, maxBodies: 16, ccdRotation: enabled });
+    try {
+      world.addBox({ fixed: true, size: [1, 1, 1] });
+      world.addCompound({ parts: [{ shape: 'sphere', radius: 0.1, position: [0, 0, 0] }] });
+      world.step();
+      assert.ok(!f.log.includes('pipe turnChildren'));
+      world.ccd = true;
+      world.addCapsule({ radius: 0.1, halfLength: 0.3 });
+      f.log.length = 0;
+      world.step();
+      const order = f.log.filter(l => l.startsWith('pipe ') || l.startsWith('i '));
+      const start = order.indexOf('pipe geometryContacts');
+      const end = order.indexOf('pipe emitStaged');
+      const extra = enabled && limit === 256 ? ['pipe turnChildren', 'i 12'] : [];
+      assert.deepEqual(order.slice(start, end + 2), ['pipe geometryContacts', 'i 0', ...extra, 'pipe stagedArgs', 'pipe emitStaged', 'i 12']);
+    } finally { world.destroy(); }
+  }
+});
+
 test('rotational CCD times cannot alias a long convex clip or either child index', () => {
   assert.ok(HULL_MAX_FACES <= 60);
   for (const k of [0, 1]) for (let f = 0; f < HULL_MAX_FACES; f++) for (let p = 0; p < 64; p++) {

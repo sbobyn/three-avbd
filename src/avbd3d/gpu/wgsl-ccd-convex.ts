@@ -255,8 +255,10 @@ const COUNT_POINTS = /* wgsl */ `  if (ccdA + ccdB > 0.0 && made > 1u) {
 export function convexContactsWGSL(code: string, dynamic: boolean, rotation = false): string {
   const pair = 'ccd > 0.0 && ccdDynamicPair(a, b)';
   if (!code.includes('fn polyOf(')) {
-    if (rotation) code = replace(code, '  let ccd = max(ccdA, ccdB);', '  var ccd = max(ccdA, ccdB);');
-    return dynamic || rotation ? patchRows(code, dynamic ? pair : 'false') : code;
+    if (!rotation) return dynamic ? patchRows(code, pair) : code;
+    code = replace(code, '  let ccd = max(ccdA, ccdB);', '  var ccd = max(ccdA, ccdB);');
+    // The angular variant adds a disjunction. WGSL requires the conjunction in parentheses.
+    return patchRows(code, dynamic ? `(${pair})` : 'false');
   }
   let s = sweptSat(code) + motion(dynamic);
   const rolling = s.includes('fn rollingPair(');

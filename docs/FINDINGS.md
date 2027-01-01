@@ -10,6 +10,75 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+<a id="round-ccd"></a>
+## 2027-01-01 — Which posts can a round rotor reach? (STE-4496)
+
+On the M4 Max (Dawn Metal), the [turn below](#angular-ccd) produced impulses from a post
+outside the paths of a capsule and a pair of orbiting spheres. At `80ab5de0` the 2 m
+capsule reached as far as x = 1 m and the spheres as far as 0.90 m. The nearest face of
+the post was at 1.09 m. With 12 iterations, zero friction, a 1 mm margin and a CCD threshold
+of 1 m/s, the capsule moved 11.4 cm sideways in one step. The sphere pair moved 19.0 cm
+sideways.
+
+With [rotational CCD](API.md#angular-ccd) at `989d0429`, both followed gravity alone
+(2.725 mm down at 60 Hz). The [rotor tests](../tests-gpu/ccd-rotation-round.gpu.test.ts)
+also cover a compound with two capsules, either body order and posts 0.2 mm inside and
+outside the tip path. At x = 0.85 m the capsule catches the near edge and the far edge
+takes the load as it turns. Clipping the second contact to the post and the spine keeps
+penetration at the far corner below 1.5 mm.
+
+The distinction matters when the rotor drives a free block. A sphere orbiting at 0.87 m
+hits halfway through a 1.6 radian turn. The remaining tangent travel is 0.696 m. The
+block travels 0.695 m after allowing for the contact margin, while a block outside the
+orbit stays put. A capsule side instead carries its load with the shaft. The tests include
+a sphere spinning at 260 rad/s, which must keep its own spin in a frictionless hit.
+
+The [relative-flight test](../tests-gpu/ccd-rotation.gpu.test.ts) compares 1,080 moving
+pairs (seed 4496) with an independent distance test at 160 poses and 16 bisections on
+entry. It starts from the uploaded f32 positions so a hull's centre shift at 350 m does
+not change a graze. All 673 hits and 407 misses agreed. The largest impact time error was
+0.000978 of a step or less and the largest separation of corresponding surface points at
+the reference time was below 0.012 mm. Sampling can still miss very short contacts.
+
+Two free bodies exposed a shader combination missing from the hull tests. Without a
+native hull, the generated WGSL mixed `||` and `&&` without parentheses. With the fix at
+`fc0111c7`, a sphere and a free rotor starting together at (2.5, −1.5, 0) m/s hit at
+half a step in either order. Across the hit and miss cases the largest centre-of-mass
+velocity drift was below 0.000013 m/s on Metal.
+
+**Compound dispatch.** With two child loops around 40 advances, one invocation could
+perform up to 10,240 feature searches. On the RTX 5080 Laptop GPU (Dawn Vulkan, driver
+617.42), the first compound tests at `6d1d1c1d` lost the device with both files running.
+At `989d0429` the first round test alone also lost the device. Windows logged NVIDIA
+event 153 in both runs. Sharing the feature walk across body orders was insufficient.
+
+At `42b0b8a9` a workgroup splits the 16 × 16 possible child pairs across its lanes. In
+the full-width Metal test, pairs 12 through 15 on the diagonal replaced earlier,
+shallower contacts in either order. A separate ordinary pair stayed on the serial path.
+At `fc0111c7`, a Metal comparison used 128 pairs of compounds with one to eight parts,
+including boxes, hulls, capsules, spheres and analytic treads (seed 4496001). Restricting
+the reported workgroup limit to 128 selected the serial path on the same GPU. Sorting by
+body indices and feature gave identical readbacks on all 629 points, including 304 angular
+contacts. Both paths reported the four-manifold truncation and no storage overflow.
+
+On the RTX 5080 with Dawn Vulkan, `42b0b8a9` completed the original compound test in
+3.51 s and the driven test without hulls in 97 ms. The run stopped during the hull case
+when NVIDIA monitoring returned error 999. No device loss or Windows event 153 was
+reported in that interval. This leaves the rest of the Vulkan run unverified.
+
+In headless Chrome on the M4 Max (hardware Metal), the two rotation test files at
+`fc0111c7` ran on a browser device with 256 lanes per workgroup. Vite bundled the
+test bodies and Node checked the assertion arguments returned by the page. All 16 cases
+and 2,520 assertions passed, including the mixed tread and particle case.
+
+On Windows 11, Chrome 159.0.8154.113 selected the hardware RTX 5080 Laptop with
+driver 617.42. The same 16 cases and 2,520 assertions passed at `fc0111c7`. The 1,080
+round pairs gave the same 673 hits and 407 misses, with maximum time error below
+0.000978 of a step and a maximum gap of 0.0141 mm or less. No validation error, device
+loss or event 153 occurred. After the final queue drain Chrome logged
+`GPU state invalid after WaitForGetOffsetInRange` and exited normally. This checks
+the Windows browser path independently of the incomplete Node Vulkan run.
+
 <a id="angular-ccd"></a>
 ## 2027-01-01 — Detecting a collision within a turn (STE-3746)
 
