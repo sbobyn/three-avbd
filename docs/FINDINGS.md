@@ -10,6 +10,49 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+<a id="angular-ccd"></a>
+## 2027-01-01 — Detecting a collision within a turn (STE-3746)
+
+On the M4 Max (Dawn, Metal), a blade 2 m long and 6 cm thick starts at −0.8 radians.
+With angular velocity `120 tan(0.8)` rad/s and a 1/60 s step it ends at +0.8 radians in
+free flight. A fixed post 8 cm wide at x = 0.85 m is clear at both ends. With the linear
+sweep at `21eb7523` the convex blade went through it without a contact. The same happened
+with a convex child. A box blade against a convex post also produced a false positive at
+x = 1.1 m, shifting its centre by 26 cm.
+
+With [`ccdRotation`](API.md#angular-ccd) at `24f7f278`, the blade catches the first post
+and leaves the second trajectory unchanged. The [GPU tests](../tests-gpu/ccd-rotation.gpu.test.ts)
+cover the following cases.
+
+- A post 0.2 mm inside the path of the outer corner registers an impact. Moving it 0.2 mm
+  outside produces no contact or displacement. A near-hub block at 16 cm also needs a sweep
+  when the local surface speed falls below 65 m/s but the tip is faster. The broadphase
+  must keep this pair. Advancing by gap divided by tip speed alone ran out of iterations
+  near the hub. Turning the separating plane with the blade removes its own spin from
+  that bound.
+- In 80 seeded pairs with translation and 3D spin, the sweep agreed on all 60 hits and
+  20 misses with independent triangle projections sampled 160 times per step and bisected
+  16 times on entry. The largest reported time error was below 0.000886 of a step (under 15 µs
+  at 60 Hz). At the reference time, the largest of the closest anchor separations per
+  pair was 0.016 mm. The sampled test is evidence for those trajectories only.
+- A single edge contact on the free blade left the far corner about 15 mm inside the post.
+  Allowing the opposite side of the incident face to take load keeps that case within
+  1.2 mm for a 1 mm contact margin. A moving load and blade in either order kept the
+  centre-of-mass speed error below 0.04 m/s over three steps. Native sensors, collision
+  filters, analytic treads and the separate fast-particle path retain their own rules.
+- Skipping every post-solve plane correction let a 200 m/s box through a 2 cm wall on the
+  second step with `exactSpin`. Keeping the correction on stationary support faces held
+  all 16 combinations of speed, angle, tilt and spin reconstruction in the
+  [tilted-box test](../tests-gpu/ccd.gpu.test.ts). With `ccdRotation` enabled in that
+  file's 4,096-box `exactSpin` pour, the three 300-step runs lost 0, 0 and 0 boxes.
+  No step overflowed contact storage.
+
+The [solid and split rotor replay](../examples/rotational-ccd.html) uses the same driven
+motion in two Worlds. It slows two simulated steps down for inspection, interpolating
+the load in the rotor's frame after the faces meet halfway through step one. Both gray
+blocks are outside the sweep. These are position and collision checks on one machine.
+The optional path adds work for fast-turning pairs and stays off by default.
+
 <a id="convex-ccd"></a>
 ## 2026-12-31 — Fast hulls and moving compounds (STE-4492)
 
