@@ -308,10 +308,10 @@ gpuTest('ccd: small fixed plates in the grid stop a sphere at 10-50 m/s (the swe
  * held: a held step keeps the contact records that fitted, which depend on thread timing, so default storage
  * re-rolls the run every time (docs/FINDINGS.md 2026-12-04 "Two chaotic tests made deterministic").
  */
-async function pourRun(device: GPUDevice, k: number, exactSpin = false): Promise<{ lost: number; overflowSteps: number | null }> {
+async function pourRun(device: GPUDevice, k: number, exactSpin = false, ccdRotation = false): Promise<{ lost: number; overflowSteps: number | null }> {
   const N = 4096, half = 4;
   const storage = { growth: 'adaptive' as const, perBody: { pairs: 6, manifolds: 4, contacts: 12 } };
-  const world = await World.create({ device, maxBodies: N + 8, ccd: { minSpeed: 2 }, storage, ...(k ? { gravity: perturbedGravity(k) } : {}), ...(exactSpin ? { exactSpin: true } : {}) });
+  const world = await World.create({ device, maxBodies: N + 8, ccd: { minSpeed: 2 }, ccdRotation, storage, ...(k ? { gravity: perturbedGravity(k) } : {}), ...(exactSpin ? { exactSpin: true } : {}) });
   try {
     for (const a of [0, 1, 2]) for (const s of [-1, 1]) {
       const size: Vec3 = [2 * half + 2, 2 * half + 2, 2 * half + 2];
@@ -361,13 +361,18 @@ gpuTest('ccd: at dt 1/60 the pour of 4,096 boxes into a closed room, three runs:
   assert.ok(Math.max(...lost) <= 10, `a run lost ${Math.max(...lost)}`);
 });
 
-gpuTest('ccd: the pour with exactSpin, three runs: at most 5 lost a run on average, 10 in any (STE-3746, the turn check)', async (device) => {
+async function exactSpinPour(device: GPUDevice, ccdRotation: boolean) {
   const runs = [];
-  for (const k of [0, 1, 2]) runs.push(await pourRun(device, k, true));
+  for (const k of [0, 1, 2]) runs.push(await pourRun(device, k, true, ccdRotation));
   const lost = runs.map((r) => r.lost);
   const mean = lost.reduce((a, b) => a + b, 0) / runs.length;
-  console.log(`ccd pour at dt 1/60 with exactSpin, k = 0-2: ${lost.join(' ')} of 4096 lost (mean ${mean.toFixed(2)})`);
+  console.log(`ccd pour at dt 1/60 with exactSpin${ccdRotation ? ' and ccdRotation' : ''}, k = 0-2: ${lost.join(' ')} of 4096 lost (mean ${mean.toFixed(2)})`);
   for (const [k, r] of runs.entries()) assert.equal(r.overflowSteps, 0, `run ${k}: a step overflowed storage`);
   assert.ok(mean <= 5, `mean ${mean} lost`);
   assert.ok(Math.max(...lost) <= 10, `a run lost ${Math.max(...lost)}`);
-});
+}
+
+gpuTest('ccd: the pour with exactSpin, three runs: at most 5 lost a run on average, 10 in any (STE-3746, the turn check)',
+  device => exactSpinPour(device, false));
+gpuTest('rotational CCD holds the same 4,096-box pour bounds with exactSpin',
+  device => exactSpinPour(device, true));

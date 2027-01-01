@@ -90,6 +90,76 @@ gpuTest('rotational CCD finds first impact for tumbling hulls and boxes in relat
   }
 });
 
+gpuTest('rotational CCD sees a block starting at the local velocity of a spinning blade', async device => {
+  // At t=0 the blade surface at the block centre is moving with it.
+  // The block continues on a tangent while the blade follows its arc.
+  const bladeSize: Vec3 = [2, 0.04, 0.1], loadSize: Vec3 = [0.016, 0.016, 0.016];
+  const hull = slab(1, 0.02, 0.05);
+  const world = await World.create({ device, maxBodies: 16, gravity: [0, 0, 0], iterations: 0,
+    ccd: { minSpeed: 1 }, ccdRotation: true, requireHulls: true });
+  try {
+    const rows = [];
+    for (const box of [false, true]) for (const theta of [-0.22, -0.18, -0.14, 0.16]) {
+      const x = 0.64 * Math.cos(theta), y = 0.64 * Math.sin(theta), z = rows.length * 3;
+      const drive = { position: [0, 0, z] as Vec3, angularVelocity: [0, 0, 240] as Vec3, fixed: true };
+      const blade = box ? world.addBox({ ...drive, size: bladeSize })! : world.addHull({ ...drive, shape: hull })!;
+      const block = world.addBox({ position: [x, y, z], size: loadSize, velocity: [-240 * y, 240 * x, 0] })!;
+      const A = flight(blade), B = flight(block);
+      const t = firstHit(u => {
+        const target = refBody({ id: blade.index, shape: box ? 'box' : 'hull', group: 1,
+          ...A(u), size: bladeSize, hull: box ? null : hull });
+        const b = B(u);
+        return refOverlap(target, { type: 'box', size: loadSize }, b.position, b.rotation);
+      });
+      assert.equal(t !== null, theta < 0);
+      rows.push({ blade, block, t, box, theta });
+    }
+    world.step();
+    const contacts = await world.solver.readContactList();
+    for (const { blade, block, t, box, theta } of rows) {
+      const hit = contacts.find(c => c.a === block.index && c.b === blade.index);
+      if (t === null) assert.equal(hit, undefined);
+      else assert.ok(hit?.impactFraction !== undefined && Math.abs(hit.impactFraction - t) < 0.0011,
+        `box=${box}, theta=${theta}, expected ${t}, reported ${hit?.impactFraction}`);
+    }
+  } finally {
+    world.destroy();
+  }
+});
+
+gpuTest('rotational CCD catches a graze shorter than 3 microseconds at 60 Hz', async device => {
+  // Seed 49042, trajectory 357. Neither neighbouring 1/384-step sample
+  // intersects the post. Bracket this one with explicit interior poses.
+  const world = await World.create({ device, maxBodies: 4, gravity: [0, 0, 0], iterations: 0,
+    ccd: { minSpeed: 1 }, ccdRotation: true, requireHulls: true });
+  try {
+    const hull = slab(0.31, 0.018, 0.087), size: Vec3 = [0.165, 0.105, 0.148];
+    const pairs = [];
+    for (const offset of [0, 0.0003]) {
+      const z = offset ? 3 : 0;
+      const blade = world.addHull({ shape: hull, position: [-0.85, 0.21735331 + offset, z],
+        rotation: [0.48804597, 0.55015435, -0.15459317, 0.65972894], velocity: [96, 0, 5.660041],
+        angularVelocity: [-316.58901, 182.32127, 344.3629] })!;
+      const post = world.addBox({ size, fixed: true, position: [0, 0, z],
+        rotation: [0.60475199, 0.52132005, 0.58488317, 0.14287097] })!;
+      const a = flight(blade), b = flight(post)(0);
+      const overlap = (u: number) => refOverlap(refBody({ shape: 'hull', id: blade.index,
+        ...a(u), size: hull.size, group: 1, hull }), { type: 'box', size }, b.position, b.rotation);
+      assert.deepEqual([0.60242, 0.60251, 0.6026].map(overlap), [false, !offset, false]);
+      pairs.push({ blade, post, offset });
+    }
+    world.step();
+    const list = await world.solver.readContactList();
+    for (const { blade, post, offset } of pairs) {
+      const hit = list.find(c => c.a === post.index && c.b === blade.index);
+      if (offset) assert.equal(hit, undefined);
+      else assert.ok(hit?.impactFraction !== undefined && Math.abs(hit.impactFraction - 0.60244) < 0.0011);
+    }
+  } finally {
+    world.destroy();
+  }
+});
+
 gpuTest('rotational CCD stops a free blade on a thin fixed post without pushing a near miss', async device => {
   const world = await World.create({ device, maxBodies: 32, gravity: [0, 0, 0], ccd: { minSpeed: 1 },
     ccdRotation: true, requireHulls: true, contactMargin: 0.001, iterations: 10 });

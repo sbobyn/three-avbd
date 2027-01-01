@@ -76,14 +76,16 @@ fn turnTravel(a: u32, b: u32) -> vec3f {
 }
 `;
 
-// The speed of a kinematic blade at a nearby load can be below the
-// threshold even when the tip is fast. The ordinary ccdPad then returns
-// zero and the start-pose OBB test discards the pair before turnSweep.
+// A block near a hub can be below threshold even though the tip is
+// fast. A block matching the local surface velocity can also have a
+// small nonzero pad. Bound centre travel separately in both cases.
+// Rotation can grow an AABB half width by at most the bounding radius.
 export function rotationBroadphaseWGSL(code: string, dynamic: boolean): string {
   return replace(code, '  let ccd = max(ccdPad(P.index, j), ccdPad(j, P.index));',
     `  var ccd = max(ccdPad(P.index, j), ccdPad(j, P.index));
-  if (ccd == 0.0 && turnFast(P.index, j)) {
-    ccd = length(turnTravel(P.index, j)) + ccdTurn(P.index) + ccdTurn(j);
+  if (turnFast(P.index, j)) {
+    let growth = min(ccdTurn(P.index), P.radius) + min(ccdTurn(j), radius(j));
+    ccd = max(ccd, length(turnTravel(P.index, j)) + growth);
   }`) + motion(dynamic);
 }
 
@@ -148,6 +150,16 @@ function sweep(hulls: boolean, dynamic: boolean): string {
   const shape = hulls ? 'Poly' : 'Box';
   const support = hulls ? 'polySupport' : 'support';
   return ARC + motion(dynamic) + FRAMES + (hulls ? HULL : BOX) + /* wgsl */ `
+// In a frame following one body, its supports are fixed. The other
+// rotates at |wa-wb|. Bound the centre projection by its tangent plus
+// the maximum curvature over the remaining interval. Solving
+// rate*s + 1/2*accel*s² = gap avoids stalling when the velocities match.
+fn turnAdvance(gap: f32, rate: f32, accel: f32, left: f32) -> f32 {
+  let v = max(rate, 0.0);
+  if ((v + 0.5 * accel * left) * left <= gap) { return left; }
+  return 2.0 * gap / (v + sqrt(v * v + 2.0 * accel * gap));
+}
+
 // A fresh invocation (or child) starts at zero. A nonzero payload
 // includes contacts already touching when the turn starts.
 const TURN_MISS = 0xffffffffu;
@@ -224,6 +236,14 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, sat: ptr<function, Sat>
     let closing = min(dot(h.n, travel) + spinA + spinB, carried);
     if (closing * left < h.sep) { turnBits = TURN_MISS; return none; }
     var step = h.sep / closing;
+    if (step < 0.25 * left && translation > 0.0) {
+      // For n carried by A, d/dt [n·offset] = n·travel - (n × wa)·offset.
+      let approach = dot(h.n, travel);
+      step = max(step, turnAdvance(h.sep, approach - dot(da, offset) + relativeSpin * bodies[b].moment.w,
+        length(da) * (length(wa) * lever + 2.0 * translation), left));
+      step = max(step, turnAdvance(h.sep, approach - dot(db, offset) + relativeSpin * bodies[a].moment.w,
+        length(db) * (length(wb) * lever + 2.0 * translation), left));
+    }
     // Near tangency the tip-speed bound can stall. Each vertex's
     // projection is bounded above by its tangent plus 1/2 a s².
     // The max of these quadratics is convex. The chord from -gap to
