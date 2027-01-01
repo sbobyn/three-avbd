@@ -348,9 +348,10 @@ fn hullEdgeContact(A: Poly, B: Poly, q: EdgeQuery) -> Found {
   return found;
 }
 
-/** Collide two convex shapes (at least one a hull); sat.n from A towards B. */
-fn collidePoly(A: Poly, B: Poly, sat: ptr<function, Sat>) -> Found {
-  var none: Found;
+/** Select the axis before clipping. Both face orders and a linear impact
+ * share a single call to the clipper and its two 64-point polygons. */
+fn polyAxis(A: Poly, B: Poly) -> Sat {
+  var none: Sat;
   let fa = queryFaces(A, B);
   if (fa.sep > 0.0) { return none; }
   let fb = queryFaces(B, A);
@@ -361,17 +362,26 @@ fn collidePoly(A: Poly, B: Poly, sat: ptr<function, Sat>) -> Found {
   let faceSep = max(fa.sep, fb.sep);
   var edgeWins = eq.valid && eq.sep > 0.95 * faceSep + 0.01;
   if ((params.flags & FLAG_FACE_BIAS) == 0u) { edgeWins = eq.valid && 0.95 * eq.sep > faceSep + 0.01; }
-  if (edgeWins) {
-    *sat = Sat(AXIS_EDGE, eq.ea, eq.eb, eq.sep, eq.n, true);
-    return hullEdgeContact(A, B, eq);
-  }
+  if (edgeWins) { return Sat(AXIS_EDGE, eq.ea, eq.eb, eq.sep, eq.n, true); }
   // A's face unless B's separates more, as collide does
   if (fb.sep > fa.sep) {
-    *sat = Sat(AXIS_FACE_B, 0u, fb.face, fb.sep, -facePlane(B, fb.face).xyz, true);
-    return hullFaceContact(A, B, false, fb.face);
+    return Sat(AXIS_FACE_B, 0u, fb.face, fb.sep, -facePlane(B, fb.face).xyz, true);
   }
-  *sat = Sat(AXIS_FACE_A, fa.face, 0u, fa.sep, facePlane(A, fa.face).xyz, true);
-  return hullFaceContact(A, B, true, fa.face);
+  return Sat(AXIS_FACE_A, fa.face, 0u, fa.sep, facePlane(A, fa.face).xyz, true);
+}
+
+fn polyPatch(A: Poly, B: Poly, hit: Sat) -> Found {
+  if (hit.kind == AXIS_EDGE) { return hullEdgeContact(A, B, EdgeQuery(hit.sep, hit.ia, hit.ib, hit.n, true)); }
+  let first = hit.kind == AXIS_FACE_A;
+  return hullFaceContact(A, B, first, select(hit.ib, hit.ia, first));
+}
+
+/** Collide two convex shapes (at least one a hull); sat.n from A towards B. */
+fn collidePoly(A: Poly, B: Poly, sat: ptr<function, Sat>) -> Found {
+  let hit = polyAxis(A, B);
+  if (!hit.valid) { return Found(); }
+  *sat = hit;
+  return polyPatch(A, B, hit);
 }
 
 /** Closest point of segment ab to p. */
