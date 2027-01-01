@@ -17,8 +17,8 @@ const axis = new T.Vector3(0, 1, 0);
 const angle = 0.8;
 const slug: Vec3 = [0.14, 0.16, 0.16];
 const arm: Vec3 = [2, 0.16, 0.09];
-const shaft = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), -Math.PI / 2);
-const unshaft = shaft.clone().invert();
+const yToX = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), -Math.PI / 2);
+const xToY = yToX.clone().invert();
 const orbit = 0.87, ball = 0.085, cap = 0.07;
 function radii(split: boolean) {
   if (round) return split ? [orbit, 1.11] : [0.5, 0.67, 0.835, 1.11];
@@ -30,7 +30,7 @@ const target = block(slug), blade = block(arm), part = block([0.88, arm[1], arm[
 
 async function run(renderer: T.WebGPURenderer, split: boolean, rotation: boolean) {
   const world = await World.create({ renderer, maxBodies: 12, gravity: [0, 0, 0], dt: 1 / 60,
-    ccd: { minSpeed: 1 }, ccdRotation: rotation, contactMargin: 0.001, iterations: 16, requireHulls: true });
+    ccd: { minSpeed: 1 }, ccdRotation: rotation, contactMargin: 0.001, iterations: 16, requireHulls: !round });
   try {
     // qadd advances by 2 atan(w dt / 2). Both endpoints are clear.
     const pose = { fixed: true, friction: 0, rotation: new T.Quaternion().setFromAxisAngle(axis, -angle).toArray(),
@@ -39,7 +39,7 @@ async function run(renderer: T.WebGPURenderer, split: boolean, rotation: boolean
       ? split ? world.addCompound({ ...pose, parts: [-orbit, orbit].map(x =>
         ({ shape: 'sphere', radius: ball, position: [x, 0, 0] as Vec3 })) })!
         : world.addCapsule({ ...pose, halfLength: 1 - cap, radius: cap,
-          rotation: new T.Quaternion(...pose.rotation).multiply(shaft).toArray() })!
+          rotation: new T.Quaternion(...pose.rotation).multiply(yToX).toArray() })!
       : split ? world.addCompound({ ...pose, parts: [-0.56, 0.56].map(x =>
         ({ shape: 'hull', hull: part, position: [x, 0, 0] as Vec3 })) })! : world.addHull({ ...pose, shape: blade })!;
     const reach = round ? (split ? ball : cap) : arm[2] / 2;
@@ -51,7 +51,7 @@ async function run(renderer: T.WebGPURenderer, split: boolean, rotation: boolean
     const read = () => bodies.map(b => {
       const q = new T.Quaternion(...b.rotation);
       // The capsule's local Y runs along the shaft. Draw all rotors along X.
-      if (b === rotor && round && !split) q.multiply(unshaft);
+      if (b === rotor && round && !split) q.multiply(xToY);
       return { p: new T.Vector3(...b.position), q };
     });
     const start = read();
@@ -128,7 +128,7 @@ function dial(tint: T.Material) {
 function mechanism(split: boolean) {
   const g = new T.Group(), rotor = new T.Group();
   g.add(rotor);
-  if (round && !split) place(rotor, new T.CapsuleGeometry(cap, 2 * (1 - cap), 16, 48), ivory, 0, 0, 0).quaternion.copy(shaft);
+  if (round && !split) place(rotor, new T.CapsuleGeometry(cap, 2 * (1 - cap), 16, 48), ivory, 0, 0, 0).quaternion.copy(yToX);
   for (const sign of [-1, 1]) {
     if (round) {
       if (split) {
@@ -137,7 +137,7 @@ function mechanism(split: boolean) {
         disc(rotor, 0.029, 0.095, 0.071, black, sign * orbit, 0);
         place(rotor, new T.SphereGeometry(ball, 48, 28), ivory, sign * orbit, 0, 0);
       } else {
-        for (let j = 0; j < 3; j++) disc(rotor, cap + 0.001, 0, 0.018, black, sign * (0.82 + 0.04 * j)).quaternion.copy(shaft);
+        for (let j = 0; j < 3; j++) disc(rotor, cap + 0.001, 0, 0.018, black, sign * (0.82 + 0.04 * j)).quaternion.copy(yToX);
       }
       continue;
     }
@@ -195,7 +195,8 @@ async function main() {
     renderer.setPixelRatio(manual ? 1 : Math.min(2, devicePixelRatio));
     renderer.setSize(innerWidth, innerHeight, false);
     for (const [i, g] of dials.entries()) {
-      const d = i ? 1.35 : -1.35;
+      // Leave space for a displaced outer block between the two dials.
+      const d = (i ? 1 : -1) * (round && !portrait.matches ? 1.5 : 1.35);
       g.position.set(portrait.matches ? 0 : d, 0, portrait.matches ? d : 0);
     }
     redraw = 12;
@@ -213,15 +214,18 @@ async function main() {
       arm.quaternion.slerpQuaternions(a[0].q, b[0].q, f);
       for (let j = 1; j < pieces.length; j++) {
         const part = pieces[j];
-        // Until the faces align at half a step a target is stationary.
-        // Interpolate the carried targets in the rotor's frame, preserving
-        // the actual GPU poses at the boundaries and the stationary misses.
+        // These targets first touch halfway through the step. A face or
+        // shaft carries the load around the arc. A ball sends it along
+        // the tangent. Both replays land on the measured GPU poses.
         if (step === 0 && rotation && a[j].p.distanceToSquared(b[j].p) > 1e-6) {
           const u = Math.max(0, 2 * f - 1);
-          inv.copy(b[0].q).invert();
-          v.copy(b[j].p).applyQuaternion(inv);
-          part.position.lerpVectors(a[j].p, v, u);
-          if (u > 0) part.position.applyQuaternion(arm.quaternion);
+          if (round && split) part.position.lerpVectors(a[j].p, b[j].p, u);
+          else {
+            inv.copy(b[0].q).invert();
+            v.copy(b[j].p).applyQuaternion(inv);
+            part.position.lerpVectors(a[j].p, v, u);
+            if (u > 0) part.position.applyQuaternion(arm.quaternion);
+          }
           part.quaternion.slerpQuaternions(a[j].q, b[j].q, u);
         } else {
           part.position.lerpVectors(a[j].p, b[j].p, f);
@@ -231,7 +235,7 @@ async function main() {
     }
     const tilt = Math.sin(t * Math.PI / 2);
     const short = !manual && innerHeight <= 530;
-    const distance = portrait.matches ? Math.max(16.2, 6.8 / camera.aspect) : Math.max(short ? 8.25 : 7.05, 12.85 / camera.aspect);
+    const distance = portrait.matches ? Math.max(16.2, 6.8 / camera.aspect) : Math.max(short ? 8.25 : 7.05, (round ? 14.1 : 12.85) / camera.aspect);
     const height = 1 + 0.33 * Math.max(0, t - 1.1) ** 2;
     camera.position.set(0.045 * Math.cos(t * Math.PI / 2), distance * height, distance * (portrait.matches ? 0.08 : split ? 0.43 - 0.14 * tilt : 0.15));
     camera.lookAt(0, 0, 0.04);

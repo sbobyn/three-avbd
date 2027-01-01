@@ -152,9 +152,9 @@ export const ENTRIES: Entry[] = [
   },
   {
     id: 'rotational-ccd', libraryExample: true, title: 'The missed turn', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
-    description: 'A blade turns 92° in one step. Scrub through the impact with linear and rotational collision detection, then try the two-part rotor. The gray blocks sit just beyond the tips.',
+    description: 'Turn a blade, a capsule or two orbiting spheres 92° in one step. Scrub through the impacts with linear and rotational collision detection. The gray blocks sit just beyond reach.',
     href: './rotational-ccd.html', source: 'examples/rotational-ccd.ts', thumbKind: 'capture',
-    limits: 'The replay interpolates two 1/60 s steps. The motor drives the blade for the first step. Requires native hull support.',
+    limits: 'The replay interpolates two 1/60 s steps. The motor drives the first step. The blade examples require native hull support.',
   },
   {
     id: 'sweets', libraryExample: true, title: 'A jar of sweets', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',

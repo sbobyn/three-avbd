@@ -739,7 +739,7 @@ export interface HullOptions extends BodyOptions {
  * hull `parts`, each with a pose in the compound's own frame (`position` and `rotation` place that
  * frame, as for a hull) and optionally its own density and friction. Mass, centre of mass and inertia
  * are composed from the parts (overlaps count twice); `massProperties` overrides mass and moments only.
- * Hull parts collide as hulls on every device (2026-12-04), but never with capsules (`World.addCompound`).
+ * Hull parts collide as hulls on every device, including against capsules (STE-4440, `World.addCompound`).
  */
 export interface CompoundOptions extends BodyOptions {
   parts: CompoundPart[];
