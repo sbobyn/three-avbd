@@ -3,6 +3,7 @@
 // bounds how far we can advance without skipping contact, even if both ends
 // of the step are disjoint. No world substeps or intermediate GPU readbacks.
 import { COMPOUND_CHILD_MASK } from './compound-keys.ts';
+import { parallelTurnsWGSL } from './wgsl-ccd-children.ts';
 import { roundSweepWGSL } from './wgsl-ccd-round.ts';
 import { SDF_ROLLING_BIT, SHAPE_CAPSULE, SHAPE_GEOMETRY } from './layout.ts';
 import { CCD_IMPACT_BIT } from './wgsl-ccd.ts';
@@ -356,7 +357,7 @@ export function rotationContactsWGSL(code: string, dynamic: boolean): string {
   return turnRows(s, false) + sweep(hulls, dynamic, s);
 }
 
-export function rotationCompoundWGSL(code: string, dynamic: boolean): string {
+export function rotationCompoundWGSL(code: string, dynamic: boolean, parallel = false): string {
   if (!code.includes('fn compoundContacts(')) return code;
   const hulls = code.includes('fn polyOfPiece(');
   const treads = code.includes('fn ccdTreadSweep(');
@@ -394,7 +395,7 @@ export function rotationCompoundWGSL(code: string, dynamic: boolean): string {
         staging[at + 5u].w = bitcast<u32>(select(0.0, A.b.h.x, ccdRoundPiece(A)));
         staging[at + 7u].w = bitcast<u32>(select(0.0, B.b.h.x, ccdRoundPiece(B)));
       }`);
-  return s + sweep(hulls, dynamic, s);
+  return (parallel ? parallelTurnsWGSL(code, s) : s) + sweep(hulls, dynamic, s);
 }
 
 export function rotationEmitWGSL(code: string): string {

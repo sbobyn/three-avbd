@@ -137,3 +137,34 @@ gpuTest('spin about a symmetry axis cannot reach across a gap', async device => 
     assert.deepEqual(await world.solver.readContactList(), []);
   } finally { world.destroy(); }
 });
+
+gpuTest('all 256 child pairs compete for four slots while ordinary compound pairs still collide', async device => {
+  const world = await World.create({ device, ...options, gravity: [0, 0, 0], maxBodies: 16, iterations: 0 });
+  try {
+    // The last four pairs on the diagonal are the deepest. Slot 255 must
+    // participate even if earlier contacts filled all four slots.
+    for (const reverse of [false, true]) {
+      const y = reverse ? 8 : 0;
+      const parts = (slope: number) => Array.from({ length: 16 }, (_, i) => ({
+        shape: 'sphere' as const, radius: 0.06, position: [slope * (i - 7.5), 0, 0.25 * (i - 7.5)] as Vec3,
+      }));
+      const rotor = () => world.addCompound({ parts: parts(0.002), position: [0, y, 0], angularVelocity: [0, 0, 25] });
+      const wall = () => world.addCompound({ parts: parts(0), position: [0.095, y, 0], fixed: true });
+      if (reverse) { wall(); rotor(); } else { rotor(); wall(); }
+    }
+    world.addCompound({ fixed: true, position: [0, 16, 0], parts: [{ shape: 'sphere', radius: 0.12, position: [0, 0, 0] }] });
+    world.addSphere({ radius: 0.12, position: [0.18, 16, 0] });
+    world.step();
+    const list = await world.solver.readContactList();
+    for (const b of [0, 2]) {
+      const hits = list.filter(c => c.a === b + 1 && c.b === b);
+      assert.deepEqual(hits.map(c => [(c.feature >>> 22) & 15, (c.feature >>> 18) & 15, c.impactFraction])
+        .sort((x, y) => x[0]! - y[0]!), [12, 13, 14, 15].map(i => [i, i, 0]));
+    }
+    assert.equal(list.length, 9);
+    assert.deepEqual(list.filter(c => c.a === 5 && c.b === 4).map(c => c.impactFraction), [undefined]);
+    const counters = await world.solver.readCounters();
+    assert.equal(counters.geometryTruncated, 2);
+    assert.equal(counters.overflow, 0);
+  } finally { world.destroy(); }
+});

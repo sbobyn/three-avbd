@@ -15,6 +15,7 @@ import type { PrefixScan } from '../../core/scan.ts';
 import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
 import { ccdBroadphaseWGSL, ccdCapsuleTouchingFirstWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from './wgsl-ccd.ts';
 import { ccdDynamicBroadphaseWGSL, ccdDynamicContactsWGSL, relativeReachWGSL } from './wgsl-ccd-dynamic.ts';
+import { rotationArgsWGSL, TURN_LANES } from './wgsl-ccd-children.ts';
 import { rotationBroadphaseWGSL, rotationCompoundWGSL, rotationContactsWGSL, rotationEmitWGSL } from './wgsl-ccd-rotation.ts';
 import { convexCompoundWGSL, convexContactsWGSL, convexEmitWGSL } from './wgsl-ccd-convex.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, makeRollingContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
@@ -329,10 +330,26 @@ export class CollisionStage3D {
     const code = makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, compounds, compoundMeshes, compoundHulls,
       compounds && compoundHulls && (capsules || this.compoundCapsuleShaders), this.wideCompounds && !this.ccdShaders, rolling);
     const convex = this.ccdShaders ? convexCompoundWGSL(ccdCapsuleTouchingFirstWGSL(ccdGeometryWGSL(code), this.capsuleTouchingFirst), this.ccdDynamic, this.ccdRotation) : code;
-    const ccd = this.ccdShaders && this.ccdRotation ? rotationCompoundWGSL(convex, this.ccdDynamic) : convex;
+    const ccd = this.ccdShaders && this.ccdRotation ? rotationCompoundWGSL(convex, this.ccdDynamic, this.parallelTurns) : convex;
     const vertices = compoundHullVertexContactsWGSL(ccd, compounds && compoundHulls && this.hullVertices);
     const solid = solidHeightfieldsWGSL(vertices, (heightfields ?? false) && this.solidHeightfields !== false);
     return heightfieldColumnsWGSL(solid, (heightfields ?? false) && this.solidHeightfields === 'columns');
+  }
+
+  /** Use the serial sweep on devices that cannot fit all 16 × 16 children in one workgroup. */
+  private get parallelTurns(): boolean {
+    const limits = this.device.limits;
+    return this.ccdRotation && limits.maxComputeWorkgroupSizeX >= TURN_LANES && limits.maxComputeInvocationsPerWorkgroup >= TURN_LANES;
+  }
+
+  /** Rebuild both entry points together on every change of the geometry variant. */
+  private geometryPipelines(code: string, group: GPUBindGroupLayout): Record<string, GPUComputePipeline> {
+    const module = this.shader(code);
+    const layout = this.device.createPipelineLayout({ bindGroupLayouts: [group] });
+    const pipelines: Record<string, GPUComputePipeline> = {};
+    const entries = code.includes('fn turnChildren(') ? ['geometryContacts', 'turnChildren'] : ['geometryContacts'];
+    makePipelines(this.device, pipelines, layout, module, entries);
+    return pipelines;
   }
 
   /** emitStaged (its compound variant with `compounds`), CCD's anchors rule once the CCD variants are on (WC-13), then the particle margin, then releaseSlidingAnchors, then stickByForce. */
@@ -457,14 +474,11 @@ export class CollisionStage3D {
     if (this.customContacts) throw new Error('Capsules need the built-in contact shaders: a caller\'s contacts module (shaders.contacts) does not collide them');
     this.capsuleShaders = true;
     try {
-      const d = this.device;
       const installContacts = this.stageContacts();
       const pipes: Record<string, GPUComputePipeline> = {};
       // With static meshes, geometryContacts' capsule variant too (STE-3343 WC-5)
       if (this.geometryLayouts) {
-        const geometry = this.shader(this.geometryCode(true, this.heightfieldShaders, ...this.polyShapes(), this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders));
-        const geometryLayout = d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] });
-        pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: geometryLayout, compute: { module: geometry, entryPoint: 'geometryContacts' } });
+        Object.assign(pipes, this.geometryPipelines(this.geometryCode(true, this.heightfieldShaders, ...this.polyShapes(), this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders), this.geometryLayouts.geometry));
       }
       installContacts();
       Object.assign(this.pipes, pipes);
@@ -578,7 +592,7 @@ export class CollisionStage3D {
       const installContacts = this.stageContacts();
       // With the geometry path, geometryContacts and emitStaged too (WC-13)
       if (this.geometryLayouts) {
-        make(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders), this.geometryLayouts.geometry, ['geometryContacts']);
+        Object.assign(pipes, this.geometryPipelines(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders), this.geometryLayouts.geometry));
         make(this.emitCode(this.compoundShaders), this.layouts.contacts, ['emitStaged']);
       }
       installContacts();
@@ -614,9 +628,7 @@ export class CollisionStage3D {
     if (this.geometryShaders && (this.heightfieldShaders || !heightfields)) return;
     if (this.customContacts) throw new Error('Static meshes need the built-in contact shaders: a caller\'s contacts module (shaders.contacts) does not collide them');
     if (this.geometryShaders) {
-      const module = this.shader(this.geometryCode(this.capsuleShaders, true, ...this.polyShapes(this.geometryMeshes, this.geometryBoxes, this.geometryHulls, true), this.compoundShaders, this.compoundMeshes(this.geometryMeshes, true), this.compoundHullShaders));
-      const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts!.geometry] });
-      this.pipes.geometryContacts = this.device.createComputePipeline({ label: 'geometryContacts', layout, compute: { module, entryPoint: 'geometryContacts' } });
+      Object.assign(this.pipes, this.geometryPipelines(this.geometryCode(this.capsuleShaders, true, ...this.polyShapes(this.geometryMeshes, this.geometryBoxes, this.geometryHulls, true), this.compoundShaders, this.compoundMeshes(this.geometryMeshes, true), this.compoundHullShaders), this.geometryLayouts!.geometry));
       this.heightfieldShaders = true;
       return;
     }
@@ -634,8 +646,8 @@ export class CollisionStage3D {
     const U: GPUBufferBindingType = 'uniform';
     const layouts = { geometry: layout('geometry contacts 3d', [U, R, R, R, W, W]), args: layout('geometry args 3d', [U, W, W]) };
     make(this.broadphaseCode(this.particles, this.speculativeShaders, true), this.layouts.broad, ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge']);
-    make(geometryArgsWGSL, layouts.args, ['geometryPairArgs', 'stagedArgs']);
-    make(this.geometryCode(this.capsuleShaders, heightfields, ...this.polyShapes(this.geometryMeshes, this.geometryBoxes, this.geometryHulls, heightfields), compounds, this.compoundMeshes(this.geometryMeshes, heightfields, compounds), this.compoundHullShaders), layouts.geometry, ['geometryContacts']);
+    make(this.parallelTurns ? rotationArgsWGSL(geometryArgsWGSL) : geometryArgsWGSL, layouts.args, ['geometryPairArgs', 'stagedArgs']);
+    Object.assign(pipes, this.geometryPipelines(this.geometryCode(this.capsuleShaders, heightfields, ...this.polyShapes(this.geometryMeshes, this.geometryBoxes, this.geometryHulls, heightfields), compounds, this.compoundMeshes(this.geometryMeshes, heightfields, compounds), this.compoundHullShaders), layouts.geometry));
     make(this.emitCode(compounds), this.layouts.contacts, ['emitStaged']);
     Object.assign(this.pipes, pipes);
     this.geometryLayouts = layouts;
@@ -672,10 +684,7 @@ export class CollisionStage3D {
     // (A compound and a first mesh: the compounds' mesh code too, WC-10 slice 3)
     const compoundMeshes = this.compoundMeshes(m);
     if (this.geometryLayouts && (before[0] !== after[0] || before[1] !== after[1] || compoundMeshes !== this.compoundMeshes())) {
-      const d = this.device;
-      const module = this.shader(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...after, this.compoundShaders, compoundMeshes, this.compoundHullShaders));
-      const layout = d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] });
-      this.pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout, compute: { module, entryPoint: 'geometryContacts' } });
+      Object.assign(this.pipes, this.geometryPipelines(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...after, this.compoundShaders, compoundMeshes, this.compoundHullShaders), this.geometryLayouts.geometry));
     }
     this.geometryMeshes = m;
     this.geometryBoxes = b;
@@ -702,18 +711,18 @@ export class CollisionStage3D {
     if (this.compoundShaders) return;
     if (!this.geometryLayouts) throw new Error('CollisionStage3D: compounds need the geometry path (useGeometry first)');
     const d = this.device;
-    const geometry = this.shader(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(this.geometryMeshes, this.heightfieldShaders, true), this.compoundHullShaders));
+    const geometry = this.geometryPipelines(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(this.geometryMeshes, this.heightfieldShaders, true), this.compoundHullShaders), this.geometryLayouts.geometry);
     const emit = this.shader(this.emitCode(true));
-    const geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] }), compute: { module: geometry, entryPoint: 'geometryContacts' } });
     const emitStaged = d.createComputePipeline({ label: 'emitStaged', layout: d.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] }), compute: { module: emit, entryPoint: 'emitStaged' } });
-    Object.assign(this.pipes, { geometryContacts, emitStaged });
+    Object.assign(this.pipes, geometry, { emitStaged });
     this.compoundShaders = true;
   }
 
   /**
    * Record the new compound's requirements together. Adding a many-part body with hulls and
    * capsules to a running world must build only the final geometry pipeline. No layout or
-   * dispatch change. CCD keeps the original serial loop, which inflates each piece separately.
+   * dispatch change for linear CCD, which inflates each piece separately. Rotational CCD
+   * also builds the parallel child entry point when a full group fits.
    */
   useCompoundParts(hulls: boolean, capsules = false, count = 0, rolling = false): void {
     const d = this.device;
@@ -729,9 +738,9 @@ export class CollisionStage3D {
     const rebuild = addWide || addHulls || addTreads || (this.compoundHullShaders && addCapsules && !this.capsuleShaders);
     if (rebuild && this.compoundShaders && this.geometryLayouts) {
       try {
-        const module = this.shader(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(), this.compoundHullShaders || addHulls, this.rollingCylinders || this.rollingParts || addTreads));
+        const geometry = this.geometryPipelines(this.geometryCode(this.capsuleShaders, this.heightfieldShaders, ...this.polyShapes(), true, this.compoundMeshes(), this.compoundHullShaders || addHulls, this.rollingCylinders || this.rollingParts || addTreads), this.geometryLayouts.geometry);
         const emit = addTreads ? d.createComputePipeline({ label: 'emitStaged', layout: d.createPipelineLayout({ bindGroupLayouts: [this.layouts.contacts] }), compute: { module: this.shader(this.emitCode(true, true)), entryPoint: 'emitStaged' } }) : null;
-        this.pipes.geometryContacts = d.createComputePipeline({ label: 'geometryContacts', layout: d.createPipelineLayout({ bindGroupLayouts: [this.geometryLayouts.geometry] }), compute: { module, entryPoint: 'geometryContacts' } });
+        Object.assign(this.pipes, geometry);
         if (emit) this.pipes.emitStaged = emit;
       } catch (error) {
         if (addWide) this.wideCompounds = false;
@@ -770,7 +779,7 @@ export class CollisionStage3D {
       const [boxes, hulls] = this.polyShapes();
       if (hulls || (this.compoundShaders && this.compoundHullShaders)) {
         const code = this.geometryCode(this.capsuleShaders, this.heightfieldShaders, boxes, hulls, this.compoundShaders, this.compoundMeshes(), this.compoundHullShaders, true);
-        this.pipes.geometryContacts = make(code, this.geometryLayouts.geometry, 'geometryContacts');
+        Object.assign(this.pipes, this.geometryPipelines(code, this.geometryLayouts.geometry));
       }
       this.pipes.emitStaged = emit;
     }
@@ -891,6 +900,7 @@ export class CollisionStage3D {
         if (geometry) {
           const gargs = store.geometryArgsBuffer!;
           this.runIndirect(pass, 'geometryContacts', geometry.geometry, 0, gargs);
+          if (this.pipes.turnChildren) this.runIndirect(pass, 'turnChildren', geometry.geometry, 3, gargs);
           this.run(pass, 'stagedArgs', geometry.args, 1);
           this.runIndirect(pass, 'emitStaged', geometry.emit[cur], 3, gargs);
         }
