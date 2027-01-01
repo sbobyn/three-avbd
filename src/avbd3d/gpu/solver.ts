@@ -84,7 +84,7 @@ import { C_PCCD_CAPPED, C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle
 import { fineLevel, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { unitScale, type WorldUnits } from './units.ts';
-import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
+import { IGNORE_SLOT, type NoCollideEntry, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
 import { compoundRecordVec4s, GEOMETRY_OFFSET_LIMIT, GeometryAllocator, geometryShapeCode, packCompoundShape } from './geometry-buffer.ts';
 import { C_GEOMETRY_PAIRS, C_STAGED, OVERFLOW_GEOMETRY } from './layout.ts';
@@ -595,6 +595,8 @@ export const bodyBufferSize = (n: number): number => bodyBytes(n);
 const MAX_MANIFOLD_POINTS = 8;
 /** Colours kept free above those in use (see adapt), and the least the cap starts at. */
 const COLOR_SPARE = 3;
+/** Leave two more slots for new neighbours when contacts start competing for colours. */
+const CONTACT_COLOR_SPARE = COLOR_SPARE + 2;
 /**
  * With directPrimal and sleep, the fewest workgroups a direct primal colour or the direct dual launches
  * (STE-3332). Their counts come from the last readback; a large island waking between readbacks would
@@ -3014,6 +3016,35 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     this.noCollideTable.add(a, b, slot);
   }
 
+  /** Ordered particle CCD cannot wait for counter delivery to grow its colour budget.
+   * Use the constructor's degree bound plus the same spare as after a clash. The
+   * sorted pairs cover every distance batch, including separate material groups. */
+  private reserveParticleColors(entries: readonly NoCollideEntry[]): void {
+    if (!this.particleCcd || this.clashFallback !== 'serial' || this.fixedColors || this.colorCap >= MAX_COLORS) return;
+    if (!this.selfRanges.length || !entries.length) return;
+    const base = this.particleBase;
+    // Only moving particles in a self-collision range need room for these contacts.
+    const degree = new Int32Array(this.particleCount).fill(-1);
+    for (let i = 0; i < this.selfRanges.length; i += 2) {
+      const end = Math.min(this.particleCount, this.selfRanges[i + 1] - base);
+      for (let k = this.selfRanges[i] - base; k < end; k++) if (this.particleInfo[k]?.dynamic) degree[k] = 0;
+    }
+    let maxDegree = 0, lastHi = -1, lastLo = -1;
+    for (const [hi, lo, slot] of entries) {
+      if (lo < base || hi >= base + this.particleCount || slot === IGNORE_SLOT) continue;
+      if (hi === lastHi && lo === lastLo) continue;
+      const j = 4 * slot;
+      if (this.info[j] !== T_DISTANCE || degree[hi - base] < 0 || degree[lo - base] < 0) continue;
+      // excludeWhileHeld also names the distance slot, but connects no vertices.
+      const a = this.info[j + 1], b = this.info[j + 2];
+      if (hi !== Math.max(a, b) || lo !== Math.min(a, b)) continue;
+      maxDegree = Math.max(maxDegree, ++degree[hi - base], ++degree[lo - base]);
+      lastHi = hi;
+      lastLo = lo;
+    }
+    this.colorCap = Math.max(this.colorCap, Math.min(MAX_COLORS, maxDegree + 1 + CONTACT_COLOR_SPARE));
+  }
+
   /** Broadphase configuration (cell size, large bodies) and the sorted no-collide list. */
   private uploadStatics(): void {
     if (this.radiiDirty) {
@@ -3057,6 +3088,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     // Released joints' entries go, new ones (sorted) merge into the kept sorted list
     const entries = this.noCollideTable.flush();
+    this.reserveParticleColors(entries);
     const { large } = this;
     this.largeCount = large.length;
     this.noCollideCount = entries.length;
@@ -6233,7 +6265,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
    * is frozen). null: no block primal, the colouring thawed meanwhile, or the plan does not fit stateB.
    */
   private async planBlocks(frozen: NonNullable<GpuSolver3D['frozen']>): Promise<(BlockPlan & { key: number }) | null> {
-    if (!this.blockPrimal || this.particleCount === 0 || frozen.colors === 0) return null;
+    // The counters map may have outlived the World. In that case there is no
+    // next step to plan, and its colour buffer has already been released.
+    if (this.destroyed || !this.blockPrimal || this.particleCount === 0 || frozen.colors === 0) return null;
     // Only where every element joins two particles (strands, chains, sheets of distance elements). A tet mesh's
     // sweeps, 12 colours of them, took 12 times the default's GPU time (arm B small, M4 Max, 2026-12-10)
     for (let j = 0; j < this.jointCount; j++) if (this.info[4 * j] !== T_NONE && this.moreEnds[2 * j] >= 0) return null;
@@ -6470,7 +6504,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (this.fixedColors) return;
     // STE-3752: in a repeatable particle sweep, a counters reply arriving a
     // step later must not change which neighbours are solved together. Keep
-    // the cap and round count chosen at setup. The graph is still recoloured
+    // the cap and round count chosen from topology. The graph is still recoloured
     // each step, and contact storage can still grow independently.
     if (this.particleCcd && this.clashFallback === 'serial') return;
     // A frozen colouring keeps its cap (a change would thaw it for nothing: its empty colours encode nothing)
@@ -6488,7 +6522,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const minRounds = this.rotatingCompaction ? 8 : 4;
     if (counters.clashes > 0) this.colorRounds = Math.min(32, this.colorRounds * 2);
     if (counters.clashes > 0 || this.colorCap - used < 2) {
-      this.colorCap = Math.min(MAX_COLORS, Math.max(used + COLOR_SPARE + 2, this.colorCap + 4));
+      this.colorCap = Math.min(MAX_COLORS, Math.max(used + CONTACT_COLOR_SPARE, this.colorCap + 4));
       this.shrinkVotes = 0;
     } else if (this.sleepStage && this.sleepingAtLastRead > 0) {
       // While bodies sleep, the colours in use are the awake ones': a wake needs the colours the sleepers had. Shrinking

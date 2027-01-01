@@ -109,6 +109,32 @@ gpuTest("particleCcd 'particles': a sheet folding onto itself at 60 Hz keeps apa
   assert.ok(worst >= r - MARGIN - 1e-3, `worst ${worst} against r − margin − 1 mm`);
 });
 
+gpuTest('particleCcd: destroying a World while frozen dispatch sizes map does not read the released colours', async device => {
+  const world = await World.create({
+    device, maxBodies: 1, maxParticles: 3, particleCcd: 'particles', clashFallback: 'serial',
+    dispatch: { staticColors: true, blockPrimal: true },
+  });
+  try {
+    const set = world.addParticles({ positions: [-1, 0, 0, 0, 0, 0, 1, 0, 0], radius: 0.1 })!;
+    world.addDistanceConstraints(set, [0, 1, 1, 2], { stiffness: 50 });
+    world.step();
+    const first = await world.solver.readCounters();
+    assert.equal(first.clashes, 0);
+    assert.ok(first.colors > 0);
+    world.step(); // First frozen step. The next read normally prepares the block plan.
+    device.pushErrorScope('validation');
+    try {
+      const pending = world.solver.readCounters();
+      world.destroy();
+      const last = await pending;
+      assert.equal(last.colors, first.colors);
+      assert.equal(last.particleCcdCapped, 0);
+    } finally {
+      assert.equal(await device.popErrorScope(), null);
+    }
+  } finally { world.destroy(); }
+});
+
 // Pinned particles lie in the path of the last particle, moving 0.3 m this step.
 // Six head-on hits before x = 0.32, then three equally urgent hits there. The
 // glancing candidate is closer than most but has very little closing speed.

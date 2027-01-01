@@ -131,6 +131,34 @@ test('particle CCD copies both extra counters before yielding, with and without 
   }
 });
 
+test('ordered particle CCD budgets colours for distinct moving neighbours across distance batches', async () => {
+  for (const particleCcd of [false, true, 'particles'] as const) {
+    for (const clashFallback of ['serial', 'parallel'] as const) {
+      const { device } = fakeDevice();
+      const world = await World.create({ device, maxBodies: 4, maxParticles: 9, particleCcd, clashFallback });
+      try {
+        const set = world.addParticles({
+          positions: Array.from({ length: 9 }, (_, i) => [i, 0, 0]).flat(),
+          masses: [1, 1, 1, 1, 1, 1, 1, 0, 1], radius: 0.1,
+        })!;
+        const first = world.addDistanceConstraints(set, [0, 1, 0, 2, 0, 3], { stiffness: 100 });
+        // Three more neighbours, a duplicate, a pinned end and an exclusion.
+        world.addDistanceConstraints(set, [4, 0, 5, 0, 6, 0, 1, 0, 0, 7], { stiffness: 200 });
+        world.excludeWhileHeld(set, first, Uint32Array.of(0, 0, 8));
+        const initial = world.solver.colorCap;
+        world.step();
+        assert.equal(world.solver.colorCap, initial, 'no self-collision yet');
+        world.setSelfCollision(set, true);
+        world.step();
+        const ordered = particleCcd && clashFallback === 'serial';
+        assert.equal(world.solver.colorCap, ordered ? 12 : initial, 'six moving neighbours + one colour + five spare');
+        world.step();
+        assert.equal(world.solver.colorCap, ordered ? 12 : initial);
+      } finally { world.destroy(); }
+    }
+  }
+});
+
 test('only ordered particle CCD keeps its colour budget independent of counter readback timing', async () => {
   for (const particleCcd of [false, true, 'particles'] as const) {
     for (const clashFallback of ['serial', 'parallel'] as const) {
