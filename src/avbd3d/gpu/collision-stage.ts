@@ -15,7 +15,7 @@ import type { PrefixScan } from '../../core/scan.ts';
 import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
 import { ccdBroadphaseWGSL, ccdCapsuleTouchingFirstWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from './wgsl-ccd.ts';
 import { ccdDynamicBroadphaseWGSL, ccdDynamicContactsWGSL, relativeReachWGSL } from './wgsl-ccd-dynamic.ts';
-import { rotationCompoundWGSL, rotationContactsWGSL, rotationEmitWGSL } from './wgsl-ccd-rotation.ts';
+import { rotationBroadphaseWGSL, rotationCompoundWGSL, rotationContactsWGSL, rotationEmitWGSL } from './wgsl-ccd-rotation.ts';
 import { convexCompoundWGSL, convexContactsWGSL, convexEmitWGSL } from './wgsl-ccd-convex.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, makeRollingContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
@@ -489,7 +489,8 @@ export class CollisionStage3D {
   private sweptBroadphase(base: string): string {
     const pads = this.ccdShaders ? ccdDynamicBroadphaseWGSL(ccdBroadphaseWGSL(base), this.ccdDynamic) : base;
     const particles = this.particleCcd ? particleCcdBroadphaseWGSL(pads, this.particleCcdScope) : pads;
-    return this.ccdShaders ? relativeReachWGSL(particles, this.ccdDynamic) : particles;
+    const reachable = this.ccdShaders ? relativeReachWGSL(particles, this.ccdDynamic) : particles;
+    return this.ccdShaders && this.ccdRotation ? rotationBroadphaseWGSL(reachable, this.ccdDynamic) : reachable;
   }
 
   /** Whether the broadphase pairs self-colliding particles (useSelfCollision; from the first use on). */

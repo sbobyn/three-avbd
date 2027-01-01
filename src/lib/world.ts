@@ -127,8 +127,8 @@ export interface WorldOptions {
    * Continuous collision for fast rigid bodies (STE-3343, STE-4492). Above `minSpeed` in m/s, the engine
    * tests motion relative to fixed and kinematic colliders, including hulls, compound parts and terrain.
    * Contacts can be generated before the surfaces touch and push only if motion would close the gap.
-   * Hull pairs and hulls against boxes use a linear sweep at the initial orientations. A separate turn
-   * check covers some rotations against fixed bodies. For two moving rigid bodies enable `ccdDynamic`.
+   * Hull pairs and hulls against boxes use a linear sweep at their starting orientations by default.
+   * Enable `ccdRotation` to sweep the turn of boxes and hulls, and `ccdDynamic` for two moving bodies.
    * Off by default. Change `world.ccd` at runtime (`null` or `minSpeed: 0` disables it). Once enabled,
    * the shader variants stay compiled. Requires the built-in collision system.
    * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following

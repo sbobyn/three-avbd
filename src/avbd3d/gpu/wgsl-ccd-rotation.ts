@@ -3,7 +3,7 @@
 // bounds how far we can advance without skipping contact, even if both ends
 // of the step are disjoint. No world substeps or intermediate GPU readbacks.
 import { COMPOUND_CHILD_MASK } from './compound-keys.ts';
-import { SDF_ROLLING_BIT } from './layout.ts';
+import { SDF_ROLLING_BIT, SHAPE_GEOMETRY } from './layout.ts';
 import { CCD_IMPACT_BIT } from './wgsl-ccd.ts';
 
 function replace(code: string, site: string, text: string): string {
@@ -45,7 +45,7 @@ fn turnFraction(key: u32) -> f32 {
 }
 `;
 
-const TRAVEL = /* wgsl */ `
+const FRAMES = /* wgsl */ `
 // At a continuing, nearly parallel face contact a few ulps of tilt
 // should not transfer the reference frame from a long blade to its load.
 fn turnFace(x: Sat, y: Sat, preferB: bool) -> Sat {
@@ -55,12 +55,37 @@ fn turnFace(x: Sat, y: Sat, preferB: bool) -> Sat {
   return x;
 }
 
+`;
+
+const motion = (dynamic: boolean) => /* wgsl */ `
+fn turnShape(i: u32) -> bool {
+  let s = bodies[i].angVel.w;
+  return s == 0.0 || s >= SHAPE_SAIL || s <= ${SHAPE_GEOMETRY}.0;
+}
+
+fn turnFast(a: u32, b: u32) -> bool {
+  if (params.fineGrid.w <= 0.0${dynamic ? '' : ' || (bodies[a].size.w > 0.0 && bodies[b].size.w > 0.0)'}) { return false; }
+  if (!turnShape(a) || !turnShape(b)) { return false; }
+  return ccdTurn(a) + ccdTurn(b) > params.fineGrid.w * params.dt;
+}
+
 fn turnTravel(a: u32, b: u32) -> vec3f {
   let delta = (bodies[a].vel.xyz - bodies[b].vel.xyz) * params.dt;
   let g = params.up.xyz * (params.gravity * params.dt * params.dt);
   return delta + (select(0.0, 1.0, bodies[a].size.w > 0.0) - select(0.0, 1.0, bodies[b].size.w > 0.0)) * g;
 }
 `;
+
+// The speed of a kinematic blade at a nearby load can be below the
+// threshold even when the tip is fast. The ordinary ccdPad then returns
+// zero and the start-pose OBB test discards the pair before turnSweep.
+export function rotationBroadphaseWGSL(code: string, dynamic: boolean): string {
+  return replace(code, '  let ccd = max(ccdPad(P.index, j), ccdPad(j, P.index));',
+    `  var ccd = max(ccdPad(P.index, j), ccdPad(j, P.index));
+  if (ccd == 0.0 && turnFast(P.index, j)) {
+    ccd = length(turnTravel(P.index, j)) + ccdTurn(P.index) + ccdTurn(j);
+  }`) + motion(dynamic);
+}
 
 const BOX = /* wgsl */ `
 fn turnAxis(A: Box, B: Box, axis: vec3f, kind: u32, ia: u32, ib: u32, best: ptr<function, Sat>) {
@@ -122,16 +147,11 @@ fn turnPatch(A: Poly, B: Poly, h: Sat) -> Found {
 function sweep(hulls: boolean, dynamic: boolean): string {
   const shape = hulls ? 'Poly' : 'Box';
   const support = hulls ? 'polySupport' : 'support';
-  return ARC + TRAVEL + (hulls ? HULL : BOX) + /* wgsl */ `
+  return ARC + motion(dynamic) + FRAMES + (hulls ? HULL : BOX) + /* wgsl */ `
 // A fresh invocation (or child) starts at zero. A nonzero payload
 // includes contacts already touching when the turn starts.
 const TURN_MISS = 0xffffffffu;
 var<private> turnBits: u32;
-
-fn turnFast(a: u32, b: u32) -> bool {
-  if (params.fineGrid.w <= 0.0${dynamic ? '' : ' || (bodies[a].size.w > 0.0 && bodies[b].size.w > 0.0)'}) { return false; }
-  return ccdTurn(a) + ccdTurn(b) > params.fineGrid.w * params.dt;
-}
 
 fn turnAt(base: ${shape}, centre: vec3f, q: vec4f, p: vec3f) -> ${shape} {
   var moved = base;
@@ -147,6 +167,8 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, sat: ptr<function, Sat>
   let ca = bodies[a].pos.xyz;
   let cb = bodies[b].pos.xyz;
   let travel = turnTravel(a, b);
+  let translation = length(travel);
+  let relativeSpin = length(wa - wb);
   let preferB = bodies[b].size.w == 0.0 || (bodies[a].size.w > 0.0 &&
     length(wb) * bodies[b].moment.w > length(wa) * bodies[a].moment.w);
   // Shift both poses into B's translating frame, near the origin. Rotate
@@ -163,9 +185,12 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, sat: ptr<function, Sat>
       // During the remaining turn the opposite corner of the incident
       // face may take the load. Clip a speculative strip on the same
       // finite face, then restore the real separation of every anchor.
+      // Bound the strip by the relative turn across a diameter. Cap it
+      // at 35% of the smaller radius to keep distant vertices out of
+      // the patch when the remaining angle is large.
       var incident = B;
       let reach = min(bodies[a].moment.w, bodies[b].moment.w);
-      let strip = select(0.0, reach * min(0.35, 2.0 * length(wa - wb) * (1.0 - t)), h.kind != AXIS_EDGE);
+      let strip = select(0.0, reach * min(0.35, 2.0 * relativeSpin * (1.0 - t)), h.kind != AXIS_EDGE);
       incident.c -= h.n * strip;
       var found = turnPatch(A, incident, h);
       for (var k = 0u; k < found.count; k++) {
@@ -188,8 +213,15 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, sat: ptr<function, Sat>
     let db = cross(h.n, wb);
     let spinA = length(da) * bodies[a].moment.w;
     let spinB = length(db) * bodies[b].moment.w;
-    let closing = dot(h.n, travel) + spinA + spinB;
     let left = 1.0 - t;
+    // Any separating plane may turn with either body. That body then
+    // contributes no change in support. Only the centre offset and the
+    // other body's relative spin remain. This matters close to a hub,
+    // where a fixed plane sees the speed of the far tip on every trial.
+    let lever = length(offset) + left * translation;
+    let carried = translation + min(length(da) * lever + relativeSpin * bodies[b].moment.w,
+      length(db) * lever + relativeSpin * bodies[a].moment.w);
+    let closing = min(dot(h.n, travel) + spinA + spinB, carried);
     if (closing * left < h.sep) { turnBits = TURN_MISS; return none; }
     var step = h.sep / closing;
     // Near tangency the tip-speed bound can stall. Each vertex's
@@ -254,12 +286,18 @@ export function rotationCompoundWGSL(code: string, dynamic: boolean): string {
   const hulls = code.includes('fn polyOfPiece(');
   const treads = code.includes('fn ccdTreadSweep(');
   const shape = hulls ? 'polyOfPiece(A), polyOfPiece(B)' : 'A.b, B.b';
-  let s = replace(code, '      var ccd = 0.0;\n      var ccdGrowA = false;', `      var ccd = 0.0;
+  let s = replace(code, '  let reachB = bodies[b].moment.w;', `  let turning = turnFast(a, b);
+  let reachB = bodies[b].moment.w;`);
+  // The early test against B sees A's child at its starting position.
+  s = replace(s, '    if (dot(dB, dB) > (A.reach + reachB + ccdA + ccdB)',
+    '    if (!turning && dot(dB, dB) > (A.reach + reachB + ccdA + ccdB)');
+  s = replace(s, '  if (ccdA + ccdB > 0.0 && made > 1u)', '  if ((turning || ccdA + ccdB > 0.0) && made > 1u)');
+  s = replace(s, '      var ccd = 0.0;\n      var ccdGrowA = false;', `      var ccd = 0.0;
       var ccdGrowA = false;
       var sat: Sat;
       var found: Found;
       turnBits = 0u;${hulls ? '\n      polyTravel = vec3f(0.0); polySwept = false;' : ''}
-      if (turnFast(a, b) && !ccdRoundPiece(A) && !ccdRoundPiece(B)${treads ? ' && !hasTread(polyOfPiece(A)) && !hasTread(polyOfPiece(B))' : ''}) {
+      if (turning && !ccdRoundPiece(A) && !ccdRoundPiece(B)${treads ? ' && !hasTread(polyOfPiece(A)) && !hasTread(polyOfPiece(B))' : ''}) {
         found = turnSweep(a, b, ${shape}, &sat);
         if (turnBits == TURN_MISS) { continue; }
       }
@@ -316,8 +354,8 @@ export function rotationSolveWGSL(code: string): string {
   var F = k.pen * e.C + k.lam;`) + ARC;
 }
 
-/** The post-solve fallback extends a fixed contact to an infinite plane.
- * A finite swept patch has already tested the actual obstacle. */
+/** Keep the post-solve corner correction on a fixed support face. A
+ * moving blade or edge must not turn into an infinite support plane. */
 export function rotationGuardWGSL(code: string): string {
   const site = '    // The plane: the pair\'s normal';
   return replace(code, site, `    let impact = contacts[mf.ids.z].key;

@@ -33,7 +33,8 @@
 //   main (1300009, M4 Max) they do not: the box at 50 m/s, 30°, tilt 0.7 crosses, and the pour loses 28, 22 and 31
 //   (docs/FINDINGS.md 2026-12-04 "Exact spin in contact scenes").
 //
-// Not covered (and not asserted): spinning bodies (rotation is not swept; the turn check covers boxes and hulls only), two dynamic bodies, hull against hull, static
+// See ccd-rotation.gpu.test.ts for spinning bodies and ccd-convex.gpu.test.ts for hulls.
+// Not covered here: two dynamic bodies, hull against hull, static
 // meshes and heightfields. A World without `ccd` compiles nothing of it (the module pins elsewhere stay as they were).
 
 import assert from 'node:assert/strict';
@@ -75,8 +76,8 @@ function lowest(kind: Kind, b: Body, axis: 0 | 1): number {
 }
 
 /** The floor (top at y = 0) and a wall 2 cm thick across x = 0, 4 m × 4 m, standing on it. */
-async function wallWorld(device: GPUDevice, ccd: boolean, maxBodies = 8, exactSpin = false): Promise<World> {
-  const world = await World.create({ device, maxBodies, ...(ccd ? { ccd: { minSpeed: 2 } } : {}), ...(exactSpin ? { exactSpin: true } : {}) });
+async function wallWorld(device: GPUDevice, ccd: boolean, maxBodies = 8, exactSpin = false, ccdRotation = false): Promise<World> {
+  const world = await World.create({ device, maxBodies, ccdRotation, ...(ccd ? { ccd: { minSpeed: 2 } } : {}), ...(exactSpin ? { exactSpin: true } : {}) });
   world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
   world.addBox({ size: [2 * TH, 4, 4], position: [0, 2, 0], fixed: true });
   return world;
@@ -220,12 +221,13 @@ gpuTest('ccd: bullets at 50-200 m/s stop at a 2 cm wall without passing, stoppin
   console.log(`ccd bullets: ${rows.join('; ')}; creeping down the wall at 2 s: ${creeping.join(', ') || 'none'}`);
 });
 
-async function tiltedBullets(device: GPUDevice, exactSpin: boolean): Promise<void> {
-  for (const kind of ['sphere', 'box', 'capsule'] as Kind[]) {
+async function tiltedBullets(device: GPUDevice, exactSpin: boolean, ccdRotation = false): Promise<void> {
+  const kinds: Kind[] = ccdRotation ? ['box'] : ['sphere', 'box', 'capsule'];
+  for (const kind of kinds) {
     for (const speed of [50, 200]) {
       for (const angle of [30, 60]) {
         for (const tilt of [0.7, 1.3]) {
-          const world = await wallWorld(device, true, 8, exactSpin);
+          const world = await wallWorld(device, true, 8, exactSpin, ccdRotation);
           try {
             const a = (angle * Math.PI) / 180;
             const b = addShot(world, kind, [1 + 0.37 * speed / 60 * Math.cos(a), 2, -0.9], [-speed * Math.cos(a), 0, speed * Math.sin(a)], axisAngle([0.6, 0.48, 0.64], tilt));
@@ -248,6 +250,11 @@ async function tiltedBullets(device: GPUDevice, exactSpin: boolean): Promise<voi
 gpuTest('ccd: tilted bullets at 30° and 60° do not cross the wall', (device) => tiltedBullets(device, false));
 
 gpuTest('ccd: tilted bullets at 30° and 60° do not cross the wall with exactSpin (STE-3746, the turn check)', (device) => tiltedBullets(device, true));
+
+gpuTest('rotational CCD retains the wall corner check after a tilted box starts spinning on impact', async device => {
+  await tiltedBullets(device, false, true);
+  await tiltedBullets(device, true, true);
+});
 
 gpuTest('ccd: bullets past the wall\'s edge are not deflected by it', async (device) => {
   let worst = 0, slowest = Infinity;

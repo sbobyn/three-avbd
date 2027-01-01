@@ -226,9 +226,9 @@ export interface GpuContact {
   b: number;
   feature: number;
   stick: boolean;
-  /** Fraction of the predicted step at first angular impact, to within 1/1022. */
+  /** Predicted angular impact time as a fraction of the step, rounded to the nearest 1/511. */
   impactFraction?: number;
-  /** Step-start lever-arm flag, also used for rolling surfaces and rigid CCD impact patches. */
+  /** Marks rolling surfaces and rigid CCD impact patches. Angular impacts use the moving face's frame. */
   rolling?: boolean;
   rA: number[];
   rB: number[];
@@ -6122,7 +6122,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       for (let c = mu[o + 2]; c < mu[o + 2] + (mu[o + 3] & 15); c++) {
         const k = c * CONTACT_WORDS;
         const raw = cu[k + K_RA + 3];
-        const impactFraction = this.ccdRotation ? rotationImpact(raw) : undefined;
+        const impactFraction = this.ccdRotation && !this.collisionBackend && !this.meshContact ? rotationImpact(raw) : undefined;
         const key = impactFraction !== undefined ? raw & (COMPOUND_CHILD_MASK | STICK_BIT | SDF_ROLLING_BIT | 7) :
           this.hasCompoundHulls ? compoundContactFeature(raw) : raw;
         out.push({

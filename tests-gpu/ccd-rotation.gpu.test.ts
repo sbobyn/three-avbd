@@ -131,12 +131,14 @@ gpuTest('rotational CCD stops a free blade on a thin fixed post without pushing 
 
 for (const hulls of [false, true]) {
   gpuTest(`rotational CCD carries targets on a two-part ${hulls ? 'hull' : 'box'} rotor in either slot order`, async device => {
-    const world = await World.create({ device, maxBodies: 24, gravity: [0, 0, 0], ccd: { minSpeed: 1 },
+    // Near the hub the instantaneous surface speed is below 65 m/s.
+    // The tip still exceeds the threshold and sweeps those blocks.
+    const world = await World.create({ device, maxBodies: 24, gravity: [0, 0, 0], ccd: { minSpeed: 65 },
       ccdRotation: true, contactMargin: 0.001, iterations: 16, requireHulls: hulls });
     try {
       const rows: { blade: Body; load: Body; r: number; y: number; reverse: boolean }[] = [];
       const hull = slab(0.44, 0.045, 0.08);
-      for (const reverse of [false, true]) for (const r of [-0.73, 0.65, 1.13]) {
+      for (const reverse of [false, true]) for (const r of [-0.73, 0.16, 0.65, 1.13]) {
         const z = rows.length * 3;
         const drive = () => world.addCompound({ position: [0, 0, z], fixed: true, rotation: zTurn(-0.8),
           angularVelocity: [0, 0, spin], friction: 0, parts: [-0.56, 0.56].map(x => {
