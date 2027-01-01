@@ -3,7 +3,8 @@
 //   - every speculative particle broadphase (with and without self-collision, geometry routing and the CCD rewrite)
 //     and contacts module (particles and capsules, hulls, sensors, witness, with and without CCD) rewrites into its
 //     particleCcd variant, each anchor found once, the hull vertex and particle margin rewrites composing over it;
-//     the default text has none of it, and a missing anchor throws;
+//     the default text has none of it, and a missing anchor throws; the cap's private list (STE-3752): offered in
+//     testPair, flushed after both probing kernels' walks through the shared append, no storage buffer added;
 //   - a World without the option compiles none of it and makes the 16-word counter block it did; with it, the
 //     broadphase and contacts variants compile at creation, the self-collision broadphase (compiled later) and the
 //     CCD variants carry it too, and the counter block is 18 words;
@@ -60,6 +61,19 @@ test('every speculative particle broadphase rewrites into its particleCcd varian
     assert.equal(count(v, 'pccdTubeWalk(P, c, level, ownLevel'), 1, name);
     assert.equal(count(v, 'return ccdReach(i, level);'), Number(name.endsWith('ccdtrue')), name);
     assert.equal(count(v, 'let pad = max(pccdSpec, pccd);'), 1, name);
+    // The cap keeps the soonest to impact in a private list, emitted after the walks (STE-3752): offered once in
+    // testPair, flushed at the end of both probing kernels, sharing testPair's original emission; no pair
+    // is kept in walk order any more, and no storage buffer is added
+    assert.equal(count(v, 'fn pccdOffer('), 1, name);
+    assert.equal(count(v, 'pccdOffer(j, '), 1, name);
+    assert.equal(count(v, 'fn pccdFlush('), 1, name);
+    assert.equal(count(v, '  pccdFlush(i);\n}\n'), 2, `${name}: findPairs and findFixedLarge`);
+    assert.equal(count(v, 'pccdKept += 1u'), 0, name);
+    assert.equal(count(v, 'var<storage'), count(code, 'var<storage'), name);
+    const testPair = code.slice(code.indexOf('fn testPair(P: Probe, j: u32) {'));
+    const emission = testPair.slice(testPair.indexOf('  if (ignored(a, b)) { return; }') + '  if (ignored(a, b)) { return; }'.length, testPair.indexOf('\n}\n'));
+    assert.equal(count(v, `fn pccdEmit(a: u32, b: u32) {${emission}\n}`), 1, `${name}: pccdEmit is testPair's emission`);
+    assert.equal(count(v, 'pairs[slot] = vec2u(a, b);'), 1, `${name}: one shared append`);
   }
   // The default (non-speculative) particle broadphase has no speculative pad to extend
   assert.throws(() => particleCcdBroadphaseWGSL(makeBroadphaseWGSL(true)), /particleCcd: the broadphase module holds the speculative pad 0 times/);

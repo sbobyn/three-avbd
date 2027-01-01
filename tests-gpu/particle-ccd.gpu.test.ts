@@ -108,3 +108,41 @@ gpuTest("particleCcd 'particles': a sheet folding onto itself at 60 Hz keeps apa
   assert.equal(counters.overflow, 0);
   assert.ok(worst >= r - MARGIN - 1e-3, `worst ${worst} against r − margin − 1 mm`);
 });
+
+// Pinned particles lie in the path of the last particle, moving 0.3 m this step.
+// Six head-on hits before x = 0.32, then three equally urgent hits there. The
+// glancing candidate is closer than most but has very little closing speed.
+gpuTest('particleCcd: cap by closing time, then slot, preserving touching and ordinary speculative pairs', async (device) => {
+  const targets = [0.40, 0.36, 0.32, 0.32, 0.32, 0.30, 0.28, 0.26, 0.24, 0.22, 0.21, 0.19, -0.24];
+  const points = [...targets.flatMap(x => [x, 0, 0]), 0.004, 0.212, 0, 0, 0, 0];
+  const probe = points.length / 3 - 1;
+  for (const scope of [true, 'particles'] as const) {
+    const pad = scope === true ? 0.015 : 0;
+    const world = await World.create({
+      device, maxBodies: 4, maxParticles: probe + 1, dt: 1 / 60, iterations: 1, gravity: [0, 0, 0],
+      particleCcd: scope, particleContactDistance: pad,
+    });
+    try {
+      const velocities = new Float32Array(points.length);
+      velocities[3 * probe] = 18;
+      const set = world.addParticles({ positions: points, velocities, masses: [...Array(probe).fill(0), 1], radius: 0.1 })!;
+      world.setSelfCollision(set, true);
+      world.step();
+      const base = world.solver.particleBase;
+      const contacts = await world.solver.readContactList();
+      const hits = contacts.map(c => {
+        assert.equal(c.a, base + probe);
+        return c.b - base;
+      }).sort((a, b) => a - b);
+      // Slot 11 touches already. With the D2-5 pad slot 10 is also outside the cap,
+      // making room for the third tied partner. Slot 12 is moving apart.
+      assert.deepEqual(hits, pad ? [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : [2, 3, 5, 6, 7, 8, 9, 10, 11]);
+      const counters = await world.solver.readCounters();
+      assert.equal(counters.particleCcdCapped, pad ? 3 : 4);
+      assert.equal(counters.particleCcdReachCapped, 0);
+      assert.equal(counters.overflow, 0);
+    } finally {
+      world.destroy();
+    }
+  }
+});

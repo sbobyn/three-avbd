@@ -30,8 +30,8 @@
 //   counters every 10 steps) held after turning it on again.
 //
 // Since STE-3751 (2026-12-04): the 60 Hz test read a height median of 1.24 in one of the lead's gates (1.09 to 1.12 in
-// the others) on unchanged code. That run does not repeat: particleCcd's cap keeps the first 8 padded pairs a probe
-// walks over, and the order of particles within a grid cell depends on thread timing, so two runs keep different pairs
+// the others) on unchanged code. Until STE-3752 that run did not repeat: particleCcd's cap kept the first 8 padded pairs a probe
+// walked over, and the order of particles within a grid cell depends on thread timing, so two runs kept different pairs
 // from step 14 on (docs/FINDINGS.md, "The 60 Hz cloth pile does not repeat"). The page's adaptive storage also held
 // 105 steps there while it grew, and each held step re-rolls the run. That test now starts with storage sized for
 // the pile (STORAGE_60), so it holds no step and drops about 1,660 padded pairs, all in the first second, where it
@@ -78,6 +78,38 @@ const AT_60 = 4;
  * there and held 105 steps meanwhile; at this size no step was held in 60 runs.
  */
 const STORAGE_60 = { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 16 } } as const;
+
+// The default throughput policy can race on clashing colours even before the cap
+// binds. Keep its physical bounds below, and check replay with ordered solves.
+gpuTest('cloth pile at 60 Hz: capped particleCcd replays bit for bit with ordered colour clashes', async (device) => {
+  async function drop() {
+    const world = await World.create({ device, ...worldOptions(AT_60, 'hz60'), storage: STORAGE_60, clashFallback: 'serial' });
+    try {
+      buildClothPile(world, AT_60).geometry.dispose();
+      const samples: Uint32Array[] = [];
+      for (let step = 1; step <= 600; step++) {
+        world.step();
+        if (step % 60 === 0) {
+          const state = await world.solver.readParticles();
+          samples.push(new Uint32Array(state.buffer, state.byteOffset, state.length));
+        }
+      }
+      if (world.error) throw world.error;
+      const counters = await world.solver.readCounters();
+      assert.equal((await world.readContactStorage()).overflowSteps, 0);
+      assert.ok(counters.particleCcdCapped! > 0, 'exercise the eight-pair cap');
+      return { samples, capped: counters.particleCcdCapped };
+    } finally {
+      world.destroy();
+    }
+  }
+  const a = await drop(), b = await drop();
+  assert.equal(a.capped, b.capped);
+  for (const [i, state] of a.samples.entries()) {
+    assert.equal(state.length, b.samples[i].length);
+    assert.equal(state.findIndex((word, k) => word !== b.samples[i][k]), -1, `first differing word at ${i + 1} s`);
+  }
+});
 
 gpuTest('cloth pile at the page\'s 60 Hz rate (particleCcd \'particles\'): 4 sheets settle with no pair closer than a radius, stacked to height', async (device) => {
   const world = await World.create({ device, ...worldOptions(AT_60, 'hz60'), storage: STORAGE_60 });

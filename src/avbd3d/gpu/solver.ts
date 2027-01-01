@@ -1240,7 +1240,8 @@ export interface GpuSolverOptions {
    * particle's radius (another particle of any self-colliding set, or a rigid body, dynamic or fixed) is paired
    * within that travel when closing, and its contacts whose surfaces are apart push only if the step would close the
    * gap. Bounded: a probe walks at most PCCD_TUBE tube layers past its 27 cells and keeps at most PCCD_CAP such
-   * pairs a step; readCounters counts what each bound cut (particleCcdReachCapped, particleCcdCapped). Needs a
+   * pairs a step by estimated time to contact (STE-3752). readCounters counts what each bound cut
+   * (particleCcdReachCapped, particleCcdCapped). Needs a
    * particle region; compiles the speculative particle modules, rewritten, from the start, and the counter buffer
    * holds two more words. Off, every module and buffer is exactly the default's. Not with a custom contacts module.
    * 'particles' (opt-in): pads only a pair of two particles; a particle and a rigid body are as without.

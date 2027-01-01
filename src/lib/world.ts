@@ -540,8 +540,8 @@ export interface WorldOptions {
    * or another self-colliding set, or a particle against a rigid body) whose relative travel this step is more than
    * half the particle's radius is found within that travel when closing, and its contacts push only if the step
    * would close the gap; so a fast pair meets a contact row during the step instead of passing it. Slower pairs,
-   * and pairs already touching, are as without. Bounded per particle a step (a sweep longer than the cells walked is
-   * cut short, and at most 8 such pairs are kept); `solver.readCounters()` counts both (particleCcdReachCapped,
+   * and pairs already touching, are as without. A probe keeps up to 8 extra pairs by estimated time to contact
+   * (ties by partner slot). Longer sweeps are cut short. `solver.readCounters()` counts both (particleCcdReachCapped,
    * particleCcdCapped). Needs `maxParticles`. Measured on an M4 Max only; docs/API.md "Particle CCD".
    *
    * 'particles' (opt-in): the same for a pair of two particles only (cloth against cloth under self-collision); a
