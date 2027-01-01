@@ -80,11 +80,11 @@ import { DYNAMIC_CCD_WORDS } from './wgsl-ccd-dynamic.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
 import { checkParticleMarginFraction, checkParticlePairMarginFraction } from './wgsl-particle-margin.ts';
-import { C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle-ccd.ts';
+import { C_PCCD_CAPPED, C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle-ccd.ts';
 import { fineLevel, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { unitScale, type WorldUnits } from './units.ts';
-import { IGNORE_SLOT, NoCollideTable } from './no-collide.ts';
+import { IGNORE_SLOT, type NoCollideEntry, NoCollideTable } from './no-collide.ts';
 import { type FixedStoragePlan, hullVec4s as hullSize, StorageCapacityError } from './storage-budget.ts';
 import { compoundRecordVec4s, GEOMETRY_OFFSET_LIMIT, GeometryAllocator, geometryShapeCode, packCompoundShape } from './geometry-buffer.ts';
 import { C_GEOMETRY_PAIRS, C_STAGED, OVERFLOW_GEOMETRY } from './layout.ts';
@@ -595,6 +595,8 @@ export const bodyBufferSize = (n: number): number => bodyBytes(n);
 const MAX_MANIFOLD_POINTS = 8;
 /** Colours kept free above those in use (see adapt), and the least the cap starts at. */
 const COLOR_SPARE = 3;
+/** Leave two more slots for new neighbours when contacts start competing for colours. */
+const CONTACT_COLOR_SPARE = COLOR_SPARE + 2;
 /**
  * With directPrimal and sleep, the fewest workgroups a direct primal colour or the direct dual launches
  * (STE-3332). Their counts come from the last readback; a large island waking between readbacks would
@@ -965,7 +967,8 @@ export interface GpuSolverOptions {
    * across workgroups and give different results on repeated runs. `'serial'` (STE-2858; the default until 2026-12-06): the colour's workgroup
    * chunks one after another in one workgroup, in a defined order; repeatable, and its cost grows with the colour's
    * size, not with the pending bodies (steps of 6-44 times the median in 11 of 47 shipped scenes). Pass 'serial'
-   * where a run must repeat bit for bit; with it the modules are exactly what they were before the option existed.
+   * where a run must repeat bit for bit. With particleCcd, serial solves keep the colour budget independent of
+   * readback timing. Dense graphs can then need ordered chunks for longer.
    * 'parallel' is refused with a custom solve module. Measured on an M4 Max only.
    */
   clashFallback?: ClashFallback;
@@ -1240,7 +1243,8 @@ export interface GpuSolverOptions {
    * particle's radius (another particle of any self-colliding set, or a rigid body, dynamic or fixed) is paired
    * within that travel when closing, and its contacts whose surfaces are apart push only if the step would close the
    * gap. Bounded: a probe walks at most PCCD_TUBE tube layers past its 27 cells and keeps at most PCCD_CAP such
-   * pairs a step; readCounters counts what each bound cut (particleCcdReachCapped, particleCcdCapped). Needs a
+   * pairs a step by estimated time to contact (STE-3752). readCounters counts what each bound cut
+   * (particleCcdReachCapped, particleCcdCapped). Needs a
    * particle region; compiles the speculative particle modules, rewritten, from the start, and the counter buffer
    * holds two more words. Off, every module and buffer is exactly the default's. Not with a custom contacts module.
    * 'particles' (opt-in): pads only a pair of two particles; a particle and a rigid body are as without.
@@ -3012,6 +3016,35 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     this.noCollideTable.add(a, b, slot);
   }
 
+  /** Ordered particle CCD cannot wait for counter delivery to grow its colour budget.
+   * Use the constructor's degree bound plus the same spare as after a clash. The
+   * sorted pairs cover every distance batch, including separate material groups. */
+  private reserveParticleColors(entries: readonly NoCollideEntry[]): void {
+    if (!this.particleCcd || this.clashFallback !== 'serial' || this.fixedColors || this.colorCap >= MAX_COLORS) return;
+    if (!this.selfRanges.length || !entries.length) return;
+    const base = this.particleBase;
+    // Only moving particles in a self-collision range need room for these contacts.
+    const degree = new Int32Array(this.particleCount).fill(-1);
+    for (let i = 0; i < this.selfRanges.length; i += 2) {
+      const end = Math.min(this.particleCount, this.selfRanges[i + 1] - base);
+      for (let k = this.selfRanges[i] - base; k < end; k++) if (this.particleInfo[k]?.dynamic) degree[k] = 0;
+    }
+    let maxDegree = 0, lastHi = -1, lastLo = -1;
+    for (const [hi, lo, slot] of entries) {
+      if (lo < base || hi >= base + this.particleCount || slot === IGNORE_SLOT) continue;
+      if (hi === lastHi && lo === lastLo) continue;
+      const j = 4 * slot;
+      if (this.info[j] !== T_DISTANCE || degree[hi - base] < 0 || degree[lo - base] < 0) continue;
+      // excludeWhileHeld also names the distance slot, but connects no vertices.
+      const a = this.info[j + 1], b = this.info[j + 2];
+      if (hi !== Math.max(a, b) || lo !== Math.min(a, b)) continue;
+      maxDegree = Math.max(maxDegree, ++degree[hi - base], ++degree[lo - base]);
+      lastHi = hi;
+      lastLo = lo;
+    }
+    this.colorCap = Math.max(this.colorCap, Math.min(MAX_COLORS, maxDegree + 1 + CONTACT_COLOR_SPARE));
+  }
+
   /** Broadphase configuration (cell size, large bodies) and the sorted no-collide list. */
   private uploadStatics(): void {
     if (this.radiiDirty) {
@@ -3055,6 +3088,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     // Released joints' entries go, new ones (sorted) merge into the kept sorted list
     const entries = this.noCollideTable.flush();
+    this.reserveParticleColors(entries);
     const { large } = this;
     this.largeCount = large.length;
     this.noCollideCount = entries.length;
@@ -6038,7 +6072,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   async readCounters(): Promise<GpuCounters3D> {
-    const c = this.directPrimal ? await this.readCountersAndSizes() : new Uint32Array(await this.read(this.storage.counterBuffer, COUNTER_WORDS * 4));
+    // Capture the optional CCD words in the same submission. By the time the
+    // map resolves, the World can have stepped again or released its buffers.
+    const c = this.directPrimal ? await this.readCountersAndSizes() : new Uint32Array(await this.read(this.storage.counterBuffer, this.storage.counterWords * 4));
     if (this.directDual) {
       this.forcedGated = null;
       const constraints = this.jointCount + Math.min(c[C_MANIFOLDS], this.manifoldCapacity) * this.directHeadroom;
@@ -6077,9 +6113,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     if (this.collision.ccd) counters.ccdReachCapped = c[C_STAGED] >>> 31;
     if (this.particleCcd) {
-      const p = new Uint32Array(await this.read(this.storage.counterBuffer, 8, C_PCCD_REACH * 4));
-      counters.particleCcdReachCapped = p[0];
-      counters.particleCcdCapped = p[1];
+      counters.particleCcdReachCapped = c[C_PCCD_REACH];
+      counters.particleCcdCapped = c[C_PCCD_CAPPED];
     }
     return counters;
   }
@@ -6230,7 +6265,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
    * is frozen). null: no block primal, the colouring thawed meanwhile, or the plan does not fit stateB.
    */
   private async planBlocks(frozen: NonNullable<GpuSolver3D['frozen']>): Promise<(BlockPlan & { key: number }) | null> {
-    if (!this.blockPrimal || this.particleCount === 0 || frozen.colors === 0) return null;
+    // The counters map may have outlived the World. In that case there is no
+    // next step to plan, and its colour buffer has already been released.
+    if (this.destroyed || !this.blockPrimal || this.particleCount === 0 || frozen.colors === 0) return null;
     // Only where every element joins two particles (strands, chains, sheets of distance elements). A tet mesh's
     // sweeps, 12 colours of them, took 12 times the default's GPU time (arm B small, M4 Max, 2026-12-10)
     for (let j = 0; j < this.jointCount; j++) if (this.info[4 * j] !== T_NONE && this.moreEnds[2 * j] >= 0) return null;
@@ -6273,9 +6310,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
    * and no body was pending; otherwise the steps stay indirect until a later readback.
    */
   private async readCountersAndSizes(): Promise<Uint32Array> {
+    if (this.destroyed) throw new Error('Solver is destroyed');
     const step = { ...this.stepDirect };
     const kinds = this.particleCapacity > 0 ? 2 : 1;
-    const counterBytes = COUNTER_WORDS * 4;
+    const counterWords = this.storage.counterWords;
+    const counterBytes = counterWords * 4;
     const argsWords = (kinds === 2 ? IA_PCOLOR + 3 * MAX_COLORS : ARGS_WORDS) - IA_COLOR;
     const staging = this.device.createBuffer({ size: counterBytes + argsWords * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const encoder = this.device.createCommandEncoder();
@@ -6289,7 +6328,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     } finally {
       staging.destroy();
     }
-    const c = words.subarray(0, COUNTER_WORDS);
+    const c = words.subarray(0, counterWords);
     if (this.staticColors) {
       const frozen = this.frozenColors();
       if (step.frozen) {
@@ -6304,7 +6343,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         if (frozen && !frozen.exact && !rewound && step.epoch === this.directEpoch) {
           const exact = new Uint32Array(2 * MAX_COLORS);
           for (let k = 0; k < kinds; k++) {
-            const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
+            const base = counterWords + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
             for (let col = 0; col < frozen.cap; col++) exact[k * MAX_COLORS + col] = words[base + 3 * col];
           }
           const blocks = await this.planBlocks(frozen);
@@ -6331,7 +6370,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const floor = this.directFloor;
     const workgroups = new Uint32Array(2 * MAX_COLORS);
     for (let k = 0; k < kinds; k++) {
-      const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
+      const base = counterWords + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
       for (let col = 0; col < MAX_COLORS; col++) {
         workgroups[k * MAX_COLORS + col] = Math.min(limit, Math.max(floor, Math.ceil(words[base + 3 * col] * this.directHeadroom)));
       }
@@ -6464,6 +6503,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // Only a scheduling hint. A stale readback can cost time, never omit a colour or body.
     this.tailBodies = counters.tailBodies ?? Infinity;
     if (this.fixedColors) return;
+    // STE-3752: in a repeatable particle sweep, a counters reply arriving a
+    // step later must not change which neighbours are solved together. Keep
+    // the cap and round count chosen from topology. The graph is still recoloured
+    // each step, and contact storage can still grow independently.
+    if (this.particleCcd && this.clashFallback === 'serial') return;
     // A frozen colouring keeps its cap (a change would thaw it for nothing: its empty colours encode nothing)
     if (this.frozenColors()) return;
     // Colour cap: colours in use + COLOR_SPARE. Each colour below the cap costs a dispatch per
@@ -6479,7 +6523,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const minRounds = this.rotatingCompaction ? 8 : 4;
     if (counters.clashes > 0) this.colorRounds = Math.min(32, this.colorRounds * 2);
     if (counters.clashes > 0 || this.colorCap - used < 2) {
-      this.colorCap = Math.min(MAX_COLORS, Math.max(used + COLOR_SPARE + 2, this.colorCap + 4));
+      this.colorCap = Math.min(MAX_COLORS, Math.max(used + CONTACT_COLOR_SPARE, this.colorCap + 4));
       this.shrinkVotes = 0;
     } else if (this.sleepStage && this.sleepingAtLastRead > 0) {
       // While bodies sleep, the colours in use are the awake ones': a wake needs the colours the sleepers had. Shrinking
@@ -6509,6 +6553,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   private async read(buffer: GPUBuffer, size: number, offset = 0): Promise<ArrayBuffer> {
+    // The list readers await their counts before copying the occupied rows.
+    // A reset may have released the source buffers during that first map.
+    if (this.destroyed) throw new Error('Solver is destroyed');
     if (size === 0) return new ArrayBuffer(0);
     const staging = this.device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const encoder = this.device.createCommandEncoder();

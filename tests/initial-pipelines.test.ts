@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { World } from '../src/lib/index.ts';
+import { World, cylinderHull } from '../src/lib/index.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
+import { gridMesh } from './helpers/meshes.ts';
 
 const points = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
 const contacts = new Set(['hashInsert', 'narrowphase', 'reuseManifolds']);
@@ -77,6 +78,72 @@ test('hull, capsule, particle speculation and CCD compile only their final conta
       };
     };
     assert.deepEqual(await run(true), await run(false));
+  }
+});
+
+test('mixed geometry builds only the final contact and emission pipelines, equivalent to eager setup', async () => {
+  for (const angular of [false, true]) {
+    const run = async (parallel: boolean) => {
+      const { device, log, built } = recording(parallel);
+      Object.assign(device.limits, { maxComputeWorkgroupSizeX: 256, maxComputeInvocationsPerWorkgroup: 256 });
+      const world = await World.create({ device, maxBodies: 16, ccd: angular ? true : null, ccdRotation: angular });
+      try {
+        const wheel = cylinderHull(0.5, 0.2, 8, { rolling: true });
+        world.addStaticMesh(gridMesh(2, 2));
+        world.addCompound({ parts: [{ shape: 'sphere', radius: 0.2 }] });
+        world.addCompound({ parts: [{ shape: 'hull', hull: wheel }] });
+        world.addHeightfield({ rows: 3, columns: 3, size: [2, 2], heights: new Float32Array(9) });
+        world.addCapsule({ radius: 0.2, halfLength: 0.4 });
+        world.addHull({ shape: wheel });
+        world.addBox({ size: [1, 1, 1] });
+        world.flushCommands();
+        const entries = ['geometryContacts', 'emitStaged', ...(angular ? ['turnChildren'] : [])];
+        const staged = () => built.filter(d => entries.includes(d.compute.entryPoint!));
+        if (parallel) assert.equal(staged().length, 0);
+        else assert.ok(staged().length > entries.length);
+        log.length = 0;
+        world.step();
+        const count = built.length;
+        world.step();
+        assert.equal(built.length, count);
+        const last = entries.map(name => {
+          const pipelines = staged().filter(d => d.compute.entryPoint === name);
+          if (parallel) assert.equal(pipelines.length, 1, name);
+          assert.ok(log.includes(`pipe ${name}`));
+          return pipelines.at(-1)!;
+        });
+        return { last, commands: log.filter(line => /^(pipe |group |d |i )/.test(line)) };
+      } finally { world.destroy(); }
+    };
+    assert.deepEqual(await run(true), await run(false));
+  }
+});
+
+test('a failed first geometry build preserves the queued impulse and picks up a new shape on retry', async () => {
+  for (const entry of ['geometryContacts', 'turnChildren', 'emitStaged', 'narrowphase']) {
+    const { device, log, built } = recording(true);
+    Object.assign(device.limits, { maxComputeWorkgroupSizeX: 256, maxComputeInvocationsPerWorkgroup: 256 });
+    const world = await World.create({ device, maxBodies: 8, ccd: true, ccdRotation: true });
+    try {
+      const body = world.addCompound({ parts: [{ shape: 'sphere', radius: 0.2 }] })!;
+      body.applyImpulse([1, 0, 0]);
+      const compile = device.createComputePipeline;
+      device.createComputePipeline = d => {
+        if (d.compute.entryPoint === entry) throw new Error('injected failure at ' + entry);
+        return compile(d);
+      };
+      assert.throws(() => world.step(), new RegExp('injected failure at ' + entry));
+      assert.equal(world.stepCount, 0);
+      assert.ok(!log.includes('pipe main') && !log.includes('pipe beginFrame'));
+      device.createComputePipeline = compile;
+      world.addHull({ points });
+      world.step();
+      const geometry = built.filter(d => d.compute.entryPoint === 'geometryContacts').at(-1)!;
+      assert.match((geometry.compute.module as unknown as { code: string }).code, /fn polyOfPiece\(/);
+      assert.ok(log.includes('pipe turnChildren'));
+      world.step();
+      assert.equal(log.filter(line => line === 'pipe main').length, 1, 'applied once on retry');
+    } finally { world.destroy(); }
   }
 });
 

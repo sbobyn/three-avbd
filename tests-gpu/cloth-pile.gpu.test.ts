@@ -1,6 +1,6 @@
 // The cloth pile's scene (examples/cloth-pile-scene.ts) through the public World API, headless on Dawn (STE-3653
-// D3-11, docs/CLOTH_DESIGN.md §7 row 4). The page itself has not been seen in a browser; this runs the same World
-// setup (worldOptions, buildClothPile) and nothing it draws.
+// D3-11, docs/CLOTH_DESIGN.md §7 row 4). This runs the page's World setup (worldOptions, buildClothPile) without
+// a renderer. For the browser reset and replay checks, see docs/FINDINGS.md, "The same landing twice".
 //
 // Bounds, from §7 row 4, stated before scripts/cloth-pile.ts first ran (it measures 4 to 64 sheets;
 // docs/measurements/cloth-pile-2026-12-04.json): the page's start (8 sheets) at the page's settings (dt 1/120, 10
@@ -30,8 +30,8 @@
 //   counters every 10 steps) held after turning it on again.
 //
 // Since STE-3751 (2026-12-04): the 60 Hz test read a height median of 1.24 in one of the lead's gates (1.09 to 1.12 in
-// the others) on unchanged code. That run does not repeat: particleCcd's cap keeps the first 8 padded pairs a probe
-// walks over, and the order of particles within a grid cell depends on thread timing, so two runs keep different pairs
+// the others) on unchanged code. Until STE-3752 that run did not repeat: particleCcd's cap kept the first 8 padded pairs a probe
+// walked over, and the order of particles within a grid cell depends on thread timing, so two runs kept different pairs
 // from step 14 on (docs/FINDINGS.md, "The 60 Hz cloth pile does not repeat"). The page's adaptive storage also held
 // 105 steps there while it grew, and each held step re-rolls the run. That test now starts with storage sized for
 // the pile (STORAGE_60), so it holds no step and drops about 1,660 padded pairs, all in the first second, where it
@@ -40,7 +40,8 @@
 // 120 Hz and toggle tests repeat bit for bit run to run (no particleCcd) and are unchanged.
 
 import assert from 'node:assert/strict';
-import { buildClothPile, closestPair, MARGIN, pileOverBox, setPileSelfCollision, START, worldOptions } from '../examples/cloth-pile-scene.ts';
+import { Box3, Triangle, Vector3 } from 'three/webgpu';
+import { BOX, buildClothPile, closestPair, MARGIN, pileOverBox, REPLAY, setPileSelfCollision, SPHERE, START, worldOptions } from '../examples/cloth-pile-scene.ts';
 import { World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
@@ -77,7 +78,106 @@ const AT_60 = 4;
  * Starting storage for the 60 Hz test (STE-3751): the page's adaptive storage grew from 4,352 to about 10,600 manifolds
  * there and held 105 steps meanwhile; at this size no step was held in 60 runs.
  */
-const STORAGE_60 = { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 16 } } as const;
+const STORAGE_60 = REPLAY.options.storage;
+
+// A particle-centre check misses triangles straddling a sharp edge. Test the
+// actual triangles in every frame of the first second, including the first fold.
+gpuTest('cloth pile replay: no triangle cuts the sphere or the box during landing', async device => {
+  const world = await World.create({ device, ...worldOptions(REPLAY.count, REPLAY.rate), ...REPLAY.options });
+  const pile = buildClothPile(world, REPLAY.count, REPLAY.thickness);
+  try {
+    const box = new Box3().setFromCenterAndSize(new Vector3(...BOX.position), new Vector3().setScalar(BOX.size));
+    const centre = new Vector3(...SPHERE.position);
+    const tri = new Triangle(), closest = new Vector3();
+    let sphereGap = Infinity, boxGap = Infinity;
+    for (let step = 1; step <= 60; step++) {
+      world.step();
+      await world.read();
+      for (const sheet of pile.sheets) {
+        const p = sheet.set.positions, indices = sheet.topology.triangles;
+        for (let k = 0; k < indices.length; k += 3) {
+          tri.a.fromArray(p, 3 * indices[k]);
+          tri.b.fromArray(p, 3 * indices[k + 1]);
+          tri.c.fromArray(p, 3 * indices[k + 2]);
+          if (box.intersectsTriangle(tri)) assert.fail(`box intersection at step ${step}, triangle ${k / 3}`);
+          sphereGap = Math.min(sphereGap, tri.closestPointToPoint(centre, closest).distanceTo(centre) - SPHERE.radius);
+          boxGap = Math.min(boxGap, box.distanceToPoint(tri.a), box.distanceToPoint(tri.b), box.distanceToPoint(tri.c));
+        }
+      }
+    }
+    if (world.error) throw world.error;
+    assert.equal((await world.readContactStorage()).overflowSteps, 0);
+    assert.ok(sphereGap > 0 && sphereGap < pile.radius, `sphere gap ${sphereGap}`);
+    assert.ok(boxGap > 0 && boxGap < pile.radius, `box gap ${boxGap}`);
+    // A batch with no yields must match the per-step reads above, including the first fold.
+    const landed = await world.solver.readParticles();
+    const again = await World.create({ device, ...worldOptions(REPLAY.count, REPLAY.rate), ...REPLAY.options });
+    const second = buildClothPile(again, REPLAY.count, REPLAY.thickness);
+    try {
+      for (let step = 0; step < 60; step++) again.step();
+      const batch = await again.solver.readParticles();
+      assert.equal((await again.readContactStorage()).overflowSteps, 0);
+      if (again.error) throw again.error;
+      assertSameParticles(landed, batch, 60);
+    } finally {
+      second.geometry.dispose();
+      again.destroy();
+    }
+  } finally {
+    pile.geometry.dispose();
+    world.destroy();
+  }
+});
+
+function assertSameParticles(a: Float32Array, b: Float32Array, step: number) {
+  const x = new Uint32Array(a.buffer, a.byteOffset, a.length);
+  const y = new Uint32Array(b.buffer, b.byteOffset, b.length);
+  assert.equal(x.length, y.length);
+  assert.equal(x.findIndex((word, k) => word !== y[k]), -1, `first differing word at step ${step}`);
+}
+
+// The default throughput policy can race on clashing colours even before the cap
+// binds. Keep its physical bounds below, and check replay with ordered solves.
+gpuTest('cloth pile at 60 Hz: capped particleCcd replays bit for bit with ordered colour clashes', async (device) => {
+  async function drop(late: boolean) {
+    const world = await World.create({ device, ...worldOptions(AT_60, 'hz60'), storage: STORAGE_60, clashFallback: 'serial' });
+    const pile = buildClothPile(world, AT_60);
+    try {
+      const samples: Float32Array[] = [];
+      const emptyCap = world.solver.colorCap;
+      let countersAtImpact: Awaited<ReturnType<typeof world.solver.readCounters>> | undefined;
+      for (let step = 1; step <= 600; step++) {
+        world.step();
+        // Force the original eight-colour budget after the sheets have been
+        // uploaded so this stress case still exercises the serial fallback.
+        if (step === 1) world.solver.colorCap = emptyCap;
+        // Deliver the same counter sample on opposite sides of step 21.
+        // A late reply used to change the colouring on exactly this step.
+        if (step === 20) {
+          countersAtImpact = await world.solver.readCounters();
+          assert.ok(countersAtImpact.clashes > 0, 'exercise ordered clashes');
+        }
+        if (countersAtImpact && step === (late ? 21 : 20)) world.solver.adaptColors(countersAtImpact);
+        if (step === 21 || step % 60 === 0) {
+          samples.push(await world.solver.readParticles());
+        }
+      }
+      if (world.error) throw world.error;
+      const counters = await world.solver.readCounters();
+      assert.equal((await world.readContactStorage()).overflowSteps, 0);
+      assert.ok(counters.particleCcdCapped! > 0, 'exercise the eight-pair cap');
+      return { samples, capped: counters.particleCcdCapped };
+    } finally {
+      pile.geometry.dispose();
+      world.destroy();
+    }
+  }
+  const a = await drop(false), b = await drop(true);
+  assert.equal(a.capped, b.capped);
+  for (const [i, state] of a.samples.entries()) {
+    assertSameParticles(state, b.samples[i], i ? 60 * i : 21);
+  }
+});
 
 gpuTest('cloth pile at the page\'s 60 Hz rate (particleCcd \'particles\'): 4 sheets settle with no pair closer than a radius, stacked to height', async (device) => {
   const world = await World.create({ device, ...worldOptions(AT_60, 'hz60'), storage: STORAGE_60 });

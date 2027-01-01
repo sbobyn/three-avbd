@@ -459,6 +459,8 @@ export interface WorldOptions {
    * and particles can still race across workgroups and give different results on repeated runs. `'serial'` (the default until
    * 2026-12-06): one workgroup, chunk after chunk, repeatable, at a cost that grows with the colour's size (stalled
    * steps); pass it where a run must repeat bit for bit (a replay, a `save` / `restore` compared bit for bit).
+   * With `particleCcd`, serial solves also keep GPU counter readback timing from changing the colour
+   * budget. This can mean more ordered work during sustained contact.
    * `World.load` takes the same default (a spec records no solver setting): a loaded scene repeats only with 'serial' in
    * its options. A snapshot records the value and does not
    * check it (as `stepStartArms`): it restores into a World with either setting and continues with that World's.
@@ -540,8 +542,8 @@ export interface WorldOptions {
    * or another self-colliding set, or a particle against a rigid body) whose relative travel this step is more than
    * half the particle's radius is found within that travel when closing, and its contacts push only if the step
    * would close the gap; so a fast pair meets a contact row during the step instead of passing it. Slower pairs,
-   * and pairs already touching, are as without. Bounded per particle a step (a sweep longer than the cells walked is
-   * cut short, and at most 8 such pairs are kept); `solver.readCounters()` counts both (particleCcdReachCapped,
+   * and pairs already touching, are as without. A probe keeps up to 8 extra pairs by estimated time to contact
+   * (ties by partner slot). Longer sweeps are cut short. `solver.readCounters()` counts both (particleCcdReachCapped,
    * particleCcdCapped). Needs `maxParticles`. Measured on an M4 Max only; docs/API.md "Particle CCD".
    *
    * 'particles' (opt-in): the same for a pair of two particles only (cloth against cloth under self-collision); a

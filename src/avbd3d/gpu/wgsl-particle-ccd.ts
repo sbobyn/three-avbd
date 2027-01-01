@@ -12,9 +12,11 @@
 //
 //   broadphase  testPair pairs them within s of touching (bounding spheres, boxes and face axes grown by s, the
 //               larger of s and the D2-5 pad: they compose), and keeps such a pair, found only through the pad,
-//               only if it is closing (the centres approach at last velocities) and only while the probe has kept
-//               fewer than PCCD_CAP of them this step; the excess is counted (C_PCCD_CAPPED). Touching pairs are
-//               never capped. A probe whose sweep (v·dt + g·dt²) ends two or more grid cells away along its
+//               only if it is closing (the centres approach at last velocities). A probe keeps the PCCD_CAP of
+//               them soonest to impact (gap over closing speed along the line of centres; ties to the lower
+//               index), in a private list emitted after its walks, so which pairs it keeps does not depend on the
+//               grid fill order (STE-3752). The rest are counted (C_PCCD_CAPPED). Touching
+//               pairs are never capped. A probe whose sweep (v·dt + g·dt²) ends two or more grid cells away along its
 //               largest axis also walks a 3 × 3 tube of cells along it past the 27 (past the CCD reach when
 //               ./wgsl-ccd.ts is on), up to PCCD_TUBE layers; a longer sweep is cut short and counted
 //               (C_PCCD_REACH). A dynamic pair in a tube cell is tested by the higher index, unless the other
@@ -90,8 +92,43 @@ ${scope === 'particles' ? "  // Scope 'particles': two particles only (a rigid p
 
 /** The broadphase's tube walk (the walked box before it: `walked`, the 27 or the CCD reach). */
 const makeTubeWGSL = (ccd: boolean): string => /* wgsl */ `
-/** particleCcd: padded, still-apart pairs this probe kept (findPairs' thread). */
+/** particleCcd: padded, still-apart pairs this probe keeps (the thread's), at most ${PCCD_CAP}. */
 var<private> pccdKept: u32;
+/** particleCcd: the kept pairs' partners and keys (estimated impact time mapped to [0, 1]), soonest first; ties to the lower index. */
+var<private> pccdBodies: array<u32, ${PCCD_CAP}>;
+var<private> pccdKeys: array<f32, ${PCCD_CAP}>;
+
+/**
+ * particleCcd (STE-3752): offer partner j with its impact key to this probe's list. With the list full, the
+ * last ranked of the ${PCCD_CAP + 1} is dropped and counted.
+ */
+fn pccdOffer(j: u32, key: f32) {
+  var n = pccdKept;
+  if (n >= ${PCCD_CAP}u) {
+    atomicAdd(&counters[${C_PCCD_CAPPED}u], 1u);
+    let last = n - 1u;
+    if (key > pccdKeys[last] || (key == pccdKeys[last] && j > pccdBodies[last])) { return; }
+    n = last;
+  }
+  var k = i32(n);
+  while (k > 0 && (pccdKeys[k - 1] > key || (pccdKeys[k - 1] == key && pccdBodies[k - 1] > j))) {
+    pccdKeys[k] = pccdKeys[k - 1];
+    pccdBodies[k] = pccdBodies[k - 1];
+    k -= 1;
+  }
+  pccdKeys[k] = key;
+  pccdBodies[k] = j;
+  pccdKept = n + 1u;
+}
+
+/** particleCcd (STE-3752): emit probe i's kept pairs, after all its walks. */
+fn pccdFlush(i: u32) {
+  for (var k = 0u; k < pccdKept; k++) {
+    let j = pccdBodies[k];
+    pccdEmit(max(i, j), min(i, j));
+  }
+  pccdKept = 0u;
+}
 /** particleCcd: whether this probe's sweep was cut short (counted once). */
 var<private> pccdCut: bool;
 
@@ -203,19 +240,32 @@ export function particleCcdBroadphaseWGSL(code: string, scope: ParticleCcdScope 
     'the speculative pad',
     m,
   );
+  // Split testPair just after exclusions. Its original routing and append now serve both immediate
+  // matches and the delayed winners without duplicating any geometry or overflow handling.
   s = rewrite(
     s,
     '  if (ignored(a, b)) { return; }',
-    '  if (ignored(a, b)) { return; }\n' +
-      '  // particleCcd: a pair found only through its pad is kept if closing, and at most ' + PCCD_CAP + ' such a probe\n' +
-      '  let pccdNear = P.radius + radius(j) + pccdSpec;\n' +
-      '  if (pccd > pccdSpec && dot(d, d) > pccdNear * pccdNear) {\n' +
-      '    if (dot(d, pccdRel(P.index, j)) >= 0.0) { return; }\n' +
-      `    if (pccdKept >= ${PCCD_CAP}u) {\n      atomicAdd(&counters[${C_PCCD_CAPPED}u], 1u);\n      return;\n    }\n` +
-      '    pccdKept += 1u;\n  }',
+    `  if (ignored(a, b)) { return; }
+  let pccdNear = P.radius + radius(j) + pccdSpec;
+  if (pccd > pccdSpec && dot(d, d) > pccdNear * pccdNear) {
+    // Rank by gap / closing speed along the centre line. Map t to t / (t + dt)
+    // to avoid dividing by a near-zero speed or choosing a units-dependent epsilon.
+    let closing = -dot(d, pccdRel(P.index, j)) * params.dt;
+    if (closing <= 0.0) { return; }
+    let dist = length(d);
+    let gap = dist * max(0.0, dist - (P.radius + radius(j)));
+    pccdOffer(j, gap / (gap + closing));
+    return;
+  }
+  pccdEmit(a, b);
+}
+
+fn pccdEmit(a: u32, b: u32) {`,
     'the no-collide test',
     m,
   );
+  // Both probing kernels (findPairs, and findFixedLarge's fixed probes) end with their large-body loop
+  s = rewrite(s, '    testPair(P, l);\n  }\n}\n', '    testPair(P, l);\n  }\n  pccdFlush(i);\n}\n', 'the probing kernels\' ends', m, 2);
   s = rewrite(s, '@compute @workgroup_size(64)\nfn findPairs(', makeTubeWGSL(ccd) + '\n@compute @workgroup_size(64)\nfn findPairs(', 'findPairs', m);
   const walk = '      pccdTubeWalk(P, c, level, ownLevel, pccdWalked(i, level));\n';
   s = ccd

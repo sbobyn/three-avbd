@@ -108,3 +108,104 @@ gpuTest("particleCcd 'particles': a sheet folding onto itself at 60 Hz keeps apa
   assert.equal(counters.overflow, 0);
   assert.ok(worst >= r - MARGIN - 1e-3, `worst ${worst} against r − margin − 1 mm`);
 });
+
+gpuTest('particleCcd: destroying a World while frozen dispatch sizes map does not read the released colours', async device => {
+  const world = await World.create({
+    device, maxBodies: 1, maxParticles: 3, particleCcd: 'particles', clashFallback: 'serial',
+    dispatch: { staticColors: true, blockPrimal: true },
+  });
+  try {
+    const set = world.addParticles({ positions: [-1, 0, 0, 0, 0, 0, 1, 0, 0], radius: 0.1 })!;
+    world.addDistanceConstraints(set, [0, 1, 1, 2], { stiffness: 50 });
+    world.step();
+    const first = await world.solver.readCounters();
+    assert.equal(first.clashes, 0);
+    assert.ok(first.colors > 0);
+    world.step(); // First frozen step. The next read normally prepares the block plan.
+    device.pushErrorScope('validation');
+    try {
+      const pending = world.solver.readCounters();
+      world.destroy();
+      const last = await pending;
+      assert.equal(last.colors, first.colors);
+      assert.equal(last.particleCcdCapped, 0);
+    } finally {
+      assert.equal(await device.popErrorScope(), null);
+    }
+  } finally { world.destroy(); }
+});
+
+gpuTest('particleCcd: a small fixed sphere keeps the same eight incoming large particles in either slot order', async device => {
+  // Sixteen small spheres put the twelve movers above the large-body cutoff.
+  // Only findFixedLarge can see these pairs. The nearest eight arrive in a different order.
+  const arrivals = [0.89, 0.13, 0.66, 0.72, 0.23, 0.52, 0.41, 0.28, 0.38, 0.81, 0.61, 0.77];
+  const incoming = arrivals.map((time, id) => ({ time, id, gap: 0.069 + 0.003 * ((id * 7) % 12) }));
+  for (const order of [incoming, incoming.slice().reverse()]) {
+    const world = await World.create({
+      device, maxBodies: 16, maxParticles: 12, gravity: [0, 0, 0], dt: 1 / 60, iterations: 1, particleCcd: true,
+    });
+    try {
+      world.addSphere({ radius: 0.025, fixed: true });
+      for (let i = 1; i < 16; i++) world.addSphere({ radius: 0.025, fixed: true, position: [0, 2 + i, 2] });
+      world.addParticles({
+        radius: 0.12, positions: order.flatMap(p => [0.145 + p.gap, 0, 0]),
+        velocities: order.flatMap(p => [-p.gap / (p.time * world.dt), 0, 0]),
+      });
+      world.step();
+      const contacts = await world.solver.readContactList();
+      const hits = contacts.map(({ a, b }) => {
+        assert.equal(b, 0);
+        return order[a - world.solver.particleBase].id;
+      });
+      assert.deepEqual(hits.sort((a, b) => a - b), [1, 2, 4, 5, 6, 7, 8, 10]);
+      const counts = await world.solver.readCounters();
+      assert.equal(counts.particleCcdCapped, 4);
+      assert.equal(counts.overflow, 0);
+    } finally { world.destroy(); }
+  }
+});
+
+// Pinned particles lie in the path of the last particle, moving 0.3 m this step.
+// Six head-on hits before x = 0.32, then three equally urgent hits there. The
+// glancing candidate is closer than most but has very little closing speed.
+gpuTest('particleCcd: cap by closing time, then slot, preserving touching and ordinary speculative pairs', async (device) => {
+  const targets = [0.40, 0.36, 0.32, 0.32, 0.32, 0.30, 0.28, 0.26, 0.24, 0.22, 0.21, 0.19, -0.24];
+  const points = [...targets.flatMap(x => [x, 0, 0]), 0.004, 0.218, 0, 0, 0, 0];
+  const probe = points.length / 3 - 1;
+  for (const scope of [true, 'particles'] as const) {
+    const pad = scope === true ? 0.015 : 0;
+    const world = await World.create({
+      device, maxBodies: 4, maxParticles: probe + 1, dt: 1 / 60, iterations: 1, gravity: [0, 0, 0],
+      particleCcd: scope, particleContactDistance: pad, dispatch: { directPrimal: scope === true },
+    });
+    try {
+      const velocities = new Float32Array(points.length);
+      velocities[3 * probe] = 18;
+      const set = world.addParticles({ positions: points, velocities, masses: [...Array(probe).fill(0), 1], radius: 0.1 })!;
+      world.setSelfCollision(set, true);
+      // Read before submitting the impact, then let it land afterwards. The
+      // extra CCD words must describe the same step as the regular counters.
+      const before = world.solver.readCounters();
+      world.step();
+      assert.equal((await before).particleCcdCapped, 0);
+      const base = world.solver.particleBase;
+      const contacts = await world.solver.readContactList();
+      const hits = contacts.map(c => {
+        assert.equal(c.a, base + probe);
+        return c.b - base;
+      }).sort((a, b) => a - b);
+      // Slot 11 touches already. With the D2-5 pad slot 10 is also outside the cap,
+      // making room for the third tied partner. Slot 12 is moving apart.
+      assert.deepEqual(hits, pad ? [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : [2, 3, 5, 6, 7, 8, 9, 10, 11]);
+      // Resetting the demo can release the World while this copy is mapping.
+      const pending = world.solver.readCounters();
+      world.destroy();
+      const counters = await pending;
+      assert.equal(counters.particleCcdCapped, pad ? 3 : 4);
+      assert.equal(counters.particleCcdReachCapped, 0);
+      assert.equal(counters.overflow, 0);
+    } finally {
+      world.destroy();
+    }
+  }
+});

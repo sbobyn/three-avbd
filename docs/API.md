@@ -219,6 +219,15 @@ flowchart TD
   their pipelines on activation.
   Later shape changes still work synchronously. Fixed storage, devices without
   `createComputePipelineAsync` and standalone `GpuSolver3D` construction keep eager preparation.
+- **Geometry at startup** (STE-4481, 2027-01-01, `1d245ec9`). During the same setup window,
+  the first mesh, heightfield or compound creates its layouts, routing broadphase, indirect
+  arguments and staging storage. Shape additions update the set of required contacts.
+  [CollisionStage3D.initialGeometry](../src/avbd3d/gpu/collision-stage.ts) builds
+  `geometryContacts`, `emitStaged` and, where applicable, [`turnChildren`](#angular-ccd)
+  from the final set. These pipelines and the native contacts are installed together.
+  A synchronous compiler error leaves the first step pending. Adding a shape before retrying
+  includes it in the new build. After installation, shape changes still compile immediately.
+  This qualifies the first-mesh and first-compound compile times in the earlier WC notes.
 - **Public state and commands:** [`World`](../src/lib/world.ts) owns body/joint handles,
   queues changes through `flush`, and advances via `step`/`update`. `read` returns
   asynchronous, step-stamped observations; CPU handle poses are not continuously synced
@@ -1595,7 +1604,8 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/ref/slider.ts`, `src/avbd3d/gpu/wgsl-slider.ts` | Sliders (STE-3339, 2026-12-29): the reference `Slider` (opt-in: the oracle's forces are untouched) and the GPU rows it validates (`tests-gpu/slider.gpu.test.ts`); through `World` in `tests-gpu/world-slider.gpu.test.ts`, host side in `tests/world-slider.test.ts` |
 | `src/avbd3d/gpu/wgsl-hinge-servo.ts` | Position motors on hinges (STE-3338, 2026-12-04): the rewrite of the hinge variant for `Hinge.motorPosition` (reference, opt-in) and `servoWords`, the motor's four record words; validated by `tests-gpu/hinge-servo.gpu.test.ts`, host side and acceptance in `tests/hinge-servo.test.ts` |
 | `src/avbd3d/ref/swing-twist.ts`, the swing-twist text of `src/avbd3d/gpu/wgsl-solve.ts` | Swing-twist limits on ball joints (STE-3697, 2026-12-03): the reference `SwingTwist` (opt-in: the oracle's forces are untouched) and the GPU variant it validates (`tests-gpu/swing-twist.gpu.test.ts`); `examples/capsule-ragdolls-scene.ts` (200 capsule ragdolls on the hinge scenes' stairs) through `World` |
-| `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03) |
+| `src/avbd3d/gpu/collision-stage.ts` | The 3D collision stage's host (broadphase, contacts, args, refs and sensor layouts, pipelines and groups, collision encode over a `CollisionStorage`, the backend's context built there; 2026-12-03). Initial geometry and native contacts use the final shape mix together (STE-4481, 2027-01-01, `1d245ec9`). |
+| `src/avbd3d/gpu/wgsl-hull.ts` | `polyAxis` chooses a reference face or edge pair. Native hulls and compound parts call `polyPatch` to form the contact points. Linear CCD selects the axis at entry, clips in the translating frame and returns anchors on the initial surfaces. Angular CCD supplies the trial pose to the same clipper (STE-4481, 2027-01-01, `1d245ec9`). |
 | `src/core/` | Dimension-neutral GPU helpers shared by the 2D and 3D pipelines: shared layout constants and WGSL, prefix scan, topology kernels (2026-12-02; colour compaction's opt-in re-hashed priority, `rotatingCompaction`, 3D only, STE-3748, 2026-12-04; the adjacency sort, `sortAdjacency`, gives every body's constraint list the stable order by `adjKey`: lists of up to 32 by insertion sort, longer ones by insertion-sorted runs of 16 merged pairwise through the adjacency buffer's fill counters, which nothing reads after the fill, so no buffer or binding was added; the order is the insertion sort's for every list, STE-3768, 2026-12-06, source `src/core/wgsl-topology.ts`); `topology-stage.ts`, the topology stage's host (layout, pipelines, bind groups, adjacency and colouring encode over a `TopologyStorage`; used by the 3D and 2D solvers, 2D since PR 7 part 1, 2026-12-03); `buffer-spec.ts`, the buffer descriptor's row type, record helpers and label, usage and scan-size functions that both dimensions' descriptor tables use (2026-12-03) |
 | `src/scene/` | Scene spec: plain versioned scene data, hash and JSON (`spec.ts`, no solver imports), and the reference snapshots and loaders (`reference3d.ts`, `reference2d.ts`). Not a package entry point of its own (2026-12-02; see [SCENE_SPEC](SCENE_SPEC.md)); since STE-3346 (2026-12-04) the root entry exports `spec.ts`'s API and types and `World.load` (`world3d.ts` `loadWorld`), and `world.describe()` writes a World back as a spec (`src/lib/describe.ts`, slice 2). Version 2 adds optional 3D `particles`, `elements` (`distance`, `attachment`), `materials` and `targets`, built by the 3D reference loader only; the Rapier backend refuses them, and the GPU backend refuses `materials` and `targets` since D1-4 and only `materials` since D1-6 (2026-12-03, STE-3654); version 3 (D2-7, 2026-12-03, STE-3655) adds capsule bodies, hinges, `particleSets`, target `track`s, `targetGroups`, `drives`, `'pin'` and skinned attachments and `particleContactDistance`; `world3d.ts` (`createSceneWorld`, `loadSceneIntoWorld`) builds a spec into a `World` through the public API, and `reference3d.ts` builds capsules and hinges and refuses the rest, naming the entry |
 | `src/harness/` | Dev-only harness. `backend.ts`: the backend contract and the AVBD GPU, AVBD reference and Rapier backends ([BACKEND_CONTRACT](BACKEND_CONTRACT.md)). `trial.ts`: the trial definition, record and runner; metrics `timing`, `final-state`, `counters` and `settling` (per-step speed series, kept in the record's optional `series`). `trial-file.ts`: a record's JSON text (the optional `series` is checked too), deterministic file name and field-by-field reader (no Node imports). `trial-write.ts`: writes records to a directory, never overwriting (Node only). `trials.ts`: named lists of trial definitions, run by `pnpm trials` (`scripts/run-trials.ts`, which fills the record's environment from `scripts/git-provenance.ts` and the Dawn adapter and writes to the untracked `trials/`). `scenes.ts`: one list of every playground, bench and comparison scene, each producing a scene spec; comparison scenes take the options `jitter`, `jitterSeed` and `sdf` (2026-12-02). `avbd-world-3d` (D2-7, 2026-12-03, STE-3655): the backend that loads a scene spec into a `World` (`src/scene/world3d.ts`) and steps it on the spec's track clock, for the version 3 features `avbd-gpu-3d` refuses. `interaction.ts`: the interaction helper over a backend (`BackendInteraction3D`: picks from its snapshot, adds through its `commands` capability) (2026-12-03) |
@@ -1978,7 +1988,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   `capacity`; manifolds are capped at the pairs). It is a starting size only: `adapt` still grows storage past it, and
   absent, the World allocates and runs exactly as before. `perBody.staged` (2026-12-04, STE-3702) does the same for the
   geometry staging buffer (manifolds staged a step by static meshes, heightfields and compounds; default 1,024, or 1.5 a
-  body in use). A run in which no step overflows holds none, and is then the same every time on a device (except where `particleCcd`'s cap drops pairs: "Particle CCD", Repeatability, since STE-3751): a held
+  body in use). A run in which no step overflows holds none. Use `clashFallback: 'serial'` as well for
+  same-device replay (see "Clashing-colour fallback" and "Particle CCD"). A held
   step keeps the contact records that fitted, which depend on thread timing (FINDINGS 2026-12-04 "Two chaotic tests
   made deterministic"). The scale showcase page uses `{ manifolds: 4, contacts: 6 }`
   (its `STORAGE`): no step held at 10,000 or 100,000 in any of the three loops, and no reallocation. Cost against
@@ -3267,6 +3278,16 @@ const world = await World.create({ device, maxBodies, clashFallback: 'serial' })
 // on the solver: new GpuSolver3D(device, ref, { clashFallback: 'serial' }); fixed at construction
 // the playground: index.html?clashFallback=serial
 ```
+
+**Ordered particle CCD (STE-3752, 2027-01-01, `57c454f9`, `da175518`).** When `particleCcd`
+and `clashFallback: 'serial'` are both on, a late counter read cannot change the colour
+cap or round count. During static data upload, [`reserveParticleColors`](../src/avbd3d/gpu/solver.ts)
+uses the sorted no-collide list to count distinct moving distance neighbours across batches
+in the self-collision ranges. Pins, duplicate links and extra exclusions do not add neighbours.
+The largest such degree plus one colour and five spares can raise the cap up to `MAX_COLORS`.
+The graph is still coloured each step. Any remaining clashes run in ordered chunks.
+Parallel solves, serial solves without particle CCD and adaptive contact storage keep their
+previous rules. See [the four-sheet measurements](FINDINGS.md#particle-replay).
 
 **Default change, 2026-12-06 (STE-3768; source `main` at `f4fbcd9` plus the `ste-3768-parallel-default-flip` branch):
 `'parallel'` is the default** of `GpuSolver3D`, `World.create` and the playground. It was `'serial'` from STE-2858
@@ -6867,7 +6888,9 @@ Opt-in, off by default (off: the World compiles and allocates exactly what it di
   [`buffer-descriptor.ts`](../src/avbd3d/gpu/buffer-descriptor.ts) (`counterWords`);
 - [`world.ts`](../src/lib/world.ts): `WorldOptions.particleCcd`.
 
-Measured on the M4 Max only ([FINDINGS](FINDINGS.md) 2026-12-04 "Speculative contacts for moving particle pairs").
+The original [December 4 measurements](FINDINGS.md) used an M4 Max.
+See [ordered replay](FINDINGS.md#particle-replay) and [Vulkan verification](FINDINGS.md#geometry-startup)
+for the January 1 checks.
 
 ```ts
 const world = await World.create({ renderer, maxBodies: 64, maxParticles: 65536, dt: 1 / 60, particleCcd: true });
@@ -6891,8 +6914,14 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
 - **Broadphase** (`particleCcdBroadphaseWGSL`, over the speculative particle broadphase, after the self-collision
   and CCD rewrites).
   - `testPair` grows the bounding-sphere, box and face-axis tests by the larger of `s` and the D2-5 pad.
-  - A pair found only through the pad is kept if closing (the centres approach at last velocities), and at most
-    `PCCD_CAP` (8) such pairs a probe a step; the excess is counted. Touching pairs are never capped.
+  - **Selection (STE-3752, 2027-01-01, `46101e30`).** After filters and exclusions, a closing pair found
+    only through the extra pad enters the probe's private list. `pccdOffer` keeps the first `PCCD_CAP` (8)
+    in order of estimated impact time, breaking ties by lower partner slot. It estimates time `t` as the
+    bounding-sphere gap divided by closing speed along the line of centres, ranked by `t / (t + dt)`.
+    This estimate sets priority only. Every candidate beyond eight increments
+    the drop count, including one that displaces an earlier choice. After all walks, `pccdFlush` routes
+    winners through the same append as ordinary pairs in both `findPairs` and `findFixedLarge`.
+    Touching pairs and those inside the ordinary speculative pad bypass the cap.
   - A probe whose sweep (`v·dt + g·dt²`) ends two or more grid cells away along its largest axis also walks a
     3 × 3 tube of cells along that axis, past the 27 (past the CCD reach when `ccd` is on), up to `PCCD_TUBE` (4)
     layers; a longer sweep is cut short and counted. A dynamic body at the same level in a tube cell is tested by
@@ -6904,15 +6933,31 @@ const { particleCcdReachCapped, particleCcdCapped } = await world.solver.readCou
   apart stores `c0x = (gap + margin)/(1 − α)`; `copyContacts` applies the same rule. A particle collides as a
   sphere, so these contacts keep no static-friction anchors. Touching pairs come out as without the option, so
   `particleMarginFraction` applies as before. Contact events never report particles.
-- **Counts.** The counter block is 18 words with the option (two more than `COUNTER_WORDS`). `readCounters()`
-  returns `particleCcdReachCapped` (probes whose sweep was cut short) and `particleCcdCapped` (padded pairs dropped
-  past the cap), cumulative since creation, not carried by snapshots.
-- **Repeatability (2026-12-04, STE-3751; source `main` at `c6978c8`).** A step in which the cap drops a pair is not
-  the same from run to run. The pairs kept are the first `PCCD_CAP` a probe walks over, and the order of particles
-  within a grid cell depends on thread timing. So a run with the option can differ between runs on one device even
-  when no step overflows. The 4-sheet cloth pile at 60 Hz differs from step 14 on; with it off, the same pile is
-  bit-identical. Steps that drop nothing are unaffected. Measured in [FINDINGS](FINDINGS.md) 2026-12-04 "The 60 Hz
-  cloth pile does not repeat".
+- **Counts (STE-3752, 2027-01-01, `296b47df`, `da175518`).** Particle CCD adds two words after the 16 base counters.
+  Dynamic rigid CCD reserves one further word. [`readCounters()`](../src/avbd3d/gpu/solver.ts)
+  copies the entire block in one submission, with direct dispatch sizes immediately after it when enabled.
+  Both `particleCcdReachCapped` (probes whose sweep was cut short) and `particleCcdCapped` (padded pairs dropped
+  past the cap) count through the same submitted step as the contact totals. Both accumulate since creation
+  and are omitted from saved snapshots. If the World is destroyed during the read, the optional
+  block solver skips the follow-up copy of the released colour buffer.
+- **Lists during reset (STE-3752, 2027-01-01, `2a516c99`).** The solver's `readPairs()` and
+  `readContactList()` first read the counts so they can copy only the occupied rows.
+  If the World is destroyed between these two submissions, the list promise rejects with
+  `Solver is destroyed`. An already submitted `solver.readCounters()` can still finish.
+- **Repeatability (STE-3752, 2027-01-01, `46101e30`).** Selection is independent of atomic grid fill order.
+  For bitwise replay on one device use `clashFallback: 'serial'` and enough storage to prevent overflow.
+  Parallel solves can still race on a clashing colour, even when the cap drops nothing.
+  [The 60 Hz regression](../tests-gpu/cloth-pile.gpu.test.ts) compares the ordered preset after
+  60 steps with and without per-step reads. A second case deliberately limits the graph to eight
+  colours after upload so that clashes occur. It compares all particle records at step 21 and
+  once a second across two ten-second drops with different readback timing.
+  The old first-eight policy and the divergence at step 14 on
+  `c6978c8` are recorded in [FINDINGS](FINDINGS.md), 2026-12-04, "The 60 Hz cloth pile does not repeat".
+- **Try it** (STE-3752, 2027-01-01, `57c454f9`). [Replay four sheets](https://three-avbd.vercel.app/examples/cloth-pile.html?replay)
+  starts the [ordered preset](../examples/cloth-pile-scene.ts) at 60 Hz. It combines `particleCcd: 'particles'`
+  for the sheets with `particleContactDistance` for the two fixed props, `particleMarginFraction` for
+  the rigid contacts and pre-sized adaptive storage. **Drop again** rebuilds the same initial state.
+  Other counts and rates select the original settings.
 - **Values.** `WorldOptions.particleCcd` (`GpuSolverOptions.particleCcd`): a boolean or `'particles'` (below;
   `TypeError` otherwise); on only
   with `maxParticles` (`Error` otherwise) and the built-in contacts module. A step with it throws `RangeError` when

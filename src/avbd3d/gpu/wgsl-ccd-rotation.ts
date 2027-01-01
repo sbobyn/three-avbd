@@ -143,10 +143,6 @@ fn turnSeparation(A: Poly, B: Poly, preferB: bool) -> Sat {
   return best;
 }
 
-fn turnPatch(A: Poly, B: Poly, h: Sat) -> Found {
-  if (h.kind == AXIS_EDGE) { return hullEdgeContact(A, B, EdgeQuery(h.sep, h.ia, h.ib, h.n, true)); }
-  return hullFaceContact(A, B, h.kind == AXIS_FACE_A, select(h.ib, h.ia, h.kind == AXIS_FACE_A));
-}
 `;
 
 function sweep(hulls: boolean, dynamic: boolean, code: string): string {
@@ -231,7 +227,7 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: b
         var incident = B;
         strip = select(0.0, width, h.kind != AXIS_EDGE);
         incident.c -= h.n * strip;
-        *found = turnPatch(A, incident, h);
+        *found = ${hulls ? 'polyPatch' : 'turnPatch'}(A, incident, h);
       } else if ((speedA + speedB == 0.0) || (h.kind == AXIS_FACE_A && roundA && turnTip(turnLine(A), h.n))
           || (h.kind == AXIS_FACE_B && roundB && turnTip(turnLine(B), h.n))) {
         h.kind = ${POINT}u;

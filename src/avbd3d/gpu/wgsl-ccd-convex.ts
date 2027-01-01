@@ -49,21 +49,7 @@ const IMPACT = /* wgsl */ `  if (polyEnter > polyExit) { return none; }
     var hit = polyFirst;
     if (hit.kind == AXIS_EDGE && faceEnter > 0.0 &&
         (polyEnter - faceEnter) * length(polyTravel) <= PLANE_EPSILON) { hit = faceHit; }
-    *sat = hit;
-    // Form the patch in B's translating frame. Undo just the travel on A
-    // to put each anchor on its own surface at the start of the step.
-    let offset = polyTravel * polyEnter;
-    var moved = A;
-    moved.c += offset;
-    var found: Found;
-    if (hit.kind == AXIS_EDGE) {
-      found = hullEdgeContact(moved, B, EdgeQuery(hit.sep, hit.ia, hit.ib, hit.n, true));
-    } else {
-      let first = hit.kind == AXIS_FACE_A;
-      found = hullFaceContact(moved, B, first, select(hit.ib, hit.ia, first));
-    }
-    for (var k = 0u; k < found.count; k++) { found.xA[k] -= offset; }
-    return found;
+    return hit;
   }`;
 
 function sweptSat(code: string): string {
@@ -99,6 +85,16 @@ function sweptSat(code: string): string {
   let eq = queryEdges(A, B);
   if (!moving && eq.valid && eq.sep > 0.0) { return none; }
 ${IMPACT}`);
+  // Form the patch in B's translating frame. Undo just the travel on A
+  // to put each anchor on its own surface at the start of the step.
+  s = replace(s, '  return polyPatch(A, B, hit);', `  let offset = polyTravel * polyEnter;
+  var moved = A;
+  if (polyEnter > 0.0) { moved.c += offset; }
+  var found = polyPatch(moved, B, hit);
+  if (polyEnter > 0.0) {
+    for (var k = 0u; k < found.count; k++) { found.xA[k] -= offset; }
+  }
+  return found;`);
   // A tilted face may land on one edge and pivot through a fixed support in
   // this same step. Keep the first witnesses. Complete the patch only for
   // a whole supported face. A clipped sliver near a rim must keep its own

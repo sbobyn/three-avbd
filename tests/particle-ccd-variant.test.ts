@@ -3,7 +3,8 @@
 //   - every speculative particle broadphase (with and without self-collision, geometry routing and the CCD rewrite)
 //     and contacts module (particles and capsules, hulls, sensors, witness, with and without CCD) rewrites into its
 //     particleCcd variant, each anchor found once, the hull vertex and particle margin rewrites composing over it;
-//     the default text has none of it, and a missing anchor throws;
+//     the default text has none of it, and a missing anchor throws; the cap's private list (STE-3752): offered in
+//     testPair, flushed after both probing kernels' walks through the shared append, no storage buffer added;
 //   - a World without the option compiles none of it and makes the 16-word counter block it did; with it, the
 //     broadphase and contacts variants compile at creation, the self-collision broadphase (compiled later) and the
 //     CCD variants carry it too, and the counter block is 18 words;
@@ -60,6 +61,19 @@ test('every speculative particle broadphase rewrites into its particleCcd varian
     assert.equal(count(v, 'pccdTubeWalk(P, c, level, ownLevel'), 1, name);
     assert.equal(count(v, 'return ccdReach(i, level);'), Number(name.endsWith('ccdtrue')), name);
     assert.equal(count(v, 'let pad = max(pccdSpec, pccd);'), 1, name);
+    // The cap keeps the soonest to impact in a private list, emitted after the walks (STE-3752): offered once in
+    // testPair, flushed at the end of both probing kernels, sharing testPair's original emission; no pair
+    // is kept in walk order any more, and no storage buffer is added
+    assert.equal(count(v, 'fn pccdOffer('), 1, name);
+    assert.equal(count(v, 'pccdOffer(j, '), 1, name);
+    assert.equal(count(v, 'fn pccdFlush('), 1, name);
+    assert.equal(count(v, '  pccdFlush(i);\n}\n'), 2, `${name}: findPairs and findFixedLarge`);
+    assert.equal(count(v, 'pccdKept += 1u'), 0, name);
+    assert.equal(count(v, 'var<storage'), count(code, 'var<storage'), name);
+    const testPair = code.slice(code.indexOf('fn testPair(P: Probe, j: u32) {'));
+    const emission = testPair.slice(testPair.indexOf('  if (ignored(a, b)) { return; }') + '  if (ignored(a, b)) { return; }'.length, testPair.indexOf('\n}\n'));
+    assert.equal(count(v, `fn pccdEmit(a: u32, b: u32) {${emission}\n}`), 1, `${name}: pccdEmit is testPair's emission`);
+    assert.equal(count(v, 'pairs[slot] = vec2u(a, b);'), 1, `${name}: one shared append`);
   }
   // The default (non-speculative) particle broadphase has no speculative pad to extend
   assert.throws(() => particleCcdBroadphaseWGSL(makeBroadphaseWGSL(true)), /particleCcd: the broadphase module holds the speculative pad 0 times/);
@@ -100,6 +114,76 @@ async function cloth(extra: Partial<WorldOptions>, ccd = false) {
   const counterBuffers = f.log.filter((l) => l.startsWith('buf counters ')).map((l) => Number(l.split(' ')[2]));
   return { modules, counterBuffers };
 }
+
+test('particle CCD copies both extra counters before yielding, with and without direct dispatch', async () => {
+  for (const directPrimal of [false, true]) {
+    const { device, log } = fakeDevice();
+    const world = await World.create({ device, maxBodies: 4, maxParticles: 16, particleCcd: true, dispatch: { directPrimal } });
+    try {
+      log.length = 0;
+      void world.solver.readCounters(); // The fake device leaves staging maps pending.
+      const bytes = PCCD_COUNTER_WORDS * 4;
+      const copies = log.filter(line => line.startsWith('copy '));
+      assert.equal(copies[0], `copy counters @0  @0 ${bytes}`);
+      assert.equal(copies.length, directPrimal ? 2 : 1);
+      if (directPrimal) assert.ok(copies[1].includes(` @${bytes} `), 'dispatch arguments follow all counters');
+    } finally { world.destroy(); }
+  }
+});
+
+test('ordered particle CCD budgets colours for distinct moving neighbours across distance batches', async () => {
+  for (const particleCcd of [false, true, 'particles'] as const) {
+    for (const clashFallback of ['serial', 'parallel'] as const) {
+      const { device } = fakeDevice();
+      const world = await World.create({ device, maxBodies: 4, maxParticles: 9, particleCcd, clashFallback });
+      try {
+        const set = world.addParticles({
+          positions: Array.from({ length: 9 }, (_, i) => [i, 0, 0]).flat(),
+          masses: [1, 1, 1, 1, 1, 1, 1, 0, 1], radius: 0.1,
+        })!;
+        const first = world.addDistanceConstraints(set, [0, 1, 0, 2, 0, 3], { stiffness: 100 });
+        // Three more neighbours, a duplicate, a pinned end and an exclusion.
+        world.addDistanceConstraints(set, [4, 0, 5, 0, 6, 0, 1, 0, 0, 7], { stiffness: 200 });
+        world.excludeWhileHeld(set, first, Uint32Array.of(0, 0, 8));
+        const initial = world.solver.colorCap;
+        world.step();
+        assert.equal(world.solver.colorCap, initial, 'no self-collision yet');
+        world.setSelfCollision(set, true);
+        world.step();
+        const ordered = particleCcd && clashFallback === 'serial';
+        assert.equal(world.solver.colorCap, ordered ? 12 : initial, 'six moving neighbours + one colour + five spare');
+        world.step();
+        assert.equal(world.solver.colorCap, ordered ? 12 : initial);
+      } finally { world.destroy(); }
+    }
+  }
+});
+
+test('only ordered particle CCD keeps its colour budget independent of counter readback timing', async () => {
+  for (const particleCcd of [false, true, 'particles'] as const) {
+    for (const clashFallback of ['serial', 'parallel'] as const) {
+      const { device } = fakeDevice();
+      const world = await World.create({ device, maxBodies: 4, maxParticles: 16, particleCcd, clashFallback });
+      try {
+        const solver = world.solver;
+        const { colorCap, colorRounds } = solver;
+        const ordered = particleCcd && clashFallback === 'serial';
+        solver.adapt({ pairs: 0, manifolds: 0, contacts: 0, overflow: 0, colors: colorCap, clashes: 5 });
+        assert.equal(solver.colorCap === colorCap, ordered);
+        assert.equal(solver.colorRounds === colorRounds, ordered);
+        for (let i = 0; i < 3; i++) {
+          solver.adapt({ pairs: 0, manifolds: 0, contacts: 0, overflow: 0, colors: 1, clashes: 0 });
+        }
+        if (ordered) {
+          assert.equal(solver.colorCap, colorCap);
+          assert.equal(solver.colorRounds, colorRounds);
+        } else {
+          assert.ok(solver.colorCap < colorCap);
+        }
+      } finally { world.destroy(); }
+    }
+  }
+});
 
 test('without particleCcd nothing of it is compiled and the counter block is 16 words; with it, every broadphase and contacts module made carries it, and 18', async () => {
   const off = await cloth({});
