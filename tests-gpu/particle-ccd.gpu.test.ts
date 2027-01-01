@@ -120,14 +120,18 @@ gpuTest('particleCcd: cap by closing time, then slot, preserving touching and or
     const pad = scope === true ? 0.015 : 0;
     const world = await World.create({
       device, maxBodies: 4, maxParticles: probe + 1, dt: 1 / 60, iterations: 1, gravity: [0, 0, 0],
-      particleCcd: scope, particleContactDistance: pad,
+      particleCcd: scope, particleContactDistance: pad, dispatch: { directPrimal: scope === true },
     });
     try {
       const velocities = new Float32Array(points.length);
       velocities[3 * probe] = 18;
       const set = world.addParticles({ positions: points, velocities, masses: [...Array(probe).fill(0), 1], radius: 0.1 })!;
       world.setSelfCollision(set, true);
+      // Read before submitting the impact, then let it land afterwards. The
+      // extra CCD words must describe the same step as the regular counters.
+      const before = world.solver.readCounters();
       world.step();
+      assert.equal((await before).particleCcdCapped, 0);
       const base = world.solver.particleBase;
       const contacts = await world.solver.readContactList();
       const hits = contacts.map(c => {
@@ -137,7 +141,10 @@ gpuTest('particleCcd: cap by closing time, then slot, preserving touching and or
       // Slot 11 touches already. With the D2-5 pad slot 10 is also outside the cap,
       // making room for the third tied partner. Slot 12 is moving apart.
       assert.deepEqual(hits, pad ? [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : [2, 3, 5, 6, 7, 8, 9, 10, 11]);
-      const counters = await world.solver.readCounters();
+      // Resetting the demo can release the World while this copy is mapping.
+      const pending = world.solver.readCounters();
+      world.destroy();
+      const counters = await pending;
       assert.equal(counters.particleCcdCapped, pad ? 3 : 4);
       assert.equal(counters.particleCcdReachCapped, 0);
       assert.equal(counters.overflow, 0);

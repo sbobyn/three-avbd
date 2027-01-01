@@ -115,6 +115,22 @@ async function cloth(extra: Partial<WorldOptions>, ccd = false) {
   return { modules, counterBuffers };
 }
 
+test('particle CCD copies both extra counters before yielding, with and without direct dispatch', async () => {
+  for (const directPrimal of [false, true]) {
+    const { device, log } = fakeDevice();
+    const world = await World.create({ device, maxBodies: 4, maxParticles: 16, particleCcd: true, dispatch: { directPrimal } });
+    try {
+      log.length = 0;
+      void world.solver.readCounters(); // The fake device leaves staging maps pending.
+      const bytes = PCCD_COUNTER_WORDS * 4;
+      const copies = log.filter(line => line.startsWith('copy '));
+      assert.equal(copies[0], `copy counters @0  @0 ${bytes}`);
+      assert.equal(copies.length, directPrimal ? 2 : 1);
+      if (directPrimal) assert.ok(copies[1].includes(` @${bytes} `), 'dispatch arguments follow all counters');
+    } finally { world.destroy(); }
+  }
+});
+
 test('only ordered particle CCD keeps its colour budget independent of counter readback timing', async () => {
   for (const particleCcd of [false, true, 'particles'] as const) {
     for (const clashFallback of ['serial', 'parallel'] as const) {

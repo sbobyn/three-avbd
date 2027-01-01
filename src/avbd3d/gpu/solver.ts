@@ -80,7 +80,7 @@ import { DYNAMIC_CCD_WORDS } from './wgsl-ccd-dynamic.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
 import { checkParticleMarginFraction, checkParticlePairMarginFraction } from './wgsl-particle-margin.ts';
-import { C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle-ccd.ts';
+import { C_PCCD_CAPPED, C_PCCD_REACH, PCCD_COUNTER_WORDS } from './wgsl-particle-ccd.ts';
 import { fineLevel, largestSmall } from './radii.ts';
 import { estimateOverlaps } from './overlap-estimate.ts';
 import { unitScale, type WorldUnits } from './units.ts';
@@ -6040,7 +6040,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   async readCounters(): Promise<GpuCounters3D> {
-    const c = this.directPrimal ? await this.readCountersAndSizes() : new Uint32Array(await this.read(this.storage.counterBuffer, COUNTER_WORDS * 4));
+    // Capture the optional CCD words in the same submission. By the time the
+    // map resolves, the World can have stepped again or released its buffers.
+    const c = this.directPrimal ? await this.readCountersAndSizes() : new Uint32Array(await this.read(this.storage.counterBuffer, this.storage.counterWords * 4));
     if (this.directDual) {
       this.forcedGated = null;
       const constraints = this.jointCount + Math.min(c[C_MANIFOLDS], this.manifoldCapacity) * this.directHeadroom;
@@ -6079,9 +6081,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     if (this.collision.ccd) counters.ccdReachCapped = c[C_STAGED] >>> 31;
     if (this.particleCcd) {
-      const p = new Uint32Array(await this.read(this.storage.counterBuffer, 8, C_PCCD_REACH * 4));
-      counters.particleCcdReachCapped = p[0];
-      counters.particleCcdCapped = p[1];
+      counters.particleCcdReachCapped = c[C_PCCD_REACH];
+      counters.particleCcdCapped = c[C_PCCD_CAPPED];
     }
     return counters;
   }
@@ -6277,7 +6278,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   private async readCountersAndSizes(): Promise<Uint32Array> {
     const step = { ...this.stepDirect };
     const kinds = this.particleCapacity > 0 ? 2 : 1;
-    const counterBytes = COUNTER_WORDS * 4;
+    const counterWords = this.storage.counterWords;
+    const counterBytes = counterWords * 4;
     const argsWords = (kinds === 2 ? IA_PCOLOR + 3 * MAX_COLORS : ARGS_WORDS) - IA_COLOR;
     const staging = this.device.createBuffer({ size: counterBytes + argsWords * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const encoder = this.device.createCommandEncoder();
@@ -6291,7 +6293,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     } finally {
       staging.destroy();
     }
-    const c = words.subarray(0, COUNTER_WORDS);
+    const c = words.subarray(0, counterWords);
     if (this.staticColors) {
       const frozen = this.frozenColors();
       if (step.frozen) {
@@ -6306,7 +6308,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         if (frozen && !frozen.exact && !rewound && step.epoch === this.directEpoch) {
           const exact = new Uint32Array(2 * MAX_COLORS);
           for (let k = 0; k < kinds; k++) {
-            const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
+            const base = counterWords + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
             for (let col = 0; col < frozen.cap; col++) exact[k * MAX_COLORS + col] = words[base + 3 * col];
           }
           const blocks = await this.planBlocks(frozen);
@@ -6333,7 +6335,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     const floor = this.directFloor;
     const workgroups = new Uint32Array(2 * MAX_COLORS);
     for (let k = 0; k < kinds; k++) {
-      const base = COUNTER_WORDS + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
+      const base = counterWords + (k === 0 ? 0 : IA_PCOLOR - IA_COLOR);
       for (let col = 0; col < MAX_COLORS; col++) {
         workgroups[k * MAX_COLORS + col] = Math.min(limit, Math.max(floor, Math.ceil(words[base + 3 * col] * this.directHeadroom)));
       }
