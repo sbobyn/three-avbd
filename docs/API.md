@@ -422,7 +422,11 @@ flowchart TD
   **Rotating pairs** (STE-3746, 2027-01-01, `dc0bf553`). With [`ccdRotation`](#angular-ccd),
   the broadphase bounds centre travel separately from rotation. The contact kernels test intermediate
   poses and mark the resulting rows. The solve kernel measures their separation in the
-  moving face's frame. Boxes use the same impact dual.
+  moving face's frame. Boxes use the same impact dual. Since STE-4496 (2027-01-01, `989d0429`),
+  [round sweeps](../src/avbd3d/gpu/wgsl-ccd-round.ts) also supply capsule and sphere contacts.
+  The solver follows a capsule's side or uses the incoming tangent at a point impact.
+  On devices with 256-lane workgroups, [`turnChildren`](../src/avbd3d/gpu/wgsl-ccd-children.ts)
+  handles fast compound pairs between `geometryContacts` and `stagedArgs` (`42b0b8a9`).
   Since WC-13 slice 2 (2026-12-04, source branch `ste-3343-wc13-ccd-geometry` from `main` at `578b71c`, merged with
   `e377947`) `useCcd` also remakes `geometryContacts` and `emitStaged`, when the World has them, through
   `ccdGeometryWGSL` and `ccdEmitStagedWGSL`: meshes, heightfields and compounds get the same speculative contacts,
@@ -990,6 +994,10 @@ flowchart TD
     Cv -->|"ccdDynamic"| Cvd["incoming cells per grid level in counters[18]"]
     Cvd --> Sv3
     Cv -->|"ccdRotation"| Cvr["STE-3746 (2027-01-01, dc0bf553)<br/>turnSweep in contacts or geometryContacts<br/>local anchors, time and axis kind"]
+    Cvr -->|"sphere or capsule"| Crr["STE-4496 (2027-01-01, 989d0429)<br/>turnLines or turnLinePoly<br/>spine witnesses and radii"]
+    Crr -->|"side or point response"| Sv3
+    Cvr -->|"compound, 256 lanes"| Ctc["STE-4496 (2027-01-01, 42b0b8a9)<br/>turnChildren, one lane per child pair<br/>keep four deepest manifolds"]
+    Ctc -->|"stagedArgs and emitStaged"| Sv3
     Cvr -->|"rotationSolveWGSL"| Sv3
     Cv -->|"hulls, ccdDynamic or ccdRotation"| Cvi["impactDualWGSL shares the penalty<br/>across the retained contacts"]
     Cvi --> Sv3
@@ -1574,6 +1582,8 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-tread.ts` | Finite rolling treads (STE-4474, 2026-12-31, `f0ab72e9`). Native and compound convex pairs share `rollingPair`. The terrain path shares the edge and friction helpers. `wgsl-ccd.ts` adds the relative sweep against a fixed hull. |
 | `src/avbd3d/gpu/wgsl-ccd-convex.ts` | Linear hull sweeps for native and compound contacts, impact anchors and mass scaling (STE-4492, 2026-12-31, `7f8182b4`). The broadphase in `wgsl-ccd-dynamic.ts` supplies incoming pairs. Checked against independent projections in `tests-gpu/ccd-convex.gpu.test.ts`. |
 | `src/avbd3d/gpu/wgsl-ccd-rotation.ts` | Optional angular sweeps, impact time, rotating contact frame and fixed-plane guard for boxes and hulls (STE-3746, 2027-01-01, `dc0bf553`). See [rotational CCD](#angular-ccd). |
+| `src/avbd3d/gpu/wgsl-ccd-round.ts` | Sphere and capsule support, closest points and finite side contacts for the native and compound angular sweeps (STE-4496, 2027-01-01, `989d0429`). |
+| `src/avbd3d/gpu/wgsl-ccd-children.ts` | Parallel angular child sweeps and per-parent contact selection, dispatched by `collision-stage.ts` (STE-4496, 2027-01-01, `42b0b8a9`). |
 | `src/avbd3d/gpu/wgsl-capsule-hull.ts` | Capsule against convex hull (STE-4440, 2026-12-30): `capsuleHull` for the contacts modules with native hulls and capsules (`CAPSULE_AND_HULL_WGSL`, in place of `CAPSULE_WGSL`) and for the geometry module's compound variant (`COMPOUND_CAPSULE_HULL_WGSL`); its keys are in `compound-keys.ts` (`CAPSULE_HULL_EDGE`, `CAPSULE_HULL_POINT`). No CPU reference (it has no hull narrowphase); validated against exact geometry by `tests-gpu/capsule-hull.gpu.test.ts` |
 | `src/avbd3d/gpu/units.ts`, `src/avbd3d/gpu/wgsl-units.ts` | World units (STE-4434, 2026-12-30). `units.ts` checks and completes `WorldOptions.units` and scales a module's text to them; `wgsl-units.ts` is the table of every shader constant and line that holds a number with a unit, applied last, as a module is made, and only with `units`. The collision, solve, CCD turn, restitution, mesh contact, strand and push modules go through it |
 | `src/avbd3d/gpu/wgsl-rest-support.ts` | Rest start for held-up bodies only (STE-4395, 2026-12-29): the opt-in rewrite of `warmStartBodies`' slow test with `startAtRestHeldUp` (a slow body starts at rest only while its contacts' last forces hold half its weight; `'loose'`, 2026-12-30, asks only bodies held by contacts alone), compiled into `warmStartBodies`' own module on a group with contacts, adjacency and manifolds; composes with the rigid-only and moving-support rewrites; no CPU reference (it has no `startAtRest`); validated by `tests/rest-support-variant.test.ts` and `tests-gpu/rest-support.gpu.test.ts` |
@@ -6434,9 +6444,16 @@ const world = await World.create({
 - Set `ccdRotation` at construction on `World` or `GpuSolver3D`. It defaults to false and needs
   the built-in contact and solve shaders. The sweep runs with CCD active when the sum of the
   two angular speeds times their respective bounding radii exceeds the CCD speed threshold.
-  Without `ccdDynamic`, one participant must be fixed or kinematic. The option covers box and
-  convex hull pairs in any combination, including parts that orbit a compound's centre.
-  Round shapes, analytic treads, terrain, triangle meshes and particles keep their existing tests.
+  Without `ccdDynamic`, one participant must be fixed or kinematic. The option covers boxes,
+  convex hulls and, since STE-4496 (2027-01-01, `989d0429`), capsules and spheres in any
+  combination, including parts that orbit a compound's centre. Analytic treads, terrain,
+  triangle meshes and particles keep their existing tests.
+- For round shapes the sweep tracks a capsule's two spine endpoints or a sphere's centre.
+  Spinning a sphere in place or twisting a capsule about its axis leaves its reach unchanged.
+  A capsule side can bear on both edges of a post. A tip or an orbiting sphere transfers
+  motion along the incoming tangent, so a grazing pass can separate. Try the
+  [round rotor replay](../examples/rotational-ccd.html?round=1) and see the
+  [measured cases](FINDINGS.md#round-ccd).
 - A trial pose combines relative translation and gravity with the shortest turn from the
   starting orientation to the solver's predicted orientation. The turn about each spin axis
   is `2 atan(|ω| dt / 2)`. A separating plane bounds the next safe advance. A plane that turns
@@ -6453,10 +6470,19 @@ const world = await World.create({
   pair or child pair, rounded to the nearest 1/511 of a step. `normal` is the response
   direction and can differ from the entry normal. `feature` keeps the child indices and the
   point's ordinal within this patch. These contacts start with zero stored impulse.
-- The stage uses the spare fourth word of the second anchor for a compound part pair. The
-  solver key combines the existing impact and rolling flags, bits 27 and 28, and an impossible
-  long-clip reference face (60–63). Bits 16–17 hold the axis kind, 3–11 the fraction, 0–2
-  the point and 18–25 the children. There are no new buffers, bindings or passes.
+- For compound part pairs the first three B anchors have spare fourth words. The stage
+  uses them for the impact key and both rounding radii. On these transient rows the solver
+  reads the radii from `c0y` and `c0z` and computes slip from the material anchors. The
+  solver key sets the existing impact and rolling flags (bits 30 and 29), both bits 27
+  and 28, and an impossible long-clip reference face (60–63). Bits 16–17 hold the axis
+  kind (face A, face B, edge or point), 3–11 the fraction, 0–2 the point and 18–25 the
+  children.
+- On devices that can run 256 lanes per workgroup, a world with angular CCD and compounds
+  uses one extra indirect dispatch (STE-4496, `42b0b8a9`). Each spinning pair gets up to
+  16 × 16 simultaneous child sweeps. The group considers the results in child order,
+  keeps the four deepest manifolds and shares the penalty over their points. The dispatch
+  uses the emit argument slot before `stagedArgs` fills it. No new buffers or bindings
+  are required. Smaller workgroups use the serial path. Native pairs need no extra dispatch.
 - Budget for extra separating-axis tests on spinning pairs. The engine still solves once per
   step. It cannot reconstruct multiple turns, an arbitrary changing spin, or every successive
   impact within a step. Use shorter steps when those matter. See the [measured cases](FINDINGS.md#angular-ccd).
