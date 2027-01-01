@@ -252,9 +252,12 @@ const COUNT_POINTS = /* wgsl */ `  if (ccdA + ccdB > 0.0 && made > 1u) {
   }`;
 
 /** Apply after the fixed/dynamic CCD pads and before the other contact variants. */
-export function convexContactsWGSL(code: string, dynamic: boolean): string {
+export function convexContactsWGSL(code: string, dynamic: boolean, rotation = false): string {
   const pair = 'ccd > 0.0 && ccdDynamicPair(a, b)';
-  if (!code.includes('fn polyOf(')) return dynamic ? patchRows(code, pair) : code;
+  if (!code.includes('fn polyOf(')) {
+    if (rotation) code = replace(code, '  let ccd = max(ccdA, ccdB);', '  var ccd = max(ccdA, ccdB);');
+    return dynamic || rotation ? patchRows(code, dynamic ? pair : 'false') : code;
+  }
   let s = sweptSat(code) + motion(dynamic);
   const rolling = s.includes('fn rollingPair(');
   const pad = (rolling ? 'var' : 'let') + ' ccd = max(ccdA, ccdB);';
@@ -280,7 +283,7 @@ export function convexContactsWGSL(code: string, dynamic: boolean): string {
 }
 
 /** CCD's geometry module. Mesh pairs have already returned before this loop. */
-export function convexCompoundWGSL(code: string, dynamic: boolean): string {
+export function convexCompoundWGSL(code: string, dynamic: boolean, rotation = false): string {
   if (!code.includes('fn compoundContacts(')) return code;
   const hulls = code.includes('fn polyOfPiece(');
   let s = code;
@@ -299,8 +302,9 @@ export function convexCompoundWGSL(code: string, dynamic: boolean): string {
       }
       if (!both && ccdA > 0.0 && (ccdRoundPiece(A) || ccdGrowable(B))`);
   }
-  if (!hulls && !dynamic) return s;
-  const active = [];
+  if (!hulls && !dynamic && !rotation) return s;
+  const active: string[] = [];
+  if (!hulls && !dynamic) active.push('false');
   if (dynamic) active.push('(both && ccd > 0.0)');
   if (hulls) {
     active.push('polySwept');

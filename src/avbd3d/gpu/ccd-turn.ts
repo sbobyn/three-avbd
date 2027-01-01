@@ -5,6 +5,7 @@
 
 import { WORKGROUP_SIZE } from '../../core/gpu-layout.ts';
 import type { SolverStorage3D } from './solver-storage.ts';
+import { rotationGuardWGSL } from './wgsl-ccd-rotation.ts';
 import { makeCcdTurnWGSL } from './wgsl-ccd.ts';
 import { unitsWGSL, type WorldUnits } from './units.ts';
 
@@ -18,7 +19,7 @@ export class CcdTurnStage3D {
   private readonly hulls: boolean;
 
   /** `compounds`: GpuSolverOptions.ccdTurnCompounds (the compound records are in the hull buffer, bound as for hulls). */
-  constructor(device: GPUDevice, storage: SolverStorage3D, hulls: boolean, compounds = false, units: WorldUnits | null = null) {
+  constructor(device: GPUDevice, storage: SolverStorage3D, hulls: boolean, compounds = false, units: WorldUnits | null = null, rotation = false) {
     this.device = device;
     this.storage = storage;
     this.hulls = hulls || compounds;
@@ -28,7 +29,8 @@ export class CcdTurnStage3D {
       label: 'ccd turn 3d',
       entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
     });
-    const module = device.createShaderModule({ label: 'ccd turn 3d', code: unitsWGSL(makeCcdTurnWGSL(hulls, compounds), units) });
+    const code = makeCcdTurnWGSL(hulls, compounds);
+    const module = device.createShaderModule({ label: 'ccd turn 3d', code: unitsWGSL(rotation ? rotationGuardWGSL(code) : code, units) });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
     this.pipeline = device.createComputePipeline({ label: 'ccdTurnCheck', layout, compute: { module, entryPoint: 'ccdTurnCheck' } });
   }

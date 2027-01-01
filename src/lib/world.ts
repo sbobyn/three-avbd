@@ -481,6 +481,10 @@ export interface WorldOptions {
    * See docs/API.md, “CCD between dynamic bodies”.
    */
   ccdDynamic?: boolean;
+  /** Sweep rotating boxes and convex hulls (including compound children) through the predicted
+   * turn when tangential speed exceeds the CCD threshold. Requires enabled `ccd` to act.
+   * Set `ccdDynamic` too for two moving bodies. Off by default. */
+  ccdRotation?: boolean;
   /**
    * Opt-in, default false (STE-3760, 2026-12-06; GpuSolverOptions.ccdCapsuleTouchingFirst): with `ccd` on, capsules
    * rest less deep on meshes and heightfields. `ccd` tests each triangle with the capsule's radius grown by its pad, and
@@ -2227,6 +2231,7 @@ export class World {
       ...(options.clashFallback !== undefined ? { clashFallback: options.clashFallback } : {}),
       ...(options.ccdTurnCompounds !== undefined ? { ccdTurnCompounds: options.ccdTurnCompounds } : {}),
       ...(options.ccdDynamic ? { ccdDynamic: true } : {}),
+      ...(options.ccdRotation ? { ccdRotation: true } : {}),
       ...(options.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),
       ...(options.ccdInertOpenRows ? { ccdInertOpenRows: true } : {}),
       ...(options.particleMarginFraction !== undefined ? { particleMarginFraction: options.particleMarginFraction } : {}),
@@ -2400,6 +2405,7 @@ export class World {
     if (options.stepStartArms !== undefined && typeof options.stepStartArms !== 'boolean') throw new TypeError(`World.create: stepStartArms must be true or false, not ${String(options.stepStartArms)}`);
     if (options.clashFallback !== undefined && options.clashFallback !== 'serial' && options.clashFallback !== 'parallel') throw new TypeError(`World.create: clashFallback must be 'serial' or 'parallel', not ${String(options.clashFallback)}`);
     if (options.ccdTurnCompounds !== undefined && typeof options.ccdTurnCompounds !== 'boolean') throw new TypeError(`World.create: ccdTurnCompounds must be true or false, not ${String(options.ccdTurnCompounds)}`);
+    if (options.ccdRotation !== undefined && typeof options.ccdRotation !== 'boolean') throw new TypeError(`World.create: ccdRotation must be true or false, not ${String(options.ccdRotation)}`);
     if (options.ccdDynamic !== undefined && typeof options.ccdDynamic !== 'boolean') throw new TypeError(`World.create: ccdDynamic must be true or false, not ${String(options.ccdDynamic)}`);
     if (options.ccdCapsuleTouchingFirst !== undefined && typeof options.ccdCapsuleTouchingFirst !== 'boolean') throw new TypeError(`World.create: ccdCapsuleTouchingFirst must be true or false, not ${String(options.ccdCapsuleTouchingFirst)}`);
     if (options.ccdInertOpenRows !== undefined && typeof options.ccdInertOpenRows !== 'boolean') throw new TypeError(`World.create: ccdInertOpenRows must be true or false, not ${String(options.ccdInertOpenRows)}`);
