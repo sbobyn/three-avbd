@@ -36,6 +36,7 @@ import { type SolveStability, stabilityParticlesWGSL, stabilityWGSL } from './wg
 import { type checkDeepContacts, deepContactsWGSL } from './wgsl-deep-contacts.ts';
 import { clashParallelWGSL } from './wgsl-clash-parallel.ts';
 import { ccdInertOpenRowsWGSL } from './wgsl-ccd-inert.ts';
+import { rotationSolveWGSL } from './wgsl-ccd-rotation.ts';
 import { impactDualWGSL } from './wgsl-ccd-convex.ts';
 import { servoSolveWGSL } from './wgsl-hinge-servo.ts';
 import { pullSolveWGSL } from './wgsl-joint-pull.ts';
@@ -194,6 +195,7 @@ export interface SolveStageOptions {
   pull?: boolean;
   servo?: boolean;
   ccdInertOpenRows?: boolean;
+  ccdRotation?: boolean;
   /** Whether `code` holds the slider rows (./wgsl-slider.ts, STE-3339), as `hinge`. Default false. */
   slider?: boolean;
   /** `code` is the sensor proof's: primalParticles skips the contacts it marks as well. */
@@ -358,6 +360,7 @@ export class SolveStage3D {
   pull: boolean;
   servo: boolean;
   private readonly ccdInertOpenRows: boolean;
+  private readonly ccdRotation: boolean;
   private readonly particles: boolean;
   /** The solve kernels are a caller's module (SolveStageOptions.custom). */
   readonly custom: boolean;
@@ -402,6 +405,7 @@ export class SolveStage3D {
     this.pull = options.pull ?? false;
     this.servo = options.servo ?? false;
     this.ccdInertOpenRows = options.ccdInertOpenRows ?? false;
+    this.ccdRotation = options.ccdRotation ?? false;
     this.slider = options.slider ?? false;
     this.particles = options.particles ?? false;
     this.custom = options.custom;
@@ -586,7 +590,8 @@ export class SolveStage3D {
     const servoed = this.servo && this.hinge ? servoSolveWGSL(pulled) : pulled;
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
     const rigid = ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashParallel), this.ccdInertOpenRows);
-    const code = this.slider ? sliderSolveWGSL(rigid) : rigid;
+    const slid = this.slider ? sliderSolveWGSL(rigid) : rigid;
+    const code = this.ccdRotation ? rotationSolveWGSL(slid) : slid;
     const module = d.createShaderModule({ code: unitsWGSL(code, this.units) });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });

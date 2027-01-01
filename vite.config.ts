@@ -43,6 +43,7 @@ export default defineConfig({
         exampleCar: 'examples/car.html',
         exampleAnySize: 'examples/any-size.html',
         exampleConvexCcd: 'examples/convex-ccd.html',
+        exampleRotationalCcd: 'examples/rotational-ccd.html',
         exampleSweets: 'examples/sweets.html',
         exampleBasic: 'examples/basic.html',
         interlockingRapier: 'examples/interlocking-rapier.html',

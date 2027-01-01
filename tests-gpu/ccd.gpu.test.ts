@@ -33,7 +33,8 @@
 //   main (1300009, M4 Max) they do not: the box at 50 m/s, 30°, tilt 0.7 crosses, and the pour loses 28, 22 and 31
 //   (docs/FINDINGS.md 2026-12-04 "Exact spin in contact scenes").
 //
-// Not covered (and not asserted): spinning bodies (rotation is not swept; the turn check covers boxes and hulls only), two dynamic bodies, hull against hull, static
+// See ccd-rotation.gpu.test.ts for spinning bodies and ccd-convex.gpu.test.ts for hulls.
+// Not covered here: two dynamic bodies, hull against hull, static
 // meshes and heightfields. A World without `ccd` compiles nothing of it (the module pins elsewhere stay as they were).
 
 import assert from 'node:assert/strict';
@@ -75,8 +76,8 @@ function lowest(kind: Kind, b: Body, axis: 0 | 1): number {
 }
 
 /** The floor (top at y = 0) and a wall 2 cm thick across x = 0, 4 m × 4 m, standing on it. */
-async function wallWorld(device: GPUDevice, ccd: boolean, maxBodies = 8, exactSpin = false): Promise<World> {
-  const world = await World.create({ device, maxBodies, ...(ccd ? { ccd: { minSpeed: 2 } } : {}), ...(exactSpin ? { exactSpin: true } : {}) });
+async function wallWorld(device: GPUDevice, ccd: boolean, maxBodies = 8, exactSpin = false, ccdRotation = false): Promise<World> {
+  const world = await World.create({ device, maxBodies, ccdRotation, ...(ccd ? { ccd: { minSpeed: 2 } } : {}), ...(exactSpin ? { exactSpin: true } : {}) });
   world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
   world.addBox({ size: [2 * TH, 4, 4], position: [0, 2, 0], fixed: true });
   return world;
@@ -220,12 +221,13 @@ gpuTest('ccd: bullets at 50-200 m/s stop at a 2 cm wall without passing, stoppin
   console.log(`ccd bullets: ${rows.join('; ')}; creeping down the wall at 2 s: ${creeping.join(', ') || 'none'}`);
 });
 
-async function tiltedBullets(device: GPUDevice, exactSpin: boolean): Promise<void> {
-  for (const kind of ['sphere', 'box', 'capsule'] as Kind[]) {
+async function tiltedBullets(device: GPUDevice, exactSpin: boolean, ccdRotation = false): Promise<void> {
+  const kinds: Kind[] = ccdRotation ? ['box'] : ['sphere', 'box', 'capsule'];
+  for (const kind of kinds) {
     for (const speed of [50, 200]) {
       for (const angle of [30, 60]) {
         for (const tilt of [0.7, 1.3]) {
-          const world = await wallWorld(device, true, 8, exactSpin);
+          const world = await wallWorld(device, true, 8, exactSpin, ccdRotation);
           try {
             const a = (angle * Math.PI) / 180;
             const b = addShot(world, kind, [1 + 0.37 * speed / 60 * Math.cos(a), 2, -0.9], [-speed * Math.cos(a), 0, speed * Math.sin(a)], axisAngle([0.6, 0.48, 0.64], tilt));
@@ -248,6 +250,11 @@ async function tiltedBullets(device: GPUDevice, exactSpin: boolean): Promise<voi
 gpuTest('ccd: tilted bullets at 30° and 60° do not cross the wall', (device) => tiltedBullets(device, false));
 
 gpuTest('ccd: tilted bullets at 30° and 60° do not cross the wall with exactSpin (STE-3746, the turn check)', (device) => tiltedBullets(device, true));
+
+gpuTest('rotational CCD retains the wall corner check after a tilted box starts spinning on impact', async device => {
+  await tiltedBullets(device, false, true);
+  await tiltedBullets(device, true, true);
+});
 
 gpuTest('ccd: bullets past the wall\'s edge are not deflected by it', async (device) => {
   let worst = 0, slowest = Infinity;
@@ -301,10 +308,10 @@ gpuTest('ccd: small fixed plates in the grid stop a sphere at 10-50 m/s (the swe
  * held: a held step keeps the contact records that fitted, which depend on thread timing, so default storage
  * re-rolls the run every time (docs/FINDINGS.md 2026-12-04 "Two chaotic tests made deterministic").
  */
-async function pourRun(device: GPUDevice, k: number, exactSpin = false): Promise<{ lost: number; overflowSteps: number | null }> {
+async function pourRun(device: GPUDevice, k: number, exactSpin = false, ccdRotation = false): Promise<{ lost: number; overflowSteps: number | null }> {
   const N = 4096, half = 4;
   const storage = { growth: 'adaptive' as const, perBody: { pairs: 6, manifolds: 4, contacts: 12 } };
-  const world = await World.create({ device, maxBodies: N + 8, ccd: { minSpeed: 2 }, storage, ...(k ? { gravity: perturbedGravity(k) } : {}), ...(exactSpin ? { exactSpin: true } : {}) });
+  const world = await World.create({ device, maxBodies: N + 8, ccd: { minSpeed: 2 }, ccdRotation, storage, ...(k ? { gravity: perturbedGravity(k) } : {}), ...(exactSpin ? { exactSpin: true } : {}) });
   try {
     for (const a of [0, 1, 2]) for (const s of [-1, 1]) {
       const size: Vec3 = [2 * half + 2, 2 * half + 2, 2 * half + 2];
@@ -354,13 +361,18 @@ gpuTest('ccd: at dt 1/60 the pour of 4,096 boxes into a closed room, three runs:
   assert.ok(Math.max(...lost) <= 10, `a run lost ${Math.max(...lost)}`);
 });
 
-gpuTest('ccd: the pour with exactSpin, three runs: at most 5 lost a run on average, 10 in any (STE-3746, the turn check)', async (device) => {
+async function exactSpinPour(device: GPUDevice, ccdRotation: boolean) {
   const runs = [];
-  for (const k of [0, 1, 2]) runs.push(await pourRun(device, k, true));
+  for (const k of [0, 1, 2]) runs.push(await pourRun(device, k, true, ccdRotation));
   const lost = runs.map((r) => r.lost);
   const mean = lost.reduce((a, b) => a + b, 0) / runs.length;
-  console.log(`ccd pour at dt 1/60 with exactSpin, k = 0-2: ${lost.join(' ')} of 4096 lost (mean ${mean.toFixed(2)})`);
+  console.log(`ccd pour at dt 1/60 with exactSpin${ccdRotation ? ' and ccdRotation' : ''}, k = 0-2: ${lost.join(' ')} of 4096 lost (mean ${mean.toFixed(2)})`);
   for (const [k, r] of runs.entries()) assert.equal(r.overflowSteps, 0, `run ${k}: a step overflowed storage`);
   assert.ok(mean <= 5, `mean ${mean} lost`);
   assert.ok(Math.max(...lost) <= 10, `a run lost ${Math.max(...lost)}`);
-});
+}
+
+gpuTest('ccd: the pour with exactSpin, three runs: at most 5 lost a run on average, 10 in any (STE-3746, the turn check)',
+  device => exactSpinPour(device, false));
+gpuTest('rotational CCD holds the same 4,096-box pour bounds with exactSpin',
+  device => exactSpinPour(device, true));

@@ -151,6 +151,12 @@ export const ENTRIES: Entry[] = [
     limits: 'The replay interpolates three 1/60 s steps. Requires native hull support.',
   },
   {
+    id: 'rotational-ccd', libraryExample: true, title: 'The missed turn', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A blade turns 92° in one step. Scrub through the impact with linear and rotational collision detection, then try the two-part rotor. The gray blocks sit just beyond the tips.',
+    href: './rotational-ccd.html', source: 'examples/rotational-ccd.ts', thumbKind: 'capture',
+    limits: 'The replay interpolates two 1/60 s steps. The motor drives the blade for the first step. Requires native hull support.',
+  },
+  {
     id: 'sweets', libraryExample: true, title: 'A jar of sweets', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'A glass jar of 255 jelly beans and cut-sugar gems, tipped out onto a tray at true size and speed. The beans are capsules, the gems and the glass are convex hulls. Slide to tip the jar, click a sweet to flick it.',
     href: './sweets.html', source: 'examples/sweets.ts', thumbKind: 'capture',
