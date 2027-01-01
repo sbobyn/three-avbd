@@ -71,6 +71,14 @@ In headless Chrome on the M4 Max (hardware Metal), the two rotation test files a
 test bodies and Node checked the assertion arguments returned by the page. All 16 cases
 and 2,520 assertions passed, including the mixed tread and particle case.
 
+On Windows 11, Chrome 159.0.8154.113 selected the hardware RTX 5080 Laptop with
+driver 617.42. The same 16 cases and 2,520 assertions passed at `fc0111c7`. The 1,080
+round pairs gave the same 673 hits and 407 misses, with maximum time error below
+0.000978 of a step and a maximum gap of 0.0141 mm or less. No validation error, device
+loss or event 153 occurred. After the final queue drain Chrome logged
+`GPU state invalid after WaitForGetOffsetInRange` and exited normally. This checks
+the Windows browser path independently of the incomplete Node Vulkan run.
+
 <a id="angular-ccd"></a>
 ## 2027-01-01 — Detecting a collision within a turn (STE-3746)
 
