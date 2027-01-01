@@ -174,8 +174,7 @@ fn turnAt(base: ${shape}, centre: vec3f, q: vec4f, p: vec3f) -> ${shape} {
   return moved;
 }
 
-fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: bool, sat: ptr<function, Sat>) -> Found {
-  var none: Found;
+fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: bool, sat: ptr<function, Sat>, found: ptr<function, Found>) {
   let wa = turnVector(a);
   let wb = turnVector(b);
   let ca = bodies[a].pos.xyz;
@@ -199,46 +198,48 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: b
     let A = turnAt(A0, ca, qa, offset);
     let B = turnAt(B0, cb, qb, vec3f(0.0));
     var h: Sat;
-    var found: Found;
-    if (roundA || roundB) {
-      let kind = select(AXIS_FACE_A, AXIS_FACE_B, speedB > speedA);
-      if (roundA && roundB) { h = turnLines(turnLine(A), turnLine(B), kind, &found); }
-      else if (roundA) { h = turnLinePoly(turnLine(A), B, false, kind, &found); }
-      else { h = turnLinePoly(turnLine(B), A, true, kind, &found); }
+    let epsilon = PLANE_EPSILON * select(0.5, 0.1, roundA || roundB);
+    let kind = select(AXIS_FACE_A, AXIS_FACE_B, speedB > speedA);
+    // Bound speculative coverage by the relative turn across a diameter,
+    // capped at 35% of the smaller reach, as for a blade on a flat post.
+    let reach = min(bodies[a].moment.w, bodies[b].moment.w);
+    let width = reach * min(0.35, 2.0 * relativeSpin * (1.0 - t));
+    (*found).count = 0u;
+    if (roundA && roundB) {
+      h = turnLines(turnLine(A), turnLine(B), kind, found);
+    } else if (roundA || roundB) {
+      // Put the spine first. The compound loop can inline this entire
+      // search, so keep one face/edge walk for both body orders.
+      var spine = turnLine(A);
+      var solid = B;
+      if (roundB) { spine = turnLine(B); solid = A; }
+      h = turnLinePoly(spine, solid, roundB, kind, found);
+      // Only a prescribed obstacle holds the far edge in place.
+      if (h.sep <= epsilon && kind == select(AXIS_FACE_A, AXIS_FACE_B, roundB)
+          && bodies[select(b, a, roundB)].size.w == 0.0) {
+        turnSidePatch(spine, solid, select(h.n, -h.n, roundB), roundB, width, found);
+      }
     } else {
       h = turnSeparation(A, B, preferB);
     }
-    if (h.sep <= PLANE_EPSILON * select(0.5, 0.1, roundA || roundB)) {
-      if ((speedA + speedB == 0.0) || (h.kind == AXIS_FACE_A && roundA && turnTip(turnLine(A), h.n))
-        || (h.kind == AXIS_FACE_B && roundB && turnTip(turnLine(B), h.n))) {
-        h.kind = ${POINT}u;
-      }
-      // During the remaining turn the opposite corner of the incident
-      // face may take the load. Clip a speculative strip on the same
-      // finite face, then restore the real separation of every anchor.
-      // Bound the strip by the relative turn across a diameter. Cap it
-      // at 35% of the smaller radius to keep distant vertices out of
-      // the patch when the remaining angle is large.
-      let reach = min(bodies[a].moment.w, bodies[b].moment.w);
-      let width = reach * min(0.35, 2.0 * relativeSpin * (1.0 - t));
+    if (h.sep <= epsilon) {
       var strip = 0.0;
-      // A free load responds to a capsule's patch at entry. Only a
-      // prescribed obstacle holds the far edge in place.
       if (!roundA && !roundB) {
+        // Clip the opposite corner onto the incident face, then restore
+        // the real separation of every anchor.
         var incident = B;
         strip = select(0.0, width, h.kind != AXIS_EDGE);
         incident.c -= h.n * strip;
-        found = turnPatch(A, incident, h);
-      } else if (!roundB && h.kind == AXIS_FACE_A && bodies[b].size.w == 0.0) {
-        turnSidePatch(turnLine(A), B, h.n, false, width, &found);
-      } else if (!roundA && h.kind == AXIS_FACE_B && bodies[a].size.w == 0.0) {
-        turnSidePatch(turnLine(B), A, -h.n, true, width, &found);
+        *found = turnPatch(A, incident, h);
+      } else if ((speedA + speedB == 0.0) || (h.kind == AXIS_FACE_A && roundA && turnTip(turnLine(A), h.n))
+          || (h.kind == AXIS_FACE_B && roundB && turnTip(turnLine(B), h.n))) {
+        h.kind = ${POINT}u;
       }
       // Keep the offsets relative to the parent. Adding then subtracting
       // a distant world origin would round away the closest point.
-      for (var k = 0u; k < found.count; k++) {
-        found.xA[k] = qrotate(qconj(qa), found.xA[k] - offset);
-        found.xB[k] = qrotate(qconj(qb), found.xB[k] + h.n * strip);
+      for (var k = 0u; k < (*found).count; k++) {
+        (*found).xA[k] = qrotate(qconj(qa), (*found).xA[k] - offset);
+        (*found).xB[k] = qrotate(qconj(qb), (*found).xB[k] + h.n * strip);
       }
       *sat = h;
       // Aim the impulse midway through the remaining arc when the
@@ -250,7 +251,7 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: b
         (*sat).n = qrotate(turnQuat(wb, (1.0 - t) * 0.5), h.n);
       }
       turnBits = ${TURN_TAG}u | (h.kind << 16u) | (u32(round(t * ${TICKS}.0)) << 3u);
-      return found;
+      return;
     }
     let da = cross(h.n, wa);
     let db = cross(h.n, wb);
@@ -265,7 +266,7 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: b
     let carried = translation + min(length(da) * lever + relativeSpin * bodies[b].moment.w,
       length(db) * lever + relativeSpin * bodies[a].moment.w);
     let closing = min(dot(h.n, travel) + spinA + spinB, carried);
-    if (closing * left < h.sep) { turnBits = TURN_MISS; return none; }
+    if (closing * left < h.sep) { turnBits = TURN_MISS; return; }
     var step = h.sep / closing;
     if (step < 0.25 * left && translation > 0.0) {
       // For n carried by A, d/dt [n·offset] = n·travel - (n × wa)·offset.
@@ -306,7 +307,6 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: b
     last = t;
     t = min(1.0, t + step);
   }
-  return none;
 }
 `;
 }
@@ -339,7 +339,7 @@ export function rotationContactsWGSL(code: string, dynamic: boolean): string {
   let s = replace(code, '  copyContacts(prev);', `  if (turnFast(a, b)) { return false; }
   copyContacts(prev);`);
   s = replace(s, '  let ccdA = ccdPad(a, b);', `  if (turnFast(a, b)${treads ? ' && !hasTread(polyOf(a)) && !hasTread(polyOf(b))' : ''}) {
-    found = turnSweep(a, b, ${shape}, ccdRound(a), ccdRound(b), &sat);
+    turnSweep(a, b, ${shape}, ccdRound(a), ccdRound(b), &sat, &found);
     if (turnBits == TURN_MISS) { return; }
   }
   var ccd = 0.0;
@@ -373,7 +373,7 @@ export function rotationCompoundWGSL(code: string, dynamic: boolean): string {
       var found: Found;
       turnBits = 0u;${hulls ? '\n      polyTravel = vec3f(0.0); polySwept = false;' : ''}
       if (turning${treads ? ' && !hasTread(polyOfPiece(A)) && !hasTread(polyOfPiece(B))' : ''}) {
-        found = turnSweep(a, b, ${shape}, ccdRoundPiece(A), ccdRoundPiece(B), &sat);
+        turnSweep(a, b, ${shape}, ccdRoundPiece(A), ccdRoundPiece(B), &sat, &found);
         if (turnBits == TURN_MISS) { continue; }
       }
       if (turnBits == 0u) {`);

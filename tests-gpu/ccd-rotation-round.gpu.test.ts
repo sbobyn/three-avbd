@@ -12,7 +12,7 @@ const options = { ccd: { minSpeed: 1 }, ccdRotation: true, contactMargin: 0.001 
 gpuTest('rotational CCD distinguishes near misses, grazes and post impacts with round rotors', async device => {
   const world = await World.create({ device, ...options, maxBodies: 80, gravity: [0, -9.81, 0], iterations: 12 });
   try {
-    const rows = [];
+    const rows: { a: Body; b: Body; body: Body; shape: string; z: number; r: number; tangent: number; reverse: boolean }[] = [];
     for (const shape of ['capsule', 'capsule pair', 'sphere pair']) for (const reverse of [false, true]) {
       const spheres = shape === 'sphere pair';
       const tangent = (spheres ? 0.9 : 1) + 0.04;
@@ -78,7 +78,7 @@ for (const hulls of [false, true]) {
     const world = await World.create({ device, ...options, maxBodies: 80, iterations: 16, gravity: [0, 0, 0], requireHulls: hulls });
     try {
       const hull = convexHull([-0.07, 0.07].flatMap(x => [-0.08, 0.08].flatMap(y => [x, y, -0.08, x, y, 0.08])))!;
-      const rows = [];
+      const rows: { a: Body; b: Body; body: Body; kind: string; orbit: boolean; y: number; w: number; reverse: boolean }[] = [];
       for (const orbit of [false, true]) for (const reverse of [false, true]) {
         for (const kind of ['box', 'sphere', 'spinning sphere', 'capsule', ...(hulls ? ['hull'] : [])]) {
           const z = 3 * rows.length;
