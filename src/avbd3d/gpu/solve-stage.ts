@@ -36,6 +36,7 @@ import { type SolveStability, stabilityParticlesWGSL, stabilityWGSL } from './wg
 import { type checkDeepContacts, deepContactsWGSL } from './wgsl-deep-contacts.ts';
 import { clashParallelWGSL } from './wgsl-clash-parallel.ts';
 import { ccdInertOpenRowsWGSL } from './wgsl-ccd-inert.ts';
+import { impactDualWGSL } from './wgsl-ccd-convex.ts';
 import { servoSolveWGSL } from './wgsl-hinge-servo.ts';
 import { pullSolveWGSL } from './wgsl-joint-pull.ts';
 import { stepStartArmsWGSL } from './wgsl-step-start-arms.ts';
@@ -322,6 +323,7 @@ export class SolveStage3D {
   readonly primalPasses: PrimalPass[] = [];
   private primalSparse: GPUComputePipeline | null = null;
   private dual!: GPUComputePipeline;
+  private impactDual: GPUComputePipeline | null = null;
   restitution?: RestitutionStage;
   private updateVelocities!: GPUComputePipeline;
   /** The module text `dual` came from (null: a custom solve module); the split duals are made from it. */
@@ -697,6 +699,23 @@ export class SolveStage3D {
     this.dualCode = pipes.code ?? null;
     this.dualDirect = pipes.dualDirect ?? null;
     this.primalSparse = pipes.primalSparse;
+  }
+
+  /** Specialize just the dual for hull sweeps or moving pairs.
+   * A subsequent solve change (e.g. adding a hinge) replaces dual and dualCode
+   * together. Split iterations derive both their variants from the new text. */
+  useImpactPatches(): void {
+    if (this.dual === this.impactDual || this.dualCode === null) return;
+    const code = impactDualWGSL(this.dualCode);
+    const d = this.device;
+    const module = d.createShaderModule({ code: unitsWGSL(code + (this.directDual ? DIRECT_DUAL_WGSL : ''), this.units) });
+    const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
+    const make = (entryPoint: string) => d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });
+    const dual = make('dual');
+    const direct = this.directDual ? make('dualDirect') : null;
+    this.dualCode = code;
+    this.dual = this.impactDual = dual;
+    this.dualDirect = direct;
   }
 
   /** The split-iteration duals for the current solve module, made once per module text (STE-3653). */

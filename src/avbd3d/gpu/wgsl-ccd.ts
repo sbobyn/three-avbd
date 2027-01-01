@@ -47,9 +47,9 @@
 // follows the sweep only), a body sweeps when its speed and its farthest point's turn, |v| + |ω|·r, pass the
 // threshold, as its pad holds both: a thin part turned into a surface at less than the speed is padded too.
 //
-// Not covered: two dynamic bodies (unless GpuSolverOptions.ccdDynamic, STE-3760: ./wgsl-ccd-dynamic.ts rewrites these
-// variants), ordinary hull against hull, and the turn of spheres, capsules, sails and compounds (the sweep is the centre's; the
-// turn check is for boxes and hulls).
+// The collision stage composes the pads here with ./wgsl-ccd-dynamic.ts (incoming cells and long probes)
+// and ./wgsl-ccd-convex.ts (linear SAT sweep, impact patches and compound pairs). The optional ccdDynamic
+// extends rigid CCD to two moving bodies. None of these sweeps solves time of impact under full rotation.
 
 import { BODY_LIFECYCLE_WGSL, C_STAGED, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
 import { GEOMETRY_KIND } from './geometry-buffer.ts';
@@ -72,7 +72,8 @@ export const CCD_FIXED_REACH_MASK = 0xf << CCD_FIXED_REACH_SHIFT;
  * out: the rebound). Free under CCD: only SDF vertex ids use it, and CCD refuses SDF backends. Key matching ignores it.
  * A marked SPHERE_FEATURE also carries the rolling bit so evalContact still takes step-start
  * arms. Strip that companion bit only when matching this exact native sphere feature.
- * Mesh sphere keys already carry their own rolling bit.
+ * Mesh sphere keys already carry their own rolling bit. Swept rigid patches (STE-4492) set both bits
+ * even when open, to keep the same linearization arms and avoid warming from the speculative impulse.
  */
 export const CCD_IMPACT_BIT = 2 ** 30;
 const IMPACT = `0x${CCD_IMPACT_BIT.toString(16)}u`;

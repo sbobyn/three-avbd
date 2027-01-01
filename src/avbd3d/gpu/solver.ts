@@ -75,6 +75,7 @@ import { sharedFrictionPenaltyWGSL } from './wgsl-shared-friction.ts';
 import { stickByForceSolveWGSL, stickSlipLimitWGSL } from './wgsl-stick-by-force.ts';
 import { gyroscopicMidpointWGSL } from './wgsl-gyroscopic-midpoint.ts';
 import { CCD_IMPACT_BIT } from './wgsl-ccd.ts';
+import { DYNAMIC_CCD_WORDS } from './wgsl-ccd-dynamic.ts';
 import { type PositionPrecision, positionPrecisionWGSL } from './wgsl-position-precision.ts';
 import { checkStability, type SolveStability, stabilityWGSL } from './wgsl-stability.ts';
 import { checkParticleMarginFraction, checkParticlePairMarginFraction } from './wgsl-particle-margin.ts';
@@ -181,8 +182,8 @@ export interface GpuCounters3D extends GpuCounters {
    */
   geometryTruncated?: number;
   /**
-   * With the CCD variants compiled (GpuParams3D.ccdMinSpeed; STE-3343 WC-12): 1 when a sweeping body's sweep crossed
-   * more grid cells than the broadphase walks (wgsl-ccd.ts CCD_MAX_REACH) in the last detecting step, else 0.
+   * With CCD compiled, 1 if the regular grid walk was capped in the last detecting step, else 0.
+   * Longer rigid translations can still be handled directly (wgsl-ccd-dynamic.ts).
    */
   ccdReachCapped?: number;
   /**
@@ -224,7 +225,7 @@ export interface GpuContact {
   b: number;
   feature: number;
   stick: boolean;
-  /** Rolling SDF or cylinder tread contact (lever arms at the step-start rotation). */
+  /** Step-start lever-arm flag, also used for rolling surfaces and rigid CCD impact patches. */
   rolling?: boolean;
   rA: number[];
   rB: number[];
@@ -668,13 +669,11 @@ export interface GpuParams3D extends SolverParams {
    */
   particleContactDistance: number;
   /**
-   * Continuous collision, first slice (m/s; 2026-12-04, STE-3343 WC-12, docs/WORLD_COLLIDERS_DESIGN.md §5): a
-   * dynamic box, sail, sphere, capsule or hull whose velocity is above this speed gets speculative contacts with
-   * fixed bodies within its sweep (v·dt + g·dt²) of it at the start of a step, pushing only once the gap would
-   * close (./wgsl-ccd.ts). Default 0: off, and nothing is compiled for it. Above 0 (finite; built-in contact
-   * shaders, no SDF backend, `alpha` at most 0.999) the broadphase and contacts modules become their CCD
-   * variants for the solver's life. Not covered: two dynamic bodies, hull against hull, rotation, meshes and
-   * heightfields.
+   * Rigid CCD speed threshold (m/s). Zero disables it. Above zero the built-in collision path sweeps
+   * against fixed and kinematic colliders, including terrain and compounds. Hull pairs and hulls against
+   * boxes use linear motion at step-start orientations (./wgsl-ccd-convex.ts). See also `ccdDynamic`.
+   * Requires finite speed, built-in contacts, no SDF backend and alpha at most 0.999. Once compiled,
+   * the CCD variants remain available for the lifetime of the solver.
    */
   ccdMinSpeed: number;
   /**
@@ -977,12 +976,9 @@ export interface GpuSolverOptions {
    */
   ccdTurnCompounds?: boolean;
   /**
-   * Opt-in, default false (STE-3760, ./wgsl-ccd-dynamic.ts, docs/API.md "CCD between dynamic bodies"): with CCD on,
-   * a pair of DYNAMIC bodies of a built-in shape (box, sail, sphere, capsule, hull; not particles, not compounds)
-   * closing faster than GpuParams3D.ccdMinSpeed also gets a speculative contact, padded by their relative sweep, so
-   * the pair stops at the contact margin and not up to closing speed × dt inside each other. No effect while CCD is
-   * off. False or absent: the CCD variants compile the text they did, and the solver computes exactly what it did.
-   * Fixed at construction. Needs the built-in contact shaders. Measured on an M4 Max only.
+   * With CCD enabled, use relative motion for two dynamic rigid bodies, including compounds and hulls
+   * (STE-3760, STE-4492). Requires built-in contacts. The built-in dual shares the mass-scaled penalty
+   * across the impact patch. Fixed at construction, default false. See docs/API.md, “CCD between dynamic bodies”.
    */
   ccdDynamic?: boolean;
   /**
@@ -2197,7 +2193,8 @@ export class GpuSolver3D {
     this.sensorFlags = new Uint8Array(this.sensorProof ? this.bodyCapacity : 0);
     if (this.bodyCapacity < this.bodyCount) throw new Error('body buffer too small');
     // The body buffer and the buffers that never grow (a throw there releases what it made)
-    this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer, this.particleCapacity, this.particleCcd ? PCCD_COUNTER_WORDS : COUNTER_WORDS);
+    const counterWords = this.ccdDynamic ? DYNAMIC_CCD_WORDS : this.particleCcd ? PCCD_COUNTER_WORDS : COUNTER_WORDS;
+    this.storage = new SolverStorage3D(device, plan, this.bodyCapacity, options.bodyBuffer, this.particleCapacity, counterWords);
     if (this.bending) this.storage.jointArity = 4;
     this.bodyBuffer = this.storage.bodyBuffer;
     // From here on a throw releases what this solver made (never a caller's body buffer or device)
@@ -4852,6 +4849,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // c0 = (gap + margin) / (1 − α) for an open contact (wgsl-ccd.ts)
     if (!(this.params.alpha <= 0.999)) throw new RangeError(`ccdMinSpeed needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     this.collision.useCcd();
+    if (this.collision.impactPatches) this.solve.useImpactPatches();
     if (!this.ccdTurn) {
       this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls, this.ccdTurnCompounds, this.units);
       this.ccdTurn.bind();

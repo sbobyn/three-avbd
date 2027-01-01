@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Through the gate · three-avbd</title>
+    <style>
+      body { margin: 0; background: #171b1c; color: #fff9ed; font: 15px system-ui, sans-serif; }
+      canvas { display: block; width: 100vw; height: 100dvh; }
+      header, footer { position: fixed; left: 0; right: 0; padding: 1.2em 2em; display: flex; align-items: center; gap: 1.4em; }
+      header { top: 0; background: linear-gradient(#111c, transparent); }
+      footer { bottom: 0; background: linear-gradient(transparent, #111d); }
+      a, button { font: inherit; color: inherit; }
+      button { background: #171b1cee; padding: .55em .95em; border: 1px solid #fff5; border-radius: 2em; cursor: pointer; }
+      #title { flex: 1; font-weight: 600; }
+      #key { display: none; }
+      #time { flex: 1; accent-color: #ffab48; min-width: 4em; }
+      output { min-width: 5em; font-variant-numeric: tabular-nums; }
+      #error { position: fixed; inset: 40% 6% auto; text-align: center; }
+      @media (max-width: 680px) {
+        header, footer { gap: .65em; padding: 1em; font-size: 13px; }
+        header { flex-wrap: wrap; justify-content: space-between; }
+        #title { order: 1; flex-basis: 100%; }
+        footer span { display: none; }
+      }
+      @media (max-aspect-ratio: 4/5) {
+        header { flex-wrap: wrap; background: linear-gradient(#101415fc, #161b20c9 69%, transparent); }
+        #key { order: 2; display: flex; flex-basis: 100%; justify-content: space-around; font-size: 12px; font-weight: 700; letter-spacing: .08em; }
+        #key span:last-child { color: #98f3cc; }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view" aria-label="Two tracks at 60 physics steps per second. The top or left uses discrete contacts. The bottom or right uses continuous collision detection."></canvas>
+    <header>
+      <a href="./index.html">Demo gallery</a>
+      <div id="title"></div>
+      <button id="switch">Moving pair</button>
+      <div id="key"><span>CCD OFF</span><span>CCD ON</span></div>
+    </header>
+    <footer>
+      <button id="play">Pause</button>
+      <input aria-label="Simulation time" id="time" type="range" min="0" max="50" step=".01" value="0">
+      <output id="ms" for="time"></output>
+      <span>60 Hz · slow replay</span>
+      <button id="audio" aria-pressed="false">Sound off</button>
+    </footer>
+    <div id="error" role="status">Running both tracks on WebGPU…</div>
+    <script type="module" src="./convex-ccd.ts"></script>
+  </body>
+</html>

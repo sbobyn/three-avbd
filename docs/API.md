@@ -412,7 +412,13 @@ flowchart TD
   source `main` at `5160081` plus the `ste-3760-ccd-dynamic` branch) an opt-in `ccdDynamic` passes those two results
   through `ccdDynamicBroadphaseWGSL` and `ccdDynamicContactsWGSL`
   ([`wgsl-ccd-dynamic.ts`](../src/avbd3d/gpu/wgsl-ccd-dynamic.ts)), which pad a pair of dynamic bodies too; without
-  it both are the CCD text unchanged.
+  it both are the CCD text unchanged at that stage.
+  **Convex sweeps** (STE-4492, 2026-12-31, `7f8182b4`). Once CCD is active,
+  [`relativeReachWGSL`](../src/avbd3d/gpu/wgsl-ccd-dynamic.ts) runs after the particle broadphase
+  rewrites. [`convexContactsWGSL`, `convexCompoundWGSL` and `convexEmitWGSL`](../src/avbd3d/gpu/wgsl-ccd-convex.ts)
+  extend the native and staged paths. For hulls or `ccdDynamic`, `SolveStage3D.useImpactPatches`
+  specializes the built-in dual with `impactDualWGSL`, including direct and split iterations.
+  The dispatch order stays the same.
   Since WC-13 slice 2 (2026-12-04, source branch `ste-3343-wc13-ccd-geometry` from `main` at `578b71c`, merged with
   `e377947`) `useCcd` also remakes `geometryContacts` and `emitStaged`, when the World has them, through
   `ccdGeometryWGSL` and `ccdEmitStagedWGSL`: meshes, heightfields and compounds get the same speculative contacts,
@@ -975,7 +981,12 @@ flowchart TD
     G3 -->|"particleContactDistance > 0"| Cs[broadphase and contacts:<br/>speculative particle variants;<br/>distance in Params.up.w]
     Cs --> Sv3
     G3 -->|"ccdMinSpeed > 0"| Cd[broadphase, contacts, geometryContacts<br/>and emitStaged: CCD rewrites, wgsl-ccd.ts;<br/>threshold in Params.fineGrid.w;<br/>with ccdDynamic (2026-12-06, STE-3760) the broadphase and contacts<br/>also pad dynamic pairs, wgsl-ccd-dynamic.ts]
-    Cd --> Sv3
+    Cd --> Cv["STE-4492 (2026-12-31, 7f8182b4)<br/>relativeReachWGSL and linear hull sweeps<br/>native contacts or compound staging"]
+    Cv --> Sv3
+    Cv -->|"ccdDynamic"| Cvd["incoming cells per grid level in counters[18]"]
+    Cvd --> Sv3
+    Cv -->|"hulls or ccdDynamic"| Cvi["impactDualWGSL shares the penalty<br/>across the retained contacts"]
+    Cvi --> Sv3
     G3 -->|"ccdMinSpeed > 0"| Ct[CcdTurnStage3D, ccd-turn.ts:<br/>ccdTurnCheck after the solve,<br/>makeCcdTurnWGSL in wgsl-ccd.ts]
     Sv3 -->|"after updateVelocities"| Ct
     G3 -->|"distance code from the reference"| M3[solve module:<br/>none, particles or rigid]
@@ -1555,6 +1566,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-particle-guess.ts` | Inertial initial guess for particles (STE-3657, 2026-12-11): the opt-in line after `warmStartBodies`' adaptive weight with World `particleGuess: 'inertial'` (`inertialParticleGuess`: a particle starts from the full prediction, w = 1; rigid bodies keep the adaptive guess), compiled into `warmStartBodies`' own module on the default's group; composes with the rest-start and moving-support rewrites; GPU only (the CPU reference keeps the adaptive guess); validated by `tests/particle-guess-variant.test.ts` and `tests-gpu/particle-guess.gpu.test.ts`, the hair scene in `scripts/strand-eval.ts` (RODS_DESIGN §8.13) |
 | `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
 | `src/avbd3d/gpu/wgsl-tread.ts` | Finite rolling treads (STE-4474, 2026-12-31, `f0ab72e9`). Native and compound convex pairs share `rollingPair`. The terrain path shares the edge and friction helpers. `wgsl-ccd.ts` adds the relative sweep against a fixed hull. |
+| `src/avbd3d/gpu/wgsl-ccd-convex.ts` | Linear hull sweeps for native and compound contacts, impact anchors and mass scaling (STE-4492, 2026-12-31, `7f8182b4`). The broadphase in `wgsl-ccd-dynamic.ts` supplies incoming pairs. Checked against independent projections in `tests-gpu/ccd-convex.gpu.test.ts`. |
 | `src/avbd3d/gpu/wgsl-capsule-hull.ts` | Capsule against convex hull (STE-4440, 2026-12-30): `capsuleHull` for the contacts modules with native hulls and capsules (`CAPSULE_AND_HULL_WGSL`, in place of `CAPSULE_WGSL`) and for the geometry module's compound variant (`COMPOUND_CAPSULE_HULL_WGSL`); its keys are in `compound-keys.ts` (`CAPSULE_HULL_EDGE`, `CAPSULE_HULL_POINT`). No CPU reference (it has no hull narrowphase); validated against exact geometry by `tests-gpu/capsule-hull.gpu.test.ts` |
 | `src/avbd3d/gpu/units.ts`, `src/avbd3d/gpu/wgsl-units.ts` | World units (STE-4434, 2026-12-30). `units.ts` checks and completes `WorldOptions.units` and scales a module's text to them; `wgsl-units.ts` is the table of every shader constant and line that holds a number with a unit, applied last, as a module is made, and only with `units`. The collision, solve, CCD turn, restitution, mesh contact, strand and push modules go through it |
 | `src/avbd3d/gpu/wgsl-rest-support.ts` | Rest start for held-up bodies only (STE-4395, 2026-12-29): the opt-in rewrite of `warmStartBodies`' slow test with `startAtRestHeldUp` (a slow body starts at rest only while its contacts' last forces hold half its weight; `'loose'`, 2026-12-30, asks only bodies held by contacts alone), compiled into `warmStartBodies`' own module on a group with contacts, adjacency and manifolds; composes with the rigid-only and moving-support rewrites; no CPU reference (it has no `startAtRest`); validated by `tests/rest-support-variant.test.ts` and `tests-gpu/rest-support.gpu.test.ts` |
@@ -1698,7 +1710,11 @@ preparation API also include the reference utilities they depend on.
   `GpuSolverOptions.particleCcd`, the stable `counters` row is two words longer (18, not `COUNTER_WORDS` 16):
   word 16 counts probes whose sweep was cut short, word 17 padded pairs dropped past the cap, both cumulative
   (`C_PCCD_REACH`, `C_PCCD_CAPPED` in `wgsl-particle-ccd.ts`). `BufferCapacities3D` gains an optional
-  `counterWords`, present only then; words 0-15 are unchanged, and without the option so is the row.
+  `counterWords`. Words 0–15 retain their meaning.
+  **Dynamic CCD reach** (STE-4492, 2026-12-31, `7f8182b4`, version 2). With `ccdDynamic` the row has
+  19 words. Slots 16 and 17 stay reserved for particle CCD. Word 18 is scratch space cleared by `beginFrame`.
+  It holds incoming travel in cells for each signed axis, two bits per direction and 12 bits per grid level.
+  With neither option the row stays at 16 words and `counterWords` is absent.
   **Particle contacts (2026-12-03, STE-3654, D1-5; version stays 2):** a manifold may name a
   particle slot, always as its higher slot (`ids.x`, since `particleBase` is above every rigid
   body), with a rigid body as `ids.y`, and one `SPHERE_FEATURE` contact point; never two
@@ -6395,6 +6411,32 @@ const world = await World.create({ renderer, maxBodies: 4096, ccd: { minSpeed: 2
 world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (the variants stay compiled)
 ```
 
+**Convex hulls and moving compounds** (STE-4492, 2026-12-31, `7f8182b4`).
+Use `ccd: true` for a hull hitting a fixed or kinematic collider. For two moving bodies use
+`World.create({ renderer, maxBodies: 4096, ccd: true, ccdDynamic: true })`. The [replay](../examples/convex-ccd.html)
+compares both settings with discrete collision detection at 60 Hz.
+
+- For hull against hull or box, each face and supporting edge pair clips the interval during which
+  the two shapes overlap. The last plane entered gives the first contact. If an edge ties a
+  face within clipping precision, the face wins. The solver maps the contact points back to
+  each body's starting surface. The open gap allows free travel before contact, including
+  along the tangents. Marked treads keep their analytic test first.
+- A tilted face can strike a fixed surface one edge at a time. If the entire incident face
+  fits and each corner reaches the support during the overlap interval, later corners get
+  their own landing points and gaps. A clipped face or a corner that misses the ledge
+  leaves only the first contacts.
+- The sweep holds orientations at the start of the step. It includes the instantaneous velocity
+  of an offset child's centre. A finite rotation can still carry a corner across a surface.
+  The separate turn check applies only against fixed supports.
+- Points kept across children share the normal penalty. The transient compound header uses bits
+  8–15 of word 3 for their count. Impact rows use step-start lever arms (`GpuContact.rolling` can
+  be true for a hull) and discard the impulse on the next warm start. On settling, the next
+  contact search rebuilds the patch even within the usual cache tolerance. The built-in dual
+  holds the mass-scaled normal penalty for moving pairs and lets it increase against fixed
+  supports. The tangential penalties cannot increase during the open part of the impact.
+- [Measured cases and tolerances](FINDINGS.md#convex-ccd) include edge strikes, fast misses,
+  thin plates, uneven masses, opposing compounds and a shared particle step.
+
 - **What it does.** Contacts are found where bodies are at the start of a step. Without the option, a body that moves
   further in one step than its own size plus a wall's thickness passes through the wall. At dt 1/60, every 5 cm
   bullet at 50 m/s passes a 2 cm wall, and capsules pass it from 5 m/s.
@@ -6417,7 +6459,6 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     tilt and the orbit of an offset wheel, excluding spin about the tread's own axle. These rows
     retain their open gap for the speculative solve. They do not compute an exact time of impact.
   - Not covered:
-    - ordinary hull against hull, including hull parts and the polygon fallback for cylinder caps;
     - two dynamic bodies, unless `ccdDynamic` is on (opt-in, 2026-12-06, STE-3760: "Two dynamic bodies" below);
     - particles (see [Speculative particle contacts](#speculative-particle-contacts-d2-5-2026-12-03-ste-3655));
     - rotation within the step beyond a pad of `|ω|·r·dt` (a flat or long body turning through a surface), except
@@ -6442,19 +6483,18 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     for hundreds of steps. With it a pair of dynamic bodies closing faster than the `ccd` speed gets `ccd`'s
     speculative contact, padded by their relative sweep (|Δv|·dt, their turn, and 2·|g|·dt²), and stops at the
     contact margin: 10.0–13.8 mm at 2–30 m/s for bricks of mass ratios 0.1 to 10.
-  - **Which pairs.** Both bodies dynamic and of a built-in shape: box, sail, sphere, capsule, hull (not hull against
-    hull). Not compounds, meshes or particles: those keep what `ccd` and `particleCcd` give them. A sleeping body
-    reads as fixed and was already covered by `ccd`.
+  - **Which pairs.** Two dynamic rigid bodies, including hulls and compounds since STE-4492.
+    Meshes are fixed. Particles have their own `particleCcd` setting. A sleeping body reads as fixed.
   - **The speed is `ccd`'s.** `ccd: true` (4.8 m/s at 1/60) leaves a pair closing slower than that at up to 80 mm:
     on the playground's Pyramid, whose first rows land at 2.6–4.5 m/s, 46 landings in 1,000 still end over 50 mm
     past rest at 4.8 m/s and none at 1 m/s.
-  - **Not covered.** A pair whose coarse-grid body is the mover (the fine body owns the pair and walks 27 coarse
-    cells); two bodies neither of whose own swept cell walks reaches the other's cell (each walk follows its own
-    sweep, at most 2 more cells); the turn check (fixed bodies only).
+  - **Incoming motion.** Since STE-4492 each grid level records the partner's possible travel toward
+    the probe. This covers coarse movers approaching fine bodies and two movers whose individual
+    walks each fall short. The turn check still applies only to fixed supports.
   - **What it changes for a pair it pads.** As for a body sliding on the floor under `ccd`: no stick anchors and no
     warm start carried from an impact step, for as long as the pair's relative speed (or spin at the bounding
     radius) stays over the `ccd` speed.
-  - **Composition.** A rewrite of the CCD broadphase and contacts variants (applied after `ccdBroadphaseWGSL` and
+  - **Original composition (2026-12-06).** A rewrite of the CCD broadphase and contacts variants (applied after `ccdBroadphaseWGSL` and
     `ccdContactsWGSL`, before `particleCcd`'s): `ccdPad`'s test for a fixed partner, the pair's owner in `findPairs`
     (a lower index takes a same-level dynamic pair its swept walk found beyond the higher index's own walk), and
     the gravity slack. No binding, layout, buffer or pass is added. Off or absent, every module is the text it was
@@ -6500,6 +6540,9 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     companion bit for this feature and reuse clears it with the marker. Mesh sphere rows
     already carry bit 29, so they only need bit 30. Other rolling mesh rows keep their prior rule.
     Raw buffer consumers should mask both bits when comparing sphere features.
+  - Since STE-4492 the same two bits also mark a swept rigid patch, including its first
+    open step. Mask both bits when comparing raw feature keys across an impact. The exposed
+    `feature` already omits them.
   - Measured on the M4 Max, 10 cm boxes and hull cubes: density 1 at 50-200 m/s and density 1000 at 50 m/s rebound
     0-0.051 m/s (on `main`: 0.053-0.138 at density 1, 1.79-1.82 at density 1000, with gravity). Dense boxes and hulls
     at 100 m/s still leave the wall at 7.6-7.8 m/s; the impact step itself spins them (FINDINGS).
@@ -6546,8 +6589,9 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     plain, body aux, sensor proof), applied after every other solve variant. No buffer, binding, pipeline or pass is
     added. Off or absent, every module is the text it was. On with `ccd` off, the solve module is the variant's text
     and computes what the plain one does. A caller's own solve module refuses the option.
-  - **Composition.** With `ccdDynamic` and `ccdCapsuleTouchingFirst` each module is exactly one option's own (those
-    rewrite the broadphase, contacts and geometry modules; this one the solve).
+  - **Composition.** Since STE-4492 the dual for hull sweeps or moving pairs carries both the
+    inert-row guard and the shared impact penalty. The capsule preference still applies to
+    the geometry module.
   - **Not covered.** The reference (`src/avbd3d/ref/`) is unchanged and has no speculative rows. The light brick's press
     into the floor at 30 m/s (up to 42 mm) is the first contact between two dynamic bodies, which `ccdDynamic` pads.
   - **Measured** (M4 Max, headless Dawn): a density-10 brick dropped on a resting density-1 brick leaves at 0.78 and
@@ -6628,8 +6672,8 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     or hull keeps the triangle face's points within the pad of its plane, clipped where its sweep meets the plane.
     The triangle walks (BVH and heightfield cells) follow the sweep.
   - A compound's children do the same against meshes and heightfields. Against a fixed body, a sphere or capsule
-    part of the mover grows, or else the fixed piece it meets. A hull part against a fixed hull part gets
-    no inflation. A rolling tread can test that pair directly with the relative sweep (STE-4474).
+    part of the mover grows, or else the fixed piece it meets. Since STE-4492 a hull part meeting
+    a box or hull uses the linear sweep of the actual pieces. A marked tread tries its own test first.
   - Measured on the M4 Max (FINDINGS 2026-12-04 "Continuous collision, second slice"): bullets of 5-10 cm at
     50-200 m/s stop at one-sided, double-sided and closed mesh walls at the 10 mm margin, and none passes the hilly
     heightfield; thin compounds at 10-100 m/s stop at box and mesh walls.
@@ -6659,8 +6703,12 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - See [Save and restore](#save-and-restore-l2-slice-1-2026-12-04-ste-3347).
 - **Grid reach.** A small fixed body in the broadphase grid is found by a walk of the mover's 27 cells plus up to
   `CCD_MAX_REACH` (2) more cells along each axis the sweep moves.
-  - A sweep longer than that is capped, and `readCounters().ccdReachCapped` is 1 for that step. The flag is
-    conservative: the fine level often reports it with nothing there.
+  - `readCounters().ccdReachCapped` reports a capped grid walk. Since STE-4492 a small rigid body that
+    travels farther than two of its own cells on any axis also checks the rigid slots directly.
+    In a two-level grid with `ccdDynamic` off, fast coarse movers use the same path to find fine fixed
+    targets. The closest approach of the bounding spheres rejects distant pairs. The grid skips
+    those pairs and the higher index owns a pair of two such bodies. The extra work is O(kN) for
+    k direct probes and N rigid slots. A capped walk alone does not imply a missed rigid contact.
   - Large fixed bodies (floors, walls, slabs) are tested against every body, so they need no walk.
   - **Fast fixed bodies in the grid** (STE-3734). In `gridCount`, a small fixed body whose farthest point moves
     faster than `minSpeed` marks how many cells it crosses this step: 1 or 2 per grid level, in `C_STAGED` bits
@@ -6670,7 +6718,7 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
     - A crossing of more than 2 cells is capped and reported in `ccdReachCapped`.
     - In the tests, a 0.2 m fixed cube at 40 m/s passed a resting 0.2 m box from 26 of 40 starting distances with
       the marks taken out, and from none with them.
-    - With no fixed body moving fast, nothing is marked and the walk is the 27 cells, as before.
+    - With no fixed body moving fast, these marks stay clear. Dynamic reach uses its own word.
 - **Contacts read back and events.**
   - Speculative manifolds from meshes, heightfields and compounds are read back like the others.
   - An open contact stores `c0x = (gap + margin)/(1 − α)` and has `lam` 0. `readContactList` returns it like a

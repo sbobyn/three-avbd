@@ -14,12 +14,15 @@
 //     compiles, module for module, either the one `ccd` with this option compiles or the one `ccd` with that option
 //     does; and each option alone compiles the same whether the other is absent or false.
 // No module-text hash is pinned in this file: every check is of text against text made in the same run.
+// STE-4492 adds one lazy specialization of the dual. Check the entire module
+// against its source before comparing the rest in their original order.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { makeBroadphaseWGSL, makeBoxWitnessContactsWGSL, makeCapsuleContactsWGSL, makeContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { ccdBroadphaseWGSL, ccdContactsWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
 import { ccdDynamicBroadphaseWGSL, ccdDynamicContactsWGSL } from '../src/avbd3d/gpu/wgsl-ccd-dynamic.ts';
+import { impactDualWGSL } from '../src/avbd3d/gpu/wgsl-ccd-convex.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
@@ -96,7 +99,18 @@ async function modules(extra: Partial<WorldOptions>): Promise<string[]> {
   return f.log.filter((l) => l.startsWith('module '));
 }
 
-test('a World compiles what it did without the option, and the dynamic pads with it and ccd', async () => {
+function checkDynamicDual(modules: string[]): string[] {
+  const extra = modules.filter(m => m.includes('fn dualManifold(') && m.includes('!sweptPatch'));
+  assert.equal(extra.length, 1, 'one dual specialization for all steps');
+  const [dual] = extra;
+  const source = modules.slice(0, modules.indexOf(dual)).reverse().find(m => m.includes('fn dualManifold(') &&
+    m.includes('fn dualDirect(') === dual.includes('fn dualDirect(') && !m.includes('fn primalDirect('));
+  assert.ok(source);
+  assert.equal(dual, impactDualWGSL(source));
+  return modules.filter(m => m !== dual);
+}
+
+test('a World compiles what it did without the option, and the dynamic pads and dual with it and ccd', async () => {
   const warn = console.warn;
   console.warn = () => {};
   try {
@@ -105,7 +119,7 @@ test('a World compiles what it did without the option, and the dynamic pads with
     assert.deepEqual(await modules({ ccdDynamic: true }), off, 'no effect while ccd is off');
     assert.deepEqual(await modules({ ccd: true, ccdDynamic: false }), ccd);
     assert.ok(!ccd.some((m) => m.includes('ccdDynamic')), 'ccd alone holds none of it');
-    const on = await modules({ ccd: true, ccdDynamic: true });
+    const on = checkDynamicDual(await modules({ ccd: true, ccdDynamic: true }));
     assert.equal(on.length, ccd.length);
     const padded = on.filter((m) => m.includes('fn ccdPad('));
     assert.ok(padded.length >= 2, 'a broadphase and a contacts module');
@@ -136,8 +150,8 @@ test('ccd, ccdCapsuleTouchingFirst and ccdDynamic together: each module is one o
   console.warn = () => {};
   try {
     const ccd = await modulesWithMesh({ ccd: true });
-    const dynamic = await modulesWithMesh({ ccd: true, ccdDynamic: true }), capsule = await modulesWithMesh({ ccd: true, ccdCapsuleTouchingFirst: true });
-    const all = await modulesWithMesh({ ccd: true, ccdDynamic: true, ccdCapsuleTouchingFirst: true });
+    const dynamic = checkDynamicDual(await modulesWithMesh({ ccd: true, ccdDynamic: true })), capsule = await modulesWithMesh({ ccd: true, ccdCapsuleTouchingFirst: true });
+    const all = checkDynamicDual(await modulesWithMesh({ ccd: true, ccdDynamic: true, ccdCapsuleTouchingFirst: true }));
     assert.equal(all.length, ccd.length);
     assert.equal(dynamic.length, ccd.length);
     assert.equal(capsule.length, ccd.length);
@@ -150,7 +164,7 @@ test('ccd, ccdCapsuleTouchingFirst and ccdDynamic together: each module is one o
       if (capsule[k] !== ccd[k]) fromCapsule++;
     });
     assert.ok(fromDynamic >= 2 && fromCapsule >= 1, `${fromDynamic} and ${fromCapsule} modules`);
-    assert.deepEqual(await modulesWithMesh({ ccd: true, ccdDynamic: true, ccdCapsuleTouchingFirst: false }), dynamic);
+    assert.deepEqual(checkDynamicDual(await modulesWithMesh({ ccd: true, ccdDynamic: true, ccdCapsuleTouchingFirst: false })), dynamic);
     assert.deepEqual(await modulesWithMesh({ ccd: true, ccdDynamic: false, ccdCapsuleTouchingFirst: true }), capsule);
     assert.deepEqual(await modulesWithMesh({ ccd: true, ccdDynamic: false, ccdCapsuleTouchingFirst: false }), ccd);
     assert.deepEqual(await modulesWithMesh({ ccdDynamic: true, ccdCapsuleTouchingFirst: true }), await modulesWithMesh({}), 'neither acts while ccd is off');

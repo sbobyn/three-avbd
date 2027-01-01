@@ -14,7 +14,8 @@ import { makePipelines, type InitialPipelines } from '../../core/initial-pipelin
 import type { PrefixScan } from '../../core/scan.ts';
 import { selfCollisionBroadphaseWGSL } from './wgsl-self-collision.ts';
 import { ccdBroadphaseWGSL, ccdCapsuleTouchingFirstWGSL, ccdContactsWGSL, ccdEmitStagedWGSL, ccdGeometryWGSL } from './wgsl-ccd.ts';
-import { ccdDynamicBroadphaseWGSL, ccdDynamicContactsWGSL } from './wgsl-ccd-dynamic.ts';
+import { ccdDynamicBroadphaseWGSL, ccdDynamicContactsWGSL, relativeReachWGSL } from './wgsl-ccd-dynamic.ts';
+import { convexCompoundWGSL, convexContactsWGSL, convexEmitWGSL } from './wgsl-ccd-convex.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, makeRollingContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { GEOMETRY_SLOTS, geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
@@ -300,7 +301,8 @@ export class CollisionStage3D {
     const base = hulls && rolling
       ? makeRollingContactsWGSL(sensors, witness, this.particles, this.capsuleShaders, this.speculativeShaders)
       : this.contactsBase(hulls, sensors, witness);
-    const ccd = this.ccdShaders ? ccdDynamicContactsWGSL(ccdContactsWGSL(base), this.ccdDynamic) : base;
+    const pads = this.ccdShaders ? ccdDynamicContactsWGSL(ccdContactsWGSL(base), this.ccdDynamic) : base;
+    const ccd = this.ccdShaders ? convexContactsWGSL(pads, this.ccdDynamic) : pads;
     const code = particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd, this.particleCcdScope) : ccd, hulls && this.hullVertices), this.particleMargin, 2, this.particlePairMargin);
     // Last: its anchors are lines the other rewrites leave as they are
     return this.contactFriction(code);
@@ -321,7 +323,8 @@ export class CollisionStage3D {
     // (Capsules and hulls meet there once compounds, hulls and either kind of capsule are in it, STE-4440)
     const code = makeGeometryContactsWGSL(capsules, heightfields, boxes, hulls, compounds, compoundMeshes, compoundHulls,
       compounds && compoundHulls && (capsules || this.compoundCapsuleShaders), this.wideCompounds && !this.ccdShaders, rolling);
-    const vertices = compoundHullVertexContactsWGSL(this.ccdShaders ? ccdCapsuleTouchingFirstWGSL(ccdGeometryWGSL(code), this.capsuleTouchingFirst) : code, (compounds ?? false) && (compoundHulls ?? false) && this.hullVertices);
+    const ccd = this.ccdShaders ? convexCompoundWGSL(ccdCapsuleTouchingFirstWGSL(ccdGeometryWGSL(code), this.capsuleTouchingFirst), this.ccdDynamic) : code;
+    const vertices = compoundHullVertexContactsWGSL(ccd, compounds && compoundHulls && this.hullVertices);
     const solid = solidHeightfieldsWGSL(vertices, (heightfields ?? false) && this.solidHeightfields !== false);
     return heightfieldColumnsWGSL(solid, (heightfields ?? false) && this.solidHeightfields === 'columns');
   }
@@ -329,7 +332,8 @@ export class CollisionStage3D {
   /** emitStaged (its compound variant with `compounds`), CCD's anchors rule once the CCD variants are on (WC-13), then the particle margin, then releaseSlidingAnchors, then stickByForce. */
   private emitCode(compounds: boolean, rolling = this.rollingCylinders || this.rollingParts): string {
     const code = makeEmitStagedWGSL(compounds, rolling);
-    const margin = particleMarginWGSL(this.ccdShaders ? ccdEmitStagedWGSL(code) : code, this.particleMargin, 1, this.particlePairMargin);
+    const ccd = this.ccdShaders ? ccdEmitStagedWGSL(code) : code;
+    const margin = particleMarginWGSL(this.ccdShaders && compounds ? convexEmitWGSL(ccd) : ccd, this.particleMargin, 1, this.particlePairMargin);
     // Last: its anchors are lines the other rewrites leave as they are
     const anchors = stickByForceEmitStagedWGSL(releaseSlidingAnchorsEmitStagedWGSL(margin, this.releaseSliding), this.stickByForce);
     return this.staticFrictionFloor ? staticFrictionFloorWGSL(anchors, true) : anchors;
@@ -471,8 +475,13 @@ export class CollisionStage3D {
   private broadphaseCode(particles: boolean, speculative: boolean, geometry: boolean): string {
     const code = makeBroadphaseWGSL(particles, speculative, geometry);
     const self = this.selfCollisionShaders ? selfCollisionBroadphaseWGSL(code) : code;
-    const ccd = this.ccdShaders ? ccdDynamicBroadphaseWGSL(ccdBroadphaseWGSL(self), this.ccdDynamic) : self;
-    return this.particleCcd ? particleCcdBroadphaseWGSL(ccd, this.particleCcdScope) : ccd;
+    return this.sweptBroadphase(self);
+  }
+
+  private sweptBroadphase(base: string): string {
+    const pads = this.ccdShaders ? ccdDynamicBroadphaseWGSL(ccdBroadphaseWGSL(base), this.ccdDynamic) : base;
+    const particles = this.particleCcd ? particleCcdBroadphaseWGSL(pads, this.particleCcdScope) : pads;
+    return this.ccdShaders ? relativeReachWGSL(particles, this.ccdDynamic) : particles;
   }
 
   /** Whether the broadphase pairs self-colliding particles (useSelfCollision; from the first use on). */
@@ -489,8 +498,7 @@ export class CollisionStage3D {
     if (this.selfCollisionShaders) return;
     if (!this.particles) throw new Error('CollisionStage3D: self-collision needs a particle region');
     const self = selfCollisionBroadphaseWGSL(makeBroadphaseWGSL(true, this.speculativeShaders, this.geometryShaders));
-    const ccd = this.ccdShaders ? ccdDynamicBroadphaseWGSL(ccdBroadphaseWGSL(self), this.ccdDynamic) : self;
-    const code = this.particleCcd ? particleCcdBroadphaseWGSL(ccd, this.particleCcdScope) : ccd;
+    const code = this.sweptBroadphase(self);
     const module = this.shader(code);
     const pipeline = this.device.createPipelineLayout({ bindGroupLayouts: [this.layouts.broad] });
     const pipes: Record<string, GPUComputePipeline> = {};
@@ -531,6 +539,11 @@ export class CollisionStage3D {
   /** Whether the broadphase and contacts modules are the CCD variants (from the first use on). */
   get ccd(): boolean {
     return this.ccdShaders;
+  }
+
+  /** Only these CCD variants can emit mass-scaled impact patches. */
+  get impactPatches(): boolean {
+    return this.ccdDynamic || this.hullShaders || this.compoundHullShaders;
   }
 
   /**

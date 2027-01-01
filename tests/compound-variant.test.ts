@@ -31,6 +31,7 @@ import { emitStagedWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from '..
 import { compoundHullVertexContactsWGSL } from '../src/avbd3d/gpu/wgsl-hull-vertices.ts';
 import { solidHeightfieldsWGSL } from '../src/avbd3d/gpu/wgsl-solid-heightfields.ts';
 import { ccdGeometryWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
+import { convexCompoundWGSL } from '../src/avbd3d/gpu/wgsl-ccd-convex.ts';
 import { makeBroadphaseWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { geometryArgsWGSL } from '../src/avbd3d/gpu/wgsl-geometry.ts';
 import { DUMBBELL_PARTS, L_PARTS, shapeOf } from './helpers/compounds.ts';
@@ -214,8 +215,9 @@ test('hull parts: the first compiles the hull part variant once, on 8 storage bu
     world.step();
     const code = f.modules.filter((m) => m.includes('fn geometryContacts(')).at(-1)!;
     const plain = makeGeometryContactsWGSL(false, false, false, false, true, false, true);
-    assert.equal(code, compoundHullVertexContactsWGSL(ccdGeometryWGSL(plain), true));
-    assert.equal(code, ccdGeometryWGSL(compoundHullVertexContactsWGSL(plain, true)));
+    assert.equal(code, compoundHullVertexContactsWGSL(convexCompoundWGSL(ccdGeometryWGSL(plain), false), true));
+    assert.equal(code, convexCompoundWGSL(ccdGeometryWGSL(compoundHullVertexContactsWGSL(plain, true)), false));
+    assert.ok(code.includes('fn clipPolyTime('));
     assert.ok(code.includes('Hull vertex contacts (compound-keys.ts HULL_VERTEX_INDEX)') && code.includes('index[keep] = 128u + v;') && code.includes('CCD (WC-13)'));
     world.destroy();
   }

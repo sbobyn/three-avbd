@@ -124,13 +124,13 @@ export interface WorldOptions {
    */
   particleContactDistance?: number;
   /**
-   * Continuous collision for fast rigid bodies, first slice (2026-12-04, STE-3343 WC-12,
-   * docs/WORLD_COLLIDERS_DESIGN.md §5): a dynamic box, sphere, capsule or hull moving faster than `minSpeed`
-   * (m/s) gets speculative contacts with fixed boxes, spheres and capsules (floors, walls) its step's sweep
-   * could reach, which push only once the gap would close, so it cannot pass through a thin fixed body in one
-   * step. Default: off, and the World compiles what it did before; once on, the variants stay compiled (also
-   * settable as `world.ccd`; `null` or `minSpeed: 0` turns it off). Not covered yet: two dynamic bodies (opt-in: `ccdDynamic`), hull
-   * against a fixed hull, rotation, static meshes and heightfields. Built-in collisions only (no SDF).
+   * Continuous collision for fast rigid bodies (STE-3343, STE-4492). Above `minSpeed` in m/s, the engine
+   * tests motion relative to fixed and kinematic colliders, including hulls, compound parts and terrain.
+   * Contacts can be generated before the surfaces touch and push only if motion would close the gap.
+   * Hull pairs and hulls against boxes use a linear sweep at the initial orientations. A separate turn
+   * check covers some rotations against fixed bodies. For two moving rigid bodies enable `ccdDynamic`.
+   * Off by default. Change `world.ccd` at runtime (`null` or `minSpeed: 0` disables it). Once enabled,
+   * the shader variants stay compiled. Requires the built-in collision system.
    * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following
    * `dt` when it changes. A snapshot restores only into a World with CCD on or off as the saved one had it.
    */
@@ -475,12 +475,10 @@ export interface WorldOptions {
    */
   ccdTurnCompounds?: boolean;
   /**
-   * Opt-in, default false (STE-3760): with `ccd` on, two DYNAMIC bodies closing faster than the `ccd` speed also get a
-   * speculative contact (boxes, spheres, capsules and hulls; not hull against hull, compounds, meshes or particles),
-   * so a body landing fast on another stops at the contact margin, where without it the pair is first seen up to
-   * closing speed × dt inside each other and is held there. No effect while `ccd` is off. False or absent: the World
-   * compiles and computes exactly what it did. Fixed at creation; not part of what a snapshot checks (as
-   * `ccdTurnCompounds`). Measured on an M4 Max only; docs/API.md "CCD between dynamic bodies".
+   * Extend `ccd` to pairs of moving rigid bodies (STE-3760, STE-4492). Uses relative travel for boxes,
+   * spheres, capsules, hulls and compounds, including pairs of hull children. Particles have `particleCcd`.
+   * Default false. Fixed at creation. Dormant while `ccd` is off. A snapshot does not check this setting.
+   * See docs/API.md, “CCD between dynamic bodies”.
    */
   ccdDynamic?: boolean;
   /**
