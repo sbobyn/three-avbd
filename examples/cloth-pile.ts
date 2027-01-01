@@ -3,13 +3,13 @@
 // sheet is a ClothMesh and the props and floor are BodyMeshes (drawn from the solver's buffers, nothing read back).
 // A count button, a rate button and Drop again rebuild the World (the old one and its meshes are destroyed first);
 // the rates are 120 Hz and 60 Hz with particleCcd 'particles' (RATES). Self-collision turns off and on mid-run
-// through the public World.setSelfCollision (STE-3737), without a rebuild. Not yet checked in a browser: its scene
-// runs headless in tests-gpu/cloth-pile.gpu.test.ts and scripts/cloth-pile.ts.
+// through the public World.setSelfCollision (STE-3737), without a rebuild. ?replay starts the
+// four-sheet drop with ordered solves and early prop contacts (STE-3752).
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { BodyMesh, ClothMesh, recommendedLimits, World } from 'three-avbd';
-import { buildClothPile, type ClothPile, COUNTS, RATES, type Rate, setPileSelfCollision, START, worldOptions } from './cloth-pile-scene.ts';
+import { buildClothPile, type ClothPile, COUNTS, RATES, type Rate, REPLAY, setPileSelfCollision, START, worldOptions } from './cloth-pile-scene.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const status = document.getElementById('status')!;
@@ -18,6 +18,8 @@ const rateBox = document.getElementById('rates')!;
 const dropButton = document.getElementById('drop') as HTMLButtonElement;
 const selfButton = document.getElementById('self') as HTMLButtonElement;
 const startup = startExample(status);
+const params = new URLSearchParams(location.search);
+const replay = params.has('replay');
 
 /** Most steps one frame runs (two make a 60 Hz frame at dt 1/120, one at 1/60): slower frames run the drop in slow motion. */
 const MAX_STEPS = 2;
@@ -77,10 +79,11 @@ try {
   async function build(count: number, rate: Rate) {
     if (holder.run) teardown(holder.run);
     holder.run = null;
-    const world = await World.create({ renderer, ...worldOptions(count, rate) });
+    const preset = replay && count === REPLAY.count && rate === REPLAY.rate ? REPLAY : undefined;
+    const world = await World.create({ renderer, ...worldOptions(count, rate), ...preset?.options });
     if (startup.stopped) { world.destroy(); return; }
     world.maxSubsteps = MAX_STEPS;
-    const pile = buildClothPile(world, count);
+    const pile = buildClothPile(world, count, preset?.thickness);
     const materials: THREE.Material[] = [];
     const material = (options: THREE.MeshStandardNodeMaterialParameters) => {
       const m = new THREE.MeshStandardNodeMaterial(options);
@@ -99,8 +102,8 @@ try {
 
   // One rebuild at a time: a request made while one runs replaces the waiting one
   let wanted: { count: number; rate: Rate } | null = null;
-  let current: number = START;
-  let currentRate: Rate = 'hz120';
+  let current: number = replay ? REPLAY.count : START;
+  let currentRate: Rate = replay ? REPLAY.rate : 'hz120';
   let rebuilding = false;
   async function drain() {
     rebuilding = true;
@@ -155,13 +158,13 @@ try {
     run.selfColliding = setPileSelfCollision(run.world, run.pile, !run.selfColliding);
     showSelf();
   });
-  request(START);
+  request(current);
 
   const lines = (run: Run): string => {
     const { pile, world, shown } = run;
     return [
       `Sheets:       ${fmt(pile.counts.sheets)} (${fmt(pile.counts.particles)} particles, radius ${(1e3 * pile.radius).toFixed(1)} mm)`,
-      `World:        ${RATES[run.rate].label}, ${world.iterations} iterations; self-collision ${run.selfColliding ? 'on' : 'off'}`,
+      `World:        ${RATES[run.rate].label}, ${world.iterations} iterations; self-collision ${run.selfColliding ? 'on' : 'off'}${world.solver.clashFallback === 'serial' ? ' · ordered replay' : ''}`,
       `Frame time:   ${shown.frameMs.toFixed(1)} ms (${(shown.frameMs > 0 ? 1000 / shown.frameMs : 0).toFixed(0)} fps), drawing included`,
       `Steps/s:      ${shown.stepsPerSecond.toFixed(0)} of ${(1 / world.dt).toFixed(0)}: simulation at ×${shown.speed.toFixed(2)} real time`,
       `update() CPU: ${shown.cpuMs.toFixed(2)} ms (encode and submit)`,
@@ -206,6 +209,12 @@ try {
   addEventListener('resize', resize);
   startup.own(resize, callback => removeEventListener('resize', callback));
   Object.assign(window, { clothPile: holder });
+  if (import.meta.env.DEV && ['localhost', '127.0.0.1'].includes(location.hostname) && params.has('review')) {
+    const review = document.createElement('script');
+    review.type = 'module';
+    review.src = 'http://127.0.0.1:4100/review.js';
+    document.head.append(review);
+  }
 } catch (error) {
   await startup.fail(error);
 }

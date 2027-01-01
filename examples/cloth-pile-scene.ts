@@ -43,6 +43,18 @@ export const MARGIN = 0.01;
 export const COUNTS = [4, 8, 16, 32, 64] as const;
 export const START = 8;
 
+/** A repeatable four-sheet landing. At 60 Hz the top sheet can fall about 72 mm in a
+ * step before reaching the floor. Predict contacts with the props as well as between
+ * sheets. A 20 mm radius leaves 18 mm after the prop margin, just over half the
+ * grid spacing, so a diagonal can bend around the box edge (STE-3752). */
+export const REPLAY = {
+  count: 4, rate: 'hz60', thickness: 0.02,
+  options: {
+    particleContactDistance: 0.08, particleMarginFraction: 0.1, clashFallback: 'serial',
+    storage: { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 16 } },
+  },
+} as const;
+
 /** World options for `sheets` sheets at `rate` (default 'hz120': WORLD). */
 export function worldOptions(sheets: number, rate: Rate = 'hz120') {
   const base = { maxBodies: 8, maxParticles: sheets * SHEET_PARTICLES };
@@ -71,7 +83,7 @@ export interface ClothPile {
 }
 
 /** Build `count` sheets and the props in `world` (made with worldOptions(count)). Throws if the World runs out of room. */
-export function buildClothPile(world: World, count: number): ClothPile {
+export function buildClothPile(world: World, count: number, thickness: number | 'auto' = 'auto'): ClothPile {
   const floor = world.addBox({ size: [FLOOR.size, 0.2, FLOOR.size], position: [0, -0.1, 0], fixed: true, friction: FLOOR.friction });
   const sphere = world.addSphere({ radius: SPHERE.radius, position: [...SPHERE.position], fixed: true, friction: SHEET.friction });
   const box = world.addBox({ size: [BOX.size, BOX.size, BOX.size], position: [...BOX.position], fixed: true, friction: SHEET.friction });
@@ -79,7 +91,7 @@ export function buildClothPile(world: World, count: number): ClothPile {
   const geometry = new THREE.PlaneGeometry(SHEET.size, SHEET.size, SHEET.n - 1, SHEET.n - 1);
   const sheets: Cloth[] = [];
   for (let k = 0; k < count; k++) {
-    const cloth = world.addCloth(geometry, { matrix: sheetMatrix(k), density: SHEET.density, friction: SHEET.friction, selfCollision: true });
+    const cloth = world.addCloth(geometry, { matrix: sheetMatrix(k), density: SHEET.density, friction: SHEET.friction, selfCollision: true, thickness });
     if (!cloth) throw new Error(`buildClothPile: the World has no room for sheet ${k + 1} of ${count}`);
     sheets.push(cloth);
   }

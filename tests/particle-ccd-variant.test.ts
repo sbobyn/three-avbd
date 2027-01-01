@@ -115,6 +115,32 @@ async function cloth(extra: Partial<WorldOptions>, ccd = false) {
   return { modules, counterBuffers };
 }
 
+test('only ordered particle CCD keeps its colour budget independent of counter readback timing', async () => {
+  for (const particleCcd of [false, true, 'particles'] as const) {
+    for (const clashFallback of ['serial', 'parallel'] as const) {
+      const { device } = fakeDevice();
+      const world = await World.create({ device, maxBodies: 4, maxParticles: 16, particleCcd, clashFallback });
+      try {
+        const solver = world.solver;
+        const { colorCap, colorRounds } = solver;
+        const ordered = particleCcd && clashFallback === 'serial';
+        solver.adapt({ pairs: 0, manifolds: 0, contacts: 0, overflow: 0, colors: colorCap, clashes: 5 });
+        assert.equal(solver.colorCap === colorCap, ordered);
+        assert.equal(solver.colorRounds === colorRounds, ordered);
+        for (let i = 0; i < 3; i++) {
+          solver.adapt({ pairs: 0, manifolds: 0, contacts: 0, overflow: 0, colors: 1, clashes: 0 });
+        }
+        if (ordered) {
+          assert.equal(solver.colorCap, colorCap);
+          assert.equal(solver.colorRounds, colorRounds);
+        } else {
+          assert.ok(solver.colorCap < colorCap);
+        }
+      } finally { world.destroy(); }
+    }
+  }
+});
+
 test('without particleCcd nothing of it is compiled and the counter block is 16 words; with it, every broadphase and contacts module made carries it, and 18', async () => {
   const off = await cloth({});
   assert.ok(off.modules.every((code) => !code.includes('pccd')));

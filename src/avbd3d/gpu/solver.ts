@@ -965,7 +965,8 @@ export interface GpuSolverOptions {
    * across workgroups and give different results on repeated runs. `'serial'` (STE-2858; the default until 2026-12-06): the colour's workgroup
    * chunks one after another in one workgroup, in a defined order; repeatable, and its cost grows with the colour's
    * size, not with the pending bodies (steps of 6-44 times the median in 11 of 47 shipped scenes). Pass 'serial'
-   * where a run must repeat bit for bit; with it the modules are exactly what they were before the option existed.
+   * where a run must repeat bit for bit. With particleCcd, serial solves keep the colour budget independent of
+   * readback timing. Dense graphs can then need ordered chunks for longer.
    * 'parallel' is refused with a custom solve module. Measured on an M4 Max only.
    */
   clashFallback?: ClashFallback;
@@ -6465,6 +6466,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // Only a scheduling hint. A stale readback can cost time, never omit a colour or body.
     this.tailBodies = counters.tailBodies ?? Infinity;
     if (this.fixedColors) return;
+    // STE-3752: in a repeatable particle sweep, a counters reply arriving a
+    // step later must not change which neighbours are solved together. Keep
+    // the cap and round count chosen at setup. The graph is still recoloured
+    // each step, and contact storage can still grow independently.
+    if (this.particleCcd && this.clashFallback === 'serial') return;
     // A frozen colouring keeps its cap (a change would thaw it for nothing: its empty colours encode nothing)
     if (this.frozenColors()) return;
     // Colour cap: colours in use + COLOR_SPARE. Each colour below the cap costs a dispatch per

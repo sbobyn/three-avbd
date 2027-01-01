@@ -40,7 +40,8 @@
 // 120 Hz and toggle tests repeat bit for bit run to run (no particleCcd) and are unchanged.
 
 import assert from 'node:assert/strict';
-import { buildClothPile, closestPair, MARGIN, pileOverBox, setPileSelfCollision, START, worldOptions } from '../examples/cloth-pile-scene.ts';
+import { Box3, Triangle, Vector3 } from 'three/webgpu';
+import { BOX, buildClothPile, closestPair, MARGIN, pileOverBox, REPLAY, setPileSelfCollision, SPHERE, START, worldOptions } from '../examples/cloth-pile-scene.ts';
 import { World } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
@@ -77,19 +78,62 @@ const AT_60 = 4;
  * Starting storage for the 60 Hz test (STE-3751): the page's adaptive storage grew from 4,352 to about 10,600 manifolds
  * there and held 105 steps meanwhile; at this size no step was held in 60 runs.
  */
-const STORAGE_60 = { growth: 'adaptive', perBody: { pairs: 6, manifolds: 4, contacts: 16 } } as const;
+const STORAGE_60 = REPLAY.options.storage;
+
+// A particle-centre check misses triangles straddling a sharp edge. Test the
+// actual triangles in every frame of the first second, including the first fold.
+gpuTest('cloth pile replay: no triangle cuts the sphere or the box during landing', async device => {
+  const world = await World.create({ device, ...worldOptions(REPLAY.count, REPLAY.rate), ...REPLAY.options });
+  const pile = buildClothPile(world, REPLAY.count, REPLAY.thickness);
+  try {
+    const box = new Box3().setFromCenterAndSize(new Vector3(...BOX.position), new Vector3().setScalar(BOX.size));
+    const centre = new Vector3(...SPHERE.position);
+    const tri = new Triangle(), closest = new Vector3();
+    let sphereGap = Infinity, boxGap = Infinity;
+    for (let step = 1; step <= 60; step++) {
+      world.step();
+      await world.read();
+      for (const sheet of pile.sheets) {
+        const p = sheet.set.positions, indices = sheet.topology.triangles;
+        for (let k = 0; k < indices.length; k += 3) {
+          tri.a.fromArray(p, 3 * indices[k]);
+          tri.b.fromArray(p, 3 * indices[k + 1]);
+          tri.c.fromArray(p, 3 * indices[k + 2]);
+          if (box.intersectsTriangle(tri)) assert.fail(`box intersection at step ${step}, triangle ${k / 3}`);
+          sphereGap = Math.min(sphereGap, tri.closestPointToPoint(centre, closest).distanceTo(centre) - SPHERE.radius);
+          boxGap = Math.min(boxGap, box.distanceToPoint(tri.a), box.distanceToPoint(tri.b), box.distanceToPoint(tri.c));
+        }
+      }
+    }
+    if (world.error) throw world.error;
+    assert.equal((await world.readContactStorage()).overflowSteps, 0);
+    assert.ok(sphereGap > 0 && sphereGap < pile.radius, `sphere gap ${sphereGap}`);
+    assert.ok(boxGap > 0 && boxGap < pile.radius, `box gap ${boxGap}`);
+  } finally {
+    pile.geometry.dispose();
+    world.destroy();
+  }
+});
 
 // The default throughput policy can race on clashing colours even before the cap
 // binds. Keep its physical bounds below, and check replay with ordered solves.
 gpuTest('cloth pile at 60 Hz: capped particleCcd replays bit for bit with ordered colour clashes', async (device) => {
-  async function drop() {
+  async function drop(late: boolean) {
     const world = await World.create({ device, ...worldOptions(AT_60, 'hz60'), storage: STORAGE_60, clashFallback: 'serial' });
+    const pile = buildClothPile(world, AT_60);
     try {
-      buildClothPile(world, AT_60).geometry.dispose();
       const samples: Uint32Array[] = [];
+      let countersAtImpact: Awaited<ReturnType<typeof world.solver.readCounters>> | undefined;
       for (let step = 1; step <= 600; step++) {
         world.step();
-        if (step % 60 === 0) {
+        // Deliver the same counter sample on opposite sides of step 21.
+        // A late reply used to change the colouring on exactly this step.
+        if (step === 20) {
+          countersAtImpact = await world.solver.readCounters();
+          assert.ok(countersAtImpact.clashes > 0, 'exercise ordered clashes');
+        }
+        if (countersAtImpact && step === (late ? 21 : 20)) world.solver.adaptColors(countersAtImpact);
+        if (step === 21 || step % 60 === 0) {
           const state = await world.solver.readParticles();
           samples.push(new Uint32Array(state.buffer, state.byteOffset, state.length));
         }
@@ -100,14 +144,15 @@ gpuTest('cloth pile at 60 Hz: capped particleCcd replays bit for bit with ordere
       assert.ok(counters.particleCcdCapped! > 0, 'exercise the eight-pair cap');
       return { samples, capped: counters.particleCcdCapped };
     } finally {
+      pile.geometry.dispose();
       world.destroy();
     }
   }
-  const a = await drop(), b = await drop();
+  const a = await drop(false), b = await drop(true);
   assert.equal(a.capped, b.capped);
   for (const [i, state] of a.samples.entries()) {
     assert.equal(state.length, b.samples[i].length);
-    assert.equal(state.findIndex((word, k) => word !== b.samples[i][k]), -1, `first differing word at ${i + 1} s`);
+    assert.equal(state.findIndex((word, k) => word !== b.samples[i][k]), -1, `first differing word at step ${i ? 60 * i : 21}`);
   }
 });
 

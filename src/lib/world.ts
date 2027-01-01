@@ -459,6 +459,8 @@ export interface WorldOptions {
    * and particles can still race across workgroups and give different results on repeated runs. `'serial'` (the default until
    * 2026-12-06): one workgroup, chunk after chunk, repeatable, at a cost that grows with the colour's size (stalled
    * steps); pass it where a run must repeat bit for bit (a replay, a `save` / `restore` compared bit for bit).
+   * With `particleCcd`, serial solves also keep GPU counter readback timing from changing the colour
+   * budget. This can mean more ordered work during sustained contact.
    * `World.load` takes the same default (a spec records no solver setting): a loaded scene repeats only with 'serial' in
    * its options. A snapshot records the value and does not
    * check it (as `stepStartArms`): it restores into a World with either setting and continues with that World's.
