@@ -124,6 +124,41 @@ for (const hulls of [false, true]) {
   });
 }
 
+gpuTest('two free round bodies share an impact in a translating frame without native hulls', async device => {
+  const world = await World.create({ device, ...options, ccdDynamic: true, maxBodies: 32, iterations: 20, gravity: [0, 0, 0] });
+  try {
+    const velocity: Vec3 = [2.5, -1.5, 0];
+    const rows: { a: Body; b: Body; ball: Body; hit: boolean }[] = [];
+    for (const orbit of [false, true]) for (const reverse of [false, true]) for (const hit of [false, true]) {
+      const z = rows.length * 3;
+      const pose = { position: [0, 0, z] as Vec3, angularVelocity: [0, 0, spin] as Vec3, velocity, friction: 0 };
+      const rotor = () => orbit
+        ? world.addCompound({ ...pose, rotation: zTurn(-0.8), parts: [-0.87, 0.87].map(x =>
+          ({ position: [x, 0, 0] as Vec3, shape: 'sphere', radius: 0.085 })) })!
+        : world.addCapsule({ ...pose, rotation: zTurn(-0.8 - Math.PI / 2), halfLength: 0.93, radius: 0.07 })!;
+      const ball = () => world.addSphere({ position: [hit ? 0.87 : 1.18, orbit ? 0.165 : 0.15, z], radius: 0.08, friction: 0, velocity })!;
+      const [a, b] = reverse ? [ball(), rotor()] : [rotor(), ball()];
+      rows.push({ a, b, ball: reverse ? a : b, hit });
+    }
+    world.step();
+    await world.read();
+    const list = await world.solver.readContactList();
+    for (const { a, b, ball, hit } of rows) {
+      const pair = list.filter(c => c.a === b.index && c.b === a.index);
+      assert.equal(pair.length, hit ? 1 : 0);
+      const drift = Math.hypot(...velocity.map((v, j) => (a.mass * a.velocity[j] + b.mass * b.velocity[j]) / (a.mass + b.mass) - v));
+      assert.ok(drift < 0.001, `pair ${a.index} centre-of-mass drift ${drift} m/s`);
+      if (hit) {
+        const t = pair[0].impactFraction;
+        assert.ok(t !== undefined && Math.abs(t - 0.5) < 0.001);
+        assert.ok(ball.velocity[1] > 20);
+      } else {
+        assert.ok(Math.hypot(...velocity.map((v, j) => ball.velocity[j] - v)) < 0.0001);
+      }
+    }
+  } finally { world.destroy(); }
+});
+
 gpuTest('spin about a symmetry axis cannot reach across a gap', async device => {
   const world = await World.create({ device, ...options, maxBodies: 16, gravity: [0, 0, 0] });
   try {
