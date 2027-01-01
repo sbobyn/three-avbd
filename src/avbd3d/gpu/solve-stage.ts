@@ -36,7 +36,7 @@ import { type SolveStability, stabilityParticlesWGSL, stabilityWGSL } from './wg
 import { type checkDeepContacts, deepContactsWGSL } from './wgsl-deep-contacts.ts';
 import { clashParallelWGSL } from './wgsl-clash-parallel.ts';
 import { ccdInertOpenRowsWGSL } from './wgsl-ccd-inert.ts';
-import { dynamicDualWGSL } from './wgsl-ccd-convex.ts';
+import { impactDualWGSL } from './wgsl-ccd-convex.ts';
 import { servoSolveWGSL } from './wgsl-hinge-servo.ts';
 import { pullSolveWGSL } from './wgsl-joint-pull.ts';
 import { stepStartArmsWGSL } from './wgsl-step-start-arms.ts';
@@ -323,7 +323,7 @@ export class SolveStage3D {
   readonly primalPasses: PrimalPass[] = [];
   private primalSparse: GPUComputePipeline | null = null;
   private dual!: GPUComputePipeline;
-  private dynamicDual: GPUComputePipeline | null = null;
+  private impactDual: GPUComputePipeline | null = null;
   restitution?: RestitutionStage;
   private updateVelocities!: GPUComputePipeline;
   /** The module text `dual` came from (null: a custom solve module); the split duals are made from it. */
@@ -701,12 +701,12 @@ export class SolveStage3D {
     this.primalSparse = pipes.primalSparse;
   }
 
-  /** Specialize just the dual after the first dynamic sweep is enabled.
+  /** Specialize just the dual for hull sweeps or moving pairs.
    * A subsequent solve change (e.g. adding a hinge) replaces dual and dualCode
    * together. Split iterations derive both their variants from the new text. */
-  useDynamicCcd(): void {
-    if (this.dual === this.dynamicDual || this.dualCode === null) return;
-    const code = dynamicDualWGSL(this.dualCode);
+  useImpactPatches(): void {
+    if (this.dual === this.impactDual || this.dualCode === null) return;
+    const code = impactDualWGSL(this.dualCode);
     const d = this.device;
     const module = d.createShaderModule({ code: unitsWGSL(code + (this.directDual ? DIRECT_DUAL_WGSL : ''), this.units) });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
@@ -714,7 +714,7 @@ export class SolveStage3D {
     const dual = make('dual');
     const direct = this.directDual ? make('dualDirect') : null;
     this.dualCode = code;
-    this.dual = this.dynamicDual = dual;
+    this.dual = this.impactDual = dual;
     this.dualDirect = direct;
   }
 

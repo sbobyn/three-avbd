@@ -62,6 +62,67 @@ gpuTest('convex CCD matches swept projections of irregular hulls, including edge
 
 const cube = slab(0.075, 0.075, 0.075);
 
+gpuTest('a tilted face lands one edge at a time and its trailing edge can miss the platform', async device => {
+  const world = await World.create({ device, maxBodies: 32, gravity: [0, 0, 0], iterations: 0, ccd: { minSpeed: 2 }, requireHulls: true });
+  try {
+    const shape = slab(0.05, 0.05, 0.05), floor = slab(0.25, 0.05, 0.25);
+    const angle = 0.06, c = Math.cos(angle), s = Math.sin(angle);
+    // Transform the two bottom edges. Each travels at 3 m/s horizontally
+    // until it reaches y = 0. The right edge lands at x = 84.8 mm.
+    const landing = [-0.05, 0.05].map(x => x * c + 0.05 * s + (0.082 + x * s - 0.05 * c) * 3 / 3.3);
+    const cases: { base: Body; edge: number }[] = [];
+    for (const child of [false, true]) for (const fixedHull of [false, true]) for (const first of [false, true]) for (const edge of [0.25, 0.082]) {
+      const z = 1.4 * cases.length;
+      const fixed = { position: [edge - 0.25, -0.05, z] as Vec3, fixed: true };
+      const platform = () => fixedHull ? world.addHull({ ...fixed, shape: floor })! : world.addBox({ ...fixed, size: [0.5, 0.1, 0.5] })!;
+      const base = first ? platform() : null;
+      const pose = { position: [0, 0.082, z] as Vec3, rotation: [0, 0, Math.sin(angle / 2), Math.cos(angle / 2)] as [number, number, number, number],
+        velocity: [3, -3.3, 0] as Vec3 };
+      if (child) world.addCompound({ ...pose, parts: [{ shape: 'hull', hull: shape }] });
+      else world.addHull({ ...pose, shape });
+      cases.push({ base: base ?? platform(), edge });
+    }
+    world.step();
+    const rows = await world.solver.readContactList();
+    for (const { base, edge } of cases) {
+      const expected = landing.filter(x => x <= edge).flatMap(x => [x, x]);
+      const points = rows.filter(k => k.a === base.index || k.b === base.index)
+        .map(k => transform(vec3(), base.position, base.rotation, k.a === base.index ? k.rA : k.rB)[0]).sort((a, b) => a - b);
+      assert.equal(points.length, expected.length, `platform ${base.index}`);
+      points.forEach((x, i) => assert.ok(x <= edge && Math.abs(x - expected[i]) < 1e-5, `landing at ${x}, expected ${expected[i]}`));
+    }
+  } finally { world.destroy(); }
+});
+
+gpuTest('a glancing hull keeps its sideways travel before contact, including a late hit', async device => {
+  const world = await World.create({ device, maxBodies: 48, iterations: 10, gravity: [0, 0, 0], ccd: true, requireHulls: true });
+  try {
+    const wall = slab(0.01, 0.36, 0.36);
+    const cases: { body: Body; start: number; friction: number }[] = [];
+    for (const child of [false, true]) for (const start of [0.6, 1.66]) for (const friction of [0, 0.045, 0.6]) for (const density of [1, 1000]) {
+      const y = cases.length * 2;
+      const pose = { position: [-start, y, 0] as Vec3, velocity: [100, 0, 12] as Vec3, friction, density };
+      const body = child ? world.addCompound({ ...pose, parts: [{ shape: 'hull', hull: cube }] })! : world.addHull({ ...pose, shape: cube })!;
+      world.addHull({ shape: wall, fixed: true, position: [0, y, 0], friction });
+      cases.push({ body, start, friction });
+    }
+    world.step();
+    await world.read();
+    for (const { body, start, friction } of cases) {
+      assert.ok(Math.abs(body.position[0] + 0.075) < 0.001);
+      // A sliding patch can shed at most mu times the normal displacement
+      // correction. A sticking patch still has the free flight to the plate.
+      const free = 12 * (start - 0.075 - 0.01) / 100;
+      const correction = 100 / 60 - (start - 0.075);
+      const z = body.position[2];
+      if (friction === 0) assert.ok(Math.abs(z - 12 / 60) < 1e-5);
+      else assert.ok(z >= free && z < 12 / 60 - 1e-4, `body ${body.index} travelled ${z} m, free flight ${free} m`);
+      const target = Math.max(free, 12 / 60 - friction * correction);
+      assert.ok(Math.abs(z - target) < 0.0003, `body ${body.index} travelled ${z} m, expected ${target} m`);
+    }
+  } finally { world.destroy(); }
+});
+
 gpuTest('convex CCD stops light and dense bodies at a thin plate, in either order, including mixed box/hull impacts', async device => {
   const world = await World.create({ device, maxBodies: 64, iterations: 10, ccd: true, requireHulls: true });
   try {
@@ -83,6 +144,11 @@ gpuTest('convex CCD stops light and dense bodies at a thin plate, in either orde
       world.step();
       await world.read();
       if (!i) assert.equal((await world.solver.readContactList()).length, 4 * cases.length);
+      if (i === 2) {
+        const resting = await world.solver.readContactList();
+        assert.equal(resting.length, 4 * cases.length);
+        assert.ok(resting.every(k => !k.rolling), 'resting hull patches released their impact arms');
+      }
       for (const body of cases) {
         assert.ok(Math.abs(body.position[0] + 0.075) < 0.001, `step ${i}, body ${body.index}, x=${body.position[0]}`);
         assert.ok(Math.hypot(...body.angularVelocity) < 0.1, `spun at ${body.angularVelocity}`);
@@ -113,7 +179,11 @@ gpuTest('convex CCD shares the impact across offset children and unequal masses 
     for (let step = 0; step < 6; step++) {
       world.step();
       await world.read();
-      const contacts = step ? [] : await world.solver.readContactList();
+      const contacts = step === 0 || step === 2 ? await world.solver.readContactList() : [];
+      if (step === 2) {
+        assert.ok(contacts.length >= cases.length);
+        assert.ok(contacts.every(k => !k.rolling), 'moving hulls recovered ordinary contact arms');
+      }
       for (const { a, b, children, ratio } of cases) {
         if (!step) {
           const hits = contacts.filter(k => k.a === b.index && k.b === a.index);
@@ -169,16 +239,23 @@ gpuTest('all moving compound shape combinations preserve the centre-of-mass velo
       { shape: 'box', size: [0.15, 0.15, 0.15] }, { shape: 'hull', hull: cube },
       { shape: 'sphere', radius: 0.075 }, { shape: 'capsule', radius: 0.075, halfLength: 0.05 },
     ];
-    const cases: [Body, Body][] = [];
+    const cases: [Body, Body, boolean][] = [];
+    const rolls = (part: CompoundPart) => part.shape === 'sphere' || part.shape === 'capsule';
     for (const left of parts) for (const right of parts) {
       const make = (part: CompoundPart, s: number) => world.addCompound({ position: [0.6 * s, 3 * (cases.length - 8), 0],
         velocity: [-50 * s, 0, 0], friction: 0, parts: [part] })!;
-      cases.push([make(left, -1), make(right, 1)]);
+      cases.push([make(left, -1), make(right, 1), rolls(left) || rolls(right)]);
     }
     for (let i = 0; i < 4; i++) {
       world.step();
       await world.read();
-      for (const [l, r] of cases) {
+      const settled = i === 3 ? await world.solver.readContactList() : [];
+      for (const [l, r, rolling] of cases) {
+        if (i === 3) {
+          const rows = settled.filter(k => k.a === r.index && k.b === l.index);
+          assert.ok(rows.length > 0);
+          assert.ok(rows.every(k => k.rolling === rolling), `pair ${r.index} restored its own rolling flag`);
+        }
         const delta = (l.velocity[0] - 50) * l.mass + (r.velocity[0] + 50) * r.mass;
         assert.ok(Math.abs(delta) / (l.mass + r.mass) < 0.04, `step ${i}, pair ${r.index}, momentum error ${delta}`);
         assert.ok(Math.abs((r.position[0] - l.position[0]) - 0.14) < 0.001);

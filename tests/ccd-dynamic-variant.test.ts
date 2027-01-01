@@ -22,7 +22,7 @@ import { test } from 'node:test';
 import { makeBroadphaseWGSL, makeBoxWitnessContactsWGSL, makeCapsuleContactsWGSL, makeContactsWGSL, makeParticleContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { ccdBroadphaseWGSL, ccdContactsWGSL } from '../src/avbd3d/gpu/wgsl-ccd.ts';
 import { ccdDynamicBroadphaseWGSL, ccdDynamicContactsWGSL } from '../src/avbd3d/gpu/wgsl-ccd-dynamic.ts';
-import { dynamicDualWGSL } from '../src/avbd3d/gpu/wgsl-ccd-convex.ts';
+import { impactDualWGSL } from '../src/avbd3d/gpu/wgsl-ccd-convex.ts';
 import { GpuSolver3D } from '../src/avbd3d/gpu/solver.ts';
 import { Solver } from '../src/avbd3d/ref/solver.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
@@ -106,7 +106,7 @@ function checkDynamicDual(modules: string[]): string[] {
   const source = modules.slice(0, modules.indexOf(dual)).reverse().find(m => m.includes('fn dualManifold(') &&
     m.includes('fn dualDirect(') === dual.includes('fn dualDirect(') && !m.includes('fn primalDirect('));
   assert.ok(source);
-  assert.equal(dual, dynamicDualWGSL(source));
+  assert.equal(dual, impactDualWGSL(source));
   return modules.filter(m => m !== dual);
 }
 

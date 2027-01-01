@@ -19,6 +19,7 @@ var<private> polySwept: bool;
 var<private> polyEnter: f32;
 var<private> polyExit: f32;
 var<private> polyFirst: Sat;
+var<private> polyFixedFace: u32;
 
 // Along an outward support plane of A - B, the pair overlaps while
 // gap - t * closing <= 0. Only divide when the boundary is inside the
@@ -42,13 +43,18 @@ fn clipPolyTime(gap: f32, n: vec3f, kind: u32, ia: u32, ib: u32) {
 // last plane entered determines the normal, including edge/edge impacts.
 const IMPACT = /* wgsl */ `  if (polyEnter > polyExit) { return none; }
   if (polyEnter > 0.0) {
-    *sat = polyFirst;
+    // Almost parallel edges can win by a few ulps when the corner is
+    // actually over the middle of a large face. Their finite segments
+    // need not meet there. Retain the face for ties at clipping precision.
+    var hit = polyFirst;
+    if (hit.kind == AXIS_EDGE && faceEnter > 0.0 &&
+        (polyEnter - faceEnter) * length(polyTravel) <= PLANE_EPSILON) { hit = faceHit; }
+    *sat = hit;
     // Form the patch in B's translating frame. Undo just the travel on A
     // to put each anchor on its own surface at the start of the step.
     let offset = polyTravel * polyEnter;
     var moved = A;
     moved.c += offset;
-    let hit = polyFirst;
     var found: Found;
     if (hit.kind == AXIS_EDGE) {
       found = hullEdgeContact(moved, B, EdgeQuery(hit.sep, hit.ia, hit.ib, hit.n, true));
@@ -88,16 +94,51 @@ function sweptSat(code: string): string {
   if (polyEnter > polyExit || (!moving && fa.sep > 0.0)) { return none; }
   let fb = queryFaces(B, A, false);
   if (polyEnter > polyExit || (!moving && fb.sep > 0.0)) { return none; }
+  let faceEnter = polyEnter;
+  let faceHit = polyFirst;
   let eq = queryEdges(A, B);
   if (!moving && eq.valid && eq.sep > 0.0) { return none; }
 ${IMPACT}`);
-  return s;
+  // A tilted face may land on one edge and pivot through a fixed support in
+  // this same step. Keep the first witnesses. Complete the patch only for
+  // a whole supported face. A clipped sliver near a rim must keep its own
+  // first contact. Check each later landing against the finite polygon.
+  const prefix = '  let prefix = (select(AXIS_FACE_B, AXIS_FACE_A, refIsA) << 24u) | (min(refFace, 255u)';
+  s = replace(s, prefix, `  let relative = select(polyTravel, -polyTravel, refIsA);
+  let approach = -dot(rn, relative);
+  if (polySwept && polyFixedFace == select(AXIS_FACE_B, AXIS_FACE_A, refIsA) &&
+      keep > 0u && keep < n && n <= MAX_CONTACTS && n == faceVertCount(I, inc) && approach > 0.0) {
+    let first = keep;
+    let limit = (polyExit - polyEnter) * approach;
+    for (var m = 0u; m < n; m++) {
+      // A side clip can replace two vertices with two intersections.
+      if (any(poly[m] != vert(I, faceVert(I, inc, m)))) { keep = first; break; }
+      let dist = dot(rn, poly[m]) - plane.w;
+      if (dist <= PLANE_EPSILON) { continue; }
+      if (dist > limit) { keep = first; break; }
+      let landing = poly[m] + relative * (dist / approach);
+      var inside = true;
+      for (var j = 0u; j < k; j++) {
+        let v0 = vert(R, faceVert(R, refFace, j));
+        let v1 = vert(R, faceVert(R, refFace, (j + 1u) % k));
+        var side = cross(v1 - v0, rn);
+        if (dot(side, centre - v0) > 0.0) { side = -side; }
+        if (dot(side, landing - v0) > PLANE_EPSILON * length(side)) { inside = false; break; }
+      }
+      if (!inside) { keep = first; break; }
+      tmp[keep] = poly[m]; depth[keep] = dist; index[keep] = m; keep++;
+    }
+  }
+${prefix}`);
+  return replace(s, '    let onRef = p - rn * depth[pick];', `    var onRef = p - rn * depth[pick];
+    if (depth[pick] > PLANE_EPSILON) { onRef = p + relative * (depth[pick] / approach); }`);
 }
 
 const motion = (dynamic: boolean): string => /* wgsl */ `
 fn polyMotion(a: u32, b: u32) -> vec3f {
-  if (bodies[b].size.w <= 0.0 && ccdMoverTo(a, b)) { return ccdSweepTo(a, b); }
-  if (bodies[a].size.w <= 0.0 && ccdMoverTo(b, a)) { return -ccdSweepTo(b, a); }${dynamic ? `
+  polyFixedFace = AXIS_EDGE;
+  if (bodies[b].size.w <= 0.0 && ccdMoverTo(a, b)) { polyFixedFace = AXIS_FACE_B; return ccdSweepTo(a, b); }
+  if (bodies[a].size.w <= 0.0 && ccdMoverTo(b, a)) { polyFixedFace = AXIS_FACE_A; return -ccdSweepTo(b, a); }${dynamic ? `
   if (bodies[a].size.w > 0.0 && bodies[b].size.w > 0.0 && (ccdMoverTo(a, b) || ccdMoverTo(b, a))) {
     // Both inertial targets include the same gravity.
     return (bodies[a].vel.xyz - bodies[b].vel.xyz) * params.dt;
@@ -145,13 +186,15 @@ const PATCH_BITS = `${CCD_IMPACT_BIT | SDF_ROLLING_BIT}u`;
 // A fixed wall has no alternating solve. Start at 32× the moving body's
 // inertia (a first normal correction of 32/33 for a centred hit) so even
 // a clipped, slightly asymmetric patch carries the load on both edges.
+// Give the two tangents one inertial stiffness across the patch. Using
+// the wall's 32x boost there would resist sliding even at very low grip.
 const PATCH_PENALTY = /* wgsl */ `
-fn polyPenalty(a: u32, b: u32, count: u32) -> f32 {
+fn impactPenalty(a: u32, b: u32, count: u32) -> vec2f {
   var inverse = 0.0;
   if (bodies[a].size.w > 0.0) { inverse += 1.0 / bodies[a].size.w; }
   if (bodies[b].size.w > 0.0) { inverse += 1.0 / bodies[b].size.w; }
-  let scale = select(32.0, 2.0, bodies[a].size.w > 0.0 && bodies[b].size.w > 0.0);
-  return min(PENALTY_MAX, scale / (inverse * params.dt * params.dt * f32(count)));
+  let scale = select(vec2f(32.0, 1.0), vec2f(2.0), bodies[a].size.w > 0.0 && bodies[b].size.w > 0.0);
+  return min(vec2f(PENALTY_MAX), scale / (inverse * params.dt * params.dt * f32(count)));
 }
 `;
 
@@ -159,15 +202,36 @@ fn polyPenalty(a: u32, b: u32, count: u32) -> f32 {
 // the step. Cancel their pre-impact travel in C(x-) as on the normal row,
 // otherwise friction opposes motion before the bodies have met.
 function patchRows(code: string, active: string, staged = false): string {
+  // A settled body can move less than the cache tolerance on the last
+  // impact step. Rebuild its patch once to recover the true feature bits
+  // (a round child may itself roll) and release the old impact anchors.
+  if (staged) {
+    code = replace(code, '  if (childPm >= 0', `  if (childPm >= 0
+      && (prevContacts[prevManifolds[childPm].ids.z].key & ${PATCH_BITS}) != ${PATCH_BITS}`);
+  } else {
+    code = replace(code, '  copyContacts(prev);', `  if ((prevContacts[prev.ids.z].key & ${PATCH_BITS}) == ${PATCH_BITS}) { return false; }
+  copyContacts(prev);`);
+    // An explicit reuseManifolds substep has no new geometry. Keep the
+    // marker with its arms until the next step that actually detects.
+    code = replace(code, '    k.key = (k.key & ~(', `    let held = (params.flags & FLAG_REUSE_MANIFOLDS) != 0u && !sphereKey && (k.key & ${PATCH_BITS}) == ${PATCH_BITS};
+    k.key = select(0u, ${PATCH_BITS}, held) | (k.key & ~(`);
+  }
+  code = replace(code, '      stick = prev.key & STICK_BIT;', `      stick = prev.key & STICK_BIT;
+      if ((prev.key & ${PATCH_BITS}) == ${PATCH_BITS}) { stick = 0u; }`);
   const feature = staged ? 'key' : 'found.feature[i]';
   const start = `    contacts[base + i] = Contact(rA, ${feature} | stick`;
   return replace(code, start, `    let sweptPatch = ${active};
     if (sweptPatch) {
+      let impact = impactPenalty(a, b, ${staged ? 'head.w >> 8u' : 'count'});
+      pen.x = impact.x;
       if (gap.x > 0.0) {
         c0.y = c0.y / (1.0 - params.alpha);
         c0.z = c0.z / (1.0 - params.alpha);
+        if (manifolds[m].geo.w > 0.0) {
+          pen.y = impact.y;
+          pen.z = impact.y;
+        }
       }
-      pen.x = polyPenalty(a, b, ${staged ? 'head.w >> 8u' : 'count'});
     }
 ${start} | select(0u, ${PATCH_BITS}, sweptPatch)`) + PATCH_PENALTY;
 }
@@ -278,12 +342,17 @@ export function convexEmitWGSL(code: string): string {
   return patchRows(code, '(head.w >> 8u) != 0u', true);
 }
 
-/** The normal penalty is already mass scaled. Repeatedly adding β times
- * the remaining travel makes a light pair track whichever body ran first.
- * Only a moving pair shares this penalty. A fixed support does not move
- * between iterations and keeps the normal ramp. */
-export function dynamicDualWGSL(code: string): string {
-  return replace(code, '    if (e.F.x < 0.0) { pen.x =', `    let sweptPatch = (k.key & ${PATCH_BITS}) == ${PATCH_BITS} && params.fineGrid.w > 0.0 &&
-      bodies[A.index].size.w > 0.0 && bodies[B.index].size.w > 0.0;
-    if (!sweptPatch && e.F.x < 0.0) { pen.x =`);
+/** A moving pair shares the normal penalty. Adding β times the remaining
+ * travel makes a light pair track whichever body ran first. Likewise, keep
+ * the mass-scaled tangents on first impact. The friction cone, stick test
+ * and optional penalty reductions still apply. */
+export function impactDualWGSL(code: string): string {
+  const s = replace(code, '    if (e.F.x < 0.0) { pen.x =', `    let sweptPatch = (k.key & ${PATCH_BITS}) == ${PATCH_BITS} && params.fineGrid.w > 0.0;
+    let movingPair = bodies[A.index].size.w > 0.0 && bodies[B.index].size.w > 0.0;
+    if ((!sweptPatch || !movingPair) && e.F.x < 0.0) { pen.x =`);
+  return replace(s, '    contacts[c].pen = pen;', `    if (sweptPatch && k.c0x * (1.0 - params.alpha) > params.contactMargin) {
+      pen.y = min(pen.y, k.pen.y);
+      pen.z = min(pen.z, k.pen.z);
+    }
+    contacts[c].pen = pen;`);
 }

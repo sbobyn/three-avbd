@@ -541,6 +541,11 @@ export class CollisionStage3D {
     return this.ccdShaders;
   }
 
+  /** Only these CCD variants can emit mass-scaled impact patches. */
+  get impactPatches(): boolean {
+    return this.ccdDynamic || this.hullShaders || this.compoundHullShaders;
+  }
+
   /**
    * Compile the CCD variants (STE-3343 WC-12, ./wgsl-ccd.ts, GpuParams3D.ccdMinSpeed) the first time the
    * threshold is above 0: the broadphase, the contacts module's kernels, the witness narrowphase if it is

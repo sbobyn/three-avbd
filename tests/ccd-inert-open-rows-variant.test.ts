@@ -5,8 +5,8 @@
 //     order as one without the option, with `ccd` on and off;
 //   - on, every built-in solve module takes it, and undoing it (the inserted line out, `rowPen.` back to `k.pen.`)
 //     gives the module back exactly; a World with the option compiles the variant for the solve modules only;
-//   - with `ccd`, `ccdCapsuleTouchingFirst`, `ccdDynamic` and this option together, every module is the one `ccd` with
-//     exactly one of the three compiles (no module is rewritten by two), and each alone is unchanged by the others;
+//   - with all three options, only the extra dynamic dual combines two rewrites. Undoing the inert
+//     rows there recovers exactly the dynamic dual, and all other modules belong to one option each;
 //   - a non-boolean is refused, and a solver with a caller's solve module refuses the option.
 // No module-text hash is pinned in this file: every check is of text against text made in the same run.
 
@@ -73,13 +73,24 @@ test('a World compiles what it did without the option; with it, only the solve m
   }
 });
 
-test('ccd, ccdCapsuleTouchingFirst, ccdDynamic and ccdInertOpenRows together: each module is one option\'s own', async () => {
+test('ccd, ccdCapsuleTouchingFirst, ccdDynamic and ccdInertOpenRows together: only the dynamic dual combines rewrites', async () => {
   const warn = console.warn;
   console.warn = () => {};
   try {
     const ccd = await modules({ ccd: true });
     const own = [await modules({ ccd: true, ccdDynamic: true }), await modules({ ccd: true, ccdCapsuleTouchingFirst: true }), await modules({ ccd: true, ccdInertOpenRows: true })];
     const all = await modules({ ccd: true, ccdDynamic: true, ccdCapsuleTouchingFirst: true, ccdInertOpenRows: true });
+    // The extra solve module specializes only the dual after CCD is first enabled.
+    // Its primal still contains exactly the same open-row guard (STE-4492).
+    const dual = (m: string) => m.includes('fn dualManifold(') && m.includes('!sweptPatch');
+    const k = own[0].findIndex(dual);
+    assert.ok(k >= 0);
+    assert.equal(own[0].filter(dual).length, 1);
+    assert.equal(all.filter(dual).length, 1);
+    assert.equal(all.findIndex(dual), k);
+    assert.equal(undo(all[k]), own[0][k]);
+    all.splice(k, 1);
+    own[0].splice(k, 1);
     assert.equal(all.length, ccd.length);
     for (const o of own) assert.equal(o.length, ccd.length);
     const counts = [0, 0, 0];

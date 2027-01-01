@@ -4849,7 +4849,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // c0 = (gap + margin) / (1 − α) for an open contact (wgsl-ccd.ts)
     if (!(this.params.alpha <= 0.999)) throw new RangeError(`ccdMinSpeed needs alpha at most 0.999 (the gap is stored over 1 - alpha), not ${this.params.alpha}`);
     this.collision.useCcd();
-    if (this.ccdDynamic) this.solve.useDynamicCcd();
+    if (this.collision.impactPatches) this.solve.useImpactPatches();
     if (!this.ccdTurn) {
       this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls, this.ccdTurnCompounds, this.units);
       this.ccdTurn.bind();
