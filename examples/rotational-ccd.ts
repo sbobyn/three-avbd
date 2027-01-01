@@ -10,13 +10,20 @@ import strike from './car/sounds/metal-dent-3.mp3';
 
 const params = new URLSearchParams(location.search);
 const manual = params.has('manual');
+const round = params.has('round');
 const el = (id: string) => document.getElementById(id)!;
 const time = el('time') as HTMLInputElement;
 const axis = new T.Vector3(0, 1, 0);
 const angle = 0.8;
 const slug: Vec3 = [0.14, 0.16, 0.16];
 const arm: Vec3 = [2, 0.16, 0.09];
-const radii = (split: boolean) => split ? [0.68, 0.835, 0.99, 1.145] : [0.825, 1.145];
+const shaft = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), -Math.PI / 2);
+const unshaft = shaft.clone().invert();
+const orbit = 0.87, ball = 0.085, cap = 0.07;
+function radii(split: boolean) {
+  if (round) return split ? [orbit, 1.11] : [0.5, 0.67, 0.835, 1.11];
+  return split ? [0.68, 0.835, 0.99, 1.145] : [0.825, 1.145];
+}
 const block = ([x, y, z]: Vec3) => convexHull([-x / 2, x / 2].flatMap(a =>
   [-y / 2, y / 2].flatMap(b => [a, b, -z / 2, a, b, z / 2])))!;
 const target = block(slug), blade = block(arm), part = block([0.88, arm[1], arm[2]]);
@@ -28,12 +35,25 @@ async function run(renderer: T.WebGPURenderer, split: boolean, rotation: boolean
     // qadd advances by 2 atan(w dt / 2). Both endpoints are clear.
     const pose = { fixed: true, friction: 0, rotation: new T.Quaternion().setFromAxisAngle(axis, -angle).toArray(),
       angularVelocity: [0, 120 * Math.tan(angle), 0] as Vec3 };
-    const rotor = split ? world.addCompound({ ...pose, parts: [-0.56, 0.56].map(x =>
-      ({ shape: 'hull', hull: part, position: [x, 0, 0] as Vec3 })) })! : world.addHull({ ...pose, shape: blade })!;
-    const loads = [-1, 1].flatMap(s => radii(split).map(r => world.addHull({ shape: target,
-      position: [s * r, 0, -s * (arm[2] + slug[2]) / 2], friction: 0, density: 500 })!));
+    const rotor = round
+      ? split ? world.addCompound({ ...pose, parts: [-orbit, orbit].map(x =>
+        ({ shape: 'sphere', radius: ball, position: [x, 0, 0] as Vec3 })) })!
+        : world.addCapsule({ ...pose, halfLength: 1 - cap, radius: cap,
+          rotation: new T.Quaternion(...pose.rotation).multiply(shaft).toArray() })!
+      : split ? world.addCompound({ ...pose, parts: [-0.56, 0.56].map(x =>
+        ({ shape: 'hull', hull: part, position: [x, 0, 0] as Vec3 })) })! : world.addHull({ ...pose, shape: blade })!;
+    const reach = round ? (split ? ball : cap) : arm[2] / 2;
+    const loads = [-1, 1].flatMap(s => radii(split).map(r => {
+      const load = { position: [s * r, 0, -s * (reach + slug[2] / 2)] as Vec3, friction: 0, density: 500 };
+      return round ? world.addBox({ ...load, size: slug })! : world.addHull({ ...load, shape: target })!;
+    }));
     const bodies = [rotor, ...loads];
-    const read = () => bodies.map(b => ({ p: new T.Vector3(...b.position), q: new T.Quaternion(...b.rotation) }));
+    const read = () => bodies.map(b => {
+      const q = new T.Quaternion(...b.rotation);
+      // The capsule's local Y runs along the shaft. Draw all rotors along X.
+      if (b === rotor && round && !split) q.multiply(unshaft);
+      return { p: new T.Vector3(...b.position), q };
+    });
     const start = read();
     world.step();
     await world.read();
@@ -108,7 +128,19 @@ function dial(tint: T.Material) {
 function mechanism(split: boolean) {
   const g = new T.Group(), rotor = new T.Group();
   g.add(rotor);
+  if (round && !split) place(rotor, new T.CapsuleGeometry(cap, 2 * (1 - cap), 16, 48), ivory, 0, 0, 0).quaternion.copy(shaft);
   for (const sign of [-1, 1]) {
+    if (round) {
+      if (split) {
+        // The carrier sits above the targets. Only the two weights collide.
+        box(rotor, [orbit, 0.036, 0.057], steel, sign * orbit / 2, 0.111, 0);
+        disc(rotor, 0.029, 0.095, 0.071, black, sign * orbit, 0);
+        place(rotor, new T.SphereGeometry(ball, 48, 28), ivory, sign * orbit, 0, 0);
+      } else {
+        for (let j = 0; j < 3; j++) disc(rotor, cap + 0.001, 0, 0.018, black, sign * (0.82 + 0.04 * j)).quaternion.copy(shaft);
+      }
+      continue;
+    }
     const l = split ? 0.88 : 1;
     box(rotor, [l, arm[1], arm[2]], ivory, sign * (1 - l / 2), 0, 0);
     box(rotor, [0.55, 0.008, 0.031], steel, sign * 0.54, 0.081, 0, 0.003);
@@ -207,13 +239,20 @@ async function main() {
   }
   let playing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
   let split = false, sound = false, t = playing ? 0 : 1;
+  const other = el('other') as HTMLAnchorElement;
+  const url = new URL(location.href);
+  if (round) url.searchParams.delete('round');
+  else url.searchParams.set('round', '1');
+  other.href = url.href;
+  other.textContent = round ? 'Blades' : 'Round rotors';
   const samples = [new Audio(knock), new Audio(strike)];
   const update = () => {
     redraw = 12;
     time.value = String(t);
-    el('title').textContent = split ? 'Two-part rotor · 92° per step' : 'Solid rotor · 92° per step';
+    const names = round ? ['Capsule', 'Orbiting spheres'] : ['Solid rotor', 'Split rotor'];
+    el('title').textContent = names[Number(split)] + ' · 92° per step';
     el('play').textContent = playing ? 'Pause' : 'Play';
-    el('switch').textContent = split ? 'Solid rotor' : 'Split rotor';
+    el('switch').textContent = names[Number(!split)];
   };
   el('play').onclick = () => { playing = !playing; update(); };
   el('switch').onclick = () => { split = !split; t = 0; update(); };

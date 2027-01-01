@@ -337,3 +337,56 @@ gpuTest('rotational CCD honours sensors, filters, the threshold, switching off a
     world.destroy();
   }
 });
+
+gpuTest('rotational CCD agrees with independent triangle distances for round shapes in relative flight', async device => {
+  const random = rng(4496), count = 96;
+  const world = await World.create({ device, maxBodies: 2 * count, iterations: 0, requireHulls: true,
+    gravity: [0, 0, 0], ccd: { minSpeed: 1 }, ccdRotation: true, ccdDynamic: true });
+  try {
+    const hull = convexHull([0.1, 0.12, 0, -0.2, -0.18, 0.16, 0.35, -0.18, 0.1, -0.12, -0.11, -0.18])!;
+    const size: Vec3 = [0.28, 0.19, 0.25];
+    const omega = (): Vec3 => [200 * random() - 100, 200 * random() - 100, 200 * random() - 100];
+    const pairs = [];
+    for (let i = 0; i < count; i++) {
+      const x = 4 * (i % 12), z = 4 * Math.floor(i / 12);
+      const move = { position: [x - 0.77, 0.79 * random() - 0.395, z] as Vec3,
+        rotation: randomRotation(random), angularVelocity: omega(), velocity: [52, 0, 25 * random() - 12.5] as Vec3 };
+      const base = { position: [x + 0.73, 0, z] as Vec3, rotation: randomRotation(random),
+        angularVelocity: omega(), velocity: [-43, 0, 0] as Vec3 };
+      const shape = i % 4 === 0 && i % 3 !== 2 ? { type: 'sphere', radius: 0.085 } as const
+        : { type: 'capsule', radius: 0.055, height: 0.58 } as const;
+      const b = shape.type === 'sphere' ? world.addSphere({ ...move, radius: shape.radius })!
+        : world.addCapsule({ ...move, radius: shape.radius, halfLength: shape.height / 2 })!;
+      const a = i % 3 === 0 ? world.addBox({ ...base, size })! : i % 3 === 1
+        ? world.addHull({ ...base, shape: hull })! : world.addSphere({ ...base, radius: 0.11 })!;
+      const A = flight(a), B = flight(b);
+      const t = firstHit(u => {
+        const target = refBody({ shape: i % 3 === 0 ? 'box' : i % 3 === 1 ? 'hull' : 'sphere',
+          id: a.index, ...A(u), size: a.size, group: 1, hull: a.hull });
+        const pose = B(u);
+        return refOverlap(target, shape, pose.position, pose.rotation);
+      });
+      pairs.push({ a, b, t, A, B });
+    }
+    world.step();
+    const list = await world.solver.readContactList();
+    let hits = 0, timeError = 0, gap = 0;
+    for (const { a, b, t, A, B } of pairs) {
+      const rows = list.filter(c => c.a === a.index && c.b === b.index);
+      assert.equal(rows.length > 0, t !== null, `pair ${a.index}, CPU time ${t}, GPU rows ${rows.length}`);
+      if (t === null) continue;
+      hits++;
+      const p = A(t), q = B(t);
+      for (const c of rows) {
+        assert.ok(c.impactFraction !== undefined, `pair ${a.index} fell back to linear CCD`);
+        timeError = Math.max(timeError, Math.abs(c.impactFraction - t));
+        const u = turn(p.rotation, c.rA as Vec3), v = turn(q.rotation, c.rB as Vec3);
+        gap = Math.max(gap, Math.hypot(...p.position.map((x, j) => x - q.position[j] + u[j] - v[j])));
+      }
+    }
+    console.log(`rotational CCD round shapes: ${hits} hits, ${count - hits} misses, worst time error ${timeError}, worst witness gap ${gap} m`);
+    assert.ok(hits > 20 && count - hits > 20);
+    assert.ok(timeError < 0.0011);
+    assert.ok(gap < 0.00005);
+  } finally { world.destroy(); }
+});

@@ -23,7 +23,7 @@
         header, footer { gap: .7em; padding: .8em 1em; font-size: 13px; }
         #key { gap: 1.1em; font-size: 11px; }
       }
-      @media (max-width: 680px) {
+      @media (max-width: 760px) {
         header { flex-wrap: wrap; justify-content: space-between; }
         #title { order: 1; flex-basis: 100%; }
         footer span { display: none; }
@@ -48,7 +48,8 @@
   <body>
     <canvas id="view" aria-label="Two rotors at 60 physics steps per second. Left or top uses linear CCD. Right or bottom includes the rotation."></canvas>
     <header>
-      <a href="./index.html">Demo gallery</a>
+      <a href="./index.html">Gallery</a>
+      <a id="other" href="?round=1">Round rotors</a>
       <div id="title"></div>
       <button id="switch">Split rotor</button>
       <div id="key"><span id="linear"></span><span id="angular"></span></div>

@@ -3,7 +3,8 @@
 // bounds how far we can advance without skipping contact, even if both ends
 // of the step are disjoint. No world substeps or intermediate GPU readbacks.
 import { COMPOUND_CHILD_MASK } from './compound-keys.ts';
-import { SDF_ROLLING_BIT, SHAPE_GEOMETRY } from './layout.ts';
+import { roundSweepWGSL } from './wgsl-ccd-round.ts';
+import { SDF_ROLLING_BIT, SHAPE_CAPSULE, SHAPE_GEOMETRY } from './layout.ts';
 import { CCD_IMPACT_BIT } from './wgsl-ccd.ts';
 
 function replace(code: string, site: string, text: string): string {
@@ -60,13 +61,25 @@ fn turnFace(x: Sat, y: Sat, preferB: bool) -> Sat {
 const motion = (dynamic: boolean) => /* wgsl */ `
 fn turnShape(i: u32) -> bool {
   let s = bodies[i].angVel.w;
-  return s == 0.0 || s >= SHAPE_SAIL || s <= ${SHAPE_GEOMETRY}.0;
+  return s >= 0.0 || s == ${SHAPE_CAPSULE}.0 || s <= ${SHAPE_GEOMETRY}.0;
+}
+
+// A bare sphere has no orbit. Spin along a capsule's axis moves material
+// without moving the centre line. Compounds also have to cover the orbit.
+fn turnReach(i: u32) -> f32 {
+  let s = bodies[i].angVel.w;
+  if (s == SHAPE_SPHERE) { return 0.0; }
+  if (s == ${SHAPE_CAPSULE}.0) {
+    let axis = qrotate(bodies[i].rot, vec3f(0.0, 1.0, 0.0));
+    return length(cross(axis, bodies[i].angVel.xyz)) * 0.5 * (bodies[i].size.y - bodies[i].size.x) * params.dt;
+  }
+  return ccdTurn(i);
 }
 
 fn turnFast(a: u32, b: u32) -> bool {
   if (params.fineGrid.w <= 0.0${dynamic ? '' : ' || (bodies[a].size.w > 0.0 && bodies[b].size.w > 0.0)'}) { return false; }
   if (!turnShape(a) || !turnShape(b)) { return false; }
-  return ccdTurn(a) + ccdTurn(b) > params.fineGrid.w * params.dt;
+  return turnReach(a) + turnReach(b) > params.fineGrid.w * params.dt;
 }
 
 fn turnTravel(a: u32, b: u32) -> vec3f {
@@ -146,10 +159,10 @@ fn turnPatch(A: Poly, B: Poly, h: Sat) -> Found {
 }
 `;
 
-function sweep(hulls: boolean, dynamic: boolean): string {
+function sweep(hulls: boolean, dynamic: boolean, code: string): string {
   const shape = hulls ? 'Poly' : 'Box';
-  const support = hulls ? 'polySupport' : 'support';
-  return ARC + motion(dynamic) + FRAMES + (hulls ? HULL : BOX) + /* wgsl */ `
+  const round = roundSweepWGSL(hulls, code.includes('fn closestSegmentParams('));
+  return ARC + motion(dynamic) + FRAMES + (hulls ? HULL : BOX) + round + /* wgsl */ `
 // In a frame following one body, its supports are fixed. The other
 // rotates at |wa-wb|. Bound the centre projection by its tangent plus
 // the maximum curvature over the remaining interval. Solving
@@ -172,7 +185,7 @@ fn turnAt(base: ${shape}, centre: vec3f, q: vec4f, p: vec3f) -> ${shape} {
   return moved;
 }
 
-fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, sat: ptr<function, Sat>) -> Found {
+fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: bool, sat: ptr<function, Sat>) -> Found {
   var none: Found;
   let wa = turnVector(a);
   let wb = turnVector(b);
@@ -192,7 +205,17 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, sat: ptr<function, Sat>
     let offset = ca - cb + t * travel;
     let A = turnAt(A0, ca, qa, offset);
     let B = turnAt(B0, cb, qb, vec3f(0.0));
-    let h = turnSeparation(A, B, preferB);
+    var h: Sat;
+    var found: Found;
+    if (roundA || roundB) {
+      let kind = select(AXIS_FACE_A, AXIS_FACE_B,
+        length(wb) * bodies[b].moment.w > length(wa) * bodies[a].moment.w);
+      if (roundA && roundB) { h = turnLines(turnLine(A), turnLine(B), kind, &found); }
+      else if (roundA) { h = turnLinePoly(turnLine(A), B, false, kind, &found); }
+      else { h = turnLinePoly(turnLine(B), A, true, kind, &found); }
+    } else {
+      h = turnSeparation(A, B, preferB);
+    }
     if (h.sep <= 0.5 * PLANE_EPSILON) {
       // During the remaining turn the opposite corner of the incident
       // face may take the load. Clip a speculative strip on the same
@@ -200,11 +223,14 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, sat: ptr<function, Sat>
       // Bound the strip by the relative turn across a diameter. Cap it
       // at 35% of the smaller radius to keep distant vertices out of
       // the patch when the remaining angle is large.
-      var incident = B;
-      let reach = min(bodies[a].moment.w, bodies[b].moment.w);
-      let strip = select(0.0, reach * min(0.35, 2.0 * relativeSpin * (1.0 - t)), h.kind != AXIS_EDGE);
-      incident.c -= h.n * strip;
-      var found = turnPatch(A, incident, h);
+      var strip = 0.0;
+      if (!roundA && !roundB) {
+        var incident = B;
+        let reach = min(bodies[a].moment.w, bodies[b].moment.w);
+        strip = select(0.0, reach * min(0.35, 2.0 * relativeSpin * (1.0 - t)), h.kind != AXIS_EDGE);
+        incident.c -= h.n * strip;
+        found = turnPatch(A, incident, h);
+      }
       for (var k = 0u; k < found.count; k++) {
         found.xA[k] = ca + qrotate(qconj(qa), found.xA[k] - offset);
         found.xB[k] = cb + qrotate(qconj(qb), found.xB[k] + h.n * strip);
@@ -253,8 +279,8 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, sat: ptr<function, Sat>
       let s = min(left, max(4.0 * step, sqrt(h.sep / curve)));
       let na = h.n + s * da;
       let nb = -h.n - s * db;
-      let upper = dot(h.n, offset + s * travel) + dot(na, ${support}(A, na) - offset)
-        + dot(nb, ${support}(B, nb)) + curve * s * s;
+      let upper = dot(h.n, offset + s * travel) + dot(na, turnSupport(A, na, roundA) - offset)
+        + dot(nb, turnSupport(B, nb, roundB)) + curve * s * s;
       step = max(step, s * h.sep / (h.sep + max(0.0, upper)));
     }
     t = min(1.0, t + step);
@@ -285,8 +311,8 @@ export function rotationContactsWGSL(code: string, dynamic: boolean): string {
   const shape = hulls ? 'polyOf(a), polyOf(b)' : 'A, B';
   let s = replace(code, '  copyContacts(prev);', `  if (turnFast(a, b)) { return false; }
   copyContacts(prev);`);
-  s = replace(s, '  let ccdA = ccdPad(a, b);', `  if (turnFast(a, b) && !sphereA && !sphereB && !ccdRound(a) && !ccdRound(b)${treads ? ' && !hasTread(polyOf(a)) && !hasTread(polyOf(b))' : ''}) {
-    found = turnSweep(a, b, ${shape}, &sat);
+  s = replace(s, '  let ccdA = ccdPad(a, b);', `  if (turnFast(a, b)${treads ? ' && !hasTread(polyOf(a)) && !hasTread(polyOf(b))' : ''}) {
+    found = turnSweep(a, b, ${shape}, ccdRound(a), ccdRound(b), &sat);
     if (turnBits == TURN_MISS) { return; }
   }
   var ccd = 0.0;
@@ -298,7 +324,7 @@ export function rotationContactsWGSL(code: string, dynamic: boolean): string {
   // Reserve the pair record and its consecutive contact points`);
   s = replace(s, '    let sweptPatch = ', '    let sweptPatch = turnBits != 0u || ');
   s = replace(s, '    if (j >= 0) {', '    if (j >= 0 && turnBits == 0u) {');
-  return turnRows(s, false) + sweep(hulls, dynamic);
+  return turnRows(s, false) + sweep(hulls, dynamic, s);
 }
 
 export function rotationCompoundWGSL(code: string, dynamic: boolean): string {
@@ -317,8 +343,8 @@ export function rotationCompoundWGSL(code: string, dynamic: boolean): string {
       var sat: Sat;
       var found: Found;
       turnBits = 0u;${hulls ? '\n      polyTravel = vec3f(0.0); polySwept = false;' : ''}
-      if (turning && !ccdRoundPiece(A) && !ccdRoundPiece(B)${treads ? ' && !hasTread(polyOfPiece(A)) && !hasTread(polyOfPiece(B))' : ''}) {
-        found = turnSweep(a, b, ${shape}, &sat);
+      if (turning${treads ? ' && !hasTread(polyOfPiece(A)) && !hasTread(polyOfPiece(B))' : ''}) {
+        found = turnSweep(a, b, ${shape}, ccdRoundPiece(A), ccdRoundPiece(B), &sat);
         if (turnBits == TURN_MISS) { continue; }
       }
       if (turnBits == 0u) {`);
@@ -327,7 +353,7 @@ export function rotationCompoundWGSL(code: string, dynamic: boolean): string {
   s = replace(s, 'STAGED_COMPOUND | select(0u, found.count << 8u, ', 'STAGED_COMPOUND | select(0u, found.count << 8u, turnBits != 0u || ');
   s = replace(s, 'select(0u, 1u, pad > 0.0 || ccd > 0.0', 'select(0u, 1u, turnBits != 0u || pad > 0.0 || ccd > 0.0');
   s = replace(s, 'vec4u(bitcast<vec3u>(found.xB[k]), 0u);', 'vec4u(bitcast<vec3u>(found.xB[k]), turnBits);');
-  return s + sweep(hulls, dynamic);
+  return s + sweep(hulls, dynamic, s);
 }
 
 export function rotationEmitWGSL(code: string): string {
