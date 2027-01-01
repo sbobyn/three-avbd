@@ -145,6 +145,12 @@ export const ENTRIES: Entry[] = [
     limits: 'The time step follows the size: 1/1200 s for blocks of 1 cm, played ten times slower than life.',
   },
   {
+    id: 'convex-ccd', libraryExample: true, title: 'Through the gate', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'A carriage hits a thin plate at 100 m/s. Then two compound carriages meet head on. Scrub through 50 ms on both tracks to see what continuous collision detection catches.',
+    href: './convex-ccd.html', source: 'examples/convex-ccd.ts', thumbKind: 'capture',
+    limits: 'The replay interpolates three 1/60 s steps. Requires native hull support.',
+  },
+  {
     id: 'sweets', libraryExample: true, title: 'A jar of sweets', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'A glass jar of 255 jelly beans and cut-sugar gems, tipped out onto a tray at true size and speed. The beans are capsules, the gems and the glass are convex hulls. Slide to tip the jar, click a sweet to flick it.',
     href: './sweets.html', source: 'examples/sweets.ts', thumbKind: 'capture',

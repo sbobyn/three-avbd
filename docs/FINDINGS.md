@@ -10,6 +10,77 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+<a id="convex-ccd"></a>
+## 2026-12-31 — Fast hulls and moving compounds (STE-4492)
+
+At `924c8a85`, a 15 cm convex cube launched from x = −0.60 m at 100 m/s passed through a
+2 cm fixed convex plate in one 60 Hz step with CCD enabled. Two such cubes starting at
+±0.60 m and approaching at 50 m/s each swapped sides with no contacts, even with
+`ccdDynamic`. The same happened with hulls inside compounds. Inflating a bounding box
+does not move a hull's supporting planes. The grid could also miss two centres that
+meet between their separate cell walks.
+
+At `7f8182b4`, [the Metal tests](../tests-gpu/ccd-convex.gpu.test.ts) on an M4 Max check
+the stages separately at 60 Hz.
+
+- **Detection.** With zero solve iterations, [an independent CPU sweep](../tests/helpers/query-reference.ts)
+  projected all vertices onto both face sets and all triangle edge crosses. The GPU clips the
+  interval using supporting faces and edges only. All 128 seeded casts agreed, with 28 face hits,
+  69 edge hits and 31 misses. Advancing both reported anchors to the CPU impact time left at
+  most 4.49 µm between them. A separate 1 mm near miss stayed clear.
+- **Fixed plates.** At ten iterations, 16 launches at 200 m/s tested either body order,
+  densities of 1 and 1000, and hulls, boxes and compound parts. Each centre stayed within
+  1 mm of x = −75 mm for six steps, including the default 10 mm contact margin. Normal speed
+  was below 0.01 m/s from step three.
+- **Moving pairs.** Across native, single-child and two-child impacts at 100 m/s closing
+  speed, 24 launches included mass ratios from 1:10 to 100:1. At ten iterations every
+  depth stayed within 1 mm of the 10 mm margin for six steps. A separate sweep of all 16
+  ordered compound pairings of box, hull, sphere and capsule measured at most 0.025 m/s
+  change in centre-of-mass velocity over four steps.
+
+An additional run used the same 128-pair setup with 16 seeds starting at 4492 and
+increasing by 13. All 2,048 classifications agreed, including the first batch above.
+There were 639 face hits, 958 edge hits and 451 misses. The worst distance between
+the nearest two witnesses at first contact was 13.6 µm. Two additional points on tilted
+faces reached their supports later in the same step.
+
+Sharing normal stiffness across the points retained from **all** children reduced the worst
+centre-of-mass speed error in the head-on hull trials from 0.114 to 0.0245 m/s or less. The
+moving pair uses twice the reduced mass divided by dt² across the patch. Increasing the
+penalty each iteration biased the solution toward whichever light body was updated first.
+Keep this rule while the pair is still closing fast, including the step after first contact.
+Fixed supports keep the ramp and start at 32 times the moving body's inertial stiffness.
+
+**Glancing contact.** A cube travelling at 100 m/s into a plate and 12 m/s along it
+crosses a 515 mm gap before contact. That leaves 61.8 mm of free sideways travel.
+With friction 0.6 the first solve at `d6d59657` gave 139.37 mm at density 1 and 62.18 mm
+at density 1000. Giving the tangents one inertial stiffness across the patch and keeping
+that value through first contact brought these to 61.94 and 61.96 mm. With friction zero
+both travelled 200 mm. The test also checks sliding at 0.045 and a late hit after 189 mm
+of free sideways travel. The measured centre motion includes the configured normal margin.
+
+**Tilted landings.** In the [mesh wall test](../tests-gpu/mesh-beside.gpu.test.ts), a
+10 cm hull dropped from 0.6 m first touched the floor along one edge. Solving just
+that edge let the far side sink 14.6 mm. A nearly parallel edge on the 40 m floor
+could also win the impact time by a few rounding units and place a contact 20 m away.
+Prefer a face in a tie within clipping precision. Add later corners only if the entire
+face reaches the support. In the ledge test the trailing edge would land at 84.8 mm,
+so a platform ending at 82 mm supports only the leading edge. Across 72 wall drops
+over 240 steps, starting ten steps after landing, the greatest depth was 10.5 mm
+against a 10 mm margin and the fastest speed was 0.12 m/s.
+
+With the length, mass and time factors from [the units tests](../tests-gpu/units.gpu.test.ts),
+six steps of positions, orientations and velocities of oblique box, hull and single-child
+launches and a pair of two-part hulls were identical in scene units at 1/16, 1 and 16
+times the size.
+
+The [replay](../examples/convex-ccd.html) uses a 2 mm margin and slows three GPU steps
+to six seconds per shot. The first shot launches at 100 m/s. The second sends a pair of
+two-part bodies toward each other at 72 m/s each. The sweep holds each starting orientation.
+An offset part contributes its instantaneous centre velocity. Full rotational time of
+impact remains open. A rigid body travelling farther than two cells on one axis can
+require a direct scan of the rigid slots that step.
+
 <a id="rolling-cylinder-startup"></a>
 ## 2026-12-31 — First contact with a circular tread (STE-4481)
 

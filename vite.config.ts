@@ -42,6 +42,7 @@ export default defineConfig({
         exampleRapierDemos: 'examples/rapier-demos.html',
         exampleCar: 'examples/car.html',
         exampleAnySize: 'examples/any-size.html',
+        exampleConvexCcd: 'examples/convex-ccd.html',
         exampleSweets: 'examples/sweets.html',
         exampleBasic: 'examples/basic.html',
         interlockingRapier: 'examples/interlocking-rapier.html',
