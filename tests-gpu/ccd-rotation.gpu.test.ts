@@ -98,7 +98,7 @@ gpuTest('rotational CCD sees a block starting at the local velocity of a spinnin
   const world = await World.create({ device, maxBodies: 16, gravity: [0, 0, 0], iterations: 0,
     ccd: { minSpeed: 1 }, ccdRotation: true, requireHulls: true });
   try {
-    const rows = [];
+    const rows: { blade: Body; block: Body; t: number | null; box: boolean; theta: number }[] = [];
     for (const box of [false, true]) for (const theta of [-0.22, -0.18, -0.14, 0.16]) {
       const x = 0.64 * Math.cos(theta), y = 0.64 * Math.sin(theta), z = rows.length * 3;
       const drive = { position: [0, 0, z] as Vec3, angularVelocity: [0, 0, 240] as Vec3, fixed: true };
