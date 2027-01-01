@@ -114,7 +114,7 @@ gpuTest("particleCcd 'particles': a sheet folding onto itself at 60 Hz keeps apa
 // glancing candidate is closer than most but has very little closing speed.
 gpuTest('particleCcd: cap by closing time, then slot, preserving touching and ordinary speculative pairs', async (device) => {
   const targets = [0.40, 0.36, 0.32, 0.32, 0.32, 0.30, 0.28, 0.26, 0.24, 0.22, 0.21, 0.19, -0.24];
-  const points = [...targets.flatMap(x => [x, 0, 0]), 0.004, 0.212, 0, 0, 0, 0];
+  const points = [...targets.flatMap(x => [x, 0, 0]), 0.004, 0.218, 0, 0, 0, 0];
   const probe = points.length / 3 - 1;
   for (const scope of [true, 'particles'] as const) {
     const pad = scope === true ? 0.015 : 0;
