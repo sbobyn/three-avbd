@@ -20,7 +20,7 @@ sweep at `21eb7523` the convex blade went through it without a contact. The same
 with a convex child. A box blade against a convex post also produced a false positive at
 x = 1.1 m, shifting its centre by 26 cm.
 
-With [`ccdRotation`](API.md#angular-ccd) at `24f7f278`, the blade catches the first post
+With [`ccdRotation`](API.md#angular-ccd) at `dc0bf553`, the blade catches the first post
 and leaves the second trajectory unchanged. The [GPU tests](../tests-gpu/ccd-rotation.gpu.test.ts)
 cover the following cases.
 
@@ -30,11 +30,24 @@ cover the following cases.
   must keep this pair. Advancing by gap divided by tip speed alone ran out of iterations
   near the hub. Turning the separating plane with the blade removes its own spin from
   that bound.
+- A 16 mm block can start at the local velocity of the blade. The old broadphase then
+  saw little relative motion, even when the two paths would intersect. Bounding the travel
+  of the centres separately kept those pairs. A bound on the curvature of the separation
+  in the blade's frame let the sweep reach the hit within 40 advances. A separate check
+  with seed 20270101 added common translation and tested both body orders against 2D box
+  projections. The GPU agreed on 246 hits and 266 misses with no storage overflow.
 - In 80 seeded pairs with translation and 3D spin, the sweep agreed on all 60 hits and
   20 misses with independent triangle projections sampled 160 times per step and bisected
   16 times on entry. The largest reported time error was below 0.000886 of a step (under 15 µs
   at 60 Hz). At the reference time, the largest of the closest anchor separations per
   pair was 0.016 mm. The sampled test is evidence for those trajectories only.
+- A faster set of 420 trajectories (seed 49042, spin components up to 360 rad/s)
+  exposed a limit of sampling. At 384 samples per step the reference missed a graze
+  that the GPU caught. On trajectory 357 the shapes intersected from about 0.60244
+  to 0.60258 of the step, roughly 2.4 µs at 60 Hz. The regression checks poses inside
+  and outside this interval, plus a path offset by 0.3 mm. At 8,192 samples per step
+  the reference agreed with the GPU on all 234 hits and 186 misses. Maximum reported
+  time error was 0.000978 of a step or less.
 - A single edge contact on the free blade left the far corner about 15 mm inside the post.
   Allowing the opposite side of the incident face to take load keeps that case within
   1.2 mm for a 1 mm contact margin. A moving load and blade in either order kept the

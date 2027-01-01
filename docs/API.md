@@ -419,8 +419,8 @@ flowchart TD
   extend the native and staged paths. For hulls or `ccdDynamic`, `SolveStage3D.useImpactPatches`
   specializes the built-in dual with `impactDualWGSL`, including direct and split iterations.
   The dispatch order stays the same.
-  **Rotating pairs** (STE-3746, 2027-01-01, `24f7f278`). With [`ccdRotation`](#angular-ccd),
-  the broadphase also keeps pairs near a fast turning hub. The contact kernels test intermediate
+  **Rotating pairs** (STE-3746, 2027-01-01, `dc0bf553`). With [`ccdRotation`](#angular-ccd),
+  the broadphase bounds centre travel separately from rotation. The contact kernels test intermediate
   poses and mark the resulting rows. The solve kernel measures their separation in the
   moving face's frame. Boxes use the same impact dual.
   Since WC-13 slice 2 (2026-12-04, source branch `ste-3343-wc13-ccd-geometry` from `main` at `578b71c`, merged with
@@ -989,7 +989,7 @@ flowchart TD
     Cv --> Sv3
     Cv -->|"ccdDynamic"| Cvd["incoming cells per grid level in counters[18]"]
     Cvd --> Sv3
-    Cv -->|"ccdRotation"| Cvr["STE-3746 (2027-01-01, 24f7f278)<br/>turnSweep in contacts or geometryContacts<br/>local anchors, time and axis kind"]
+    Cv -->|"ccdRotation"| Cvr["STE-3746 (2027-01-01, dc0bf553)<br/>turnSweep in contacts or geometryContacts<br/>local anchors, time and axis kind"]
     Cvr -->|"rotationSolveWGSL"| Sv3
     Cv -->|"hulls, ccdDynamic or ccdRotation"| Cvi["impactDualWGSL shares the penalty<br/>across the retained contacts"]
     Cvi --> Sv3
@@ -1573,7 +1573,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-rest-start.ts` | Rest start for rigid bodies only (STE-3773, 2026-12-06): the opt-in rewrite of `warmStartBodies`' slow test with World `startAtRest: 'rigid'` (`startAtRestRigidOnly`: a particle is never started at rest), compiled into `warmStartBodies`' own module on the default's group; composes with the moving-support rewrite; no CPU reference (it has no `startAtRest`); validated by `tests/rest-start-variant.test.ts` and `tests-gpu/rest-start.gpu.test.ts`, the scenes in `scripts/rest-start.ts` |
 | `src/avbd3d/gpu/wgsl-tread.ts` | Finite rolling treads (STE-4474, 2026-12-31, `f0ab72e9`). Native and compound convex pairs share `rollingPair`. The terrain path shares the edge and friction helpers. `wgsl-ccd.ts` adds the relative sweep against a fixed hull. |
 | `src/avbd3d/gpu/wgsl-ccd-convex.ts` | Linear hull sweeps for native and compound contacts, impact anchors and mass scaling (STE-4492, 2026-12-31, `7f8182b4`). The broadphase in `wgsl-ccd-dynamic.ts` supplies incoming pairs. Checked against independent projections in `tests-gpu/ccd-convex.gpu.test.ts`. |
-| `src/avbd3d/gpu/wgsl-ccd-rotation.ts` | Optional angular sweeps, impact time, rotating contact frame and fixed-plane guard for boxes and hulls (STE-3746, 2027-01-01, `24f7f278`). See [rotational CCD](#angular-ccd). |
+| `src/avbd3d/gpu/wgsl-ccd-rotation.ts` | Optional angular sweeps, impact time, rotating contact frame and fixed-plane guard for boxes and hulls (STE-3746, 2027-01-01, `dc0bf553`). See [rotational CCD](#angular-ccd). |
 | `src/avbd3d/gpu/wgsl-capsule-hull.ts` | Capsule against convex hull (STE-4440, 2026-12-30): `capsuleHull` for the contacts modules with native hulls and capsules (`CAPSULE_AND_HULL_WGSL`, in place of `CAPSULE_WGSL`) and for the geometry module's compound variant (`COMPOUND_CAPSULE_HULL_WGSL`); its keys are in `compound-keys.ts` (`CAPSULE_HULL_EDGE`, `CAPSULE_HULL_POINT`). No CPU reference (it has no hull narrowphase); validated against exact geometry by `tests-gpu/capsule-hull.gpu.test.ts` |
 | `src/avbd3d/gpu/units.ts`, `src/avbd3d/gpu/wgsl-units.ts` | World units (STE-4434, 2026-12-30). `units.ts` checks and completes `WorldOptions.units` and scales a module's text to them; `wgsl-units.ts` is the table of every shader constant and line that holds a number with a unit, applied last, as a module is made, and only with `units`. The collision, solve, CCD turn, restitution, mesh contact, strand and push modules go through it |
 | `src/avbd3d/gpu/wgsl-rest-support.ts` | Rest start for held-up bodies only (STE-4395, 2026-12-29): the opt-in rewrite of `warmStartBodies`' slow test with `startAtRestHeldUp` (a slow body starts at rest only while its contacts' last forces hold half its weight; `'loose'`, 2026-12-30, asks only bodies held by contacts alone), compiled into `warmStartBodies`' own module on a group with contacts, adjacency and manifolds; composes with the rigid-only and moving-support rewrites; no CPU reference (it has no `startAtRest`); validated by `tests/rest-support-variant.test.ts` and `tests-gpu/rest-support.gpu.test.ts` |
@@ -6419,7 +6419,7 @@ world.ccd = { minSpeed: 5 };   // or later; null (or minSpeed 0) turns it off (t
 ```
 
 <a id="angular-ccd"></a>
-**Rotational CCD** (STE-3746, 2027-01-01, source `24f7f278`). A thin blade can start and
+**Rotational CCD** (STE-3746, 2027-01-01, source `dc0bf553`). A thin blade can start and
 end clear of a block and hit it between those poses. Scrub through the [rotor replay](../examples/rotational-ccd.html)
 to see the difference at 60 Hz.
 
@@ -6440,7 +6440,8 @@ const world = await World.create({
 - A trial pose combines relative translation and gravity with the shortest turn from the
   starting orientation to the solver's predicted orientation. The turn about each spin axis
   is `2 atan(|ω| dt / 2)`. A separating plane bounds the next safe advance. A plane that turns
-  with either body gives a tighter bound near the hub. A grazing pass can use the support of
+  with either body gives a tighter bound near the hub and when a load moves tangentially
+  with the blade. For grazing passes the sweep can use the support of
   the vertices' tangent paths plus a curvature allowance. A certified miss emits no contacts.
   If 40 advances leave the result uncertain, the pair falls back to its existing CCD test.
 - The first impact supplies local anchors, including speculative points on a face that can
