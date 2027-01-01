@@ -10,6 +10,37 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+<a id="rolling-cylinder-startup"></a>
+## 2026-12-31 — First contact with a circular tread (STE-4481)
+
+The first Windows check of `f0770795` printed the sphere control, then stalled during
+the cylinder launch. Windows logged two NVIDIA driver events (153) and a LiveKernelEvent 141.
+Other GPU work was active. No rolling result came back from that attempt, and the event log
+does not identify the workload responsible.
+
+In [the tread shader](../src/avbd3d/gpu/wgsl-tread.ts), two pair orders called the face
+test, each with three possible calls to the edge walk. A compiler inlining all of them
+could duplicate the walk six times. Revision `96f9b0a8` orders the operands before the
+face test and shares one edge fallback. The original body order still determines the
+normal, arms and endpoint keys.
+
+**First read on Metal.** Place a horizontal wheel of radius 0.5 m and half-height 0.2 m
+at y = 0.495 m over a fixed box in a 32-body World. Use eight iterations at 240 Hz. In a
+new Node process per revision on M4 Max, the synchronous narrowphase pipeline call took
+857 ms before and 635 ms after. Both returned two rolling contacts. These are single
+startup observations with uncontrolled driver cache state. They do not measure frame rate.
+
+**Contact equivalence on Metal.** Compare the original and revised shader functions in
+the same process with zero gravity and zero iterations. Place a wheel in both body orders
+at eight horizontal offsets and five axle angles over a box, a trapezoidal hull and a
+ridge. Repeat with both bodies represented by single-part compounds. The 480 placements
+produced 220 identical contact readbacks, including 212 rolling points. Reversing each
+pair and putting the normal and arms back in wheel order gave zero mismatches in the
+rolling feature keys, normals and arms. No steps were held or overflowed.
+
+The revised shader still needs an isolated NVIDIA Vulkan run. The Metal results cannot
+establish whether the earlier Windows driver event will recur.
+
 <a id="rolling-cylinder-convex"></a>
 ## 2026-12-31 — Powered wheels, convex decks and paired shafts (STE-4474)
 

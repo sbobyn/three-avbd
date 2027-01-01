@@ -180,6 +180,7 @@ fn treadFace(C: Poly, X: Poly, first: bool, sat: ptr<function, Sat>, found: ptr<
   var lo = -C.h.y;
   var hi = C.h.y;
   let count = faceVertCount(X, face);
+  var outside = false;
   var prev = vertLocal(X, faceVert(X, face, count - 1u));
   for (var j = 0u; j < count; j++) {
     let v = vertLocal(X, faceVert(X, face, j));
@@ -191,22 +192,25 @@ fn treadFace(C: Poly, X: Poly, first: bool, sat: ptr<function, Sat>, found: ptr<
     let offset = dot(side, line - prev);
     if (slope > 0.0) { lo = max(lo, -offset / slope); }
     else if (slope < 0.0) { hi = min(hi, -offset / slope); }
-    else if (offset < 0.0) { return treadBoundary(C, X, face, n, first, sat, found); }
+    else if (offset < 0.0) { outside = true; break; }
     prev = v;
   }
-  if (lo > hi) { return treadBoundary(C, X, face, n, first, sat, found); }
-  let nw = qrotate(X.q, n);
-  (*sat).n = select(nw, -nw, first);
-  let key = TREAD_FEATURE + 2u * select(face, face ^ 1u, X.hull == NO_HULL);
-  for (var end = 0u; end < 2u; end++) {
-    let arm = radial + axis * select(lo, hi, end != 0u);
-    let gap = height + dot(arm, n);
-    if (gap <= max(0.0, closing) + treadSweep.w) {
-      let tread = C.c + qrotate(X.q, arm);
-      let plane = tread - gap * nw;
-      addFound(found, select(plane, tread, first), select(tread, plane, first), key + end);
+  // Use one edge search below for an empty clip or a tilted line that
+  // clears the face. Each call site can inline the entire edge walk.
+  if (!outside && lo <= hi) {
+    let nw = qrotate(X.q, n);
+    (*sat).n = select(nw, -nw, first);
+    let key = TREAD_FEATURE + 2u * select(face, face ^ 1u, X.hull == NO_HULL);
+    for (var end = 0u; end < 2u; end++) {
+      let arm = radial + axis * select(lo, hi, end != 0u);
+      let gap = height + dot(arm, n);
+      if (gap <= max(0.0, closing) + treadSweep.w) {
+        let tread = C.c + qrotate(X.q, arm);
+        let plane = tread - gap * nw;
+        addFound(found, select(plane, tread, first), select(tread, plane, first), key + end);
+      }
+      if (lo == hi) { break; }
     }
-    if (lo == hi) { break; }
   }
   if ((*found).count > 0u) { return true; }
   return treadBoundary(C, X, face, n, first, sat, found);
@@ -259,11 +263,14 @@ fn treadRollers(A: Poly, B: Poly, sat: ptr<function, Sat>, found: ptr<function, 
 }
 
 fn rollingPair(A: Poly, B: Poly, sat: ptr<function, Sat>, found: ptr<function, Found>) -> bool {
-  if (hasTread(A)) {
-    if (hasTread(B)) { return treadRollers(A, B, sat, found); }
-    return treadFace(A, B, true, sat, found);
-  }
-  if (hasTread(B)) { return treadFace(B, A, false, sat, found); }
-  return false;
+  let first = hasTread(A);
+  let second = hasTread(B);
+  if (!first && !second) { return false; }
+  if (first && second) { return treadRollers(A, B, sat, found); }
+  // Put the wheel first once, so both pair orders share the same face loop.
+  var wheel = A;
+  var support = B;
+  if (!first) { wheel = B; support = A; }
+  return treadFace(wheel, support, first, sat, found);
 }
 `;
