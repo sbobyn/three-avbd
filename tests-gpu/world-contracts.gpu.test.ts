@@ -217,6 +217,35 @@ gpuTest('world contracts: reads in flight at destroy settle (reject) and touch n
   assert.ok(joint.holding, 'nothing applied after destroy');
 });
 
+gpuTest('world contracts: a reset between the counts and the list copies rejects both lists without a validation error', async device => {
+  for (const directPrimal of [false, true]) {
+    const world = await World.create({
+      device, maxBodies: 4, maxParticles: 2, gravity: [0, 0, 0], particleCcd: true, dispatch: { directPrimal },
+    });
+    device.pushErrorScope('validation');
+    try {
+      world.addSphere({ radius: 0.2, fixed: true });
+      world.addParticles({ positions: [0.29, 0, 0], radius: 0.1 });
+      world.step();
+      const solver = world.solver;
+      const counts = solver.readCounters();
+      const pairs = solver.readPairs();
+      const contacts = solver.readContactList();
+      world.destroy();
+      // The counts were submitted already. Each list would need a second submission.
+      const [sample] = await Promise.all([
+        counts, assert.rejects(pairs, /Solver is destroyed/), assert.rejects(contacts, /Solver is destroyed/),
+      ]);
+      assert.equal(sample.pairs, 1);
+      assert.equal(sample.contacts, 1);
+      await assert.rejects(solver.readCounters(), /Solver is destroyed/);
+    } finally {
+      world.destroy();
+      assert.equal(await device.popErrorScope(), null);
+    }
+  }
+});
+
 // --- AH-1 rewritten-slot contact history ------------------------------------------------------
 
 for (const reuseContacts of [true, false]) gpuTest(`world contracts (AH-1): rewritten body gets fresh contacts (reuse=${reuseContacts})`, async (device) => {

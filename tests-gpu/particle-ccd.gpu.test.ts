@@ -135,6 +135,36 @@ gpuTest('particleCcd: destroying a World while frozen dispatch sizes map does no
   } finally { world.destroy(); }
 });
 
+gpuTest('particleCcd: a small fixed sphere keeps the same eight incoming large particles in either slot order', async device => {
+  // Sixteen small spheres put the twelve movers above the large-body cutoff.
+  // Only findFixedLarge can see these pairs. The nearest eight arrive in a different order.
+  const arrivals = [0.89, 0.13, 0.66, 0.72, 0.23, 0.52, 0.41, 0.28, 0.38, 0.81, 0.61, 0.77];
+  const incoming = arrivals.map((time, id) => ({ time, id, gap: 0.069 + 0.003 * ((id * 7) % 12) }));
+  for (const order of [incoming, incoming.slice().reverse()]) {
+    const world = await World.create({
+      device, maxBodies: 16, maxParticles: 12, gravity: [0, 0, 0], dt: 1 / 60, iterations: 1, particleCcd: true,
+    });
+    try {
+      world.addSphere({ radius: 0.025, fixed: true });
+      for (let i = 1; i < 16; i++) world.addSphere({ radius: 0.025, fixed: true, position: [0, 2 + i, 2] });
+      world.addParticles({
+        radius: 0.12, positions: order.flatMap(p => [0.145 + p.gap, 0, 0]),
+        velocities: order.flatMap(p => [-p.gap / (p.time * world.dt), 0, 0]),
+      });
+      world.step();
+      const contacts = await world.solver.readContactList();
+      const hits = contacts.map(({ a, b }) => {
+        assert.equal(b, 0);
+        return order[a - world.solver.particleBase].id;
+      });
+      assert.deepEqual(hits.sort((a, b) => a - b), [1, 2, 4, 5, 6, 7, 8, 10]);
+      const counts = await world.solver.readCounters();
+      assert.equal(counts.particleCcdCapped, 4);
+      assert.equal(counts.overflow, 0);
+    } finally { world.destroy(); }
+  }
+});
+
 // Pinned particles lie in the path of the last particle, moving 0.3 m this step.
 // Six head-on hits before x = 0.32, then three equally urgent hits there. The
 // glancing candidate is closer than most but has very little closing speed.

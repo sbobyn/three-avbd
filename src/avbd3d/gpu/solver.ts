@@ -6310,6 +6310,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
    * and no body was pending; otherwise the steps stay indirect until a later readback.
    */
   private async readCountersAndSizes(): Promise<Uint32Array> {
+    if (this.destroyed) throw new Error('Solver is destroyed');
     const step = { ...this.stepDirect };
     const kinds = this.particleCapacity > 0 ? 2 : 1;
     const counterWords = this.storage.counterWords;
@@ -6552,6 +6553,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 
   private async read(buffer: GPUBuffer, size: number, offset = 0): Promise<ArrayBuffer> {
+    // The list readers await their counts before copying the occupied rows.
+    // A reset may have released the source buffers during that first map.
+    if (this.destroyed) throw new Error('Solver is destroyed');
     if (size === 0) return new ArrayBuffer(0);
     const staging = this.device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const encoder = this.device.createCommandEncoder();
