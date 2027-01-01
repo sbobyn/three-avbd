@@ -128,7 +128,8 @@ export interface WorldOptions {
    * tests motion relative to fixed and kinematic colliders, including hulls, compound parts and terrain.
    * Contacts can be generated before the surfaces touch and push only if motion would close the gap.
    * Hull pairs and hulls against boxes use a linear sweep at their starting orientations by default.
-   * Enable `ccdRotation` to sweep the turn of boxes and hulls, and `ccdDynamic` for two moving bodies.
+   * Enable `ccdRotation` to sweep boxes, hulls, capsules and orbiting spheres through a turn.
+   * Add `ccdDynamic` for two moving bodies.
    * Off by default. Change `world.ccd` at runtime (`null` or `minSpeed: 0` disables it). Once enabled,
    * the shader variants stay compiled. Requires the built-in collision system.
    * `true` is the recommended speed, a sweep of CCD_SWEEP (8 cm) a step: 0.08 / dt, 4.8 m/s at 1/60, following
@@ -481,7 +482,7 @@ export interface WorldOptions {
    * See docs/API.md, “CCD between dynamic bodies”.
    */
   ccdDynamic?: boolean;
-  /** Sweep rotating boxes and convex hulls (including compound children) through the predicted
+  /** Sweep boxes, convex hulls, capsules and spheres (including compound children) through the predicted
    * turn when tangential speed exceeds the CCD threshold. Requires enabled `ccd` to act.
    * Set `ccdDynamic` too for two moving bodies. Off by default. */
   ccdRotation?: boolean;

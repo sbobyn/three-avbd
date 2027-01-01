@@ -13,8 +13,8 @@ const angle = (b: Body) => 2 * Math.atan2(b.rotation[2], b.rotation[3]);
 const slab = (x: number, y: number, z: number) =>
   convexHull([-x, x].flatMap(i => [-y, y].flatMap(j => [i, j, -z, i, j, z])))!;
 
-function flight(body: Body) {
-  const p = body.position, v = body.velocity, q = body.rotation, w = body.angularVelocity;
+function flight(body: Body, p = body.position) {
+  const v = body.velocity, q = body.rotation, w = body.angularVelocity;
   const speed = Math.hypot(...w);
   return (t: number): { position: Vec3; rotation: Quat } => {
     const a = t * Math.atan(speed / 120);
@@ -339,7 +339,8 @@ gpuTest('rotational CCD honours sensors, filters, the threshold, switching off a
 });
 
 gpuTest('rotational CCD agrees with independent triangle distances for round shapes in relative flight', async device => {
-  const random = rng(4496), count = 96;
+  // Includes shallow edge passes at 607, 742 and 1075 that exhaust a fixed-plane sweep.
+  const random = rng(4496), count = 1080;
   const world = await World.create({ device, maxBodies: 2 * count, iterations: 0, requireHulls: true,
     gravity: [0, 0, 0], ccd: { minSpeed: 1 }, ccdRotation: true, ccdDynamic: true });
   try {
@@ -359,7 +360,9 @@ gpuTest('rotational CCD agrees with independent triangle distances for round sha
         : world.addCapsule({ ...move, radius: shape.radius, halfLength: shape.height / 2 })!;
       const a = i % 3 === 0 ? world.addBox({ ...base, size })! : i % 3 === 1
         ? world.addHull({ ...base, shape: hull })! : world.addSphere({ ...base, radius: 0.11 })!;
-      const A = flight(a), B = flight(b);
+      // Compare from the uploaded positions. At 350 m a hull's centre-of-mass
+      // shift can otherwise put a grazing trajectory on the wrong side of an ulp.
+      const A = flight(a, a.position.map(Math.fround) as Vec3), B = flight(b, b.position.map(Math.fround) as Vec3);
       const t = firstHit(u => {
         const target = refBody({ shape: i % 3 === 0 ? 'box' : i % 3 === 1 ? 'hull' : 'sphere',
           id: a.index, ...A(u), size: a.size, group: 1, hull: a.hull });

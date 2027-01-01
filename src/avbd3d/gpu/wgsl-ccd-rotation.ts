@@ -21,6 +21,7 @@ const TURN_TAG = 0x1800f000;
 const MASK = TURN_TAG | SDF_ROLLING_BIT | CCD_IMPACT_BIT;
 const TURN_MASK = `${MASK}u`;
 const TICKS = 511;
+const POINT = 3; // A moving rounded tip has no face to carry the other body.
 
 export function rotationImpact(key: number): number | undefined {
   return (key & MASK) === MASK ? ((key >>> 3) & TICKS) / TICKS : undefined;
@@ -64,22 +65,10 @@ fn turnShape(i: u32) -> bool {
   return s >= 0.0 || s == ${SHAPE_CAPSULE}.0 || s <= ${SHAPE_GEOMETRY}.0;
 }
 
-// A bare sphere has no orbit. Spin along a capsule's axis moves material
-// without moving the centre line. Compounds also have to cover the orbit.
-fn turnReach(i: u32) -> f32 {
-  let s = bodies[i].angVel.w;
-  if (s == SHAPE_SPHERE) { return 0.0; }
-  if (s == ${SHAPE_CAPSULE}.0) {
-    let axis = qrotate(bodies[i].rot, vec3f(0.0, 1.0, 0.0));
-    return length(cross(axis, bodies[i].angVel.xyz)) * 0.5 * (bodies[i].size.y - bodies[i].size.x) * params.dt;
-  }
-  return ccdTurn(i);
-}
-
 fn turnFast(a: u32, b: u32) -> bool {
   if (params.fineGrid.w <= 0.0${dynamic ? '' : ' || (bodies[a].size.w > 0.0 && bodies[b].size.w > 0.0)'}) { return false; }
   if (!turnShape(a) || !turnShape(b)) { return false; }
-  return turnReach(a) + turnReach(b) > params.fineGrid.w * params.dt;
+  return ccdTurn(a) + ccdTurn(b) > params.fineGrid.w * params.dt;
 }
 
 fn turnTravel(a: u32, b: u32) -> vec3f {
@@ -194,11 +183,15 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: b
   let travel = turnTravel(a, b);
   let translation = length(travel);
   let relativeSpin = length(wa - wb);
+  let speedA = turnSpeed(A0, ca, wa, roundA, bodies[a].moment.w);
+  let speedB = turnSpeed(B0, cb, wb, roundB, bodies[b].moment.w);
   let preferB = bodies[b].size.w == 0.0 || (bodies[a].size.w > 0.0 &&
     length(wb) * bodies[b].moment.w > length(wa) * bodies[a].moment.w);
   // Shift both poses into B's translating frame, near the origin. Rotate
   // each child around the parent, not the child's own centre.
   var t = 0.0;
+  var last = 0.0;
+  var previous: vec3f;
   for (var i = 0u; i < 40u; i++) {
     let qa = turnQuat(wa, t);
     let qb = turnQuat(wb, t);
@@ -208,32 +201,44 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: b
     var h: Sat;
     var found: Found;
     if (roundA || roundB) {
-      let kind = select(AXIS_FACE_A, AXIS_FACE_B,
-        length(wb) * bodies[b].moment.w > length(wa) * bodies[a].moment.w);
+      let kind = select(AXIS_FACE_A, AXIS_FACE_B, speedB > speedA);
       if (roundA && roundB) { h = turnLines(turnLine(A), turnLine(B), kind, &found); }
       else if (roundA) { h = turnLinePoly(turnLine(A), B, false, kind, &found); }
       else { h = turnLinePoly(turnLine(B), A, true, kind, &found); }
     } else {
       h = turnSeparation(A, B, preferB);
     }
-    if (h.sep <= 0.5 * PLANE_EPSILON) {
+    if (h.sep <= PLANE_EPSILON * select(0.5, 0.1, roundA || roundB)) {
+      if ((speedA + speedB == 0.0) || (h.kind == AXIS_FACE_A && roundA && turnTip(turnLine(A), h.n))
+        || (h.kind == AXIS_FACE_B && roundB && turnTip(turnLine(B), h.n))) {
+        h.kind = ${POINT}u;
+      }
       // During the remaining turn the opposite corner of the incident
       // face may take the load. Clip a speculative strip on the same
       // finite face, then restore the real separation of every anchor.
       // Bound the strip by the relative turn across a diameter. Cap it
       // at 35% of the smaller radius to keep distant vertices out of
       // the patch when the remaining angle is large.
+      let reach = min(bodies[a].moment.w, bodies[b].moment.w);
+      let width = reach * min(0.35, 2.0 * relativeSpin * (1.0 - t));
       var strip = 0.0;
+      // A free load responds to a capsule's patch at entry. Only a
+      // prescribed obstacle holds the far edge in place.
       if (!roundA && !roundB) {
         var incident = B;
-        let reach = min(bodies[a].moment.w, bodies[b].moment.w);
-        strip = select(0.0, reach * min(0.35, 2.0 * relativeSpin * (1.0 - t)), h.kind != AXIS_EDGE);
+        strip = select(0.0, width, h.kind != AXIS_EDGE);
         incident.c -= h.n * strip;
         found = turnPatch(A, incident, h);
+      } else if (!roundB && h.kind == AXIS_FACE_A && bodies[b].size.w == 0.0) {
+        turnSidePatch(turnLine(A), B, h.n, false, width, &found);
+      } else if (!roundA && h.kind == AXIS_FACE_B && bodies[a].size.w == 0.0) {
+        turnSidePatch(turnLine(B), A, -h.n, true, width, &found);
       }
+      // Keep the offsets relative to the parent. Adding then subtracting
+      // a distant world origin would round away the closest point.
       for (var k = 0u; k < found.count; k++) {
-        found.xA[k] = ca + qrotate(qconj(qa), found.xA[k] - offset);
-        found.xB[k] = cb + qrotate(qconj(qb), found.xB[k] + h.n * strip);
+        found.xA[k] = qrotate(qconj(qa), found.xA[k] - offset);
+        found.xB[k] = qrotate(qconj(qb), found.xB[k] + h.n * strip);
       }
       *sat = h;
       // Aim the impulse midway through the remaining arc when the
@@ -249,8 +254,8 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: b
     }
     let da = cross(h.n, wa);
     let db = cross(h.n, wb);
-    let spinA = length(da) * bodies[a].moment.w;
-    let spinB = length(db) * bodies[b].moment.w;
+    let spinA = min(speedA, length(da) * bodies[a].moment.w);
+    let spinB = min(speedB, length(db) * bodies[b].moment.w);
     let left = 1.0 - t;
     // Any separating plane may turn with either body. That body then
     // contributes no change in support. Only the centre offset and the
@@ -276,13 +281,29 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: b
     // that upper bound therefore certifies a (usually much longer) step.
     let curve = 0.5 * (length(wa) * spinA + length(wb) * spinB);
     if (step < 0.25 * left && curve > 0.0) {
-      let s = min(left, max(4.0 * step, sqrt(h.sep / curve)));
-      let na = h.n + s * da;
-      let nb = -h.n - s * db;
-      let upper = dot(h.n, offset + s * travel) + dot(na, turnSupport(A, na, roundA) - offset)
-        + dot(nb, turnSupport(B, nb, roundB)) + curve * s * s;
-      step = max(step, s * h.sep / (h.sep + max(0.0, upper)));
+      let radii = select(0.0, A.h.x, roundA) + select(0.0, B.h.x, roundB);
+      for (var j = 0u; j < 2u; j++) {
+        var m = vec3f(0.0);
+        if (j == 1u) {
+          if (radii == 0.0 || last == t || step >= 0.25 * left) { break; }
+          // A glancing spine and edge can slide past each other while
+          // their tips close fast on a fixed plane. Try a plane n+s*m
+          // following the recent normals. Any tangent m is safe: charge
+          // for m times point travel and |n+s*m| <= 1 + |s*m|² / 2.
+          let rate = (h.n - previous) / (t - last);
+          m = rate - h.n * dot(h.n, rate);
+        }
+        let bound = curve + length(m) * (translation + speedA + speedB) + 0.5 * dot(m, m) * radii;
+        let s = min(left, max(4.0 * step, sqrt(h.sep / bound)));
+        let na = h.n + s * (da + m);
+        let nb = -h.n - s * (db + m);
+        let upper = dot(h.n, offset + s * travel) + s * dot(m, offset)
+          + turnProjection(A, offset, na, roundA) + turnProjection(B, vec3f(0.0), nb, roundB) + bound * s * s;
+        step = max(step, s * h.sep / (h.sep + max(0.0, upper)));
+      }
     }
+    previous = h.n;
+    last = t;
     t = min(1.0, t + step);
   }
   return none;
@@ -294,11 +315,17 @@ fn turnSweep(a: u32, b: u32, A0: ${shape}, B0: ${shape}, roundA: bool, roundB: b
 // manifold must retain the high child bits for previousChildManifold.
 function turnRows(code: string, staged: boolean): string {
   const feature = staged ? 'key' : 'found.feature[i]';
+  // Angular rows evaluate the two tangents directly from the material
+  // anchors. Carry the radii in their unused start offsets. Preserve c0x
+  // for the open-row test and rA/rB for friction and contact readback.
+  const radii = staged
+    ? 'bitcast<f32>(staging[at + 5u].w), bitcast<f32>(staging[at + 7u].w)'
+    : 'select(0.0, A.h.x, ccdRound(a)), select(0.0, B.h.x, ccdRound(b))';
   const site = '    contacts[base + i] = Contact(rA, ' + feature + ' | stick';
   return replace(code, site, `    var contactKey = ${feature};
     if (turnBits != 0u) {
       contactKey = turnBits | i${staged ? ` | (key & ${COMPOUND_CHILD_MASK}u)` : ''};
-      c0 = (gap + vec3f(params.contactMargin, 0.0, 0.0)) / (1.0 - params.alpha);
+      c0 = vec3f((gap.x + params.contactMargin) / (1.0 - params.alpha), ${radii});
       lam = vec3f(0.0);
       stick = 0u;
     }
@@ -322,6 +349,8 @@ export function rotationContactsWGSL(code: string, dynamic: boolean): string {
   s = replace(s, '  // Reserve the pair record and its consecutive contact points', `  }
   if (found.count == 0u) { return; }
   // Reserve the pair record and its consecutive contact points`);
+  s = replace(s, 'found.xA[i] - A.c', 'found.xA[i] - select(A.c, vec3f(0.0), turnBits != 0u)');
+  s = replace(s, 'found.xB[i] - B.c', 'found.xB[i] - select(B.c, vec3f(0.0), turnBits != 0u)');
   s = replace(s, '    let sweptPatch = ', '    let sweptPatch = turnBits != 0u || ');
   s = replace(s, '    if (j >= 0) {', '    if (j >= 0 && turnBits == 0u) {');
   return turnRows(s, false) + sweep(hulls, dynamic, s);
@@ -350,54 +379,102 @@ export function rotationCompoundWGSL(code: string, dynamic: boolean): string {
       if (turnBits == 0u) {`);
   s = replace(s, '      var sat: Sat;\n      var found = collidePieces(ccdPA, ccdPB, &sat);', `      found = collidePieces(ccdPA, ccdPB, &sat);
       }`);
+  s = replace(s, 'depth = max(depth, dot(found.xA[k] - found.xB[k], sat.n));',
+    `let origin = select(vec3f(0.0), bodies[a].pos.xyz - bodies[b].pos.xyz, turnBits != 0u);
+        depth = max(depth, dot(origin + (found.xA[k] - found.xB[k]), sat.n));`);
   s = replace(s, 'STAGED_COMPOUND | select(0u, found.count << 8u, ', 'STAGED_COMPOUND | select(0u, found.count << 8u, turnBits != 0u || ');
   s = replace(s, 'select(0u, 1u, pad > 0.0 || ccd > 0.0', 'select(0u, 1u, turnBits != 0u || pad > 0.0 || ccd > 0.0');
-  s = replace(s, 'vec4u(bitcast<vec3u>(found.xB[k]), 0u);', 'vec4u(bitcast<vec3u>(found.xB[k]), turnBits);');
+  // Unused w lanes of the staged B points. A slot holds at least four
+  // points even when the patch has just one. Treads use the last lane.
+  s = replace(s, 'vec4u(bitcast<vec3u>(found.xB[k]), 0u);\n      }',
+    `vec4u(bitcast<vec3u>(found.xB[k]), 0u);
+      }
+      staging[at + 3u].w = turnBits;
+      if (turnBits != 0u) {
+        staging[at + 5u].w = bitcast<u32>(select(0.0, A.b.h.x, ccdRoundPiece(A)));
+        staging[at + 7u].w = bitcast<u32>(select(0.0, B.b.h.x, ccdRoundPiece(B)));
+      }`);
   return s + sweep(hulls, dynamic, s);
 }
 
 export function rotationEmitWGSL(code: string): string {
   let s = replace(code, '  if (childPm >= 0', `  let turnBits = select(0u, staging[at + 3u].w, childPair);
   if (childPm >= 0 && turnBits == 0u`);
+  s = replace(s, 'stagedAnchor(pa.xyz, pA,', 'stagedAnchor(pa.xyz, select(pA, vec3f(0.0), turnBits != 0u),');
+  s = replace(s, 'stagedAnchor(pb.xyz, pB,', 'stagedAnchor(pb.xyz, select(pB, vec3f(0.0), turnBits != 0u),');
   s = replace(s, '    if (j >= 0) {', '    if (j >= 0 && turnBits == 0u) {');
   return turnRows(s, true);
 }
+
+// For a spherical surface the point of support stays on the normal
+// even when the material anchor rolls away. Keep that material motion
+// for friction. A bare sphere's normal force passes through its centre.
+const ROLLING_ARM = /* wgsl */ `
+fn turnArm(i: u32, q: vec4f, arm: vec3f, n: vec3f, r: f32) -> vec3f {
+  if (bodies[i].angVel.w == SHAPE_SPHERE) { return n * r; }
+  return qrotate(q, arm);
+}
+
+fn turnRoll(B: PairBody, entry: vec4f, frame: vec4f, ray: vec3f, n: vec3f, r: f32) -> f32 {
+  if (bodies[B.index].angVel.w == SHAPE_SPHERE) { return dot(n, qrotate(frame, ray)) - r; }
+  let local = qrotate(qconj(qmul(entry, bodies[B.index].initialRot)), n);
+  let axis = qrotate(qmul(frame, B.rot), local);
+  return r * (dot(n, axis) - 1.0);
+}
+`;
 
 export function rotationSolveWGSL(code: string): string {
   return replace(code, '  var F = k.pen * e.C + k.lam;', `  if (params.fineGrid.w > 0.0 && (k.key & ${TURN_MASK}) == ${TURN_MASK}) {
     let t = turnFraction(k.key);
     let owner = (k.key >> 16u) & 3u;
-    let rayA = qrotate(A.rot, k.rA);
-    let rayB = qrotate(B.rot, k.rB);
-    let d = (bodies[A.index].initialPos.xyz - bodies[B.index].initialPos.xyz)
-      + (A.dLin - B.dLin) + (rayA - rayB);
-    // Transport the final gap into the face's impulse frame. Free
-    // partners share the entry arms in that frame, so a late rotation
-    // cannot change the torque into a kick on the opposite corner.
-    let aFace = owner == 0u;
-    let pivot = select(B.index, A.index, aFace);
-    let carried = owner != 2u && bodies[select(A.index, B.index, aFace)].size.w > 0.0;
-    var relative = vec4f(0.0, 0.0, 0.0, 1.0);
-    var halfway = relative;
-    if (owner != 2u) {
-      let w = turnVector(pivot);
-      let row = qmul(turnQuat(w, select(t, 0.5 * (1.0 + t), carried)), bodies[pivot].initialRot);
-      relative = qmul(row, qconj(select(B.rot, A.rot, aFace)));
-      if (carried) { halfway = turnQuat(w, 0.5 * (1.0 - t)); }
-    }
-    let separation = qrotate(relative, d);
-    e.C = vec3f(dot(n, separation) + params.contactMargin, dot(t1, separation), dot(t2, separation));
-    if (owner == 2u || carried) {
-      e.rAW = qrotate(halfway, qrotate(turnQuat(turnVector(A.index), t), e.rAW));
-      e.rBW = qrotate(halfway, qrotate(turnQuat(turnVector(B.index), t), e.rBW));
+    let centre = (bodies[A.index].initialPos.xyz - bodies[B.index].initialPos.xyz) + (A.dLin - B.dLin);
+    if (owner == ${POINT}u) {
+      // Continue a point impact along the incoming tangent. Carrying the
+      // contact plane around an orbit would push even on a grazing pass.
+      let wa = turnVector(A.index);
+      let wb = turnVector(B.index);
+      e.rAW = turnArm(A.index, turnQuat(wa, t), e.rAW, -n, k.c0y);
+      e.rBW = turnArm(B.index, turnQuat(wb, t), e.rBW, n, k.c0z);
+      let da = (1.0 - t) * wa + qsub(A.rot, bodies[A.index].inertialRot);
+      let db = (1.0 - t) * wb + qsub(B.rot, bodies[B.index].inertialRot);
+      let d = centre + (e.rAW - e.rBW) + (cross(da, e.rAW) - cross(db, e.rBW));
+      e.C = vec3f(dot(n, d) + params.contactMargin, dot(t1, d), dot(t2, d));
     } else {
-      // On a free blade against a fixed point the derivative of the
-      // changing plane normal puts the arm at the opposing witness.
-      e.rAW = qrotate(relative, select(rayA, rayA - d, aFace));
-      e.rBW = qrotate(relative, select(rayB + d, rayB, aFace));
+      let rayA = qrotate(A.rot, k.rA);
+      let rayB = qrotate(B.rot, k.rB);
+      let d = centre + (rayA - rayB);
+      // Transport the final gap into the face's impulse frame. Free
+      // partners share the entry arms in that frame, so a late rotation
+      // cannot change the torque into a kick on the opposite corner.
+      let aFace = owner == 0u;
+      let pivot = select(B.index, A.index, aFace);
+      let carried = owner != 2u && bodies[select(A.index, B.index, aFace)].size.w > 0.0;
+      var relative = vec4f(0.0, 0.0, 0.0, 1.0);
+      var halfway = relative;
+      if (owner != 2u) {
+        let w = turnVector(pivot);
+        let row = qmul(turnQuat(w, select(t, 0.5 * (1.0 + t), carried)), bodies[pivot].initialRot);
+        relative = qmul(row, qconj(select(B.rot, A.rot, aFace)));
+        if (carried) { halfway = turnQuat(w, 0.5 * (1.0 - t)); }
+      }
+      let separation = qrotate(relative, d);
+      e.C = vec3f(dot(n, separation) + params.contactMargin, dot(t1, separation), dot(t2, separation));
+      if (owner == 2u || carried || k.c0y > 0.0 || k.c0z > 0.0) {
+        let qa = qmul(halfway, turnQuat(turnVector(A.index), t));
+        let qb = qmul(halfway, turnQuat(turnVector(B.index), t));
+        e.rAW = turnArm(A.index, qa, e.rAW, -n, k.c0y);
+        e.rBW = turnArm(B.index, qb, e.rBW, n, k.c0z);
+        if (!aFace && k.c0y > 0.0) { e.C.x += turnRoll(A, qa, relative, rayA, -n, k.c0y); }
+        if (aFace && k.c0z > 0.0) { e.C.x += turnRoll(B, qb, relative, rayB, n, k.c0z); }
+      } else {
+        // On a free blade against a fixed point the derivative of the
+        // changing plane normal puts the arm at the opposing witness.
+        e.rAW = qrotate(relative, select(rayA, rayA - d, aFace));
+        e.rBW = qrotate(relative, select(rayB + d, rayB, aFace));
+      }
     }
   }
-  var F = k.pen * e.C + k.lam;`) + ARC;
+  var F = k.pen * e.C + k.lam;`) + ARC + ROLLING_ARM;
 }
 
 /** Keep the post-solve corner correction on a fixed support face. A
