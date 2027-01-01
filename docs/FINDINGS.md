@@ -10,6 +10,161 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+<a id="particle-replay"></a>
+## 2027-01-01 — The same landing twice (STE-3752)
+
+Four sheets, 4,096 particles, 60 Hz, 20 iterations. On M4 Max, the original
+height check once measured 1.208 against a 1.2 upper bound even with no held
+steps. The old check and all its bounds remain. There were three ways for
+identical starts to diverge.
+
+* **Pair selection.** In the earlier drop the first eight padded candidates
+  arrived in atomic grid order. [The new selector](../src/avbd3d/gpu/wgsl-particle-ccd.ts)
+  keeps the eight earliest estimated closing times, then prefers the lower
+  partner slot. It uses a private array per thread. Touching pairs and pairs
+  already inside the fixed-body pad still go straight to the original append.
+  [A grazing path and three tied targets](../tests-gpu/particle-ccd.gpu.test.ts)
+  check the winners and the drop count with both scopes.
+  A separate case sends twelve large particles towards a small fixed sphere
+  at different speeds. In both slot orders the sphere kept the eight earliest
+  arrivals and dropped four. With the particles-only scope this setup reported
+  no rigid pairs or drops.
+* **Clashing colours.** With the new selector but the default parallel solve,
+  two runs already differed at step 13 with 21 clashes and no dropped pairs.
+  The existing ordered fallback removed this source of variation.
+* **Readback delivery.** In the four-sheet replay, delay the step-20 counters
+  until after step 21 in one World. In the earlier World the colour cap grew
+  from 8 to 13 and the number of colouring rounds from 16 to 32. On Dawn Metal
+  this reproduced the 0.07838 mm error seen in Chrome at step 21. Both
+  Worlds had the same budgets again by step 22, but the maximum difference
+  grew to 110.23 mm by step 65. Neither overflowed.
+
+**How many colours?** Holding the initial budget at eight made the ordered
+replay repeat, but 59 of 60 samples taken every tenth step on Dawn Metal had
+at least one clash. At step 20 there were 37. Test three larger budgets over
+the first 180 steps. With ten colours, 9 of 18 samples showed clashes. With
+twelve and sixteen, none did. At `da175518` the [solver](../src/avbd3d/gpu/solver.ts)
+computes a starting budget from the moving neighbours of each self-colliding
+particle. Six distinct neighbours plus one colour and five spare gives this
+mesh twelve. This estimate only affects ordered solves with particle CCD.
+
+Run the preset for 600 steps on M4 Max. Read the counters every tenth step
+in one World and step the other in batches of 60. All 1,638,400 particle
+words compared at one-second intervals matched. No sampled step had a clash
+and neither World held a step or overflowed. The minimum separation sampled
+at 8, 9 and 10 seconds was 29.93 mm for a 20 mm radius. The median column
+height over the box was 1.069 times the expected height. The [regression](../tests-gpu/cloth-pile.gpu.test.ts)
+also forces the old eight-colour budget after upload to keep testing actual
+clashes with the step-20 reply delivered early and late.
+
+**Parallel control.** In the original 60 Hz test on Metal, the four sheets
+with 16.1 mm particles reached a median height ratio of 0.989. The minimum
+sampled separation was 22.2 mm. The cap dropped 1,598 padded pairs. There
+were no shortened sweeps or held steps. This is one run of the existing
+physical bounds check. Only the ordered cases compare particle words.
+
+**Reset during a read.** In Chrome on Metal, switching presets while a counter
+read was mapping could submit a copy from a destroyed buffer. The first copy
+captured 64 bytes. A second one fetched the two particle counters after the
+map resolved, possibly from a later step. At `296b47df` both dispatch paths
+copy the entire counter block before yielding. The [impact test](../tests-gpu/particle-ccd.gpu.test.ts)
+requests the first read before the impact and awaits it afterwards. It also
+destroys the World while the second read is in flight. A three-particle chain
+with `staticColors` and `blockPrimal` reproduced a second validation error.
+The pending map tried to read the released colours for a future step. At
+`da175518` the submitted counters return and the dead World skips that plan.
+
+Reading lists during a reset exposed another late copy on both dispatch paths.
+A fixed sphere and an overlapping particle produced one pair and one contact.
+Destroying the World while reading the lists returned zero contacts and a
+validation error for the released pairs buffer. At `2a516c99` the [list readers](../src/avbd3d/gpu/solver.ts)
+reject before the next copy. The [reset test](../tests-gpu/world-contracts.gpu.test.ts)
+also checks that the already submitted counts still report the pair and contact.
+
+**Rigid contact.** The original 60 Hz drop used particle CCD between sheets
+only. In an ordered run one particle centre went 7.5 mm into the box, another
+11.8 mm into the sphere. Anticipating the fixed props by 80 mm (one step near
+the end of a 0.96 m fall) and limiting rigid overlap to a tenth of the radius
+kept the centres outside. With the usual 16.1 mm radius the rendered triangles
+still crossed a box edge. The separate [replay preset](../examples/cloth-pile-scene.ts)
+uses a 20 mm radius, leaving 18 mm after the prop margin. The check uses
+triangle–box intersections and closest points on triangles to the sphere,
+and requires that the sheets actually reach both props. The ordinary
+4–64 sheet presets and their original particle spacing are unchanged.
+
+**Browser comparison.** In one Chrome session on M4 Max Metal at `da175518`,
+run two fresh Worlds per selector for 150 steps. All four used the same
+ordered preset with twelve colours. Only the first two used the broadphase
+from `9fb48715`. The original pair first differed at step 14 and reached
+262.61 mm maximum separation between corresponding particles. The revised
+pair matched in all 163,840 words on every step. All four had zero held
+steps and no triangle crossing either prop. The smallest sphere clearance
+in the revised pair was 16.84 mm. On the [actual page](https://three-avbd.vercel.app/examples/cloth-pile.html?replay),
+two clicks on **Drop again** produced identical records at step 60, with
+5,415 padded pairs dropped in each run. The comparison is within one device,
+with ordered fallback and enough storage for the landing.
+
+**Vulkan replay.** At `2a516c99`, all six focused tests passed on the same
+RTX 5080 Laptop and driver as [the startup run](#geometry-startup). Both
+600-step drops with forced clashes matched at all eleven checkpoints. The
+landing, both pair selection tests and both reset tests passed without
+validation errors. In a separate 600-step run of the 20 mm preset there
+were no held steps or overflows. All 46 samples from step 150 onward
+(one every ten steps) reported zero clashes. Minimum separation over the
+last three one-second samples was 29.92 mm. Median height ratio over
+58 columns was 1.063. There were no new hardware or display events.
+Metal and Vulkan each reproduced their own trajectory.
+
+<a id="geometry-startup"></a>
+## 2027-01-01 — First contact in a mixed world (STE-4481)
+
+At `9fb48715`, adding a compound with a hull could build a contact pipeline for the
+current shapes, then replace it as soon as CCD switched on. A Metal trace of a rotating
+capsule and two orbiting spheres driving separate hulls showed both builds before the
+first submit. At `1d245ec9` [the collision stage](../src/avbd3d/gpu/collision-stage.ts)
+waits for the first built-in step to build geometry contacts and emission alongside
+the native contacts. It still prepares the layouts and storage when geometry arrives.
+
+**Pipeline requests.** Compare both versions of the host stage with the same revised
+shaders on the recording device. Add a mesh, sphere compound, tread compound,
+heightfield, capsule, native tread, box and particle set in four orders. Use workgroup
+limits of 128 and 256 with CCD off, linear CCD and dynamic angular CCD. Over all 24
+setups, the total number of requests for `geometryContacts`, `turnChildren`,
+`emitStaged` and `narrowphase` fell from 240 to 76. The final shader texts, GPU writes
+and dispatches matched through two steps. This counts requests even when a driver
+could serve one from cache. [Failure injection](../tests/initial-pipelines.test.ts)
+also covers adding a hull before retrying the first step with an impulse queued.
+
+**Hull contacts.** Both body orders and a linear impact now select the separating
+axis before calling the polygon clipper. The angular sweep uses the same patch
+function at the impact pose. On M4 Max with Dawn Metal, compare the full revisions
+on 384 isolated pairs (seed 4481) of native hulls and single-hull compounds. Shapes
+included a slab, a tetrahedron, an irregular hull and a 13-sided prism. Alternate
+initial overlaps, linear flight and spinning flight at 60 Hz with zero gravity and
+zero solver iterations. All 962 contact records matched exactly after sorting by
+body slots and feature, including 280 angular contacts. Neither run held a step or
+overflowed. The two runs had different shader cache hits, so their elapsed times
+do not give a speed ratio.
+
+**Windows Vulkan.** At `fab5d297`, run the horizontal wheel from
+[the December 31 measurement](#rolling-cylinder-startup) on the RTX 5080 Laptop GPU,
+driver 617.42, Node 25.2.1 and Dawn Vulkan, high performance, no fallback. The
+first two rolling points arrived 1,535 ms after starting `World.create`. Creation
+took 221 ms, the first step 1,293 ms (including 1,236 ms in the synchronous
+narrowphase pipeline call), and the readback 17 ms. One startup, cache state unknown.
+
+Run the tests serially with `--test-concurrency=1`. All 18 wheel, round hull,
+terrain and car cases passed. Driven treads reached 18.48 m/s on six surfaces
+with 0.002 m/s peak slip. The frictionless controls stayed put. A roller at
+5.9999 rad/s drove its neighbour at −5.9999 rad/s with friction and 0 without.
+The tilt bridge finished at 16.58 m/s with 0.084 mm hinge error. All 16
+angular CCD cases passed, including the driven hull and all 256 child pairs.
+Three particle tests also passed (capped pairs, replay and 60 Hz settling).
+There were no skips, device losses or new NVIDIA 153, display reset or
+LiveKernelEvent 141 events between 21:56:57 and 22:05:43 UTC. This completes the
+outstanding runs for STE-4481 and STE-4496. It does not identify the cause of
+the original driver event.
+
 <a id="round-ccd"></a>
 ## 2027-01-01 — Which posts can a round rotor reach? (STE-4496)
 
