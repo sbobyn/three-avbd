@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>The missed turn · three-avbd</title>
+    <style>
+      body { margin: 0; background: #171b1c; color: #fff9ed; font: 15px system-ui, sans-serif; }
+      canvas { display: block; width: 100vw; height: 100dvh; }
+      header, footer { position: fixed; left: 0; right: 0; padding: 1.2em 2em; display: flex; align-items: center; gap: 1.4em; }
+      header { top: 0; background: linear-gradient(#111c, transparent); }
+      footer { bottom: 0; background: linear-gradient(transparent, #111d); }
+      a, button { font: inherit; color: inherit; }
+      button { background: #171b1cee; padding: .55em .95em; border: 1px solid #fff5; border-radius: 2em; cursor: pointer; }
+      #title { flex: 1; font-weight: 600; }
+      #key { display: flex; gap: 1.4em; font-size: 12px; letter-spacing: .07em; font-weight: 700; }
+      #key span:last-child { color: #95eedc; }
+      #time { flex: 1; accent-color: #ffab48; min-width: 4em; cursor: ew-resize; }
+      output { min-width: 5em; font-variant-numeric: tabular-nums; }
+      #error { position: fixed; inset: 40% 6% auto; text-align: center; }
+      @media (max-width: 890px), (max-height: 530px) {
+        header, footer { gap: .7em; padding: .8em 1em; font-size: 13px; }
+        #key { gap: 1.1em; font-size: 11px; }
+      }
+      @media (max-width: 680px) {
+        header { flex-wrap: wrap; justify-content: space-between; }
+        #title { order: 1; flex-basis: 100%; }
+        footer span { display: none; }
+      }
+      @media (max-aspect-ratio: 1/1) {
+        header { flex-wrap: wrap; background: linear-gradient(#101415fc, #161b20c9 65%, transparent); }
+        #key { order: 2; flex-basis: 100%; justify-content: space-between; }
+      }
+      @media (max-height: 500px) and (min-aspect-ratio: 1/1) {
+        header, footer { padding: .6em 1em; }
+        #title { display: none; }
+        #key { margin-left: auto; }
+        button { padding: .4em .8em; }
+      }
+      @media (max-width: 365px) {
+        footer { gap: .4em; }
+        button { padding-inline: .6em; }
+        output { min-width: 4.35em; }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view" aria-label="Two rotors at 60 physics steps per second. Left or top uses linear CCD. Right or bottom includes the rotation."></canvas>
+    <header>
+      <a href="./index.html">Demo gallery</a>
+      <div id="title"></div>
+      <button id="switch">Split rotor</button>
+      <div id="key"><span id="linear"></span><span id="angular"></span></div>
+    </header>
+    <footer>
+      <button id="play">Pause</button>
+      <input aria-label="Simulation time" id="time" type="range" min="0" max="2" step=".001" value="0">
+      <output id="ms" for="time"></output>
+      <span>60 Hz · slow replay</span>
+      <button id="audio" aria-pressed="false">Sound off</button>
+    </footer>
+    <div id="error" role="status">Running both rotors on WebGPU…</div>
+    <script type="module" src="./rotational-ccd.ts"></script>
+  </body>
+</html>
