@@ -558,7 +558,7 @@ export class SolveStage3D {
     const damped = this.damping ? dampParticlesWGSL(bent, this.bending) : bent;
     const aired = this.aero ? aeroParticlesWGSL(damped) : damped;
     const tetted = this.tet ? tetParticlesWGSL(aired, this.tetDamping) : aired;
-    const all = clashParallelWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.rod ? rodParticlesWGSL(tetted) : tetted, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashParallel);
+    const all = clashParallelWGSL(stepStartArmsWGSL(deepContactsWGSL(stabilityParticlesWGSL(positionPrecisionParticlesWGSL(this.rod ? rodParticlesWGSL(tetted) : tetted, this.positionPrecision), this.stability), this.deepContacts), this.stepStartArms), this.clashParallel, this.mesh);
     return this.mesh ? meshParticlesWGSL(all) : all;
   }
 
