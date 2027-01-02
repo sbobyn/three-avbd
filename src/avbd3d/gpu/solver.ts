@@ -965,8 +965,9 @@ export interface GpuSolverOptions {
    * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768,
    * ./wgsl-clash-parallel.ts; docs/API.md "Clashing-colour fallback"). `'parallel'` (the default since
    * 2026-12-06; with a custom solve module the default stays 'serial'): the ordinary launch, with
-   * ordered chunks for clashing rigid buckets up to 256 bodies. Larger buckets and particles can still race
-   * across workgroups and give different results on repeated runs. `'serial'` (STE-2858; the default until 2026-12-06): the colour's workgroup
+   * ordered chunks for clashing rigid buckets up to 256 bodies. With mesh contact compiled, this also
+   * applies to clashing particle buckets up to 256. Larger buckets and other particle modules can still
+   * race across workgroups and give different results on repeated runs. `'serial'` (STE-2858; the default until 2026-12-06): the colour's workgroup
    * chunks one after another in one workgroup, in a defined order; repeatable, and its cost grows with the colour's
    * size, not with the pending bodies (steps of 6-44 times the median in 11 of 47 shipped scenes). Pass 'serial'
    * where a run must repeat bit for bit. With particleCcd, serial solves keep the colour budget independent of

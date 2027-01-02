@@ -476,8 +476,9 @@ export interface WorldOptions {
   stepStartArms?: boolean;
   /**
    * How a colour holding pending bodies (ones the colouring left clashing) is solved (STE-3768). `'parallel'` (the
-   * default since 2026-12-06): clashing rigid buckets of up to 256 bodies use ordered chunks. Larger buckets
-   * and particles can still race across workgroups and give different results on repeated runs. `'serial'` (the default until
+   * default since 2026-12-06): clashing rigid buckets of up to 256 bodies use ordered chunks. With triangle
+   * self-contact compiled, clashing particle buckets of up to 256 do too. Larger buckets and other particle
+   * modules can still race across workgroups and give different results on repeated runs. `'serial'` (the default until
    * 2026-12-06): one workgroup, chunk after chunk, repeatable, at a cost that grows with the colour's size (stalled
    * steps); pass it where a run must repeat bit for bit (a replay, a `save` / `restore` compared bit for bit).
    * With `particleCcd`, serial solves also keep GPU counter readback timing from changing the colour

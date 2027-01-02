@@ -129,6 +129,8 @@ flowchart TD
   Commands --> SliderVariant[Slider solve variant, compiled at the first slider]
   SliderVariant --> Solve
   AnchorPrep --> Solve
+  Collision -. "Clashing mesh particle bucket of at most 256, STE-4435, 2027-01-02" .-> MeshOrder["Workgroup zero orders particle chunks"]
+  MeshOrder --> Solve
   Solver --> Collision[Built-in broadphase and narrowphase]
   World --> Margin["contactMargin · target overlap in scene length units"]
   Margin --> Collision
@@ -610,9 +612,10 @@ flowchart TD
   ([Step-start lever arms](#step-start-lever-arms-opt-in--2026-12-05-ste-3762)).
   Since STE-3768 (2026-12-05, source `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch) an opt-in
   `clashFallback: 'parallel'` compiles every solve module and the particle primal (last, after the step-start-arms
-  rewrite) through [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts): `clashingColor` never says a
-  colour is serial, and the colours' dispatch arguments are their buckets'. Without it every module is unchanged, and
-  it adds no buffer, binding or pass. Since 2026-12-06 `'parallel'` is the default and `'serial'` the option ([Clashing-colour fallback](#clashing-colour-fallback-opt-in--2026-12-05-ste-3768)).
+  rewrite) through [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts).
+  The original variant sent every chunk to a separate workgroup. As of STE-4435 (2027-01-02),
+  small clashing rigid and mesh particle buckets use ordered chunks with the same launch arguments.
+  This adds no buffer, binding or pass. Since 2026-12-06 `'parallel'` is the default and `'serial'` the option ([Clashing-colour fallback](#clashing-colour-fallback-opt-in--2026-12-05-ste-3768)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -700,9 +703,10 @@ flowchart TD
   source: branch `ste-3691-adj-key` from `main` at `7a6b717`; [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §16)
   the topology rewrite also widens the adjacency sort key (`adjKey`, `keyLess`) to four words: a mesh contact's
   `b₀` and `b₁` (`t₀` and `t₂`) after the other body and the contact key, so no two of a particle's rows tie and
-  edge–edge runs repeat bit for bit. (Qualified 2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §21.1:
-  only while the colouring leaves no clash. Edge–edge rows can need more colours than the cap, and the default
-  `clashFallback: 'parallel'` does not repeat a clashing colour. Use `'serial'` where a run must repeat.) Manifold reuse is off with
+  the order of edge–edge rows is stable. A stable order alone did not ensure replay when the colouring left
+  a clash (2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §21.1). Since STE-4435
+  (2027-01-02) the default also orders [small clashing mesh buckets](SELF_CONTACT_DESIGN.md#small-clashing-mesh-buckets).
+  For larger buckets use `clashFallback: 'serial'` where a run must repeat. Manifold reuse is off with
   it. Refused with fixed storage, islands, sleep, sensors, a backend, a custom solve or contacts module and
   self-collision ranges on the same particles; every buffer the passes bind is asserted within 128 MiB.
   Without it every module, buffer and dispatch is byte-identical (`tests/mesh-contact.test.ts`, the cloth
@@ -3470,13 +3474,13 @@ Not kept on `'serial'`, and why:
   and outside the fingerprint (`stepStartArms`, `stickByForce`), so a snapshot restores into a World with either
   setting and continues with that World's ([`clash-fallback-snapshot.gpu.test.ts`](../tests-gpu/clash-fallback-snapshot.gpu.test.ts)).
   The "bit-identical on the same device" resume of "Save and restore" now needs `clashFallback: 'serial'` on both
-  Worlds, or a run that leaves no body pending.
+  Worlds for a guarantee across bucket sizes, or a run that leaves no body pending.
 - **`rotatingCompaction`.** Its "a run is the same every time" says its priority depends on the step number alone; it
-  adds no variation of its own. With `'parallel'` a run with pending bodies still varies.
+  adds no variation of its own. With `'parallel'` a run with pending bodies can still vary.
 - **The scene spec, `describe()` and `World.load`** (lead's ruling, 2026-12-06). A spec records no solver setting (dt,
   iterations, tuning), and `clashFallback` is one, like `stepStartArms` and `stickByForce`: no key, no spec version.
-  `World.load` takes the World's default exactly as `World.create` does, now `'parallel'`. **A loaded scene is
-  repeatable only with `clashFallback: 'serial'` in the load options**, or in a run that leaves no body pending.
+  `World.load` takes the World's default exactly as `World.create` does, now `'parallel'`. For repeatable loading
+  across all bucket sizes, use `clashFallback: 'serial'` or ensure that no body is left pending.
 
 Source: `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch (2026-12-05):
 [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts), `GpuSolverOptions.clashFallback`
@@ -3495,9 +3499,14 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
   For a clashing rigid bucket of at most 256 bodies, only workgroup zero solves the bucket.
   It uses the same ordered chunks as the serial fallback (at most 32 chunks of eight bodies).
   Indirect dispatch still launches the ordinary bucket size. Direct dispatch already guards
-  extra groups, and the sparse tail already uses one group. Larger rigid buckets and particle
-  colours retain the parallel path and can still race. Use serial for reproducible runs.
-- The WGSL variant rewrites the clash predicate and guards the indirect rigid entry point.
+  extra groups, and the sparse tail already uses one group.
+- **Mesh contact (STE-4435, 2027-01-02).** Once the [mesh particle module](../src/avbd3d/gpu/solve-stage.ts)
+  is compiled, its clashing colours use the same rule for up to 256 particles. The count is
+  the whole particle part of that colour, including particles outside the cloth. The indirect
+  entry now checks workgroup ownership as the direct entry already did. Removing the last
+  self-contact set leaves that shader compiled. Other particle modules keep the parallel path.
+  See [the two-sheet replay](SELF_CONTACT_DESIGN.md#small-clashing-mesh-buckets).
+- The WGSL variant rewrites the clash predicate and guards the indirect entry points.
   No new dispatch, binding, buffer or readback is required. See the 2026-12-12 Wall Smash
   entry in [FINDINGS](FINDINGS.md) for the bounded hardware check.
 - With `'serial'`, the modules are what they were before the option existed, byte for byte
@@ -3511,7 +3520,7 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
   state stays finite (joints, particles, the wall smash, indirect and direct), and it equals the default bit for bit
   where nothing is pending or where clashing neighbours share a workgroup.
 - **Limits.**
-  - Large rigid buckets and particle colours can still vary. Clashing neighbours in different workgroups read and write each other's poses unordered within the
+  - Larger buckets and particle colours without the mesh module can still vary. Clashing neighbours in different workgroups read and write each other's poses unordered within the
     colour's pass, so a run with pending bodies can end differently each time. In the measurement Brick Ring (110k)
     did; Brick Ring (28k) and Ragdolls on Cloth repeated in 3 runs, which is no guarantee.
   - In the original parallel measurements, clashing bodies were updated Jacobi-style. The measurement found no NaN and no
@@ -5630,6 +5639,9 @@ Opt-in, absent by default ([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md); its S1
   step's velocities) of a triangle gets a contact row like a rigid contact's (normal and friction, ramped
   penalty, warm start), acting on the vertex and the triangle's three corners by their barycentric weights.
   The side is taken when the pair is first found and kept while it stays found.
+- With the default `clashFallback`, [small clashing mesh buckets](SELF_CONTACT_DESIGN.md#small-clashing-mesh-buckets)
+  use ordered particle updates (STE-4435, 2027-01-02). Use `clashFallback: 'serial'` for replay
+  with larger buckets.
 - Edge–edge (S2, 2026-12-09): every edge of the triangles also keeps the pair's thickness from every edge it
   shares no particle with, when both closest points are inside the segments (at an endpoint the vertex–triangle
   row holds it), through a row on the four particles at the closest points. A wrung sheet stays uncrossed to 6 s

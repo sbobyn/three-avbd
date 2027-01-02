@@ -1340,3 +1340,55 @@ Proposals (none built):
   10K cloth and the twist, with adapt running.
 - **P3 (library-wide, larger):** adapt keeps a floor of the colours used at the last clash for longer, or reads back
   sooner after one (FINDINGS 2026-12-06 noted the 10-step cadence).
+
+## Small clashing mesh buckets
+
+**2027-01-02 · STE-4435.** Follow-up to §21.1. Two slightly wrinkled 7 × 7 sheets fall onto
+a fixed sphere at 60 Hz. A triangle contact links four particles. When the colouring runs out
+of colours, two neighbours can land in the same colour in different workgroups. Previously
+the default parallel particle solve let those groups read and update each other's positions
+in either order. Sorting the contact rows does not order those writes.
+
+The [shader variant](../src/avbd3d/gpu/wgsl-clash-parallel.ts) now checks the clash bit and
+the particle count of that colour when [the mesh-contact module](../src/avbd3d/gpu/solve-stage.ts)
+is active. For at most 256 particles, only workgroup zero processes the clashing bucket.
+It reuses the serial fallback's storage barriers within and between chunks (at most 32).
+Both direct and indirect launches keep their dispatch sizes. This leaves the colour cap,
+adaptation schedule and non-clashing path alone. The count includes any non-cloth particles
+in the same particle bucket. Larger buckets and particle shaders without mesh contact keep
+the parallel fallback. Use `clashFallback: 'serial'` when those colours must be ordered.
+
+### Reproduce the two-sheet run
+
+```sh
+node --experimental-transform-types --no-warnings scripts/self-contact-repeat.ts \
+  --units --configs hash --sync frames --steps 120 --runs 100
+```
+
+The diagnostic shares [the units fixture](../scripts/units-sheet.ts). It copies the poses
+in GPU queue order and maps the trace after the run. The normal reads at steps 10 and 60
+and every 16 steps still drive adaptation. Each run compares all 35,280 position components
+(98 particles × 3 × 120 steps) against the first run, with a check that the last pose agrees
+with the public particle arrays. The first difference is counted from step 1.
+
+Apple M4 Max, macOS 26.6.2, Dawn (webgpu 0.6.1) Metal, Node 25.2.1. Same diagnostic on
+the solver at `42a36bcf` and with the ordering change at `17451997`.
+
+| Solver | Runs | Distinct trajectories | First difference | Largest coordinate difference from run 1 |
+| --- | ---: | ---: | ---: | ---: |
+| Previous default | 24 | 8 | step 27 | 6.352156 mm |
+| Bounded ordering | 100 | 1 | none | 0 |
+
+The lower sheet's first corner ended 8.535 mm apart in runs 1 and 3 of the old solver
+(Euclidean distance across all three axes). The new batch had identical counters as well.
+There were clashes on steps 25–48, including nine on step 26 with eight colours in use.
+There were no held steps, overflows, dropped mesh rows or device errors. The fix orders
+the work even when the colouring still clashes. In an independent final-pose comparison,
+12 runs with the new default matched eight runs with the serial fallback.
+
+[The GPU test](../tests-gpu/units.gpu.test.ts) now requires the same result at all three
+checkpoints (10, 60, 120) in all three unit systems (1/16, 1, 16) on the first attempt.
+A second test holds the colour cap at eight through step 26, checks that clashes actually
+occur and compares both launch paths to the serial solve, including extra direct workgroups.
+These measurements cover replay on one adapter in this scene. They do not establish bitwise
+agreement across devices or for the larger three-layer scene of §21.
