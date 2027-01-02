@@ -23,7 +23,7 @@ import { gpuTest } from './device.ts';
 /** More than one 512-element scan block, so the adjacency scan has two levels. */
 const N = 1100;
 
-function plan(device: GPUDevice, overrides: Partial<{ pairs: number; contacts: number; manifolds: number; joints: number; hullVec4s: number }> = {}, bodies = N): FixedStoragePlan {
+function plan(device: GPUDevice, overrides: Partial<{ pairs: number; contacts: number; manifolds: number; joints: number; hullVec4s: number; contactForces: boolean }> = {}, bodies = N): FixedStoragePlan {
   return resolveFixedStorage(
     { maxBodies: bodies, maxContactPairs: 256, maxContactEvents: 512 },
     { growth: 'fixed', pairs: Math.max(4096, 4 * bodies), contacts: Math.max(8192, 4 * bodies), manifolds: Math.max(4096, bodies), joints: 256, hullVec4s: 4096, ...overrides },
@@ -84,7 +84,7 @@ function hullState(solver: GpuSolver3D) {
 }
 
 gpuTest('a warmed fixed solver and its helpers create no GPU objects in a loop of every edit', async (device) => {
-  const p = plan(device);
+  const p = plan(device, { contactForces: true });
   const ref = new Solver();
   ground(ref);
   for (let k = 0; k < 60; k++) box(ref, k);
@@ -95,7 +95,7 @@ gpuTest('a warmed fixed solver and its helpers create no GPU objects in a loop o
   assert.deepEqual([solver.contactCapacity, solver.pairCapacity, solver.manifoldCapacity], [p.contacts, p.pairs, p.manifolds], 'contact storage exactly the plan');
   const pusher = new Pusher(device, solver.bodyBuffer, N);
   const watch = new ContactWatch(device, solver.bodyBuffer, N, p.watchPairs, p.watchEvents);
-  watch.prewarm(solver.contactStorages());
+  watch.prewarm(solver.contactStorages(), p.contactForces);
   const mover = new BodyMover(device, solver.bodyBuffer, N);
   const reset = new BodyReset(device, solver.bodyBuffer, N);
   const shape = convexHull(cubePoints(0.25))!;
@@ -105,10 +105,12 @@ gpuTest('a warmed fixed solver and its helpers create no GPU objects in a loop o
   assert.ok(solver.canPinHull(shape), 'a resident shape can be pinned');
   const watched = Array.from({ length: 60 }, (_, k) => k + 1);
   watch.setWatched(watched, watched.map((i) => i), watched.map(() => true));
+  watch.setForceTarget(0, N + 1, 0);
+  for (const i of watched) watch.setForceTarget(i, i, null);
   let steps = 0;
   const step = () => {
     solver.step();
-    watch.run(solver.contactStorage, solver.manifoldCapacity, ++steps, 1 / 60);
+    watch.run(solver.contactStorage, solver.manifoldCapacity, ++steps, 1 / 60, undefined, solver.contactStorage);
   };
   step();
 

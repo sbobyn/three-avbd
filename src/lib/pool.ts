@@ -165,6 +165,7 @@ export class BodyPool {
     const capacity = options?.capacity;
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw new RangeError('BodyPool.create: capacity must be a positive safe integer');
     const template = resolve(options.template);
+    if (template.options.contactForceThreshold != null) world.assertContactForces('BodyPool template');
     // (The template's scale times the World's gravity is checked there, before anything is reserved)
     // (and its larger damping rate times the World's dt)
     const damping = template.options.damping;

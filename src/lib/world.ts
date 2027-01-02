@@ -656,7 +656,8 @@ export interface BodyOptions extends BodyState {
    */
   minContactImpulse?: number;
   /** Report positive normal loads at or above this force (N) each solved step via World.onContactForce.
-   * Independent of reportContacts. Either body can request the event. Default null (off). */
+   * Independent of reportContacts. Either body can request the event. Default null (off).
+   * Fixed storage must reserve storage.contactForces at creation. */
   contactForceThreshold?: number | null;
   /** Suppress collision response, retaining discrete contacts. Default false; reporting is independent. */
   sensor?: boolean;
@@ -1406,6 +1407,7 @@ export class Body {
     this.world.assertLive('Body.contactForceThreshold');
     const checked = checkContactForceThreshold(value, 'Body.contactForceThreshold');
     if (checked === this.forceThreshold) return;
+    if (checked !== null) this.world.assertContactForces('Body.contactForceThreshold');
     this.forceThreshold = checked;
     this.world.rewatch(this);
   }
@@ -2295,7 +2297,7 @@ export class World {
         this.mover = new BodyMover(device, this.solver.bodyBuffer, this.maxBodies);
         this.resetter = new BodyReset(device, this.solver.bodyBuffer, this.maxBodies);
         this.contactWatch = new ContactWatch(device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
-        this.contactWatch.prewarm(this.solver.contactStorages());
+        this.contactWatch.prewarm(this.solver.contactStorages(), fixed.contactForces);
       }
     } catch (error) {
       for (const helper of [this.contactWatch, this.resetter, this.mover]) helper?.destroy();
@@ -3134,6 +3136,7 @@ export class World {
     const what = shape === 'box' ? 'addBox' : shape === 'sphere' ? 'addSphere' : shape === 'hull' ? 'addHull' : shape === 'mesh' ? 'addStaticMesh' : shape === 'heightfield' ? 'addHeightfield' : shape === 'compound' ? 'addCompound' : 'addCapsule';
     size = checkBodySize(size, what);
     checkBodyMaterial(options, what);
+    if (options.contactForceThreshold != null) this.assertContactForces(what);
     if (options.restitution && (this.fixed || this.sdfState !== 'off' || this.solver.customShaders || this.solver.activeCollisionBackend)) {
       throw new Error(`${what}: restitution needs adaptive storage and built-in shaders and collision`);
     }
@@ -3798,7 +3801,12 @@ export class World {
     return this.contactOverflows;
   }
 
-  /** @internal Body.reportContacts. */
+  /** @internal Check before taking a slot, reserving a pool or changing a live threshold. */
+  assertContactForces(what: string): void {
+    if (this.fixed && !this.fixed.contactForces) throw new Error(`${what}: contactForceThreshold needs storage.contactForces: true in a fixed World`);
+  }
+
+  /** @internal Body.reportContacts, contactForceThreshold and sensor changes. */
   rewatch(body: Body): void {
     assertOwner(this, body);
     if (!body.alive) return;
@@ -5349,7 +5357,8 @@ export class World {
         if (!this.contactWatch || this.contactWatch.pairs !== c.pairs) {
           this.contactWatch?.destroy();
           this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, c.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
-          this.contactWatch.prewarm(this.solver.contactStorages());
+          // Adaptive watches build the full target list on first opt-in, just as at creation.
+          if (this.fixed) this.contactWatch.prewarm(this.solver.contactStorages(), this.fixed.contactForces);
           this.contactOptions.pairs = c.pairs;
         }
         for (const { name, buffer } of this.contactWatch.snapshotBuffers(false)) need(name, buffer.size);
@@ -5382,7 +5391,7 @@ export class World {
         const watch = this.contactWatch!;
         for (const { name, buffer } of watch.snapshotBuffers(false)) this.device.queue.writeBuffer(buffer, 0, sections.get(name)!.slice());
         watch.restorePending(sections.get('contactPending') ?? null);
-        if (this.forceReporting.size) this.writeForceTargets(watch, this.bodies.map(b => b.index));
+        if (watch.hasForceTargets || this.forceReporting.size) this.writeForceTargets(watch, this.bodies.map(b => b.index));
         watch.parity = c.flip;
         this.contactsLive = c.live;
         this.contactOverflows = c.overflows;

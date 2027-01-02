@@ -98,7 +98,6 @@ fn turn(q: vec4f, v: vec3f) -> vec3f {
   let t = 2.0 * cross(q.xyz, v);
   return v + q.w * t + cross(q.xyz, t);
 }
-
 `;
 
 const WGSL = HEADER_WGSL + /* wgsl */ `
@@ -627,13 +626,15 @@ export class ContactWatch {
    * Make the bind groups for these step storages now (at most two: the solver's
    * `contactStorages()`), so `run` over either makes none. Runs no pass.
    */
-  prewarm(storages: readonly ContactStorage[]): void {
+  prewarm(storages: readonly ContactStorage[], contactForces = false): void {
     if (storages.length > 2) throw new Error('ContactWatch.prewarm: at most two storages (the solver ping-pongs two)');
     for (const storage of storages) {
       this.group(storage);
       if (this.held) this.heldGroup(storage);
-      this.prepareForces(storage.manifolds.size / (4 * MANIFOLD_WORDS));
-      this.forceGroup(storage);
+      if (contactForces) {
+        this.prepareForces(storage.manifolds.size / (4 * MANIFOLD_WORDS));
+        this.forceGroup(storage);
+      }
     }
   }
 
@@ -655,6 +656,9 @@ export class ContactWatch {
    */
   run(storage: ContactStorage | null, pairs: number, step: number, dt: number, open?: number, forceStorage?: ContactStorage): void {
     const d = this.device;
+    const group = storage && this.group(storage);
+    const held = storage && this.held ? this.heldGroup(storage) : null;
+    const ccd = storage && open !== undefined ? { group: this.ccdGroup(storage), ...this.ccdPasses() } : null;
     if (storage) this.flip = 1 - this.flip;
     const [old, now] = this.flip ? [0, this.setSlots] : [this.setSlots, 0];
     const params = new Uint32Array([old, now, this.setSlots - 1, this.capacity, pairs, step, 0, 0]);
@@ -662,7 +666,7 @@ export class ContactWatch {
     if (open !== undefined) new Float32Array(params.buffer)[7] = open;
     d.queue.writeBuffer(this.params, 0, params);
     const encoder = d.createCommandEncoder({ label: 'contact events' });
-    if (storage) this.encodeTouches(encoder, storage, pairs, now, open);
+    if (group) this.encodeTouches(encoder, group, held, ccd, pairs, now);
     if (forceStorage) {
       this.prepareForces(pairs);
       const f = this.forces!;
@@ -678,10 +682,8 @@ export class ContactWatch {
     d.queue.submit([encoder.finish()]);
   }
 
-  private encodeTouches(encoder: GPUCommandEncoder, storage: ContactStorage, pairs: number, now: number, open?: number): void {
-    const group = this.group(storage);
-    const held = this.held ? this.heldGroup(storage) : null;
-    const ccd = open !== undefined ? { group: this.ccdGroup(storage), ...this.ccdPasses() } : null;
+  private encodeTouches(encoder: GPUCommandEncoder, group: GPUBindGroup, held: GPUBindGroup | null,
+    ccd: (NonNullable<ContactWatch['ccd']> & { group: GPUBindGroup }) | null, pairs: number, now: number): void {
     encoder.clearBuffer(this.table, (HEAD_WORDS + 2 * now) * 4, 2 * this.setSlots * 4);
     if (ccd) encoder.clearBuffer(ccd.pending, now * PENDING_WORDS * 4, this.setSlots * PENDING_WORDS * 4);
     const pass = encoder.beginComputePass({ label: 'contact events' });
@@ -713,7 +715,7 @@ export class ContactWatch {
 
   /**
    * The events since the last read (and how many didn't fit), clearing them, in one order whatever order the steps
-   * stored them in (since STE-3772, 2026-12-06): step, type (begins before ends), bodies, then the rest. `full`: a step since
+   * stored them in (since STE-3772, 2026-12-06): step, raw kind, bodies, then the rest. World applies delivery order. `full`: a step since
    * the last read had more touching pairs than a set holds; those steps' events are unreliable
    * (a pair left out of a set reads as beginning again, or as ending, at the next step).
    */
@@ -777,8 +779,8 @@ export class ContactWatch {
   }
 
   /**
-   * The first `n` event records of `u` (EVENT_VEC4S vec4s each, as words) in one order: step, type (begins before
-   * ends), bodies (a, then b), then the rest of the record's words. `read` and `canonicalEvents` (STE-3772).
+   * The first `n` event records of `u` (EVENT_VEC4S vec4s each, as words) in one order: step, raw kind
+   * (force, begin, end), bodies (a, then b), then the rest of the record's words. `read` and `canonicalEvents` (STE-3772).
    */
   private static recordOrder(u: Uint32Array, n: number): number[] {
     const words = EVENT_VEC4S * 4;

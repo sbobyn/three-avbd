@@ -224,6 +224,40 @@ gpuTest('contact force: snapshot restores unread records, same thresholds and th
   } finally { a.world.destroy(); b.world.destroy(); }
 });
 
+gpuTest('contact force: enable after a touch-only restore with a resized watch', async device => {
+  const a = await setup(device, { maxContactPairs: 128 }), b = await setup(device, { maxContactPairs: 1 });
+  try {
+    a.floor.reportContacts = b.floor.reportContacts = true;
+    steps(a.world, 3);
+    await b.world.restore(await a.world.save());
+    b.box.contactForceThreshold = 0;
+    b.world.step();
+    await b.world.read();
+    assert.deepEqual(b.touch.map(e => e.type), ['begin']);
+    assert.deepEqual(b.force.map(e => e.step), [4]);
+    assert.ok(b.force[0].a === b.box && b.force[0].b === b.floor);
+  } finally { a.world.destroy(); b.world.destroy(); }
+});
+
+gpuTest('contact force: a fixed world prewarms both solver buffers before late opt-in', async device => {
+  const { world, floor, box, force } = await setup(device, { storage: {
+    growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096, contactForces: true,
+  } });
+  try {
+    steps(world, 60);
+    floor.contactForceThreshold = 9;
+    steps(world, 2);
+    floor.contactForceThreshold = null;
+    world.step();
+    await world.read([]);
+    assert.deepEqual(force.map(e => e.step), [61, 62]);
+    for (const e of force) {
+      assert.ok(e.a === box && e.b === floor);
+      near(e.force, 9.81, 0.05);
+    }
+  } finally { world.destroy(); }
+});
+
 gpuTest('contact force: a CCD stopping push belongs to its own step, never again to the next', async device => {
   const world = await World.create({ device, maxBodies: 8, gravity: [0, 0, 0], ccd: true, dt: 1 / 60 });
   try {

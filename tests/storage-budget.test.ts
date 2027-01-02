@@ -22,6 +22,13 @@ test('fixed plans keep requested counts exactly and report derived sizes', () =>
   assert.equal(plan.buffers.bodies, 33 * 160);
   assert.equal(plan.buffers.contacts, 2 * 8192 * 64);
   assert.equal(plan.buffers.manifolds, 2 * 4096 * 32);
+  assert.equal(plan.buffers.watch, 33 * 4 + (4 + 4 * 16384) * 4 + 48 * 4096 + 32);
+  assert.equal(plan.contactForces, false);
+  const forces = resolveFixedStorage({ maxBodies: 33 }, { ...floor, contactForces: true }, LIMITS);
+  assert.equal(forces.contactForces, true);
+  assert.equal(forces.totalBytes - plan.totalBytes, 33 * 8 + 4096 * 8);
+  assert.equal(forces.buffers.watch, 33 * 12 + 4096 * 8 + (4 + 4 * 16384) * 4 + 48 * 4096 + 32);
+  assert.throws(() => resolveFixedStorage({ maxBodies: 33 }, { ...floor, contactForces: 1 as unknown as boolean }, LIMITS), /contactForces/);
   assert.equal(plan.buffers.adjacency, (2 * 33 + 1 + 2 * (256 + 4096)) * 4);
   assert.equal(plan.totalBytes, Object.values(plan.buffers).reduce((a, b) => a + b, 0));
   assert.ok(Object.isFrozen(plan) && Object.isFrozen(plan.buffers));

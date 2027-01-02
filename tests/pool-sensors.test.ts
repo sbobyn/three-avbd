@@ -62,10 +62,10 @@ function fakeDevice() {
 }
 
 const FIXED = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } as const;
-async function world(fixed = false, limit = 8) {
+async function world(fixed = false, limit = 8, contactForces = false) {
   const fake = fakeDevice();
   (fake.device.limits as Any).maxStorageBuffersPerShaderStage = limit;
-  const w = await World.create({ device: fake.device, maxBodies: 16, ...(fixed ? { storage: FIXED } : {}) });
+  const w = await World.create({ device: fake.device, maxBodies: 16, ...(fixed ? { storage: { ...FIXED, contactForces } } : {}) });
   return { fake, w };
 }
 function cube() {
@@ -149,8 +149,23 @@ test('force reporting validates before taking a slot and allocates only on deman
   assert.ok(allocated().every(b => b.destroyed));
 });
 
-test('force targets in a fixed body pool prewarm, exclude sensors and track lease IDs', async () => {
+test('a fixed world without force storage refuses thresholds before any mutation', async () => {
   const { w, fake } = await world(true);
+  try {
+    const options = { radius: 0.5, contactForceThreshold: 0 };
+    assert.throws(() => w.addSphere(options), /storage.contactForces/);
+    await assert.rejects(BodyPool.create(w, { capacity: 16, template: { kind: 'sphere', options } }), /storage.contactForces/);
+    const b = w.addSphere({ ...options, contactForceThreshold: null })!;
+    assert.equal(b.id, 1);
+    assert.throws(() => { b.contactForceThreshold = 1; }, /storage.contactForces/);
+    assert.equal(b.contactForceThreshold, null);
+    w.step();
+    assert.ok(!fake.buffers.some(b => b.label?.startsWith('contact force')));
+  } finally { w.destroy(); }
+});
+
+test('force targets in a fixed body pool prewarm, exclude sensors and track lease IDs', async () => {
+  const { w, fake } = await world(true, 8, true);
   try {
     await assert.rejects(BodyPool.create(w, { capacity: 1, template: { kind: 'sphere',
       options: { radius: 0.5, contactForceThreshold: Infinity } } }), /contactForceThreshold/);
