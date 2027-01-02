@@ -122,6 +122,20 @@ test('the rewrites apply once and refuse a module without their line', () => {
   assert.throws(() => meshTopologyWGSL('  return vec4i(e, -1, -1);\n}\n'), /adjKey and keyLess 0 times/);
 });
 
+test('only the parallel mesh primal orders small particle buckets and guards its indirect owner', async () => {
+  for (const clashFallback of ['serial', 'parallel'] as const) {
+    const { log } = await scenario({ selfContact: 'triangles' }, { clashFallback });
+    const primals = modules(log).filter(m => m.includes('fn primalParticles('));
+    assert.ok(primals.some(m => m.includes('fn addMeshContact(')));
+    assert.ok(primals.some(m => !m.includes('fn addMeshContact(')));
+    for (const m of primals) {
+      const bounded = clashFallback === 'parallel' && m.includes('fn addMeshContact(');
+      assert.equal(m.includes('let count = particleBucket(c).y;\n  return count <= 256u;'), bounded);
+      assert.equal(m.includes('if (wid.x != 0u) { return; }\n  let threads = workgroupUniformLoad(&serialThreads);'), bounded);
+    }
+  }
+});
+
 test('addCloth with selfContact: the mesh passes and rows, every pipeline within the storage limit, pairs and adjacency sized for it', async () => {
   for (const storage of [8, 9]) {
     const { log, pipelines, cloth, state } = await scenario({ selfContact: 'triangles' }, {}, storage);

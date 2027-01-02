@@ -9,16 +9,15 @@
 //
 // Bounds, written before the first run of this file (the measurements they come from had been read):
 //   1. Every scene, both scales, after 10, 60 and 120 steps: equal, bit for bit.
-//      Missed by cloth in vertex–triangle self-contact (setSelfContact), 6e-6 of a body apart at step 60. That scene does
-//      not always equal itself at one size either: about one run in 5 to 15 leaves the others at its first contact, on
-//      main too (STE-4435; a race on the GPU, its cause not found). So for that scene alone:
-//   1b. one of three runs as it is and one of up to six at each scale are equal, bit for bit. A missed number changes them all.
+//      STE-4435, 2027-01-02. The triangle scene originally needed up to three baseline and six scaled
+//      attempts. Small clashing mesh buckets are now ordered and the same single-run bound applies.
 //   2. The control: without `units` each of them differs by more than 1e-3 of a body at the smaller scale.
 //   3. A stack of ten 1 cm blocks (0.01, not a power of two) after 2 s: every block within 1e-3 of a block of where a
 //      1 m block is; without `units`, more than half a block away (it sinks: what this option is for).
 
 import assert from 'node:assert/strict';
-import * as THREE from 'three';
+import { MAX_COLORS } from '../src/core/gpu-layout.ts';
+import { sheet } from '../scripts/units-sheet.ts';
 import { World, type Body, type ParticleSet, type StrandSet, type Vec3, type WorldOptions } from '../src/lib/index.ts';
 import { gpuTest } from './device.ts';
 
@@ -49,20 +48,6 @@ class Kit {
   }
 }
 
-/**
- * An n × n sheet `size` wide at height y, a little crumpled, and centred a little off z = 0: round-off leaves a particle
- * that should be at 0 some 1e-24 away, which no longer fits an f32 once a mass multiplies it at the smaller scale.
- */
-function sheet(k: Kit, n: number, size: number, x: number, y: number): THREE.BufferGeometry {
-  const p: number[] = [], t: number[] = [];
-  for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) p.push(...k.at(x + 0.011 + (j / n - 0.5) * size, y + 0.1 * i / n + 0.013 * ((i * 7 + j * 3) % 5), 0.017 + (i / n - 0.5) * size));
-  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const a = i * (n + 1) + j; t.push(a, a + n + 1, a + 1, a + 1, a + n + 1, a + n + 2); }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(p), 3));
-  g.setIndex(t);
-  return g;
-}
-
 /** A cube of n³ cells h wide, six tetrahedra each. */
 function lattice(n: number, h: number): { points: number[]; tets: number[] } {
   const points: number[] = [], tets: number[] = [];
@@ -79,7 +64,6 @@ function lattice(n: number, h: number): { points: number[]; tets: number[] } {
   return { points, tets };
 }
 
-/** The one scene that is not the same from run to run at one size (1b above). */
 const TRIANGLES = 'cloth on cloth by triangles';
 const SCENES: Record<string, { options: (s: Scale) => Partial<WorldOptions>; build: (k: Kit) => Thing[]; during?: (k: Kit, things: Thing[], step: number) => void }> = {
   'shapes, bounces and pushes': {
@@ -149,7 +133,7 @@ const SCENES: Record<string, { options: (s: Scale) => Partial<WorldOptions>; bui
         { bend: stiff(20), strainLimit: 0.03, damping: 0.002 * k.s.T, stretch: stiff(2000), density: k.q(0.3, -2, 1, 0) },
         { bending: k.q(4, 2, 1, -2), aero: true, tethers: { anchors: [0, 6] } },
         { stretch: 'hard' as const, aero: { drag: 0.5 } },
-      ].map((o, i) => { k.ball(0.5, [4 * i + 0.05, 1, 0.03], { fixed: true }); return w.addCloth(sheet(k, 6, 1.6, 4 * i, 2), o)!.set; });
+      ].map((o, i) => { k.ball(0.5, [4 * i + 0.05, 1, 0.03], { fixed: true }); return w.addCloth(sheet(k.s.L, 6, 1.6, 4 * i, 2), o)!.set; });
       const { points, tets } = lattice(2, 0.4);
       const jelly = w.addParticles({ positions: points.map((v, i) => k.s.L * (v + [-5, 0.4, 0][i % 3])), mass: (5 / 27) * k.s.M, radius: 0.05 * k.s.L, damping: 0.2 / k.s.T })!;
       w.addTets(jelly, tets, { youngs: k.q(3000, -1, 1, -2), poisson: 0.35, damping: 0.004 * k.s.T });
@@ -170,7 +154,7 @@ const SCENES: Record<string, { options: (s: Scale) => Partial<WorldOptions>; bui
     build: (k) => {
       k.fixed([40, 1, 40], [0, -0.5, 0]);
       k.ball(0.5, [0.05, 1, 0.03], { fixed: true });
-      return [2, 2.4].map((y) => k.world.addCloth(sheet(k, 6, 1.6, 0, y), { selfCollision: true })!.set);
+      return [2, 2.4].map((y) => k.world.addCloth(sheet(k.s.L, 6, 1.6, 0, y), { selfCollision: true })!.set);
     },
   },
   [TRIANGLES]: {
@@ -178,7 +162,7 @@ const SCENES: Record<string, { options: (s: Scale) => Partial<WorldOptions>; bui
     build: (k) => {
       k.fixed([40, 1, 40], [0, -0.5, 0]);
       k.ball(0.5, [0.05, 1, 0.03], { fixed: true });
-      return [2, 2.4].map((y) => k.world.addCloth(sheet(k, 6, 1.6, 0, y), { selfContact: 'triangles' })!.set);
+      return [2, 2.4].map((y) => k.world.addCloth(sheet(k.s.L, 6, 1.6, 0, y), { selfContact: 'triangles' })!.set);
     },
   },
   'a stack that falls asleep': {
@@ -223,16 +207,8 @@ for (const name of Object.keys(SCENES)) {
     const base = await run(device, name, ONE, false, FRAMES);
     assert.ok(base.every((frame) => frame.every(Number.isFinite)), 'finite');
     assert.ok(apart(base[0], base[2]) > (name.includes('asleep') ? 1e-3 : 0.1), 'the scene moves');
-    const same = [base];
-    if (name === TRIANGLES) for (let i = 0; i < 2; i++) same.push(await run(device, name, ONE, false, FRAMES));
     for (const [label, s] of [['1/16', SMALL], ['16', LARGE]] as const) {
-      let other = await run(device, name, s, true, FRAMES);
-      if (name === TRIANGLES) {
-        let tries = 1;
-        while (!same.some((one) => apart(one[2], other[2]) === 0) && tries++ < 6) other = await run(device, name, s, true, FRAMES);
-        assert.ok(tries <= 6, `× ${label}: none of six runs is one of the three at size 1`);
-        continue;
-      }
+      const other = await run(device, name, s, true, FRAMES);
       FRAMES.forEach((frame, i) => {
         const wrong = base[i].findIndex((x, j) => !Object.is(x + 0, other[i][j] + 0));
         assert.equal(wrong, -1, `× ${label}, step ${frame}: number ${wrong} is ${other[i][wrong]}, not ${base[i][wrong]}`);
@@ -243,6 +219,39 @@ for (const name of Object.keys(SCENES)) {
     assert.ok(d > 1e-3, `the control: without units the small scene differs (${d})`);
   });
 }
+
+// STE-4435. Make the default and the ordered oracle encounter the same
+// unsettled colours. Both the indirect and over-dispatched direct entry
+// points must give ownership of the ordered chunks to just one workgroup.
+gpuTest('triangle self-contact agrees with serial at the first clashing colours, direct and indirect', async device => {
+  const trial = async (clashFallback: 'serial' | 'parallel', directPrimal: boolean) => {
+    const world = await World.create({ device, maxBodies: 128, maxParticles: 512, dt: 1 / 60,
+      gravity: [0, -9.81, 0], clashFallback, dispatch: { directPrimal } });
+    try {
+      const layers = SCENES[TRIANGLES].build(new Kit(world, ONE)) as ParticleSet[];
+      const solver = world.solver;
+      solver.colorCap = 8;
+      for (let s = 1; s <= 26; s++) {
+        if (directPrimal) solver.forceDirectWorkgroups(new Array(2 * MAX_COLORS).fill(4));
+        world.step();
+      }
+      const c = await solver.readCounters();
+      assert.ok(c.clashes > 0, 'the sheets must share a pending colour');
+      assert.equal(c.overflow, 0);
+      await world.read();
+      if (world.error) throw world.error;
+      const positions = layers.flatMap(set => Array.from(set.positions));
+      assert.ok(positions.every(Number.isFinite));
+      return positions;
+    } finally { world.destroy(); }
+  };
+  const oracle = await trial('serial', false);
+  for (const direct of [false, true]) {
+    const p = await trial('parallel', direct);
+    assert.equal(p.length, oracle.length);
+    assert.equal(p.findIndex((v, i) => !Object.is(v, oracle[i])), -1, direct ? 'direct' : 'indirect');
+  }
+});
 
 gpuTest('units: a stack of 1 cm blocks stands as a stack of 1 m blocks does', async (device) => {
   const s: Scale = { L: 0.01, M: 1e-6, T: 0.1 };
