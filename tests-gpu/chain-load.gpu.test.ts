@@ -68,6 +68,30 @@ function suspended(device: GPUDevice, gravityWarmStart = true) {
   return World.create({ device, gravity: [0, -10, 0], dt: 1 / 60, iterations: 10, maxBodies: 32, gravityWarmStart });
 }
 
+// A world anchor has no fixed body slot. If the walk exceeds 64 links
+// or encounters a separate anchor policy it must leave every row alone.
+gpuTest('world anchors carry 64 links and skip longer paths and inertial-hard rows', async device => {
+  async function first(n: number, policy: 'legacy' | 'inertial-hard', gravityWarmStart: boolean) {
+    const world = await World.create({ device, gravity: [0, -10, 0], dt: 1 / 60, iterations: 1,
+      maxBodies: n + 1, gravityWarmStart });
+    try {
+      const { pivot, bodies, joints } = hang(world, { n });
+      pivot.remove();
+      world.addWorldJoint(bodies[0], { anchorWorld: [0, 10, 0], anchorBody: [0, 0.5, 0], policy });
+      await advance(world);
+      return { speed: bodies.map(b => Math.hypot(...b.velocity)), load: joints.slice(1).map(j => j.force.linear) };
+    } finally { world.destroy(); }
+  }
+  const supported = await first(64, 'legacy', true);
+  assert.ok(supported.speed.every(v => v < 0.001));
+  supported.load.forEach((f, i) => assert.ok(Math.abs(f - (400 + (62 - i) * 0.4)) < 0.01, `joint ${i + 2}: ${f} N`));
+  for (const [n, policy] of [[65, 'legacy'], [6, 'inertial-hard']] as const) {
+    const control = await first(n, policy, false);
+    assert.ok(control.speed.at(-1)! > 0.1);
+    assert.deepEqual(await first(n, policy, true), control);
+  }
+});
+
 // With the weight already supported, a horizontal impulse of 40 N s gives
 // the payload about 1 m/s. A 19.5 m pendulum turns near 2.2 s and returns
 // through centre near 4.4 s. Enough room here for all the links to flex.

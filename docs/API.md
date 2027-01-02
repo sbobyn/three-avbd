@@ -2635,7 +2635,9 @@ there is no extra pass or binding.
 The same `gravityWarmStart` option also balances chains of up to 64 resting
 rigid bodies. Use hard, unbreakable `ball` joints with coincident anchors.
 Each joint must lie on the gravity line through the centre of the load
-it carries. The support can be a stationary fixed body or a world anchor.
+it carries. The support can be a stationary fixed body or a world anchor
+with the default `'legacy'` policy. An `'inertial-hard'` world anchor keeps
+its own [preparation pass](WORLD_ANCHOR_POLICY.md) and excludes that path.
 The [shader](../src/avbd3d/gpu/wgsl-gravity-warm-start.ts) uses the actual
 mass times the body's gravity scale. Negative scales, moving supports,
 branches, soft joints, angular locks and joint limits skip this estimate.
