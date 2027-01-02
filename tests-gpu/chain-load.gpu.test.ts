@@ -231,3 +231,53 @@ gpuTest('a fixed support carries a box and a chain while particles fall and a hi
     assert.ok(arm.velocity[1] < -0.1);
   } finally { world.destroy(); }
 });
+
+// The payload only touches the links above it after the lower cut.
+// Removing the pivot too leaves two separately accelerating free pieces.
+gpuTest('two loose pieces keep their own gravity across a restored contact', async device => {
+  const world = await World.create({ device, gravity: [0, -10, 0], dt: 1 / 60, iterations: 1,
+    maxBodies: 4, gravityWarmStart: true });
+  try {
+    const { bodies, joints, pivot, tip } = hang(world, { n: 3, ratio: 1 });
+    bodies[0].setGravityScale(0);
+    bodies[1].setGravityScale(0);
+    await advance(world);
+    pivot.remove();
+    joints[2].remove();
+    await advance(world);
+    assert.ok(Math.abs(tip.velocity[1] + 1 / 6) < 0.0001);
+    for (const b of bodies.slice(0, 2)) assert.ok(Math.abs(b.velocity[1]) < 0.0001, String(b.velocity[1]));
+    assert.ok(joints[1].force.linear < 0.001);
+  } finally { world.destroy(); }
+});
+
+gpuTest('a cut on the step gravity vanishes releases all tension', async device => {
+  const world = await suspended(device);
+  try {
+    const { joints, bodies } = hang(world);
+    await advance(world);
+    world.gravity = [0, 0, 0];
+    joints[10].remove();
+    await advance(world);
+    assert.ok(joints[0].force.linear < 0.01, String(joints[0].force.linear));
+    assert.ok(joints.at(-1)!.force.linear < 0.01);
+    assert.ok(bodies.every(b => Math.hypot(...b.velocity) < 0.001));
+  } finally { world.destroy(); }
+});
+
+gpuTest('after unloading at rest the remaining links swing like a fresh chain', async device => {
+  async function reach(cut: boolean) {
+    const world = await suspended(device);
+    try {
+      const { bodies, joints } = hang(world, { n: cut ? 20 : 10, ratio: cut ? 1000 : 1 });
+      await advance(world);
+      if (cut) joints[10].remove();
+      await advance(world);
+      bodies[9].applyImpulse([0.04, 0, 0]);
+      await advance(world, 90);
+      return bodies[9].position[0];
+    } finally { world.destroy(); }
+  }
+  const fresh = await reach(false), unloaded = await reach(true);
+  assert.ok(fresh > 0.1 && Math.abs(fresh - unloaded) < 0.001, `fresh ${fresh}, unloaded ${unloaded}`);
+});

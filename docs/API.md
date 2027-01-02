@@ -2650,7 +2650,8 @@ duration. The ordinary solver can change these forces on every iteration.
 The link masses, inertia tensors and material stiffness stay unchanged.
 
 When a resting chain comes free, the initial guess uses the mass-weighted
-mean acceleration of the free piece. The joint carries the difference
+mean acceleration of each free piece, separately on either side of a
+restored contact. The joint carries the difference
 between that and the acceleration of the bodies below it. Equal scales
 give zero tension. Each body's inertial target still uses its own gravity.
 The spent fill counter stores the nonnegative mean scale with its high bit
