@@ -152,7 +152,7 @@ flowchart TD
   Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
   Solve -. "STE-3333 · 2027-01-01 · contacts.ts · one closed patch per geometry pair" .-> Events
-  Commands -. "STE-3333 · 2027-01-01 · world.ts · contactForceThreshold and lifetime IDs" .-> Load[contacts.ts · group solved rigid manifolds by pair]
+  Commands -. "STE-3333 · 2027-01-01 · world.ts · batched lifetime IDs and contactForceThreshold" .-> Load[contacts.ts · group solved rigid manifolds by pair]
   Solve -. "raw normal forces for this step" .-> Load
   Load --> QueueEvents[Bounded GPU event queue]
   Events --> QueueEvents
@@ -4427,7 +4427,9 @@ In [contacts.ts](../src/lib/contacts.ts), two optional compute dispatches group 
 by rigid pair and reduce their rows into the existing 48-byte event queue. The pass needs
 eight storage bindings and a uniform, with no additional readback. It uses eight bytes per
 body slot (including particle capacity, minimum four slots) plus eight per manifold slot.
-Adaptive worlds allocate this storage on first use. In a fixed world set
+Adaptive worlds allocate this storage on first use. Enabling it seeds both ID and
+threshold tables with two writes for the whole slot range. Subsequent edits upload
+only changed runs of slots. No edits means no table uploads that step. In a fixed world set
 `storage.contactForces: true` at creation to reserve and prewarm both solver buffers.
 Without that reservation a non-null threshold throws before changing a body or reserving slots.
 [world.ts](../src/lib/world.ts) snapshots identities for readback and calls both listener

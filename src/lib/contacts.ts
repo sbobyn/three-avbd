@@ -651,11 +651,27 @@ export class ContactWatch {
     this.forces = { bin: make('bin'), loads: make('loads'), layout, targets, links: links(), groups: new BindGroupCache(d, 2) };
   }
 
-  /** Zero IDs exclude sensors and slots without a live rigid body, even opposite a reporting body. */
-  setForceTarget(index: number, id: number, threshold: number | null): void {
-    const words = new Uint32Array([id, 0]);
-    new Float32Array(words.buffer)[1] = threshold ?? -1;
-    this.device.queue.writeBuffer(this.forces!.targets, index * 8, words);
+  /** Keep both watches in sync. Upload all slots on first use, then only the runs that changed.
+   * Sensors still report touches but a zero force ID excludes them even opposite a reporting body. */
+  setTargets(slots: readonly ({ id: number; reportContacts?: boolean; sensor?: boolean; contactForceThreshold?: number | null } | null)[],
+    changed?: readonly number[]): void {
+    const count = changed?.length ?? slots.length;
+    const ids = new Uint32Array(count);
+    const targets = new Uint32Array(count * 2);
+    const values = new Float32Array(targets.buffer);
+    for (let i = 0, start = 0; i < count; i++) {
+      const index = changed ? changed[i] : i;
+      const body = slots[index];
+      ids[i] = (body?.id ?? 0) | (body?.reportContacts ? 0x80000000 : 0);
+      targets[2 * i] = body && !body.sensor ? body.id : 0;
+      values[2 * i + 1] = body?.contactForceThreshold ?? -1;
+      if (i + 1 < count && (!changed || changed[i + 1] === index + 1)) continue;
+      const first = changed ? changed[start] : start;
+      const n = i - start + 1;
+      this.device.queue.writeBuffer(this.watch, first * 4, ids, start, n);
+      this.device.queue.writeBuffer(this.forces!.targets, first * 8, targets, start * 2, n * 2);
+      start = i + 1;
+    }
   }
 
   private forceGroup(storage: ContactStorage): GPUBindGroup {

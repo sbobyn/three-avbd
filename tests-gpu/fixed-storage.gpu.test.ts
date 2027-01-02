@@ -103,10 +103,8 @@ gpuTest('a warmed fixed solver and its helpers create no GPU objects in a loop o
   const compiled = await spy(device, () => solver.pinHull(shape));
   assert.ok(compiled.counts.createComputePipeline > 0, 'the pin compiled the hull narrowphase');
   assert.ok(solver.canPinHull(shape), 'a resident shape can be pinned');
-  const watched = Array.from({ length: 60 }, (_, k) => k + 1);
-  watch.setWatched(watched, watched.map((i) => i), watched.map(() => true));
-  watch.setForceTarget(0, N + 1, 0);
-  for (const i of watched) watch.setForceTarget(i, i, null);
+  watch.setTargets([{ id: N + 1, contactForceThreshold: 0 },
+    ...Array.from({ length: 60 }, (_, k) => ({ id: k + 1, reportContacts: true }))]);
   let steps = 0;
   const step = () => {
     solver.step();

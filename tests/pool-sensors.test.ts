@@ -164,6 +164,41 @@ test('a fixed world without force storage refuses thresholds before any mutation
   } finally { w.destroy(); }
 });
 
+test('late force opt-in uploads each table once, then only changed runs of slots', async () => {
+  const { w, fake } = await world();
+  try {
+    const boxes = Array.from({ length: 16 }, (_, i) => w.addBox({ size: [1, 1, 1], position: [2 * i, 0, 0] })!);
+    boxes[0].reportContacts = true;
+    w.step();
+    const changes = () => {
+      fake.writes.length = 0;
+      w.step();
+      return fake.writes.filter(x => x.buffer.label === 'contact watch' || x.buffer.label === 'contact force targets');
+    };
+    boxes[5].contactForceThreshold = 3;
+    const all = changes();
+    assert.deepEqual(all.map(x => [x.buffer.label, x.offset, x.bytes.length]),
+      [['contact watch', 0, 64], ['contact force targets', 0, 128]]);
+    assert.equal(new DataView(all[0].bytes.buffer).getUint32(0, true), 0x80000000 + boxes[0].id);
+    const targets = new DataView(all[1].bytes.buffer);
+    for (const b of boxes) {
+      assert.equal(targets.getUint32(b.index * 8, true), b.id);
+      assert.equal(targets.getFloat32(b.index * 8 + 4, true), b.index === 5 ? 3 : -1);
+    }
+    boxes[2].setSensor(true);
+    boxes[3].contactForceThreshold = 0;
+    boxes[12].remove();
+    const some = changes();
+    assert.deepEqual(some.map(x => [x.offset, x.bytes.length]), [[8, 8], [16, 16], [48, 4], [96, 8]]);
+    const pair = new DataView(some[1].bytes.buffer);
+    assert.equal(pair.getUint32(0, true), 0, 'sensor');
+    assert.equal(pair.getUint32(8, true), boxes[3].id);
+    assert.equal(pair.getFloat32(12, true), 0);
+    assert.equal(new DataView(some[3].bytes.buffer).getUint32(0, true), 0, 'removed');
+    assert.deepEqual(changes(), [], 'no per-step target uploads');
+  } finally { w.destroy(); }
+});
+
 test('force targets in a fixed body pool prewarm, exclude sensors and track lease IDs', async () => {
   const { w, fake } = await world(true, 8, true);
   try {

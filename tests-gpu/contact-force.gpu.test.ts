@@ -458,9 +458,9 @@ gpuTest('contact force: an exact tie, a colliding hash bucket, growth and held o
   const watch = new ContactWatch(device, upload(bodies), 5, 2, 16);
   try {
     watch.prepareForces(1);
-    watch.setForceTarget(0, 10, null);
-    watch.setForceTarget(1, 20, 7);
-    watch.setForceTarget(4, 30, 0);
+    const reporter = { id: 20, contactForceThreshold: 7 };
+    const targets = [{ id: 10 }, reporter, null, null, { id: 30, contactForceThreshold: 0 }];
+    watch.setTargets(targets);
     const mf = new Uint32Array(3 * MANIFOLD_WORDS);
     const rows = new Float32Array(3 * CONTACT_WORDS);
     // Slots (1,0) and (4,0) both hash to bucket 1 modulo 3. The first pair's two
@@ -483,7 +483,8 @@ gpuTest('contact force: an exact tie, a colliding hash bucket, growth and held o
     run(1, 0, 0);
     run(2, 1, 0);
     run(3, 0, 1);
-    watch.setForceTarget(1, 20, 7.01);
+    reporter.contactForceThreshold = 7.01;
+    watch.setTargets(targets, [1]);
     run(4, 0, 0);
     const { events, dropped } = await watch.read();
     assert.equal(dropped, 0);

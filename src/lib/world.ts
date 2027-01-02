@@ -5398,7 +5398,7 @@ export class World {
         const watch = this.contactWatch!;
         for (const { name, buffer } of watch.snapshotBuffers(false)) this.device.queue.writeBuffer(buffer, 0, sections.get(name)!.slice());
         watch.restorePending(sections.get('contactPending') ?? null);
-        if (watch.hasForceTargets || this.forceReporting.size) this.writeForceTargets(watch, this.bodies.map(b => b.index));
+        if (watch.hasForceTargets || this.forceReporting.size) this.writeContactTargets(watch);
         watch.parity = c.flip;
         this.contactsLive = c.live;
         this.contactOverflows = c.overflows;
@@ -5821,18 +5821,21 @@ export class World {
     const pairs = this.contactGrowTo;
     this.contactGrowTo = 0;
     const next = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, pairs, this.contactOptions.events, this.solver.sleepStateBinding);
-    const bodies = this.bodies;
-    next.setWatched(bodies.map(b => b.index), bodies.map(b => b.id), bodies.map(b => b.reportContacts));
-    if (this.forceReporting.size) this.writeForceTargets(next, bodies.map(b => b.index));
+    this.writeContactTargets(next);
     this.retiredWatch = old;
     this.contactWatch = next;
   }
 
-  private writeForceTargets(watch: ContactWatch, indices: number[]): void {
-    watch.prepareForces(this.solver.manifoldCapacity);
-    for (const index of indices) {
-      const b = this.slots[index];
-      watch.setForceTarget(index, b && !b.sensor ? b.id : 0, b?.contactForceThreshold ?? null);
+  private writeContactTargets(watch: ContactWatch, changed?: number[]): void {
+    // Every partner needs an ID, including bodies that do not themselves report.
+    if (watch.hasForceTargets || this.forceReporting.size) {
+      const indices = watch.hasForceTargets ? changed : undefined;
+      watch.prepareForces(this.solver.manifoldCapacity);
+      watch.setTargets(this.slots, indices);
+    } else {
+      const indices = changed ?? this.bodies.map(b => b.index);
+      const bodies = indices.map(index => this.slots[index]);
+      watch.setWatched(indices, bodies.map(b => b?.id ?? 0), bodies.map(b => !!b?.reportContacts));
     }
   }
 
@@ -5961,14 +5964,7 @@ export class World {
       }
       const creating = !this.contactWatch && (this.reporting.size > 0 || this.forceReporting.size > 0);
       if (creating) this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
-      if (this.contactWatch) {
-        // Every partner needs an ID, including bodies that do not themselves report.
-        const indices = creating ? this.bodies.map(b => b.index) : list;
-        const bodies = indices.map(index => this.slots[index]);
-        this.contactWatch.setWatched(indices, bodies.map(b => b?.id ?? 0), bodies.map(b => !!b?.reportContacts));
-        if (this.contactWatch.hasForceTargets) this.writeForceTargets(this.contactWatch, indices);
-        else if (this.forceReporting.size) this.writeForceTargets(this.contactWatch, this.bodies.map(b => b.index));
-      }
+      if (this.contactWatch) this.writeContactTargets(this.contactWatch, creating ? undefined : list);
       this.rewatches.clear();
     }
     if (this.refilters.size) {
