@@ -1,4 +1,4 @@
-// STE-4516. Inspect the actual G7 stack's body and contact records, including the
+// STE-4516 and STE-4518. Inspect the G7 columns' body and contact records, including the
 // transient before a stack can fall and come to rest. Nothing is fed back into the solve.
 import { C_CLASHES, C_CONTACTS, C_OVERFLOW } from '../src/core/gpu-layout.ts';
 import { BODY_FLOATS, B_POS, B_ROT, B_VEL, B_ANGVEL, CONTACT_WORDS, C_MANIFOLDS,
@@ -9,7 +9,7 @@ import { quality, STATE_SIZE } from '../src/comparison/quality.ts';
 import { specFromScene, type Scene } from '../src/comparison/scenes.ts';
 import { toReference3D } from '../src/scene/reference3d.ts';
 import { declaredOptions } from './qualification-core.ts';
-import { judge, loadScene, LoadTrace, loadWindow, STEPS } from './stability-core.ts';
+import { judge, LIMITS, loadScene, LoadTrace, loadWindow, STEPS } from './stability-core.ts';
 import { validateState } from './stability-run.ts';
 
 export function stackScene(ratio: number, direct = false): Scene {
@@ -18,13 +18,14 @@ export function stackScene(ratio: number, direct = false): Scene {
   return { ...stack, bodies: [stack.bodies[0], { ...stack.bodies.at(-1)!, position: [0, 0, 1] }] };
 }
 
-const BATCH = 30, PAIRS = 64, POINTS = 8 * PAIRS;
+// Bounds for readback only. Abort rather than truncate a step outside them.
+const BATCH = 30, PAIRS = 128, POINTS = 8 * PAIRS;
 const MANIFOLDS = 8, CONTACTS = MANIFOLDS + PAIRS * MANIFOLD_WORDS;
 const BODIES = CONTACTS + CONTACT_WORDS * POINTS;
 export interface StackFrame {
   step: number;
   state: Float64Array;
-  // Each entry is the interface between body i and i+1 in source order, starting at the floor.
+  // Each entry is the support under body i+1, in authored column order.
   points: number[];
   force: number[];
   stiffness: number[];
@@ -32,7 +33,7 @@ export interface StackFrame {
 
 /** Capture adjacent normal reactions in newtons, projected onto up. Manifold normals
  * point from B to A. The force of the lower body on the upper body is positive. */
-function frame(step: number, f: Float32Array, slots: number[]): StackFrame {
+function frame(step: number, f: Float32Array, slots: number[], below: number[]): StackFrame {
   const u = new Uint32Array(f.buffer, f.byteOffset, f.length);
   if (u[C_OVERFLOW] || u[C_CLASHES] || u[C_MANIFOLDS] > PAIRS || u[C_CONTACTS] > POINTS) {
     throw new Error(`Invalid step ${step}: overflow ${u[C_OVERFLOW]}, clashes ${u[C_CLASHES]}, manifolds ${u[C_MANIFOLDS]}, points ${u[C_CONTACTS]}`);
@@ -53,10 +54,11 @@ function frame(step: number, f: Float32Array, slots: number[]): StackFrame {
     const a = slots.indexOf(u[m]), b = slots.indexOf(u[m + 1]);
     const first = u[m + 2], count = u[m + 3] & 15;
     if (a < 0 || b < 0 || first + count > u[C_CONTACTS]) throw new Error('Invalid manifold');
-    if (Math.abs(a - b) !== 1) continue;
-    const j = Math.min(a, b);
+    const upper = Math.max(a, b);
+    if (Math.min(a, b) !== below[upper]) continue;
+    const j = upper - 1;
     points[j] += count;
-    const z = (a - b) * f[m + M_GEO + 2];
+    const z = Math.sign(a - b) * f[m + M_GEO + 2];
     for (let k = first; k < first + count; k++) {
       const c = CONTACTS + k * CONTACT_WORDS;
       force[j] -= z * f[c + K_LAM];
@@ -70,7 +72,14 @@ function frame(step: number, f: Float32Array, slots: number[]): StackFrame {
 export async function traceStack(device: GPUDevice, scene: Scene, margin: number,
   options: GpuSolverOptions = {}, sample?: (frame: StackFrame) => void) {
   const n = scene.bodies.length;
-  if (n < 2 || n > 11 || scene.up !== 'z') throw new Error('Expected a small z-up stack');
+  const grid = scene.name === 'rest-grid-100';
+  if (!(grid ? n === 101 : scene.name === 'stack-heavy' && n >= 2 && n <= 11) || scene.up !== 'z') {
+    throw new Error('Expected G7 box columns or the direct control');
+  }
+  // Each G7 column starts with the body at z=1. Only that body bears on the floor.
+  const below = scene.bodies.map((b, i) => b.position[2] === 1 ? 0 : i - 1);
+  const layers = Array.from({ length: grid ? 10 : n - 1 }, () => ({ drop: 0, closure: 0, lateral: 0 }));
+  let driftFraction = 0;
   const ref = toReference3D(specFromScene(scene));
   const budget = declaredOptions('avbd', 'A');
   ref.dt = budget.dt;
@@ -83,7 +92,7 @@ export async function traceStack(device: GPUDevice, scene: Scene, margin: number
   const peak = Array<number>(n - 1).fill(0);
   let initial: number[] = [], final: number[] = [];
   let firstMissing: number | null = null, firstUnloaded: number | null = null;
-  let firstDepth: number | null = null, firstSlip: number | null = null;
+  let firstDepth: number | null = null, firstSlip: number | null = null, firstDrift: number | null = null;
   let staging: GPUBuffer | undefined;
   try {
     solver.params.startAtRest = budget.avbdStartAtRest;
@@ -106,24 +115,39 @@ export async function traceStack(device: GPUDevice, scene: Scene, margin: number
       const batch = new Float32Array(staging.getMappedRange());
       for (let i = 0; i < count; i++) {
         const step = start + i + 1;
-        const row = frame(step, batch.subarray(i * stride, (i + 1) * stride), slots);
+        const row = frame(step, batch.subarray(i * stride, (i + 1) * stride), slots, below);
         const { state, points, force } = row;
         if (step === 1) initial = force;
         final = force;
         trace.add(scene, state);
+        for (let j = 1; j < n; j++) {
+          const { position, size } = scene.bodies[j];
+          const o = j * STATE_SIZE, support = below[j];
+          const lateral = Math.hypot(state[o] - position[0], state[o + 1] - position[1]);
+          const drop = position[2] - state[o + 2];
+          const lowerDrop = scene.bodies[support].position[2] - state[support * STATE_SIZE + 2];
+          const layer = layers[position[2] - 1];
+          layer.drop = Math.max(layer.drop, drop);
+          layer.closure = Math.max(layer.closure, drop - lowerDrop);
+          layer.lateral = Math.max(layer.lateral, lateral);
+          driftFraction = Math.max(driftFraction, Math.hypot(drop, lateral) / Math.min(...size));
+        }
         const q = quality(scene, state), contacts = contactQuality(scene, state);
         samples.push({ step, quality: q, contacts });
         if (points.includes(0)) firstMissing ??= step;
         if (force.some(f => f <= 0)) firstUnloaded ??= step;
-        if (Math.max(q.maxRelativeFloorPenetration, contacts?.maxRelativeDepth ?? 0) > 0.01) firstDepth ??= step;
-        if (trace.sideways > 0.05) firstSlip ??= step;
+        if (q.maxRelativeFloorPenetration > LIMITS.floorFraction ||
+          (contacts?.maxRelativeDepth ?? 0) > LIMITS.pairFraction) firstDepth ??= step;
+        if (trace.sideways > LIMITS.sideways) firstSlip ??= step;
+        if (grid && driftFraction > LIMITS.driftFraction) firstDrift ??= step;
         for (let j = 0; j < peak.length; j++) peak[j] = Math.max(peak[j], force[j]);
         sample?.(row);
       }
       staging.unmap();
     }
     const full = loadWindow(scene, samples, margin);
-    return { ...judge({ ...full.metrics, sideways: trace.sideways, top: trace.top }),
-      firstDepth, firstUnloaded, firstMissing, firstSlip, initial, final, peak, witness: full.witness };
+    const motion = grid ? { driftFraction } : { sideways: trace.sideways, top: trace.top };
+    return { ...judge({ ...full.metrics, ...motion }), layers,
+      firstDepth, firstUnloaded, firstMissing, ...(grid ? { firstDrift } : { firstSlip }), initial, final, peak, witness: full.witness };
   } finally { staging?.destroy(); solver.destroy(); }
 }
