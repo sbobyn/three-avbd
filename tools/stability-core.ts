@@ -52,7 +52,7 @@ export type LoadScene = 'stack-heavy' | 'chain-heavy' | 'rest-grid-100' | 'spher
 /** The chain links weigh 0.04 kg each. Set a ratio, not a mass in kg. */
 export function loadScene(name: LoadScene, ratio: number): Scene {
   const s = makeScene(name);
-  if (!name.endsWith('-heavy')) return s;
+  if (!name.endsWith('-heavy') || ratio === 1000) return s; // preserve the authored endpoints exactly
   const last = s.bodies.at(-1)!;
   const mass = s.bodies.at(-2)!.mass * ratio;
   const load = { ...last, mass, inertia: last.inertia.map(i => i * (mass / last.mass)) };
@@ -185,7 +185,8 @@ export class RateTrace {
         if (v < 0) this.peaked = true;
       }
     }
-    this.prevV = v;
+    // Contact can hold the ball at zero for a step between the approach and restitution.
+    if (v !== 0) this.prevV = v;
     if (this.n >= (SECONDS - 3) * hz) this.amplitude = Math.max(this.amplitude, Math.abs(x));
     if (this.n >= (SECONDS - 1) * hz) {
       this.restSum += rest.position[1];

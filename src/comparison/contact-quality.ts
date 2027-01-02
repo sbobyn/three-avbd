@@ -91,10 +91,8 @@ export function contactQuality(scene: Scene, state: Float64Array) {
       const depth = pairDepth(a, b);
       if (depth > maxDepth) { maxDepth = depth; worstPair = [a.id, b.id].sort((x, y) => x - y); }
       const relative = depth / Math.min(...a.body.size, ...b.body.size);
-      if (relative > maxRelativeDepth) {
-        maxRelativeDepth = relative;
-        worstRelativePair = [a.id, b.id].sort((x, y) => x - y);
-      }
+      if (relative > maxRelativeDepth) worstRelativePair = [a.id, b.id].sort((x, y) => x - y);
+      maxRelativeDepth = Math.max(maxRelativeDepth, relative);
     }
   }
   return { maxDepth, maxRelativeDepth, worstPair, worstRelativePair, candidatePairs };

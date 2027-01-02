@@ -8,7 +8,7 @@ import {
   ANGLE, APEX, ARM, ARM_X, judge, LIMITS, loadScene, LoadTrace, loadWindow, matchedDepth,
   PERIOD, PIVOT, RATIOS, RATES, RateTrace, SECONDS, spreads, WallTrace, type Pose,
 } from '../tools/stability-core.ts';
-import { acceptable, Audit, checkReplay, validateState } from '../tools/stability-run.ts';
+import { acceptable, Audit, checkReplay, RATE_STORAGE, validateState, WALL_STORAGE, WORLD } from '../tools/stability-run.ts';
 import { parseArgs } from '../tools/stability.ts';
 
 function snapshot(scene: Scene) {
@@ -21,6 +21,7 @@ test('G7 retains S1 inputs and changes both mass and moments on only the loaded 
   }
   for (const name of ['chain-heavy', 'stack-heavy'] as const) {
     const base = makeScene(name);
+    assert.equal(sceneHash(loadScene(name, 1000)), sceneHash(base));
     for (const ratio of RATIOS) {
       const scene = loadScene(name, ratio);
       assert.deepEqual(scene.bodies.slice(0, -1), base.bodies.slice(0, -1));
@@ -57,6 +58,9 @@ test('G7 names the worst relative pair even when an unrelated pair is deeper in 
   assert.ok(Math.abs(matched.reduction - 0.009) < 1e-12);
   assert.throws(() => loadWindow(scene, samples.slice(0, 59), 0.01), /Incomplete/);
   assert.equal(loadWindow(scene, samples.map(r => ({ ...r, contacts: null })), 0.01).verdict, 'unknown');
+  assert.ok(!acceptable({ verdict: 'pass', first120: result }));
+  assert.ok(!acceptable({ verdict: 'pass', first120: { verdict: 'unknown' } }));
+  assert.ok(acceptable({ verdict: 'pass', first120: { verdict: 'pass' } }));
 });
 
 test('G7 distinguishes a temporary slip from late speed and excludes ignored chain neighbours', () => {
@@ -109,7 +113,7 @@ function syntheticRate(hz: number, frozen = false) {
     const q = (Math.asin(x / ARM) - ANGLE) / 2;
     const bob = { ...pose(x, 0), position: [x, PIVOT[1] - Math.sqrt(ARM ** 2 - x ** 2), 0], rotation: [0, 0, Math.sin(q), Math.cos(q)] };
     const ball = { ...pose(3, 0), position: [3, 0.5 + (t > 1.5 ? 2 : APEX - (t - 1) ** 2), 0],
-      velocity: [0, frozen || t < 0.25 ? -1 : 1 - t, 0] };
+      velocity: [0, frozen || t < 0.25 ? -1 : t === 0.25 && hz === 120 ? 0 : 1 - t, 0] };
     trace.add(hz, { ...pose(-3, 0), position: [-3, 0.49, 0] }, ball, bob);
   }
   return trace.summary(hz);
@@ -135,6 +139,18 @@ test('G7 uses physical seconds, ignores a later higher apex and checks all three
   assert.equal(stuck.verdict, 'fail');
   assert.deepEqual(stuck.unknown, ['apexError', 'periodError']);
   assert.equal(spreads([stuck, ...rows.slice(1)]).metrics.periodSpread, null);
+});
+
+test('G7 uses supported bounce storage with the same initial contact budgets and checks both allocations', () => {
+  assert.equal(RATE_STORAGE.growth, 'adaptive');
+  for (const key of ['pairs', 'contacts', 'manifolds'] as const) {
+    assert.equal(RATE_STORAGE.perBody[key] * WORLD.maxBodies, WALL_STORAGE[key]);
+  }
+  const audit = new Audit();
+  audit.recordCapacity(WALL_STORAGE);
+  audit.recordCapacity({ ...WALL_STORAGE });
+  assert.throws(() => audit.recordCapacity({ ...WALL_STORAGE, pairs: 5000 }), /capacity/);
+  assert.throws(() => new Audit().recordCapacity({ ...WALL_STORAGE, contacts: 0 }), /capacity/);
 });
 
 test('G7 refuses missing, held or invalid steps, a changed endpoint, and runtime retuning', () => {

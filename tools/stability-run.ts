@@ -12,11 +12,14 @@ import {
   RateTrace, SECONDS, SHAPES, SIDE, SPEEDS, spreads, STEPS, WallTrace, type LoadScene, type Shape, type Witness,
 } from './stability-core.ts';
 
-export const WORLD = {
-  maxBodies: 8, iterations: 10, contactMargin: 0.01,
-  storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 },
+export const WORLD = { maxBodies: 8, iterations: 10, contactMargin: 0.01 } as const;
+export const WALL_STORAGE = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } as const;
+// World refuses restitution with fixed storage. Request the same initial contact budgets.
+export const RATE_STORAGE = {
+  growth: 'adaptive', perBody: { pairs: 512, contacts: 1024, manifolds: 512 },
 } as const;
 const TIMEOUT = 300_000;
+type Capacity = { pairs: number; contacts: number; manifolds: number; colors?: number };
 
 export function validateState(state: Float64Array, n: number) {
   if (state.length !== n * STATE_SIZE || !state.every(Number.isFinite)) throw new Error('Missing or non-finite body state');
@@ -33,6 +36,18 @@ export class Audit {
   peakContacts = 0;
   peakManifolds = 0;
   peakCcdCapped = 0;
+  capacity?: Capacity;
+
+  recordCapacity(capacity: Capacity) {
+    for (const key of ['pairs', 'contacts', 'manifolds', 'colors'] as const) {
+      const n = capacity[key];
+      if (key === 'colors' && n === undefined && this.capacity?.colors === undefined) continue;
+      if (!Number.isSafeInteger(n) || !n || n < 0 || (this.capacity && this.capacity[key] !== n)) {
+        throw new Error('Missing or changed capacity for ' + key);
+      }
+    }
+    this.capacity = capacity;
+  }
 
   inspect(counters: object) {
     const c = counters as Record<string, number>;
@@ -63,6 +78,9 @@ async function loads({ gpu, audit, guard }: Context, name: LoadScene, config: Co
   // have no inspection and must not enter the trace.
   const factory: typeof createAdapter = async (...args) => {
     const adapter = await createAdapter(...args);
+    try {
+      audit.recordCapacity((adapter.settings as { resolvedCapacity: Capacity }).resolvedCapacity);
+    } catch (e) { adapter.destroy(); throw e; }
     let pending = false;
     return { ...adapter,
       async inspect() {
@@ -104,13 +122,14 @@ export function checkReplay(first: Float64Array, second: Float64Array) {
 }
 
 async function worldTrial({ gpu, audit, guard }: Context, hz: number, steps: number, ccd: boolean,
-  build: (w: World) => () => void) {
+  storage: typeof WALL_STORAGE | typeof RATE_STORAGE, build: (w: World) => () => void) {
   let endpoint: Float64Array | undefined;
   for (const replay of [false, true]) {
-    const w = await World.create({ ...WORLD, device: gpu.device, dt: 1 / hz, gravity: [0, -G, 0],
+    const w = await World.create({ ...WORLD, storage, device: gpu.device, dt: 1 / hz, gravity: [0, -G, 0],
       restitutionCombine: 'max', ccd: ccd ? { minSpeed: 2 } : null });
     try {
       const sample = build(w);
+      audit.recordCapacity(w.contactStorage.capacity);
       for (let step = 1; step <= steps; step++) {
         guard();
         w.step();
@@ -123,6 +142,7 @@ async function worldTrial({ gpu, audit, guard }: Context, hz: number, steps: num
         if (w.error) throw w.error;
       }
       if (!replay) await w.read();
+      audit.recordCapacity(w.contactStorage.capacity);
       const state = stateOf(w);
       if (!replay) endpoint = state;
       else checkReplay(endpoint!, state);
@@ -133,7 +153,7 @@ async function worldTrial({ gpu, audit, guard }: Context, hz: number, steps: num
 
 async function wall(ctx: Context, shape: Shape, speed: number, phase: number, ccd: boolean) {
   const trace = new WallTrace();
-  await worldTrial(ctx, 60, FLIGHT_STEPS, ccd, w => {
+  await worldTrial(ctx, 60, FLIGHT_STEPS, ccd, WALL_STORAGE, w => {
     w.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
     w.addBox({ size: [0.02, 4, 4], position: [0, 2, 0], fixed: true });
     const shot: { position: Vec3; velocity: Vec3 } = { position: [2 + phase * speed / 60, 2, 0], velocity: [-speed, 0, 0] };
@@ -149,7 +169,7 @@ async function wall(ctx: Context, shape: Shape, speed: number, phase: number, cc
 
 async function rate(ctx: Context, hz: number) {
   const trace = new RateTrace();
-  await worldTrial(ctx, hz, SECONDS * hz, false, w => {
+  await worldTrial(ctx, hz, SECONDS * hz, false, RATE_STORAGE, w => {
     w.addBox({ size: [24, 1, 24], position: [0, -0.5, 0], fixed: true });
     const rest = w.addBox({ size: [1, 1, 1], position: [-3, 0.5, 0] })!;
     const ball = w.addSphere({ radius: 0.5, position: [3, 2.5, 0], restitution: 0.7 })!;
@@ -160,12 +180,12 @@ async function rate(ctx: Context, hz: number) {
   return trace.summary(hz);
 }
 
-type Observed = { verdict: string; controlCrossed?: boolean };
+type Observed = { verdict: string; controlCrossed?: boolean; first120?: { verdict: string } };
 export type Row = Observed & { id: string; audit?: Audit; error?: string };
 
 /** A negative control must cross. Its protection verdict still says fail. */
 export function acceptable(row: Observed) {
-  return row.controlCrossed ?? row.verdict === 'pass';
+  return row.controlCrossed ?? (row.verdict === 'pass' && (!row.first120 || row.first120.verdict === 'pass'));
 }
 
 export async function runStability(gpu: GpuSession, rows: Row[]) {

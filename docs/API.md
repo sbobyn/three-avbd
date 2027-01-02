@@ -963,7 +963,9 @@ flowchart TD
 - **Stability observations (2027-01-01).** [G7](STABILITY.md) runs the existing comparison
   adapter and public World from [one runner](../tools/stability-run.ts). [Contact quality](../src/comparison/contact-quality.ts)
   gives the manifest pair at the largest relative depth separately from the pair at the
-  largest depth in metres. The [Dawn helper](../scripts/dawn.ts) selects hardware for the
+  largest depth in metres. The [3D GPU harness](../src/harness/backend.ts) reports requested
+  capacity and the solver's initial allocation (`resolvedCapacity`) separately. The
+  [Dawn helper](../scripts/dawn.ts) selects hardware for the
   Node GPU tests and the G7 CLI. These tools sit outside the package and the solver.
 - **One method.** The package ships AVBD. Other methods are harness backends or separate
   packages, never a public switch. A paper's change to AVBD goes behind an opt-in parameter.

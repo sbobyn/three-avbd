@@ -7,7 +7,7 @@ import { sanitizeMessage } from '../src/comparison/interlocking-trial.ts';
 import { QualificationRefusal, toJsonSafe, type GpuSession } from './qualification-core.ts';
 import { acquireOwnedGpu, checkOutputTarget } from './qualification.ts';
 import { APEX, FLIGHT_STEPS, LIMITS, PERIOD, SECONDS, STEPS } from './stability-core.ts';
-import { acceptable, runStability, WORLD, type Row } from './stability-run.ts';
+import { acceptable, RATE_STORAGE, runStability, WALL_STORAGE, WORLD, type Row } from './stability-run.ts';
 
 const USAGE = 'node --experimental-transform-types --no-warnings tools/stability.ts [--json <new file>.json]';
 
@@ -47,7 +47,7 @@ async function main(args: string[]) {
   const result = refused ? 'refused' : incomplete ? 'incomplete' : failures.length ? 'fail' : 'pass';
   const report = { schema: 'three-avbd/stability/1', started, source, host, adapter: gpu?.adapter, limits: gpu?.requiredLimits,
     protocol: { iterations: 10, loadHz: 60, loadSteps: STEPS, wallSteps: FLIGHT_STEPS, secondsPerRate: SECONDS,
-      referencePeriod: PERIOD, referenceApex: APEX, world: WORLD, thresholds: LIMITS },
+      referencePeriod: PERIOD, referenceApex: APEX, world: WORLD, wallStorage: WALL_STORAGE, rateStorage: RATE_STORAGE, thresholds: LIMITS },
     result, errors, failures, rows };
   const json = JSON.stringify(toJsonSafe(report)) + '\n';
   if (output) writeFileSync(output, json, { flag: 'wx' });
