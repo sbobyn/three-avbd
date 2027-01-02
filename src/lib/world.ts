@@ -5769,7 +5769,7 @@ export class World {
     if (this.readbackEvery > 0 && this.steps % this.readbackEvery === 0 && !this.reading) {
       // A listener's error is the application's, not the GPU's: reported, and the world goes on
       void this.beginRead(this.tracked ?? undefined).then((outcome) => {
-        if (outcome.listenerError) console.error('three-avbd: an onContact/onBreak listener threw during an automatic readback (the readback completed):', outcome.listenerError.error);
+        if (outcome.listenerError) console.error('three-avbd: an onContact/onContactForce/onBreak listener threw during an automatic readback (the readback completed):', outcome.listenerError.error);
       }, (error) => {
         if (!this.destroyed) this.gpuError ??= error instanceof Error ? error : new Error(String(error));
       });
@@ -6314,7 +6314,7 @@ export class World {
         try {
           listener(value);
         } catch (error) {
-          if (listenerError) console.error('three-avbd: another onContact/onBreak listener threw in the same readback:', error);
+          if (listenerError) console.error('three-avbd: another onContact/onContactForce/onBreak listener threw in the same readback:', error);
           else listenerError = { error };
         }
       };

@@ -1,6 +1,9 @@
 // STE-3333. Compare the public samples with both independent loads and the actual solved rows.
 import assert from 'node:assert/strict';
 import { World, type ContactEvent, type ContactForceEvent, type WorldOptions } from 'three-avbd';
+import { B_ROT, BODY_FLOATS, C_MANIFOLDS, C_STEP_HELD, CONTACT_WORDS, K_LAM, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
+import { COUNTER_WORDS, C_OVERFLOW } from '../src/core/gpu-layout.ts';
+import { ContactWatch } from '../src/lib/contacts.ts';
 import { gpuTest } from './device.ts';
 
 function steps(w: World, n: number) { for (let i = 0; i < n; i++) w.step(); }
@@ -58,14 +61,16 @@ gpuTest('contact force: independent of begins, per-step threshold, vector and im
   } finally { world.destroy(); }
 });
 
-gpuTest('contact force: combine patches before thresholding a compound that straddles two supports', async device => {
+gpuTest('contact force: combine different normals before thresholding a sphere on a two-part cradle', async device => {
   const world = await World.create({ device, maxBodies: 8, gravity: [0, -9.81, 0] });
   try {
+    // 3:4:5 triangle. Both normal forces point up and inwards. Parallel normals would
+    // coalesce in the geometry pass, so this specifically requires two separate manifolds.
     world.addCompound({ fixed: true, contactForceThreshold: 7, parts: [
-      { shape: 'sphere', position: [-0.32, -0.2, 0], radius: 0.2 },
-      { shape: 'sphere', position: [0.32, -0.2, 0], radius: 0.2 },
+      { shape: 'sphere', position: [-0.3, 0, 0], radius: 0.2 },
+      { shape: 'sphere', position: [0.3, 0, 0], radius: 0.2 },
     ] });
-    world.addBox({ size: [1, 1, 1], position: [0, 0.5, 0] });
+    world.addSphere({ radius: 0.3, density: 3 / (4 * Math.PI * 0.3 ** 3), position: [0, 0.4, 0] });
     const events: ContactForceEvent[] = [];
     world.onContactForce(e => events.push(e));
     steps(world, 40);
@@ -78,6 +83,9 @@ gpuTest('contact force: combine patches before thresholding a compound that stra
     const last = events.filter(e => e.step === 40);
     assert.equal(last.length, 1);
     near(last[0].force, rows.reduce((n, k) => n - k.lam[0], 0), 1e-5);
+    near(last[0].forceOnA[1], 9.81, 0.1);
+    near(last[0].forceOnA[0], 0, 0.01);
+    assert.ok(last[0].force > last[0].forceOnA[1] + 2);
     near(last[0].point[0], 0, 0.01);
     assert.equal(world.droppedContactEvents, 0);
   } finally { world.destroy(); }
@@ -206,4 +214,101 @@ gpuTest('contact force: snapshot restores unread records, same thresholds and th
     assert.deepEqual(b.force.map(e => [e.step, e.force, e.point]), a.force.map(e => [e.step, e.force, e.point]));
     assert.ok(b.force.every(e => e.a === b.box && e.b === b.floor));
   } finally { a.world.destroy(); b.world.destroy(); }
+});
+
+gpuTest('contact force: a CCD stopping push belongs to its own step, never again to the next', async device => {
+  const world = await World.create({ device, maxBodies: 8, gravity: [0, 0, 0], ccd: true, dt: 1 / 60 });
+  try {
+    const wall = world.addBox({ fixed: true, size: [0.02, 4, 4], reportContacts: true, contactForceThreshold: 0 })!;
+    world.addBox({ size: [0.1, 0.1, 0.1], position: [2 + 50 / 120, 0, 0], velocity: [-50, 0, 0] });
+    const force: ContactForceEvent[] = [], begins: ContactEvent[] = [];
+    world.onContactForce(e => force.push(e));
+    world.onContact(e => { if (e.type === 'begin') begins.push(e); });
+    steps(world, 10);
+    await world.read();
+    assert.equal(begins.length, 1);
+    const hit = begins[0], stop = force.filter(e => e.step <= hit.step);
+    assert.ok(stop.length && stop[0].step < hit.step && stop[0].b === wall);
+    near(stop.reduce((sum, e) => sum + e.impulse, 0), hit.impulse, 1e-6);
+    near(hit.impulse, 0.05, 0.001);
+  } finally { world.destroy(); }
+});
+
+gpuTest('contact force: a thrown listener and an unsubscribe affect neither its batch nor later physics', async device => {
+  const { world, box, force } = await setup(device);
+  try {
+    box.contactForceThreshold = 0;
+    const received: number[] = [];
+    const off = world.onContactForce(e => {
+      off();
+      received.push(e.step);
+      if (e.step === 1) throw new Error('load cell offline');
+    });
+    const late: number[] = [];
+    let linked = false;
+    world.onContactForce(() => {
+      if (!linked) { linked = true; world.onContactForce(e => late.push(e.step)); }
+    });
+    steps(world, 3);
+    await assert.rejects(world.read(), /load cell offline/);
+    assert.equal(world.error, null);
+    world.step();
+    await world.read();
+    assert.deepEqual(received, [1, 2, 3]);
+    assert.deepEqual(late, [4]);
+    assert.deepEqual(force.map(e => e.step), [1, 2, 3, 4]);
+  } finally { world.destroy(); }
+});
+
+// Hand-authored rows make exact-threshold equality and the two kinds of solver overflow reproducible.
+gpuTest('contact force: an exact tie, a colliding hash bucket, growth and held or incomplete rows', async device => {
+  const buffers: GPUBuffer[] = [];
+  function upload(words: Uint32Array<ArrayBuffer> | Float32Array<ArrayBuffer>) {
+    const b = device.createBuffer({ usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE, size: words.byteLength });
+    buffers.push(b);
+    device.queue.writeBuffer(b, 0, words);
+    return b;
+  }
+  const bodies = new Float32Array(5 * BODY_FLOATS);
+  for (let i = 0; i < 5; i++) bodies[i * BODY_FLOATS + B_ROT + 3] = 1;
+  const watch = new ContactWatch(device, upload(bodies), 5, 2, 16);
+  try {
+    watch.prepareForces(1);
+    watch.setForceTarget(0, 10, null);
+    watch.setForceTarget(1, 20, 7);
+    watch.setForceTarget(4, 30, 0);
+    const mf = new Uint32Array(3 * MANIFOLD_WORDS);
+    const rows = new Float32Array(3 * CONTACT_WORDS);
+    // Slots (1,0) and (4,0) both hash to bucket 1 modulo 3. The first pair's two
+    // patches have opposite normals, so the scalar load is 7 while the resultant is 1.
+    for (const [i, a, normal, f, x] of [[0, 1, 1, 4, 3], [1, 4, 1, 2, 1], [2, 1, -1, 3, -4]]) {
+      mf.set([a, 0, i, 1], i * MANIFOLD_WORDS);
+      new Float32Array(mf.buffer)[i * MANIFOLD_WORDS + 4] = normal;
+      rows[i * CONTACT_WORDS] = x;
+      rows[i * CONTACT_WORDS + K_LAM] = -f;
+    }
+    const counters = new Uint32Array(COUNTER_WORDS);
+    counters[C_MANIFOLDS] = 3;
+    const storage = { manifolds: upload(mf), contacts: upload(rows), counters: upload(counters) };
+    const run = (step: number, overflow: number, held: number) => {
+      counters[C_OVERFLOW] = overflow;
+      counters[C_STEP_HELD] = held;
+      device.queue.writeBuffer(storage.counters, 0, counters);
+      watch.run(null, 3, step, 0.125, undefined, storage);
+    };
+    run(1, 0, 0);
+    run(2, 1, 0);
+    run(3, 0, 1);
+    watch.setForceTarget(1, 20, 7.01);
+    run(4, 0, 0);
+    const { events, dropped } = await watch.read();
+    assert.equal(dropped, 0);
+    assert.deepEqual(events.map(e => [e.a, e.b, e.step, e.force]), [[20, 10, 1, 7], [30, 10, 1, 2], [30, 10, 4, 2]]);
+    assert.equal(events[0].impulse, 0.875);
+    assert.deepEqual(events[0].normal, [1, 0, 0]);
+    assert.deepEqual(events[0].point, [0, 0, 0]);
+  } finally {
+    watch.destroy();
+    for (const b of buffers) b.destroy();
+  }
 });

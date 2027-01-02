@@ -66,7 +66,7 @@ export class RetiredBodies<T extends { id: number; index: number }> {
 }
 
 /**
- * End before begin within a step; stable otherwise, so events of one step and type keep the order of the read
+ * Ends, begins, then force samples within a step. Events of one step and type keep the order of the read
  * (ContactWatch.read: by the bodies' ids since STE-3772). Resolve before invoking listeners.
  */
 export function orderedEvents<T extends { step: number; kind: number }>(events: readonly T[]): T[] {
