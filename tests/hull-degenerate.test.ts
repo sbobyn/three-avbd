@@ -181,7 +181,7 @@ test('fracture-like point sets all finish, convex and containing their points', 
     const { extent, magnitude, box } = scaleOf(points);
     // Triangles within 1e-5 of the distance from the origin of a plane merge into one face
     assertConvex(h, 2e-5 * Math.max(extent, magnitude), label);
-    // Inside to the welding distance (1e-5 of the size, or of the distance from the origin)
+    // Allow for both vertex welding and the plane tolerance used to merge triangles.
     if (h.vertices.length / 3 < MAX_HULL_VERTICES) {
       contained++;
       const s = outside(h, points);
