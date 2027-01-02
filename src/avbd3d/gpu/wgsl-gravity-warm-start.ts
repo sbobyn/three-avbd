@@ -61,7 +61,7 @@ fn insideSupportBox(i: u32, centre: vec3f) -> bool {
 // The four shares have one free parameter. At the first feasible value one
 // of the negative shares reaches zero. Balance on the other three points
 // using signed triangle areas around the requested centre of pressure.
-fn cornerShares(x: vec4f, y: vec4f, free: vec4f, scale: f32) -> vec4f {
+fn cornerShares(x: vec4f, y: vec4f, free: vec4f, scale: f32, tolerance: f32) -> vec4f {
   for (var j = 0u; j < 4u; j++) {
     if (free[j] >= 0.0) { continue; }
     let a = (j + 1u) & 3u;
@@ -75,6 +75,12 @@ fn cornerShares(x: vec4f, y: vec4f, free: vec4f, scale: f32) -> vec4f {
     if (abs(area) <= 1e-6 * scale) { continue; }
     w /= area;
     if (all(w >= vec4f(0.0))) { return w; }
+    // Rotation noise can place a balanced centre just beyond an edge.
+    // Drop tension only if the compressive result still balances within
+    // the contact's existing length tolerance. Always preserve total force.
+    let positive = max(w, vec4f(0.0));
+    let candidate = positive / dot(positive, vec4f(1.0));
+    if (length(vec2f(dot(x, candidate), dot(y, candidate))) <= tolerance) { return candidate; }
   }
   return vec4f(-1.0);
 }
@@ -83,6 +89,7 @@ fn cornerShares(x: vec4f, y: vec4f, free: vec4f, scale: f32) -> vec4f {
 // equations, rejecting a singular patch or a load outside its support.
 fn pressureShares(mf: Manifold, i: u32, up: vec3f, offset: vec3f) -> vec4f {
   let axes = orthonormal(up);
+  let tolerance = 1e-6 * bodies[i].moment.w;
   var u: vec4f;
   var v: vec4f;
   for (var j = 0u; j < 4u; j++) {
@@ -91,7 +98,7 @@ fn pressureShares(mf: Manifold, i: u32, up: vec3f, offset: vec3f) -> vec4f {
     // three axes, even for reused patches. A support can slide out from
     // under a box without changing the normal gap at all.
     let gap = vec3f(contacts[c].c0x - params.contactMargin, contacts[c].c0y, contacts[c].c0z);
-    if ((contacts[c].key & ${STANDARD_SENSOR_BIT}u) != 0u || length(gap) > 1e-6 * bodies[i].moment.w) { return vec4f(-1.0); }
+    if ((contacts[c].key & ${STANDARD_SENSOR_BIT}u) != 0u || length(gap) > tolerance) { return vec4f(-1.0); }
     let arm = qrotate(bodies[i].rot, select(contacts[c].rB, contacts[c].rA, mf.ids.x == i)) - offset;
     u[j] = dot(arm, axes[1]);
     v[j] = dot(arm, axes[2]);
@@ -106,7 +113,7 @@ fn pressureShares(mf: Manifold, i: u32, up: vec3f, offset: vec3f) -> vec4f {
   if (!(det > 1e-6 * (xx + yy) * (xx + yy))) { return vec4f(-1.0); }
   var shares = vec4f(0.25) - (x * (yy * mean.x - xy * mean.y) + y * (xx * mean.y - xy * mean.x)) / det;
   if (any(shares < vec4f(0.0))) {
-    shares = cornerShares(u, v, shares, xx + yy);
+    shares = cornerShares(u, v, shares, xx + yy, tolerance);
     if (any(shares < vec4f(0.0))) { return shares; }
   }
   // A friction anchor can be projected onto its partner beyond a support

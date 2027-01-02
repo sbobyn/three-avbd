@@ -401,6 +401,16 @@ normal forces summed to 8 N within 0.001 N. Neither horizontal moment
 exceeded 0.001 N·m. With the centre 1.953 mm beyond both edges the box
 tipped onto the lower floor.
 
+A separate Metal sweep places the base at each of 49 offsets in the two
+horizontal coordinates, with gravity along +x, −y and −z in turn. Each offset
+combines two of 0, ±7/16, ±1/2 and ±9/16 m. At an exact edge a rotation of
+order 10⁻¹¹ radians on the first step could give the triangle fit a negative
+share on the next step. Rejecting the patch let centres drift up to 1.06 mm
+in 12 steps. The pass now tries nonnegative shares normalized to sum to one
+and accepts them only if the pressure centre stays within the existing
+contact coincidence tolerance. All 75 loads inside or on the boundary stayed
+within 0.01 mm for the sampled steps. All 72 outside began falling on step one.
+
 ### Column settlement
 
 Q1 has ten columns on one floor. Each column has ten 1 kg boxes. Here are

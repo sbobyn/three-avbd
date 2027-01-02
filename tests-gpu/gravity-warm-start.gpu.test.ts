@@ -234,6 +234,47 @@ gpuTest('gravityWarmStart supports a corner without tension and releases past it
   }
 });
 
+// The pressure centre can be exactly on one edge and close to another.
+// Round-off in the first rotation update must not drop it on step two.
+gpuTest('gravityWarmStart respects the entire support square on all three gravity axes', async device => {
+  const offsets = [-9 / 16, -0.5, -7 / 16, 0, 7 / 16, 0.5, 9 / 16];
+  for (const axis of [0, 1, 2]) {
+    const dir = axis === 0 ? 1 : -1;
+    const gravity: [number, number, number] = [0, 0, 0];
+    gravity[axis] = 8 * dir;
+    const w = await World.create({ device, maxBodies: 128, dt: 1 / 60, iterations: 10, gravity, gravityWarmStart: true });
+    try {
+      const unit = { size: [1, 1, 1] as [number, number, number], density: 1, friction: 0 };
+      const u = (axis + 1) % 3, v = (axis + 2) % 3;
+      const cases = offsets.flatMap((x, j) => offsets.map((y, k) => {
+        const p: [number, number, number] = [0, 0, 0];
+        p[axis] = -dir / 2;
+        p[u] = 4 * (j - 3);
+        p[v] = 4 * (k - 3);
+        const q: [number, number, number] = [...p];
+        q[axis] += dir;
+        q[u] += x;
+        q[v] += y;
+        const baseFirst = (j + k + axis) % 2 === 1;
+        if (baseFirst) w.addBox({ ...unit, position: q, fixed: true });
+        const box = w.addBox({ ...unit, position: p })!;
+        if (!baseFirst) w.addBox({ ...unit, position: q, fixed: true });
+        return { box, p, inside: Math.max(Math.abs(x), Math.abs(y)) <= 0.5, label: `axis ${axis}, offset (${x}, ${y})` };
+      }));
+      for (let i = 1; i <= 12; i++) {
+        w.step();
+        if (i > 2 && i < 12) continue;
+        await w.read();
+        if (w.error) throw w.error;
+        for (const { box, p, inside, label } of cases) {
+          if (inside) assert.ok(Math.hypot(...box.position.map((c, a) => c - p[a])) < 1e-5, `${label}, step ${i}`);
+          else if (i === 1) assert.ok(dir * box.velocity[axis] > 0, label);
+        }
+      }
+    } finally { w.destroy(); }
+  }
+});
+
 // If any link fails, leave even the otherwise eligible patches above it alone.
 // Include two leaves sharing a base, a tipping load, a moving base, a gap and
 // a sub-rest-speed launch. None admits the static pressure solution.
