@@ -1,7 +1,7 @@
 # WebGPU stability checks (STE-3334, G7)
 
 [Results](#results-on-january-1-2027) · [Open failures](#what-to-fix-first) ·
-[Run the suite](#reproduce-the-measurements)
+[Run the suite](#reproduce-the-measurements) · [Box support follow-up](#box-support-follow-up)
 
 ## Protocol frozen 2027-01-01 before the first run
 
@@ -295,3 +295,123 @@ points, so similar periods do not imply equal damping at different rates.
    A 10 mm rest overlap already consumes twice the 5 mm allowance at the
    sphere and wall. B passes the pile. Its much worse peak overlap in the
    1,000× stack rules out treating a smaller global margin as a general fix.
+
+## Box support follow-up
+
+**STE-4516 and STE-4518, 2027-01-01.** With [`gravityWarmStart`](API.md#weight-support-for-box-columns-opt-in--2027-01-01-ste-4516-and-ste-4518)
+enabled, the 1,000 kg box stayed on the nine 1 kg boxes for all 600 steps
+at both margins on Metal and Vulkan. The default remains off. The original
+G7 results above and their JSON files still describe the default.
+
+### Results with gravity warm start
+
+Each device passed the eight stack cases (1×, 10×, 100× and 1,000× at both
+margins), both direct controls and both Q1 grids. The values below are the
+worst across those 12 cases. All kept full floor coverage. No supporting patch
+disappeared or lost its positive reaction. At 1,000× the reaction directly
+under the top box measured 10,000 N on the first and last steps.
+
+| Peak over the traces | M4 Max, Metal | RTX 5080 Laptop, Vulkan | Limit |
+| --- | ---: | ---: | ---: |
+| Horizontal displacement in stacks (mm) | 0.0000701 | 0.0000322 | 50 |
+| Vertical excursion of top box (mm) | 0 | 0 | 150 |
+| Floor overlap (mm) | 0.0000299 | 0.0000299 | 10 |
+| Pair overlap (mm) | 0.0000157 | 0.0000156 | 10 |
+| Q1 centre displacement (mm) | 0 | 0 | 10 |
+| Final-second speed (m/s) | 1.78 × 10⁻⁸ | 2.83 × 10⁻⁸ | 0.05 |
+
+Zero means no change at the precision of the GPU body records. Both devices
+ran the solver code at `1922d3ba`. The Vulkan regressions at `b8d40dfc`
+used NVIDIA 617.42 and a hardware adapter. A focused trace completed the
+1,000× A case on Vulkan. Its earlier G7 timeout remains in the table above.
+
+### When support failed
+
+The [trace](../tools/stack-load.ts) sums the normal forces projected onto up
+at each original interface after each solve. It counts the contact points
+separately. On M4 Max Metal, default settings, 1,000×, margin A, the load
+needed 10,000 N and the floor needed to carry 10,090 N.
+
+| Step | Points under load | Force under load (N) | Floor reaction (N) | Observation |
+| ---: | ---: | ---: | ---: | --- |
+| 1 | 4 | 15.2 | 53.0 | All ten four-point patches present |
+| 9 | 4 | 1,833 | 1,888 | First overlap above 10 mm, top down 120.11 mm |
+| 26 | 4 | 18,059 | 18,193 | First centre beyond 50 mm laterally, all 40 points still present |
+| 32 | 4 | 21,909 | 22,072 | Peak force under load |
+| 45 | 2 | 0 | 0 | First zero reaction |
+| 48 | 0 | 0 | 0 | First missing patch |
+
+The load is already falling before contact points disappear. At 1 mm the
+reaction under it starts at 25.3 N. The first zero and missing patch are
+again on steps 45 and 48. Set the same 1,000 kg body on the floor alone
+and its first reaction is 9,640 N at A and 9,964 N at B. Its maximum drop
+is 9.976 and 0.997 mm respectively. Both direct controls pass. With the
+predictor both give 10,000 N to the nearest newton and zero measured drop.
+
+### Column settlement
+
+Q1 has ten columns on one floor. Each column has ten 1 kg boxes. Here are
+the original Metal peaks in mm at each layer, over all columns and steps.
+Drop measures motion from the authored centre. Closure measures drop minus
+the simultaneous drop of the support immediately below it, including the
+floor at layer 1. Peaks can occur on different steps. The overlap test still
+uses the full oriented geometry.
+
+| Layer | A drop | A closure | B drop | B closure |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 10.542 | 10.542 | 1.538 | 1.538 |
+| 2 | 21.066 | 10.527 | 3.064 | 1.526 |
+| 3 | 31.571 | 10.506 | 4.565 | 1.504 |
+| 4 | 42.040 | 10.474 | 6.034 | 1.475 |
+| 5 | 52.467 | 10.434 | 7.461 | 1.438 |
+| 6 | 62.831 | 10.379 | 8.840 | 1.386 |
+| 7 | 73.139 | 10.314 | 10.161 | 1.330 |
+| 8 | 83.377 | 10.249 | 11.414 | 1.259 |
+| 9 | 93.540 | 10.164 | 12.578 | 1.181 |
+| 10 | 103.596 | 10.081 | 13.658 | 1.103 |
+
+Lateral motion was zero at every layer. The 10 mm drift bound first failed
+on step 8 at A and step 87 at B. The ten nominal overlaps account for
+100 and 10 mm. The peak drops exceed those totals by 3.596 and 3.658 mm.
+Even at B, where the floor and every pair pass, the bottom layers close
+more than the top under their larger loads. With the option on, every
+layer had zero measured drop, closure and lateral drift at both margins.
+Vulkan gave the same first drift steps. Its original top drops were 103.596
+and 13.659 mm. It also recorded zero movement in every layer with support on.
+
+### Scope and reproduction
+
+Use Node 25.2.1, Dawn 0.6.1 and the locked dependencies. The first command
+runs the four mass ratios and a directly supported 1,000 kg body with both
+margins, first off and then on. The second does the same for Q1. Append a
+new JSON path for per-step poses, point counts, normal forces and the sums
+of normal penalties.
+
+```sh
+node --experimental-transform-types --no-warnings tools/stack-trace.ts --compare
+node --experimental-transform-types --no-warnings tools/stack-trace.ts --grid --compare
+```
+
+The [stack](../tests-gpu/gravity-warm-start.gpu.test.ts) and
+[grid](../tests-gpu/column-settlement.gpu.test.ts) regressions reuse the G7
+scenes, physical masses and inertia, ten iterations, 60 Hz, 600 steps and
+untouched limits. The observer copies each step into a staging buffer and
+maps 30 at a time. It checks the transient, the last 60 speeds, the first
+and last support forces, finite states, rotations, overflow and clashes.
+These targeted observations use one trajectory per case. The original
+qualification includes a separate replay and wall-clock limit.
+
+In a separate y-up World the box on a flat floor settles to 490.080 mm
+after eight seconds on Metal with the option off and stays at 500 mm with
+it on. The latter is outside the original step-size test's 490 ± 2 mm rest
+target. Keep the default for that target. A three-box pile, a box on a
+30° incline and a 200 m/s cube hitting a 20 mm wall with CCD followed
+the same trajectories within 0.00001 per state component for the first
+30 steps. The wall met the original 12-step impact criteria in both modes.
+
+The Metal snapshot test also dropped a 16-particle cloth onto the same
+floor as a loaded pair of boxes. Restoring just before the fall and simulating
+60 more steps reproduced all recorded rigid poses, rigid velocities, cloth
+positions and cloth velocities exactly. A World created with the option off
+rejected that snapshot. Joint stretch, the sphere pile at A and support
+through arbitrary branching contacts are outside this change.
