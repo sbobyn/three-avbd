@@ -23,6 +23,12 @@ align an anchor by shifting it outside the face. Testing individual corners
 rejected valid contacts when clipping the 200 m floor. See the
 [edge tests](STABILITY.md#when-support-moves).
 
+Near a [corner](STABILITY.md#moving-across-a-corner), checking only the
+unconstrained four-point fit also rejected supported loads. If it asks for
+a negative pressure, try zero force at that point and balance on the other
+three. A 1 kg cube 1.953 mm inside both edges then held for six seconds on
+Metal. The same distance outside both edges still tipped it.
+
 ## 2027-01-01 — The heavy stack starts falling while all ten contacts are present (STE-4516, STE-4518)
 
 The [force trace](STABILITY.md#box-support-follow-up) on M4 Max Metal shows

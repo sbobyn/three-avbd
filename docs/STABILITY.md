@@ -386,6 +386,21 @@ at A. The [reference update](../src/avbd3d/gpu/wgsl-gravity-warm-start.ts)
 allows each box half the contact coincidence tolerance before re-clipping.
 For a 1 m cube, that is 0.433 µm of translation and rotational travel combined.
 
+### Moving across a corner
+
+Moving both horizontal coordinates by 1/512 m exposes another failure.
+With the centre just inside both edges, the unconstrained least-squares
+fit asked the far corner to pull. Rejecting the whole patch let the box
+fall at A. In six seconds on Metal its height went from 500 to −1,008 mm.
+The new pass sets the unloaded point’s pressure to zero and solves for the
+other three using triangle areas. It still rejects a centre outside the patch.
+
+At both margins the 1 kg box on the corner and the box 1.953 mm inside
+both edges stayed at 500 mm for six seconds. On the first loaded step the
+normal forces summed to 8 N within 0.001 N. Neither horizontal moment
+exceeded 0.001 N·m. With the centre 1.953 mm beyond both edges the box
+tipped onto the lower floor.
+
 ### Column settlement
 
 Q1 has ten columns on one floor. Each column has ten 1 kg boxes. Here are

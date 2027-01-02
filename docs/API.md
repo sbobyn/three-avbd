@@ -2598,8 +2598,10 @@ checks up to 64 dynamic boxes down to a stationary fixed box. Each interface nee
 four touching points, a normal along up and nonnegative pressures that balance
 the weight and its moments. Only motion within numerical tolerance is allowed.
 A branch, a joint, a sensor, a moving base, a slope or a load outside the supported
-pressure distribution disqualifies the path. Use the built-in shaders and
-collision backend. The GPU check covers rigid boxes at metre scale.
+pressure distribution disqualifies the path. Near a corner, if the four-point
+fit would pull on one contact, the pass tries to balance the load on the
+remaining three. Only compressive or zero pressures are allowed. Use the built-in
+shaders and collision backend. The GPU check covers rigid boxes at metre scale.
 See [stability measurements](STABILITY.md#box-support-follow-up).
 
 With this option, [collision detection](../src/avbd3d/gpu/collision-stage.ts)

@@ -190,6 +190,50 @@ gpuTest('gravityWarmStart updates both edges of the balance threshold when a bas
   }
 });
 
+// Near a corner a balanced load can require zero pressure at the far
+// point. An unconstrained least-squares fit would pull at that point.
+gpuTest('gravityWarmStart supports a corner without tension and releases past it', async device => {
+  const travel = 1 / 512;
+  for (const { margin } of Object.values(AVBD_CONFIGS)) {
+    const w = await World.create({ device, maxBodies: 8, dt: 1 / 60, iterations: 10,
+      gravity: [0, 0, 0], contactMargin: margin, gravityWarmStart: true });
+    try {
+      const unit = { size: [1, 1, 1] as [number, number, number], friction: 0 };
+      const loads = [travel, 0, -travel].map((edge, i) => {
+        const z = 6 * i;
+        const box = w.addBox({ ...unit, position: [0, 0.5, z], density: 1 })!;
+        const base = w.addBox({ ...unit, position: [-0.5, -0.5, z - 0.5], fixed: true })!;
+        if (edge) base.moveTo([edge - 0.5, -0.5, z - 0.5 + edge]);
+        return { edge, box, z };
+      });
+      w.addBox({ size: [50, 1, 50], position: [0, -2, 6], fixed: true, friction: 0 });
+      w.step();
+      w.gravity = [0, -8, 0];
+      w.step();
+      const contacts = await w.solver.readContactList();
+      for (const { box, edge } of loads) {
+        if (edge < 0) continue;
+        const patch = contacts.filter(c => c.a === box.index || c.b === box.index);
+        assert.equal(patch.length, 4);
+        assert.ok(patch.every(c => c.lam[0] <= 0));
+        assert.ok(Math.abs(patch.reduce((sum, c) => sum - c.lam[0], 0) - 8) < 0.001);
+        for (const axis of [0, 2]) {
+          const moment = patch.reduce((sum, c) => sum + c.lam[0] * (c.a === box.index ? c.rA : c.rB)[axis], 0);
+          assert.ok(Math.abs(moment) < 0.001);
+        }
+      }
+      for (let i = 1; i < 360; i++) w.step();
+      await w.read();
+      if (w.error) throw w.error;
+      for (const { box, edge, z } of loads) {
+        const [x, y, p] = box.position;
+        if (edge < 0) assert.ok(x > 0.5 && p > z + 0.5 && y < 0);
+        else assert.ok(Math.hypot(x, y - 0.5, p - z) < 1e-5);
+      }
+    } finally { w.destroy(); }
+  }
+});
+
 // If any link fails, leave even the otherwise eligible patches above it alone.
 // Include two leaves sharing a base, a tipping load, a moving base, a gap and
 // a sub-rest-speed launch. None admits the static pressure solution.

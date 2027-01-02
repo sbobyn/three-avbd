@@ -57,13 +57,34 @@ fn insideSupportBox(i: u32, centre: vec3f) -> bool {
   return all(abs(centre) <= 0.5 * bodies[i].size.xyz + vec3f(1e-6 * bodies[i].moment.w));
 }
 
-// Minimum-norm pressures at four anchors. For centred tangent coordinates x,y
-// solve sum(w)=1, dot(w,x)=cop.x, dot(w,y)=cop.y. A negative pressure or
-// singular patch falls back to the ordinary solver for the whole column.
+// Near a corner the unconstrained solution can pull on the opposite point.
+// The four shares have one free parameter. At the first feasible value one
+// of the negative shares reaches zero. Balance on the other three points
+// using signed triangle areas around the requested centre of pressure.
+fn cornerShares(x: vec4f, y: vec4f, free: vec4f, scale: f32) -> vec4f {
+  for (var j = 0u; j < 4u; j++) {
+    if (free[j] >= 0.0) { continue; }
+    let a = (j + 1u) & 3u;
+    let b = (j + 2u) & 3u;
+    let c = (j + 3u) & 3u;
+    var w = vec4f(0.0);
+    w[a] = x[b] * y[c] - y[b] * x[c];
+    w[b] = x[c] * y[a] - y[c] * x[a];
+    w[c] = x[a] * y[b] - y[a] * x[b];
+    let area = w[a] + w[b] + w[c];
+    if (abs(area) <= 1e-6 * scale) { continue; }
+    w /= area;
+    if (all(w >= vec4f(0.0))) { return w; }
+  }
+  return vec4f(-1.0);
+}
+
+// Minimum-norm pressures at four anchors. Solve sum(w)=1 and both moment
+// equations, rejecting a singular patch or a load outside its support.
 fn pressureShares(mf: Manifold, i: u32, up: vec3f, offset: vec3f) -> vec4f {
   let axes = orthonormal(up);
-  var x: vec4f;
-  var y: vec4f;
+  var u: vec4f;
+  var v: vec4f;
   for (var j = 0u; j < 4u; j++) {
     let c = mf.ids.z + j;
     // Collision projects the current separation of both anchors onto all
@@ -72,18 +93,22 @@ fn pressureShares(mf: Manifold, i: u32, up: vec3f, offset: vec3f) -> vec4f {
     let gap = vec3f(contacts[c].c0x - params.contactMargin, contacts[c].c0y, contacts[c].c0z);
     if ((contacts[c].key & ${STANDARD_SENSOR_BIT}u) != 0u || length(gap) > 1e-6 * bodies[i].moment.w) { return vec4f(-1.0); }
     let arm = qrotate(bodies[i].rot, select(contacts[c].rB, contacts[c].rA, mf.ids.x == i)) - offset;
-    x[j] = dot(arm, axes[1]);
-    y[j] = dot(arm, axes[2]);
+    u[j] = dot(arm, axes[1]);
+    v[j] = dot(arm, axes[2]);
   }
-  let mean = vec2f(dot(x, vec4f(0.25)), dot(y, vec4f(0.25)));
-  x -= vec4f(mean.x);
-  y -= vec4f(mean.y);
+  let mean = vec2f(dot(u, vec4f(0.25)), dot(v, vec4f(0.25)));
+  let x = u - vec4f(mean.x);
+  let y = v - vec4f(mean.y);
   let xx = dot(x, x);
   let yy = dot(y, y);
   let xy = dot(x, y);
   let det = xx * yy - xy * xy;
   if (!(det > 1e-6 * (xx + yy) * (xx + yy))) { return vec4f(-1.0); }
-  let shares = vec4f(0.25) - (x * (yy * mean.x - xy * mean.y) + y * (xx * mean.y - xy * mean.x)) / det;
+  var shares = vec4f(0.25) - (x * (yy * mean.x - xy * mean.y) + y * (xx * mean.y - xy * mean.x)) / det;
+  if (any(shares < vec4f(0.0))) {
+    shares = cornerShares(u, v, shares, xx + yy);
+    if (any(shares < vec4f(0.0))) { return shares; }
+  }
   // A friction anchor can be projected onto its partner beyond a support
   // edge. The resultant must still land on both faces. Test the pressure
   // centre in each local frame: clipping a large floor against a small box
