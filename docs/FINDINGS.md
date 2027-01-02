@@ -10,6 +10,54 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2027-01-01 — A small slide can reverse the balance of a box (STE-4516)
+
+The 2 mm contact reuse tolerance spans both sides of a support edge. On
+Metal a frictionless 1 m box kept balancing on a base that had moved
+1.953 mm out from under its centre. Rejecting separated anchors fixed that
+case. The same move in the opposite direction let a supported box fall.
+Refreshing the reference pose of a box at rest lets the narrowphase find
+the new edge. When the caller retains the previous patch, the predictor
+also checks the centre of pressure against both box faces. Friction can
+align an anchor by shifting it outside the face. Testing individual corners
+rejected valid contacts when clipping the 200 m floor. See the
+[edge tests](STABILITY.md#when-support-moves).
+
+Near a [corner](STABILITY.md#moving-across-a-corner), checking only the
+unconstrained four-point fit also rejected supported loads. If it asks for
+a negative pressure, try zero force at that point and balance on the other
+three. A 1 kg cube 1.953 mm inside both edges then held for six seconds on
+Metal. The same distance outside both edges still tipped it.
+
+## 2027-01-01 — The heavy stack starts falling while all ten contacts are present (STE-4516, STE-4518)
+
+The [force trace](STABILITY.md#box-support-follow-up) on M4 Max Metal shows
+15.2 N supporting the top 1,000 kg box on step one, against a 10,000 N weight.
+The floor carried 53.0 N instead of 10,090 N. All forty points were still present
+when contact depth first exceeded 10 mm on step nine. The reaction under the
+load then peaked at 21,909 N on step 32, fell to zero on step 45 and lost its
+last point on step 48. The first problem is slow load propagation.
+
+The [opt-in pass](../src/avbd3d/gpu/wgsl-gravity-warm-start.ts) estimates
+support from the actual masses, gravity scales and projected centres of mass.
+A trial that only seeded forces lost support on step nine. The working version
+also accounts for load in the normal penalty floor, accepts round-off at the
+four touching points and avoids driving balanced contacts into the margin.
+The reaction under the load was 10,000 N on the first and last steps. It stayed
+positive at all ten interfaces. The M4 Max on Metal and the RTX 5080 Laptop
+on Vulkan passed the eight stacks and both direct controls, including the
+1× and 10× loads. With the floor removed, clearing normal forces alone
+left parts of the stack nearly stationary. Giving the released column
+the free-fall prediction as well put every box within 0.001 m/s of −5 m/s
+after half a second in the Metal test.
+
+The original 100-box grid drifted vertically. On Metal the ten interfaces
+accounted for 103.60 mm with a 10 mm margin and 13.66 mm with 1 mm. The
+measured lateral drift was zero. Both grids kept their authored centres with
+`gravityWarmStart`. Leave it off to retain the original resting overlap for
+a lone cube. The [mixed-scene test](../tests-gpu/column-settlement.gpu.test.ts)
+checks both heights alongside a pile, a slope and a 200 m/s impact.
+
 ## 2027-01-01 — Loaded stacks can fall and still pass the final speed check (STE-3334)
 
 [G7](STABILITY.md) measured ten seconds at 60 Hz with ten iterations. On the M4

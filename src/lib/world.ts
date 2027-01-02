@@ -91,8 +91,9 @@ export interface WorldOptions {
   /**
    * Target overlap of resting built-in contacts, in scene length units. Defaults to 0.01 m
    * scaled by `units.length`. An explicit value (finite as f32 and at least 0) is used as given.
-   * A stack settles by about one margin per layer. The particle margin fractions can lower it
-   * further. Speculative particle contacts and SDF contacts have separate distance settings.
+   * By default a stack settles by about one margin per layer. With `gravityWarmStart`,
+   * balanced boxes can touch without overlap. Particle margin fractions can reduce the overlap.
+   * Speculative particle contacts and SDF contacts have separate distance settings.
    */
   contactMargin?: number;
   /** Contact events: pairs touching at once with a body that reports contacts (default 8192). */
@@ -334,6 +335,14 @@ export interface WorldOptions {
    * joint keep the default's rule, so what hangs still comes to rest; with `true` it swings on.
    */
   startAtRestHeldUp?: boolean | 'loose';
+  /**
+   * Seed normal forces in a resting column of boxes from the weight above each contact.
+   * Up to 64 boxes with one flat, four-point contact per interface and a stationary base.
+   * A box balanced at first contact can keep its height without using the `contactMargin` allowance.
+   * A loose column uses the inertial prediction when its base disappears. Built-in collision
+   * only. Default false.
+   */
+  gravityWarmStart?: boolean;
   /**
    * Opt-in, default `'adaptive'`: what the World did (STE-3657, 2026-12-11; absent or `'adaptive'`: the World compiles
    * exactly what it did). Where each step's solve starts a particle: `'adaptive'` is VBD's guess, x + v·dt + w·g·dt², with
@@ -2258,6 +2267,7 @@ export class World {
       ...(options.startAtRestMovingSupport !== false ? { startAtRestMovingSupport: true } : {}),
       ...(options.startAtRest === 'rigid' ? { startAtRestRigidOnly: true } : {}),
       ...(options.startAtRestHeldUp ? { startAtRestHeldUp: options.startAtRestHeldUp } : {}),
+      ...(options.gravityWarmStart ? { gravityWarmStart: true } : {}),
       ...(options.particleGuess === 'inertial' ? { inertialParticleGuess: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
@@ -2429,6 +2439,7 @@ export class World {
     if (options.stickSlipLimit !== undefined && !(typeof options.stickSlipLimit === 'number' && Number.isFinite(options.stickSlipLimit) && options.stickSlipLimit > 0)) throw new TypeError(`World.create: stickSlipLimit must be a positive finite number of metres, not ${String(options.stickSlipLimit)}`);
     if (options.stickSlipLimit !== undefined && !options.stickByForce) throw new TypeError('World.create: stickSlipLimit needs stickByForce');
     if (options.startAtRest !== undefined && typeof options.startAtRest !== 'boolean' && options.startAtRest !== 'rigid') throw new TypeError(`World.create: startAtRest must be true, false or 'rigid', not ${String(options.startAtRest)}`);
+    if (options.gravityWarmStart !== undefined && typeof options.gravityWarmStart !== 'boolean') throw new TypeError('World.create: gravityWarmStart must be boolean');
     if (options.startAtRestHeldUp !== undefined && typeof options.startAtRestHeldUp !== 'boolean' && options.startAtRestHeldUp !== 'loose') throw new TypeError(`World.create: startAtRestHeldUp must be true, false or 'loose', not ${String(options.startAtRestHeldUp)}`);
     if (options.startAtRestMovingSupport !== undefined && typeof options.startAtRestMovingSupport !== 'boolean') throw new TypeError(`World.create: startAtRestMovingSupport must be true or false, not ${String(options.startAtRestMovingSupport)}`);
     if (options.particleGuess !== undefined && options.particleGuess !== 'adaptive' && options.particleGuess !== 'inertial') throw new TypeError(`World.create: particleGuess must be 'adaptive' or 'inertial', not ${String(options.particleGuess)}`);
@@ -5520,7 +5531,8 @@ export class World {
     // Preserve fingerprints of fixed worlds saved before contactForces existed.
     const plan = this.fixed && !this.fixed.contactForces ? { ...this.fixed, contactForces: undefined } : this.fixed;
     f.add(`world ${this.maxBodies} ${this.maxParticles} ${this.maxTargets} ${JSON.stringify(plan)} ${this.solver.positionPrecision} ${this.solver.sleeping} ${this.solver.bodyCount} ${this.solver.jointCount}`);
-    // A snapshot restores only into a World whose friction combines by the same rule (STE-3288; not added for the default, so its fingerprints are as they were)
+    // Include non-default contact settings without changing existing default fingerprints.
+    if (this.solver.gravityWarmStart) f.add('gravityWarmStart');
     if (this.solver.restitutionCombine !== 'average') f.add(`restitutionCombine ${this.solver.restitutionCombine}`);
     if (this.solver.frictionCombine !== 'geometric') f.add(`frictionCombine ${this.solver.frictionCombine}`);
     if (this.units) f.add(`units ${this.units.length} ${this.units.mass} ${this.units.time}`);
