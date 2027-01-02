@@ -377,10 +377,88 @@ gpuTest('rotational CCD restitution is independent of the spin axis on a frictio
         assert.ok(r.spinError < 1e-3, JSON.stringify(r));
       }
       for (const { b, w, sign } of pair) {
+        const y = sign * (radius + e * (speed * world.dt - gap) / 2);
         assert.ok(sign * b.position[1] > 0);
+        assert.ok(Math.abs(b.position[1] - y) < 1e-5, JSON.stringify({ y: b.position[1], expected: y }));
         assert.ok(Math.abs(b.velocity[1] - sign * e * speed / 2) < 1e-4);
         assert.ok(Math.hypot(...b.angularVelocity.map((x, i) => x - w[i])) < 1e-3);
       }
     } finally { world.destroy(); }
   }
+});
+
+// An isolated pair should spend only the time to impact on the incoming
+// path. After impact the impulse moves each ball for the remaining time.
+// A common drift and gravity must not change the separation or the impulse.
+gpuTest('isolated head-on CCD spheres finish their rebound within the step', async device => {
+  const failures = [];
+  for (const ccdRotation of [false, true]) for (const fraction of [undefined, rigidMarginFraction]) {
+    const world = await World.create({ device, maxBodies: 16, dt: 1 / 60, iterations: 10, gravity: [0, -9.81, 0],
+      ccd: { minSpeed: 2 }, ccdRotation, ccdDynamic: true, rigidMarginFraction: fraction });
+    try {
+      const dt = world.dt, radius = 0.05, e = 0.5, u = 50;
+      const samples = [];
+      // The lower sphere has three times the mass. Reverse which one is created first.
+      for (const order of [-1, 1]) for (const [j, gap] of [0, 0.05, 0.4, 0.7].entries()) {
+        const drift = order * 8;
+        for (const sign of [order, -order]) {
+          const density = sign < 0 ? 3 : 1;
+          const y = sign * (radius + gap / 2);
+          const v = drift - sign * u / 2;
+          const dv = sign * (1 + e) * u * (4 - density) / 4;
+          const ball = world.addSphere({ density, radius, position: [order * (j + 1) * 2, y, 0],
+            velocity: [0, v, 0], friction: 0, restitution: e })!;
+          samples.push({ ball, sign, gap, drift, expectedY: y + (v - 0.5 * 9.81 * dt) * dt + dv * (dt - gap / u),
+            expectedV: v - 9.81 * dt + dv });
+        }
+      }
+      world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      const results = samples.map(({ ball, ...s }) => ({ ...s, y: ball.position[1], v: ball.velocity[1] }));
+      const dy = Math.max(...results.map(r => Math.abs(r.y - r.expectedY)));
+      const dv = Math.max(...results.map(r => Math.abs(r.v - r.expectedV)));
+      console.log('pair flight', JSON.stringify({ ccdRotation, fraction, dy, dv }));
+      const miss = results.find(r => !(Math.abs(r.y - r.expectedY) < 1e-5 && Math.abs(r.v - r.expectedV) < 1e-4));
+      if (miss) failures.push({ ccdRotation, fraction, ...miss });
+    } finally { world.destroy(); }
+  }
+  assert.deepEqual(failures, []);
+});
+
+// A crossing can be shallower than the requested resting overlap. The
+// end-of-step velocity still needs the impact. A gap of the same size on
+// the open side, or a sensor, must never cause a premature bounce.
+gpuTest('CCD restitution distinguishes late contact from a near miss inside the margin', async device => {
+  const failures = [];
+  for (const fraction of [undefined, rigidMarginFraction]) for (const ccdRotation of [false, true]) {
+    const world = await World.create({ device, maxBodies: 20, dt: 1 / 60, gravity: [0, 0, 0],
+      ccd: { minSpeed: 2 }, ccdDynamic: true, ccdRotation, rigidMarginFraction: fraction, restitutionCombine: 'max' });
+    try {
+      const dt = world.dt, radius = 0.05, u = 50, e = 0.5;
+      const samples = [];
+      for (const [i, reach] of [-0.005, -0.00004, 0.00004, 0.005, 0.00004].entries()) {
+        const sensor = i === 4, x = 2 * i + 1, hit = reach > 0 && !sensor;
+        const gap = u * dt - reach;
+        world.addBox({ size: [1, 0.02, 1], position: [-x, -0.01, 0], fixed: true, sensor });
+        const single = world.addSphere({ radius, position: [-x, radius + gap, 0], velocity: [0, -u, 0], restitution: e })!;
+        samples.push({ single, reach, sensor, free: false, hit });
+        world.addSphere({ radius, position: [x, -radius - gap / 2, 0], velocity: [0, u / 2, 0], sensor })!;
+        const upper = world.addSphere({ radius, position: [x, radius + gap / 2, 0], velocity: [0, -u / 2, 0], restitution: e })!;
+        samples.push({ single: upper, reach, sensor, free: true, hit });
+      }
+      world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      for (const { single, reach, sensor, free, hit } of samples) {
+        const factor = (hit ? e : -1) / (free ? 2 : 1);
+        const expectedY = radius + factor * reach, expectedV = factor * u;
+        const y = single.position[1], v = single.velocity[1];
+        if (!(Math.abs(y - expectedY) < 1e-5 && Math.abs(v - expectedV) < 1e-4)) {
+          failures.push({ fraction, ccdRotation, reach, sensor, free, y, v, expectedY, expectedV });
+        }
+      }
+    } finally { world.destroy(); }
+  }
+  assert.deepEqual(failures, []);
 });

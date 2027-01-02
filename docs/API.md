@@ -2592,7 +2592,8 @@ scaled to it. A scene and its model at any size then move alike.
 
 **2027-01-02, STE-4519.** For a scene with several size scales, set
 `rigidMarginFraction` when creating a [World](../src/lib/world.ts) or
-[GpuSolver3D](../src/avbd3d/gpu/solver.ts). Omit it for the original behaviour.
+[GpuSolver3D](../src/avbd3d/gpu/solver.ts). Omit it to keep the global margin
+for rigid pairs.
 
 ```ts
 const world = await World.create({ device, maxBodies: 128, rigidMarginFraction: 0.005 });
@@ -3599,6 +3600,8 @@ flowchart LR
   Select --> Apply["Matched endpoints update together"]
   CCDGap["Scaled CCD normal, STE-4519, 2027-01-02"] --> FlightGap["Recover physical gap in loadedPatch"]
   FlightGap --> Apply
+  FlightGap --> Late["Late head-on hit · check end shape distance"]
+  Late --> Select
   Apply -->|up to eight rounds| Select
   Apply --> Flight["Free-flight drift correction"]
   Flight --> Sleep["Optional island sleep"]
@@ -3614,7 +3617,21 @@ impact, the normal still passes through its centre. The impact pass uses the
 radius to recover separation and leaves the rotating material point to the
 friction solve. For a central bounce the remaining flight is relative to the
 plane. The solver adds the plane's translation along the normal to get the final
-position. These corrections apply with or without a size cap. See
+position. For two free spheres in an isolated head-on sweep, each centre
+advances at its own incoming velocity. The impulse acts only for the time
+remaining after impact. The solver keeps the coupled positions for a joint,
+an additional neighbour or an oblique hit.
+
+A late hit can cross the physical surface without reaching the target
+overlap. For a head-on sweep of a lone sphere against a non-rotating fixed
+or translating box, or between isolated spheres, the impact pass also
+checks the solved shape distance on open rows. This allows a rebound with
+zero compressive force while rejecting a near miss and ignoring sensors.
+The search covers the incoming sweep. There is no second collision search
+along the rebound path within the same step.
+
+These corrections apply with or without a size cap. See [the timing
+derivation](RESTITUTION_DESIGN.md#swept-sphere-rebounds) and
 [the thin-wall checks](STABILITY.md#sphere-pile-contact-depth).
 
 The first positive coefficient adds one shader module with its own layout, eight storage buffers with `sleep` and seven without.

@@ -565,3 +565,46 @@ approximation for an uneven patch, and the drop and energy checks do not establi
 for tumbling, moving supports, CCD, general joint networks or impacts longer than eight links.
 
 See [FINDINGS](FINDINGS.md) for the measured gates and [API](API.md) for the buffer map.
+
+## Swept sphere rebounds
+
+**2027-01-02 · STE-4519.** GPU follow-up to §17 in [restitution.ts](../src/avbd3d/gpu/restitution.ts).
+The unscaled gap in §17 excludes the margin. A translational sweep encodes an open
+contact as `(gap + margin) / (1 − alpha)`. A rotational sweep uses this scale even
+for contacts that start closed. Use the impact key to distinguish a rotational
+row, and recover the physical gap before computing the impact time. A rotating
+sphere's material point is useful for tangential friction. For restitution its
+support distance is the radius and the normal has zero moment about the centre.
+For a translating plane add its displacement along the normal to the relative
+travel in §17.
+
+**Two free spheres.** In a head-on collision, apply the same time calculation to
+the relative motion. At each endpoint let `n` point from the other ball to this
+one, `v` be the incoming velocity, `g` the signed acceleration along `n`, `m` the
+body mass and `J` the scalar impulse. The displacement along `n` is
+
+```text
+dot(v, n) dt + g dt² / 2 + (J / m) (dt − t)
+```
+
+The two impulse terms cancel in the centre of mass. Replace only the normal
+displacement. The test uses masses in a 3 to 1 ratio, both body orders, a common
+velocity of ±8 m/s and gravity. At 50 m/s closing speed, the largest position
+error on Metal fell from 314.243 mm to 0.000101 mm. A check of outgoing speed
+alone missed it.
+
+**A hit in the final part of the step.** An open row can end with the surfaces
+already touching but no load when the crossing is smaller than the resting margin.
+For an isolated, head-on sweep, also accept that row if the final centre distance
+is strictly below the sum of the radii. Against a non-rotating fixed or translating
+box, test the sphere centre against the closest point on the box in its local
+frame. The sensor bit excludes the row. The existing speed and material tests
+still apply. [Tests](../tests-gpu/rigid-margin.gpu.test.ts) cover both sides of
+the surface at 40 µm and 5 mm, with and without the size cap and rotational CCD.
+
+Head-on here means the transverse relative speed is at most 10⁻⁵ of the relative
+speed, to allow for f32 projection. Each dynamic body must have exactly one
+adjacency entry. This keeps the extension out of chains and simultaneous contact
+solves. The post-impact displacement is a single-hit reconstruction. It does not
+search for another obstacle along the outgoing trajectory, publish an extra
+contact event or add the restitution impulse to the force samples.
