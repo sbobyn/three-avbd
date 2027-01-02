@@ -1,6 +1,7 @@
 // STE-3333. Compare the public samples with both independent loads and the actual solved rows.
 import assert from 'node:assert/strict';
 import { World, type ContactEvent, type ContactForceEvent, type WorldOptions } from 'three-avbd';
+import { BodyPool } from 'three-avbd/pool';
 import { B_ROT, BODY_FLOATS, C_MANIFOLDS, C_STEP_HELD, CONTACT_WORDS, K_LAM, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import { COUNTER_WORDS, C_OVERFLOW } from '../src/core/gpu-layout.ts';
 import { ContactWatch } from '../src/lib/contacts.ts';
@@ -19,6 +20,10 @@ async function setup(device: GPUDevice, options: Partial<WorldOptions> = {}) {
   world.onContact(e => touch.push(e));
   return { world, floor, box, force, touch };
 }
+
+const fixedStorage = {
+  growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096, contactForces: true,
+} as const;
 
 gpuTest('contact force: independent of begins, per-step threshold, vector and impulse at two step sizes', async device => {
   const { world, floor, box, force, touch } = await setup(device);
@@ -240,9 +245,7 @@ gpuTest('contact force: enable after a touch-only restore with a resized watch',
 });
 
 gpuTest('contact force: a fixed world prewarms both solver buffers before late opt-in', async device => {
-  const { world, floor, box, force } = await setup(device, { storage: {
-    growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096, contactForces: true,
-  } });
+  const { world, floor, box, force } = await setup(device, { storage: fixedStorage });
   try {
     steps(world, 60);
     floor.contactForceThreshold = 9;
@@ -255,6 +258,111 @@ gpuTest('contact force: a fixed world prewarms both solver buffers before late o
       assert.ok(e.a === box && e.b === floor);
       near(e.force, 9.81, 0.05);
     }
+  } finally { world.destroy(); }
+});
+
+gpuTest('contact restore: a read requested during save leaves the captured queue intact', async device => {
+  const { world, floor, force } = await setup(device);
+  try {
+    floor.contactForceThreshold = 0;
+    world.step();
+    const [saved] = await Promise.all([world.save(), world.read([])]);
+    assert.deepEqual(force.map(e => e.step), [1]);
+    await world.restore(saved);
+    await world.read([]);
+    assert.deepEqual(force.map(e => e.step), [1, 1]);
+    assert.equal(world.droppedContactEvents, 0);
+  } finally { world.destroy(); }
+});
+
+gpuTest('contact restore: a read requested during restore drains the restored step and its retired IDs', async device => {
+  const { world, floor, box, force } = await setup(device);
+  try {
+    floor.contactForceThreshold = 0;
+    world.step();
+    box.remove();
+    const saved = await world.save();
+    world.step();
+    const [, result] = await Promise.all([world.restore(saved), world.read([])]);
+    await world.read([]);
+    assert.deepEqual(force.map(e => e.step), [1]);
+    assert.ok(force[0].a === box && force[0].b === floor);
+    assert.equal(world.droppedContactEvents, 0);
+    assert.equal(result.step, 1);
+  } finally { world.destroy(); }
+});
+
+gpuTest('contact restore: return to a snapshot from before the first report and re-enable', async device => {
+  const { world, floor, force } = await setup(device, { maxContactEvents: 1 });
+  try {
+    const saved = await world.save();
+    assert.equal(saved.header.world.contacts, null);
+    floor.contactForceThreshold = 0;
+    steps(world, 2);
+    await world.read();
+    assert.equal(world.droppedContactEvents, 1);
+    floor.contactForceThreshold = null;
+    await world.restore(saved);
+    assert.equal(world.droppedContactEvents, 0);
+    assert.equal((await world.save()).header.world.contacts, null);
+    floor.contactForceThreshold = 0;
+    world.step();
+    await world.read();
+    assert.deepEqual(force.map(e => e.step), [1, 1]);
+  } finally { world.destroy(); }
+});
+
+async function withPool(device: GPUDevice, contactForceThreshold: number | null) {
+  const world = await World.create({ device, maxBodies: 8, storage: fixedStorage });
+  const p = await BodyPool.create(world, { capacity: 1,
+    template: { kind: 'box', options: { size: [1, 1, 1], contactForceThreshold } } });
+  assert.ok(p.ok);
+  return { world, floor: () => world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true })!,
+    box: () => {
+      const lease = p.pool.tryAcquire({ position: [0, 0.5, 0], rotation: [0, 0, 0, 1] });
+      assert.ok(lease.ok);
+      return lease.body;
+    } };
+}
+
+gpuTest('contact restore: matching body slots with swapped lifetime IDs cannot reverse a pending force', async device => {
+  const a = await withPool(device, 0), b = await withPool(device, 0);
+  try {
+    const af = a.floor(), ab = a.box();
+    const bb = b.box(), bf = b.floor();
+    assert.deepEqual([af.index, ab.index], [bf.index, bb.index]);
+    assert.deepEqual([af.id, ab.id], [bb.id, bf.id]);
+    a.world.step();
+    await assert.rejects(b.world.restore(await a.world.save()), /lifetime ID/);
+  } finally { a.world.destroy(); b.world.destroy(); }
+});
+
+gpuTest('contact restore: a vacant pool must have the same force threshold on its next lease', async device => {
+  const a = await withPool(device, 0), b = await withPool(device, null);
+  try {
+    await assert.rejects(b.world.restore(await a.world.save()), /fingerprint/);
+  } finally { a.world.destroy(); b.world.destroy(); }
+});
+
+for (const ccd of [false, true]) gpuTest(`contact patches: two normals use one begin, one force slot and one end (ccd ${ccd})`, async device => {
+  const world = await World.create({ device, maxBodies: 8, ccd: ccd || null, maxContactEvents: 2 });
+  try {
+    world.addCompound({ fixed: true, reportContacts: true, contactForceThreshold: 0, parts: [
+      { shape: 'sphere', position: [-0.3, 0, 0], radius: 0.2 },
+      { shape: 'sphere', position: [0.3, 0, 0], radius: 0.2 },
+    ] });
+    const ball = world.addSphere({ radius: 0.3, position: [0, 0.399, 0] })!;
+    const events: string[] = [];
+    world.onContact(e => events.push(e.type));
+    world.onContactForce(e => events.push(e.type));
+    world.step();
+    await world.read();
+    assert.equal((await world.solver.readCounters()).manifolds, 2);
+    ball.remove();
+    world.step();
+    await world.read();
+    assert.deepEqual(events, ['begin', 'force', 'end']);
+    assert.equal(world.droppedContactEvents, 0);
   } finally { world.destroy(); }
 });
 

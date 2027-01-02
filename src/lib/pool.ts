@@ -169,7 +169,8 @@ export class BodyPool {
     // (The template's scale times the World's gravity is checked there, before anything is reserved)
     // (and its larger damping rate times the World's dt)
     const damping = template.options.damping;
-    const reservation = world.reserveBodies(capacity, template.hull, template.options.gravityScale ?? 1, Math.max(damping?.linear ?? 0, damping?.angular ?? 0), template.options.sensor ?? false);
+    const reservation = world.reserveBodies(capacity, template.hull, template.options.gravityScale ?? 1, Math.max(damping?.linear ?? 0, damping?.angular ?? 0),
+      template.options.sensor ?? false, template.options.contactForceThreshold ?? null);
     if (typeof reservation === 'string') return { ok: false, reason: reservation };
     try {
       await world.prewarmReservation(reservation);

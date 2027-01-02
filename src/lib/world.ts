@@ -1198,6 +1198,8 @@ export interface Reservation {
   /** Its template's larger damping rate: World.dt refuses a step its leases could not decay over. */
   readonly dampingRate: number;
   readonly sensor: boolean;
+  /** Retained even when every slot in the pool is vacant. */
+  readonly contactForceThreshold: number | null;
   state: 'active' | 'disposed';
 }
 
@@ -2116,8 +2118,8 @@ export class World {
   private adaptation: Promise<unknown> | null = null;
   /** Placement ordinals of the joints readbacks saw break, in order (World.save). */
   private readonly brokenPlaced: number[] = [];
-  /** A save or restore is waiting on the GPU: stepping would change what it reads or writes. */
-  private snapshotting = false;
+  /** New reads must not drain a queue while save copies it or restore replaces its identities. */
+  private snapshotting: Promise<void> | null = null;
   /** The last counters readback, for contactStorage. */
   private storageStats: Pick<ContactStorageStats, 'demand' | 'overflowSteps' | 'heldSteps' | 'step'> | null = null;
   /** A readback found storage overflowing: read again at the next step rather than ADAPT_EVERY on. */
@@ -3225,7 +3227,7 @@ export class World {
    * @internal Reserve `capacity` slots (free holes first, then the tail) and pin `hull`, all or
    * nothing, before any body or ID exists. Ordinary adds never take reserved slots.
    */
-  reserveBodies(capacity: number, hull: HullShape | null, gravityScale = 1, dampingRate = 0, sensor = false): Reservation | ReserveFailure {
+  reserveBodies(capacity: number, hull: HullShape | null, gravityScale = 1, dampingRate = 0, sensor = false, contactForceThreshold: number | null = null): Reservation | ReserveFailure {
     this.assertLive('BodyPool.create');
     checkSensor(sensor, 'BodyPool.create');
     this.checkGravityScale(gravityScale, 'BodyPool.create');
@@ -3247,7 +3249,7 @@ export class World {
       indices.push(this.solver.bodyCount + this.appends.length);
       this.appends.push(null);
     }
-    const reservation: Reservation = { capacity, indices: Object.freeze(indices), vacant: [...indices].reverse(), live: new Set(), hull, gravityScale, dampingRate, sensor, state: 'active' };
+    const reservation: Reservation = { capacity, indices: Object.freeze(indices), vacant: [...indices].reverse(), live: new Set(), hull, gravityScale, dampingRate, sensor, contactForceThreshold, state: 'active' };
     for (const index of indices) {
       this.owners[index] = reservation;
       // A hole's parking write (if any) becomes the vacant record
@@ -5208,16 +5210,14 @@ export class World {
    * Save the simulation as it stands after the steps submitted so far: a WorldSnapshot to restore
    * into a World built the same way (restore). It waits for the readbacks in flight, then reads
    * the solver's state back from the GPU (one copy submission and a map: about a frame), so it is
-   * async; don't step until it resolves (step throws meanwhile). Rigid bodies, joints and sleep
-   * only so far: it throws for a World holding particles, targets, static meshes, heightfields,
-   * compounds, SDF collisions, contact reporting, sensors, body pools, forces or impulses, or a
-   * moveTo in progress. A wake or allowSleep change queued for the next step is saved with it (STE-3759).
+   * async. Stepping throws meanwhile. A read requested during the save waits for it to finish.
+   * Contact queues keep unread events. See docs/API.md "Save and restore" for supported state.
    */
   async save(): Promise<WorldSnapshot> {
     this.assertLive('save');
     if (this.snapshotting) throw new Error('World.save: a save or restore is already running');
     this.assertSnapshotable('save');
-    this.snapshotting = true;
+    const finish = this.beginSnapshot();
     try {
       await this.drain();
       this.assertLive('save');
@@ -5282,7 +5282,7 @@ export class World {
         sections,
       };
     } finally {
-      this.snapshotting = false;
+      finish();
     }
   }
 
@@ -5300,7 +5300,7 @@ export class World {
     this.assertLive('restore');
     if (this.snapshotting) throw new Error('World.restore: a save or restore is already running');
     this.assertSnapshotable('restore');
-    this.snapshotting = true;
+    const finish = this.beginSnapshot();
     try {
       await this.drain();
       this.assertLive('restore');
@@ -5348,9 +5348,17 @@ export class World {
       const moves = w.moves.map((m) => [live(m.slot, 'moveTo'), m] as const);
       const sliding = w.sliding.map((m) => [live(m.slot, 'moveTo'), m] as const);
       const c = w.contacts;
-      if (!c && this.contactWatch) throw mismatch('this World reports contacts and the saved one did not');
+      if (!c && (this.fixed || this.reporting.size || this.forceReporting.size)) throw mismatch('this World reports contacts and the saved one did not');
       if (c && c.capacity !== this.contactOptions.events) throw mismatch(`contact events: ${this.contactOptions.events} here, ${c.capacity} saved`);
       if (c) {
+        // A pool can reserve its slots before IDs are issued. Equal slot contents alone do
+        // not prove that queued events name the same objects in this rebuilt World.
+        const words = need('contactWatch', Math.max(16, this.watchSlots * 4));
+        const savedWatch = new DataView(words.buffer, words.byteOffset, words.byteLength);
+        for (const b of this.bodies) {
+          const id = savedWatch.getUint32(4 * b.index, true) & 0x7fffffff;
+          if (id !== b.id) throw mismatch(`lifetime ID in slot ${b.index}: ${b.id} here, ${id} saved`);
+        }
         const missing = this.retiredBodies.restoreEntries(c.retired);
         if (missing.length) throw mismatch(`removed bodies the saved World could still report (IDs ${missing.join(', ')}) were not removed here`);
         // The saved watch's size (it grows as pairs overflow it)
@@ -5359,7 +5367,6 @@ export class World {
           this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, c.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
           // Adaptive watches build the full target list on first opt-in, just as at creation.
           if (this.fixed) this.contactWatch.prewarm(this.solver.contactStorages(), this.fixed.contactForces);
-          this.contactOptions.pairs = c.pairs;
         }
         for (const { name, buffer } of this.contactWatch.snapshotBuffers(false)) need(name, buffer.size);
         // CCD's pending sets (STE-3732): optional; a snapshot without them restores them empty
@@ -5398,6 +5405,14 @@ export class World {
         this.droppedEvents = c.dropped;
         this.contactGrowTo = c.growTo;
         // Host state the snapshot does not hold: a pair held back before it may report its end
+        this.impacts.clear();
+      } else if (this.contactWatch) {
+        // An adaptive watch can outlive the last subscription. Rewind to before it existed.
+        this.contactWatch.destroy();
+        this.contactWatch = null;
+        this.contactsLive = false;
+        this.contactOverflows = this.droppedEvents = this.contactGrowTo = 0;
+        this.retiredBodies.restoreEntries([]);
         this.impacts.clear();
       }
       // Standing forces, this step's impulses and moveTo, as the saved World held them
@@ -5458,8 +5473,17 @@ export class World {
         this.particleReadAt = this.writes;
       }
     } finally {
-      this.snapshotting = false;
+      finish();
     }
+  }
+
+  private beginSnapshot(): () => void {
+    let release!: () => void;
+    this.snapshotting = new Promise<void>(resolve => { release = resolve; });
+    return () => {
+      this.snapshotting = null;
+      release();
+    };
   }
 
   /** Wait until no readback or adaptation is in flight (each one landing changes CPU state a step reads). */
@@ -5493,7 +5517,9 @@ export class World {
    */
   private fingerprint(broken: ReadonlySet<number>): string {
     const f = new Fingerprint();
-    f.add(`world ${this.maxBodies} ${this.maxParticles} ${this.maxTargets} ${JSON.stringify(this.fixed)} ${this.solver.positionPrecision} ${this.solver.sleeping} ${this.solver.bodyCount} ${this.solver.jointCount}`);
+    // Preserve fingerprints of fixed worlds saved before contactForces existed.
+    const plan = this.fixed && !this.fixed.contactForces ? { ...this.fixed, contactForces: undefined } : this.fixed;
+    f.add(`world ${this.maxBodies} ${this.maxParticles} ${this.maxTargets} ${JSON.stringify(plan)} ${this.solver.positionPrecision} ${this.solver.sleeping} ${this.solver.bodyCount} ${this.solver.jointCount}`);
     // A snapshot restores only into a World whose friction combines by the same rule (STE-3288; not added for the default, so its fingerprints are as they were)
     if (this.solver.restitutionCombine !== 'average') f.add(`restitutionCombine ${this.solver.restitutionCombine}`);
     if (this.solver.frictionCombine !== 'geometric') f.add(`frictionCombine ${this.solver.frictionCombine}`);
@@ -5532,6 +5558,7 @@ export class World {
     // leases take vacant ones, their leases and templates
     f.add(`free ${this.free.join(',')} sensors ${this.solver.nativeSensorsActive}`);
     for (const r of this.reservations) {
+      if (r.contactForceThreshold !== null) f.add(`pool contact force ${r.contactForceThreshold}`);
       f.add(JSON.stringify(['pool', r.capacity, r.indices, r.vacant, [...r.live].map((b) => b.index).sort((x, y) => x - y), r.hull, r.gravityScale, r.dampingRate, r.sensor]));
     }
     if (this.maxParticles > 0 || this.maxTargets > 0) this.fingerprintParticles(f);
@@ -5729,7 +5756,7 @@ export class World {
       // Use raw solved rows for loads. The SDF bridge can combine many patches into one touch.
       const rows = this.solver.contactStorage;
       this.contactWatch.run(touches ? this.sdfBridge?.contactEventStorage() ?? rows : null, this.solver.manifoldCapacity, this.steps, this.dt, open,
-        loads ? rows : undefined);
+        loads ? rows : undefined, this.solver.hasGeometry);
       this.contactsLive = this.reporting.size > 0;
     }
     if (this.solver.sleeping && this.steps % ADAPT_EVERY === 0 && !this.sleepReading) {
@@ -5799,7 +5826,6 @@ export class World {
     if (this.forceReporting.size) this.writeForceTargets(next, bodies.map(b => b.index));
     this.retiredWatch = old;
     this.contactWatch = next;
-    this.contactOptions.pairs = pairs;
   }
 
   private writeForceTargets(watch: ContactWatch, indices: number[]): void {
@@ -6259,7 +6285,8 @@ export class World {
    * read at a time: a call while one is running gets that read when it holds every body asked for
    * (as written by then, with no intervening step), else waits and reads them itself. The joints are read too,
    * when any can break or yield: then Joint.force and Joint.bend are fresh (else, readJoints).
-   * Rejects once the world is destroyed, also for a read in flight when it is.
+   * A call during save or restore waits, then reads the resulting state. Rejects once the
+   * world is destroyed, also for a read in flight when it is.
    */
   read(bodies?: Body[]): Promise<ReadResult> {
     const outcome = this.beginRead(bodies);
@@ -6283,6 +6310,7 @@ export class World {
     bodies = bodies?.slice();
     if (this.destroyed) return Promise.reject(new Error('World destroyed: read after destroy()'));
     if (this.gpuError) return Promise.reject(this.gpuError);
+    if (this.snapshotting) return this.snapshotting.then(() => this.beginRead(bodies));
     if (this.reading) {
       if (this.readCovers(bodies)) return this.reading;
       // The read in flight does not hold these bodies (or holds them as they were before a write)
@@ -6363,13 +6391,13 @@ export class World {
       if (contacts) {
         this.droppedEvents += contacts.dropped;
         const events: (ContactEvent | ContactForceEvent)[] = [];
-        // A static mesh's pair can have several manifolds (one per normal), each reporting the same begin
-        const begun = this.solver.hasGeometry ? new Set<string>() : null;
+        // Older snapshots may already contain duplicate edges for a multi-manifold pair.
+        const edges = this.solver.hasGeometry ? new Set<string>() : null;
         for (const e of orderedEvents(contacts.events)) {
-          if (begun && e.kind === BEGIN) {
-            const key = `${e.a} ${e.b} ${e.step}`;
-            if (begun.has(key)) continue;
-            begun.add(key);
+          if (edges && e.kind !== FORCE) {
+            const key = `${e.kind} ${e.a} ${e.b} ${e.step}`;
+            if (edges.has(key)) continue;
+            edges.add(key);
           }
           if (e.kind === END && this.impacts.holdsEnd(e.a, e.b)) continue;
           const a = identities?.get(e.a), b = identities?.get(e.b);

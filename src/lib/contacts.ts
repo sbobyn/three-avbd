@@ -347,6 +347,77 @@ function openWGSL(code: string): string {
 }
 export const OPEN_WGSL = openWGSL(WGSL);
 
+// Meshes, heightfields and compounds can have several closed patches for one pair.
+// Publish a manifold index atomically, so a competing writer can read both endpoints
+// immediately. A second dispatch replaces the winners with the usual pair set before
+// CCD carry, sleep and end detection. No extra buffer or binding, even with CCD.
+function patchWGSL(code: string): string {
+  const insert = '  insert(params.now, idA, idB);';
+  if (code.split(insert).length !== 2) throw new Error('contact events: expected one patch insertion');
+  return code.replace(insert, /* wgsl */ `
+  var h = hash32((idA * 0x9e3779b1u) ^ hash32(idB)) & params.mask;
+  for (var probe = 0u; probe <= 2u * params.mask + 1u; probe++) {
+    let s = slotOf(params.now, h);
+    let old = atomicLoad(&table[s]);
+    if (old != 0u) {
+      let other = manifolds[old - 1u];
+      if (any(other.ids.xy != mf.ids.xy)) {
+        h = (h + 1u) & params.mask;
+        continue;
+      }
+      if (!earlierPatch(mf, other)) { return; }
+    }
+    if (atomicCompareExchangeWeak(&table[s], old, m + 1u).exchanged) { return; }
+  }
+  atomicOr(&table[1], 1u);
+}
+
+// Match the host's previous choice among duplicate begins (recordOrder's unsigned
+// point, impulse and normal words). Only competing patches need the comparison.
+fn patchWords(mf: Manifold) -> vec4u {
+  let a = mf.ids.x;
+  let pA = bodies[a * STRIDE + ${B_POS / 4}u].xyz;
+  let qA = bodies[a * STRIDE + ${B_ROT / 4}u];
+  let count = mf.ids.w & 15u;
+  var point = vec3f(0.0);
+  var force = 0.0;
+  for (var i = 0u; i < count; i++) {
+    let k = contacts[mf.ids.z + i];
+    point += turn(qA, k.rA) + pA;
+    force += k.lam.x;
+  }
+  return bitcast<vec4u>(vec4f(point / f32(count), abs(force) * params.dt));
+}
+
+fn earlierPatch(a: Manifold, b: Manifold) -> bool {
+  let x = patchWords(a);
+  let y = patchWords(b);
+  for (var i = 0u; i < 4u; i++) {
+    if (x[i] != y[i]) { return x[i] < y[i]; }
+  }
+  let na = bitcast<vec3u>(a.geo.xyz);
+  let nb = bitcast<vec3u>(b.geo.xyz);
+  for (var i = 0u; i < 3u; i++) {
+    if (na[i] != nb[i]) { return na[i] < nb[i]; }
+  }
+  return false;
+}
+
+@compute @workgroup_size(64)
+fn publishPatches(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x > params.mask) { return; }
+  let s = slotOf(params.now, id.x);
+  let winner = atomicLoad(&table[s]);
+  if (winner == 0u) { return; }
+  let mf = manifolds[winner - 1u];
+  let count = mf.ids.w & 15u;
+  let a = mf.ids.x;
+  let idA = watch[a] & 0x7fffffffu;
+  let idB = watch[mf.ids.y] & 0x7fffffffu;
+  atomicStore(&table[s], idA + 1u);
+  atomicStore(&table[s + 1u], idB);`);
+}
+
 /** Where a sleeping World keeps its sleep states (GpuSolver3D.sleepStateBinding): the buffer and the state words' offset. */
 export interface ContactSleep { buffer: GPUBuffer; state: number }
 
@@ -489,6 +560,7 @@ export class ImpactFilter {
 export class ContactWatch {
   private readonly device: GPUDevice;
   private readonly pipelines: Record<'touching' | 'ended', GPUComputePipeline>;
+  private readonly patches = new Map<GPUBindGroupLayout, { touching: GPUComputePipeline; publish: GPUComputePipeline }>();
   /**
    * CCD's passes (OPEN_WGSL: touching, and pendingCarry since STE-3732), their layout (the eighth storage binding, the
    * pending sets), the pending sets and their bind groups, made the first time a step passes `open` (or a restore
@@ -591,6 +663,20 @@ export class ContactWatch {
     return f.groups.get(f.layout, () => f.layout, buffers);
   }
 
+  /** Only the geometry narrowphase needs a winner per pair. Reuse the matching touch layout. */
+  private patchPasses(bindings: GPUBindGroupLayout) {
+    let passes = this.patches.get(bindings);
+    if (!passes) {
+      const d = this.device;
+      const module = d.createShaderModule({ label: 'contact event patches', code: patchWGSL(bindings === this.layout ? WGSL : OPEN_WGSL) });
+      const layout = d.createPipelineLayout({ bindGroupLayouts: [bindings] });
+      const make = (entryPoint: string) => d.createComputePipeline({ label: `contact patches ${entryPoint}`, layout, compute: { module, entryPoint } });
+      passes = { touching: make('touching'), publish: make('publishPatches') };
+      this.patches.set(bindings, passes);
+    }
+    return passes;
+  }
+
   /** CCD's passes and pending sets (see `ccd`), made now if they were not. */
   private ccdPasses(): NonNullable<ContactWatch['ccd']> {
     if (this.ccd) return this.ccd;
@@ -654,7 +740,7 @@ export class ContactWatch {
    * (1 − α); a contact whose c0x is above it is speculative (found with its surfaces apart) and does not touch.
    * Without it every contact touches, as before.
    */
-  run(storage: ContactStorage | null, pairs: number, step: number, dt: number, open?: number, forceStorage?: ContactStorage): void {
+  run(storage: ContactStorage | null, pairs: number, step: number, dt: number, open?: number, forceStorage?: ContactStorage, multiPatch = false): void {
     const d = this.device;
     const group = storage && this.group(storage);
     const held = storage && this.held ? this.heldGroup(storage) : null;
@@ -666,7 +752,7 @@ export class ContactWatch {
     if (open !== undefined) new Float32Array(params.buffer)[7] = open;
     d.queue.writeBuffer(this.params, 0, params);
     const encoder = d.createCommandEncoder({ label: 'contact events' });
-    if (group) this.encodeTouches(encoder, group, held, ccd, pairs, now);
+    if (group) this.encodeTouches(encoder, group, held, ccd, pairs, now, multiPatch);
     if (forceStorage) {
       this.prepareForces(pairs);
       const f = this.forces!;
@@ -683,21 +769,21 @@ export class ContactWatch {
   }
 
   private encodeTouches(encoder: GPUCommandEncoder, group: GPUBindGroup, held: GPUBindGroup | null,
-    ccd: (NonNullable<ContactWatch['ccd']> & { group: GPUBindGroup }) | null, pairs: number, now: number): void {
+    ccd: (NonNullable<ContactWatch['ccd']> & { group: GPUBindGroup }) | null, pairs: number, now: number, multiPatch: boolean): void {
+    const patches = multiPatch ? this.patchPasses(ccd?.layout ?? this.layout) : null;
     encoder.clearBuffer(this.table, (HEAD_WORDS + 2 * now) * 4, 2 * this.setSlots * 4);
     if (ccd) encoder.clearBuffer(ccd.pending, now * PENDING_WORDS * 4, this.setSlots * PENDING_WORDS * 4);
     const pass = encoder.beginComputePass({ label: 'contact events' });
+    pass.setBindGroup(0, ccd?.group ?? group);
+    pass.setPipeline(patches?.touching ?? ccd?.touching ?? this.pipelines.touching);
+    pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
+    if (patches) {
+      pass.setPipeline(patches.publish);
+      pass.dispatchWorkgroups(Math.ceil(this.setSlots / 64));
+    }
     if (ccd) {
-      // CCD: the touching pass (speculative pushes into this step's pending set), then last step's carried over
-      pass.setBindGroup(0, ccd.group);
-      pass.setPipeline(ccd.touching);
-      pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
       pass.setPipeline(ccd.carry);
       pass.dispatchWorkgroups(Math.ceil(this.setSlots / 64));
-    } else {
-      pass.setBindGroup(0, group);
-      pass.setPipeline(this.pipelines.touching);
-      pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
     }
     if (held) {
       pass.setPipeline(this.held!.pipelines.holdNote);
@@ -873,6 +959,7 @@ export class ContactWatch {
     this.held?.slots.destroy();
     this.ccd?.groups.clear();
     this.ccd?.pending.destroy();
+    this.patches.clear();
     this.forces?.groups.clear();
     this.forces?.targets.destroy();
     this.forces?.links.destroy();
