@@ -131,6 +131,12 @@ create an adaptive World for those. All helpers (pushes, `moveTo`, reset, contac
 made at full size at creation, with the ray pipeline; each raycast still makes its own small
 buffers and bind group, as reads make their staging.
 
+For [contact forces](API.md#contact-forces-and-event-lifecycle) in a fixed World, include
+`contactForces: true` in `storage` at creation (STE-3333, 2027-01-01). It reserves eight bytes
+per body slot (at least four slots) and eight per manifold. Templates may then specify
+`contactForceThreshold`. A lease can change it and the next lease starts from the template.
+Without the reservation, a non-null threshold fails before the pool takes any slots.
+
 **Pools.** `BodyPool.create(world, { capacity, template })` resolves `{ ok: true, pool }` or
 `{ ok: false, reason }`: `'fixed-storage-required'`, `'capacity'` (not enough free slots),
 `'unsupported-backend'`, or `'resource-limit'` (a hull template on a device without native

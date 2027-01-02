@@ -151,6 +151,11 @@ flowchart TD
   Snapshot -. restore into a World rebuilt the same way .-> Buffers
   Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
+  Commands -. "STE-3333 · 2027-01-01 · world.ts · contactForceThreshold and lifetime IDs" .-> Load[contacts.ts · group solved rigid manifolds by pair]
+  Solve -. "raw normal forces for this step" .-> Load
+  Load --> QueueEvents[Bounded GPU event queue]
+  Events --> QueueEvents
+  QueueEvents --> Read
   Solve -. "ccd on, 2026-12-04 STE-3732 (branch ste-3732-ccd-impulse): the CCD touching pass adds speculative pushes to pending sets (eighth storage binding), carried until the begin takes them" .-> Events
   Solve -. "ccd on, 2026-12-04 STE-3746 (branch ste-3746-ccd-turn-check): turn check after the solve (CcdTurnStage3D, ccd-turn.ts) pushes boxes' and hulls' corners back out of fixed bodies' contact planes" .-> Buffers
   Solve -. "ccd on (unless WorldOptions.ccdTurnCompounds is false; opt-in 2026-12-05 STE-3746, part of ccd since 2026-12-06, branch ste-3746-ccd-includes-compounds): the turn check also pushes compounds, their parts' points against each fixed body's contact plane (records read from the hull buffer)" .-> Buffers
@@ -2043,7 +2048,7 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   destruction may still resolve with their captured inputs and body identity.
 - `error` is null until device loss or an automatic counter/body read fails. Automatic reads
   retain the failure instead of rejecting without a caller; later GPU work throws or rejects.
-  An `onContact` or `onBreak` listener that throws is not a GPU failure: the readback still
+  If an `onContact`, `onContactForce` or `onBreak` listener throws, the readback still
   gives every listener (as subscribed when its callbacks begin) every event and finishes its
   bookkeeping. An explicit `read()` (and any read sharing it) then rejects with the first
   listener error; an automatic readback reports it with `console.error` and leaves `error` null.
@@ -2157,7 +2162,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   readbacks; overflow is dropped and counted (`world.contactStorage.overflowSteps`) rather than
   repaired or held, so size for the worst case. The
   default adaptive storage grows contacts, pairs and joints on its own and suits most scenes. See
-  [Body pools](BODY_LIFECYCLE.md#body-pools).
+  [Body pools](BODY_LIFECYCLE.md#body-pools). To use [per-step forces](#contact-forces-and-event-lifecycle)
+  reserve `storage.contactForces: true` at creation (STE-3333, 2027-01-01).
 - **Starting contact storage** (`storage: { growth: 'adaptive', perBody: { manifolds, contacts, pairs, staged } }`,
   opt-in, STE-3699; `staged` 2026-12-04, STE-3702): adaptive storage sized from the start for a pile, per body slot,
   then grown as usual. For scenes that pour or pile many bodies at once between yields (see Contact storage above);
@@ -4298,10 +4304,10 @@ flowchart LR
   is about m·v), for sounds, damage and triggers. With CCD on (2026-12-04, WC-13 slice 3) a
   speculative contact is not touching, and (since STE-3732, 2026-12-04) a begin's impulse also holds the pair's
   speculative pushes since its last closed step; see [Continuous collision](#continuous-collision-first-slice-wc-12-2026-12-04-ste-3343).
-- On the GPU (`src/lib/contacts.ts`), after each step while any body reports: the step's pairs
+- On the GPU (`src/lib/contacts.ts`), after each step with touch reporting, the step's pairs
   with a reporting body go into a hash set, and are checked against last step's set; only the
-  changes are written out. So a resting pile costs a small pass a step, not a readback, and no
-  begin or end is missed between readbacks. The events come back with the next readback
+  changes are written out for this stream. The queue keeps changes between reads up to its
+  capacity. The events come back with the next readback
   (`read()` or `readbackEvery`), in step order. `maxContactPairs` (default 8192) sizes the sets
   and `maxContactEvents` (4096) the events kept between readbacks; `world.droppedContactEvents`
   counts event-buffer loss and events suppressed because an identity is no longer available.
@@ -4310,7 +4316,7 @@ flowchart LR
   the contact watch word is reserved for reporting. `body.index` remains the reusable GPU slot.
   Pair sets and event payloads use lifetime IDs, including non-reporting partners. Replacing
   a body against the same partner produces end then begin in that step. Event ordering is by
-  step, with ends before begins, and within either kind by the bodies' ids, `a.id` then `b.id`
+  step, with ends before begins and force samples last, and within each kind by the bodies' ids, `a.id` then `b.id`
   (**behaviour change, 2026-12-06, STE-3772**: until then the order within either kind was the
   order the GPU stored them in, which is thread timing's, so two identical runs could deliver one
   step's events differently: 19 of 19 later runs of 64 boxes landing together differed from the
@@ -4328,7 +4334,7 @@ flowchart LR
   not lossless event history. Worlds with no reporting bodies add no contact readback.
 - Contact set overflow: more pairs touching reporting bodies at once than a set holds (about
   twice `maxContactPairs`) is counted in `world.contactSetOverflows` (readbacks that found a set
-  had overflowed since the one before). Events in such a window are unreliable: a pair left out
+  had overflowed since the one before). Touch events in such a window are unreliable. A pair left out
   of a set reads as beginning again, or as ending. The world then resizes the sets before the
   next step, up to the solver's pair capacity (`solver.manifoldCapacity`, the most pairs a step
   can hold) and the device's storage-binding limit; at that bound the overflow stays counted.
@@ -4338,8 +4344,8 @@ flowchart LR
 - Begin-impulse threshold (opt-in, 2026-12-10, STE-3288): `minContactImpulse` (N·s, default 0) on a
   body's options, a pool template, `addStaticMesh` or `addHeightfield`, or `body.minContactImpulse` later. A begin
   whose impulse is below its pair's threshold is not delivered, and neither is that pair's next end; the threshold is
-  the lower one of the pair's reporting bodies (either one's lets it through). It answers "how hard did it land", not
-  Rapier's per-step contact force events. Data flow: GPU event pass → readback → `orderedEvents` →
+  the lower one of the pair's reporting bodies (either one's lets it through). It measures the landing.
+  For continuous load, see `onContactForce` below. Data flow: GPU event pass → readback → `orderedEvents` →
   `ImpactFilter` (`src/lib/contacts.ts`, host only) → listeners. Nothing on the GPU changes and nothing more is read
   back, so held-back events still take room in `maxContactEvents`. A begin at the threshold exactly is delivered; a
   sensor's begin carries no impulse (0 N·s), so a threshold above 0 holds all of a sensor's back. Limits: the held
@@ -4352,6 +4358,81 @@ flowchart LR
   a World with `maxParticles` the watch covers the whole body buffer (`solver.bodyCapacity`, the
   particle region included) and particle slots keep the word 0, so a pair with a particle is never
   watched, and nothing is read past the watch (`tests-gpu/world-particles.gpu.test.ts`).
+
+#### Contact forces and event lifecycle
+
+STE-3333, 2027-01-01 · WebGPU 3D `World` · [Force plate example](../examples/force-plate-scene.ts)
+
+Use `onContact` to hear a landing and `onContactForce` to weigh what stays on the plate.
+The two subscriptions are independent. A threshold on either body enables sampling for the pair.
+
+```ts
+plate.contactForceThreshold = 0
+const stop = world.onContactForce(e => {
+  if (e.a !== plate && e.b !== plate) return
+  const down = (e.a === plate ? -1 : 1) * e.forceOnA[1] // y up
+  console.log(e.step, down, e.point)
+})
+world.step()
+await world.read([]) // drain events without reading poses
+stop()
+plate.contactForceThreshold = null
+```
+
+- Set `contactForceThreshold` at creation (including pool templates, static meshes and
+  heightfields) or on a live body. `null` is off and the default. Zero reports any positive
+  normal load. Other values must remain positive and finite as f32. The GPU compares the sum
+  with the lower enabled threshold, inclusively, **on each solved step**. Changing it affects
+  future steps. A sustained load can produce a record every step even with no new begin.
+  `reportContacts` and `minContactImpulse` only govern begins and ends.
+- A `ContactForceEvent` carries `type: 'force'`, `a`, `b` and `step`. The scalar `force` sums
+  compressive normal loads over all points and patches of this rigid pair. `forceOnA` sums
+  the corresponding vectors in world axes. The reaction on B is its negative. Opposing
+  normals can cancel in the vector. Friction and joint forces are excluded. `point` is the
+  load-weighted mean of the world contact points on A. `impulse` is `force * dt` at that
+  step. Use scene force and impulse units (N and N·s for metres, kilograms and seconds).
+- A speculative CCD push counts once, on the step that applied it. A later begin can
+  include that same impulse in the impact total. Use one stream for the total. SDF contacts
+  use the original solver rows before touch points are combined. Particles can transmit
+  weight through a rigid body but never appear as event endpoints.
+
+The table assumes touch reporting enabled, no begin filter and room in the event queue
+unless the row says otherwise. All callbacks run on readback in the order given above.
+
+| Change | Begin | End | Force | Sensor overlap |
+| --- | --- | --- | --- | --- |
+| Disable, then re-enable | New begin if touching after re-enable | On the next detection step while disabled | None while disabled | Same transitions, zero impulse |
+| Reset with the same ID | Only on new contact | Only when contact ceases | Fresh solve, threshold retained | Staying inside keeps the same overlap |
+| Convert to a sensor | Only on a new overlap | When the overlap ends | None while either endpoint is a sensor | A continuing overlap keeps its IDs |
+| Sleep and wake | No repeat on warm wake | Once separated | No replays while held asleep, resumes on solve | Existing overlaps held while asleep |
+| Remove and reuse a slot | New ID can begin | Old ID ends first on the next step | Unread records retain the old ID within the retention bound | Old overlap ends separately from any new one |
+| Event queue full | Excess lost | Excess lost | Excess lost | Same shared capacity |
+| Touch set full | Missing or repeated begins possible | Missing or spurious ends possible | Independent of touch set size | Same risks as touch |
+| Touch set grows | Still touching begins again | Old pair leaving at resize can miss its end | Unread records survive, new samples use the same thresholds | Starts from empty sets |
+| Save and restore | Saved pairs retained | Saved pairs retained | Matching thresholds required, unread samples restored | Saved flags and overlap sets restored |
+
+`maxContactEvents` covers **all three** event kinds between reads. Force samples from an
+earlier step can exhaust space for later touch events. Check `droppedContactEvents`, read
+more often or increase the budget. `contactSetOverflows` tracks a separate limit on touch
+sets. A fixed world counts overflows and never grows the sets. If the solver itself signals
+overflow or holds a step, or iterations are zero, no force is reported for that step.
+
+In [contacts.ts](../src/lib/contacts.ts), two optional compute dispatches group manifolds
+by rigid pair and reduce their rows into the existing 48-byte event queue. The pass needs
+eight storage bindings and a uniform, with no additional readback. It uses eight bytes per
+body slot (including particle capacity, minimum four slots) plus eight per manifold slot.
+Adaptive worlds allocate this storage on first use. In a fixed world set
+`storage.contactForces: true` at creation to reserve and prewarm both solver buffers.
+Without that reservation a non-null threshold throws before changing a body or reserving slots.
+[world.ts](../src/lib/world.ts) snapshots identities for readback and calls both listener
+sets in step order. No listener receives a replacement body for an expired ID.
+
+Checks live in [contact-force](../tests-gpu/contact-force.gpu.test.ts),
+[body-activation](../tests-gpu/body-activation.gpu.test.ts),
+[world-sleeping](../tests-gpu/world-sleeping.gpu.test.ts),
+[world-sensors](../tests-gpu/world-sensors.gpu.test.ts),
+[world-contracts](../tests-gpu/world-contracts.gpu.test.ts) and
+[fixed-storage](../tests-gpu/fixed-storage.gpu.test.ts).
 
 ### Joints
 
@@ -7693,7 +7774,9 @@ contact watch's buffers already had `COPY_SRC`). The format stays version 2 (hea
   events may still come are kept by lifetime ID. A rebuilt World removed the same bodies, so it holds
   them too. Restore keeps those (refusing if one is missing) with their saved removal steps. Lifetime
   IDs are carried because a World built by the same code allocates the same IDs. The fingerprint adds
-  each body's `reportContacts`.
+  each body's `reportContacts` and any enabled `contactForceThreshold` (STE-3333, 2027-01-01).
+  Unread force samples occupy ordinary event records. The force targets are rebuilt from the
+  matching bodies and their sensor flags. Per-step lists hold no state across steps.
   - **The events section is written in one form** (2026-12-06, STE-3772; `ContactWatch.canonicalEvents`, source
     `src/lib/contacts.ts`). The steps append events with an atomic counter, so two events of one step are stored in
     either order by thread timing, and records already read stay in the buffer. `World.save` puts the unread

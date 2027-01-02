@@ -85,7 +85,7 @@ Rapier 0.21's soft bodies, which this table does not list.
 | CCD | has (`enableCcd`, soft CCD) | partial, opt-in: `ccd: true \| { minSpeed }` (and `world.ccd`), speculative contacts for fast dynamic bodies against fixed shapes; `ccdDynamic` opt-in for two dynamic bodies. Not covered: hull against a fixed hull, large rotation within a step. Known issue STE-3746: at 60 Hz a fast box can tumble through a wall (0.4.0-rc.1, STE-3343) | 0.4 experimental |
 | Sensors | has | has: body option `sensor` and `body.setSensor`; overlaps reported asynchronously with the other events; not on SDF or custom collision (0.4.0-rc.1, STE-3328) | 0.4 |
 | Contact begin/end events | has | partial: begin/end with point, normal and the begin step's impulse, filtered on the GPU and delivered at the next readback; bounded, with loss counters | 0.4 |
-| Contact force events | has (threshold per collider) | missing | later |
+| Contact force events | has (threshold per collider) | partial (STE-3333, 2027-01-01) · [per-body threshold](API.md#contact-forces-and-event-lifecycle), summed normal load per rigid pair per solved step, asynchronous and bounded | current source |
 | Collision filtering | collision groups, solver groups, hooks | partial: 32-bit group/mask | doc |
 | Character, vehicle, PID controllers | has | character: `CharacterController` (2026-12-29); a car can be built from joints ([example](../examples/car-scene.ts)); no PID controller | character shipped; example only (vehicle) |
 | Snapshots (save/restore) | has (`takeSnapshot`) | has: `world.save()`, `world.restore(snapshot)`, `World.encodeSnapshot` / `decodeSnapshot`; a snapshot restores only into a World rebuilt with the same options and structure (0.4.0-rc.1, STE-3347) | 0.4 |
