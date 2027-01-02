@@ -95,6 +95,41 @@ for (const kind of ['floor', 'cut', 'lift'] as const) gpuTest(`gravityWarmStart 
   } finally { world.destroy(); }
 });
 
+// Moving a frictionless support less than the contact reuse tolerance can
+// leave the old edge directly under the COM while the real edge has receded.
+gpuTest('gravityWarmStart rejects stale anchors when a base slides past the balance point', async device => {
+  const travel = 1 / 512;
+  async function step(gravityWarmStart: boolean) {
+    const w = await World.create({ device, maxBodies: 4, dt: 1 / 60, iterations: 10,
+      gravity: [0, 0, 0], gravityWarmStart });
+    try {
+      const unit = { size: [1, 1, 1] as [number, number, number], friction: 0 };
+      const x = w.addBox({ ...unit, position: [0, 0.5, 0] })!;
+      const left = w.addBox({ ...unit, position: [-0.5, -0.5, 0], fixed: true })!;
+      const back = w.addBox({ ...unit, position: [4, -0.5, -0.5], fixed: true })!;
+      const z = w.addBox({ ...unit, position: [4, 0.5, 0] })!;
+      left.moveTo([-0.5 - travel, -0.5, 0]);
+      back.moveTo([4, -0.5, -0.5 - travel]);
+      w.step();
+      w.gravity = [0, -8, 0];
+      w.step();
+      await w.read();
+      if (w.error) throw w.error;
+      const contacts = await w.solver.readContactList();
+      for (const [box, base, axis] of [[x, left, 0], [z, back, 2]] as const) {
+        const patch = contacts.filter(c => c.a === box.index || c.b === box.index);
+        assert.equal(patch.length, 4);
+        assert.equal(base.position[axis] + 0.5, -travel);
+        // The reused local anchors still refer to the original x=0 or z=0 edge.
+        assert.equal(Math.max(...patch.map(c => (c.a === box.index ? c.rA : c.rB)[axis])), 0);
+      }
+      return [x, z].flatMap(b => [...b.position, ...b.rotation, ...b.velocity, ...b.angularVelocity]);
+    } finally { w.destroy(); }
+  }
+  const stock = await step(false), enabled = await step(true);
+  assert.deepEqual(enabled, stock, 'a stale patch must use the ordinary contact solve');
+});
+
 // If any link fails, leave even the otherwise eligible patches above it alone.
 // Include two leaves sharing a base, a tipping load, a moving base, a gap and
 // a sub-rest-speed launch. None admits the static pressure solution.

@@ -37,10 +37,11 @@ fn pressureShares(mf: Manifold, i: u32, up: vec3f, offset: vec3f) -> vec4f {
   var y: vec4f;
   for (var j = 0u; j < 4u; j++) {
     let c = mf.ids.z + j;
-    // Accept round-off at touching anchors. Leave impacts, speculative
-    // separation and existing penetration to the ordinary unilateral rows.
-    let gap = contacts[c].c0x - params.contactMargin;
-    if ((contacts[c].key & ${STANDARD_SENSOR_BIT}u) != 0u || abs(gap) > 1e-6 * bodies[i].moment.w) { return vec4f(-1.0); }
+    // Collision projects the current separation of both anchors onto all
+    // three axes, even for reused patches. A support can slide out from
+    // under a box without changing the normal gap at all.
+    let gap = vec3f(contacts[c].c0x - params.contactMargin, contacts[c].c0y, contacts[c].c0z);
+    if ((contacts[c].key & ${STANDARD_SENSOR_BIT}u) != 0u || length(gap) > 1e-6 * bodies[i].moment.w) { return vec4f(-1.0); }
     let arm = qrotate(bodies[i].rot, select(contacts[c].rB, contacts[c].rA, mf.ids.x == i)) - offset;
     x[j] = dot(arm, axes[1]);
     y[j] = dot(arm, axes[2]);
