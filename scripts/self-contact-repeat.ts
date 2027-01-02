@@ -194,7 +194,7 @@ const results: Record<string, unknown>[] = [];
 try {
   for (const config of configs) {
     for (const steps of stepCounts) {
-      const runs = [];
+      const runs: Awaited<ReturnType<typeof run>>[] = [];
       for (let r = 0; r < runCount; r++) runs.push(await run(config, steps));
       const shas = runs.map((r) => sha(r.p));
       let maxDiff = 0, differing = 0, first = Infinity, worst = 1;
