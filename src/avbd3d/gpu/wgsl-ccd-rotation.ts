@@ -19,13 +19,13 @@ function replace(code: string, site: string, text: string): string {
 // point bits, the separating axis kind and nine bits of impact time.
 // This is transient. Impact rows never carry a warm-start impulse forward.
 const TURN_TAG = 0x1800f000;
-const MASK = TURN_TAG | SDF_ROLLING_BIT | CCD_IMPACT_BIT;
-const TURN_MASK = `${MASK}u`;
+export const ROTATION_IMPACT_MASK = TURN_TAG | SDF_ROLLING_BIT | CCD_IMPACT_BIT;
+const TURN_MASK = `${ROTATION_IMPACT_MASK}u`;
 const TICKS = 511;
 const POINT = 3; // A moving rounded tip has no face to carry the other body.
 
 export function rotationImpact(key: number): number | undefined {
-  return (key & MASK) === MASK ? ((key >>> 3) & TICKS) / TICKS : undefined;
+  return (key & ROTATION_IMPACT_MASK) === ROTATION_IMPACT_MASK ? ((key >>> 3) & TICKS) / TICKS : undefined;
 }
 
 const ARC = /* wgsl */ `

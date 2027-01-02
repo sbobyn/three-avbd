@@ -241,3 +241,96 @@ gpuTest('a hull uses its local size while a compound keeps its own margin in the
     assert.ok(hits.every(e => e.type === 'begin' && e.step === 3));
   } finally { world.destroy(); }
 });
+
+// Rotational CCD stores *all* its normal offsets in solver units. Even a
+// shallow initial overlap has to be decoded before finding the impact time.
+gpuTest('rotational CCD restitution handles a touching or slightly embedded sphere', async device => {
+  const failures = [];
+  for (const fraction of [undefined, 0.25]) {
+    const world = await World.create({ device, maxBodies: 8, dt: 1 / 60, iterations: 10, gravity: [0, 0, 0],
+      ccd: { minSpeed: 2 }, ccdRotation: true, rigidMarginFraction: fraction });
+    try {
+      const radius = 0.05, speed = 50, e = 0.5;
+      world.addBox({ fixed: true, size: [4, 0.02, 2], position: [0, -0.01, 0], restitution: e });
+      const gaps = [-0.001, 0, 0.4];
+      const shots = gaps.map((gap, i) => world.addSphere({ radius, position: [i - 1, radius + gap, 0],
+        velocity: [0, -speed, 0], angularVelocity: [0, 100, 0], restitution: e })!);
+      world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      for (const [i, b] of shots.entries()) {
+        const expected = radius + e * (speed * world.dt - gaps[i]);
+        if (!(Math.abs(b.position[1] - expected) < 1e-5 && Math.abs(b.velocity[1] - e * speed) < 1e-4)) {
+          failures.push({ fraction, gap: gaps[i], height: b.position[1], v: b.velocity[1], expected });
+        }
+      }
+    } finally { world.destroy(); }
+  }
+  assert.deepEqual(failures, []);
+});
+
+// Changing the frame of a swept collision must translate the final pose by
+// the commanded motion of the plane as well as shifting the rebound speed.
+gpuTest('moving wall restitution follows the plane in either body order', async device => {
+  const failures = [];
+  for (const fraction of [undefined, rigidMarginFraction]) {
+    const world = await World.create({ device, maxBodies: 8, dt: 1 / 60, iterations: 10, gravity: [0, 0, 0],
+      ccd: { minSpeed: 2 }, rigidMarginFraction: fraction });
+    try {
+      const radius = 0.05, speed = 50, gap = 0.4, e = 0.5;
+      const shots = [50, -10].map((v, i) => {
+        const x = i * 4;
+        const floor = () => world.addBox({ fixed: true, size: [2, 0.02, 2], position: [x, -0.01, 0], restitution: e })!;
+        const ball = () => world.addSphere({ radius, position: [x, radius + gap, 0],
+          velocity: [0, v - speed, 0], restitution: e })!;
+        const first = i ? floor() : ball();
+        const base = i ? first : floor();
+        const shot = i ? ball() : first;
+        if (i) base.moveTo([x, -0.01 + v * world.dt, 0]);
+        else base.set({ velocity: [0, v, 0] });
+        return { v, base, shot };
+      });
+      world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      for (const { v, base, shot } of shots) {
+        const face = base.position[1] + 0.01;
+        assert.ok(Math.abs(face - v * world.dt) < 1e-6);
+        const expected = face + radius + e * (speed * world.dt - gap);
+        if (!(Math.abs(shot.position[1] - expected) < 1e-5 && Math.abs(shot.velocity[1] - (v + e * speed)) < 1e-4)) {
+          failures.push({ fraction, face, height: shot.position[1], v: shot.velocity[1], expected });
+        }
+      }
+    } finally { world.destroy(); }
+  }
+  assert.deepEqual(failures, []);
+});
+
+gpuTest('the CCD turn guard ignores sensors added after a solid step', async device => {
+  const failures = [];
+  for (const fraction of [undefined, rigidMarginFraction]) for (const ccdRotation of [false, true]) {
+    const world = await World.create({ device, maxBodies: 4, dt: 1 / 60, gravity: [0, 0, 0],
+      ccd: { minSpeed: 0.1 }, ccdRotation, rigidMarginFraction: fraction });
+    try {
+      world.addBox({ fixed: true, size: [1, 1, 1], position: [0, 8, 0] });
+      world.step();
+      world.addBox({ fixed: true, sensor: true, size: [4, 0.02, 2], position: [0, -0.01, 0] });
+      const box = world.addBox({ size: [1, 1, 1], position: [0, 0.49999, 0], reportContacts: true,
+        velocity: [0, -0.3, 0], angularVelocity: [0, 0.6, 0] })!;
+      const events: ContactEvent[] = [];
+      world.onContact(e => events.push(e));
+      for (let step = 1; step <= 4; step++) {
+        world.step();
+        await world.read();
+        if (world.error) throw world.error;
+        const expected = 0.49999 - step * 0.3 * world.dt;
+        if (!(Math.abs(box.position[1] - expected) < 1e-6 && Math.abs(box.velocity[1] + 0.3) < 1e-5)) {
+          failures.push({ fraction, ccdRotation, step, height: box.position[1], v: box.velocity[1], expected });
+          break;
+        }
+      }
+      assert.deepEqual(events.map(e => [e.type, e.step, e.impulse]), [['begin', 2, 0]]);
+    } finally { world.destroy(); }
+  }
+  assert.deepEqual(failures, []);
+});

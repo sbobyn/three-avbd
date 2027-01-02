@@ -3596,12 +3596,23 @@ flowchart LR
   Save --> BDF["Existing velocity update"]
   BDF --> Select
   Select --> Apply["Matched endpoints update together"]
+  CCDGap["Scaled CCD normal, STE-4519, 2027-01-02"] --> FlightGap["Recover physical gap in loadedPatch"]
+  FlightGap --> Apply
   Apply -->|up to eight rounds| Select
   Apply --> Flight["Free-flight drift correction"]
   Flight --> Sleep["Optional island sleep"]
 ```
 
 A hit on a sleeping body waits one step, until it is awake and counts with its mass.
+
+**CCD and restitution, 2027-01-02, STE-4519.** [The GPU impact pass](../src/avbd3d/gpu/restitution.ts)
+recovers the physical gap by multiplying a scaled normal offset by `1 − alpha`
+before removing the pair margin. Translational CCD scales open rows. Rotational
+CCD also scales contacts that start closed. For a central bounce the remaining
+flight is relative to the plane. The solver adds the plane's translation along
+the normal to get the final position. These corrections apply with or without
+a size cap. See
+[the thin-wall checks](STABILITY.md#sphere-pile-contact-depth).
 
 The first positive coefficient adds one shader module with its own layout, eight storage buffers with `sleep` and seven without.
 Two buffers hold the coefficients, and the incoming motion with the pair choices (36 bytes per body slot).
@@ -6890,6 +6901,9 @@ compares both settings with discrete collision detection at 60 Hz.
   - One pass after the solve, while CCD is on: a dynamic box or hull whose turn this step moved its farthest point
     more than the CCD speed times dt (the turn times its bounding radius; the centre's move is the sweep's, which the
     pads cover) is checked against each fixed body it has contacts with this step.
+  - As of 2027-01-02 (STE-4519) this check uses the pair margin and skips sensor
+    contacts. Adding the first native sensor after CCD is active replaces the
+    turn shader on the next CCD step. The sensor can still report a touch.
   - The plane is the pair's normal out of the fixed body, through its outermost contact point. Corners (a hull's
     vertices) that started the step no deeper than the contact margin and end it deeper than twice it are pushed
     back out along the normal to the margin, and the body's velocity into the plane is removed.
@@ -7060,7 +7074,8 @@ compares both settings with discrete collision detection at 60 Hz.
   - **Contact events** (since WC-13 slice 3, 2026-12-04; branch `ste-3343-wc13-ccd-events` from `main` at
     `aeb2557`). With CCD on, a contact found with its surfaces apart (a speculative one) does not touch: a pair
     begins at the first step that finds one of its contacts closed. `ContactWatch.run` takes `open`, the margin over
-    `(1 − α)`, and the World passes it while `ccdMinSpeed > 0`.
+    `(1 − α)`, and the World passes it while `ccdMinSpeed > 0`. With [rigid contact margins](#rigid-contact-margins)
+    (2027-01-02, STE-4519), the World passes both operands for the shader to apply this threshold per pair.
     - The first such step compiles a second touching pass, `OPEN_WGSL`, a rewrite of the events module.
     - Without `open`, the module, its params and its dispatch are what they were. The fake-device World
       fingerprints are unchanged.

@@ -19,7 +19,7 @@ export class CcdTurnStage3D {
   private readonly hulls: boolean;
 
   /** `compounds`: GpuSolverOptions.ccdTurnCompounds (the compound records are in the hull buffer, bound as for hulls). */
-  constructor(device: GPUDevice, storage: SolverStorage3D, hulls: boolean, compounds = false, units: WorldUnits | null = null, rotation = false, fraction?: number) {
+  constructor(device: GPUDevice, storage: SolverStorage3D, hulls: boolean, compounds = false, units: WorldUnits | null = null, rotation = false, fraction?: number, sensors = false) {
     this.device = device;
     this.storage = storage;
     this.hulls = hulls || compounds;
@@ -29,7 +29,7 @@ export class CcdTurnStage3D {
       label: 'ccd turn 3d',
       entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
     });
-    const code = makeCcdTurnWGSL(hulls, compounds, fraction);
+    const code = makeCcdTurnWGSL(hulls, compounds, fraction, sensors);
     const module = device.createShaderModule({ label: 'ccd turn 3d', code: unitsWGSL(rotation ? rotationGuardWGSL(code) : code, units) });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
     this.pipeline = device.createComputePipeline({ label: 'ccdTurnCheck', layout, compute: { module, entryPoint: 'ccdTurnCheck' } });

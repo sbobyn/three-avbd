@@ -4919,7 +4919,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     this.collision.useCcd();
     if (this.collision.impactPatches) this.solve.useImpactPatches();
     if (!this.ccdTurn) {
-      this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls, this.ccdTurnCompounds, this.units, this.ccdRotation, this.rigidMarginFraction);
+      this.ccdTurn = new CcdTurnStage3D(this.device, this.storage, this.hulls, this.ccdTurnCompounds, this.units, this.ccdRotation, this.rigidMarginFraction, this.sensorProof || this.nativeSensors);
       this.ccdTurn.bind();
     }
     return v;
@@ -5070,6 +5070,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     this.solve.useNativeSensorPipelines(solvePipes);
     this.sensorFlags = flags;
     this.nativeSensors = true;
+    // The CCD turn guard must skip these contacts too. Rebuild it lazily
+    // if a sensor was added after the first CCD step.
+    this.ccdTurn = null;
     this.manifoldsValid = false;
   }
 

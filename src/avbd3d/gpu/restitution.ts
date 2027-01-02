@@ -1,6 +1,7 @@
 // STE-3329. The reference's end-of-step impact solve, on an independent layout.
 // Every round first chooses one approaching pair per dynamic body, then only
 // mutual choices write. A fixed floor may be shared by any number of pairs.
+import { ROTATION_IMPACT_MASK } from './wgsl-ccd-rotation.ts';
 import { rigidMarginHelper } from './wgsl-rigid-margin.ts';
 import { IMPACT_ROUNDS, IMPACT_SPEED, type RestitutionCombine } from '../ref/restitution.ts';
 import { BODY_LIFECYCLE_WGSL, PRELUDE_3D } from './layout.ts';
@@ -47,10 +48,11 @@ fn loadedPatch(m: Manifold) -> Patch {
     if (k.lam.x < 0.0) {
       p.ra += k.rA;
       p.rb += k.rB;
-      // An open CCD row stores (gap + margin) / (1 - alpha) so the
-      // primal sees the entire approach. Time of impact needs metres.
+      // Translational CCD scales only open rows. A rotational impact
+      // scales every row, including an overlap at the start of the step.
+      let turn = (k.key & ${ROTATION_IMPACT_MASK}u) == ${ROTATION_IMPACT_MASK}u;
       let unscaled = k.c0x * (1.0 - params.alpha);
-      let swept = params.fineGrid.w > 0.0 && unscaled > margin;
+      let swept = params.fineGrid.w > 0.0 && (turn || unscaled > margin);
       p.gap += select(k.c0x, unscaled, swept) - margin;
       p.count += 1.0;
     }
@@ -152,7 +154,10 @@ fn pushImpact(m: Manifold, i: u32, x: End, n: vec3f, impulse: f32, central: bool
   bodies[i].angVel = vec4f(w.xyz + x.spin * delta, w.w);
   if (central) {
     let pos = bodies[i].pos;
-    let shift = travel + dot(n, bodies[i].initialPos.xyz - pos.xyz);
+    // The ballistic arc is relative to the plane. A kinematic support
+    // has already moved from its initial pose during the primal solve.
+    let planeMove = bodies[other].pos.xyz - bodies[other].initialPos.xyz;
+    let shift = travel + dot(n, bodies[i].initialPos.xyz - pos.xyz + planeMove);
     bodies[i].pos = vec4f(pos.xyz + n * shift, pos.w);
   }
 }
