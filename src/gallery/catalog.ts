@@ -139,6 +139,12 @@ export const ENTRIES: Entry[] = [
     limits: 'The tyres roll on spheres, so the contact patch is a point. The body does not dent. Four physics steps of 1/240 s run per picture, which older graphics cards may not keep up with.',
   },
   {
+    id: 'force-plate', libraryExample: true, title: 'Force plate', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
+    description: 'Press a spring onto a scale. Drag the travel slider and see how the load changes between first touch and release. The lights on the base follow the force on the plate.',
+    href: './force-plate.html', source: 'examples/force-plate.ts', thumbKind: 'capture',
+    limits: 'The trace shows normal force at each 60 Hz step. Reading the press after every step can slow playback on a busy device.',
+  },
+  {
     id: 'any-size', libraryExample: true, title: 'The same tower at any size', group: 'contacts', kind: 'playable', engines: ['avbd'], requires: 'webgpu', dimension: '3D',
     description: 'Two towers of wooden blocks filled with marbles, and a slider from 1 mm to 10 m a block. One World is told the size of its blocks with units, the other is not. Click to throw a steel ball at both.',
     href: './any-size.html', source: 'examples/any-size.ts', thumbKind: 'capture',

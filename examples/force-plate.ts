@@ -5,12 +5,14 @@ import { World, recommendedLimits, type Vec3 } from 'three-avbd';
 // @ts-expect-error shared studio lighting is JavaScript
 import { createLook } from './car/look.mjs';
 import { buildPress, CAP, DT, PERIOD, PLATE, SHOE, stroke, type Sample } from './force-plate-scene.ts';
+import { createPressSound } from './force-plate-sound.ts';
 import { releaseRenderer, requireWebGpu, startExample } from './startup.ts';
 
 const view = document.querySelector<HTMLCanvasElement>('#view')!;
 const chart = document.querySelector<HTMLCanvasElement>('#chart')!;
 const travel = document.querySelector<HTMLInputElement>('#travel')!;
 const auto = document.querySelector<HTMLButtonElement>('#auto')!;
+const sound = document.querySelector<HTMLButtonElement>('#sound')!;
 const status = document.getElementById('status')!;
 const startup = startExample(status);
 const params = new URLSearchParams(location.search);
@@ -41,7 +43,10 @@ function plot(sample: Sample) {
     ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fillStyle = color; ctx.fill();
   };
   const left = 82, right = 817, at = (i: number) => left + (right - left) * i / frames;
-  const level = (n: number) => 846 - Math.min(80, n) * 4;
+  // Keep a fixed scale for the preset. A hard manual landing can exceed it.
+  let top = 80;
+  for (const p of history) if (p.load > top) top = 20 * Math.ceil(p.load / 20);
+  const level = (n: number) => 846 - n * 320 / top;
   const last = at(history.length - 1);
   label('Force plate', left, 133, 67, ink, 680);
   label('60 Hz', right, 127, 29, dim, 520, 'right');
@@ -49,21 +54,29 @@ function plot(sample: Sample) {
   label('Before', left, 246, 32, orange, 680);
   label('Touch events', left + 156, 246, 32);
   line(left, 326, right);
+  let lastLabel = -Infinity;
   for (let i = 0; i < history.length; i++) {
     const edge = history[i].edge;
     if (!edge) continue;
     dot(at(i), 326, 10, orange);
-    label(edge === 'begin' ? 'Begin' : 'End', at(i), 382, 26, orange, 560, 'center');
+    if (at(i) - lastLabel > 92) {
+      label(edge === 'begin' ? 'Begin' : 'End', at(i), 382, 26, orange, 560, 'center');
+      lastLabel = at(i);
+    }
   }
   label('Now', left, 478, 32, green, 680);
   label('Normal force', left + 156, 478, 32);
   label(sample.load.toFixed(1) + ' N', right, 478, 54, green, 660, 'right');
-  for (const n of [0, 20, 40, 60, 80]) {
+  for (let i = 0; i <= 4; i++) {
+    const n = top * i / 4;
     line(left, level(n), right);
     label(String(n), left - 17, level(n) + 9, 23, dim, 500, 'right');
   }
   ctx.strokeStyle = '#969f95'; ctx.lineWidth = 2;
-  ctx.setLineDash([5, 7]); ctx.beginPath(); ctx.moveTo(last, 279); ctx.lineTo(last, 846); ctx.stroke(); ctx.setLineDash([]);
+  ctx.setLineDash([5, 7]); ctx.beginPath();
+  ctx.moveTo(last, 279); ctx.lineTo(last, 343);
+  ctx.moveTo(last, level(top)); ctx.lineTo(last, 846);
+  ctx.stroke(); ctx.setLineDash([]);
   ctx.beginPath();
   history.forEach((p, i) => ctx.lineTo(at(i), level(p.load)));
   ctx.strokeStyle = green; ctx.lineWidth = 5; ctx.lineJoin = 'round'; ctx.stroke();
@@ -77,7 +90,18 @@ function instrument(scene: THREE.Scene) {
   const finish = (color: number, metalness = 0.18, roughness = 0.32) => new THREE.MeshStandardMaterial({ color, metalness, roughness });
   const paint = finish(0x234a4c), iron = finish(0x243032, 0.44), steel = finish(0xb8c3c1, 0.87, 0.21);
   const brass = finish(0xc69950, 0.72, 0.24), gold = finish(0xff9e1b, 0.25), pad = finish(0x178f7c, 0.32);
-  const rig = new THREE.Group();
+  const rig = startup.own(new THREE.Group(), group => {
+    const materials = new Set<THREE.Material>();
+    group.traverse(o => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        materials.add(o.material);
+        if (o instanceof THREE.InstancedMesh) o.dispose();
+      }
+    });
+    materials.forEach(m => m.dispose());
+    group.removeFromParent();
+  });
   scene.add(rig);
   const add = (geometry: THREE.BufferGeometry, material: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D) => {
     const mesh = new THREE.Mesh(geometry, material);
@@ -90,8 +114,26 @@ function instrument(scene: THREE.Scene) {
     add(new RoundedBoxGeometry(...size, 4, radius), material, 0, y, 0, parent);
   const cylinder = (x: number, y: number, z: number, r: number, h: number, mat: THREE.Material, parent: THREE.Object3D = rig) =>
     add(new THREE.CylinderGeometry(r, r, h, 64), mat, x, y, z, parent);
-  block([100, 0.1, 100], finish(0xcfcac1, 0, 0.82), -0.62, 0);
+  // A continuous studio sweep behind the bench. Its floor meets the feet at y = -0.57.
+  const sweep = new THREE.PlaneGeometry(48, 1, 1, 34);
+  const vertices = sweep.getAttribute('position');
+  for (let i = 0; i < vertices.count; i++) {
+    const row = Math.floor(i / 2);
+    const a = Math.PI * THREE.MathUtils.clamp((33 - row) / 32, 0, 1) / 2;
+    vertices.setY(i, row === 0 ? 18 : 5 * (1 - Math.cos(a)));
+    vertices.setZ(i, row === 34 ? 20 : -4 - 5 * Math.sin(a));
+  }
+  sweep.computeVertexNormals();
+  add(sweep, finish(0xcfcac1, 0, 0.82), 0, -0.57, 0, rig).castShadow = false;
   block([3.04, 0.34, 2.17], paint, -0.31, 0.085);
+  const bezel = block([2.29, 0.168, 0.044], iron, -0.31, 0.021);
+  bezel.position.z = 1.088;
+  const lamps = new THREE.InstancedMesh(new RoundedBoxGeometry(0.072, 0.086, 0.012, 2, 0.005),
+    new THREE.MeshBasicMaterial(), 24);
+  for (let i = 0; i < lamps.count; i++) lamps.setMatrixAt(i, new THREE.Matrix4().makeTranslation((i - 11.5) * 0.09, 0, 0.024));
+  bezel.add(lamps);
+  const off = new THREE.Color(0x29413f), low = new THREE.Color(0x55ffd0).multiplyScalar(2.4);
+  const high = new THREE.Color(0xff9822).multiplyScalar(2.1);
   block([2.93, 0.23, 1.22], paint, 2.98, 0.07);
   block(PLATE, pad, -PLATE[1] / 2, 0.025);
   for (const x of [-1.16, 1.16]) {
@@ -114,16 +156,19 @@ function instrument(scene: THREE.Scene) {
   const cap = block(CAP, gold, 0);
   const shoe = block(SHOE, gold, 0, 0.053);
   block([1.188, 0.063, 1.188], iron, -0.12, 0.024, shoe);
-  cylinder(0, 0.145, 0, 0.245, 0.11, iron, shoe);
-  cylinder(0, -0.11, 0, 0.245, 0.057, iron, cap);
+  for (const [part, surface, sign] of [[shoe, SHOE[1] / 2, 1], [cap, -CAP[1] / 2, -1]] as const) {
+    cylinder(0, surface + sign * 0.026, 0, 0.464, 0.052, iron, part);
+    cylinder(0, surface + sign * 0.034, 0, 0.468, 0.011, brass, part);
+    cylinder(0, surface + sign * 0.083, 0, 0.311, 0.062, steel, part);
+  }
   // The shaft telescopes into its overhead housing. The two collars bound the spring.
   const rod = cylinder(0, 0, 0, 0.151, 1, steel);
-  const coils = 6, segments = 240, sides = 12;
+  const coils = 5, segments = 240, sides = 16, wire = 0.04;
   const path = new THREE.CatmullRomCurve3(Array.from({ length: segments + 1 }, (_, i) => {
     const a = i * 2 * Math.PI * coils / segments;
-    return new THREE.Vector3(0.386 * Math.sin(a), i / segments, 0.386 * Math.cos(a));
+    return new THREE.Vector3(0.386 * Math.sin(a), i / segments, -0.386 * Math.cos(a));
   }));
-  const spring = new THREE.TubeGeometry(path, segments, 0.045, sides, false);
+  const spring = new THREE.TubeGeometry(path, segments, wire, sides, false);
   const points = spring.getAttribute('position'), rest = points.clone();
   const coil = add(spring, steel, 0, 0, 0, rig);
   coil.frustumCulled = false;
@@ -132,11 +177,13 @@ function instrument(scene: THREE.Scene) {
     shoe.position.y = p.shoe;
     rod.position.y = (2.79 + p.cap) / 2;
     rod.scale.y = 2.79 - p.cap;
-    coil.position.y = p.shoe + SHOE[1] / 2 + 0.045;
-    const gap = p.cap - CAP[1] / 2 - 0.045 - coil.position.y;
+    coil.position.y = p.shoe + SHOE[1] / 2 + 0.052 + wire;
+    const gap = p.cap - CAP[1] / 2 - 0.052 - wire - coil.position.y;
     for (let i = 0; i < points.count; i++) points.setY(i, rest.getY(i) + (gap - 1) * Math.floor(i / (sides + 1)) / segments);
     points.needsUpdate = true;
     spring.computeVertexNormals();
+    for (let i = 0; i < lamps.count; i++) lamps.setColorAt(i, p.load > i * 3 ? (i < 18 ? low : high) : off);
+    lamps.instanceColor!.needsUpdate = true;
   };
 }
 
@@ -149,7 +196,7 @@ try {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 100);
   const controls = startup.own(new OrbitControls(camera, view), c => c.dispose());
-  controls.target.set(0, 1.37, 0);
+  controls.target.set(0, 1.31, 0);
   controls.maxPolarAngle = Math.PI / 2;
   controls.minDistance = 4;
   controls.maxDistance = 20;
@@ -165,7 +212,7 @@ try {
     controls.update();
   };
   fit();
-  window.addEventListener('resize', fit);
+  window.addEventListener('resize', startup.own(fit, fn => window.removeEventListener('resize', fn)));
   const place = instrument(scene);
   const look = startup.own(createLook({ renderer, scene, camera, look: { look: 'studio', contact: 0.75, haze: 0, vignette: 0.14 },
     center: [0, 1.35, 0], radius: 4 }), l => l.dispose());
@@ -173,6 +220,31 @@ try {
   const setAuto = (on: boolean) => { automatic = on; auto.setAttribute('aria-pressed', String(on)); };
   travel.oninput = () => setAuto(false);
   auto.onclick = () => setAuto(!automatic);
+  let context: AudioContext | undefined, play: Awaited<ReturnType<typeof createPressSound>> | undefined;
+  const onVisibility = () => {
+    if (!context || sound.getAttribute('aria-pressed') !== 'true') return;
+    if (document.hidden) void context.suspend();
+    else void context.resume();
+  };
+  document.addEventListener('visibilitychange', startup.own(onVisibility, fn => document.removeEventListener('visibilitychange', fn)));
+  sound.onclick = async () => {
+    sound.disabled = true;
+    try {
+      if (!context) {
+        context = startup.own(new AudioContext(), ctx => ctx.close());
+        await context.resume();
+        play = await createPressSound(context);
+      } else if (context.state === 'running') await context.suspend();
+      else await context.resume();
+      sound.setAttribute('aria-pressed', String(context.state === 'running'));
+      if (document.hidden) onVisibility();
+    } catch (error) {
+      console.warn('Press audio unavailable', error);
+      sound.textContent = 'Audio unavailable';
+      return;
+    }
+    sound.disabled = false;
+  };
   const advance = async () => {
     time += DT;
     const target = automatic ? stroke(time) : travel.valueAsNumber / 1000;
@@ -181,6 +253,7 @@ try {
     const sample = await press.advance(position);
     if (world.error) throw world.error;
     if (world.droppedContactEvents) throw new Error('The force plate lost a sample');
+    if (context?.state === 'running') play?.(sample, context.currentTime);
     return sample;
   };
   const draw = (sample: Sample) => {
@@ -190,7 +263,7 @@ try {
     look.render();
     plot(sample);
   };
-  if (manual) Object.assign(window, { press: { advance, draw, renderer, camera, world } });
+  if (manual) Object.assign(window, { press: { advance, draw, renderer, camera, world, createPressSound } });
   else {
     let busy = false, last = 0;
     await startup.animate(renderer, now => {

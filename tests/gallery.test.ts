@@ -174,7 +174,8 @@ test('deployed-link check rejects repository-only targets and accepts built page
 test('no built page links to a file the deployed site does not serve', () => {
   // 56 with the jar of sweets (STE-4440, 2026-12-30); 55 with the same tower at any size (STE-4434, 2026-12-30); 54 with the pickup (STE-4404, 2026-12-29); 53 with Rapier's demos in both engines (STE-3787, 2026-12-29); 52 with the character editor, 51 with the mesh physics lab, 50 with Hair, Fashion runway and Marble collapse; 47 since the rope page (STE-3785, 2026-12-11); 46 since the triangle self-contact page (STE-3288, 2026-12-10); 45 since the scene file page (STE-3288, 2026-12-08); 44 since the NeDO-Web-Sim scenes page (STE-3774, 2026-12-08); 43 since the NeDO twisting cloth page (STE-3691, 2026-12-06); 42 since the NeDO squishy ball page (STE-3658, 2026-12-06); 41 since the rope field page (STE-3657, 2026-12-06); 40 since the NeDO beams page (STE-3658, 2026-12-06); 39 since the NeDO sheets page (STE-3691, 2026-12-06); 38 since the cooked props page (STE-3770, 2026-12-06); 37 since the jelly pour page (STE-3658 D5 slice 3, 2026-12-05)
   // 58 with the rotating blade comparison (STE-3746).
-  assert.equal(PAGES.length, 58);
+  // 59 with the force plate (STE-3333).
+  assert.equal(PAGES.length, 59);
   assert.deepEqual(PAGES.flatMap(page => deployedLinkProblems(page, read(page))), []);
 });
 

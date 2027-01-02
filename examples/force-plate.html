@@ -18,9 +18,14 @@
     button[aria-pressed=true] { background: #203532; color: white; border-color: transparent }
     #status { position: fixed; inset: 0; margin: auto; max-width: 36em; height: fit-content; padding: 20px; background: #f5f3ed }
     #status:empty { display: none }
+    #gallery { position: fixed; top: 14px; left: 16px; color: #1f302e; font-size: 13px; text-underline-offset: 3px }
     @media (max-aspect-ratio: 1/1) {
       main { grid-template-columns: 100%; grid-template-rows: 49fr 51fr }
       #controls { right: 6%; width: 88%; bottom: 2.5% }
+    }
+    @media (max-width: 860px) {
+      #controls { gap: 7px; font-size: 13px }
+      button { padding: 6px 10px }
     }
   </style>
 </head>
@@ -29,9 +34,11 @@
     <canvas id="view" aria-label="A spring press, drag to orbit"></canvas>
     <canvas id="chart" aria-label="Touch events and measured normal force in newtons"></canvas>
   </main>
+  <a id="gallery" href="./index.html">Demo gallery</a>
   <div id="controls">
     <label for="travel">Travel</label><input id="travel" type="range" min="0" max="1000" value="0" />
     <button id="auto" aria-pressed="true">Auto</button>
+    <button id="sound" aria-pressed="false">Sound</button>
   </div>
   <p id="status">Starting WebGPU…</p>
   <script type="module" src="./force-plate.ts"></script>
