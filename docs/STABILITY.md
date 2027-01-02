@@ -478,3 +478,143 @@ floor as a loaded pair of boxes. Restoring just before the fall and simulating
 positions and cloth velocities exactly. A World created with the option off
 rejected that snapshot. Joint stretch, the sphere pile at A and support
 through arbitrary branching contacts are outside this change.
+
+## Suspended loads
+
+**STE-4517, 2027-01-02.** The original [G7 hanging chain](#hanging-chain)
+and its limits are unchanged. The [link trace](../tools/chain-load.ts)
+reuses `chain-heavy` configuration A at 60 Hz, ten iterations, 600 steps.
+It resolves the joint slots by their endpoints. Row 1 joins the stationary
+support to the first link and row 20 carries the payload. Separation is
+the distance between the two rotated anchors in world space. Tip travel
+is the displacement of the last centre from its authored position.
+Times below are one-based. The earliest step wins an exact tie on a link.
+
+### The load arrives late
+
+Metal controls on the M4 Max, in mm. The last column uses the maximum
+linear speed over the final 60 steps in mm/s.
+
+| End mass ratio | Peak gap | Link(s) | Step | Peak tip travel | Step | Gap at 600 | Final speed |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1× | 5.306 | 3 | 9 | 78.785 | 9 | 0.950 | 0.687 |
+| 10× | 6.680 | 3 | 11 | 113.487 | 12 | 0.969 | 3.662 |
+| 100× | 15.347 | 16 | 19 | 286.213 | 19 | 1.980 | 0.916 |
+| 1,000× | 46.509 | 16 and 20 | 34 | 883.511 | 33 | 4.837 | 2.747 |
+
+At 100× the gap exceeds 10 mm on step 12 and tip travel exceeds 200 mm
+on step 13. At 1,000× both cross on step 12. All twenty linear stiffnesses
+are hard throughout. There is no prescribed elastic extension. The solver
+has to build tension while gravity is already accelerating the payload.
+
+| Step, 1,000× | Upper joint (N) | Last joint (N) | Tip drop (mm) |
+|---:|---:|---:|---:|
+| 1 | 0.67 | 0 | 2.78 |
+| 5 | 7.27 | 0 | 41.66 |
+| 12 | 64.49 | 55.17 | 213.8 |
+| 20 | 391.13 | 374.62 | 531.6 |
+| 34 | 1,169.7 | 1,145.1 | 880.9 |
+| 60 | −94.67 | −135.32 | 348.3 |
+| 600 | 407.54 | 399.90 | 93.71 |
+
+The last joint needs 400 N from the start. The first needs 407.6 N
+including the other nineteen 40 g links. A negative force above indicates
+compression on the rebound. Sampling only after settling misses the peak
+as well as the sign change.
+
+### Joint reactions with gravity warm start
+
+The M4 Max ran the full suite on Metal at `f0f47090` and the additional
+world-anchor test at `cb683201`. The GeForce RTX 5080 Laptop ran the
+chain tests at `cb683201` on Vulkan 1.4.351 with driver 617.42. Both
+used the same solver code, Dawn `webgpu` 0.6.1 and Node 25.2.1 on
+2027-01-02.
+
+With support off, Vulkan reproduced both failures. The peak at 100×
+matched Metal. At 1,000×, joint 20 alone reached 46.515 mm on step 34.
+Tip travel peaked at 883.511 mm on step 33. Both lighter loads passed.
+
+With support on, all four loads on both devices met the original 10 mm
+gap, 200 mm travel and 50 mm/s speed limits. The largest gap was
+0.00153 mm at joint 1 from the first step. This matches the rounding
+error of the fixed support's 50.1 m centre in f32. Tip travel and
+final-window speed were zero at the precision of the GPU records.
+
+| End mass ratio | Upper joint at steps 1 and 600 (N) | Last joint target (N) |
+|---:|---:|---:|
+| 1× | 8.0000 | 0.4 |
+| 10× | 11.6000 | 4.0 |
+| 100× | 47.6000 | 40.0 |
+| 1,000× | 407.6002 | 400.0 |
+
+The tests check all twenty reactions against the weight below each
+joint on both steps, with a 0.1% tolerance, and verify masses and
+principal moments on every step.
+
+### Motion and release
+
+The [public World tests](../tests-gpu/chain-load.gpu.test.ts) turn gravity
+to −Y, reverse alternate joint endpoints and use a pivot at 10 m. The
+weight ratio stays at 1,000× unless stated otherwise. The following observations are from Metal.
+
+* A sideways impulse of 40 N·s gave the 40 kg tip 0.9984 m/s. After 2 s
+  it had travelled 1.383 m sideways and risen 40 mm. At 5 s it was 0.491 m
+  past the centre on the way back. A six-link chain released at 0.4 radians
+  matched the unmodified solver exactly at five samples over two seconds.
+  A branch, a fixed joint and a breakable joint also left the first step
+  untouched.
+* Cutting at the top, middle or payload from rest left a maximum speed
+  error below 0.00022 m/s over the first 12 steps, measured against zero
+  above the cut and free fall below. When two loose links of 40 g and 120 g
+  have gravity scales 0 and 2, the common acceleration is 15 m/s² and the
+  internal reaction is 0.6 N. Both held with one iteration.
+* Cutting while switching gravity off removed the old tension. Removing
+  both the pivot and the payload joint left two weightless links at rest
+  while the payload fell at 10 m/s². Leaving the old penalty on a resting
+  cut had reduced lateral travel 90 steps after an impulse from
+  163.5 mm to 36.6 mm. Capping the inherited penalty restored agreement
+  with a fresh ten-link chain within 1 mm.
+* A cut can restore collision before the links separate. At step 1 of the
+  swing two points touched at an angle. At step 120 the links were clear.
+  In both cases, restoring a saved swing and cutting at joint 19 immediately
+  reduced the top reaction to the weight of the remaining 18 links within
+  the test band of 5 to 10 N. Another Metal trace cut after 642 swing steps.
+  The top reaction went from 410.24 to 7.30 N in one step. The fastest
+  remaining link reached 0.608 m/s in the next 94 steps. Retaining the
+  old tension gave 3.52 m/s in the same interval.
+* A world anchor held 64 links with one iteration. At 65 links, and with
+  the separate `inertial-hard` policy on a six-link chain, first-step
+  speeds and joint force magnitudes matched the default exactly.
+* One fixed body carried both a box and the hanging chain. Adding a
+  hinge after the first step rebuilt the joint pipeline while a particle
+  fell. The box and chain kept their separate 400 N and 407.6 N reactions.
+
+On Vulkan the 40 N·s impulse gave the tip 0.9984 m/s at the first step,
+1.383 m of sideways travel at 2 s and a position 0.491 m past centre at
+5 s. The largest speed error across all three cuts from rest was
+0.000227 m/s at the top cut. All 16 tests in the focused file passed
+on Vulkan, including both world-anchor policies and the shared support.
+
+The static balance estimate needs a single path to a stationary support.
+Its allowance for a contact at a cut is limited to one interface. Multiple
+simultaneous cuts with new contacts, swinging networks, negative gravity
+scales and arbitrary off-axis loads have no such guarantee. The option
+stays off by default.
+
+### Reproduce the link trace
+
+Run [chain-trace.ts](../tools/chain-trace.ts) with and without the
+[gravity option](API.md#weight-support-for-ball-joints-opt-in--2027-01-02-ste-4517).
+Append a new JSON path for per-step poses, forces, penalties and anchor
+gaps. A trace checks the mass and principal moments of each body against
+the f32 values of the original input, validates finite states and
+quaternions and rejects colour clashes or overflow. It maps copies every
+30 steps without feeding the measurements back into the solve.
+
+```sh
+node --experimental-transform-types --no-warnings tools/chain-trace.ts
+node --experimental-transform-types --no-warnings tools/chain-trace.ts --support
+```
+
+These are targeted trajectories. The separate replay and time budget of
+the original G7 qualification remain in the dated results above.

@@ -172,6 +172,9 @@ flowchart TD
   Commands -. "gravityWarmStart, 2027-01-01, STE-4516, collision-stage.ts refreshes the reference pose of a stopped box" .-> Collision
   Collision -. "four-point patches and sorted adjacency" .-> ColumnSupport
   ColumnSupport -. "normal forces, penalty floors and release flags" .-> Integrate
+  Commands -. "gravityWarmStart, 2027-01-02, STE-4517, solve-stage.ts" .-> ChainSupport["Ball joint loads in the same gravity pass"]
+  Solve -. "warmStartJoints computes anchor errors before gravityWarmStart" .-> ChainSupport
+  ChainSupport -. "initial joint forces, penalty floors and release flags" .-> Integrate
   Commands -. "opt-in WorldOptions.startAtRestHeldUp, 2026-12-29 STE-4395 (branch ste-4395-rest-rule): warmStartBodies reads contacts, adj and manifolds, and starts a slow body at rest only while its contacts hold half its weight ('loose', 2026-12-30: asked only of bodies held by contacts alone)" .-> Solve
   App -. "opt-in WorldOptions.units, 2026-12-30 STE-4434 (branch ste-4434-world-units): the scene's length, mass and time; every shader number and host default that has a unit is scaled to them as modules and parameters are made" .-> World
   SDF --> Solve
@@ -1615,7 +1618,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-ccd-children.ts` | Parallel angular child sweeps and per-parent contact selection, dispatched by `collision-stage.ts` (STE-4496, 2027-01-01, `42b0b8a9`). |
 | `src/avbd3d/gpu/wgsl-capsule-hull.ts` | Capsule against convex hull (STE-4440, 2026-12-30): `capsuleHull` for the contacts modules with native hulls and capsules (`CAPSULE_AND_HULL_WGSL`, in place of `CAPSULE_WGSL`) and for the geometry module's compound variant (`COMPOUND_CAPSULE_HULL_WGSL`); its keys are in `compound-keys.ts` (`CAPSULE_HULL_EDGE`, `CAPSULE_HULL_POINT`). No CPU reference (it has no hull narrowphase); validated against exact geometry by `tests-gpu/capsule-hull.gpu.test.ts` |
 | `src/avbd3d/gpu/units.ts`, `src/avbd3d/gpu/wgsl-units.ts` | World units (STE-4434, 2026-12-30). `units.ts` checks and completes `WorldOptions.units` and scales a module's text to them; `wgsl-units.ts` is the table of every shader constant and line that holds a number with a unit, applied last, as a module is made, and only with `units`. The collision, solve, CCD turn, restitution, mesh contact, strand and push modules go through it |
-| `src/avbd3d/gpu/wgsl-gravity-warm-start.ts` | Optional support pass for resting boxes and the matching free-fall prediction in `warmStartBodies` (STE-4516 / STE-4518, 2027-01-01, `1922d3ba`). Uses the current contact parity and the spent topology fill counters. `collision-stage.ts` also uses its `gravityRefsWGSL` variant to refresh stopped boxes before clipping (2027-01-01, STE-4516). |
+| `src/avbd3d/gpu/wgsl-gravity-warm-start.ts` | Optional support pass for resting boxes and the matching free-fall prediction in `warmStartBodies` (STE-4516 / STE-4518, 2027-01-01, `1922d3ba`). Uses the current contact parity and the spent topology fill counters. `collision-stage.ts` also uses its `gravityRefsWGSL` variant to refresh stopped boxes before clipping (2027-01-01, STE-4516). Also walks unbranched chains through sorted adjacency and the joint endpoint table before seeding joint forces (STE-4517, 2027-01-02). |
 | `src/avbd3d/gpu/wgsl-rest-support.ts` | Rest start for held-up bodies only (STE-4395, 2026-12-29): the opt-in rewrite of `warmStartBodies`' slow test with `startAtRestHeldUp` (a slow body starts at rest only while its contacts' last forces hold half its weight; `'loose'`, 2026-12-30, asks only bodies held by contacts alone), compiled into `warmStartBodies`' own module on a group with contacts, adjacency and manifolds; composes with the rigid-only and moving-support rewrites; no CPU reference (it has no `startAtRest`); validated by `tests/rest-support-variant.test.ts` and `tests-gpu/rest-support.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-static-friction.ts` | Static friction floor (STE-4407, 2026-12-31). `CollisionStage3D` applies the opt-in warm start in the built-in narrowphase, `copyContacts` and `emitStaged`, after the anchor rules and before friction combining and unit scaling. |
@@ -2626,6 +2629,50 @@ free ends it clears the inherited load and marks the boxes for an inertial predi
 The marks use the adjacency fill counters after sorting. Topology clears them each step.
 No new buffer, CPU transfer or change to the iteration count. With the option off
 there is no extra pass or binding.
+
+### Weight support for ball joints (opt-in) — 2027-01-02, STE-4517
+
+The same `gravityWarmStart` option also balances chains of up to 64 resting
+rigid bodies. Use hard, unbreakable `ball` joints with coincident anchors.
+Each joint must lie on the gravity line through the centre of the load
+it carries. The support can be a stationary fixed body or a world anchor
+with the default `'legacy'` policy. An `'inertial-hard'` world anchor keeps
+its own [preparation pass](WORLD_ANCHOR_POLICY.md) and excludes that path.
+The [shader](../src/avbd3d/gpu/wgsl-gravity-warm-start.ts) uses the actual
+mass times the body's gravity scale. Negative scales, moving supports,
+branches, soft joints, angular locks and joint limits skip this estimate.
+So does a load that would apply a torque about its anchor.
+
+[The integration group](../src/avbd3d/gpu/solve-stage.ts) now binds the
+existing joint records and endpoint table when the option is enabled.
+After `warmStartJoints` computes anchor errors, the existing gravity pass
+checks the path, sets each joint's initial force and raises the penalty
+floor along gravity using the mass carried divided by the squared step
+duration. The ordinary solver can change these forces on every iteration.
+The link masses, inertia tensors and material stiffness stay unchanged.
+
+When a resting chain comes free, the initial guess uses the mass-weighted
+mean acceleration of each free piece, separately on either side of a
+restored contact. The joint carries the difference
+between that and the acceleration of the bodies below it. Equal scales
+give zero tension. Each body's inertial target still uses its own gravity.
+The spent fill counter stores the nonnegative mean scale with its high bit
+set for this prediction. Loose box columns keep their separate release
+flag. The next topology pass clears both.
+
+A cut can restore contact between two links. A downward contact from the
+upper link cannot suspend the lower one. Only one such interface is
+allowed, and a fresh static estimate needs an unloaded, coincident patch
+normal to gravity. A moving chain can shed a previous load without
+receiving a static estimate. The solver scales its cached force to the
+remaining weight and caps the inherited penalty when the mass drops. The
+normal joint and contact iterations follow in either case.
+
+For readers of the raw [joint record](../src/avbd3d/gpu/layout.ts), a
+hard ball joint's `c0Lin.w` stores the negative of the last supported mass
+including gravity scales (zero for no history). Fixed joints keep their
+zero or one yield flag. The history survives a snapshot and a shader
+recompile. No buffer size changes. See the [load and motion checks](STABILITY.md#suspended-loads).
 
 ### Rest start only where held up (opt-in) — 2026-12-29, STE-4395
 

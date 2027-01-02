@@ -94,7 +94,8 @@ export const BODY_RECORD = record(BODY_FLOATS, {
   pos: f32(B_POS), rot: f32(B_ROT), initialPos: f32(B_INITIAL_POS), initialRot: f32(B_INITIAL_ROT), size: f32(B_SIZE),
   moment: f32(B_MOMENT), inertialPos: f32(B_INERTIAL_POS), inertialRot: f32(B_INERTIAL_ROT), vel: f32(B_VEL), angVel: f32(B_ANGVEL),
 });
-/** Joint and spring records (struct Joint). */
+/** Joint and spring records (struct Joint). For T_JOINT, see layout.ts
+ * J_YIELDED_THIS_STEP for the type-specific use of c0Lin.w. */
 export const JOINT_RECORD = record(JOINT_FLOATS, {
   penLin: f32(J_PEN_LIN), penAng: f32(J_PEN_ANG), lamLin: f32(J_LAM_LIN), lamAng: f32(J_LAM_ANG), c0Lin: f32(J_C0_LIN),
   c0Ang: f32(J_C0_ANG), rA: f32(J_RA), rB: f32(J_RB), rest: f32(J_REST), restStart: f32(J_REST_START),

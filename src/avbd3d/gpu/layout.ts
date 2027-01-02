@@ -143,9 +143,13 @@ export const J_BREAK_BEND = J_RB + 3;
 export const J_PULL = J_RA + 3;
 /**
  * Opt-in (STE-3753, 2026-12-04; GpuSolverOptions.joints.holdYield): whether a fixed joint has yielded in this step
- * (1) or not (0), the word c0Lin.w of a T_JOINT record. warmStartJoints writes it 0 every step (as it always has); only
+ * (1) or not (0), the word c0Lin.w of a fixed T_JOINT record. warmStartJoints writes it 0 every step on those joints. Only
  * the holdYield variant of the dual (./wgsl-joint-tuning.ts) writes 1 and reads it, so without the option it stays 0.
  * A raw reader of a fixed joint's c0Lin (buffer-descriptor.ts) sees 1 there after a step it yielded in.
+ *
+ * A hard ball joint with gravityWarmStart (STE-4517, 2027-01-02) uses the same word for the negative
+ * supported mass, including gravity scales, or zero for no history. Never a yield flag on a ball.
+ * This lets a moving chain unload after a cut. The record size and all field offsets stay the same.
  */
 export const J_YIELDED_THIS_STEP = J_C0_LIN + 3;
 

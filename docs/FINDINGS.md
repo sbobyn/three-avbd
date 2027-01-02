@@ -10,6 +10,30 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2027-01-02 — A hard chain can fall before it builds tension (STE-4517)
+
+In the 1,000× [G7 chain](STABILITY.md#suspended-loads), the last joint needs
+400 N but carries zero through step 5 on Metal. By step 34 it carries
+1,145 N and two anchor gaps have reached 46.51 mm. The joints are hard.
+By step 600 the largest gap is 4.84 mm. The poor first second accounts
+for the failure despite the low final speed.
+
+A stationary ball joint can carry the weight below it if that weight acts
+through its anchor. [Seeding that force](API.md#weight-support-for-ball-joints-opt-in--2027-01-02-ste-4517)
+and setting a penalty floor along gravity kept all four loads within
+the original limits. A sideways impulse still moved the 40 kg tip 1.38 m
+in two seconds. A chain released from a tilt matched the unmodified solver
+at every sampled pose.
+
+Cutting during a swing needs a separate check. In an early version, the
+top joint still carried 409 N one step after the 40 kg load came off.
+Resetting just the two neighbouring joints left most of the stored load
+in place. Reducing the previous force throughout the unloaded segment
+brought the top reaction to 7.30 N on that step for 0.72 kg of links.
+The [regressions](../tests-gpu/chain-load.gpu.test.ts) cut both through
+a fresh contact and across a gap. See [motion and release](STABILITY.md#motion-and-release)
+for the cases this covers.
+
 ## 2027-01-01 — A small slide can reverse the balance of a box (STE-4516)
 
 The 2 mm contact reuse tolerance spans both sides of a support edge. On
