@@ -139,20 +139,50 @@ same peak can win both windows.
 
 ## Results on January 1, 2027
 
-**36 of 47 scored rows passed on Metal.** Eleven failed. The other 27
-rows are negative controls. Every control crossed the wall as required.
-The [Metal data](measurements/stability-2027-01-01-metal.json) comes from
-the Apple M4 Max, macOS 26.6.2, Dawn 0.6.1, Node 25.2.1, clean source
-`2a9e08c91b90d744e987742ac9b16a0003a485a2`. Times in the JSON are UTC. The date here is
-Pacific time. The adapter identified itself as hardware (Metal 3).
+**The 1,000× stack collapsed on both GPUs with the 1 mm margin.** Reducing
+the margin helped the light stacks. It did not fix heavy-load support.
 
-All 73 trials reproduced their own batched endpoints exactly. The 74th row
-compares rates. Across 13,608 inspected steps there was no invalid state,
-overflow, hold, clash, lost device or cleanup error. All rows with contacts
-allocated 4,096 pairs, 8,192 points and 4,096 manifolds. Load trials used 32
-colours and passed floor coverage. A successful replay can reproduce a
-collapsed stack. These measurements are about the particular scenes and
-settings below.
+| Hardware and raw data | Passed | Failed | Incomplete | CCD-off controls crossed | CLI exit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [M4 Max, Metal 3](measurements/stability-2027-01-01-metal.json) | 36 | 11 | 0 | 27/27 | 4 |
+| [RTX 5080 Laptop, Vulkan](measurements/stability-2027-01-01-vulkan.json) | 35 | 9 | 3 | 27/27 | 1 |
+
+There are 47 scored rows, including the comparison across rates, plus 27
+negative controls. Both hardware adapters ran clean source
+`2a9e08c91b90d744e987742ac9b16a0003a485a2`, Dawn 0.6.1 and Node 25.2.1.
+Metal ran on macOS 26.6.2 and Vulkan on Windows 10.0.26300 with NVIDIA
+617.42. The reports use UTC. Dates here are Pacific time.
+
+All 73 completed Metal trials and 70 completed Vulkan trials reproduced
+their own batched endpoints exactly. Across 13,608 inspected steps on Metal
+and 13,307 on Vulkan, including partial trials, no invalid state, overflow,
+held step, clash, lost device or cleanup error was reported. Allocations
+were 4,096 pairs, 8,192 points and 4,096 manifolds. Load trials started
+with 32 colours. The completed loads passed floor coverage.
+
+### Vulkan coverage and differences
+
+All 71 rows with results on both GPUs agree on verdict and failed criteria.
+Exact values differ. In the 1,000× stack at B, the top moved 9.141 m
+vertically on Vulkan and 9.171 m on Metal. Maximum horizontal displacement
+was 21.345 m and 34.867 m, respectively. The peak pair on Vulkan was
+8/9 at step 40 (128.249 mm), on Metal 1/10 at step 126 (819.198 mm).
+At 1,000× the chain gap was 46.515 mm on Vulkan and 46.509 mm on Metal.
+Both passed all protected wall shots, individual rate checks and rate spreads.
+
+| Incomplete Vulkan trial | Replay steps inspected out of 600 | Verdict |
+| --- | ---: | --- |
+| 1,000× stack, A | 333 | timeout |
+| Q2 sphere pile, A | 597 | timeout |
+| Q2 sphere pile, B | 569 | timeout |
+
+Each hit the 300 s budget. Neither partial Q2 replay can certify the 120-step
+prefix because the full replay match is missing. The timeout does not identify
+the cause. [STE-4521](https://linear.app/sbobyn/issue/STE-4521/three-avbd-recover-the-three-incomplete-stability-trials-on-dawn)
+tracks the missing evidence. The original results are retained without a retry.
+
+**The detailed tables below are from Metal.** See the linked Vulkan data above
+for its individual values. No cross-device identity or performance is implied.
 
 ### Ten-cube stack
 

@@ -22,8 +22,11 @@ The earlier 50 mm joint guard alone would have passed it.
 The limiting contact in the close-packed pile was between a sphere and a
 500 mm thick wall. C3 permits 5 mm there. Changing the margin from 10 to 1 mm
 reduced overlap at that pair on step 600 from 10.031 to 0.970 mm, while the
-1,000× stack still fell. See the [measurements and follow-ups](STABILITY.md)
-for both the measured limits and the cases that passed. No solver changes.
+1,000× stack still fell. On the RTX 5080 Laptop the 1 mm stack at 1,000×
+also fell. All completed Vulkan rows agreed on verdict with Metal. The 10 mm
+stack at 1,000× and both sphere pile trials timed out on Vulkan. See the
+[measurements and follow-ups](STABILITY.md) for the limits and the cases
+that passed. No solver changes.
 
 ## 2027-01-01 — Measure a load while contact continues (STE-3333)
 
