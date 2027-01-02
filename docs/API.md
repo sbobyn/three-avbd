@@ -3609,10 +3609,12 @@ A hit on a sleeping body waits one step, until it is awake and counts with its m
 **CCD and restitution, 2027-01-02, STE-4519.** [The GPU impact pass](../src/avbd3d/gpu/restitution.ts)
 recovers the physical gap by multiplying a scaled normal offset by `1 − alpha`
 before removing the pair margin. Translational CCD scales open rows. Rotational
-CCD also scales contacts that start closed. For a central bounce the remaining
-flight is relative to the plane. The solver adds the plane's translation along
-the normal to get the final position. These corrections apply with or without
-a size cap. See
+CCD also scales contacts that start closed. When a sphere spins through the
+impact, the normal still passes through its centre. The impact pass uses the
+radius to recover separation and leaves the rotating material point to the
+friction solve. For a central bounce the remaining flight is relative to the
+plane. The solver adds the plane's translation along the normal to get the final
+position. These corrections apply with or without a size cap. See
 [the thin-wall checks](STABILITY.md#sphere-pile-contact-depth).
 
 The first positive coefficient adds one shader module with its own layout, eight storage buffers with `sleep` and seven without.

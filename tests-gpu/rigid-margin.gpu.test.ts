@@ -334,3 +334,53 @@ gpuTest('the CCD turn guard ignores sensors added after a solid step', async dev
   }
   assert.deepEqual(failures, []);
 });
+
+// A sphere rolling into a face has a moving material anchor. With no
+// friction its support point still lies on the normal through its centre.
+gpuTest('rotational CCD restitution is independent of the spin axis on a frictionless sphere', async device => {
+  for (const fraction of [undefined, rigidMarginFraction]) {
+    const world = await World.create({ device, maxBodies: 10, dt: 1 / 60, iterations: 10, gravity: [0, 0, 0],
+      ccd: { minSpeed: 2 }, ccdRotation: true, ccdDynamic: true, exactSpin: true, rigidMarginFraction: fraction });
+    try {
+      const radius = 0.05, speed = 50, e = 0.5, gap = 0.4;
+      const axes: Vec3[] = [[100, 0, 0], [0, 0, -100], [50, -100, 80]];
+      const shots = [];
+      for (const order of [-1, 1]) {
+        const floor = () => world.addBox({ fixed: true, size: [3, 0.02, 1], position: [2 * order, -0.01, 0],
+          restitution: e, friction: 0 });
+        if (order < 0) floor();
+        for (const [j, w] of axes.entries()) {
+          const b = world.addSphere({ radius, position: [2 * order + j - 1, radius + gap, 0],
+            velocity: [0, -speed, 0], angularVelocity: w, friction: 0, restitution: e })!;
+          shots.push({ b, w, order });
+        }
+        if (order > 0) floor();
+      }
+      // Same closing speed between two free spheres. Equal masses split
+      // the normal impulse and both spins must survive the collision.
+      const pair = [-1, 1].map((sign, i) => {
+        const w = axes[i];
+        const b = world.addSphere({ radius, position: [6, sign * (radius + gap / 2), 0],
+          velocity: [0, -sign * speed / 2, 0], angularVelocity: w, friction: 0, restitution: e })!;
+        return { b, w, sign };
+      });
+      world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      const expected = radius + e * (speed * world.dt - gap);
+      const results = shots.map(({ b, w, order }) => ({ order, w, height: b.position[1], v: b.velocity[1],
+        spinError: Math.hypot(...b.angularVelocity.map((x, i) => x - w[i])) }));
+      console.log('spin bounce', JSON.stringify({ fraction, results }));
+      for (const r of results) {
+        assert.ok(Math.abs(r.height - expected) < 1e-5, JSON.stringify(r));
+        assert.ok(Math.abs(r.v - e * speed) < 1e-4, JSON.stringify(r));
+        assert.ok(r.spinError < 1e-3, JSON.stringify(r));
+      }
+      for (const { b, w, sign } of pair) {
+        assert.ok(sign * b.position[1] > 0);
+        assert.ok(Math.abs(b.velocity[1] - sign * e * speed / 2) < 1e-4);
+        assert.ok(Math.hypot(...b.angularVelocity.map((x, i) => x - w[i])) < 1e-3);
+      }
+    } finally { world.destroy(); }
+  }
+});

@@ -46,14 +46,22 @@ fn loadedPatch(m: Manifold) -> Patch {
   for (var c = m.ids.z; c < end; c++) {
     let k = contacts[c];
     if (k.lam.x < 0.0) {
-      p.ra += k.rA;
-      p.rb += k.rB;
       // Translational CCD scales only open rows. A rotational impact
       // scales every row, including an overlap at the start of the step.
-      let turn = (k.key & ${ROTATION_IMPACT_MASK}u) == ${ROTATION_IMPACT_MASK}u;
+      let turn = params.fineGrid.w > 0.0 && (k.key & ${ROTATION_IMPACT_MASK}u) == ${ROTATION_IMPACT_MASK}u;
       let unscaled = k.c0x * (1.0 - params.alpha);
-      let swept = params.fineGrid.w > 0.0 && (turn || unscaled > margin);
-      p.gap += select(k.c0x, unscaled, swept) - margin;
+      let swept = turn || (params.fineGrid.w > 0.0 && unscaled > margin);
+      var gap = select(k.c0x, unscaled, swept) - margin;
+      // As in turnArm / turnRoll, a sphere's material anchor is for
+      // friction. Its normal impulse has zero torque and its support
+      // projects one radius onto the normal even as that anchor rolls.
+      if (turn && bodies[m.ids.x].angVel.w == SHAPE_SPHERE) {
+        gap += dot(-m.geo.xyz, qrotate(bodies[m.ids.x].initialRot, k.rA)) - k.c0y;
+      } else { p.ra += k.rA; }
+      if (turn && bodies[m.ids.y].angVel.w == SHAPE_SPHERE) {
+        gap += dot(m.geo.xyz, qrotate(bodies[m.ids.y].initialRot, k.rB)) - k.c0z;
+      } else { p.rb += k.rB; }
+      p.gap += gap;
       p.count += 1.0;
     }
   }
