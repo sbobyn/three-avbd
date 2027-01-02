@@ -440,7 +440,7 @@ struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step:
 @group(0) @binding(2) var<storage, read> counters: array<u32>;
 @group(0) @binding(3) var<storage, read> watch: array<u32>;
 @group(0) @binding(4) var<storage, read_write> table: array<atomic<u32>>;
-@group(0) @binding(5) var<storage, read_write> slots: array<u32>;   // beside each set slot: the pair's slots a, b
+@group(0) @binding(5) var<storage, read_write> slots: array<atomic<u32>>;   // beside each set slot: the pair's slots a, b
 @group(0) @binding(6) var<storage, read> sleep: array<u32>;
 @group(0) @binding(7) var<uniform> params: Params;
 
@@ -461,8 +461,9 @@ fn find(base: u32, a: u32, b: u32) -> u32 {
 }
 
 fn keep(base: u32, h: u32, a: u32, b: u32) {
-  slots[2u * (base + h)] = a;
-  slots[2u * (base + h) + 1u] = b;
+  // Several patches can note the same pair. All publish identical slot indices.
+  atomicStore(&slots[2u * (base + h)], a);
+  atomicStore(&slots[2u * (base + h) + 1u], b);
 }
 
 /** Per pair this step (as touching): its slots beside it. */
@@ -494,8 +495,8 @@ fn holdCarry(@builtin(global_invocation_id) id: vec3u) {
   let idA = k - 1u;
   let idB = atomicLoad(&table[slotOf(params.prev, id.x) + 1u]);
   if (has(params.now, idA, idB)) { return; }
-  let a = slots[2u * (params.prev + id.x)];
-  let b = slots[2u * (params.prev + id.x) + 1u];
+  let a = atomicLoad(&slots[2u * (params.prev + id.x)]);
+  let b = atomicLoad(&slots[2u * (params.prev + id.x) + 1u]);
   let n = arrayLength(&watch);
   if (a >= n || b >= n) { return; }
   if ((watch[a] & 0x7fffffffu) != idA || (watch[b] & 0x7fffffffu) != idB || ((watch[a] | watch[b]) & 0x80000000u) == 0u) { return; }

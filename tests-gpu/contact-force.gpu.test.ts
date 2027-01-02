@@ -345,7 +345,7 @@ gpuTest('contact restore: a vacant pool must have the same force threshold on it
 });
 
 for (const ccd of [false, true]) gpuTest(`contact patches: two normals use one begin, one force slot and one end (ccd ${ccd})`, async device => {
-  const world = await World.create({ device, maxBodies: 8, ccd: ccd || null, maxContactEvents: 2 });
+  const world = await World.create({ device, maxBodies: 8, ccd: ccd || null, sleep: ccd, maxContactEvents: 2 });
   try {
     world.addCompound({ fixed: true, reportContacts: true, contactForceThreshold: 0, parts: [
       { shape: 'sphere', position: [-0.3, 0, 0], radius: 0.2 },
