@@ -1139,7 +1139,7 @@ export interface GpuSolverOptions {
    * bodies with a joint or an element, and every body without gravity keep the default's rule.
    */
   startAtRestHeldUp?: boolean | 'loose';
-  /** Estimate the normal reactions of resting box columns from their weight (built-in shaders only). Default false. */
+  /** Seed support forces in resting box columns and aligned chains of hard ball joints (built-in shaders only). Default false. */
   gravityWarmStart?: boolean;
   /**
    * Opt-in, default false (STE-3657, 2026-12-11; ./wgsl-particle-guess.ts, docs/RODS_DESIGN.md §8.13): every particle

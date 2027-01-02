@@ -295,7 +295,7 @@ export interface SolveStageOptions {
    * `'loose'`: only bodies held by contacts alone are asked. Not with a custom solve module.
    */
   restSupport?: boolean | 'loose';
-  /** Preload the contact reactions of resting columns before warmStartBodies. */
+  /** Seed support forces in resting columns and chains before warmStartBodies. */
   gravityWarmStart?: boolean;
   /**
    * warmStartBodies from its inertial particle guess variant (./wgsl-particle-guess.ts; GpuSolverOptions.inertialParticleGuess),
@@ -464,6 +464,11 @@ export class SolveStage3D {
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: U } },
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: W } },
         { binding: BODY_AUX_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: { type: R } },
+        // The gravity pass also seeds the tension in suspended ball joints.
+        ...(this.gravityWarmStart ? [
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: W } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: R } },
+        ] : []),
         // Support queries read the adjacency and manifolds. Only the gravity
         // pre-pass also writes scratch in the spent adjacency fill counters.
         ...(this.movingSupport || this.restSupport || this.gravityWarmStart ? [
@@ -771,6 +776,10 @@ export class SolveStage3D {
           entries: [
             { binding: 0, resource: { buffer: s.paramsBuffer } },
             { binding: 1, resource: { buffer: s.bodyBuffer } },
+            ...(this.gravityWarmStart ? [
+              { binding: 2, resource: { buffer: s.jointBuffer } },
+              { binding: 3, resource: { buffer: s.infoBuffer } },
+            ] : []),
             { binding: 5, resource: { buffer: s.adjBuffer! } },
             { binding: 8, resource: { buffer: manifolds[i] } },
             ...(this.restSupport || this.gravityWarmStart ? [{ binding: 4, resource: { buffer: contacts[i] } }] : []),
