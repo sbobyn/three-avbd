@@ -522,6 +522,35 @@ including the other nineteen 40 g links. A negative force above indicates
 compression on the rebound. Sampling only after settling misses the peak
 as well as the sign change.
 
+### Joint reactions with gravity warm start
+
+The M4 Max ran the full suite on Metal at `f0f47090` and the additional
+world-anchor test at `cb683201`. The GeForce RTX 5080 Laptop ran the
+chain tests at `cb683201` on Vulkan 1.4.351 with driver 617.42. Both
+used the same solver code, Dawn `webgpu` 0.6.1 and Node 25.2.1 on
+2027-01-02.
+
+With support off, Vulkan reproduced both failures. The peak at 100×
+matched Metal. At 1,000×, joint 20 alone reached 46.515 mm on step 34.
+Tip travel peaked at 883.511 mm on step 33. Both lighter loads passed.
+
+With support on, all four loads on both devices met the original 10 mm
+gap, 200 mm travel and 50 mm/s speed limits. The largest gap was
+0.00153 mm at joint 1 from the first step. This matches the rounding
+error of the fixed support's 50.1 m centre in f32. Tip travel and
+final-window speed were zero at the precision of the GPU records.
+
+| End mass ratio | Upper joint at steps 1 and 600 (N) | Last joint target (N) |
+|---:|---:|---:|
+| 1× | 8.0000 | 0.4 |
+| 10× | 11.6000 | 4.0 |
+| 100× | 47.6000 | 40.0 |
+| 1,000× | 407.6002 | 400.0 |
+
+The tests check all twenty reactions against the weight below each
+joint on both steps, with a 0.1% tolerance, and verify masses and
+principal moments on every step.
+
 ### Motion and release
 
 The [public World tests](../tests-gpu/chain-load.gpu.test.ts) turn gravity
@@ -553,9 +582,18 @@ weight ratio stays at 1,000× unless stated otherwise. The following observation
   The top reaction went from 410.24 to 7.30 N in one step. The fastest
   remaining link reached 0.608 m/s in the next 94 steps. Retaining the
   old tension gave 3.52 m/s in the same interval.
+* A world anchor held 64 links with one iteration. At 65 links, and with
+  the separate `inertial-hard` policy on a six-link chain, first-step
+  speeds and joint force magnitudes matched the default exactly.
 * One fixed body carried both a box and the hanging chain. Adding a
   hinge after the first step rebuilt the joint pipeline while a particle
   fell. The box and chain kept their separate 400 N and 407.6 N reactions.
+
+On Vulkan the 40 N·s impulse gave the tip 0.9984 m/s at the first step,
+1.383 m of sideways travel at 2 s and a position 0.491 m past centre at
+5 s. The largest speed error across all three cuts from rest was
+0.000227 m/s at the top cut. All 16 tests in the focused file passed
+on Vulkan, including both world-anchor policies and the shared support.
 
 The static balance estimate needs a single path to a stationary support.
 Its allowance for a contact at a cut is limited to one interface. Multiple
