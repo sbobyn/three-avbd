@@ -16,6 +16,7 @@ import { sanitizeMessage } from '../src/comparison/interlocking-trial.ts';
 import { createAdapter } from '../src/comparison/adapters.ts';
 import { makeScene } from '../src/comparison/scenes.ts';
 import { gitProvenance } from '../scripts/git-provenance.ts';
+import { openDawn } from '../scripts/dawn.ts';
 import { assessGpuAdapter, buildSource, parseQualificationArgs, QualificationRefusal, runQualification, toJsonSafe, USAGE,
   type GpuSession, type QualificationHost, type QualificationReport } from './qualification-core.ts';
 
@@ -34,12 +35,12 @@ const LOST_WAIT_MS = 10_000;
 
 /** Acquire the one device this process owns. The `webgpu` module is imported here and nowhere else, so a Rapier-only run never loads it.
  * Instance, adapter and device stay reachable through cleanup (see tests-gpu/device.ts): a collected instance leaves pending native callbacks polling freed memory. */
-async function acquireOwnedGpu(keep: unknown[]): Promise<GpuSession> {
+export async function acquireOwnedGpu(keep: unknown[], backend?: 'metal' | 'vulkan'): Promise<GpuSession> {
   let create: (typeof import('webgpu'))['create'], globals: (typeof import('webgpu'))['globals'];
   try { ({ create, globals } = await import('webgpu')); } catch { throw new QualificationRefusal('gpu', 'The webgpu (Dawn) package could not be loaded: nothing ran'); }
   try {
     Object.assign(globalThis, globals);
-    const gpu = create([]); keep.push(gpu);
+    const gpu = backend ? openDawn(create, [`backend=${backend}`]) : create([]); keep.push(gpu);
     const adapter = await gpu.requestAdapter();
     if (!adapter) throw new QualificationRefusal('gpu', 'No WebGPU adapter available: nothing ran');
     keep.push(adapter);

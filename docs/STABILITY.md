@@ -88,3 +88,27 @@ arm L, cube side s and release angle a in radians, the reference in seconds is
 for the extended bob. The amplitude guard rejects a nearly motionless signal.
 The bounce limit follows [restitution drops](../tests-gpu/restitution-drops.gpu.test.ts).
 The other bounds are engineering targets for this suite, independent of the observed values.
+
+## Reproduce the measurements
+
+Run from a clean checkout with the lockfile dependencies and Node 25.2.1.
+Choose a new path outside the checkout or omit `--json` to write JSON to stdout.
+
+```sh
+node --experimental-transform-types --no-warnings tools/stability.ts --json /tmp/avbd-stability.json
+```
+
+[The runner](../tools/stability-run.ts) executes the frozen matrix in order. Dawn
+uses Metal on macOS and Vulkan on Windows, with the [S1 hardware check](../tools/qualification.ts).
+The [observer tests](../tests/stability.test.ts) run with the CPU suite. The full
+qualification is a separate command. Exit 0 means every required row passed, including
+the negative control's crossing requirement. Exit 4 means completed measurements
+outside the criteria. Exit 1 means incomplete execution, 2 rejects invalid arguments
+or an existing destination, and 3 refuses an unavailable or unsuitable adapter.
+
+The JSON records the exact thresholds, source and device. `rows[].metrics` uses
+metres, seconds and m/s, with errors relative to a reference expressed as fractions.
+`depth` in wall shots is excursion beyond the front plane. Once the projectile
+passes the wall it is no longer an overlap. `controlCrossed` exists only for CCD
+off. The protection verdict stays separate from that control's expected result.
+Every completed trial checked all of its counters and the final replay match.

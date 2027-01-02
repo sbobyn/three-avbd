@@ -11,7 +11,7 @@ function sample(step: number, floor: number, pair: number | null, speed: number,
   const quality: Quality = { nonFiniteBodies: 0, invalidRotations: 0, outsideFloorBodies: 0,
     maxFloorPenetration: floor, maxRelativeFloorPenetration: floor, maxBoxFloorPenetration: floor,
     maxSphereFloorPenetration: 0, worstBody: 1, maxSpeed: speed, translationalKineticEnergy: 0.5 * speed * speed };
-  const contacts = pair === null ? null : { maxDepth: pair, maxRelativeDepth: pair, worstPair: [1, 2], candidatePairs: 1 };
+  const contacts = pair === null ? null : { maxDepth: pair, maxRelativeDepth: pair, worstPair: [1, 2], worstRelativePair: [1, 2], candidatePairs: 1 };
   return { step, quality, contacts, restFraction: rest };
 }
 /** 600 measured steps: an impact phase of `impactSteps`, then a resting pile. */
