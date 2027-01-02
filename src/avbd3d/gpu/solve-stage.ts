@@ -36,6 +36,7 @@ import { type SolveStability, stabilityParticlesWGSL, stabilityWGSL } from './wg
 import { type checkDeepContacts, deepContactsWGSL } from './wgsl-deep-contacts.ts';
 import { clashParallelWGSL } from './wgsl-clash-parallel.ts';
 import { ccdInertOpenRowsWGSL } from './wgsl-ccd-inert.ts';
+import { rigidSolveWGSL } from './wgsl-rigid-margin.ts';
 import { rotationSolveWGSL } from './wgsl-ccd-rotation.ts';
 import { impactDualWGSL } from './wgsl-ccd-convex.ts';
 import { servoSolveWGSL } from './wgsl-hinge-servo.ts';
@@ -297,6 +298,7 @@ export interface SolveStageOptions {
   restSupport?: boolean | 'loose';
   /** Seed support forces in resting columns and chains before warmStartBodies. */
   gravityWarmStart?: boolean;
+  rigidMarginFraction?: number;
   /**
    * warmStartBodies from its inertial particle guess variant (./wgsl-particle-guess.ts; GpuSolverOptions.inertialParticleGuess),
    * in a module of its own, on the group it had (composed with the other warmStartBodies variants). Default false: the stage
@@ -321,6 +323,7 @@ export class SolveStage3D {
   /** SolveStageOptions.restSupport: warmStartBodies starts at rest only what its contacts hold up (its groups are made by `bind`). */
   readonly restSupport: boolean | 'loose';
   private readonly gravityWarmStart: boolean;
+  private readonly rigidMarginFraction: number | undefined;
   /** SolveStageOptions.inertialParticles: warmStartBodies starts every particle from the full prediction. */
   readonly inertialParticles: boolean;
   /** Before the iterations, in order. A pass added at the front needs no change to the encoding. */
@@ -444,6 +447,7 @@ export class SolveStage3D {
     if (this.restStartRigid && options.custom) throw new Error('SolveStage3D: a custom solve module has no rigid-only rest start');
     this.restSupport = options.restSupport ?? false;
     this.gravityWarmStart = options.gravityWarmStart ?? false;
+    this.rigidMarginFraction = options.rigidMarginFraction;
     if (this.gravityWarmStart && options.custom) throw new Error('SolveStage3D: gravityWarmStart requires the built-in solve module');
     if (this.restSupport && options.custom) throw new Error('SolveStage3D: a custom solve module has no held-up rest start');
     this.inertialParticles = options.inertialParticles ?? false;
@@ -573,7 +577,7 @@ export class SolveStage3D {
     const held = this.restSupport ? restSupportWGSL(rigid, this.restSupport === 'loose') : rigid;
     const guessed = this.inertialParticles ? inertialParticleGuessWGSL(held) : held;
     const moving = this.movingSupport ? movingSupportWGSL(guessed) : guessed;
-    return this.gravityWarmStart ? gravityWarmStartWGSL(moving) : moving;
+    return this.gravityWarmStart ? gravityWarmStartWGSL(moving, this.rigidMarginFraction) : moving;
   }
 
   /** The rod orientation sweeps from the built-in solve module's text `code` (./wgsl-rod.ts ROD_ORIENT_WGSL appended). */
@@ -617,7 +621,7 @@ export class SolveStage3D {
     const limited = this.strainLimit ? limitSolveWGSL(servoed) : servoed;
     const rigid = ccdInertOpenRowsWGSL(clashParallelWGSL(stickSlipLimitWGSL(stickByForceSolveWGSL(stepStartArmsWGSL(sharedFrictionPenaltyWGSL(frictionPenaltyResetWGSL(deepContactsWGSL(exactSpinWGSL(stabilityWGSL(positionPrecisionWGSL(gyroscopicMidpointWGSL(bodyFrameInertiaWGSL(tuneJointsWGSL(this.bending ? bendSolveWGSL(limited) : limited, this.joints), this.bodyFrameInertia), this.gyroscopicMidpoint), this.positionPrecision), this.stability), this.exactSpin), this.deepContacts), this.frictionPenaltyReset, this.frictionPenaltyCap), this.sharedFrictionPenalty), this.stepStartArms), this.stickByForce), this.stickSlipLimit), this.clashParallel), this.ccdInertOpenRows);
     const slid = this.slider ? sliderSolveWGSL(rigid) : rigid;
-    const code = this.ccdRotation ? rotationSolveWGSL(slid) : slid;
+    const code = rigidSolveWGSL(this.ccdRotation ? rotationSolveWGSL(slid) : slid, this.rigidMarginFraction);
     const module = d.createShaderModule({ code: unitsWGSL(code, this.units) });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const make = (entryPoint: string, m = module) => d.createComputePipeline({ label: entryPoint, layout, compute: { module: m, entryPoint } });
@@ -737,7 +741,7 @@ export class SolveStage3D {
    * together. Split iterations derive both their variants from the new text. */
   useImpactPatches(): void {
     if (this.dual === this.impactDual || this.dualCode === null) return;
-    const code = impactDualWGSL(this.dualCode);
+    const code = rigidSolveWGSL(impactDualWGSL(this.dualCode), this.rigidMarginFraction);
     const d = this.device;
     const module = d.createShaderModule({ code: unitsWGSL(code + (this.directDual ? DIRECT_DUAL_WGSL : ''), this.units) });
     const layout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });

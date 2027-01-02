@@ -5,6 +5,7 @@
 // must have exactly the incoming and one outgoing edge. Two paths can meet
 // at a fixed base but can never write the same row. Validate the entire path
 // before touching any point, even when a branch is several levels below.
+import { rigidMarginHelper } from './wgsl-rigid-margin.ts';
 import { SHAPE_BOX, SHAPE_PARTICLE } from './layout.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 
@@ -49,7 +50,7 @@ export function gravityJointHistoryWGSL(code: string) {
 /** A loose column starts at its inertial prediction as soon as the support is gone.
  * Only the integration module sees writable adjacency. The topology fill counters
  * are dead after sorting, cleared before the next step and never used by primal. */
-export function gravityWarmStartWGSL(code: string) {
+export function gravityWarmStartWGSL(code: string, fraction?: number) {
   const edit = (from: string, to: string) => {
     const parts = code.split(from);
     if (parts.length !== 2) throw new Error(`gravityWarmStartWGSL: expected one ${from}`);
@@ -66,7 +67,9 @@ export function gravityWarmStartWGSL(code: string) {
     if (mark != RELEASED) { g = params.gravity * bitcast<f32>(mark & ~FALLING); }
   }
   let atRest = !released && `);
-  return code + RESTING_BOX + GRAVITY_WARM_START;
+  if (fraction === undefined) return code + RESTING_BOX + GRAVITY_WARM_START;
+  const support = GRAVITY_WARM_START.replaceAll(' - params.contactMargin', ' - rigidMargin(mf.ids.x, mf.ids.y, params.contactMargin)');
+  return code + RESTING_BOX + support + (code.includes('fn rigidMargin(') ? '' : rigidMarginHelper(fraction));
 }
 
 const GRAVITY_WARM_START = /* wgsl */ `

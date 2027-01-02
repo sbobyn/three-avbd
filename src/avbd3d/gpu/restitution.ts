@@ -1,6 +1,7 @@
 // STE-3329. The reference's end-of-step impact solve, on an independent layout.
 // Every round first chooses one approaching pair per dynamic body, then only
 // mutual choices write. A fixed floor may be shared by any number of pairs.
+import { rigidMarginHelper } from './wgsl-rigid-margin.ts';
 import { IMPACT_ROUNDS, IMPACT_SPEED, type RestitutionCombine } from '../ref/restitution.ts';
 import { BODY_LIFECYCLE_WGSL, PRELUDE_3D } from './layout.ts';
 import { S_SLEEPING, sleepArrays } from './sleeping.ts';
@@ -11,9 +12,9 @@ import { unitsWGSL, type WorldUnits } from './units.ts';
  * `bodyFrame`: the moments are about each body's own axes (GpuSolverOptions.bodyFrameInertia), not the world's.
  * `sleepCapacity`: the bodies the solver's sleep state holds (GpuSolverOptions.sleep); 0 without sleep.
  */
-export function restitutionWGSL(rule: RestitutionCombine, bodyFrame = false, sleepCapacity = 0): string {
+export function restitutionWGSL(rule: RestitutionCombine, bodyFrame = false, sleepCapacity = 0, fraction?: number): string {
   const combine = { average: '0.5 * (a + b)', min: 'min(a, b)', max: 'max(a, b)', multiply: 'a * b' }[rule];
-  return /* wgsl */ `${PRELUDE_3D}
+  return /* wgsl */ `${PRELUDE_3D}${fraction === undefined ? '' : rigidMarginHelper(fraction)}
 // asleep: it stands as if fixed in this step and wakes in the next if an awake body touches it (sleeping.ts)
 struct Motion { v: vec3f, choice: u32, w: vec3f, asleep: u32 }
 @group(0) @binding(0) var<uniform> params: Params;
@@ -39,13 +40,18 @@ fn incomingMotion(@builtin(global_invocation_id) gid: vec3u) {
 struct Patch { ra: vec3f, rb: vec3f, gap: f32, count: f32 }
 fn loadedPatch(m: Manifold) -> Patch {
   var p: Patch;
+  let margin = ${fraction === undefined ? 'params.contactMargin' : 'rigidMargin(m.ids.x, m.ids.y, params.contactMargin)'};
   let end = min(m.ids.z + pairCount(m), params.contactCapacity);
   for (var c = m.ids.z; c < end; c++) {
     let k = contacts[c];
     if (k.lam.x < 0.0) {
       p.ra += k.rA;
       p.rb += k.rB;
-      p.gap += k.c0x - params.contactMargin;
+      // An open CCD row stores (gap + margin) / (1 - alpha) so the
+      // primal sees the entire approach. Time of impact needs metres.
+      let unscaled = k.c0x * (1.0 - params.alpha);
+      let swept = params.fineGrid.w > 0.0 && unscaled > margin;
+      p.gap += select(k.c0x, unscaled, swept) - margin;
       p.count += 1.0;
     }
   }
@@ -207,10 +213,10 @@ export class RestitutionStage {
   private readonly sleep: GPUBuffer | null;
 
   /** `sleep`: the sleep state (SleepStage3D.sleepBuffer) of a solver made with it. */
-  constructor(device: GPUDevice, capacity: number, rule: RestitutionCombine, bodyFrame = false, sleep: GPUBuffer | null = null, units: WorldUnits | null = null) {
+  constructor(device: GPUDevice, capacity: number, rule: RestitutionCombine, bodyFrame = false, sleep: GPUBuffer | null = null, units: WorldUnits | null = null, fraction?: number) {
     this.device = device;
     this.sleep = sleep;
-    const module = device.createShaderModule({ code: unitsWGSL(restitutionWGSL(rule, bodyFrame, sleep ? capacity : 0), units) });
+    const module = device.createShaderModule({ code: unitsWGSL(restitutionWGSL(rule, bodyFrame, sleep ? capacity : 0, fraction), units) });
     this.layout = device.createBindGroupLayout({ entries: Array.from({ length: sleep ? 9 : 8 }, (_, binding) => ({
       binding, visibility: GPUShaderStage.COMPUTE,
       buffer: { type: binding === 0 ? 'uniform' : [1, 2, 7].includes(binding) ? 'storage' : 'read-only-storage' },

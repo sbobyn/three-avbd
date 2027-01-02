@@ -1,0 +1,243 @@
+// STE-4519. Public World, metres and centimetres. A pair cap must leave both
+// early discovery and late, load-bearing contact intact.
+import assert from 'node:assert/strict';
+import { World, type ContactEvent, type Vec3 } from '../src/lib/index.ts';
+import { FLIGHT_STEPS, G, LIMITS, PHASES, SHAPES, SPEEDS, WallTrace } from '../tools/stability-core.ts';
+import { WALL_STORAGE, WORLD } from '../tools/stability-run.ts';
+import { gpuTest } from './device.ts';
+
+const rigidMarginFraction = 0.005;
+
+gpuTest('rigid margins scale with either body and leave larger pairs and particle caps alone', async device => {
+  for (const length of [1, 100]) {
+    const world = await World.create({ device, units: { length }, maxBodies: 16, maxParticles: 4, dt: 1 / 60,
+      iterations: 10, rigidMarginFraction, particleMarginFraction: 0.05, particlePairMarginFraction: 0.025 });
+    try {
+      assert.equal(world.contactMargin, 0.01 * length);
+      // Alternate which shape is added first. Start at rest just inside the face.
+      const sphere = (x: number, r: number) => world.addSphere({ radius: r * length,
+        position: [x * length, (r - 0.00001) * length, 0] })!;
+      const base = (x: number, h: number) => world.addBox({ fixed: true,
+        size: [3 * length, h * length, 3 * length], position: [x * length, -0.5 * h * length, 0] })!;
+      base(-8, 0.02);
+      const plate = sphere(-8, 0.5);
+      const small = sphere(-4, 0.01);
+      base(-4, 0.5);
+      base(0, 3);
+      const large = sphere(0, 1.25);
+      base(4, 1);
+      const cap = world.addCapsule({ radius: 0.05 * length, halfLength: 0.25 * length,
+        position: [4 * length, 0.29999 * length, 0] })!;
+      base(8, 1);
+      const points = world.addParticles({ radius: 0.02 * length,
+        positions: [8 * length, 0.01999 * length, 0] })!;
+      const cases = [[plate, 0.5, 0.02], [small, 0.01, 0.02], [large, 1.25, 2.5], [cap, 0.3, 0.1]] as const;
+      const peak = cases.map(() => 0);
+      let speed = 0;
+      for (let step = 1; step <= 600; step++) {
+        world.step();
+        if (step > 10 && step % 10) continue;
+        await world.read();
+        if (world.error) throw world.error;
+        for (const [i, [b, h, width]] of cases.entries()) {
+          peak[i] = Math.max(peak[i], (h - b.position[1] / length) / width);
+          if (step >= 550) speed = Math.max(speed, Math.hypot(...b.velocity) / length);
+        }
+      }
+      const depths = cases.map(([b, h]) => h - b.position[1] / length);
+      console.log('supports', JSON.stringify({ length, peak, depths, speed, particle: 0.02 - points.positions[1] / length }));
+      assert.ok(speed < 0.05);
+      for (const [i, [, , width]] of cases.entries()) {
+        const target = Math.min(0.01, width * rigidMarginFraction);
+        assert.ok(peak[i] <= 0.01, `case ${i} reached ${peak[i]} of its width`);
+        assert.ok(Math.abs(depths[i] - target) < target * 0.1, `case ${i}: ${depths[i]} vs ${target}`);
+      }
+      assert.ok(Math.abs(0.02 - points.positions[1] / length - 0.001) < 5e-5);
+      const stats = await world.readContactStorage();
+      assert.equal(stats.heldSteps, 0);
+      assert.equal(stats.overflowSteps, 0);
+    } finally { world.destroy(); }
+  }
+});
+
+gpuTest('rigid margins keep thin-wall sweeps and defer begin until closure', async device => {
+  // First shot starts 5 mm from the wall, inside the original 10 mm margin
+  // but far outside the pair cap. The others start well outside either one.
+  for (const fraction of [undefined, rigidMarginFraction]) {
+    const world = await World.create({ device, maxBodies: 12, dt: 1 / 60, iterations: 10, gravity: [0, 0, 0],
+      ccd: { minSpeed: 2 }, ccdInertOpenRows: true, ccdDynamic: true, ccdRotation: true,
+      rigidMarginFraction: fraction });
+    try {
+      // Native sensors have a separate solve variant. Compounds use a separate World below.
+      world.addBox({ fixed: true, sensor: true, size: [1, 1, 1], position: [0, 8, 0] });
+      const events: ContactEvent[] = [];
+      world.onContact(e => events.push(e));
+      const cases = [[0.05, 0.02, 5, 0.005], [0.01, 0.02, 50, 0.4], [0.05, 0.01, 200, 2]] as const;
+      const shots = cases.map(([radius, width, speed, gap], i) => {
+        world.addBox({ fixed: true, size: [width, 1, 1], position: [-width / 2, i * 2, 0] });
+        return world.addSphere({ radius, position: [gap + radius, i * 2, 0], velocity: [-speed, 0, 0], reportContacts: true })!;
+      });
+      const miss = world.addSphere({ radius: 0.05, position: [0.45, 0.6, 0], velocity: [-50, 0, 0], reportContacts: true })!;
+      const depths = cases.map(() => -Infinity);
+      const impact = cases.map(() => 0);
+      const rebound = cases.map(() => 0);
+      for (let s = 1; s <= 8; s++) {
+        world.step();
+        await world.read();
+        if (world.error) throw world.error;
+        for (const [i, b] of shots.entries()) {
+          const [r, width, speed, gap] = cases[i];
+          const target = fraction === undefined ? 0.01 : fraction * Math.min(2 * r, width);
+          depths[i] = Math.max(depths[i], r - b.position[0]);
+          rebound[i] = Math.max(rebound[i], b.velocity[0]);
+          assert.ok(b.position[0] > -width / 2, `shot ${i} crossed at step ${s}: ${b.position[0]}`);
+          if (s === 1) {
+            // Velocity is the displacement over the whole step, including the
+            // approach. At the end of this step the sphere should be at the wall.
+            impact[i] = r - b.position[0];
+            assert.ok(Math.abs(impact[i] - target) < 0.0001, `shot ${i} depth ${impact[i]} vs ${target}`);
+            assert.ok(Math.abs(b.velocity[0] + (gap + target) * 60) < 0.01);
+          } else assert.ok(Math.abs(b.velocity[0]) < 0.1 * speed, `shot ${i} did not stop: ${b.velocity[0]}`);
+        }
+        if (s === 1) assert.equal(events.length, 0, 'a speculative row was reported as touching');
+      }
+      const begins = shots.map(b => events.filter(e => e.type === 'begin' && (e.a === b || e.b === b)));
+      console.log('sweeps', JSON.stringify({ fraction, impact, depths, rebound, missSpeed: miss.velocity[0], begins: begins.map(a => a.map(e => [e.step, e.impulse])) }));
+      assert.equal(events.some(e => e.a === miss || e.b === miss), false);
+      assert.ok(Math.abs(miss.velocity[0] + 50) < 1e-4 && Math.abs(miss.position[0] - (0.45 - 8 * 50 / 60)) < 1e-5);
+      assert.ok(rebound.every(v => v <= 0.5));
+      for (const [i, hits] of begins.entries()) {
+        assert.equal(hits.length, 1);
+        assert.equal(hits[0].step, 2);
+        assert.ok(hits[0].impulse > 0, `lost approach impulse for shot ${i}`);
+        assert.ok(depths[i] < (fraction === undefined ? 0.012 : 0.001));
+      }
+    } finally { world.destroy(); }
+  }
+});
+
+gpuTest('rigid margins keep a gravity-balanced stack at zero gap, release it and guard restore', async device => {
+  async function make(fraction?: number) {
+    const world = await World.create({ device, maxBodies: 4, gravity: [0, -10, 0], iterations: 10, dt: 1 / 60,
+      rigidMarginFraction: fraction, gravityWarmStart: true });
+    const ground = world.addBox({ fixed: true, size: [2, 0.02, 2], position: [0, -0.01, 0] })!;
+    const box = world.addBox({ size: [1, 1, 1], position: [0, 0.5, 0] })!;
+    world.addBox({ size: [1, 1, 1], density: 1000, position: [0, 1.5, 0] });
+    return { world, box, ground };
+  }
+  const { world, box, ground } = await make(rigidMarginFraction);
+  try {
+    for (let i = 0; i < 60; i++) world.step();
+    const saved = await world.save();
+    await world.read();
+    assert.ok(Math.abs(box.position[1] - 0.5) < 1e-6);
+    await world.restore(saved);
+    for (const other of [undefined, 0.01]) {
+      const b = await make(other);
+      try { await assert.rejects(b.world.restore(saved), /fingerprint/); }
+      finally { b.world.destroy(); }
+    }
+    ground.remove();
+    world.step();
+    await world.read();
+    assert.ok(box.velocity[1] < -0.15, 'support stayed latched after removal');
+  } finally { world.destroy(); }
+});
+
+// A speculative normal stores (gap + margin) / (1 - alpha). Restitution
+// needs the physical distance to impact, including for an ordinary margin.
+gpuTest('restitution at a swept wall uses only the actual remaining flight time', async device => {
+  const failures: string[] = [];
+  for (const fraction of [undefined, rigidMarginFraction]) {
+    const world = await World.create({ device, maxBodies: 8, dt: 1 / 60, iterations: 10, gravity: [0, 0, 0],
+      ccd: { minSpeed: 2 }, rigidMarginFraction: fraction });
+    try {
+      const e = 0.5, radius = 0.05, speed = 50;
+      world.addBox({ fixed: true, size: [4, 0.02, 2], position: [0, -0.01, 0], restitution: e });
+      const gaps = [0.4, 0.005, 0];
+      const shots = gaps.map((gap, i) => world.addSphere({ radius, position: [i - 1, gap + radius, 0],
+        velocity: [0, -speed, 0], restitution: e })!);
+      world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      const rows = shots.map((b, i) => ({ gap: gaps[i], height: b.position[1], v: b.velocity[1],
+        expected: radius + e * (speed * world.dt - gaps[i]) }));
+      console.log('bounce', JSON.stringify({ fraction, rows }));
+      for (const hit of rows) if (Math.abs(hit.height - hit.expected) > 1e-5 || Math.abs(hit.v - e * speed) > 1e-4) {
+        failures.push(JSON.stringify({ fraction, ...hit }));
+      }
+    } finally { world.destroy(); }
+  }
+  assert.deepEqual(failures, []);
+});
+
+// Exercise every G7 speed and arrival phase against the same 20 mm wall.
+// The G7 control's absolute 8 mm minimum would itself exceed this target.
+// Keep its two-sided 2 mm tolerance around the requested contact location.
+gpuTest('rigid margins preserve early discovery across the 27 thin-wall shots', async device => {
+  const target = 0.02 * rigidMarginFraction;
+  let deepest = 0, shortfall = 0, outward = 0, stopped = 0;
+  for (const shape of SHAPES) for (const speed of SPEEDS) for (const phase of PHASES) {
+    const world = await World.create({ ...WORLD, device, gravity: [0, -G, 0], dt: 1 / 60, storage: WALL_STORAGE,
+      ccd: { minSpeed: 2 }, restitutionCombine: 'max', rigidMarginFraction });
+    try {
+      world.addBox({ size: [40, 1, 40], position: [0, -0.5, 0], fixed: true });
+      world.addBox({ size: [0.02, 4, 4], position: [0, 2, 0], fixed: true });
+      const shot: { position: Vec3; velocity: Vec3 } = { position: [2 + phase * speed / 60, 2, 0], velocity: [-speed, 0, 0] };
+      const b = shape === 'sphere' ? world.addSphere({ ...shot, radius: 0.05 })
+        : shape === 'box' ? world.addBox({ ...shot, size: [0.1, 0.1, 0.1] })
+        : world.addCapsule({ ...shot, radius: 0.05, halfLength: 0.1 });
+      assert.ok(b);
+      const trace = new WallTrace();
+      for (let i = 0; i < FLIGHT_STEPS; i++) {
+        world.step();
+        await world.read();
+        if (world.error) throw world.error;
+        trace.add(b, shape, speed);
+      }
+      const what = `${shape} at ${speed} m/s, phase ${phase}: ${JSON.stringify(trace)}`;
+      assert.ok(!trace.crossed && trace.impactGap !== null, what);
+      assert.ok(-trace.minGap <= target + LIMITS.shortfall && trace.impactGap + target <= LIMITS.shortfall, what);
+      assert.ok(trace.outward <= LIMITS.outward, what);
+      deepest = Math.max(deepest, -trace.minGap);
+      shortfall = Math.max(shortfall, trace.impactGap + target);
+      outward = Math.max(outward, trace.outward);
+      stopped++;
+    } finally { world.destroy(); }
+  }
+  console.log('phase sweeps', JSON.stringify({ target, stopped, deepest, shortfall, outward }));
+});
+
+gpuTest('a hull uses its local size while a compound keeps its own margin in the same CCD World', async device => {
+  const world = await World.create({ device, maxBodies: 12, maxParticles: 2, dt: 1 / 60, iterations: 10,
+    gravity: [0, 0, 0], rigidMarginFraction, particleMarginFraction: 0.01, ccd: true,
+    ccdRotation: true, ccdDynamic: true, ccdInertOpenRows: true });
+  try {
+    // Trigger the native hull and staged compound variants after the initial step.
+    world.addBox({ fixed: true, position: [0, -0.01, 0], size: [2, 0.02, 2] });
+    world.step();
+    const points = Array.from({ length: 8 }, (_, i) =>
+      [i & 1 ? 0.5 : -0.5, i & 2 ? 0.01 : -0.01, i & 4 ? 0.25 : -0.25]).flat();
+    world.addHull({ fixed: true, points, position: [-2, -0.01, 0] });
+    world.addCompound({ fixed: true, position: [2, -0.01, 0], parts: [
+      { shape: 'box', size: [0.5, 0.02, 1], position: [-0.4, 0, 0] },
+      { shape: 'box', size: [0.5, 0.02, 1], position: [0.4, 0, 0] },
+    ] });
+    const hits: ContactEvent[] = [];
+    world.onContact(e => hits.push(e));
+    const shots = [-2, 0, 1.6].map(x => world.addSphere({ radius: 0.05, position: [x, 0.055, 0],
+      velocity: [0, -5, 0], reportContacts: true })!);
+    world.step();
+    await world.read();
+    if (world.error) throw world.error;
+    assert.equal(hits.length, 0);
+    const depths = shots.map(b => 0.05 - b.position[1]);
+    console.log('mixed depths', depths);
+    for (const [i, target] of [0.0001, 0.0001, 0.01].entries()) assert.ok(Math.abs(depths[i] - target) < 1e-5);
+    world.step();
+    await world.read();
+    if (world.error) throw world.error;
+    assert.equal(hits.length, 3);
+    assert.ok(hits.every(e => e.type === 'begin' && e.step === 3));
+  } finally { world.destroy(); }
+});

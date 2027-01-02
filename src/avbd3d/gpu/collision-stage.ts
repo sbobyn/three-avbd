@@ -28,6 +28,7 @@ import { staticFrictionFloorWGSL } from './wgsl-static-friction.ts';
 import { stickByForceContactsWGSL, stickByForceEmitStagedWGSL } from './wgsl-stick-by-force.ts';
 import { solidHeightfieldsWGSL } from './wgsl-solid-heightfields.ts';
 import { heightfieldColumnsWGSL } from './wgsl-heightfield-columns.ts';
+import { rigidContactsWGSL } from './wgsl-rigid-margin.ts';
 import { particleMarginWGSL } from './wgsl-particle-margin.ts';
 import { particleCcdBroadphaseWGSL, particleCcdContactsWGSL, type ParticleCcdScope } from './wgsl-particle-ccd.ts';
 import type { GpuCollisionBackend3D } from './solver.ts';
@@ -95,6 +96,7 @@ export interface CollisionStageOptions {
   solidHeightfields?: boolean | 'columns';
   /** Every contacts module and emitStaged cap a particle pair's margin at this fraction of its radius (GpuSolverOptions.particleMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
   particleMarginFraction?: number;
+  rigidMarginFraction?: number;
   /** Every contacts module and emitStaged cap a particle–particle pair's margin at this fraction of the smaller radius (GpuSolverOptions.particlePairMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
   particlePairMarginFraction?: number;
   /**
@@ -198,6 +200,7 @@ export class CollisionStage3D {
   private readonly solidHeightfields: boolean | 'columns';
   /** CollisionStageOptions.particleMarginFraction. */
   private readonly particleMargin: number | undefined;
+  private readonly rigidMargin: number | undefined;
   /** CollisionStageOptions.particlePairMarginFraction. */
   private readonly particlePairMargin: number | undefined;
   /** CollisionStageOptions.particleCcd (false: off). */
@@ -269,6 +272,7 @@ export class CollisionStage3D {
     this.units = options.units ?? null;
     if (this.frictionCombine !== 'geometric' && this.customContacts) throw new Error('CollisionStage3D: frictionCombine needs the built-in contacts module');
     this.solidHeightfields = options.solidHeightfields ?? false;
+    this.rigidMargin = options.rigidMarginFraction;
     this.particleMargin = options.particleMarginFraction;
     if (this.particleMargin !== undefined && !this.particles) throw new Error('CollisionStage3D: particleMarginFraction needs a particle region');
     this.particlePairMargin = options.particlePairMarginFraction;
@@ -325,12 +329,13 @@ export class CollisionStage3D {
     const pads = this.ccdShaders ? ccdDynamicContactsWGSL(ccdContactsWGSL(base), this.ccdDynamic) : base;
     const convex = this.ccdShaders ? convexContactsWGSL(pads, this.ccdDynamic, this.ccdRotation) : pads;
     const ccd = this.ccdShaders && this.ccdRotation ? rotationContactsWGSL(convex, this.ccdDynamic) : convex;
-    const code = particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd, this.particleCcdScope) : ccd, hulls && this.hullVertices), this.particleMargin, 2, this.particlePairMargin);
+    const code = particleMarginWGSL(hullVertexContactsWGSL(this.particleCcd ? particleCcdContactsWGSL(ccd, this.particleCcdScope) : ccd, hulls && this.hullVertices), this.particleMargin, this.ccdShaders && this.ccdRotation ? 3 : 2, this.particlePairMargin);
     // Last: its anchors are lines the other rewrites leave as they are
     return this.contactFriction(code);
   }
 
   private contactFriction(code: string): string {
+    code = rigidContactsWGSL(code, this.rigidMargin);
     const anchors = stickByForceContactsWGSL(releaseSlidingAnchorsWGSL(code, this.releaseSliding), this.stickByForce);
     return this.staticFrictionFloor ? staticFrictionFloorWGSL(anchors, false) : anchors;
   }
@@ -396,7 +401,7 @@ export class CollisionStage3D {
     const ccd = this.ccdShaders ? ccdEmitStagedWGSL(code) : code;
     const convex = this.ccdShaders && compounds ? convexEmitWGSL(ccd) : ccd;
     const emit = this.ccdShaders && compounds && this.ccdRotation ? rotationEmitWGSL(convex) : convex;
-    const margin = particleMarginWGSL(emit, this.particleMargin, 1, this.particlePairMargin);
+    const margin = particleMarginWGSL(emit, this.particleMargin, this.ccdShaders && compounds && this.ccdRotation ? 2 : 1, this.particlePairMargin);
     // Last: its anchors are lines the other rewrites leave as they are
     const anchors = stickByForceEmitStagedWGSL(releaseSlidingAnchorsEmitStagedWGSL(margin, this.releaseSliding), this.stickByForce);
     return this.staticFrictionFloor ? staticFrictionFloorWGSL(anchors, true) : anchors;

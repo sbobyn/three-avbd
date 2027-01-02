@@ -52,6 +52,7 @@
 // extends rigid CCD to two moving bodies. None of these sweeps solves time of impact under full rotation.
 
 import { BODY_LIFECYCLE_WGSL, C_STAGED, PRELUDE_3D, SHAPE_BOX, SHAPE_CAPSULE, SHAPE_GEOMETRY, SHAPE_PARTICLE } from './layout.ts';
+import { rigidMarginHelper } from './wgsl-rigid-margin.ts';
 import { GEOMETRY_KIND } from './geometry-buffer.ts';
 import { GEOMETRY_SLOTS } from './wgsl-geometry.ts';
 
@@ -878,8 +879,8 @@ export function ccdEmitStagedWGSL(code: string): string {
  * a hull child's vertices, a sphere or capsule child's two end centres moved r against the normal. The compound's
  * record is in the geometry buffer, which is the hull buffer, so the binding is the same sixth storage buffer.
  */
-export const makeCcdTurnWGSL = (hulls: boolean, compounds = false): string => /* wgsl */ `
-${PRELUDE_3D}
+export const makeCcdTurnWGSL = (hulls: boolean, compounds = false, fraction?: number): string => /* wgsl */ `
+${PRELUDE_3D}${fraction === undefined ? '' : rigidMarginHelper(fraction)}
 ${BODY_LIFECYCLE_WGSL}
 const SHAPE_BOX = ${SHAPE_BOX}.0;
 const SHAPE_PARTICLE = ${SHAPE_PARTICLE}.0;${compounds ? `
@@ -965,8 +966,7 @@ fn ccdTurnCheck(@builtin(global_invocation_id) gid: vec3u) {
   let dq = qmul(b.rot, qconj(b.initialRot));
   let turn = 2.0 * acos(min(abs(dq.w), 1.0));
   if (turn * b.moment.w <= params.fineGrid.w * params.dt) { return; }
-  let margin = params.contactMargin;
-  let corners = ${compounds ? 'select(ccdCornerCount(i), 0u, compound != CCD_NO_COMPOUND)' : 'ccdCornerCount(i)'};
+${fraction === undefined ? '  let margin = params.contactMargin;\n' : ''}  let corners = ${compounds ? 'select(ccdCornerCount(i), 0u, compound != CCD_NO_COMPOUND)' : 'ccdCornerCount(i)'};
   let manifoldCount = min(counters[C_MANIFOLDS], params.manifoldCapacity);
   var pos = b.pos.xyz;
   var vel = b.vel.xyz;
@@ -979,7 +979,7 @@ fn ccdTurnCheck(@builtin(global_invocation_id) gid: vec3u) {
     let isA = mf.ids.x == i;
     let j = select(mf.ids.x, mf.ids.y, isA);
     if (count == 0u || bodies[j].size.w > 0.0 || bodies[j].angVel.w == SHAPE_PARTICLE) { continue; }
-    // The plane: the pair's normal out of the fixed body, through its outermost contact point
+${fraction === undefined ? '' : '    let margin = rigidMargin(i, j, params.contactMargin);\n'}    // The plane: the pair's normal out of the fixed body, through its outermost contact point
     let n = select(-mf.geo.xyz, mf.geo.xyz, isA);
     var plane = -3.0e38;
     for (var c = mf.ids.z; c < mf.ids.z + count; c++) {

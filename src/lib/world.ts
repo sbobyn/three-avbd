@@ -24,6 +24,7 @@ import { decodeHinge, decodeJoint, decodeSlider, decodeSwingTwist, type HingeSta
 import { checkJointTuning } from '../avbd3d/gpu/wgsl-joint-tuning.ts';
 import { checkStability } from '../avbd3d/gpu/wgsl-stability.ts';
 import { checkDeepContacts, type DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
+import { checkRigidMarginFraction } from '../avbd3d/gpu/wgsl-rigid-margin.ts';
 import { checkParticleMarginFraction, checkParticlePairMarginFraction } from '../avbd3d/gpu/wgsl-particle-margin.ts';
 import { chainRest } from '../avbd3d/ref/rod.ts';
 import { checkBreakBend, checkHingeLimits, checkHingeMotor, checkHingeServo, checkTorqueThresholds, checkRayleighDamping, checkSliderDrive, checkSliderLimits, checkStrainLimit, checkSwingLimit, GpuSolver3D, worldPipelines, gpuParams3D, unitParams3D, unitRotation, type GpuCounters3D, type GpuSleep3D, type GpuStepOptions, type HingeServo, type HingeSpec, type SliderDrive } from '../avbd3d/gpu/solver.ts';
@@ -96,6 +97,14 @@ export interface WorldOptions {
    * Speculative particle contacts and SDF contacts have separate distance settings.
    */
   contactMargin?: number;
+  /**
+   * Optional cap on resting overlap between boxes, spheres, capsules and convex hulls.
+   * Use the smaller of contactMargin and this fraction of the smallest local bounding
+   * box dimension of either body. For example, 0.005 permits 2.5 mm at a 0.5 m wall.
+   * A positive normal f32 at most 1. Does not change detection distances or guarantee a
+   * maximum penetration during impact. Requires built-in collision. Omit to keep the original margin.
+   */
+  rigidMarginFraction?: number;
   /** Contact events: pairs touching at once with a body that reports contacts (default 8192). */
   maxContactPairs?: number;
   /** Begin, end and force events kept together between readbacks; more are dropped (default 4096). */
@@ -2271,6 +2280,7 @@ export class World {
       ...(options.startAtRest === 'rigid' ? { startAtRestRigidOnly: true } : {}),
       ...(options.startAtRestHeldUp ? { startAtRestHeldUp: options.startAtRestHeldUp } : {}),
       ...(options.gravityWarmStart ? { gravityWarmStart: true } : {}),
+      rigidMarginFraction: options.rigidMarginFraction,
       ...(options.particleGuess === 'inertial' ? { inertialParticleGuess: true } : {}),
       ...(options.rotatingCompaction ? { rotatingCompaction: true } : {}),
       ...(options.gyroscopicMidpoint ? { gyroscopicMidpoint: true } : {}),
@@ -2311,7 +2321,7 @@ export class World {
         this.raycaster = new Raycaster(device);
         this.mover = new BodyMover(device, this.solver.bodyBuffer, this.maxBodies);
         this.resetter = new BodyReset(device, this.solver.bodyBuffer, this.maxBodies);
-        this.contactWatch = new ContactWatch(device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
+        this.contactWatch = new ContactWatch(device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding, this.solver.rigidMarginFraction);
         this.contactWatch.prewarm(this.solver.contactStorages(), fixed.contactForces);
       }
     } catch (error) {
@@ -2412,6 +2422,7 @@ export class World {
     if (options.dt !== undefined) checkDt(options.dt, 'World.create: dt');
     if (options.iterations !== undefined) checkIterations(options.iterations, 'World.create: iterations');
     if (options.contactMargin !== undefined) checkContactMargin(options.contactMargin);
+    checkRigidMarginFraction(options.rigidMarginFraction, 'World.create');
     checkJointTuning(options.joints, 'World.create');
     if (options.gravity !== undefined) checkGravity(options.gravity, 'World.create: gravity');
     const units = checkUnits(options.units, Math.hypot(...(options.gravity ?? [0, -9.81, 0])), 'World.create');
@@ -2644,7 +2655,7 @@ export class World {
   set iterations(n: number) {
     this.solver.params.iterations = checkIterations(n);
   }
-  /** The resolved resting overlap before any per-particle caps (WorldOptions.contactMargin). */
+  /** The resolved resting overlap before any per-pair caps (WorldOptions.contactMargin). */
   get contactMargin(): number {
     return this.solver.params.contactMargin;
   }
@@ -2691,6 +2702,7 @@ export class World {
    */
   async enableSdfCollisions(bindings: readonly SdfBodyBinding[] = [], params: Partial<CollisionParams> = {}, broadphase: SdfBroadphaseOptions = {}): Promise<void> {
     if(this.destroyed || this.sdfState!=='off') throw new Error('SDF collisions already enabled/preparing, or World destroyed');
+    if (this.solver.rigidMarginFraction !== undefined) throw new Error('rigidMarginFraction needs built-in collision');
     if (this.slots.some(b => b?.alive && b.restitution)) throw new Error('Restitution needs built-in collision');
     if (this.slots.some(b => b?.alive && b.solverHull?.rollingCylinder)) throw new Error('Rolling cylinders need built-in collision');
     if (this.solver.sleeping) throw new Error('SDF collisions are refused in a World made with sleep (WorldOptions.sleep): sleeping relies on the built-in broadphase and narrowphase');
@@ -5378,7 +5390,7 @@ export class World {
         // The saved watch's size (it grows as pairs overflow it)
         if (!this.contactWatch || this.contactWatch.pairs !== c.pairs) {
           this.contactWatch?.destroy();
-          this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, c.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
+          this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, c.pairs, this.contactOptions.events, this.solver.sleepStateBinding, this.solver.rigidMarginFraction);
           // Adaptive watches build the full target list on first opt-in, just as at creation.
           if (this.fixed) this.contactWatch.prewarm(this.solver.contactStorages(), this.fixed.contactForces);
         }
@@ -5536,6 +5548,7 @@ export class World {
     f.add(`world ${this.maxBodies} ${this.maxParticles} ${this.maxTargets} ${JSON.stringify(plan)} ${this.solver.positionPrecision} ${this.solver.sleeping} ${this.solver.bodyCount} ${this.solver.jointCount}`);
     // Include non-default contact settings without changing existing default fingerprints.
     if (this.solver.gravityWarmStart) f.add('gravityWarmStart');
+    if (this.solver.rigidMarginFraction !== undefined) f.add(`rigidMarginFraction ${this.solver.rigidMarginFraction}`);
     if (this.solver.restitutionCombine !== 'average') f.add(`restitutionCombine ${this.solver.restitutionCombine}`);
     if (this.solver.frictionCombine !== 'geometric') f.add(`frictionCombine ${this.solver.frictionCombine}`);
     if (this.units) f.add(`units ${this.units.length} ${this.units.mass} ${this.units.time}`);
@@ -5767,7 +5780,7 @@ export class World {
     if (this.contactWatch && (touches || loads)) {
       // With CCD on, a speculative contact touches once a step finds its gap closed (WC-13 slice 3)
       const p = this.solver.params;
-      const open = p.ccdMinSpeed > 0 ? p.contactMargin / (1 - p.alpha) : undefined;
+      const open = p.ccdMinSpeed > 0 ? (this.solver.rigidMarginFraction === undefined ? p.contactMargin / (1 - p.alpha) : p) : undefined;
       // Use raw solved rows for loads. The SDF bridge can combine many patches into one touch.
       const rows = this.solver.contactStorage;
       this.contactWatch.run(touches ? this.sdfBridge?.contactEventStorage() ?? rows : null, this.solver.manifoldCapacity, this.steps, this.dt, open,
@@ -5835,7 +5848,7 @@ export class World {
     const old = this.contactWatch!;
     const pairs = this.contactGrowTo;
     this.contactGrowTo = 0;
-    const next = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, pairs, this.contactOptions.events, this.solver.sleepStateBinding);
+    const next = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, pairs, this.contactOptions.events, this.solver.sleepStateBinding, this.solver.rigidMarginFraction);
     this.writeContactTargets(next);
     this.retiredWatch = old;
     this.contactWatch = next;
@@ -5978,7 +5991,7 @@ export class World {
         else if (b) this.forceReporting.delete(b);
       }
       const creating = !this.contactWatch && (this.reporting.size > 0 || this.forceReporting.size > 0);
-      if (creating) this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
+      if (creating) this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding, this.solver.rigidMarginFraction);
       if (this.contactWatch) this.writeContactTargets(this.contactWatch, creating ? undefined : list);
       this.rewatches.clear();
     }

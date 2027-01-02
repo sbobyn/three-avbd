@@ -132,6 +132,10 @@ flowchart TD
   Solver --> Collision[Built-in broadphase and narrowphase]
   World --> Margin["contactMargin · target overlap in scene length units"]
   Margin --> Collision
+  Margin -. "rigidMarginFraction, optional, STE-4519, 2027-01-02" .-> PairMargin["Min of global margin and fraction × narrower local extent"]
+  PairMargin --> Collision
+  PairMargin --> Solve
+  PairMargin --> Events
   Mesh[Input triangle mesh or analytic shape] --> Bake[CPU SDF bake / optional worker]
   Bake --> Fields[Fields, seeds, mass and inertia]
   Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
@@ -1618,6 +1622,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-ccd-children.ts` | Parallel angular child sweeps and per-parent contact selection, dispatched by `collision-stage.ts` (STE-4496, 2027-01-01, `42b0b8a9`). |
 | `src/avbd3d/gpu/wgsl-capsule-hull.ts` | Capsule against convex hull (STE-4440, 2026-12-30): `capsuleHull` for the contacts modules with native hulls and capsules (`CAPSULE_AND_HULL_WGSL`, in place of `CAPSULE_WGSL`) and for the geometry module's compound variant (`COMPOUND_CAPSULE_HULL_WGSL`); its keys are in `compound-keys.ts` (`CAPSULE_HULL_EDGE`, `CAPSULE_HULL_POINT`). No CPU reference (it has no hull narrowphase); validated against exact geometry by `tests-gpu/capsule-hull.gpu.test.ts` |
 | `src/avbd3d/gpu/units.ts`, `src/avbd3d/gpu/wgsl-units.ts` | World units (STE-4434, 2026-12-30). `units.ts` checks and completes `WorldOptions.units` and scales a module's text to them; `wgsl-units.ts` is the table of every shader constant and line that holds a number with a unit, applied last, as a module is made, and only with `units`. The collision, solve, CCD turn, restitution, mesh contact, strand and push modules go through it |
+| `src/avbd3d/gpu/wgsl-rigid-margin.ts` | Optional contact margin by shape size (STE-4519, 2027-01-02). Shared by the native contact writers, gravity support, CCD, restitution and contact events. |
 | `src/avbd3d/gpu/wgsl-gravity-warm-start.ts` | Optional support pass for resting boxes and the matching free-fall prediction in `warmStartBodies` (STE-4516 / STE-4518, 2027-01-01, `1922d3ba`). Uses the current contact parity and the spent topology fill counters. `collision-stage.ts` also uses its `gravityRefsWGSL` variant to refresh stopped boxes before clipping (2027-01-01, STE-4516). Also walks unbranched chains through sorted adjacency and the joint endpoint table before seeding joint forces (STE-4517, 2027-01-02). |
 | `src/avbd3d/gpu/wgsl-rest-support.ts` | Rest start for held-up bodies only (STE-4395, 2026-12-29): the opt-in rewrite of `warmStartBodies`' slow test with `startAtRestHeldUp` (a slow body starts at rest only while its contacts' last forces hold half its weight; `'loose'`, 2026-12-30, asks only bodies held by contacts alone), compiled into `warmStartBodies`' own module on a group with contacts, adjacency and manifolds; composes with the rigid-only and moving-support rewrites; no CPU reference (it has no `startAtRest`); validated by `tests/rest-support-variant.test.ts` and `tests-gpu/rest-support.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
@@ -2092,7 +2097,8 @@ Activation/reset (new in 0.4.0) and its GPU/lifetime semantics are described in
   `World.create({ device, maxBodies, contactMargin: 0.001 })` asks built-in contacts to rest
   1 mm deep in a metre scene. The default is 0.01 times `units.length` (0.01 m without units).
   An explicit value must be nonnegative and finite as f32. It is already in scene length units.
-  Read the resolved value with `world.contactMargin`. It is the solver's existing
+  Read the value before [rigid pair caps](#rigid-contact-margins) or particle caps with
+  `world.contactMargin`. It is the solver's existing
   `params.contactMargin` uniform, saved and restored with the other solver settings.
   `World.load` takes it as an option. The scene spec does not store solver settings.
   SDF contacts have their own penetration setting. The [marble block](../examples/marble-collapse-scene.ts)
@@ -2581,6 +2587,38 @@ scaled to it. A scene and its model at any size then move alike.
 - **Absent, nothing changes**: every module is compiled byte for byte as before.
 - **A new number with a unit** in a shader needs an entry in `wgsl-units.ts`. `tests-gpu/units.gpu.test.ts` runs seven
   scenes at 1/16, 1 and 16 times the size and compares every position bit for bit, so a missing one shows.
+
+### Rigid contact margins
+
+**2027-01-02, STE-4519.** For a scene with several size scales, set
+`rigidMarginFraction` when creating a [World](../src/lib/world.ts) or
+[GpuSolver3D](../src/avbd3d/gpu/solver.ts). Omit it for the original behaviour.
+
+```ts
+const world = await World.create({ device, maxBodies: 128, rigidMarginFraction: 0.005 });
+```
+
+The target overlap is the smaller of `contactMargin` and the fraction times the
+smallest local bounding box dimension across both bodies. With the 10 mm default
+in a metre scene, a 1 m sphere against a 0.5 m wall gets a 2.5 mm target. Two
+1 m spheres get 5 mm. An explicit 1 mm margin still gives both pairs 1 mm.
+The target allows for settling. Impacts and solver residuals can exceed it.
+See the [sphere pile measurements](STABILITY.md#sphere-pile-contact-depth).
+
+- Use a dimensionless value in (0, 1] representable as a normal f32. Body sizes
+  and the margin are in the same scene units. `World.load` takes this option.
+  Restoring a snapshot requires the same compiled fraction.
+- Both shapes must be boxes, spheres, capsules or convex hulls. Hulls use the
+  local bounds as a proxy for thickness. A thin feature can be smaller.
+  Meshes, heightfields and compounds retain the global margin. Particles keep
+  their own options. Requires built-in shaders and collision.
+- [The shader helper](../src/avbd3d/gpu/wgsl-rigid-margin.ts) uses the sizes in
+  the body buffer for new and reused contacts. Broadphase bounds and CCD searches
+  stay the same. Gravity support, restitution, CCD response and
+  [contact events](../src/lib/contacts.ts) use the same offset. For a speculative
+  contact the event threshold is the pair margin divided by `1 − alpha`, so
+  detecting an approaching pair alone cannot begin a touch. There is no extra
+  dispatch or storage binding.
 
 ### Weight support for box columns (opt-in) — 2027-01-01, STE-4516 and STE-4518
 

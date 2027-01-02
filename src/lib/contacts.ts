@@ -24,6 +24,7 @@ import {
   B_INITIAL_POS, B_INITIAL_ROT, B_POS, B_ROT, B_SIZE, BODY_FLOATS, C_MANIFOLDS, C_STEP_HELD,
   LIFECYCLE_FLAGS_WGSL, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPHERE_FEATURE, STICK_BIT,
 } from '../avbd3d/gpu/layout.ts';
+import { rigidMarginHelper } from '../avbd3d/gpu/wgsl-rigid-margin.ts';
 import { S_SLEEPING } from '../avbd3d/gpu/sleeping.ts';
 import { C_OVERFLOW } from '../core/gpu-layout.ts';
 
@@ -316,19 +317,23 @@ fn pendingCarry(@builtin(global_invocation_id) id: vec3u) {
  * WGSL with CCD's rule (WC-13 slice 3): params' last word is `open`, and a pair touches once a contact is closed. Since
  * STE-3732 its speculative pushes go to the pending set, and its begin takes them (PENDING_WGSL).
  */
-function openWGSL(code: string): string {
+function openWGSL(code: string, fraction?: number): string {
+  // A capped world uploads the two operands. Dividing the global margin
+  // before taking the pair minimum would include still-open contacts.
+  const extra = fraction === undefined ? '' : ', alpha: f32';
+  const limit = fraction === undefined ? 'params.open' : 'rigidMargin(a, b, params.open) / (1.0 - params.alpha)';
   const rewrite = (from: string, to: string) => {
     if (code.split(from).length !== 2) throw new Error('contact events: the touching pass changed; update openWGSL in ./contacts.ts');
     code = code.replace(from, to);
   };
   rewrite('struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, pad: u32 }',
     '// open: a contact with c0x above it is a speculative one, found with its surfaces apart (CCD, WC-13 slice 3)\n' +
-    'struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, open: f32 }');
+    `struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, open: f32${extra} }`);
   rewrite('  insert(params.now, idA, idB);\n  if (has(params.prev, idA, idB)) { return; }',
     '  // Speculative contacts touch once a step finds their gap closed\n' +
     '  var closed = false;\n' +
     '  for (var i = 0u; i < count; i++) {\n' +
-    '    if (contacts[mf.ids.z + i].c0x <= params.open) { closed = true; }\n' +
+    `    if (contacts[mf.ids.z + i].c0x <= ${limit}) { closed = true; }\n` +
     '  }\n' +
     '  if (!closed) {\n' +
     '    // Its push toward the pair\'s begin (STE-3732)\n' +
@@ -343,7 +348,7 @@ function openWGSL(code: string): string {
     '  // With the pair\'s speculative pushes since its last closed step (STE-3732)\n' +
     `  emit(${BEGIN}u, idA, idB, point / f32(count), abs(force) * params.dt + pendingSum(params.prev, idA, idB), mf.geo.xyz);`);
   rewrite('@group(0) @binding(7) var<uniform> params: Params;\n', '@group(0) @binding(7) var<uniform> params: Params;\n' + PENDING_WGSL);
-  return code;
+  return fraction === undefined ? code : code + rigidMarginHelper(fraction, true);
 }
 export const OPEN_WGSL = openWGSL(WGSL);
 
@@ -575,6 +580,7 @@ export class ContactWatch {
   private readonly table: GPUBuffer;
   private readonly events: GPUBuffer;
   private readonly params: GPUBuffer;
+  private readonly openCode: string;
   /** Slots per set (a power of two). */
   private readonly setSlots: number;
   /** The pairs it was sized for (each set holds at least twice as many). */
@@ -592,7 +598,8 @@ export class ContactWatch {
   private readonly held: { sleep: ContactSleep; pipelines: Record<'holdNote' | 'holdCarry', GPUComputePipeline>; layout: GPUBindGroupLayout; slots: GPUBuffer } | null = null;
 
   /** `sleep`: a sleeping World's sleep states, for pairs held across sleep (none: exactly as before). */
-  constructor(device: GPUDevice, bodies: GPUBuffer, maxBodies: number, pairs: number, capacity: number, sleep: ContactSleep | null = null) {
+  constructor(device: GPUDevice, bodies: GPUBuffer, maxBodies: number, pairs: number, capacity: number, sleep: ContactSleep | null = null, fraction?: number) {
+    this.openCode = fraction === undefined ? OPEN_WGSL : openWGSL(WGSL, fraction);
     this.device = device;
     this.bodies = bodies;
     this.capacity = capacity;
@@ -608,7 +615,7 @@ export class ContactWatch {
     this.watch = device.createBuffer({ label: 'contact watch', size: Math.max(16, maxBodies * 4), usage: storage });
     this.table = device.createBuffer({ label: 'contact sets', size: (HEAD_WORDS + 4 * this.setSlots) * 4, usage: storage });
     this.events = device.createBuffer({ label: 'contact events', size: capacity * EVENT_VEC4S * 16, usage: storage });
-    this.params = device.createBuffer({ label: 'contact params', size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.params = device.createBuffer({ label: 'contact params', size: fraction === undefined ? 32 : 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.groups = new BindGroupCache(device, sleep ? 4 : 2);
     if (sleep) {
       const module = device.createShaderModule({ label: 'contact events held', code: heldWGSL(sleep) });
@@ -685,7 +692,7 @@ export class ContactWatch {
     let passes = this.patches.get(bindings);
     if (!passes) {
       const d = this.device;
-      const module = d.createShaderModule({ label: 'contact event patches', code: patchWGSL(bindings === this.layout ? WGSL : OPEN_WGSL) });
+      const module = d.createShaderModule({ label: 'contact event patches', code: patchWGSL(bindings === this.layout ? WGSL : this.openCode) });
       const layout = d.createPipelineLayout({ bindGroupLayouts: [bindings] });
       const make = (entryPoint: string) => d.createComputePipeline({ label: `contact patches ${entryPoint}`, layout, compute: { module, entryPoint } });
       passes = { touching: make('touching'), publish: make('publishPatches') };
@@ -698,7 +705,7 @@ export class ContactWatch {
   private ccdPasses(): NonNullable<ContactWatch['ccd']> {
     if (this.ccd) return this.ccd;
     const d = this.device;
-    const module = d.createShaderModule({ label: 'contact events (ccd)', code: OPEN_WGSL });
+    const module = d.createShaderModule({ label: 'contact events (ccd)', code: this.openCode });
     const types: GPUBufferBindingType[] = ['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'uniform', 'storage'];
     const layout = d.createBindGroupLayout({ label: 'contact events (ccd)', entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
     const pipelineLayout = d.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -755,18 +762,24 @@ export class ContactWatch {
   /**
    * After a step: its pairs against the last step's. `open` (CCD on, WC-13 slice 3): the contact margin over
    * (1 − α); a contact whose c0x is above it is speculative (found with its surfaces apart) and does not touch.
+   * When capped, supply the live margin and alpha so the shader can apply this test per pair.
    * Without it every contact touches, as before.
    */
-  run(storage: ContactStorage | null, pairs: number, step: number, dt: number, open?: number, forceStorage?: ContactStorage, multiPatch = false): void {
+  run(storage: ContactStorage | null, pairs: number, step: number, dt: number, open?: number | { contactMargin: number; alpha: number }, forceStorage?: ContactStorage, multiPatch = false): void {
     const d = this.device;
     const group = storage && this.group(storage);
     const held = storage && this.held ? this.heldGroup(storage) : null;
     const ccd = storage && open !== undefined ? { group: this.ccdGroup(storage), ...this.ccdPasses() } : null;
     if (storage) this.flip = 1 - this.flip;
     const [old, now] = this.flip ? [0, this.setSlots] : [this.setSlots, 0];
-    const params = new Uint32Array([old, now, this.setSlots - 1, this.capacity, pairs, step, 0, 0]);
-    new Float32Array(params.buffer)[6] = dt;
-    if (open !== undefined) new Float32Array(params.buffer)[7] = open;
+    const params = new Uint32Array(typeof open === 'object' ? 9 : 8);
+    params.set([old, now, this.setSlots - 1, this.capacity, pairs, step]);
+    const values = new Float32Array(params.buffer);
+    values[6] = dt;
+    if (typeof open === 'object') {
+      values[7] = open.contactMargin;
+      values[8] = open.alpha;
+    } else if (open !== undefined) values[7] = open;
     d.queue.writeBuffer(this.params, 0, params);
     const encoder = d.createCommandEncoder({ label: 'contact events' });
     if (group) this.encodeTouches(encoder, group, held, ccd, pairs, now, multiPatch);
