@@ -18,12 +18,26 @@ observation cannot pass. A run that cannot execute must be distinguished from a
 measured miss. The checks make no claim about hidden state or exact cross-device
 agreement.
 
+### Protocol clarification before any measurement, 2027-01-01
+
+The [original plan](https://github.com/sbobyn/three-avbd/blob/d9802bbfd2020bb7d7c7afffddaf3813eed5bd8c/docs/STABILITY.md)
+specified fixed storage for every World. That combination cannot run the bounce
+test. [World.addSphere](../src/lib/world.ts) refuses nonzero restitution with fixed
+storage, as does [GpuSolver3D](../src/avbd3d/gpu/solver.ts). The fixed-storage
+bounce case is unsupported and has no measurements. Use adaptive storage **only
+for the three step-size trials**, initially requesting the same pair, point and
+manifold counts as the wall trials. Record resolved contact capacities. Any
+overflow or held step still invalidates the trial. No thresholds, steps, scene
+inputs or solver code change. Both Q2 windows must meet their stated criteria.
+
 ### Loads and contact depth
 
 Use the [S1](QUALIFICATION_MATRIX.md) AVBD comparison adapter and its existing
-manifests. Use gravity −10 along z, no jitter or lead-in, no sleeping or CCD, fixed
-capacities of 32 pairs, 32 contact points and eight manifolds per body, 32 colours,
-batches of ten and 600 steps at 60 Hz. A has 10 mm contact margin, B has 1 mm.
+manifests. Use gravity −10 along z, no jitter or lead-in, no sleeping or CCD, no
+adaptation, batches of ten and 600 steps at 60 Hz. The adapter requests at least
+32 pairs, 32 contact points and eight manifolds per body, and 32 colours.
+Record the actual capacities after the solver applies its allocation floors.
+A has 10 mm contact margin, B has 1 mm.
 Use the same poses in both. These are direct solver trials.
 
 | Scene | Variation | Required throughout the ten seconds unless specified |
@@ -53,8 +67,10 @@ the nominal margin alone does not establish causation.
 
 ### Public World
 
-Use y up, gravity −9.81, eight body slots, fixed storage (4,096 pairs, 8,192 points,
-4,096 manifolds, 256 joints, 4,096 hull vectors), 10 mm margin and sleep off.
+Use y up, gravity −9.81, eight body slots, 10 mm margin and sleep off.
+The wall uses fixed storage (4,096 pairs, 8,192 points, 4,096 manifolds,
+256 joints, 4,096 hull vectors). The rate tests use adaptive storage with
+512 pairs, 1,024 contact points and 512 manifolds per slot as minima.
 
 **Thin wall.** Use the head-on shots from [the CCD tests](../tests-gpu/ccd.gpu.test.ts).
 Fire a sphere of radius 50 mm, a 100 mm cube and a vertical capsule of radius 50 mm
