@@ -151,6 +151,7 @@ flowchart TD
   Snapshot -. restore into a World rebuilt the same way .-> Buffers
   Snapshot -. "2026-12-04 slice 2: format 2 (contact stores to their in-use ranges), particle region, target records and host poses" .-> Deformable
   Sleep -. "sleep state, 2026-12-03 S4: contact events hold pairs across sleep (holdNote, holdCarry)" .-> Events[ContactWatch event pass]
+  Solve -. "STE-3333 · 2027-01-01 · contacts.ts · one closed patch per geometry pair" .-> Events
   Commands -. "STE-3333 · 2027-01-01 · world.ts · contactForceThreshold and lifetime IDs" .-> Load[contacts.ts · group solved rigid manifolds by pair]
   Solve -. "raw normal forces for this step" .-> Load
   Load --> QueueEvents[Bounded GPU event queue]
@@ -4395,6 +4396,11 @@ plate.contactForceThreshold = null
   include that same impulse in the impact total. Use one stream for the total. SDF contacts
   use the original solver rows before touch points are combined. Particles can transmit
   weight through a rigid body but never appear as event endpoints.
+- For a mesh, heightfield or compound, several patches can touch at once. The touch
+  pass selects a single closed patch for the begin and keeps one entry for the eventual
+  end. It compares the point, impulse and normal words in the order used for delivery.
+  This adds one dispatch when geometry and touch reporting are both active and reuses
+  the touch set. It leaves room in the queue for a separate load summed over all patches.
 
 The table assumes touch reporting enabled, no begin filter and room in the event queue
 unless the row says otherwise. All callbacks run on readback in the order given above.
@@ -7574,6 +7580,11 @@ const again = await buildMyWorld(device);         // the same options, bodies, j
 await again.restore(World.decodeSnapshot(bytes)); // continues where `world` was at the save
 ```
 
+**Read ordering** (STE-3333, 2027-01-01). A save or restore waits for in-flight reads.
+A `world.read()` requested during either operation waits for it to finish. The save
+captures unread events before that read drains them. After a successful restore the
+read observes the restored step, queue and body identities.
+
 **Why restore into a rebuilt World, not `World.load(device, snapshot)`:** what a World is built from is
 partly not data (Three.js geometry, skeleton bindings, listeners, handles the app holds), and the
 scene description that would make it data is L1 (scene spec, STE-3346). So a snapshot holds the
@@ -7773,8 +7784,11 @@ contact watch's buffers already had `COPY_SRC`). The format stays version 2 (hea
   `droppedContactEvents`, a planned growth, and whether contacts were live. Removed bodies whose end
   events may still come are kept by lifetime ID. A rebuilt World removed the same bodies, so it holds
   them too. Restore keeps those (refusing if one is missing) with their saved removal steps. Lifetime
-  IDs are carried because a World built by the same code allocates the same IDs. The fingerprint adds
-  each body's `reportContacts` and any enabled `contactForceThreshold` (STE-3333, 2027-01-01).
+  IDs must match their live slots in the saved watch. Since STE-3333 (2027-01-01), the optional
+  `retiredSlots` field also checks removed handles against their original slots. Older version 2
+  snapshots retain the ID-only check for removed bodies. The fingerprint includes each body's
+  `reportContacts` and enabled `contactForceThreshold`, plus the template threshold even for
+  vacant pools. Restoring a snapshot made before first use drops an inactive adaptive watch.
   Unread force samples occupy ordinary event records. The force targets are rebuilt from the
   matching bodies and their sensor flags. Per-step lists hold no state across steps.
   - **The events section is written in one form** (2026-12-06, STE-3772; `ContactWatch.canonicalEvents`, source

@@ -26,6 +26,19 @@ test('retired identities survive reads before their end pass, and drain after it
   assert.equal(captured.get(2), fresh);
 });
 
+test('restoring retired identities checks saved slots before changing the retained set', () => {
+  const retired = new RetiredBodies<{ id: number; index: number }>();
+  retired.retire({ id: 1, index: 3 }, 10);
+  retired.retire({ id: 2, index: 0 }, 12);
+  retired.retire({ id: 3, index: 3 }, 15);
+  const saved = retired.snapshotEntries();
+  assert.deepEqual(saved, { retired: [[1, 10], [3, 15], [2, 12]], retiredSlots: [3, 3, 0] });
+  assert.deepEqual(retired.restoreEntries([[1, 0], [2, 0]], [0, 3]), [1, 2]);
+  assert.deepEqual(retired.snapshotEntries(), saved);
+  assert.deepEqual(retired.restoreEntries([[1, 1]]), [], 'older snapshots have only the IDs and steps');
+  assert.deepEqual(retired.snapshotEntries(), { retired: [[1, 1]], retiredSlots: [3] });
+});
+
 test('retirement is bounded per slot; missing events can be counted without substitution', () => {
   const retired = new RetiredBodies<{ id: number; index: number }>();
   for (let id = 1; id <= 12; id++) retired.retire({ id, index: 0 }, id);

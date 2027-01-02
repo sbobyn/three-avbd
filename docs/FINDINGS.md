@@ -27,9 +27,13 @@ on two inclined supports without friction gave 12.289 N summed over both normals
 quantities and the test checks the weight against the full reaction.
 
 On the RTX 5080 Laptop GPU (Dawn Vulkan, driver 617.42), all 14 force cases at `976f39fe`
-and the begin-impulse and ordering checks passed. The later resized-restore and fixed
-storage cases ran on Metal. In the [spring press](../examples/force-plate-scene.ts) on
-Chrome WebGPU (M4 Max), 600 steps produced two begins, two ends, a peak of 67.71 N and
+and the begin-impulse and ordering checks passed. A second Vulkan run at `e573b927`
+passed 28 checks, including read ordering during save and restore, late opt-in with
+fixed storage, and two contact patches sharing a queue of only two records. The latter
+gave one begin and one load, then one end after removal, with and without CCD.
+
+In the [spring press](../examples/force-plate-scene.ts) on Chrome WebGPU (M4 Max),
+600 steps produced two begins, two ends, a peak of 67.71 N and
 zero dropped records. A single contact covered both peaks of the first stroke.
 
 <a id="particle-replay"></a>

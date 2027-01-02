@@ -5,7 +5,7 @@ import { BodyPool } from 'three-avbd/pool';
 import { B_ROT, BODY_FLOATS, C_MANIFOLDS, C_STEP_HELD, CONTACT_WORDS, K_LAM, MANIFOLD_WORDS } from '../src/avbd3d/gpu/layout.ts';
 import { COUNTER_WORDS, C_OVERFLOW } from '../src/core/gpu-layout.ts';
 import { ContactWatch } from '../src/lib/contacts.ts';
-import { gpuTest } from './device.ts';
+import { createGpu, gpuTest } from './device.ts';
 
 function steps(w: World, n: number) { for (let i = 0; i < n; i++) w.step(); }
 function near(actual: number, expected: number, tolerance: number) {
@@ -24,6 +24,35 @@ async function setup(device: GPUDevice, options: Partial<WorldOptions> = {}) {
 const fixedStorage = {
   growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096, contactForces: true,
 } as const;
+
+gpuTest('contact force: a 1 g load with scaled units and CCD fits eight storage bindings', async () => {
+  const adapter = await createGpu().requestAdapter(); assert.ok(adapter);
+  const device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: 8 } });
+  const errors: string[] = [];
+  device.onuncapturederror = e => errors.push(e.error.message);
+  const world = await World.create({
+    device, maxBodies: 4, dt: 1 / 600, gravity: [0, -9.81, 0], ccd: true,
+    units: { length: 0.01, mass: 0.001, time: 0.1 },
+  });
+  try {
+    assert.equal(world.capabilities.maxStorageBuffersPerShaderStage, 8);
+    const floor = world.addBox({ size: [0.1, 0.01, 0.1], position: [0, -0.005, 0], fixed: true, reportContacts: true })!;
+    world.addBox({ size: [0.01, 0.01, 0.01], position: [0, 0.005, 0], density: 1000 });
+    const samples: ContactForceEvent[] = [];
+    world.onContactForce(e => samples.push(e));
+    steps(world, 70);
+    floor.contactForceThreshold = 0.010;
+    world.step();
+    floor.contactForceThreshold = 0.009;
+    world.step();
+    await world.read();
+    assert.deepEqual(samples.map(e => e.step), [72]);
+    near(samples[0].force, 0.00981, 0.00008);
+    near(samples[0].impulse, samples[0].force / 600, 1e-10);
+    await device.queue.onSubmittedWorkDone();
+    assert.deepEqual(errors, []);
+  } finally { world.destroy(); device.destroy(); }
+});
 
 gpuTest('contact force: independent of begins, per-step threshold, vector and impulse at two step sizes', async device => {
   const { world, floor, box, force, touch } = await setup(device);
@@ -334,6 +363,11 @@ gpuTest('contact restore: matching body slots with swapped lifetime IDs cannot r
     assert.deepEqual([af.id, ab.id], [bb.id, bf.id]);
     a.world.step();
     await assert.rejects(b.world.restore(await a.world.save()), /lifetime ID/);
+    // Even with both slots now vacant, the queued event still names those two handles.
+    af.remove(); ab.remove();
+    bf.remove(); bb.remove();
+    const saved = World.decodeSnapshot(World.encodeSnapshot(await a.world.save()));
+    await assert.rejects(b.world.restore(saved), /removed bodies/);
   } finally { a.world.destroy(); b.world.destroy(); }
 });
 

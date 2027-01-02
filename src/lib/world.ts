@@ -5242,7 +5242,7 @@ export class World {
         sliding: [...this.sliding].map(([b, left]) => ({ slot: b.index, left, position: [...b.target!.position], rotation: b.target!.rotation ? [...b.target!.rotation] : null })),
         contacts: this.contactWatch ? {
           pairs: this.contactWatch.pairs, capacity: this.contactWatch.capacity, flip: this.contactWatch.parity, live: this.contactsLive,
-          overflows: this.contactOverflows, dropped: this.droppedEvents, growTo: this.contactGrowTo, retired: this.retiredBodies.entries(),
+          overflows: this.contactOverflows, dropped: this.droppedEvents, growTo: this.contactGrowTo, ...this.retiredBodies.snapshotEntries(),
         } : null,
       };
       const solver = this.solver.snapshotState();
@@ -5359,8 +5359,8 @@ export class World {
           const id = savedWatch.getUint32(4 * b.index, true) & 0x7fffffff;
           if (id !== b.id) throw mismatch(`lifetime ID in slot ${b.index}: ${b.id} here, ${id} saved`);
         }
-        const missing = this.retiredBodies.restoreEntries(c.retired);
-        if (missing.length) throw mismatch(`removed bodies the saved World could still report (IDs ${missing.join(', ')}) were not removed here`);
+        const missing = this.retiredBodies.restoreEntries(c.retired, c.retiredSlots);
+        if (missing.length) throw mismatch(`removed bodies the saved World could still report (IDs ${missing.join(', ')}) were not removed from the same slots here`);
         // The saved watch's size (it grows as pairs overflow it)
         if (!this.contactWatch || this.contactWatch.pairs !== c.pairs) {
           this.contactWatch?.destroy();

@@ -95,6 +95,8 @@ export interface ContactsSnapshot {
   growTo: number;
   /** Removed bodies kept for events: lifetime ID and the step each was removed at. */
   retired: [number, number][];
+  /** Slot of each retained identity in the same order. Absent in older version 2 snapshots. */
+  retiredSlots?: number[];
 }
 
 /** @internal Targets as the next step's writeTargetPoses finds them (World.addTarget, addTargets). */
