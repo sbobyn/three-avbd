@@ -10,6 +10,21 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2027-01-01 — Loaded stacks can fall and still pass the final speed check (STE-3334)
+
+[G7](STABILITY.md) measured ten seconds at 60 Hz with ten iterations. On the M4
+Max the top of the 1,000× stack moved over 9 m vertically with both 10 and 1 mm
+contact margins. The largest final-second speed was under 2 mm/s in each. Keep the peak
+displacements in the test. A slow final state cannot establish stability.
+The 1,000× chain had a 46.5 mm peak joint gap and 884 mm of tip displacement.
+The earlier 50 mm joint guard alone would have passed it.
+
+The limiting contact in the close-packed pile was between a sphere and a
+500 mm thick wall. C3 permits 5 mm there. Changing the margin from 10 to 1 mm
+reduced overlap at that pair on step 600 from 10.031 to 0.970 mm, while the
+1,000× stack still fell. See the [measurements and follow-ups](STABILITY.md)
+for both the measured limits and the cases that passed. No solver changes.
+
 ## 2027-01-01 — Measure a load while contact continues (STE-3333)
 
 The WebGPU 3D [contact force tests](../tests-gpu/contact-force.gpu.test.ts) check a normal

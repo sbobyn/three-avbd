@@ -620,6 +620,10 @@ readback queue. The backlog status above records the original plan.
 - Accept: a dated pass/fail table; failures stay failures and become tickets.
 - Deps: S1. First slice: mass-ratio rows on today's solver.
 
+2027-01-01 · [G7 protocol, measurements and open failures](STABILITY.md). This
+tests the comparison adapter under load and the public World for wall impacts
+and step size. The backlog entry above is the original scope.
+
 ### Constraints
 
 **K0 · Spring damping and world-anchored joints** — Backlog, Medium. Fit: Sonnet High.
