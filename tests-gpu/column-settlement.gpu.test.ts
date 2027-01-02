@@ -1,6 +1,7 @@
 // STE-4518. Check the full Q1 transient and the opt-in's boundary with other
 // contacts. Keep the baseline measurements, even where the old setting fails.
 import assert from 'node:assert/strict';
+import { Matrix4, PlaneGeometry } from 'three/webgpu';
 import { World } from '../src/lib/world.ts';
 import { AVBD_CONFIGS } from '../tools/qualification-core.ts';
 import { FLIGHT_STEPS, LIMITS, loadScene, SECONDS, WallTrace } from '../tools/stability-core.ts';
@@ -88,4 +89,44 @@ gpuTest('gravityWarmStart preserves a pile, a sliding box and a 200 m/s wall sho
   assert.equal(after.length, before.length);
   for (let i = 0; i < before.length; i++) assert.ok(Math.abs(before[i] - after[i]) < 1e-5,
     `component ${i}: ${after[i]} vs ${before[i]}`);
+});
+
+// Cloth introduces particle constraints and recompiles the built-in solve.
+// Its contacts share the floor with the column but must never carry a box preload.
+gpuTest('gravityWarmStart survives cloth activation and snapshot replay, and distinguishes the two modes', async device => {
+  const sheet = new PlaneGeometry(0.8, 0.8, 3, 3);
+  const worlds: World[] = [];
+  async function build(gravityWarmStart: boolean) {
+    const w = await World.create({ device, dt: 1 / 60, iterations: 10, maxBodies: 8, maxParticles: 16,
+      startAtRest: 'rigid', startAtRestHeldUp: 'loose', gravityWarmStart });
+    worlds.push(w);
+    const floor = w.addBox({ size: [10, 1, 4], position: [0, -0.5, 0], fixed: true })!;
+    w.addBox({ size: [1, 1, 1], position: [-2, 0.5, 0], density: 1 });
+    const load = w.addBox({ size: [1, 1, 1], position: [-2, 1.5, 0], density: 1000 })!;
+    const cloth = w.addCloth(sheet, { matrix: new Matrix4().makeRotationX(-Math.PI / 2).setPosition(2, 0.25, 0),
+      thickness: 0.02, density: 0.15, stretch: 2e4, bending: 1e-4, damping: 0.02 })!;
+    return { w, floor, load, cloth };
+  }
+  try {
+    const { w, floor, load, cloth } = await build(true);
+    for (let i = 0; i < 3; i++) w.step();
+    const snapshot = await w.save();
+    const land = async () => {
+      for (let i = 0; i < 60; i++) w.step();
+      await w.read();
+      if (w.error) throw w.error;
+      const contacts = await w.solver.readContactList();
+      assert.ok(contacts.some(c => Math.min(c.a, c.b) === floor.index && Math.max(c.a, c.b) >= w.solver.particleBase));
+      assert.ok(Math.abs(load.position[1] - 1.5) < 0.0001);
+      assert.equal((await w.readContactStorage()).heldSteps, 0);
+      return [...w.bodies.flatMap(b => [...b.position, ...b.rotation, ...b.velocity, ...b.angularVelocity]),
+        ...cloth.set.positions, ...cloth.set.velocities];
+    };
+    const first = await land();
+    assert.ok(first.every(Number.isFinite));
+    await w.restore(snapshot);
+    assert.deepEqual(await land(), first);
+    const stock = await build(false);
+    await assert.rejects(stock.w.restore(snapshot), /structure fingerprint differs/);
+  } finally { for (const w of worlds) w.destroy(); sheet.dispose(); }
 });
