@@ -5683,6 +5683,7 @@ export class World {
     this.writeTargetPoses();
     this.slide();
     this.push();
+    const skipped = this.solver.skippedSteps;
     this.solver.step(movingKinematics ? (this.maxTargets > 0 ? { targetFraction: options.targetFraction } : {}) : options);
     // A step ending the frame: the targets moved in it hold still from the next step unless set again
     if (this.maxTargets > 0 && (options.targetFraction ?? 1) === 1) {
@@ -5710,14 +5711,16 @@ export class World {
     }
     if (this.contactGrowTo && !this.reading && !this.retiredWatch) this.growContactWatch();
     const touches = this.reporting.size > 0 || this.contactsLive;
-    if (this.contactWatch && (touches || this.forceReporting.size)) {
+    // A quiescent step can leave the last encoded step's contact buffer in place.
+    const loads = this.forceReporting.size > 0 && this.solver.skippedSteps === skipped;
+    if (this.contactWatch && (touches || loads)) {
       // With CCD on, a speculative contact touches once a step finds its gap closed (WC-13 slice 3)
       const p = this.solver.params;
       const open = p.ccdMinSpeed > 0 ? p.contactMargin / (1 - p.alpha) : undefined;
       // Use raw solved rows for loads. The SDF bridge can combine many patches into one touch.
       const rows = this.solver.contactStorage;
       this.contactWatch.run(touches ? this.sdfBridge?.contactEventStorage() ?? rows : null, this.solver.manifoldCapacity, this.steps, this.dt, open,
-        this.forceReporting.size ? rows : undefined);
+        loads ? rows : undefined);
       this.contactsLive = this.reporting.size > 0;
     }
     if (this.solver.sleeping && this.steps % ADAPT_EVERY === 0 && !this.sleepReading) {

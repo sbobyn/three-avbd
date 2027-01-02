@@ -123,3 +123,87 @@ gpuTest('contact force: shared event queue counts drops and drains without repla
     assert.equal(world.droppedContactEvents, 10);
   } finally { world.destroy(); }
 });
+
+gpuTest('contact force: reset, disable, sensor conversion and removal keep the original identities', async device => {
+  const { world, floor, box, touch, force } = await setup(device);
+  try {
+    floor.reportContacts = true;
+    floor.contactForceThreshold = 0;
+    const order: string[] = [];
+    world.onContact(e => order.push(e.type));
+    world.onContactForce(e => order.push(e.type));
+    world.step();
+    box.reset({ position: [0, 0.5, 0] });
+    world.step();
+    box.setEnabled(false);
+    world.step();
+    await world.read();
+    assert.deepEqual(order, ['begin', 'force', 'force', 'end']);
+    box.setEnabled(true);
+    box.setSensor(true);
+    box.reset({ position: [0, 0.49, 0] });
+    world.step();
+    box.reset({ position: [0, 3, 0] });
+    world.step();
+    await world.read();
+    assert.deepEqual(touch.slice(2).map(e => [e.type, e.impulse]), [['begin', 0], ['end', 0]]);
+    assert.deepEqual(force.map(e => e.step), [1, 2]);
+    box.setSensor(false);
+    box.reset({ position: [0, 0.5, 0] });
+    world.step();
+    box.remove();
+    const next = world.addBox({ size: [1, 1, 1], position: [0, 0.5, 0] })!;
+    assert.equal(next.index, box.index);
+    assert.notEqual(next.id, box.id);
+    world.step();
+    await world.read();
+    assert.deepEqual(order.slice(-5), ['begin', 'force', 'end', 'begin', 'force']);
+    assert.ok(force[2].a === box && force[3].a === next);
+    assert.equal(world.droppedContactEvents, 0);
+  } finally { world.destroy(); }
+});
+
+gpuTest('contact force: touch set overflow and resize leave every load intact, including unwatched partners', async device => {
+  const world = await World.create({ device, maxBodies: 80, maxContactPairs: 1, maxContactEvents: 512 });
+  try {
+    world.addBox({ size: [160, 1, 10], position: [0, -0.5, 0], fixed: true, reportContacts: true, contactForceThreshold: 0 });
+    for (let i = 0; i < 66; i++) world.addBox({ size: [1, 1, 1], position: [i * 2 - 65, 0.5, 0], sensor: i === 65 });
+    const force: ContactForceEvent[] = [], touch: ContactEvent[] = [];
+    world.onContactForce(e => force.push(e));
+    world.onContact(e => touch.push(e));
+    world.step();
+    await world.read();
+    assert.equal(world.contactSetOverflows, 1);
+    assert.equal(force.length, 65);
+    touch.length = 0;
+    steps(world, 2);
+    await world.read();
+    assert.equal(world.contactSetOverflows, 1);
+    assert.equal(touch.length, 66);
+    assert.ok(touch.every(e => e.step === 2 && e.type === 'begin'));
+    assert.equal(touch.filter(e => e.a.sensor).length, 1);
+    for (const step of [1, 2, 3]) {
+      const ids = force.filter(e => e.step === step).map(e => e.a.id);
+      assert.deepEqual(ids, Array.from({ length: 65 }, (_, i) => i + 2));
+    }
+    assert.equal(world.droppedContactEvents, 0);
+  } finally { world.destroy(); }
+});
+
+gpuTest('contact force: snapshot restores unread records, same thresholds and the next solved sample', async device => {
+  const a = await setup(device), b = await setup(device);
+  try {
+    a.box.contactForceThreshold = 0;
+    steps(a.world, 3);
+    const saved = await a.world.save();
+    await assert.rejects(b.world.restore(saved), /fingerprint/);
+    b.box.contactForceThreshold = 0;
+    await b.world.restore(saved);
+    a.world.step();
+    b.world.step();
+    await Promise.all([a.world.read(), b.world.read()]);
+    assert.deepEqual(a.force.map(e => e.step), [1, 2, 3, 4]);
+    assert.deepEqual(b.force.map(e => [e.step, e.force, e.point]), a.force.map(e => [e.step, e.force, e.point]));
+    assert.ok(b.force.every(e => e.a === b.box && e.b === b.floor));
+  } finally { a.world.destroy(); b.world.destroy(); }
+});

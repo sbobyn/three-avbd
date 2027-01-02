@@ -125,3 +125,65 @@ test('independent pools and ordinary slots never borrow sensor intent; template 
  assert.throws(()=>w.solver.setCollisionBackend({prepare(){throw Error('must not run');}} as Any),/Native sensors/);
  w.destroy();
 });
+
+test('force reporting validates before taking a slot and allocates only on demand in an adaptive World', async () => {
+  const { w, fake } = await world();
+  const allocated = () => fake.buffers.filter(b => b.label?.startsWith('contact force'));
+  try {
+    for (const invalid of [Infinity, NaN, 1e40, 1e-90, -1, '3', true]) {
+      assert.throws(() => w.addSphere({ radius: 0.5, contactForceThreshold: invalid as number }), /contactForceThreshold/);
+    }
+    const body = w.addSphere({ radius: 0.5, reportContacts: true })!;
+    assert.equal(body.id, 1);
+    w.step();
+    assert.deepEqual(allocated(), []);
+    body.contactForceThreshold = 10;
+    assert.throws(() => { body.contactForceThreshold = -2; }, /contactForceThreshold/);
+    assert.equal(body.contactForceThreshold, 10);
+    w.step();
+    assert.equal(allocated().length, 2);
+    body.contactForceThreshold = null;
+    w.step();
+    assert.equal(allocated().length, 2);
+  } finally { w.destroy(); }
+  assert.ok(allocated().every(b => b.destroyed));
+});
+
+test('force targets in a fixed body pool prewarm, exclude sensors and track lease IDs', async () => {
+  const { w, fake } = await world(true);
+  try {
+    await assert.rejects(BodyPool.create(w, { capacity: 1, template: { kind: 'sphere',
+      options: { radius: 0.5, contactForceThreshold: Infinity } } }), /contactForceThreshold/);
+    const made = await BodyPool.create(w, { capacity: 1, template: { kind: 'sphere',
+      options: { radius: 0.5, contactForceThreshold: 3, sensor: true } } });
+    assert.ok(made.ok);
+    const pool = made.pool;
+    const counts = () => ({ ...fake.counts, buffers: fake.buffers.length });
+    const before = counts();
+    const acquire = () => {
+      const result = pool.tryAcquire({ position: [0, 0, 0], rotation: [0, 0, 0, 1] });
+      assert.ok(result.ok);
+      return result.body;
+    };
+    const a = acquire();
+    const target = () => {
+      w.step();
+      const write = fake.writes.filter(x => x.buffer.label === 'contact force targets' && x.offset === a.index * 8).at(-1)!;
+      const data = new DataView(write.bytes.buffer, write.bytes.byteOffset);
+      return [data.getUint32(0, true), data.getFloat32(4, true)];
+    };
+    assert.deepEqual(target(), [0, 3]);
+    a.setSensor(false);
+    assert.deepEqual(target(), [a.id, 3]);
+    a.contactForceThreshold = null;
+    assert.deepEqual(target(), [a.id, -1]);
+    pool.release(a);
+    const b = acquire();
+    assert.notEqual(b.id, a.id);
+    assert.equal(b.contactForceThreshold, 3);
+    b.setSensor(false);
+    assert.deepEqual(target(), [b.id, 3]);
+    assert.deepEqual(counts(), before);
+    pool.dispose();
+  } finally { w.destroy(); }
+});
