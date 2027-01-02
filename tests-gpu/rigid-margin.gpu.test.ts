@@ -1,7 +1,7 @@
 // STE-4519. Public World, metres and centimetres. A pair cap must leave both
 // early discovery and late, load-bearing contact intact.
 import assert from 'node:assert/strict';
-import { World, type ContactEvent, type Vec3 } from '../src/lib/index.ts';
+import { World, type Body, type ContactEvent, type Vec3 } from '../src/lib/index.ts';
 import { FLIGHT_STEPS, G, LIMITS, PHASES, SHAPES, SPEEDS, WallTrace } from '../tools/stability-core.ts';
 import { WALL_STORAGE, WORLD } from '../tools/stability-run.ts';
 import { sheet } from '../scripts/units-sheet.ts';
@@ -552,7 +552,7 @@ gpuTest('capped supports let spheres and boxes lift off at the free-flight speed
     const world = await World.create({ device, maxBodies: 24, dt, iterations: 10, gravity: [0, -g, 0],
       rigidMarginFraction, sleep: false, positionPrecision });
     try {
-      const cases = [];
+      const cases: { body: Body; kick: number }[] = [];
       for (const box of [false, true]) for (const kick of [0.11, g * dt + 0.006, 1, 5]) {
         const x = cases.length * 3 - 10;
         world.addBox({ fixed: true, position: [x, -0.01, 0], size: [2, 0.02, 2] });
