@@ -319,3 +319,10 @@ excluded jointed-pair contact quality is not judged. Raw reports/logs and their 
 No timing comparison is eligible. These results do not qualify the public World API, large scenes,
 target hardware, SDF, rendering, physical correctness, a release or Steven's acceptance. S1 and
 G7 remain open for their larger, explicit acceptance. No new default is selected by this record.
+
+## 10. Longer AVBD observations — 2027-01-01
+
+[G7](STABILITY.md) uses the Q1 and Q2 inputs at 60 Hz for 600 steps. Q1 now
+has a full ten-second drift window. Q2 also keeps the two-second prefix and
+compares both margins on the same pair at the same step. See the linked table
+for verdicts on the new revision. The original nine trials above are unchanged.

@@ -950,6 +950,9 @@ flowchart TD
   Demos --> Bindings
   Harness[harness, dev-only: SceneSpec to backend to trial record] --> Core
   Harness -. adapters .-> External[Rapier and other engines]
+  Stability["tools/stability.ts · STE-3334 · 2027-01-01"] -->|loads and matched depth samples| Harness
+  Stability -->|wall and step-size trials| Bindings
+  Stability --> Report["tools/stability-core.ts · measured verdicts"]
   Devtools[devtools: params, debug draw, stats, timeline; no solver imports] --> Contracts
   Bindings[three bindings: World, BodyMesh, storage sharing] --> Core
   Core[core: state, layout, collision, topology, solve; GPUDevice only] --> Contracts
@@ -957,6 +960,13 @@ flowchart TD
   Ref[CPU reference oracle] -. validates .-> Core
 ```
 
+- **Stability observations (2027-01-01).** [G7](STABILITY.md) runs the existing comparison
+  adapter and public World from [one runner](../tools/stability-run.ts). [Contact quality](../src/comparison/contact-quality.ts)
+  gives the manifest pair at the largest relative depth separately from the pair at the
+  largest depth in metres. The [3D GPU harness](../src/harness/backend.ts) reports requested
+  capacity and the solver's initial allocation (`resolvedCapacity`) separately. The
+  [Dawn helper](../scripts/dawn.ts) selects hardware for the
+  Node GPU tests and the G7 CLI. These tools sit outside the package and the solver.
 - **One method.** The package ships AVBD. Other methods are harness backends or separate
   packages, never a public switch. A paper's change to AVBD goes behind an opt-in parameter.
 - **Core takes a `GPUDevice`.** The solver stays hand-written WGSL on raw WebGPU pipelines.

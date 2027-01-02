@@ -222,7 +222,9 @@ export const avbdGpu3D: BackendFactory = {
     let watch: ContactWatch | undefined;
     const starting = Array.from(slot);
     return {
-      settings: { params: { ...solver.params }, capacity, adapt: false, ...(headroom ? { headroom } : {}), ...(directPrimal ? { directPrimal } : {}), ...(sleep ? { sleep: defaultSleep() } : {}), ...(ccd ? { ccd, ccdDynamic: true } : {}) },
+      settings: { params: { ...solver.params }, capacity, adapt: false,
+        resolvedCapacity: { contacts: solver.contactCapacity, manifolds: solver.manifoldCapacity, pairs: solver.pairCapacity, colors: solver.colorCap },
+        ...(headroom ? { headroom } : {}), ...(directPrimal ? { directPrimal } : {}), ...(sleep ? { sleep: defaultSleep() } : {}), ...(ccd ? { ccd, ccdDynamic: true } : {}) },
       stateSize: 13,
       get bodyCount() { return solver.bodyCount + solver.particleCount; },
       step() {

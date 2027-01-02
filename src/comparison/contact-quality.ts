@@ -1,6 +1,6 @@
 // Independent geometric evaluator: sweep-and-prune candidates, exact box/sphere tests.
 // No engine contacts or broadphase are reused. Dense scenes can still cost O(n²).
-import type { Scene } from './scenes.ts';
+import type { BodySpec, Scene } from './scenes.ts';
 import { STATE_SIZE } from './quality.ts';
 
 const dot = (a: number[], b: number[]) => a.reduce((s, v, i) => s + v * b[i], 0);
@@ -45,6 +45,18 @@ export function sphereBoxDepth(center: number[], radius: number, position: numbe
   return radius + Math.min(...local.map((v, i) => size[i] / 2 - Math.abs(v)));
 }
 
+interface Pose { body: BodySpec; p: number[]; q: number[] }
+
+/** Independent depth of this particular pair, even when a different pair is the deepest. */
+export function pairDepth(a: Pose, b: Pose): number {
+  if (a.body.shape === 'sphere' && b.body.shape === 'sphere') {
+    return Math.max(0, (a.body.size[0] + b.body.size[0]) / 2 - Math.hypot(...a.p.map((v, k) => v - b.p[k])));
+  }
+  if (a.body.shape === 'sphere') return sphereBoxDepth(a.p, a.body.size[0] / 2, b.p, b.q, b.body.size);
+  if (b.body.shape === 'sphere') return sphereBoxDepth(b.p, b.body.size[0] / 2, a.p, a.q, a.body.size);
+  return boxDepth(a.p, a.q, a.body.size, b.p, b.q, b.body.size);
+}
+
 export function contactQuality(scene: Scene, state: Float64Array) {
   if (state.length !== scene.bodies.length * STATE_SIZE) throw new Error('Snapshot body count mismatch');
   if (!state.every(Number.isFinite)) return null;
@@ -67,6 +79,7 @@ export function contactQuality(scene: Scene, state: Float64Array) {
   poses.sort((a, b) => a.min[axis] - b.min[axis] || a.id - b.id);
   let maxDepth = 0, maxRelativeDepth = 0, candidatePairs = 0;
   let worstPair: number[] | null = null;
+  let worstRelativePair: number[] | null = null;
   // Body 0 is the ground, measured separately by quality().
   for (let i = 0; i < poses.length; i++) {
     const a = poses[i];
@@ -75,19 +88,12 @@ export function contactQuality(scene: Scene, state: Float64Array) {
       if ((!a.body.mass && !b.body.mass) ||
         [0, 1, 2].some(k => a.max[k] <= b.min[k] || b.max[k] <= a.min[k])) continue;
       candidatePairs++;
-      let depth: number;
-      if (a.body.shape === 'sphere' && b.body.shape === 'sphere') {
-        depth = Math.max(0, (a.body.size[0] + b.body.size[0]) / 2 - Math.hypot(...a.p.map((v, k) => v - b.p[k])));
-      } else if (a.body.shape === 'sphere') {
-        depth = sphereBoxDepth(a.p, a.body.size[0] / 2, b.p, b.q, b.body.size);
-      } else if (b.body.shape === 'sphere') {
-        depth = sphereBoxDepth(b.p, b.body.size[0] / 2, a.p, a.q, a.body.size);
-      } else {
-        depth = boxDepth(a.p, a.q, a.body.size, b.p, b.q, b.body.size);
-      }
+      const depth = pairDepth(a, b);
       if (depth > maxDepth) { maxDepth = depth; worstPair = [a.id, b.id].sort((x, y) => x - y); }
-      maxRelativeDepth = Math.max(maxRelativeDepth, depth / Math.min(...a.body.size, ...b.body.size));
+      const relative = depth / Math.min(...a.body.size, ...b.body.size);
+      if (relative > maxRelativeDepth) worstRelativePair = [a.id, b.id].sort((x, y) => x - y);
+      maxRelativeDepth = Math.max(maxRelativeDepth, relative);
     }
   }
-  return { maxDepth, maxRelativeDepth, worstPair, candidatePairs };
+  return { maxDepth, maxRelativeDepth, worstPair, worstRelativePair, candidatePairs };
 }
