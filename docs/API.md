@@ -129,6 +129,8 @@ flowchart TD
   Commands --> SliderVariant[Slider solve variant, compiled at the first slider]
   SliderVariant --> Solve
   AnchorPrep --> Solve
+  Collision -. "Clashing mesh particle bucket of at most 256, STE-4435, 2027-01-02" .-> MeshOrder["Workgroup zero orders particle chunks"]
+  MeshOrder --> Solve
   Solver --> Collision[Built-in broadphase and narrowphase]
   World --> Margin["contactMargin · target overlap in scene length units"]
   Margin --> Collision
@@ -606,9 +608,10 @@ flowchart TD
   ([Step-start lever arms](#step-start-lever-arms-opt-in--2026-12-05-ste-3762)).
   Since STE-3768 (2026-12-05, source `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch) an opt-in
   `clashFallback: 'parallel'` compiles every solve module and the particle primal (last, after the step-start-arms
-  rewrite) through [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts): `clashingColor` never says a
-  colour is serial, and the colours' dispatch arguments are their buckets'. Without it every module is unchanged, and
-  it adds no buffer, binding or pass. Since 2026-12-06 `'parallel'` is the default and `'serial'` the option ([Clashing-colour fallback](#clashing-colour-fallback-opt-in--2026-12-05-ste-3768)).
+  rewrite) through [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts).
+  The original variant sent every chunk to a separate workgroup. As of STE-4435 (2027-01-02),
+  small clashing rigid and mesh particle buckets use ordered chunks with the same launch arguments.
+  This adds no buffer, binding or pass. Since 2026-12-06 `'parallel'` is the default and `'serial'` the option ([Clashing-colour fallback](#clashing-colour-fallback-opt-in--2026-12-05-ste-3768)).
   Also since STE-3697 (2026-12-03) a ball joint with swing-twist limits is a `T_SWING_TWIST`
   record in the same table, solved by a second variant built the same way
   (`solveWGSLFor(distance, hinge, sensorProof, true)`; the angle helpers the hinge text shares are
@@ -3455,9 +3458,14 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
   For a clashing rigid bucket of at most 256 bodies, only workgroup zero solves the bucket.
   It uses the same ordered chunks as the serial fallback (at most 32 chunks of eight bodies).
   Indirect dispatch still launches the ordinary bucket size. Direct dispatch already guards
-  extra groups, and the sparse tail already uses one group. Larger rigid buckets and particle
-  colours retain the parallel path and can still race. Use serial for reproducible runs.
-- The WGSL variant rewrites the clash predicate and guards the indirect rigid entry point.
+  extra groups, and the sparse tail already uses one group.
+- **Mesh contact (STE-4435, 2027-01-02).** Once the [mesh particle module](../src/avbd3d/gpu/solve-stage.ts)
+  is compiled, its clashing colours use the same rule for up to 256 particles. The count is
+  the whole particle part of that colour, including particles outside the cloth. The indirect
+  entry now checks workgroup ownership as the direct entry already did. Removing the last
+  self-contact set leaves that shader compiled. Other particle modules keep the parallel path.
+  See [the two-sheet replay](SELF_CONTACT_DESIGN.md#small-clashing-mesh-buckets).
+- The WGSL variant rewrites the clash predicate and guards the indirect entry points.
   No new dispatch, binding, buffer or readback is required. See the 2026-12-12 Wall Smash
   entry in [FINDINGS](FINDINGS.md) for the bounded hardware check.
 - With `'serial'`, the modules are what they were before the option existed, byte for byte
@@ -3471,7 +3479,7 @@ colour with a neighbour: its rounds ran out, or no colour was free under the cap
   state stays finite (joints, particles, the wall smash, indirect and direct), and it equals the default bit for bit
   where nothing is pending or where clashing neighbours share a workgroup.
 - **Limits.**
-  - Large rigid buckets and particle colours can still vary. Clashing neighbours in different workgroups read and write each other's poses unordered within the
+  - Larger buckets and particle colours without the mesh module can still vary. Clashing neighbours in different workgroups read and write each other's poses unordered within the
     colour's pass, so a run with pending bodies can end differently each time. In the measurement Brick Ring (110k)
     did; Brick Ring (28k) and Ragdolls on Cloth repeated in 3 runs, which is no guarantee.
   - In the original parallel measurements, clashing bodies were updated Jacobi-style. The measurement found no NaN and no
@@ -5561,6 +5569,9 @@ Opt-in, absent by default ([SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md); its S1
   step's velocities) of a triangle gets a contact row like a rigid contact's (normal and friction, ramped
   penalty, warm start), acting on the vertex and the triangle's three corners by their barycentric weights.
   The side is taken when the pair is first found and kept while it stays found.
+- With the default `clashFallback`, [small clashing mesh buckets](SELF_CONTACT_DESIGN.md#small-clashing-mesh-buckets)
+  use ordered particle updates (STE-4435, 2027-01-02). Use `clashFallback: 'serial'` for replay
+  with larger buckets.
 - Edge–edge (S2, 2026-12-09): every edge of the triangles also keeps the pair's thickness from every edge it
   shares no particle with, when both closest points are inside the segments (at an endpoint the vertex–triangle
   row holds it), through a row on the four particles at the closest points. A wrung sheet stays uncrossed to 6 s
