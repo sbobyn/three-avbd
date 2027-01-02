@@ -3,7 +3,7 @@
 
 export type { StrandOptions, StrandSet, StrandPose, StrandObstacle, StrandRead } from './strands.ts';
 export { World, Body, Joint, WorldJoint, recommendedLimits } from './world.ts';
-export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, CylinderOptions, ConeOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, HingeVelocityMotor, HingePositionMotor, SliderMotor, SliderVelocityMotor, SliderPositionMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, SleepStats, Vec3, Quat } from './world.ts';
+export type { ReadResult, ContactStorageStats, StepOptions, WorldOptions, SdfBodyBinding, BodyState, BodyOptions, BoxOptions, SphereOptions, CapsuleOptions, CylinderOptions, ConeOptions, HullOptions, CompoundOptions, RayHit, RaycastOptions, JointOptions, HingeMotor, HingeVelocityMotor, HingePositionMotor, SliderMotor, SliderVelocityMotor, SliderPositionMotor, SwingTwistLimits, SwingTwistInfo, WorldJointOptions, SpringOptions, ContactEvent, ContactForceEvent, SleepStats, Vec3, Quat } from './world.ts';
 export type { DeepContacts } from '../avbd3d/gpu/wgsl-deep-contacts.ts';
 export type { SleepParams } from '../avbd3d/ref/sleep.ts';
 export type { RestitutionCombine } from '../avbd3d/ref/restitution.ts';

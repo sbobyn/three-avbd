@@ -187,7 +187,8 @@ export function resolveFixedStorage(
     pusher: N * 48 + 16,
     mover: N * 48 + 16,
     reset: N * 4 + 16,
-    watch: Math.max(16, 4 * N) + (4 + 4 * S) * 4 + 48 * E + 32,
+    // Watch words, force targets (ID and threshold), force lists (head and link), sets, events, params.
+    watch: 3 * Math.max(16, 4 * N) + 8 * M + (4 + 4 * S) * 4 + 48 * E + 32,
   };
   delete buffers.lifecycle;
   const totalBytes = Object.values(buffers).reduce((a, b) => a + b, 0);

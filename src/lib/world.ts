@@ -12,7 +12,7 @@ import * as THREE from 'three/webgpu';
 import { releaseStorageAttribute } from './storage.ts';
 import { bodyFields, copyBodyPatch, observedField, assignBodyPatch, type BodyField, type BodyPatch } from './body-commands.ts';
 import { composeCompound, compoundGiven, placeCompound, type CompoundGiven, type CompoundPart } from './compound.ts';
-import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkContactMargin, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkIterations, checkHalfLength, checkMaxSubsteps, checkMinContactImpulse, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
+import { checkBodyMaterial, checkTetMaterial, checkBodySize, checkContactMargin, checkDamping, checkDelta, checkDt, checkEffectiveDamping, checkEffectiveGravity, checkGravity, checkGravityScale, checkContactForceThreshold, checkIterations, checkHalfLength, checkMaxSubsteps, checkMinContactImpulse, checkParticleContactDistance, checkCcd, CCD_SWEEP, checkRadius, checkSensor, type BodyDamping, type DampingOptions } from './world-validation.ts';
 import { deviceCapabilities, worldCapabilities, checkRequiredHulls, type WorldCapabilities } from './capabilities.ts';
 import { BodyReset } from '../avbd3d/gpu/body-reset.ts';
 import { BodyDisabledError, BodyLifecycleError, UnsupportedLifecycleError, checkEnabled, resetBodyPatch } from './lifecycle.ts';
@@ -46,7 +46,7 @@ import { checkHeightfieldOptions, heightfieldColumnsDepth, heightfieldInfo, type
 import { sceneAssetHash } from '../scene/asset-hash.ts';
 import { checkStaticMeshOptions, staticMeshInput, staticMeshSize, type StaticMeshGeometry, type StaticMeshInfo, type StaticMeshOptions } from './static-mesh.ts';
 import { BodyIds, RetiredBodies, assertOwner, sameReadStep, orderedEvents } from './identity.ts';
-import { BEGIN, ContactWatch, END, ImpactFilter } from './contacts.ts';
+import { BEGIN, ContactWatch, END, FORCE, ImpactFilter } from './contacts.ts';
 import { addImpulse, noPush, Pusher, type Pushes } from './push.ts';
 import { makeRaycastWGSL, type Ray, Raycaster } from '../avbd3d/gpu/raycast.ts';
 import { QuerySnapshot, checkSnapshotOptions, type QuerySnapshotOptions } from './query-snapshot.ts';
@@ -97,7 +97,7 @@ export interface WorldOptions {
   contactMargin?: number;
   /** Contact events: pairs touching at once with a body that reports contacts (default 8192). */
   maxContactPairs?: number;
-  /** Contact events kept between readbacks; more are dropped (default 4096). */
+  /** Begin, end and force events kept together between readbacks; more are dropped (default 4096). */
   maxContactEvents?: number;
   /**
    * Solver storage: grows on demand (default), or `growth: 'fixed'` with explicit capacities,
@@ -655,6 +655,9 @@ export interface BodyOptions extends BodyState {
    * events are delivered, so lost events still use room in maxContactEvents. Finite, at least 0.
    */
   minContactImpulse?: number;
+  /** Report positive normal loads at or above this force (N) each solved step via World.onContactForce.
+   * Independent of reportContacts. Either body can request the event. Default null (off). */
+  contactForceThreshold?: number | null;
   /** Suppress collision response, retaining discrete contacts. Default false; reporting is independent. */
   sensor?: boolean;
   /**
@@ -1007,6 +1010,22 @@ export interface ContactEvent {
   step: number;
 }
 
+/** One pair's solved normal load for one step. Forces use scene units (N with the default units). */
+export interface ContactForceEvent {
+  type: 'force';
+  a: Body;
+  b: Body;
+  /** Sum of the compressive normal forces across all of this pair's patches. Excludes friction. */
+  force: number;
+  /** Vector sum of those forces on a, in world axes. The force on b is its negative. */
+  forceOnA: Vec3;
+  /** Force-weighted mean of the contact points on a, in world space. */
+  point: Vec3;
+  /** Normal load times this step's dt (N·s). Includes any speculative push in this step only. */
+  impulse: number;
+  step: number;
+}
+
 /** Steps between the solver's storage checks (contacts, pairs and colours grow as needed). */
 const ADAPT_EVERY = 10;
 /** Where removed bodies are parked, far from anything (a slot per body, so none overlap). */
@@ -1227,6 +1246,7 @@ export class Body {
   addedAt = 0;
   private reports: boolean;
   private quietBelow: number;
+  private forceThreshold: number | null;
   private senses: boolean;
   private scale: number;
   private dampingPair: BodyDamping;
@@ -1267,6 +1287,7 @@ export class Body {
     this.mask = options.collidesWith ?? 0xffffffff;
     this.reports = options.reportContacts ?? false;
     this.quietBelow = options.minContactImpulse ?? 0;
+    this.forceThreshold = options.contactForceThreshold ?? null;
     this.senses = options.sensor ?? false;
     this.scale = options.gravityScale ?? 1;
     // A fresh frozen copy (World and BodyPool pass their own checked copies; nothing aliases it)
@@ -1328,6 +1349,7 @@ export class Body {
     if (this.alive) this.world.prepareSensor(sensor, this.shape === 'hull');
     this.senses = sensor;
     this.world.reaux(this);
+    this.world.rewatch(this);
   }
   /** Multiplier of the world's gravity for this body (BodyOptions.gravityScale). */
   get gravityScale(): number {
@@ -1377,6 +1399,15 @@ export class Body {
   set minContactImpulse(impulse: number) {
     this.world.assertLive('Body.minContactImpulse');
     this.quietBelow = checkMinContactImpulse(impulse, 'Body.minContactImpulse');
+  }
+  /** From the next step. Null turns reporting off. Already queued samples keep their original threshold. */
+  get contactForceThreshold(): number | null { return this.forceThreshold; }
+  set contactForceThreshold(value: number | null) {
+    this.world.assertLive('Body.contactForceThreshold');
+    const checked = checkContactForceThreshold(value, 'Body.contactForceThreshold');
+    if (checked === this.forceThreshold) return;
+    this.forceThreshold = checked;
+    this.world.rewatch(this);
   }
   get alive(): boolean {
     return this.isAlive;
@@ -2020,6 +2051,7 @@ export class World {
   private readonly scratch = new Solver();
   private readonly breakListeners = new Set<(joint: Joint) => void>();
   private readonly contactListeners = new Set<(event: ContactEvent) => void>();
+  private readonly forceListeners = new Set<(event: ContactForceEvent) => void>();
   private contactWatch: ContactWatch | null = null;
   /** A watch replaced by a larger one (contact set overflow): its unread events go with the next read. */
   private retiredWatch: ContactWatch | null = null;
@@ -2029,6 +2061,7 @@ export class World {
   /** Slots whose contact-report word goes to the GPU next flush (their occupant, or none). */
   private readonly rewatches = new Set<number>();
   private readonly reporting = new Set<Body>();
+  private readonly forceReporting = new Set<Body>();
   /** The pass ran last step (so it runs once more when the last reporting body goes, for the ends). */
   private contactsLive = false;
   private droppedEvents = 0;
@@ -2906,6 +2939,7 @@ export class World {
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
         ...(options.minContactImpulse !== undefined ? { minContactImpulse: options.minContactImpulse } : {}),
+        ...(options.contactForceThreshold !== undefined ? { contactForceThreshold: options.contactForceThreshold } : {}),
       }, null, info);
       if (body) body.assetRef = assetRef;
     } finally {
@@ -2964,6 +2998,7 @@ export class World {
         ...(options.collidesWith !== undefined ? { collidesWith: options.collidesWith } : {}),
         ...(options.reportContacts !== undefined ? { reportContacts: options.reportContacts } : {}),
         ...(options.minContactImpulse !== undefined ? { minContactImpulse: options.minContactImpulse } : {}),
+        ...(options.contactForceThreshold !== undefined ? { contactForceThreshold: options.contactForceThreshold } : {}),
       }, null, null, heightfieldInfo(hf, offset, vec4s));
       if (body) body.assetRef = assetRef;
     } finally {
@@ -3400,6 +3435,7 @@ export class World {
     if (this.solver.sleeping && body.fixed) this.solver.wakeAll();
     this.retiredBodies.retire(body, this.steps);
     this.reporting.delete(body);
+    this.forceReporting.delete(body);
     this.rewatches.add(body.index);
     // The slot's aux record back to the default (or the next occupant's, if it is reused first)
     this.reauxes.add(body.index);
@@ -3733,6 +3769,16 @@ export class World {
   onContact(listener: (event: ContactEvent) => void): () => void {
     this.contactListeners.add(listener);
     return () => this.contactListeners.delete(listener);
+  }
+
+  /**
+   * A positive load meeting either body's contactForceThreshold, once per rigid pair per solved step.
+   * Delivered on readback after the step's ends and begins. Sensors and sleeping pairs held without
+   * a solve produce no force. Returns a function that unsubscribes.
+   */
+  onContactForce(listener: (event: ContactForceEvent) => void): () => void {
+    this.forceListeners.add(listener);
+    return () => this.forceListeners.delete(listener);
   }
 
   /** Contact events lost since the world began, for want of room between readbacks (maxContactEvents). */
@@ -5336,6 +5382,7 @@ export class World {
         const watch = this.contactWatch!;
         for (const { name, buffer } of watch.snapshotBuffers(false)) this.device.queue.writeBuffer(buffer, 0, sections.get(name)!.slice());
         watch.restorePending(sections.get('contactPending') ?? null);
+        if (this.forceReporting.size) this.writeForceTargets(watch, this.bodies.map(b => b.index));
         watch.parity = c.flip;
         this.contactsLive = c.live;
         this.contactOverflows = c.overflows;
@@ -5460,6 +5507,7 @@ export class World {
         if (hull === hulls.size) hulls.set(b.solverHull, hull);
       }
       const flags = (b.fixed ? 1 : 0) | (b.sensor ? 2 : 0) | (b.enabledState ? 4 : 0) | (b.allowSleep ? 8 : 0) | (b.reportContacts ? 16 : 0);
+      if (b.contactForceThreshold !== null) f.add(`contact force ${b.index} ${b.contactForceThreshold}`);
       record.set([SHAPES.indexOf(b.shape), ...b.size, b.density, b.friction, m?.mass ?? -1, ...(m?.moments ?? [-1, -1, -1]), flags, b.group, b.collidesWith, b.gravityScale, b.damping.linear, b.damping.angular, hull], o);
     });
     f.addWords(new Uint32Array(record.buffer));
@@ -5661,11 +5709,15 @@ export class World {
       }
     }
     if (this.contactGrowTo && !this.reading && !this.retiredWatch) this.growContactWatch();
-    if (this.contactWatch && (this.reporting.size || this.contactsLive)) {
+    const touches = this.reporting.size > 0 || this.contactsLive;
+    if (this.contactWatch && (touches || this.forceReporting.size)) {
       // With CCD on, a speculative contact touches once a step finds its gap closed (WC-13 slice 3)
       const p = this.solver.params;
       const open = p.ccdMinSpeed > 0 ? p.contactMargin / (1 - p.alpha) : undefined;
-      this.contactWatch.run(this.sdfBridge?.contactEventStorage() ?? this.solver.contactStorage, this.solver.manifoldCapacity, this.steps, this.dt, open);
+      // Use raw solved rows for loads. The SDF bridge can combine many patches into one touch.
+      const rows = this.solver.contactStorage;
+      this.contactWatch.run(touches ? this.sdfBridge?.contactEventStorage() ?? rows : null, this.solver.manifoldCapacity, this.steps, this.dt, open,
+        this.forceReporting.size ? rows : undefined);
       this.contactsLive = this.reporting.size > 0;
     }
     if (this.solver.sleeping && this.steps % ADAPT_EVERY === 0 && !this.sleepReading) {
@@ -5732,9 +5784,18 @@ export class World {
     const next = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, pairs, this.contactOptions.events, this.solver.sleepStateBinding);
     const bodies = this.bodies;
     next.setWatched(bodies.map(b => b.index), bodies.map(b => b.id), bodies.map(b => b.reportContacts));
+    if (this.forceReporting.size) this.writeForceTargets(next, bodies.map(b => b.index));
     this.retiredWatch = old;
     this.contactWatch = next;
     this.contactOptions.pairs = pairs;
+  }
+
+  private writeForceTargets(watch: ContactWatch, indices: number[]): void {
+    watch.prepareForces(this.solver.manifoldCapacity);
+    for (const index of indices) {
+      const b = this.slots[index];
+      watch.setForceTarget(index, b && !b.sensor ? b.id : 0, b?.contactForceThreshold ?? null);
+    }
   }
 
   /** After a readback found `watch`'s sets full: the size to grow to, if it can grow. */
@@ -5857,14 +5918,18 @@ export class World {
         const b = this.slots[index];
         if (b?.reportContacts) this.reporting.add(b);
         else if (b) this.reporting.delete(b);
+        if (b && b.contactForceThreshold !== null && !b.sensor) this.forceReporting.add(b);
+        else if (b) this.forceReporting.delete(b);
       }
-      const creating = !this.contactWatch && this.reporting.size > 0;
+      const creating = !this.contactWatch && (this.reporting.size > 0 || this.forceReporting.size > 0);
       if (creating) this.contactWatch = new ContactWatch(this.device, this.solver.bodyBuffer, this.watchSlots, this.contactOptions.pairs, this.contactOptions.events, this.solver.sleepStateBinding);
       if (this.contactWatch) {
         // Every partner needs an ID, including bodies that do not themselves report.
         const indices = creating ? this.bodies.map(b => b.index) : list;
         const bodies = indices.map(index => this.slots[index]);
         this.contactWatch.setWatched(indices, bodies.map(b => b?.id ?? 0), bodies.map(b => !!b?.reportContacts));
+        if (this.contactWatch.hasForceTargets) this.writeForceTargets(this.contactWatch, indices);
+        else if (this.forceReporting.size) this.writeForceTargets(this.contactWatch, this.bodies.map(b => b.index));
       }
       this.rewatches.clear();
     }
@@ -6240,7 +6305,7 @@ export class World {
       // Destroyed meanwhile: nothing more is applied (the joints' buffers are gone)
       if (this.destroyed) throw new Error('World destroyed: read in flight at destroy()');
       // Listeners as subscribed when the callbacks begin; a callback (un)subscribing changes the next batch
-      const breakListeners = [...this.breakListeners], contactListeners = [...this.contactListeners];
+      const breakListeners = [...this.breakListeners], contactListeners = [...this.contactListeners], forceListeners = [...this.forceListeners];
       let listenerError: { error: unknown } | undefined;
       const call = <T>(listener: (value: T) => void, value: T) => {
         try {
@@ -6285,7 +6350,7 @@ export class World {
       }
       if (contacts) {
         this.droppedEvents += contacts.dropped;
-        const events: ContactEvent[] = [];
+        const events: (ContactEvent | ContactForceEvent)[] = [];
         // A static mesh's pair can have several manifolds (one per normal), each reporting the same begin
         const begun = this.solver.hasGeometry ? new Set<string>() : null;
         for (const e of orderedEvents(contacts.events)) {
@@ -6297,11 +6362,18 @@ export class World {
           if (e.kind === END && this.impacts.holdsEnd(e.a, e.b)) continue;
           const a = identities?.get(e.a), b = identities?.get(e.b);
           if (!a || !b) { this.droppedEvents++; continue; }
+          if (e.kind === FORCE) {
+            events.push({ type: 'force', a, b, point: e.point, forceOnA: e.normal, force: e.force!, impulse: e.impulse, step: e.step });
+            continue;
+          }
           if (e.kind === BEGIN && this.impacts.holdsBegin(e.a, e.b, e.impulse, ImpactFilter.threshold(a, b))) continue;
           events.push({ type: e.kind === BEGIN ? 'begin' : 'end', a, b, point: e.point, normal: e.normal, impulse: e.impulse, step: e.step });
         }
         // Identities (and listeners, above) were captured before callbacks can mutate the world.
-        for (const event of events) for (const listener of contactListeners) call(listener, event);
+        for (const event of events) {
+          if (event.type === 'force') for (const listener of forceListeners) call(listener, event);
+          else for (const listener of contactListeners) call(listener, event);
+        }
       }
       this.retiredBodies.drain(step);
       return listenerError ? { step, listenerError } : { step };
