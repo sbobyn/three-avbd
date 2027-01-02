@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { World } from '../src/lib/world.ts';
 import { AVBD_CONFIGS } from '../tools/qualification-core.ts';
-import { FLIGHT_STEPS, loadScene, WallTrace } from '../tools/stability-core.ts';
+import { FLIGHT_STEPS, LIMITS, loadScene, SECONDS, WallTrace } from '../tools/stability-core.ts';
 import { traceStack } from '../tools/stack-load.ts';
 import { gpuTest } from './device.ts';
 
@@ -65,9 +65,22 @@ gpuTest('gravityWarmStart preserves a pile, a sliding box and a 200 m/s wall sho
       assert.equal(wall.summary().verdict, 'pass');
       assert.ok(bridge.position[1] > 1.45 && bridge.position[1] <= 1.5);
       assert.ok(slide.position[0] < -0.9 && slide.position[1] < 2.7);
-      // Stock contacts settle into the 10 mm allowance. A balanced contact
-      // stays at its authored height. This difference is why the option is explicit.
-      assert.ok(Math.abs(rest.position[1] - (gravityWarmStart ? 0.5 : 0.49)) < 0.002);
+      // Contacts retain 99% of the unspent margin per step. Check the
+      // transient here and the settled centre over G7's last full second.
+      const height30 = rest.position[1];
+      console.log('rest support', gravityWarmStart, 'height at 30', height30);
+      assert.ok(Math.abs(height30 - (gravityWarmStart ? 0.5 : 0.49 + 0.01 * 0.99 ** 30)) < 0.0005);
+      let error = 0, speed = 0;
+      for (let step = 31; step <= SECONDS * 60; step++) {
+        w.step();
+        if (step <= (SECONDS - 1) * 60) continue;
+        await w.read();
+        if (w.error) throw w.error;
+        error = Math.max(error, Math.abs(rest.position[1] - (gravityWarmStart ? 0.5 : 0.49)));
+        speed = Math.max(speed, Math.hypot(...rest.velocity));
+      }
+      console.log('rest support', gravityWarmStart, 'height at 480', rest.position[1], 'peak error', error, 'speed', speed);
+      assert.ok(error < LIMITS.restError && speed <= LIMITS.finalSpeed);
       return motion;
     } finally { w.destroy(); }
   }
