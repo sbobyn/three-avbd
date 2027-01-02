@@ -1,6 +1,7 @@
 // STE-4516. An opt-in pass, with no changes to the default layouts or dispatches.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { refsWGSL } from '../src/avbd3d/gpu/wgsl-collision.ts';
 import { World, type WorldOptions } from '../src/lib/world.ts';
 import { fakeDevice } from './helpers/fake-gpu-log.ts';
 
@@ -20,7 +21,9 @@ test('gravityWarmStart is opt-in and composes with each contact-aware rest start
     const original = await recorded(options);
     assert.deepEqual(await recorded({ ...options, gravityWarmStart: false }), original);
     assert.ok(original.every(l => !l.includes('gravityWarmStart')));
+    assert.ok(original.includes(`module ${refsWGSL}`));
     const on = await recorded({ ...options, gravityWarmStart: true });
+    assert.ok(on.some(l => l.includes('fn updateRefs') && l.includes('restingSupportBox(i)')));
     assert.equal(on.filter(l => l.startsWith('module ') && l.includes('fn gravityWarmStart')).length, 1);
     const passes = on.filter(l => l.startsWith('pipe '));
     const seed = passes.indexOf('pipe gravityWarmStart');

@@ -2388,6 +2388,7 @@ export class GpuSolver3D {
       hulls: this.hulls,
       sensorProof: this.sensorProof,
       contacts: shaders.contacts,
+      gravityWarmStart: this.gravityWarmStart,
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       ...(this.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),

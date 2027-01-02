@@ -169,6 +169,7 @@ flowchart TD
   Collision -. "2026-12-31 STE-4474 (f0ab72e9) wgsl-tread.ts clips the tread to a convex face, an edge or a second roller" .-> Solve
   Commands -. "opt-in WorldOptions.sharedFrictionPenalty, 2026-12-29 STE-3787 (branch ste-3787-shared-friction-stiffness): the contact dual ramps both tangential penalties together (solve module text only)" .-> Solve
   Commands -. "gravityWarmStart, opt-in, 2027-01-01, STE-4516 / STE-4518, 1922d3ba" .-> ColumnSupport["Weight and moments on flat box contacts"]
+  Commands -. "gravityWarmStart, 2027-01-01, STE-4516, collision-stage.ts refreshes the reference pose of a stopped box" .-> Collision
   Collision -. "four-point patches and sorted adjacency" .-> ColumnSupport
   ColumnSupport -. "normal forces, penalty floors and release flags" .-> Integrate
   Commands -. "opt-in WorldOptions.startAtRestHeldUp, 2026-12-29 STE-4395 (branch ste-4395-rest-rule): warmStartBodies reads contacts, adj and manifolds, and starts a slow body at rest only while its contacts hold half its weight ('loose', 2026-12-30: asked only of bodies held by contacts alone)" .-> Solve
@@ -1614,7 +1615,7 @@ device, settings and provenance must accompany performance claims.
 | `src/avbd3d/gpu/wgsl-ccd-children.ts` | Parallel angular child sweeps and per-parent contact selection, dispatched by `collision-stage.ts` (STE-4496, 2027-01-01, `42b0b8a9`). |
 | `src/avbd3d/gpu/wgsl-capsule-hull.ts` | Capsule against convex hull (STE-4440, 2026-12-30): `capsuleHull` for the contacts modules with native hulls and capsules (`CAPSULE_AND_HULL_WGSL`, in place of `CAPSULE_WGSL`) and for the geometry module's compound variant (`COMPOUND_CAPSULE_HULL_WGSL`); its keys are in `compound-keys.ts` (`CAPSULE_HULL_EDGE`, `CAPSULE_HULL_POINT`). No CPU reference (it has no hull narrowphase); validated against exact geometry by `tests-gpu/capsule-hull.gpu.test.ts` |
 | `src/avbd3d/gpu/units.ts`, `src/avbd3d/gpu/wgsl-units.ts` | World units (STE-4434, 2026-12-30). `units.ts` checks and completes `WorldOptions.units` and scales a module's text to them; `wgsl-units.ts` is the table of every shader constant and line that holds a number with a unit, applied last, as a module is made, and only with `units`. The collision, solve, CCD turn, restitution, mesh contact, strand and push modules go through it |
-| `src/avbd3d/gpu/wgsl-gravity-warm-start.ts` | Optional support pass for resting boxes and the matching free-fall prediction in `warmStartBodies` (STE-4516 / STE-4518, 2027-01-01, `1922d3ba`). Uses the current contact parity and the spent topology fill counters. |
+| `src/avbd3d/gpu/wgsl-gravity-warm-start.ts` | Optional support pass for resting boxes and the matching free-fall prediction in `warmStartBodies` (STE-4516 / STE-4518, 2027-01-01, `1922d3ba`). Uses the current contact parity and the spent topology fill counters. `collision-stage.ts` also uses its `gravityRefsWGSL` variant to refresh stopped boxes before clipping (2027-01-01, STE-4516). |
 | `src/avbd3d/gpu/wgsl-rest-support.ts` | Rest start for held-up bodies only (STE-4395, 2026-12-29): the opt-in rewrite of `warmStartBodies`' slow test with `startAtRestHeldUp` (a slow body starts at rest only while its contacts' last forces hold half its weight; `'loose'`, 2026-12-30, asks only bodies held by contacts alone), compiled into `warmStartBodies`' own module on a group with contacts, adjacency and manifolds; composes with the rigid-only and moving-support rewrites; no CPU reference (it has no `startAtRest`); validated by `tests/rest-support-variant.test.ts` and `tests-gpu/rest-support.gpu.test.ts` |
 | `src/avbd3d/gpu/wgsl-friction-reset.ts` | (2026-12-06: also the opt-in friction penalty cap, `frictionPenaltyCap`, the same branch lowering a clamped row to μ × its normal penalty.) Friction penalty reset (STE-3763, 2026-12-05): the opt-in rewrite of `dualManifold`'s stick update with `frictionPenaltyReset` (a contact the cone clamps drops its tangential penalties to `PENALTY_MIN`), applied to every solve module after the other variants; no CPU reference counterpart; validated by `tests/friction-reset-variant.test.ts` and `tests-gpu/friction-reset.gpu.test.ts`, logged cells in `scripts/friction-reset.ts` |
 | `src/avbd3d/gpu/wgsl-static-friction.ts` | Static friction floor (STE-4407, 2026-12-31). `CollisionStage3D` applies the opt-in warm start in the built-in narrowphase, `copyContacts` and `emitStaged`, after the anchor rules and before friction combining and unit scaling. |
@@ -2595,11 +2596,19 @@ The contact detection range stays the same. A World snapshot distinguishes the m
 The [pass](../src/avbd3d/gpu/wgsl-gravity-warm-start.ts) starts at a free top and
 checks up to 64 dynamic boxes down to a stationary fixed box. Each interface needs
 four touching points, a normal along up and nonnegative pressures that balance
-the weight and its moments. Very small gaps and motion within numerical tolerance
-are allowed. A branch, a joint, a sensor, a moving base, a slope or a load outside
-the supported pressure distribution disqualifies the path. Use the built-in shaders
-and collision backend. The GPU check covers rigid boxes with the default solver
-settings at metre scale. See [stability measurements](STABILITY.md#box-support-follow-up).
+the weight and its moments. Only motion within numerical tolerance is allowed.
+A branch, a joint, a sensor, a moving base, a slope or a load outside the supported
+pressure distribution disqualifies the path. Use the built-in shaders and
+collision backend. The GPU check covers rigid boxes at metre scale.
+See [stability measurements](STABILITY.md#box-support-follow-up).
+
+With this option, [collision detection](../src/avbd3d/gpu/collision-stage.ts)
+updates a resting box’s reference pose even after a move smaller than the normal
+reuse tolerance. The next contact patch then reflects the new support edge.
+A substep that explicitly reuses a manifold can still retain its points.
+To qualify for support, both anchors must lie within their respective boxes
+and coincide within round-off along the normal and both tangents (`718d39e0`
+and the STE-4516 edge tests).
 
 [Source at `1922d3ba`](../src/avbd3d/gpu/solve-stage.ts). One extra dispatch
 before `warmStartBodies` uses the integration group for the current contact parity.

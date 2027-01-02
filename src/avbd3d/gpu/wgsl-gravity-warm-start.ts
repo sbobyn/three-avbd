@@ -7,6 +7,26 @@
 import { SHAPE_BOX } from './layout.ts';
 import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 
+// A just-stopped box may have moved less than the usual reuse tolerance.
+// Even that can move the support edge across the centre of pressure. Reclip
+// once at the new pose, still matching the previous points for friction.
+export function gravityRefsWGSL(code: string) {
+  const parts = code.split('  if (moved) {');
+  if (parts.length !== 2) throw new Error('gravityRefsWGSL: expected one reference update');
+  return parts.join(`  if (moved || ((any(pos != last.pos.xyz) || any(rot != last.rot)) && restingSupportBox(i))) {`) + RESTING_BOX;
+}
+
+const RESTING_BOX = /* wgsl */ `
+fn restingSupportBox(i: u32) -> bool {
+  if (bodies[i].angVel.w != ${SHAPE_BOX}.0) { return false; }
+  if (bodies[i].size.w == 0.0) {
+    return all(bodies[i].vel.xyz == vec3f(0.0)) && all(bodies[i].angVel.xyz == vec3f(0.0));
+  }
+  let speed = length(bodies[i].vel.xyz) + length(bodies[i].angVel.xyz) * bodies[i].moment.w;
+  return speed <= min(REST_SPEED, 1e-6 * bodies[i].moment.w / params.dt);
+}
+`;
+
 /** A loose column starts at its inertial prediction as soon as the support is gone.
  * Only the integration module sees writable adjacency. The topology fill counters
  * are dead after sorting, cleared before the next step and never used by primal. */
@@ -20,7 +40,7 @@ export function gravityWarmStartWGSL(code: string) {
   edit('  let atRest = ', `  let released = adj[params.adjFillOffset + i] == RELEASED;
   if (released) { w = 1.0; }
   let atRest = !released && `);
-  return code + GRAVITY_WARM_START;
+  return code + RESTING_BOX + GRAVITY_WARM_START;
 }
 
 const GRAVITY_WARM_START = /* wgsl */ `
@@ -28,6 +48,13 @@ const PROBE = 0u;
 const REJECT = 3u;
 const SUPPORTED = 1u;
 const RELEASED = 0xffffffffu;
+
+// A sliding friction anchor can be projected onto its partner even when
+// that point now lies beyond an edge. Test both boxes in their own frames.
+fn insideSupportBox(i: u32, arm: vec3f) -> bool {
+  return all(abs(arm) <= 0.5 * bodies[i].size.xyz + vec3f(1e-6 * bodies[i].moment.w));
+}
+
 // Minimum-norm pressures at four anchors. For centred tangent coordinates x,y
 // solve sum(w)=1, dot(w,x)=cop.x, dot(w,y)=cop.y. A negative pressure or
 // singular patch falls back to the ordinary solver for the whole column.
@@ -41,7 +68,8 @@ fn pressureShares(mf: Manifold, i: u32, up: vec3f, offset: vec3f) -> vec4f {
     // three axes, even for reused patches. A support can slide out from
     // under a box without changing the normal gap at all.
     let gap = vec3f(contacts[c].c0x - params.contactMargin, contacts[c].c0y, contacts[c].c0z);
-    if ((contacts[c].key & ${STANDARD_SENSOR_BIT}u) != 0u || length(gap) > 1e-6 * bodies[i].moment.w) { return vec4f(-1.0); }
+    if ((contacts[c].key & ${STANDARD_SENSOR_BIT}u) != 0u || length(gap) > 1e-6 * bodies[i].moment.w ||
+        !insideSupportBox(mf.ids.x, contacts[c].rA) || !insideSupportBox(mf.ids.y, contacts[c].rB)) { return vec4f(-1.0); }
     let arm = qrotate(bodies[i].rot, select(contacts[c].rB, contacts[c].rA, mf.ids.x == i)) - offset;
     x[j] = dot(arm, axes[1]);
     y[j] = dot(arm, axes[2]);
@@ -64,9 +92,7 @@ fn supportPath(leaf: u32, up: vec3f, mode: u32) -> u32 {
   var offset = vec3f(0.0);
   for (var level = 0u; level < 64u; level++) {
     let own = bodies[i].size.w * (abs(params.gravity) * bodyAux[i].x);
-    let speed = length(bodies[i].vel.xyz) + length(bodies[i].angVel.xyz) * bodies[i].moment.w;
-    if (!(own > 0.0) || bodies[i].angVel.w != ${SHAPE_BOX}.0 ||
-        speed > min(REST_SPEED, 1e-6 * bodies[i].moment.w / params.dt)) { return REJECT; }
+    if (!(own > 0.0) || !restingSupportBox(i)) { return REJECT; }
     let first = adj[i];
     let degree = adj[i + 1u] - first;
     // A second free end rather than a base. The connected bodies fall together.
@@ -119,7 +145,7 @@ fn supportPath(leaf: u32, up: vec3f, mode: u32) -> u32 {
       }
     }
     if (bodies[below].size.w == 0.0) {
-      return select(REJECT, SUPPORTED, all(bodies[below].vel.xyz == vec3f(0.0)) && all(bodies[below].angVel.xyz == vec3f(0.0)));
+      return select(REJECT, SUPPORTED, restingSupportBox(below));
     }
     offset += bodies[i].pos.xyz - bodies[below].pos.xyz;
     incoming = id;

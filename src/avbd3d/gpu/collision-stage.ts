@@ -19,6 +19,7 @@ import { rotationArgsWGSL, TURN_LANES } from './wgsl-ccd-children.ts';
 import { rotationBroadphaseWGSL, rotationCompoundWGSL, rotationContactsWGSL, rotationEmitWGSL } from './wgsl-ccd-rotation.ts';
 import { convexCompoundWGSL, convexContactsWGSL, convexEmitWGSL } from './wgsl-ccd-convex.ts';
 import { broadphaseWGSL, contactsHullWGSL, contactsWGSL, makeBoxWitnessContactsWGSL, makeBroadphaseWGSL, makeCapsuleContactsWGSL, makeParticleContactsWGSL, makeRollingContactsWGSL, nativeSensorContactsHullWGSL, nativeSensorContactsWGSL, refsWGSL, sensorProofContactsWGSL } from './wgsl-collision.ts';
+import { gravityRefsWGSL } from './wgsl-gravity-warm-start.ts';
 import { sensorPreparationWGSL } from './sensor-preparation.ts';
 import { GEOMETRY_SLOTS, geometryArgsWGSL, makeEmitStagedWGSL, makeGeometryContactsWGSL } from './wgsl-geometry.ts';
 import { compoundHullVertexContactsWGSL, hullVertexContactsWGSL } from './wgsl-hull-vertices.ts';
@@ -68,6 +69,8 @@ export interface CollisionStageOptions {
   sensorProof: boolean;
   /** A caller's contacts module: no manifold reuse, and no hull narrowphase compiled over it. */
   contacts?: string;
+  /** Refresh contact geometry on boxes that came to rest within the usual reuse tolerance. */
+  gravityWarmStart?: boolean;
   /**
    * The solver has a particle region (docs/DEFORMABLES_DESIGN.md §5): the broadphase and every
    * contacts module are their particle variants (makeBroadphaseWGSL, makeParticleContactsWGSL).
@@ -298,7 +301,7 @@ export class CollisionStage3D {
       this.make(sensorPreparationWGSL, [this.sensorLayout], ['prepareSensors']);
     }
     this.make(this.particleCcd ? this.broadphaseCode(true, true, false) : this.particles ? makeBroadphaseWGSL(true) : broadphaseWGSL, [L.broad], ['beginFrame', 'gridCount', 'gridScatter', 'findPairs', 'findFixedLarge'], options.initial);
-    this.make(refsWGSL, [L.refs], ['updateRefs'], options.initial);
+    this.make(options.gravityWarmStart ? gravityRefsWGSL(refsWGSL) : refsWGSL, [L.refs], ['updateRefs'], options.initial);
     // The hull narrowphase costs box scenes a few % of collision time (register pressure): it is
     // compiled when the first hull arrives (useHullNarrowphase). The layout binds the hull buffer anyway.
     this.contactEntries = ['hashInsert', 'narrowphase', ...(!this.customContacts ? ['reuseManifolds'] : [])];

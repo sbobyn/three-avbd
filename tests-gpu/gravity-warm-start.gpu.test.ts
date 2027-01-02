@@ -95,39 +95,99 @@ for (const kind of ['floor', 'cut', 'lift'] as const) gpuTest(`gravityWarmStart 
   } finally { world.destroy(); }
 });
 
-// Moving a frictionless support less than the contact reuse tolerance can
-// leave the old edge directly under the COM while the real edge has receded.
-gpuTest('gravityWarmStart rejects stale anchors when a base slides past the balance point', async device => {
-  const travel = 1 / 512;
-  async function step(gravityWarmStart: boolean) {
+// The caller can explicitly keep the previous patch for a substep. Move
+// the load past the edge and stop it, once in each horizontal direction and
+// with reversed body order. Neither stale nor shifted friction anchors may
+// supply a normal force outside the base.
+gpuTest('gravityWarmStart rejects stale anchors on an explicitly retained patch', async device => {
+  const travel = 1 / 512, speed = 60 * travel;
+  async function step(gravityWarmStart: boolean, stickByForce: boolean) {
     const w = await World.create({ device, maxBodies: 4, dt: 1 / 60, iterations: 10,
-      gravity: [0, 0, 0], gravityWarmStart });
+      gravity: [0, 0, 0], gravityWarmStart, stickByForce });
+    try {
+      const unit = { size: [1, 1, 1] as [number, number, number], friction: 0, density: 1 };
+      const x = w.addBox({ ...unit, position: [0, 0.5, 0], velocity: [speed, 0, 0] })!;
+      w.addBox({ ...unit, position: [-0.5, -0.5, 0], fixed: true });
+      w.addBox({ ...unit, position: [4, -0.5, -0.5], fixed: true });
+      const z = w.addBox({ ...unit, position: [4, 0.5, 0], velocity: [0, 0, speed] })!;
+      w.step();
+      x.applyImpulse([-speed, 0, 0]);
+      z.applyImpulse([0, 0, -speed]);
+      w.gravity = [0, -8, 0];
+      w.step({ reuseManifolds: true });
+      await w.read();
+      if (w.error) throw w.error;
+      const contacts = await w.solver.readContactList();
+      for (const [box, axis] of [[x, 0], [z, 2]] as const) {
+        const patch = contacts.filter(c => c.a === box.index || c.b === box.index);
+        assert.equal(patch.length, 4);
+        assert.ok(Math.abs(box.position[axis] - travel) < 1e-6);
+        assert.ok(box.velocity[1] < 0);
+        if (stickByForce) {
+          // Friction moved one anchor into alignment, past its own box face.
+          const extent = Math.max(...patch.flatMap(c => [Math.abs(c.rA[axis]), Math.abs(c.rB[axis])]));
+          assert.ok(Math.abs(extent - (0.5 + travel)) < 1e-6);
+        } else {
+          // The retained edge is still under the centre in the box's frame.
+          assert.equal(Math.max(...patch.map(c => (c.a === box.index ? c.rA : c.rB)[axis])), 0);
+        }
+      }
+      return [x, z].flatMap(b => [...b.position, ...b.rotation, ...b.velocity, ...b.angularVelocity]);
+    } finally { w.destroy(); }
+  }
+  for (const stickByForce of [false, true]) {
+    const stock = await step(false, stickByForce), enabled = await step(true, stickByForce);
+    assert.deepEqual(enabled, stock, 'a stale patch must use the ordinary contact solve');
+  }
+});
+
+// Reuse normally tolerates 2 mm of motion. A smaller slide either way can
+// change which side of the edge carries the weight, even with zero normal gap.
+gpuTest('gravityWarmStart updates both edges of the balance threshold when a base stops', async device => {
+  const travel = 1 / 512;
+  for (const { margin } of Object.values(AVBD_CONFIGS)) {
+    const w = await World.create({ device, maxBodies: 16, gravity: [0, 0, 0], dt: 1 / 60,
+      iterations: 10, contactMargin: margin, gravityWarmStart: true });
     try {
       const unit = { size: [1, 1, 1] as [number, number, number], friction: 0 };
-      const x = w.addBox({ ...unit, position: [0, 0.5, 0] })!;
-      const left = w.addBox({ ...unit, position: [-0.5, -0.5, 0], fixed: true })!;
-      const back = w.addBox({ ...unit, position: [4, -0.5, -0.5], fixed: true })!;
-      const z = w.addBox({ ...unit, position: [4, 0.5, 0] })!;
-      left.moveTo([-0.5 - travel, -0.5, 0]);
-      back.moveTo([4, -0.5, -0.5 - travel]);
+      const loads = [-travel, 0, travel].flatMap((edge, i) => {
+        const x = 6 + i * 4, z = i * 4;
+        const a = w.addBox({ ...unit, position: [0, 0.5, z] })!;
+        const left = w.addBox({ ...unit, position: [-0.5, -0.5, z], fixed: true })!;
+        const back = w.addBox({ ...unit, position: [x, -0.5, -0.5], fixed: true })!;
+        const b = w.addBox({ ...unit, position: [x, 0.5, 0] })!;
+        if (edge) {
+          left.moveTo([edge - 0.5, -0.5, z]);
+          back.moveTo([x, -0.5, edge - 0.5]);
+        }
+        return [{ edge, box: a, base: left, axis: 0 }, { edge, box: b, base: back, axis: 2 }];
+      });
+      w.addBox({ size: [50, 1, 50], position: [0, -2, 4], fixed: true, friction: 0 });
       w.step();
       w.gravity = [0, -8, 0];
       w.step();
       await w.read();
       if (w.error) throw w.error;
       const contacts = await w.solver.readContactList();
-      for (const [box, base, axis] of [[x, left, 0], [z, back, 2]] as const) {
+      for (const { edge, box, base, axis } of loads) {
         const patch = contacts.filter(c => c.a === box.index || c.b === box.index);
         assert.equal(patch.length, 4);
-        assert.equal(base.position[axis] + 0.5, -travel);
-        // The reused local anchors still refer to the original x=0 or z=0 edge.
-        assert.equal(Math.max(...patch.map(c => (c.a === box.index ? c.rA : c.rB)[axis])), 0);
+        assert.equal(base.position[axis] + 0.5, edge);
+        assert.equal(Math.max(...patch.map(c => (c.a === box.index ? c.rA : c.rB)[axis])), edge);
+        if (edge < 0) assert.ok(box.velocity[1] < 0 && (axis === 0 ? box.angularVelocity[2] < 0 : box.angularVelocity[0] > 0));
       }
-      return [x, z].flatMap(b => [...b.position, ...b.rotation, ...b.velocity, ...b.angularVelocity]);
+      for (let i = 1; i < 240; i++) w.step();
+      await w.read();
+      if (w.error) throw w.error;
+      for (const { edge, box, axis } of loads) {
+        if (edge < 0) assert.ok(box.position[axis] > 0.5 && box.position[1] < 0);
+        else {
+          assert.ok(Math.abs(box.position[1] - 0.5) < 1e-5 && Math.abs(box.position[axis]) < 1e-5);
+          assert.ok(Math.hypot(...box.velocity, ...box.angularVelocity) < 1e-5);
+        }
+      }
     } finally { w.destroy(); }
   }
-  const stock = await step(false), enabled = await step(true);
-  assert.deepEqual(enabled, stock, 'a stale patch must use the ordinary contact solve');
 });
 
 // If any link fails, leave even the otherwise eligible patches above it alone.
