@@ -2400,6 +2400,7 @@ export class GpuSolver3D {
       contacts: shaders.contacts,
       gravityWarmStart: this.gravityWarmStart,
       rigidMarginFraction: this.rigidMarginFraction,
+      contactPenaltyMass: this.stability?.contactPenaltyMass,
       particles,
       ...(this.hullVertexContacts ? { hullVertexContacts: true } : {}),
       ...(this.ccdCapsuleTouchingFirst ? { ccdCapsuleTouchingFirst: true } : {}),

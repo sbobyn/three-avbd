@@ -97,6 +97,8 @@ export interface CollisionStageOptions {
   /** Every contacts module and emitStaged cap a particle pair's margin at this fraction of its radius (GpuSolverOptions.particleMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
   particleMarginFraction?: number;
   rigidMarginFraction?: number;
+  /** Bound the warm start by the contact dual cap (SolveStability). */
+  contactPenaltyMass?: number;
   /** Every contacts module and emitStaged cap a particle–particle pair's margin at this fraction of the smaller radius (GpuSolverOptions.particlePairMarginFraction, ./wgsl-particle-margin.ts). With `particles` only. */
   particlePairMarginFraction?: number;
   /**
@@ -201,6 +203,7 @@ export class CollisionStage3D {
   /** CollisionStageOptions.particleMarginFraction. */
   private readonly particleMargin: number | undefined;
   private readonly rigidMargin: number | undefined;
+  private readonly contactPenaltyMass: number | undefined;
   /** CollisionStageOptions.particlePairMarginFraction. */
   private readonly particlePairMargin: number | undefined;
   /** CollisionStageOptions.particleCcd (false: off). */
@@ -273,6 +276,7 @@ export class CollisionStage3D {
     if (this.frictionCombine !== 'geometric' && this.customContacts) throw new Error('CollisionStage3D: frictionCombine needs the built-in contacts module');
     this.solidHeightfields = options.solidHeightfields ?? false;
     this.rigidMargin = options.rigidMarginFraction;
+    this.contactPenaltyMass = options.contactPenaltyMass;
     this.particleMargin = options.particleMarginFraction;
     if (this.particleMargin !== undefined && !this.particles) throw new Error('CollisionStage3D: particleMarginFraction needs a particle region');
     this.particlePairMargin = options.particlePairMarginFraction;
@@ -335,7 +339,7 @@ export class CollisionStage3D {
   }
 
   private contactFriction(code: string): string {
-    code = rigidContactsWGSL(code, this.rigidMargin);
+    code = rigidContactsWGSL(code, this.rigidMargin, this.contactPenaltyMass);
     const anchors = stickByForceContactsWGSL(releaseSlidingAnchorsWGSL(code, this.releaseSliding), this.stickByForce);
     return this.staticFrictionFloor ? staticFrictionFloorWGSL(anchors, false) : anchors;
   }

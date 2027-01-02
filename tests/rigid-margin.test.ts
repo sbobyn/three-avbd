@@ -18,6 +18,8 @@ test('rigidMarginFraction rejects invalid f32 fractions before allocation', asyn
   assert.equal(checkRigidMarginFraction(0.005, 'test'), Math.fround(0.005));
   assert.equal(rigidContactsWGSL(contactsWGSL), contactsWGSL);
   assert.throws(() => rigidContactsWGSL('', 0.005), /contact margin sites/);
+  const capped = rigidContactsWGSL(contactsWGSL, 0.005, 1);
+  assert.ok(capped.includes('fn rigidMargin(') && !capped.includes('fn supportPenalty('));
 });
 
 async function recorded(rigidMarginFraction?: number) {
@@ -47,6 +49,8 @@ test('rigid margins compose with particles, gravity, reporting and all CCD row r
   const modules = on.filter(s => s.startsWith('module '));
   for (const fragment of [
     'gap.x + rigidMargin(a, b, particlePairMargin(a, b))',
+    'k.pen.x = max(k.pen.x, supportPenalty(a, b, gap.x, k.lam.x))',
+    'pen.x = max(pen.x, supportPenalty(a, b, gap.x, lam.x))',
     'let margin = rigidMargin(m.ids.x, m.ids.y, params.contactMargin)',
     'contacts[c].c0x - rigidMargin(mf.ids.x, mf.ids.y, params.contactMargin)',
     'point.c0x - rigidMargin(mf.ids.x, mf.ids.y, params.contactMargin)',

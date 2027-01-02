@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { World, type ContactEvent, type Vec3 } from '../src/lib/index.ts';
 import { FLIGHT_STEPS, G, LIMITS, PHASES, SHAPES, SPEEDS, WallTrace } from '../tools/stability-core.ts';
 import { WALL_STORAGE, WORLD } from '../tools/stability-run.ts';
+import { sheet } from '../scripts/units-sheet.ts';
 import { gpuTest } from './device.ts';
 
 const rigidMarginFraction = 0.005;
@@ -461,4 +462,79 @@ gpuTest('CCD restitution distinguishes late contact from a near miss inside the 
     } finally { world.destroy(); }
   }
   assert.deepEqual(failures, []);
+});
+
+// The plate, movable ball and two layers must exchange load in one step.
+// The bare ball on the same plate controls for drift from rigid contacts.
+gpuTest('triangle cloth can move a supported sphere without losing the thin plate margin', async device => {
+  const world = await World.create({ device, maxBodies: 128, maxParticles: 512, dt: 1 / 60, iterations: 10,
+    rigidMarginFraction, particleMarginFraction: 0.05 });
+  try {
+    const plate = world.addBox({ fixed: true, position: [2, -0.01, 0], size: [12, 0.02, 5] })!;
+    const balls = [0, 4].map(x => world.addSphere({ radius: 0.5, density: 10, position: [x, 0.49999, 0] })!);
+    const [loaded, bare] = balls;
+    const layers = [1.5, 1.9].map(y => world.addCloth(sheet(1, 6, 1.6, 0.24, y),
+      { density: 0.3, selfContact: 'triangles' })!.set);
+    let peak = 0, simultaneous = 0, shift = 0;
+    for (let i = 1; i <= 60; i++) {
+      world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      peak = Math.max(peak, ...balls.map(b => (0.5 - b.position[1]) / 0.02));
+      shift = Math.max(shift, Math.hypot(loaded.position[0], loaded.position[2]));
+      if (i >= 20 && i % 5 === 0) {
+        const rows = (await world.solver.readContactList()).filter(c => c.lam[0] < 0);
+        const mesh = rows.some(c => c.feature & (1 << 30));
+        const cloth = rows.some(c => c.a >= world.solver.particleBase && c.b === loaded.index);
+        const support = rows.some(c => c.a === loaded.index && c.b === plate.index);
+        if (mesh && cloth && support) simultaneous++;
+      }
+    }
+    const store = await world.readContactStorage(), mesh = await world.solver.readMeshContactCounters();
+    console.log('mixed load', JSON.stringify({ peak, simultaneous, shift, loaded: loaded.position, bare: bare.position, mesh }));
+    assert.equal(store.heldSteps, 0);
+    assert.equal(store.overflowSteps, 0);
+    assert.equal(mesh?.dropped, 0);
+    assert.ok(layers.every(layer => layer.positions.every(Number.isFinite)));
+    assert.ok(simultaneous > 0);
+    assert.ok(shift > 0.001 && Math.hypot(bare.position[0] - 4, bare.position[2]) < 0.0001);
+    assert.ok(peak <= 0.01);
+    for (const b of balls) assert.ok(Math.abs(b.position[1] - 0.4999) < 0.0001);
+    plate.remove();
+    world.step();
+    await world.read();
+    if (world.error) throw world.error;
+    for (const b of balls) assert.ok(b.velocity[1] < -0.1, 'removed plate still carrying load');
+  } finally { world.destroy(); }
+});
+
+// Observe the actual penalty after a fresh and then a loaded step. The
+// tighter stability setting must bound the floor as well as the dual ramp.
+gpuTest('capped support carries only prior load and honours massPenalty and the stability limit', async device => {
+  for (const [massPenalty, cap] of [[true, undefined], [true, 2.5], [false, undefined]] as const) {
+    const world = await World.create({ device, maxBodies: 4, rigidMarginFraction, dt: 1 / 60, iterations: 10,
+      staticFrictionFloor: true, sleep: false, stability: { contactPenaltyMass: cap } });
+    try {
+      world.solver.params.massPenalty = massPenalty;
+      world.addBox({ fixed: true, position: [0, -0.01, 0], size: [3, 0.02, 3] });
+      const ball = world.addSphere({ radius: 0.5, density: 10, position: [0, 0.49999, 0] })!;
+      const k = ball.mass * 60 ** 2;
+      const penalties: number[] = [];
+      for (let step = 1; step <= 2; step++) {
+        world.step();
+        await world.read();
+        if (world.error) throw world.error;
+        const rows = await world.solver.readContactList();
+        assert.equal(rows.length, 1);
+        assert.ok(rows[0].lam[0] < 0);
+        penalties.push(rows[0].pen[0] / k);
+      }
+      const [fresh, loaded] = penalties;
+      console.log('support penalties', JSON.stringify({ massPenalty, cap, fresh, loaded }));
+      assert.ok(fresh < 1.1, 'fresh impact stiffened');
+      if (!massPenalty) assert.ok(loaded < 1);
+      else if (cap) assert.ok(Math.abs(loaded - cap) < 1e-5);
+      else assert.ok(loaded > 20 && loaded < 33);
+    } finally { world.destroy(); }
+  }
 });

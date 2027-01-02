@@ -138,6 +138,8 @@ flowchart TD
   PairMargin --> Collision
   PairMargin --> Solve
   PairMargin --> Events
+  PairMargin -. "Loaded fixed support, STE-4519, 2027-01-02" .-> PriorLoad["Previous normal force divided by pair margin"]
+  PriorLoad --> Collision
   Mesh[Input triangle mesh or analytic shape] --> Bake[CPU SDF bake / optional worker]
   Bake --> Fields[Fields, seeds, mass and inertia]
   Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
@@ -2625,6 +2627,15 @@ See the [sphere pile measurements](STABILITY.md#sphere-pile-contact-depth).
   detecting an approaching pair alone cannot begin a touch. There is no extra
   dispatch or storage binding. A capped World's [fixed storage plan](../src/avbd3d/gpu/storage-budget.ts)
   counts 48 bytes for the event uniform instead of 32 to hold both operands.
+- With `massPenalty` enabled, a resting body on a fixed support can inherit
+  normal stiffness from its last load. This only applies when the cap reduces
+  the target, the surfaces still touch, and the previous normal force survives
+  warm start. The additional floor is the decayed force magnitude divided by
+  the pair margin, limited to 32 times the moving body's mass over dt²,
+  or less with `stability.contactPenaltyMass`. It changes neither the force
+  nor the friction rows. A new contact starts with the usual penalty.
+  [The coupled drop test](../tests-gpu/rigid-margin.gpu.test.ts) uses two
+  layers of triangle cloth, a rolling sphere and a removable 20 mm plate.
 
 ### Weight support for box columns (opt-in) — 2027-01-01, STE-4516 and STE-4518
 

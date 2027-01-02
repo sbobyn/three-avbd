@@ -102,7 +102,9 @@ export interface WorldOptions {
    * Use the smaller of contactMargin and this fraction of the smallest local bounding
    * box dimension of either body. For example, 0.005 permits 2.5 mm at a 0.5 m wall.
    * A positive normal f32 at most 1. Does not change detection distances or guarantee a
-   * maximum penetration during impact. Requires built-in collision. Omit to keep the original margin.
+   * maximum penetration during impact. With massPenalty, a capped, loaded contact on a
+   * fixed support also seeds its normal penalty from the previous load (see docs/API.md).
+   * Requires built-in collision. Omit to keep the original margin.
    */
   rigidMarginFraction?: number;
   /** Contact events: pairs touching at once with a body that reports contacts (default 8192). */
