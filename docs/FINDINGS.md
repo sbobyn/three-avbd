@@ -10,6 +10,19 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2027-01-01 — A small slide can reverse the balance of a box (STE-4516)
+
+The 2 mm contact reuse tolerance spans both sides of a support edge. On
+Metal a frictionless 1 m box kept balancing on a base that had moved
+1.953 mm out from under its centre. Rejecting separated anchors fixed that
+case. The same move in the opposite direction let a supported box fall.
+Refreshing the reference pose of a box at rest lets the narrowphase find
+the new edge. When the caller retains the previous patch, the predictor
+also checks the centre of pressure against both box faces. Friction can
+align an anchor by shifting it outside the face. Testing individual corners
+rejected valid contacts when clipping the 200 m floor. See the
+[edge tests](STABILITY.md#when-support-moves).
+
 ## 2027-01-01 — The heavy stack starts falling while all ten contacts are present (STE-4516, STE-4518)
 
 The [force trace](STABILITY.md#box-support-follow-up) on M4 Max Metal shows

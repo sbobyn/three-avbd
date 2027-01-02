@@ -13,7 +13,11 @@ import { STANDARD_SENSOR_BIT } from './sensor-preparation.ts';
 export function gravityRefsWGSL(code: string) {
   const parts = code.split('  if (moved) {');
   if (parts.length !== 2) throw new Error('gravityRefsWGSL: expected one reference update');
-  return parts.join(`  if (moved || ((any(pos != last.pos.xyz) || any(rot != last.rot)) && restingSupportBox(i))) {`) + RESTING_BOX;
+  return parts.join(`  // Leave half the contact coincidence tolerance for each body.
+  // Keep qsub behind the zero-quaternion check in moved.
+  let radius = bodies[i].moment.w;
+  if (moved || (restingSupportBox(i) &&
+      length(pos - last.pos.xyz) + radius * length(qsub(rot, last.rot)) > 0.5e-6 * radius)) {`) + RESTING_BOX;
 }
 
 const RESTING_BOX = /* wgsl */ `
@@ -49,10 +53,8 @@ const REJECT = 3u;
 const SUPPORTED = 1u;
 const RELEASED = 0xffffffffu;
 
-// A sliding friction anchor can be projected onto its partner even when
-// that point now lies beyond an edge. Test both boxes in their own frames.
-fn insideSupportBox(i: u32, arm: vec3f) -> bool {
-  return all(abs(arm) <= 0.5 * bodies[i].size.xyz + vec3f(1e-6 * bodies[i].moment.w));
+fn insideSupportBox(i: u32, centre: vec3f) -> bool {
+  return all(abs(centre) <= 0.5 * bodies[i].size.xyz + vec3f(1e-6 * bodies[i].moment.w));
 }
 
 // Minimum-norm pressures at four anchors. For centred tangent coordinates x,y
@@ -68,8 +70,7 @@ fn pressureShares(mf: Manifold, i: u32, up: vec3f, offset: vec3f) -> vec4f {
     // three axes, even for reused patches. A support can slide out from
     // under a box without changing the normal gap at all.
     let gap = vec3f(contacts[c].c0x - params.contactMargin, contacts[c].c0y, contacts[c].c0z);
-    if ((contacts[c].key & ${STANDARD_SENSOR_BIT}u) != 0u || length(gap) > 1e-6 * bodies[i].moment.w ||
-        !insideSupportBox(mf.ids.x, contacts[c].rA) || !insideSupportBox(mf.ids.y, contacts[c].rB)) { return vec4f(-1.0); }
+    if ((contacts[c].key & ${STANDARD_SENSOR_BIT}u) != 0u || length(gap) > 1e-6 * bodies[i].moment.w) { return vec4f(-1.0); }
     let arm = qrotate(bodies[i].rot, select(contacts[c].rB, contacts[c].rA, mf.ids.x == i)) - offset;
     x[j] = dot(arm, axes[1]);
     y[j] = dot(arm, axes[2]);
@@ -82,7 +83,20 @@ fn pressureShares(mf: Manifold, i: u32, up: vec3f, offset: vec3f) -> vec4f {
   let xy = dot(x, y);
   let det = xx * yy - xy * xy;
   if (!(det > 1e-6 * (xx + yy) * (xx + yy))) { return vec4f(-1.0); }
-  return vec4f(0.25) - (x * (yy * mean.x - xy * mean.y) + y * (xx * mean.y - xy * mean.x)) / det;
+  let shares = vec4f(0.25) - (x * (yy * mean.x - xy * mean.y) + y * (xx * mean.y - xy * mean.x)) / det;
+  // A friction anchor can be projected onto its partner beyond a support
+  // edge. The resultant must still land on both faces. Test the pressure
+  // centre in each local frame: clipping a large floor against a small box
+  // can put a single corner a few ulps of the floor width past the box.
+  var centreA = vec3f(0.0);
+  var centreB = vec3f(0.0);
+  for (var j = 0u; j < 4u; j++) {
+    let c = mf.ids.z + j;
+    centreA += shares[j] * contacts[c].rA;
+    centreB += shares[j] * contacts[c].rB;
+  }
+  if (!insideSupportBox(mf.ids.x, centreA) || !insideSupportBox(mf.ids.y, centreB)) { return vec4f(-1.0); }
+  return shares;
 }
 
 fn supportPath(leaf: u32, up: vec3f, mode: u32) -> u32 {

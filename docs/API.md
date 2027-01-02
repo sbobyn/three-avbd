@@ -2603,12 +2603,15 @@ collision backend. The GPU check covers rigid boxes at metre scale.
 See [stability measurements](STABILITY.md#box-support-follow-up).
 
 With this option, [collision detection](../src/avbd3d/gpu/collision-stage.ts)
-updates a resting box’s reference pose even after a move smaller than the normal
-reuse tolerance. The next contact patch then reflects the new support edge.
+refreshes a resting box’s reference pose once its change in position plus
+its radius times the small rotation exceeds half a millionth of that radius.
+This preserves reuse through round-off and updates the patch when a real
+support edge moves less than the usual 2 mm tolerance.
 A substep that explicitly reuses a manifold can still retain its points.
-To qualify for support, both anchors must lie within their respective boxes
-and coincide within round-off along the normal and both tangents (`718d39e0`
-and the STE-4516 edge tests).
+The contact anchors must coincide within round-off along the normal and
+both tangents (`718d39e0`). The resultant force must also act within each
+box’s own face, even if friction has shifted an anchor beyond the edge
+([STE-4516 edge tests](STABILITY.md#when-support-moves)).
 
 [Source at `1922d3ba`](../src/avbd3d/gpu/solve-stage.ts). One extra dispatch
 before `warmStartBodies` uses the integration group for the current contact parity.

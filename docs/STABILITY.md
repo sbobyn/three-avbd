@@ -348,6 +348,44 @@ and its first reaction is 9,640 N at A and 9,964 N at B. Its maximum drop
 is 9.976 and 0.997 mm respectively. Both direct controls pass. With the
 predictor both give 10,000 N to the nearest newton and zero measured drop.
 
+### When support moves
+
+A [regression](../tests-gpu/gravity-warm-start.gpu.test.ts) puts a frictionless
+cube’s centre over the edge of a fixed box. In zero gravity move the base by
+1/512 m in either direction, just under the 2 mm contact reuse tolerance.
+Then stop it and apply 8 m/s² of gravity.
+
+* Testing only the normal gap let the old edge hold up a box that overhung
+  the base. With the centre 1.953 mm beyond the edge the box stayed at
+  500 mm on the first loaded step. The ordinary solver reached 499.899 mm.
+* Checking the full separation (`718d39e0`) removed that false support.
+  It also left the old geometry in place when the base moved **under** the
+  centre. In a longer Metal run that box fell too, at both margins.
+* Updating the reference pose when a box stops lets collision detection
+  clip the patch at its new edge. At both margins the boxes on the edge
+  and 1.953 mm inside stayed at 500 mm. The box 1.953 mm outside tipped
+  onto a lower floor. The test checks both horizontal axes in opposite
+  allocation orders for 240 steps.
+
+The test also slides the load instead of the base and explicitly reuses the
+old patch for a substep. With `stickByForce`, the friction calculation can
+align the two anchors by moving one beyond the edge of its box. The predictor
+now checks the pressure centre against the extents of both boxes in their
+own frames. In both orders, the overhanging load followed the ordinary solve
+with either friction setting on that substep.
+
+Checking every corner instead of the resultant (`756eaa18`) rejected the
+ordinary stack. When clipping the 200 m floor against a 1 m box on Metal,
+one local corner measured 0.50000316 m. The net load was centred. Reversing
+the body order gave 0.5 m for every corner. The distinction matters even
+on a 24 m floor, where a corner reached 0.50000095 m in a matching probe.
+
+Refreshing contacts on every single-bit change in pose also disturbed the
+100× stack. With the pressure centre check alone, the top dropped 99.65 mm
+at A. The [reference update](../src/avbd3d/gpu/wgsl-gravity-warm-start.ts)
+allows each box half the contact coincidence tolerance before re-clipping.
+For a 1 m cube, that is 0.433 µm of translation and rotational travel combined.
+
 ### Column settlement
 
 Q1 has ten columns on one floor. Each column has ten 1 kg boxes. Here are
