@@ -38,7 +38,8 @@
 //   is large", "Hold yield"). With it, a dual update that would take such a joint's force below the yield moves the
 //   rest to the bodies instead and keeps λ_ang at the yield, in the direction of λ_ang before the update. Whether
 //   it has yielded this step is c0Lin.w (layout.ts J_YIELDED_THIS_STEP): warmStartJoints writes it 0 every step and
-//   nothing else on a T_JOINT reads it; the dual writes 1 when the joint yields. A joint that never yields, or yields
+//   the dual writes 1 when the joint yields. Negative values on free ball joints belong to gravityWarmStart and
+//   those joints have no angular yield. A fixed joint that never yields, or yields
 //   in every iteration, takes the default lines. Same as ../ref Solver.holdYield. Fixed joints only.
 // - `hardening` (h, 1/rad; 2026-12-05, STE-3664): a plastic fixed joint's yield is yield·(1 + h·bend), the bend the
 //   turn from restStart to rest (layout.ts J_REST_START, J_REST), so the yield has doubled at a bend of 1/h. The dual

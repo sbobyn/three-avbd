@@ -54,7 +54,7 @@ import { movingSupportWGSL } from './wgsl-moving-support.ts';
 import { inertialParticleGuessWGSL } from './wgsl-particle-guess.ts';
 import { restStartRigidWGSL } from './wgsl-rest-start.ts';
 import type { RestitutionStage } from './restitution.ts';
-import { gravityWarmStartWGSL } from './wgsl-gravity-warm-start.ts';
+import { gravityJointHistoryWGSL, gravityWarmStartWGSL } from './wgsl-gravity-warm-start.ts';
 import { restSupportWGSL } from './wgsl-rest-support.ts';
 import { meshParticlesWGSL } from './wgsl-mesh-contact.ts';
 
@@ -494,7 +494,7 @@ export class SolveStage3D {
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: layouts });
       makePipelines(device, pipes, pipelineLayout, module, entries, options.initial);
     };
-    const module = device.createShaderModule({ code: unitsWGSL(options.code, this.units) });
+    const module = this.jointModule(options.code);
     make([this.solveLayout, this.passLayout], ['warmStartJoints', ...(integrate ? [] : ['warmStartBodies']), 'primal', 'dual', 'updateVelocities', ...(!options.custom ? ['primalSparse'] : [])], module);
     if (integrate && (this.movingSupport || this.restSupport || this.gravityWarmStart)) {
       // Its own module; its groups (adj and manifolds are reallocated) are made by bind
@@ -562,7 +562,11 @@ export class SolveStage3D {
     return this.mesh ? meshParticlesWGSL(all) : all;
   }
 
-  /** The rod orientation sweeps from the built-in solve module's text `code` (./wgsl-rod.ts ROD_ORIENT_WGSL appended). */
+  private jointModule(code: string): GPUShaderModule {
+    const solve = this.gravityWarmStart ? gravityJointHistoryWGSL(code) : code;
+    return this.device.createShaderModule({ code: unitsWGSL(solve, this.units) });
+  }
+
   /** warmStartBodies' code with the rigid-only and held-up rest starts, the inertial particle guess and the moving support, as asked. */
   private warmStartVariant(code: string): string {
     const rigid = this.restStartRigid ? restStartRigidWGSL(code) : code;
@@ -572,6 +576,7 @@ export class SolveStage3D {
     return this.gravityWarmStart ? gravityWarmStartWGSL(moving) : moving;
   }
 
+  /** The rod orientation sweeps from the built-in solve module's text `code` (./wgsl-rod.ts ROD_ORIENT_WGSL appended). */
   private makeRodPasses(code: string): [GPUComputePipeline, GPUComputePipeline] {
     const d = this.device;
     const module = d.createShaderModule({ code: unitsWGSL(code + ROD_ORIENT_WGSL, this.units) });
@@ -648,7 +653,7 @@ export class SolveStage3D {
   recompile(code: string, hinge: boolean, native: boolean, swingTwist = this.swingTwist, strainLimit = this.strainLimit, bending = this.bending, aero = this.aero, damping = this.damping, positionPrecision = this.positionPrecision, tet = this.tet, tetDamping = this.tetDamping, mesh = this.mesh, rod = this.rod): void {
     if (this.custom) throw new Error('SolveStage3D: a custom solve module is not recompiled');
     const d = this.device;
-    const module = d.createShaderModule({ code: unitsWGSL(code, this.units) });
+    const module = this.jointModule(code);
     const solveLayout = d.createPipelineLayout({ bindGroupLayouts: [this.solveLayout, this.passLayout] });
     const integrateLayout = d.createPipelineLayout({ bindGroupLayouts: [this.integrateLayout, this.passLayout] });
     const make = (layout: GPUPipelineLayout, entryPoint: string) => d.createComputePipeline({ label: entryPoint, layout, compute: { module, entryPoint } });

@@ -1,5 +1,6 @@
 // STE-4516. For a resting, unbranched column the normal force and the two
 // moments of each support patch are known before the first primal update.
+// STE-4517 uses the same pass to initialize the reactions of ball joints.
 // Only the top leaf can reach a patch from above. Every intermediate body
 // must have exactly the incoming and one outgoing edge. Two paths can meet
 // at a fixed base but can never write the same row. Validate the entire path
@@ -35,6 +36,16 @@ fn atRestForGravity(i: u32) -> bool {
 }
 `;
 
+/** A moving joint may still carry tension from a formerly suspended load.
+ * Carry the last supported mass in c0Lin.w, with a negative sign.
+ * The positive, one-step holdYield flag belongs to fixed joints only. */
+export function gravityJointHistoryWGSL(code: string) {
+  const error = '\n  joints[j].c0Lin = vec4f(jointLinC(k, a, b), ';
+  const parts = code.split(error + '0.0);');
+  if (parts.length !== 2) throw new Error('gravityJointHistoryWGSL: expected one joint error update');
+  return parts.join(error + 'min(k.c0Lin.w, 0.0));');
+}
+
 /** A loose column starts at its inertial prediction as soon as the support is gone.
  * Only the integration module sees writable adjacency. The topology fill counters
  * are dead after sorting, cleared before the next step and never used by primal. */
@@ -45,8 +56,15 @@ export function gravityWarmStartWGSL(code: string) {
     code = parts.join(to);
   };
   edit('var<storage, read> adj: array<u32>;', 'var<storage, read_write> adj: array<u32>;');
-  edit('  let atRest = ', `  let released = adj[params.adjFillOffset + i] == RELEASED;
-  if (released) { w = 1.0; }
+  // Change only the initial guess, after the inertial target has been
+  // computed with this body's own acceleration (also in the hi/lo variant).
+  edit('  let g = params.gravity * aux.x;', '  var g = params.gravity * aux.x;');
+  edit('  let atRest = ', `  let mark = adj[params.adjFillOffset + i];
+  let released = (mark & FALLING) != 0u;
+  if (released) {
+    w = 1.0;
+    if (mark != RELEASED) { g = params.gravity * bitcast<f32>(mark & ~FALLING); }
+  }
   let atRest = !released && `);
   return code + RESTING_BOX + GRAVITY_WARM_START;
 }
@@ -55,6 +73,10 @@ const GRAVITY_WARM_START = /* wgsl */ `
 const PROBE = 0u;
 const REJECT = 3u;
 const SUPPORTED = 1u;
+// A CSR fill count fits below the high bit. With it set, the other bits
+// hold the nonnegative gravity scale of a free chain. A loose contact
+// column (RELEASED) continues to use each box's own acceleration.
+const FALLING = 0x80000000u;
 const RELEASED = 0xffffffffu;
 
 fn insideSupportBox(i: u32, centre: vec3f) -> bool {
@@ -218,61 +240,84 @@ fn supportPath(leaf: u32, up: vec3f, mode: u32) -> u32 {
 // STE-4517. Resolve ownership using only the topology, poses and velocities.
 // A path ending at a fixed body or the world has just one dynamic leaf.
 // A loose path has two: choose one by index *before* reading any joint that
-// its peer might write. Branches, moving supports and other rows opt out.
-fn suspension(leaf: u32, up: vec3f) -> u32 {
+// its peer might write. A moving path can shed a previously seeded load,
+// but cannot start a new one. A branch or another joint type rules it out.
+struct Suspension { falling: u32, scale: f32, resting: bool }
+const INVALID_CHAIN = Suspension(NO_ROW, 0.0, false);
+fn suspension(leaf: u32, up: vec3f) -> Suspension {
   var i = leaf;
   var incoming = NO_ROW;
   var falling = 0u;
+  var total = 0.0;
+  var scale = 0.0;
+  var resting = true;
   for (var level = 0u; level < 64u; level++) {
-    if (!atRestForGravity(i) || bodyAux[i].x < 0.0 || bodies[i].angVel.w == ${SHAPE_PARTICLE}.0 ||
-        bodies[i].angVel.w == SHAPE_SAIL) { return NO_ROW; }
+    resting = resting && atRestForGravity(i);
+    if (bodyAux[i].x < 0.0 || bodies[i].angVel.w == ${SHAPE_PARTICLE}.0 ||
+        bodies[i].angVel.w == SHAPE_SAIL) { return INVALID_CHAIN; }
+    // Weighted mean for the free piece. Equal scales stay exact.
+    if (falling == 0u) {
+      let own = bodies[i].size.w;
+      if (own > BIG - total) { return INVALID_CHAIN; }
+      total += own;
+      scale += (bodyAux[i].x - scale) * (own / total);
+    }
     let id = pathRow(i, incoming);
-    if (id == NO_ROW) { return NO_ROW; }
-    // A downward contact can only be traversed from below.
-    if (id == FREE_END) { return select(NO_ROW, level + 1u, falling > 0u || leaf < i); }
+    if (id == NO_ROW) { return INVALID_CHAIN; }
+    // A path containing a contact can only be traversed from below.
+    if (id == FREE_END) { return Suspension(select(NO_ROW, level + 1u, falling > 0u || leaf < i), scale, resting); }
     var parent: i32;
     if (id < params.jointCount) {
       let ends = info[id];
-      if (ends.x != T_JOINT || ends.w != 0) { return NO_ROW; }
+      if (ends.x != T_JOINT || ends.w != 0) { return INVALID_CHAIN; }
       parent = select(ends.y, ends.z, ends.y == i32(i));
-      if (parent < 0) { return falling; }
+      if (parent < 0) { return Suspension(falling, scale, resting); }
     } else {
       // A cut can restore collision between touching links immediately.
       // A reaction from above cannot carry the lower piece. Leave the
       // contact to the ordinary solve, with the lower piece in free fall.
-      if (falling != 0u || id - params.jointCount >= arrayLength(&manifolds)) { return NO_ROW; }
+      if (falling != 0u || id - params.jointCount >= arrayLength(&manifolds)) { return INVALID_CHAIN; }
       let mf = manifolds[id - params.jointCount];
       let isA = mf.ids.x == i;
-      if (length(select(-mf.geo.xyz, mf.geo.xyz, isA) + up) > 1e-5) { return NO_ROW; }
+      let normal = select(-mf.geo.xyz, mf.geo.xyz, isA);
+      // Only the lower end can traverse the contact, even in motion.
+      // A tilted contact can drop an old load but cannot seed a new one.
+      if (dot(normal, up) >= 0.0) { return INVALID_CHAIN; }
+      resting = resting && length(normal + up) <= 1e-5;
       parent = i32(select(mf.ids.x, mf.ids.y, isA));
       falling = level + 1u;
     }
-    if (!bodyEnabled(u32(parent))) { return NO_ROW; }
+    if (!bodyEnabled(u32(parent))) { return INVALID_CHAIN; }
     // A cut at the payload can leave its only incident edge a contact.
     // Require a joint immediately above it. Pure contact paths belong to
     // supportPath, which may be writing the points from the other end.
     if (level == 0u && falling == 1u &&
-        (bodies[parent].size.w == 0.0 || pathRow(u32(parent), id) >= params.jointCount)) { return NO_ROW; }
+        (bodies[parent].size.w == 0.0 || pathRow(u32(parent), id) >= params.jointCount)) { return INVALID_CHAIN; }
     if (bodies[parent].size.w == 0.0) {
-      return select(NO_ROW, falling, atRestForGravity(u32(parent)));
+      return Suspension(falling, scale, resting && atRestForGravity(u32(parent)));
     }
     incoming = id;
     i = u32(parent);
   }
-  return NO_ROW;
+  return INVALID_CHAIN;
 }
 
 // Accumulate loads from the free end. Each ball socket can exert a force
 // but no torque: the line through the joint along gravity must contain
 // the supported centre of mass. Validate every row before writing any.
-fn hangingPath(leaf: u32, up: vec3f, falling: u32, apply: bool) -> bool {
+fn hangingPath(leaf: u32, up: vec3f, path: Suspension, apply: bool) -> bool {
   var i = leaf;
   var incoming = NO_ROW;
   var mass = 0.0;
-  var offset = vec3f(0.0);
+  var moment = vec3f(0.0);
+  var loadSum = 0.0;
   for (var level = 0u; level < 64u; level++) {
     let id = pathRow(i, incoming);
-    if (level < falling && apply) { adj[params.adjFillOffset + i] = RELEASED; }
+    let free = level < path.falling;
+    let tolerance = 1e-6 * bodies[i].moment.w;
+    // At the last centre of a free piece no reaction can balance a torque.
+    if (path.resting && id >= params.jointCount && length(cross(moment, up)) > loadSum * tolerance) { return false; }
+    if (free && apply && path.resting) { adj[params.adjFillOffset + i] = FALLING | bitcast<u32>(path.scale); }
     if (id == FREE_END) { return true; }
     var parent: i32;
     if (id < params.jointCount) {
@@ -280,36 +325,53 @@ fn hangingPath(leaf: u32, up: vec3f, falling: u32, apply: bool) -> bool {
       let isA = ends.y == i32(i);
       parent = select(ends.y, ends.z, isA);
       let k = joints[id];
-      let tolerance = 1e-6 * bodies[i].moment.w;
       if (k.penLin.w < HARD || k.penAng.w != 0.0 || abs(k.lamLin.w) < BIG ||
-          k.rA.w != 0.0 || length(k.c0Lin.xyz) > tolerance) { return false; }
-      if (level >= falling) {
-        let own = bodies[i].size.w * bodyAux[i].x;
-        if (own > 0.0) { offset *= mass / (mass + own); }
-        mass += own;
-        let arm = qrotate(bodies[i].rot, select(k.rB.xyz, k.rA.xyz, isA)) - offset;
-        if (mass > 0.0 && length(cross(arm, up)) > tolerance) { return false; }
-      }
-      if (apply) {
+          k.rA.w != 0.0 || (path.resting && length(k.c0Lin.xyz) > tolerance)) { return false; }
+      // In free fall the joint carries only the difference from the
+      // common acceleration. Signed first moments also cover zero net load.
+      let scale = bodyAux[i].x - select(0.0, path.scale, free);
+      // Each acceleration can fit in f32 even when the combined force cannot.
+      if (abs(scale) > 1.0 && bodies[i].size.w > BIG / abs(scale)) { return false; }
+      let own = bodies[i].size.w * scale;
+      if (abs(own) > BIG - loadSum) { return false; }
+      mass += own;
+      if (abs(params.gravity) > 1.0 && abs(mass) > BIG / abs(params.gravity)) { return false; }
+      loadSum += abs(own);
+      let arm = qrotate(bodies[i].rot, select(k.rB.xyz, k.rA.xyz, isA));
+      if (path.resting && length(cross(mass * arm - moment, up)) > loadSum * tolerance) { return false; }
+      if (apply && path.resting) {
         // jointLinC is anchor A minus anchor B, so lambda acts on B.
         let weight = mass * abs(params.gravity);
         joints[id].lamLin = vec4f(up * select(weight, -weight, isA), k.lamLin.w);
-        let floor = min(mass / (params.dt * params.dt), PENALTY_MAX);
+        let floor = min(abs(mass) / (params.dt * params.dt), PENALTY_MAX);
         joints[id].penLin = vec4f(max(k.penLin.xyz, abs(up) * floor), k.penLin.w);
+        joints[id].c0Lin.w = select(-mass, 0.0, free);
+      } else if (apply && k.c0Lin.w < 0.0 && (free || mass < -k.c0Lin.w)) {
+        // A cut while swinging cannot be solved as a static load. Retain
+        // the direction of the last force, scaled to the remaining load.
+        // Touch only joints we previously seeded, once per loss of load.
+        let left = select(mass, 0.0, free);
+        let floor = clamp(max(left, bodies[i].size.w) / (params.dt * params.dt), PENALTY_MIN, PENALTY_MAX);
+        joints[id].lamLin = vec4f(k.lamLin.xyz * (left / -k.c0Lin.w), k.lamLin.w);
+        joints[id].penLin = vec4f(min(k.penLin.xyz, vec3f(floor)), k.penLin.w);
+        joints[id].c0Lin.w = -left;
       }
       if (parent < 0) { return true; }
-      offset += bodies[i].pos.xyz - bodies[parent].pos.xyz;
+      moment += mass * (bodies[i].pos.xyz - bodies[parent].pos.xyz);
     } else {
       let mf = manifolds[id - params.jointCount];
       let count = pairCount(mf);
       if (count == 0u || mf.ids.z + count > params.contactCapacity) { return false; }
       for (var j = 0u; j < count; j++) {
         let point = contacts[mf.ids.z + j];
-        if ((point.key & ${STANDARD_SENSOR_BIT}u) != 0u || point.lam.x != 0.0 ||
-            abs(point.c0x - params.contactMargin) > 1e-6 * bodies[i].moment.w) { return false; }
+        if ((point.key & ${STANDARD_SENSOR_BIT}u) != 0u) { return false; }
+        if (path.resting && (point.lam.x != 0.0 ||
+            abs(point.c0x - params.contactMargin) > 1e-6 * bodies[i].moment.w)) { return false; }
       }
       parent = i32(select(mf.ids.x, mf.ids.y, mf.ids.x == i));
-      offset = vec3f(0.0);
+      mass = 0.0;
+      moment = vec3f(0.0);
+      loadSum = 0.0;
     }
     if (bodies[parent].size.w == 0.0) { return true; }
     incoming = id;
@@ -332,9 +394,9 @@ fn gravityWarmStart(@builtin(global_invocation_id) gid: vec3u) {
       return;
     }
   }
-  let falling = suspension(i, up);
-  if (falling != NO_ROW && hangingPath(i, up, falling, false)) {
-    _ = hangingPath(i, up, falling, true);
+  let path = suspension(i, up);
+  if (path.falling != NO_ROW && hangingPath(i, up, path, false)) {
+    _ = hangingPath(i, up, path, true);
   }
 }
 `;

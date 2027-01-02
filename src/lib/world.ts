@@ -341,7 +341,8 @@ export interface WorldOptions {
    * A box balanced at first contact can keep its height without using the `contactMargin` allowance.
    * Also balances the weight below each hard ball joint in an unbranched chain of up to
    * 64 resting rigid bodies. Each supported load must act through its joint along gravity.
-   * Released columns and chains start from the inertial prediction. Built-in collision only.
+   * A released chain starts with its common acceleration. A cut during a swing reduces the
+   * previous force estimate in proportion to the remaining load. Built-in collision only.
    * Default false.
    */
   gravityWarmStart?: boolean;

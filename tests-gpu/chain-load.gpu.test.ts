@@ -19,7 +19,11 @@ for (const gravityWarmStart of [false, true]) gpuTest(
       assert.equal(metrics.floorFraction, 0, label);
       assert.ok(!result.failed.includes('finalSpeed'), label);
       if (ratio <= 10 || gravityWarmStart) assert.equal(verdict, 'pass', label);
-      if (!gravityWarmStart) continue;
+      if (!gravityWarmStart) {
+        // The untouched G7 witnesses. A change calls for requalification.
+        if (ratio >= 100) assert.deepEqual(result.failed, ['jointGap', 'tip'], label);
+        continue;
+      }
       const scene = loadScene('chain-heavy', ratio);
       let weight = 0;
       for (let j = scene.joints!.length - 1; j >= 0; j--) {
@@ -142,8 +146,8 @@ gpuTest('gravityWarmStart leaves a free swing and partially ineligible strands u
       const frames = [];
       for (const count of kind === 'tilted' ? [1, 29, 30, 30, 30] : [1]) {
         await advance(world, count);
-        frames.push([ ...bodies.flatMap(b => [...b.position, ...b.rotation, ...b.velocity, ...b.angularVelocity]),
-          ...joints.map(j => j.force.linear) ]);
+        frames.push([...bodies.flatMap(b => [...b.position, ...b.rotation, ...b.velocity, ...b.angularVelocity]),
+          ...joints.map(j => j.force.linear)]);
       }
       if (kind === 'tilted') assert.ok(tip.position[0] < -1, 'crossed the vertical');
       return frames;
@@ -152,4 +156,78 @@ gpuTest('gravityWarmStart leaves a free swing and partially ineligible strands u
   for (const kind of ['tilted', 'fixed', 'breakable', 'fork'] as const) {
     assert.deepEqual(await sample(true, kind), await sample(false, kind), kind);
   }
+});
+
+// The two free bodies must accelerate together even though gravity acts
+// only on the heavier one. One iteration exposes the initial prediction.
+gpuTest('a released chain balances unequal gravity scales without an internal kick', async device => {
+  const world = await World.create({ device, gravity: [0, -10, 0], maxBodies: 4,
+    gravityWarmStart: true, iterations: 1, dt: 1 / 60 });
+  try {
+    const { pivot, bodies, joints, tip } = hang(world, { n: 2, ratio: 3 });
+    bodies[0].setGravityScale(0);
+    tip.setGravityScale(2);
+    await advance(world);
+    assert.ok(Math.abs(joints[1].force.linear - 2.4) < 0.01);
+    pivot.remove();
+    await advance(world);
+    // 2.4 N / 0.16 kg = 15 m/s². The link carries 0.04 kg × 15 m/s².
+    for (const b of bodies) assert.ok(Math.abs(b.velocity[1] + 0.25) < 0.0001, b.velocity.join(', '));
+    assert.ok(Math.abs(joints[1].force.linear - 0.6) < 0.01, String(joints[1].force.linear));
+  } finally { world.destroy(); }
+});
+
+// Early in a swing the cut still leaves a tilted contact. Later the
+// pieces are already clear. Restore in motion so this covers the saved
+// warm start as well as losing the payload.
+for (const step of [1, 120]) gpuTest(`moving chain drops the payload at swing step ${step}`, async device => {
+  const world = await suspended(device);
+  try {
+    const { bodies, tip, joints } = hang(world);
+    await advance(world);
+    tip.applyImpulse([40, 0, 0]);
+    await advance(world, step);
+    const before = tip.velocity[1];
+    assert.ok(joints[0].force.linear > 390);
+    const snapshot = await world.save();
+    await advance(world, 2);
+    await world.restore(snapshot);
+    joints[18].remove();
+    let peak = 0;
+    for (let i = 1; i <= 12; i++) {
+      await advance(world);
+      const force = joints[0].force.linear;
+      assert.ok(force > 5 && force < 10, `step ${i} carried ${force} N for 0.72 kg`);
+      assert.ok(Math.abs(tip.velocity[1] - (before - i / 6)) < 0.01, 'payload accelerates under gravity');
+      peak = Math.max(peak, ...bodies.slice(0, 18).map(b => Math.hypot(...b.velocity)));
+    }
+    assert.ok(peak < 1.05, `unexpected recoil ${peak} m/s`);
+  } finally { world.destroy(); }
+});
+
+gpuTest('a fixed support carries a box and a chain while particles fall and a hinge moves', async device => {
+  const world = await World.create({ device, gravity: [0, -10, 0], dt: 1 / 60, iterations: 10,
+    gravityWarmStart: true, maxBodies: 32, maxParticles: 4, positionPrecision: 'compensated',
+    startAtRestHeldUp: 'loose', joints: { holdYield: true }, units: { length: 0.5, mass: 0.04 } });
+  try {
+    const { pivot, joints, tip } = hang(world);
+    const box = world.addBox({ size: [0.2, 1, 0.2], position: [0, 11.5, 0], density: 1000,
+      contactForceThreshold: 0 })!;
+    let reaction = 0;
+    world.onContactForce(e => {
+      if (e.a === box || e.b === box) reaction = e.force;
+    });
+    const particle = world.addParticles({ positions: [4, 0, 0], radius: 0.05 })!;
+    await advance(world);
+    // Adding the first hinge recompiles warmStartJoints after it has
+    // already seeded the ball joints. All three support paths share the pivot.
+    const arm = world.addBox({ position: [1, 10.5, 0], size: [2, 0.1, 0.1] })!;
+    world.addJoint(pivot, arm, { type: 'hinge', axisA: [0, 0, 1], anchorB: [-1, 0, 0] });
+    await advance(world, 5);
+    assert.ok(Math.abs(joints[0].force.linear - 407.6) < 0.1);
+    assert.ok(Math.abs(tip.position[1] + 9.5) < 0.0001);
+    assert.ok(Math.abs(reaction - 400) < 0.5, `box reaction ${reaction} N`);
+    assert.ok(Math.abs(particle.velocities[1] + 1) < 0.001);
+    assert.ok(arm.velocity[1] < -0.1);
+  } finally { world.destroy(); }
 });

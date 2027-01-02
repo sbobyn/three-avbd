@@ -2649,10 +2649,27 @@ floor along gravity using the mass carried divided by the squared step
 duration. The ordinary solver can change these forces on every iteration.
 The link masses, inertia tensors and material stiffness stay unchanged.
 
-On release, the free portion starts with zero tension and the inertial
-prediction. A cut can restore contact between two links. A downward
-contact from the upper link cannot suspend the lower one. The contact
-solver still runs normally. See the [load and motion checks](STABILITY.md#suspended-loads).
+When a resting chain comes free, the initial guess uses the mass-weighted
+mean acceleration of the free piece. The joint carries the difference
+between that and the acceleration of the bodies below it. Equal scales
+give zero tension. Each body's inertial target still uses its own gravity.
+The spent fill counter stores the nonnegative mean scale with its high bit
+set for this prediction. Loose box columns keep their separate release
+flag. The next topology pass clears both.
+
+A cut can restore contact between two links. A downward contact from the
+upper link cannot suspend the lower one. Only one such interface is
+allowed, and a fresh static estimate needs an unloaded, coincident patch
+normal to gravity. A moving chain can shed a previous load without
+receiving a static estimate. The solver scales its cached force to the
+remaining weight and caps the inherited penalty when the mass drops. The
+normal joint and contact iterations follow in either case.
+
+For readers of the raw [joint record](../src/avbd3d/gpu/layout.ts), a
+hard ball joint's `c0Lin.w` stores the negative of the last supported mass
+including gravity scales (zero for no history). Fixed joints keep their
+zero or one yield flag. The history survives a snapshot and a shader
+recompile. No buffer size changes. See the [load and motion checks](STABILITY.md#suspended-loads).
 
 ### Rest start only where held up (opt-in) — 2026-12-29, STE-4395
 
