@@ -1229,6 +1229,8 @@ down slightly crooked: dropped exactly in line, their faces tie, and round-off p
 - **On screen:** [examples/any-size.html](../examples/any-size.html) builds a tower of 110 blocks round 150 marbles twice, at 1 mm to 10 m a
   block. At 1 cm without `units` the marbles go through the floor (`tests-gpu/any-size.gpu.test.ts`).
 - **Found on the way:** cloth in triangle self-contact does not always repeat its own run (STE-4435).
+  Follow-up on 2027-01-02. [Ordering small clashing buckets](SELF_CONTACT_DESIGN.md#small-clashing-mesh-buckets)
+  made all 100 two-sheet runs agree on the M4 Max.
 - Not covered: SDF collisions (refused), `CharacterController`'s own tolerances. Not measured: any GPU but the M4 Max.
 
 ## 2026-12-30 — Held up, for loose bodies only; and three options that cannot be defaults yet

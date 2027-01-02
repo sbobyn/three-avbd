@@ -699,9 +699,10 @@ flowchart TD
   source: branch `ste-3691-adj-key` from `main` at `7a6b717`; [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §16)
   the topology rewrite also widens the adjacency sort key (`adjKey`, `keyLess`) to four words: a mesh contact's
   `b₀` and `b₁` (`t₀` and `t₂`) after the other body and the contact key, so no two of a particle's rows tie and
-  edge–edge runs repeat bit for bit. (Qualified 2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §21.1:
-  only while the colouring leaves no clash. Edge–edge rows can need more colours than the cap, and the default
-  `clashFallback: 'parallel'` does not repeat a clashing colour. Use `'serial'` where a run must repeat.) Manifold reuse is off with
+  the order of edge–edge rows is stable. A stable order alone did not ensure replay when the colouring left
+  a clash (2026-12-09, STE-3691, [SELF_CONTACT_DESIGN](SELF_CONTACT_DESIGN.md) §21.1). Since STE-4435
+  (2027-01-02) the default also orders [small clashing mesh buckets](SELF_CONTACT_DESIGN.md#small-clashing-mesh-buckets).
+  For larger buckets use `clashFallback: 'serial'` where a run must repeat. Manifold reuse is off with
   it. Refused with fixed storage, islands, sleep, sensors, a backend, a custom solve or contacts module and
   self-collision ranges on the same particles; every buffer the passes bind is asserted within 128 MiB.
   Without it every module, buffer and dispatch is byte-identical (`tests/mesh-contact.test.ts`, the cloth
@@ -3433,13 +3434,13 @@ Not kept on `'serial'`, and why:
   and outside the fingerprint (`stepStartArms`, `stickByForce`), so a snapshot restores into a World with either
   setting and continues with that World's ([`clash-fallback-snapshot.gpu.test.ts`](../tests-gpu/clash-fallback-snapshot.gpu.test.ts)).
   The "bit-identical on the same device" resume of "Save and restore" now needs `clashFallback: 'serial'` on both
-  Worlds, or a run that leaves no body pending.
+  Worlds for a guarantee across bucket sizes, or a run that leaves no body pending.
 - **`rotatingCompaction`.** Its "a run is the same every time" says its priority depends on the step number alone; it
-  adds no variation of its own. With `'parallel'` a run with pending bodies still varies.
+  adds no variation of its own. With `'parallel'` a run with pending bodies can still vary.
 - **The scene spec, `describe()` and `World.load`** (lead's ruling, 2026-12-06). A spec records no solver setting (dt,
   iterations, tuning), and `clashFallback` is one, like `stepStartArms` and `stickByForce`: no key, no spec version.
-  `World.load` takes the World's default exactly as `World.create` does, now `'parallel'`. **A loaded scene is
-  repeatable only with `clashFallback: 'serial'` in the load options**, or in a run that leaves no body pending.
+  `World.load` takes the World's default exactly as `World.create` does, now `'parallel'`. For repeatable loading
+  across all bucket sizes, use `clashFallback: 'serial'` or ensure that no body is left pending.
 
 Source: `main` at `3ba2acc` plus the `ste-3768-clash-parallel` branch (2026-12-05):
 [`wgsl-clash-parallel.ts`](../src/avbd3d/gpu/wgsl-clash-parallel.ts), `GpuSolverOptions.clashFallback`
