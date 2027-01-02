@@ -20,7 +20,10 @@
 // steps with CCD has none.
 
 import { BindGroupCache } from '../avbd3d/gpu/bind-group-cache.ts';
-import { B_INITIAL_POS, B_POS, B_ROT, B_SIZE, BODY_FLOATS, C_MANIFOLDS, C_STEP_HELD, LIFECYCLE_FLAGS_WGSL, MANIFOLD_WORDS } from '../avbd3d/gpu/layout.ts';
+import {
+  B_INITIAL_POS, B_INITIAL_ROT, B_POS, B_ROT, B_SIZE, BODY_FLOATS, C_MANIFOLDS, C_STEP_HELD,
+  LIFECYCLE_FLAGS_WGSL, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPHERE_FEATURE, STICK_BIT,
+} from '../avbd3d/gpu/layout.ts';
 import { S_SLEEPING } from '../avbd3d/gpu/sleeping.ts';
 import { C_OVERFLOW } from '../core/gpu-layout.ts';
 
@@ -209,6 +212,7 @@ fn loads(@builtin(global_invocation_id) id: vec3u) {
     let b = pair.y;
     let pA = bodies[a * STRIDE + ${B_POS / 4}u].xyz;
     let qA = bodies[a * STRIDE + ${B_ROT / 4}u];
+    let initialA = bodies[a * STRIDE + ${B_INITIAL_ROT / 4}u];
     var load = 0.0;
     var onA = vec3f(0.0);
     var arm = vec3f(0.0);
@@ -220,7 +224,9 @@ fn loads(@builtin(global_invocation_id) id: vec3u) {
         let f = max(0.0, -k.lam.x);
         load += f;
         onA += mf.geo.xyz * f;
-        arm += k.rA * f;
+        // Same arm as evalContact in wgsl-solve.ts, including rolling and impact rows.
+        let start = (k.key & ~${STICK_BIT}u) == ${SPHERE_FEATURE}u || (k.key & ${SDF_ROLLING_BIT}u) != 0u;
+        arm += turn(select(qA, initialA, start), k.rA) * f;
       }
       head = next(head);
     }
@@ -230,7 +236,7 @@ fn loads(@builtin(global_invocation_id) id: vec3u) {
       let e = atomicAdd(&table[0], 1u);
       if (e >= params.capacity) { continue; }
       events[${EVENT_VEC4S}u * e] = bitcast<vec4f>(vec4u(${FORCE}u, watch[2u * a], watch[2u * b], params.step));
-      events[${EVENT_VEC4S}u * e + 1u] = vec4f(pA + turn(qA, arm / load), load * params.dt);
+      events[${EVENT_VEC4S}u * e + 1u] = vec4f(pA + arm / load, load * params.dt);
       events[${EVENT_VEC4S}u * e + 2u] = vec4f(onA, load);
     }
   }

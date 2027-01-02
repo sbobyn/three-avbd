@@ -61,16 +61,16 @@ gpuTest('contact force: independent of begins, per-step threshold, vector and im
   } finally { world.destroy(); }
 });
 
-gpuTest('contact force: combine different normals before thresholding a sphere on a two-part cradle', async device => {
+for (const friction of [0, 0.5]) gpuTest(`contact force: two normals on a cradle with friction ${friction}`, async device => {
   const world = await World.create({ device, maxBodies: 8, gravity: [0, -9.81, 0] });
   try {
     // 3:4:5 triangle. Both normal forces point up and inwards. Parallel normals would
     // coalesce in the geometry pass, so this specifically requires two separate manifolds.
-    world.addCompound({ fixed: true, contactForceThreshold: 7, parts: [
+    world.addCompound({ fixed: true, friction, contactForceThreshold: 7, parts: [
       { shape: 'sphere', position: [-0.3, 0, 0], radius: 0.2 },
       { shape: 'sphere', position: [0.3, 0, 0], radius: 0.2 },
     ] });
-    world.addSphere({ radius: 0.3, density: 3 / (4 * Math.PI * 0.3 ** 3), position: [0, 0.4, 0] });
+    world.addSphere({ radius: 0.3, friction, density: 3 / (4 * Math.PI * 0.3 ** 3), position: [0, 0.4, 0] });
     const events: ContactForceEvent[] = [];
     world.onContactForce(e => events.push(e));
     steps(world, 40);
@@ -83,9 +83,17 @@ gpuTest('contact force: combine different normals before thresholding a sphere o
     const last = events.filter(e => e.step === 40);
     assert.equal(last.length, 1);
     near(last[0].force, rows.reduce((n, k) => n - k.lam[0], 0), 1e-5);
-    near(last[0].forceOnA[1], 9.81, 0.1);
+    near(last[0].forceOnA[1], rows.reduce((n, k) => n - k.normal[1] * k.lam[0], 0), 1e-5);
     near(last[0].forceOnA[0], 0, 0.01);
-    assert.ok(last[0].force > last[0].forceOnA[1] + 2);
+    // The cradle's tangents lie in the xy plane. Friction supports part of the weight,
+    // but the event reports only the normal component.
+    const frictionY = rows.reduce((n, k) => n + Math.abs(k.normal[0] * k.lam[1]), 0);
+    near(last[0].forceOnA[1] + frictionY, 9.81, 0.1);
+    if (friction) assert.ok(frictionY > 2 && last[0].forceOnA[1] < 8);
+    else {
+      near(last[0].forceOnA[1], 9.81, 0.1);
+      assert.ok(last[0].force > last[0].forceOnA[1] + 2);
+    }
     near(last[0].point[0], 0, 0.01);
     assert.equal(world.droppedContactEvents, 0);
   } finally { world.destroy(); }
@@ -311,4 +319,58 @@ gpuTest('contact force: an exact tie, a colliding hash bucket, growth and held o
     watch.destroy();
     for (const b of buffers) b.destroy();
   }
+});
+
+gpuTest('contact force: a loaded rigid plate transmits particle weight without assigning body IDs to particles', async device => {
+  const { world, floor, box, force, touch } = await setup(device, { maxParticles: 8 });
+  try {
+    box.contactForceThreshold = 0;
+    steps(world, 60);
+    await world.read();
+    near(force.at(-1)!.force, 9.81, 0.05);
+    const load = world.addParticles({ positions: [-0.2, 1.2, -0.2, 0.2, 1.2, -0.2, -0.2, 1.2, 0.2, 0.2, 1.2, 0.2],
+      radius: 0.06, mass: 0.125 })!;
+    steps(world, 120);
+    await world.read();
+    assert.ok(load.positions.every((v, i) => i % 3 !== 1 || v > 1));
+    assert.ok(force.every(e => e.a === box && e.b === floor));
+    near(force.at(-1)!.force, 1.5 * 9.81, 0.1);
+    assert.equal(world.droppedContactEvents, 0);
+    assert.equal(touch.length, 0);
+  } finally { world.destroy(); }
+});
+
+gpuTest('contact force: combine SDF solver points and leave zero-iteration warm starts out', async device => {
+  const { world, box, floor, force, touch } = await setup(device);
+  try {
+    box.reportContacts = true;
+    floor.contactForceThreshold = 0;
+    await world.enableSdfCollisions([], { skipConvexSamples: false, cacheSize: 4, randomSamples: 1 });
+    steps(world, 10);
+    await world.read();
+    const rows = await world.solver.readContactList();
+    assert.ok(rows.length > 1);
+    const last = force.filter(e => e.step === 10);
+    assert.equal(last.length, 1);
+    near(last[0].force, rows.reduce((sum, c) => sum - c.lam[0], 0), 1e-4);
+    assert.equal(touch.filter(e => e.type === 'begin').length, 1);
+    world.iterations = 0;
+    world.step();
+    await world.read();
+    assert.equal(force.at(-1)!.step, 10);
+  } finally { world.destroy(); }
+});
+
+gpuTest('contact force: the point on a spinning sphere uses the solver arm, not its rotated material point', async device => {
+  const world = await World.create({ device, maxBodies: 4, dt: 1 / 60 });
+  try {
+    world.addBox({ size: [10, 1, 10], position: [0, -0.5, 0], fixed: true, friction: 0, contactForceThreshold: 0 });
+    const sphere = world.addSphere({ radius: 0.5, position: [0, 0.49, 0], angularVelocity: [0, 0, 20], friction: 0 })!;
+    const force: ContactForceEvent[] = [];
+    world.onContactForce(e => force.push(e));
+    steps(world, 5);
+    await world.read();
+    assert.ok(force.length > 0 && Math.abs(sphere.rotation[2]) > 0.3);
+    for (const e of force) near(e.point[0], 0, 0.001);
+  } finally { world.destroy(); }
 });

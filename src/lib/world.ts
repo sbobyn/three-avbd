@@ -5712,7 +5712,7 @@ export class World {
     if (this.contactGrowTo && !this.reading && !this.retiredWatch) this.growContactWatch();
     const touches = this.reporting.size > 0 || this.contactsLive;
     // A quiescent step can leave the last encoded step's contact buffer in place.
-    const loads = this.forceReporting.size > 0 && this.solver.skippedSteps === skipped;
+    const loads = this.forceReporting.size > 0 && this.iterations > 0 && this.solver.skippedSteps === skipped;
     if (this.contactWatch && (touches || loads)) {
       // With CCD on, a speculative contact touches once a step finds its gap closed (WC-13 slice 3)
       const p = this.solver.params;
