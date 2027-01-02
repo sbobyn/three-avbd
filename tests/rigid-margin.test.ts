@@ -59,3 +59,21 @@ test('rigid margins compose with particles, gravity, reporting and all CCD row r
     if (s.includes('rigidMargin(')) assert.equal(s.split('fn rigidMargin(').length, 2);
   }
 });
+
+test('fixed storage reports the exact contact watch allocation with and without a cap', async () => {
+  for (const fraction of [undefined, 0.005]) {
+    const { device, log } = fakeDevice();
+    const world = await World.create({ device, maxBodies: 8, rigidMarginFraction: fraction,
+      storage: { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } });
+    try {
+      const plan = world.storageInfo;
+      assert.equal(plan.growth, 'fixed');
+      const sizes = log.flatMap(line => {
+        const match = /^buf contact (?:watch|sets|events|params) (\d+) /.exec(line);
+        return match ? [Number(match[1])] : [];
+      });
+      assert.equal(sizes.length, 4);
+      assert.equal(plan.buffers.watch, sizes.reduce((a, b) => a + b, 0));
+    } finally { world.destroy(); }
+  }
+});

@@ -2618,7 +2618,8 @@ See the [sphere pile measurements](STABILITY.md#sphere-pile-contact-depth).
   [contact events](../src/lib/contacts.ts) use the same offset. For a speculative
   contact the event threshold is the pair margin divided by `1 − alpha`, so
   detecting an approaching pair alone cannot begin a touch. There is no extra
-  dispatch or storage binding.
+  dispatch or storage binding. A capped World's [fixed storage plan](../src/avbd3d/gpu/storage-budget.ts)
+  counts 48 bytes for the event uniform instead of 32 to hold both operands.
 
 ### Weight support for box columns (opt-in) — 2027-01-01, STE-4516 and STE-4518
 

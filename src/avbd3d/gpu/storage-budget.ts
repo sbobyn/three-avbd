@@ -120,6 +120,9 @@ export interface FixedStoragePlan {
 /** Contact-watch hash slots for `pairs` (contacts.ts). */
 export const watchSlots = (pairs: number) => 2 ** Math.ceil(Math.log2(Math.max(64, 2 * pairs)));
 
+/** The capped contact event shader needs a third 16-byte uniform block for alpha. */
+export const contactParamBytes = (rigidMarginFraction?: number) => rigidMarginFraction === undefined ? 32 : 48;
+
 function count(name: StorageResource, value: unknown, floor: number): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new StorageLimitError(name, Number(value), Number.MAX_SAFE_INTEGER, 'must be a positive safe integer');
   if (value < floor) throw new StorageLimitError(name, value, floor, 'below the fixed-storage policy floor');
@@ -131,7 +134,7 @@ function count(name: StorageResource, value: unknown, floor: number): number {
  * kept exactly (never rounded up); derived sizes are reported. Throws StorageLimitError.
  */
 export function resolveFixedStorage(
-  world: { maxBodies: number; maxContactPairs?: number; maxContactEvents?: number },
+  world: { maxBodies: number; maxContactPairs?: number; maxContactEvents?: number; rigidMarginFraction?: number },
   storage: Extract<WorldStorageOptions, { growth: 'fixed' }>,
   limits: StorageLimits,
 ): FixedStoragePlan {
@@ -195,7 +198,7 @@ export function resolveFixedStorage(
     mover: N * 48 + 16,
     reset: N * 4 + 16,
     // Optional targets (ID and threshold) and force lists (head and link) fit within the body and manifold binding limits.
-    watch: watchBytes + (contactForces ? 2 * watchBytes + 8 * M : 0) + (4 + 4 * S) * 4 + 48 * E + 32,
+    watch: watchBytes + (contactForces ? 2 * watchBytes + 8 * M : 0) + (4 + 4 * S) * 4 + 48 * E + contactParamBytes(world.rigidMarginFraction),
   };
   delete buffers.lifecycle;
   const totalBytes = Object.values(buffers).reduce((a, b) => a + b, 0);

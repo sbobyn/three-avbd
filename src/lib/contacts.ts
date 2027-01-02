@@ -7,10 +7,9 @@
 // With CCD on (STE-3343 WC-13 slice 3) a speculative contact, found with its surfaces apart, is not touching: the
 // `touching` pass of OPEN_WGSL (a rewrite of WGSL, compiled the first time a step passes `open`) counts a contact
 // when its c0x is at most `open`, the margin over (1 − α). An open contact stores (gap + margin)/(1 − α), above it
-// for any gap > 0; a closed one at most the margin. A fast body's begin then comes at the step after the speculative
-// contact stopped it, as without CCD, with that step's impulse, the impact's: in the step that closes the gap the
-// speculative contact pushes only the overshoot (0.43 of a 5 N·s landing). Without CCD nothing of it is compiled or
-// written: the module and its params are what they were.
+// for any gap > 0. Rotational CCD uses the same scaling for closed rows. A fast body's begin comes on the step
+// after a speculative contact stops it. The first push accounts only for the overshoot (0.43 of a 5 N·s landing).
+// A closed contact reports the rest of the impulse along with that first push.
 //
 // Since STE-3732 (2026-12-04) the begin also carries the pair's speculative pushes since its last closed step: each step
 // a pair's all-open manifolds add their push (|Σ λ.x|·dt) to the pair's entry in this step's pending set (a third table,
@@ -24,6 +23,7 @@ import {
   B_INITIAL_POS, B_INITIAL_ROT, B_POS, B_ROT, B_SIZE, BODY_FLOATS, C_MANIFOLDS, C_STEP_HELD,
   LIFECYCLE_FLAGS_WGSL, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPHERE_FEATURE, STICK_BIT,
 } from '../avbd3d/gpu/layout.ts';
+import { contactParamBytes } from '../avbd3d/gpu/storage-budget.ts';
 import { rigidMarginHelper } from '../avbd3d/gpu/wgsl-rigid-margin.ts';
 import { S_SLEEPING } from '../avbd3d/gpu/sleeping.ts';
 import { C_OVERFLOW } from '../core/gpu-layout.ts';
@@ -615,7 +615,7 @@ export class ContactWatch {
     this.watch = device.createBuffer({ label: 'contact watch', size: Math.max(16, maxBodies * 4), usage: storage });
     this.table = device.createBuffer({ label: 'contact sets', size: (HEAD_WORDS + 4 * this.setSlots) * 4, usage: storage });
     this.events = device.createBuffer({ label: 'contact events', size: capacity * EVENT_VEC4S * 16, usage: storage });
-    this.params = device.createBuffer({ label: 'contact params', size: fraction === undefined ? 32 : 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.params = device.createBuffer({ label: 'contact params', size: contactParamBytes(fraction), usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.groups = new BindGroupCache(device, sleep ? 4 : 2);
     if (sleep) {
       const module = device.createShaderModule({ label: 'contact events held', code: heldWGSL(sleep) });
