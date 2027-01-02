@@ -20,15 +20,21 @@
 // steps with CCD has none.
 
 import { BindGroupCache } from '../avbd3d/gpu/bind-group-cache.ts';
-import { B_INITIAL_POS, B_POS, B_ROT, B_SIZE, BODY_FLOATS, C_MANIFOLDS, LIFECYCLE_FLAGS_WGSL } from '../avbd3d/gpu/layout.ts';
+import {
+  B_INITIAL_POS, B_INITIAL_ROT, B_POS, B_ROT, B_SIZE, BODY_FLOATS, C_MANIFOLDS, C_STEP_HELD,
+  LIFECYCLE_FLAGS_WGSL, MANIFOLD_WORDS, SDF_ROLLING_BIT, SPHERE_FEATURE, STICK_BIT,
+} from '../avbd3d/gpu/layout.ts';
 import { S_SLEEPING } from '../avbd3d/gpu/sleeping.ts';
+import { C_OVERFLOW } from '../core/gpu-layout.ts';
 
 /** Words at the start of the table buffer: events written (may pass the capacity), set full. */
 const HEAD_WORDS = 4;
-/** vec4s per event: type, bodies and step; point and impulse; normal. */
+/** vec4s per event: type, bodies and step; point and impulse; normal or (forceOnA, load). */
 const EVENT_VEC4S = 3;
+export const FORCE = 0;
 export const BEGIN = 1;
 export const END = 2;
+type ContactStorage = { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer };
 
 /** The sets' hashing, shared by the event module and the held-pairs module (one probe sequence). */
 const HASH_WGSL = /* wgsl */ `fn hash32(x0: u32) -> u32 {
@@ -71,7 +77,7 @@ fn has(base: u32, a: u32, b: u32) -> bool {
 }
 `;
 
-const WGSL = /* wgsl */ `
+const HEADER_WGSL = /* wgsl */ `
 struct Manifold { ids: vec4u, geo: vec4f }   // a, b (a > b), first contact, count (low 4 bits); normal (b to a)
 struct Contact { rA: vec3f, key: u32, rB: vec3f, c0x: f32, pen: vec3f, c0y: f32, lam: vec3f, c0z: f32 }
 struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step: u32, dt: f32, pad: u32 }
@@ -92,7 +98,9 @@ fn turn(q: vec4f, v: vec3f) -> vec3f {
   let t = 2.0 * cross(q.xyz, v);
   return v + q.w * t + cross(q.xyz, t);
 }
+`;
 
+const WGSL = HEADER_WGSL + /* wgsl */ `
 ${SET_WGSL}
 fn emit(kind: u32, a: u32, b: u32, point: vec3f, impulse: f32, normal: vec3f) {
   let e = atomicAdd(&table[0], 1u);
@@ -138,6 +146,99 @@ fn ended(@builtin(global_invocation_id) id: vec3u) {
   if (k == 0u) { return; }
   let b = atomicLoad(&table[s + 1u]);
   if (!has(params.now, k - 1u, b)) { emit(${END}u, k - 1u, b, vec3f(0.0), 0.0, vec3f(0.0)); }
+}
+`;
+
+// Force samples use the raw solved rows, including speculative pushes, exactly once at their own dt.
+// Every manifold has its own link, so even a full set of begin/end pairs cannot truncate a load.
+// A separate dispatch owns each bucket. It orders its list by pair and feature before summing,
+// keeping hash collisions separate and avoiding float atomics and cross-workgroup waits.
+const FORCE_WGSL = HEADER_WGSL + /* wgsl */ `
+@group(0) @binding(8) var<storage, read_write> links: array<atomic<u32>>;
+
+// Here binding 4 holds [rigid lifetime ID (0 for sensors/particles), threshold (-1 for off)].
+fn threshold(i: u32) -> f32 { return bitcast<f32>(watch[2u * i + 1u]); }
+
+@compute @workgroup_size(64)
+fn bin(@builtin(global_invocation_id) id: vec3u) {
+  let m = id.x;
+  if (m >= min(counters[${C_MANIFOLDS}u], params.pairs) ||
+      counters[${C_OVERFLOW}u] != 0u || counters[${C_STEP_HELD}u] != 0u) { return; }
+  let ids = manifolds[m].ids;
+  let a = ids.x;
+  let b = ids.y;
+  if ((ids.w & 15u) == 0u || watch[2u * a] == 0u || watch[2u * b] == 0u ||
+      (threshold(a) < 0.0 && threshold(b) < 0.0)) { return; }
+  let h = hash32((a * 0x9e3779b1u) ^ hash32(b)) % params.pairs;
+  let prev = atomicExchange(&links[h], m + 1u);
+  atomicStore(&links[params.pairs + m], prev);
+}
+
+fn before(i: u32, j: u32) -> bool {
+  let a = manifolds[i - 1u].ids;
+  let b = manifolds[j - 1u].ids;
+  if (a.x != b.x) { return a.x < b.x; }
+  if (a.y != b.y) { return a.y < b.y; }
+  let ka = contacts[a.z].key;
+  let kb = contacts[b.z].key;
+  return select(ka < kb, i < j, ka == kb);
+}
+
+fn next(i: u32) -> u32 { return atomicLoad(&links[params.pairs + i - 1u]); }
+
+@compute @workgroup_size(64)
+fn loads(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= params.pairs) { return; }
+  var head = atomicLoad(&links[id.x]);
+  if (head == 0u) { return; }
+  var rest = next(head);
+  if (rest != 0u) {
+    atomicStore(&links[params.pairs + head - 1u], 0u);
+    while (rest != 0u) {
+      let item = rest;
+      rest = next(rest);
+      var prev = 0u;
+      var cur = head;
+      while (cur != 0u && before(cur, item)) { prev = cur; cur = next(cur); }
+      atomicStore(&links[params.pairs + item - 1u], cur);
+      if (prev == 0u) { head = item; }
+      else { atomicStore(&links[params.pairs + prev - 1u], item); }
+    }
+  }
+  while (head != 0u) {
+    let pair = manifolds[head - 1u].ids.xy;
+    let a = pair.x;
+    let b = pair.y;
+    let pA = bodies[a * STRIDE + ${B_POS / 4}u].xyz;
+    let qA = bodies[a * STRIDE + ${B_ROT / 4}u];
+    let initialA = bodies[a * STRIDE + ${B_INITIAL_ROT / 4}u];
+    var load = 0.0;
+    var onA = vec3f(0.0);
+    var arm = vec3f(0.0);
+    while (head != 0u) {
+      let mf = manifolds[head - 1u];
+      if (any(mf.ids.xy != pair)) { break; }
+      for (var i = 0u; i < (mf.ids.w & 15u); i++) {
+        let k = contacts[mf.ids.z + i];
+        let f = max(0.0, -k.lam.x);
+        load += f;
+        onA += mf.geo.xyz * f;
+        // Same arm as evalContact in wgsl-solve.ts, including rolling and impact rows.
+        let start = (k.key & ~${STICK_BIT}u) == ${SPHERE_FEATURE}u || (k.key & ${SDF_ROLLING_BIT}u) != 0u;
+        arm += turn(select(qA, initialA, start), k.rA) * f;
+      }
+      head = next(head);
+    }
+    let ta = threshold(a);
+    let tb = threshold(b);
+    if (load > 0.0 && ((ta >= 0.0 && load >= ta) || (tb >= 0.0 && load >= tb))) {
+      let e = atomicAdd(&table[0], 1u);
+      if (e >= params.capacity) { continue; }
+      events[${EVENT_VEC4S}u * e] = bitcast<vec4f>(vec4u(${FORCE}u, watch[2u * a], watch[2u * b], params.step));
+      events[${EVENT_VEC4S}u * e + 1u] = vec4f(pA + arm / load, load * params.dt);
+      events[${EVENT_VEC4S}u * e + 2u] = vec4f(onA, load);
+    }
+  }
 }
 `;
 
@@ -246,6 +347,77 @@ function openWGSL(code: string): string {
 }
 export const OPEN_WGSL = openWGSL(WGSL);
 
+// Meshes, heightfields and compounds can have several closed patches for one pair.
+// Publish a manifold index atomically, so a competing writer can read both endpoints
+// immediately. A second dispatch replaces the winners with the usual pair set before
+// CCD carry, sleep and end detection. No extra buffer or binding, even with CCD.
+function patchWGSL(code: string): string {
+  const insert = '  insert(params.now, idA, idB);';
+  if (code.split(insert).length !== 2) throw new Error('contact events: expected one patch insertion');
+  return code.replace(insert, /* wgsl */ `
+  var h = hash32((idA * 0x9e3779b1u) ^ hash32(idB)) & params.mask;
+  for (var probe = 0u; probe <= 2u * params.mask + 1u; probe++) {
+    let s = slotOf(params.now, h);
+    let old = atomicLoad(&table[s]);
+    if (old != 0u) {
+      let other = manifolds[old - 1u];
+      if (any(other.ids.xy != mf.ids.xy)) {
+        h = (h + 1u) & params.mask;
+        continue;
+      }
+      if (!earlierPatch(mf, other)) { return; }
+    }
+    if (atomicCompareExchangeWeak(&table[s], old, m + 1u).exchanged) { return; }
+  }
+  atomicOr(&table[1], 1u);
+}
+
+// Match the host's previous choice among duplicate begins (recordOrder's unsigned
+// point, impulse and normal words). Only competing patches need the comparison.
+fn patchWords(mf: Manifold) -> vec4u {
+  let a = mf.ids.x;
+  let pA = bodies[a * STRIDE + ${B_POS / 4}u].xyz;
+  let qA = bodies[a * STRIDE + ${B_ROT / 4}u];
+  let count = mf.ids.w & 15u;
+  var point = vec3f(0.0);
+  var force = 0.0;
+  for (var i = 0u; i < count; i++) {
+    let k = contacts[mf.ids.z + i];
+    point += turn(qA, k.rA) + pA;
+    force += k.lam.x;
+  }
+  return bitcast<vec4u>(vec4f(point / f32(count), abs(force) * params.dt));
+}
+
+fn earlierPatch(a: Manifold, b: Manifold) -> bool {
+  let x = patchWords(a);
+  let y = patchWords(b);
+  for (var i = 0u; i < 4u; i++) {
+    if (x[i] != y[i]) { return x[i] < y[i]; }
+  }
+  let na = bitcast<vec3u>(a.geo.xyz);
+  let nb = bitcast<vec3u>(b.geo.xyz);
+  for (var i = 0u; i < 3u; i++) {
+    if (na[i] != nb[i]) { return na[i] < nb[i]; }
+  }
+  return false;
+}
+
+@compute @workgroup_size(64)
+fn publishPatches(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x > params.mask) { return; }
+  let s = slotOf(params.now, id.x);
+  let winner = atomicLoad(&table[s]);
+  if (winner == 0u) { return; }
+  let mf = manifolds[winner - 1u];
+  let count = mf.ids.w & 15u;
+  let a = mf.ids.x;
+  let idA = watch[a] & 0x7fffffffu;
+  let idB = watch[mf.ids.y] & 0x7fffffffu;
+  atomicStore(&table[s], idA + 1u);
+  atomicStore(&table[s + 1u], idB);`);
+}
+
 /** Where a sleeping World keeps its sleep states (GpuSolver3D.sleepStateBinding): the buffer and the state words' offset. */
 export interface ContactSleep { buffer: GPUBuffer; state: number }
 
@@ -268,7 +440,7 @@ struct Params { prev: u32, now: u32, mask: u32, capacity: u32, pairs: u32, step:
 @group(0) @binding(2) var<storage, read> counters: array<u32>;
 @group(0) @binding(3) var<storage, read> watch: array<u32>;
 @group(0) @binding(4) var<storage, read_write> table: array<atomic<u32>>;
-@group(0) @binding(5) var<storage, read_write> slots: array<u32>;   // beside each set slot: the pair's slots a, b
+@group(0) @binding(5) var<storage, read_write> slots: array<atomic<u32>>;   // beside each set slot: the pair's slots a, b
 @group(0) @binding(6) var<storage, read> sleep: array<u32>;
 @group(0) @binding(7) var<uniform> params: Params;
 
@@ -289,8 +461,9 @@ fn find(base: u32, a: u32, b: u32) -> u32 {
 }
 
 fn keep(base: u32, h: u32, a: u32, b: u32) {
-  slots[2u * (base + h)] = a;
-  slots[2u * (base + h) + 1u] = b;
+  // Several patches can note the same pair. All publish identical slot indices.
+  atomicStore(&slots[2u * (base + h)], a);
+  atomicStore(&slots[2u * (base + h) + 1u], b);
 }
 
 /** Per pair this step (as touching): its slots beside it. */
@@ -322,8 +495,8 @@ fn holdCarry(@builtin(global_invocation_id) id: vec3u) {
   let idA = k - 1u;
   let idB = atomicLoad(&table[slotOf(params.prev, id.x) + 1u]);
   if (has(params.now, idA, idB)) { return; }
-  let a = slots[2u * (params.prev + id.x)];
-  let b = slots[2u * (params.prev + id.x) + 1u];
+  let a = atomicLoad(&slots[2u * (params.prev + id.x)]);
+  let b = atomicLoad(&slots[2u * (params.prev + id.x) + 1u]);
   let n = arrayLength(&watch);
   if (a >= n || b >= n) { return; }
   if ((watch[a] & 0x7fffffffu) != idA || (watch[b] & 0x7fffffffu) != idB || ((watch[a] | watch[b]) & 0x80000000u) == 0u) { return; }
@@ -334,9 +507,10 @@ fn holdCarry(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-/** One event as read back: begin or end, the bodies' lifetime IDs, and for a begin where and how hard. */
+/** One event as read back. On a force record the normal words carry the resultant on A. */
 export interface RawContactEvent {
-  kind: typeof BEGIN | typeof END;
+  kind: typeof BEGIN | typeof END | typeof FORCE;
+  force?: number;
   a: number;
   b: number;
   step: number;
@@ -387,12 +561,14 @@ export class ImpactFilter {
 export class ContactWatch {
   private readonly device: GPUDevice;
   private readonly pipelines: Record<'touching' | 'ended', GPUComputePipeline>;
+  private readonly patches = new Map<GPUBindGroupLayout, { touching: GPUComputePipeline; publish: GPUComputePipeline }>();
   /**
    * CCD's passes (OPEN_WGSL: touching, and pendingCarry since STE-3732), their layout (the eighth storage binding, the
    * pending sets), the pending sets and their bind groups, made the first time a step passes `open` (or a restore
    * brings pending sets).
    */
   private ccd: { touching: GPUComputePipeline; carry: GPUComputePipeline; layout: GPUBindGroupLayout; pending: GPUBuffer; groups: BindGroupCache } | null = null;
+  private forces: { bin: GPUComputePipeline; loads: GPUComputePipeline; layout: GPUBindGroupLayout; targets: GPUBuffer; links: GPUBuffer; groups: BindGroupCache } | null = null;
   private readonly layout: GPUBindGroupLayout;
   /** Per slot: lifetime ID in bits 0..30, reporting in bit 31. */
   private readonly watch: GPUBuffer;
@@ -451,6 +627,73 @@ export class ContactWatch {
     return this.groups.get(this.layout, () => this.layout, buffers);
   }
 
+  get hasForceTargets(): boolean { return !!this.forces; }
+
+  /** The only persistent inputs are body options. The links are scratch, sized to the solver, not the touch sets. */
+  prepareForces(pairs: number): void {
+    const d = this.device;
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    const links = () => d.createBuffer({ label: 'contact force links', size: 8 * pairs, usage });
+    if (this.forces) {
+      if (this.forces.links.size < 8 * pairs) {
+        this.forces.groups.clear();
+        this.forces.links.destroy();
+        this.forces.links = links();
+      }
+      return;
+    }
+    const module = d.createShaderModule({ label: 'contact force', code: FORCE_WGSL });
+    const types: GPUBufferBindingType[] = ['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'uniform', 'storage'];
+    const layout = d.createBindGroupLayout({ label: 'contact force', entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
+    const pipelineLayout = d.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const make = (entryPoint: string) => d.createComputePipeline({ label: `contact force ${entryPoint}`, layout: pipelineLayout, compute: { module, entryPoint } });
+    const targets = d.createBuffer({ label: 'contact force targets', size: 2 * this.watch.size, usage });
+    this.forces = { bin: make('bin'), loads: make('loads'), layout, targets, links: links(), groups: new BindGroupCache(d, 2) };
+  }
+
+  /** Keep both watches in sync. Upload all slots on first use, then only the runs that changed.
+   * Sensors still report touches but a zero force ID excludes them even opposite a reporting body. */
+  setTargets(slots: readonly ({ id: number; reportContacts?: boolean; sensor?: boolean; contactForceThreshold?: number | null } | null)[],
+    changed?: readonly number[]): void {
+    const count = changed?.length ?? slots.length;
+    const ids = new Uint32Array(count);
+    const targets = new Uint32Array(count * 2);
+    const values = new Float32Array(targets.buffer);
+    for (let i = 0, start = 0; i < count; i++) {
+      const index = changed ? changed[i] : i;
+      const body = slots[index];
+      ids[i] = (body?.id ?? 0) | (body?.reportContacts ? 0x80000000 : 0);
+      targets[2 * i] = body && !body.sensor ? body.id : 0;
+      values[2 * i + 1] = body?.contactForceThreshold ?? -1;
+      if (i + 1 < count && (!changed || changed[i + 1] === index + 1)) continue;
+      const first = changed ? changed[start] : start;
+      const n = i - start + 1;
+      this.device.queue.writeBuffer(this.watch, first * 4, ids, start, n);
+      this.device.queue.writeBuffer(this.forces!.targets, first * 8, targets, start * 2, n * 2);
+      start = i + 1;
+    }
+  }
+
+  private forceGroup(storage: ContactStorage): GPUBindGroup {
+    const f = this.forces!;
+    const buffers = [this.bodies, storage.manifolds, storage.contacts, storage.counters, f.targets, this.table, this.events, this.params, f.links];
+    return f.groups.get(f.layout, () => f.layout, buffers);
+  }
+
+  /** Only the geometry narrowphase needs a winner per pair. Reuse the matching touch layout. */
+  private patchPasses(bindings: GPUBindGroupLayout) {
+    let passes = this.patches.get(bindings);
+    if (!passes) {
+      const d = this.device;
+      const module = d.createShaderModule({ label: 'contact event patches', code: patchWGSL(bindings === this.layout ? WGSL : OPEN_WGSL) });
+      const layout = d.createPipelineLayout({ bindGroupLayouts: [bindings] });
+      const make = (entryPoint: string) => d.createComputePipeline({ label: `contact patches ${entryPoint}`, layout, compute: { module, entryPoint } });
+      passes = { touching: make('touching'), publish: make('publishPatches') };
+      this.patches.set(bindings, passes);
+    }
+    return passes;
+  }
+
   /** CCD's passes and pending sets (see `ccd`), made now if they were not. */
   private ccdPasses(): NonNullable<ContactWatch['ccd']> {
     if (this.ccd) return this.ccd;
@@ -486,11 +729,15 @@ export class ContactWatch {
    * Make the bind groups for these step storages now (at most two: the solver's
    * `contactStorages()`), so `run` over either makes none. Runs no pass.
    */
-  prewarm(storages: readonly { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer }[]): void {
+  prewarm(storages: readonly ContactStorage[], contactForces = false): void {
     if (storages.length > 2) throw new Error('ContactWatch.prewarm: at most two storages (the solver ping-pongs two)');
     for (const storage of storages) {
       this.group(storage);
       if (this.held) this.heldGroup(storage);
+      if (contactForces) {
+        this.prepareForces(storage.manifolds.size / (4 * MANIFOLD_WORDS));
+        this.forceGroup(storage);
+      }
     }
   }
 
@@ -510,32 +757,50 @@ export class ContactWatch {
    * (1 − α); a contact whose c0x is above it is speculative (found with its surfaces apart) and does not touch.
    * Without it every contact touches, as before.
    */
-  run(storage: { manifolds: GPUBuffer; contacts: GPUBuffer; counters: GPUBuffer }, pairs: number, step: number, dt: number, open?: number): void {
+  run(storage: ContactStorage | null, pairs: number, step: number, dt: number, open?: number, forceStorage?: ContactStorage, multiPatch = false): void {
     const d = this.device;
-    const group = this.group(storage);
-    const held = this.held ? this.heldGroup(storage) : null;
-    this.flip = 1 - this.flip;
+    const group = storage && this.group(storage);
+    const held = storage && this.held ? this.heldGroup(storage) : null;
+    const ccd = storage && open !== undefined ? { group: this.ccdGroup(storage), ...this.ccdPasses() } : null;
+    if (storage) this.flip = 1 - this.flip;
     const [old, now] = this.flip ? [0, this.setSlots] : [this.setSlots, 0];
     const params = new Uint32Array([old, now, this.setSlots - 1, this.capacity, pairs, step, 0, 0]);
     new Float32Array(params.buffer)[6] = dt;
     if (open !== undefined) new Float32Array(params.buffer)[7] = open;
-    const ccd = open !== undefined ? { group: this.ccdGroup(storage), ...this.ccdPasses() } : null;
     d.queue.writeBuffer(this.params, 0, params);
     const encoder = d.createCommandEncoder({ label: 'contact events' });
+    if (group) this.encodeTouches(encoder, group, held, ccd, pairs, now, multiPatch);
+    if (forceStorage) {
+      this.prepareForces(pairs);
+      const f = this.forces!;
+      encoder.clearBuffer(f.links, 0, 4 * pairs);
+      const pass = encoder.beginComputePass({ label: 'contact force' });
+      pass.setBindGroup(0, this.forceGroup(forceStorage));
+      pass.setPipeline(f.bin);
+      pass.dispatchWorkgroups(Math.ceil(pairs / 64));
+      pass.setPipeline(f.loads);
+      pass.dispatchWorkgroups(Math.ceil(pairs / 64));
+      pass.end();
+    }
+    d.queue.submit([encoder.finish()]);
+  }
+
+  private encodeTouches(encoder: GPUCommandEncoder, group: GPUBindGroup, held: GPUBindGroup | null,
+    ccd: (NonNullable<ContactWatch['ccd']> & { group: GPUBindGroup }) | null, pairs: number, now: number, multiPatch: boolean): void {
+    const patches = multiPatch ? this.patchPasses(ccd?.layout ?? this.layout) : null;
     encoder.clearBuffer(this.table, (HEAD_WORDS + 2 * now) * 4, 2 * this.setSlots * 4);
     if (ccd) encoder.clearBuffer(ccd.pending, now * PENDING_WORDS * 4, this.setSlots * PENDING_WORDS * 4);
     const pass = encoder.beginComputePass({ label: 'contact events' });
+    pass.setBindGroup(0, ccd?.group ?? group);
+    pass.setPipeline(patches?.touching ?? ccd?.touching ?? this.pipelines.touching);
+    pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
+    if (patches) {
+      pass.setPipeline(patches.publish);
+      pass.dispatchWorkgroups(Math.ceil(this.setSlots / 64));
+    }
     if (ccd) {
-      // CCD: the touching pass (speculative pushes into this step's pending set), then last step's carried over
-      pass.setBindGroup(0, ccd.group);
-      pass.setPipeline(ccd.touching);
-      pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
       pass.setPipeline(ccd.carry);
       pass.dispatchWorkgroups(Math.ceil(this.setSlots / 64));
-    } else {
-      pass.setBindGroup(0, group);
-      pass.setPipeline(this.pipelines.touching);
-      pass.dispatchWorkgroups(Math.max(1, Math.ceil(pairs / 64)));
     }
     if (held) {
       pass.setPipeline(this.held!.pipelines.holdNote);
@@ -549,12 +814,11 @@ export class ContactWatch {
     pass.setPipeline(this.pipelines.ended);
     pass.dispatchWorkgroups(Math.ceil(this.setSlots / 64));
     pass.end();
-    d.queue.submit([encoder.finish()]);
   }
 
   /**
    * The events since the last read (and how many didn't fit), clearing them, in one order whatever order the steps
-   * stored them in (since STE-3772, 2026-12-06): step, type (begins before ends), bodies, then the rest. `full`: a step since
+   * stored them in (since STE-3772, 2026-12-06): step, raw kind, bodies, then the rest. World applies delivery order. `full`: a step since
    * the last read had more touching pairs than a set holds; those steps' events are unreliable
    * (a pair left out of a set reads as beginning again, or as ending, at the next step).
    */
@@ -580,7 +844,8 @@ export class ContactWatch {
     for (const e of ContactWatch.recordOrder(u.subarray(4), n)) {
       const o = 4 + e * EVENT_VEC4S * 4;
       events.push({
-        kind: u[o] as typeof BEGIN | typeof END,
+        kind: u[o] as RawContactEvent['kind'],
+        ...(u[o] === FORCE ? { force: f[o + 11] } : {}),
         a: u[o + 1],
         b: u[o + 2],
         step: u[o + 3],
@@ -617,8 +882,8 @@ export class ContactWatch {
   }
 
   /**
-   * The first `n` event records of `u` (EVENT_VEC4S vec4s each, as words) in one order: step, type (begins before
-   * ends), bodies (a, then b), then the rest of the record's words. `read` and `canonicalEvents` (STE-3772).
+   * The first `n` event records of `u` (EVENT_VEC4S vec4s each, as words) in one order: step, raw kind
+   * (force, begin, end), bodies (a, then b), then the rest of the record's words. `read` and `canonicalEvents` (STE-3772).
    */
   private static recordOrder(u: Uint32Array, n: number): number[] {
     const words = EVENT_VEC4S * 4;
@@ -711,5 +976,9 @@ export class ContactWatch {
     this.held?.slots.destroy();
     this.ccd?.groups.clear();
     this.ccd?.pending.destroy();
+    this.patches.clear();
+    this.forces?.groups.clear();
+    this.forces?.targets.destroy();
+    this.forces?.links.destroy();
   }
 }

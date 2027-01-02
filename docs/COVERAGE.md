@@ -62,7 +62,7 @@ How it was checked:
 | Contact and intersection filter hooks ([physics hooks][r-hooks]) | **no** | — | |
 | Collision (start/stop) events ([events][r-events]) | **partial** | `World.onContact`, body options `reportContacts` and `minContactImpulse`, `src/lib/world.ts`, `ImpactFilter` in `src/lib/contacts.ts`; `tests-gpu/lib.gpu.test.ts` ("contact events: a reporting box landing begins once …"), `tests-gpu/contact-event-order.gpu.test.ts`, `tests-gpu/contact-min-impulse.gpu.test.ts` | Begin/end with point, normal and the begin step's impulse, filtered on the GPU and delivered with the next readback, a frame or two late; bounded, with loss counters (`droppedContactEvents`). Rapier drains them after each step. Opt-in since STE-3288 (2026-12-10): `minContactImpulse` holds back begins below a threshold (N·s), with their ends, on the host |
 | Intersection (sensor) events ([colliders][r-col-type]) | **partial** | Same path as contact events; `tests-gpu/world-sensors.gpu.test.ts` | Asynchronous, as above |
-| Contact force events ([events][r-events]) | **no** | — | Begin events carry the impulse of the step two bodies met in, and `minContactImpulse` (opt-in, STE-3288) drops begins below a threshold; there is no per-step force report above a threshold |
+| Contact force events ([events][r-events]) | **partial** | `World.onContactForce`, `Body.contactForceThreshold` in `src/lib/world.ts`, `FORCE_WGSL` in `src/lib/contacts.ts`, `tests-gpu/contact-force.gpu.test.ts` (2027-01-01, STE-3333) | One positive normal load per solved rigid pair and step meeting either body's threshold. Bounded, async, per body. Friction, unsolved sleeping pairs, sensors and particle endpoints excluded. [Lifecycle and units](API.md#contact-forces-and-event-lifecycle) |
 
 ### Bodies and simulation
 
@@ -232,14 +232,14 @@ revertable PR, and `src/avbd2d/ref/` and the 3D reference stay faithful (new beh
    buffer with no readback, which the helper does not replace.
 3. **A begin-impulse threshold on contact events**: done (2026-12-10, STE-3288) as the opt-in body option
    `minContactImpulse`, filtered on the host as events are delivered (no GPU change, no new readback). It answers
-   "how hard did it land", not Rapier's per-step contact force events, which would need a new per-step report.
+   "how hard did it land". STE-3333 added a separate per-step normal load report on 2027-01-01.
 4. **Friction combine rule**: done (2026-12-10, STE-3288) as the opt-in World option `frictionCombine` ('geometric'
    by default; 'min', 'max', 'average', 'multiply'). The mean turned out to be computed at twelve GPU sites
    (narrowphase, geometry path, compounds, mesh contact, SDF bridge, release-sliding-anchors) and three reference
    ones (manifold, self-contact, SDF), all rewritten by the rule; the default compiles main's modules unchanged.
 
 Not cheap, for the record: rope and generic joints, motors on ball joints, axis locks,
-contact force events, solver groups and filter hooks, synchronous queries on the current state, a
+solver groups and filter hooks, synchronous queries on the current state, a
 snapshot that rebuilds a World by itself, cross-device determinism, and soft-body tearing.
 
 [r-col-create]: https://rapier.rs/docs/user_guides/javascript/colliders#creation-and-insertion

@@ -10,6 +10,32 @@ are historical diagnostics. The asserted sliding and damping checks remain in th
 
 Measured results that drive design decisions. Newest first. Each entry says how it was measured.
 
+## 2027-01-01 — Measure a load while contact continues (STE-3333)
+
+The WebGPU 3D [contact force tests](../tests-gpu/contact-force.gpu.test.ts) check a normal
+load against known weights and the solver's raw contact rows. Headless Dawn on the M4 Max
+(Metal, 60 Hz, gravity 9.81 m/s²) gave 9.811 N for a 1 kg cube at rest and 39.811 N on the
+step with an extra 30 N downward push. On the same setup, adding four 0.125 kg particles
+to the cube put the base reaction within 0.1 N of 14.715 N. Only the two rigid bodies
+appeared in the force stream.
+
+The distinction between total normal load and its vertical component matters. A 1 kg ball
+on two inclined supports without friction gave 12.289 N summed over both normals and
+9.813 N vertically after 40 steps. With friction 0.5 the vertical normal component was
+7.127 N. The remaining support came from the tangents. This is why
+[`force` and `forceOnA`](API.md#contact-forces-and-event-lifecycle) report separate
+quantities and the test checks the weight against the full reaction.
+
+On the RTX 5080 Laptop GPU (Dawn Vulkan, driver 617.42), all 14 force cases at `976f39fe`
+and the begin-impulse and ordering checks passed. A second Vulkan run at `e573b927`
+passed 28 checks, including read ordering during save and restore, late opt-in with
+fixed storage, and two contact patches sharing a queue of only two records. The latter
+gave one begin and one load, then one end after removal, with and without CCD.
+
+In the [spring press](../examples/force-plate-scene.ts) on Chrome WebGPU (M4 Max),
+600 steps produced two begins, two ends, a peak of 67.71 N and
+zero dropped records. A single contact covered both peaks of the first stroke.
+
 <a id="particle-replay"></a>
 ## 2027-01-01 — The same landing twice (STE-3752)
 

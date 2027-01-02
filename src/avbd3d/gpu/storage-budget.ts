@@ -42,6 +42,8 @@ type FixedStorageCounts = {
       manifolds: number;
       /** Joint and spring slots, placed and pending together (at least 256). */
       joints: number;
+      /** Reserve and prewarm per-pair normal force reporting. Off by default. */
+      contactForces?: boolean;
     };
 
 export type StorageResource = 'bodies' | 'pairs' | 'contacts' | 'manifolds' | 'joints' | 'hullVec4s' | 'geometryVec4s' | 'statics' | 'watchPairs' | 'watchEvents' | 'buffer' | 'binding' | 'dispatch' | 'alignment' | 'hullOffset' | 'geometryOffset';
@@ -95,6 +97,8 @@ export interface FixedStoragePlan {
   /** Contact-event pair sets (maxContactPairs) and events between reads (maxContactEvents). */
   readonly watchPairs: number;
   readonly watchEvents: number;
+  /** The watch has storage for per-pair contact force samples. */
+  readonly contactForces: boolean;
   /** Derived: hash slots per contact set, pow2ceil(max(64, 2 × watchPairs)). */
   readonly watchSlots: number;
   readonly retiredPerSlot: number;
@@ -146,6 +150,9 @@ export function resolveFixedStorage(
   if (H > HULL_OFFSET_LIMIT) throw new StorageLimitError(heldAs === 'hullVec4s' ? 'hullOffset' : 'geometryOffset', H, HULL_OFFSET_LIMIT, 'hull and geometry offsets are stored in f32');
   const W = count('watchPairs', world.maxContactPairs ?? 8192, 1);
   const E = count('watchEvents', world.maxContactEvents ?? 4096, 1);
+  if (storage.contactForces !== undefined && typeof storage.contactForces !== 'boolean') throw new TypeError('storage.contactForces must be a boolean');
+  const contactForces = storage.contactForces ?? false;
+  const watchBytes = Math.max(16, 4 * N);
   const S = watchSlots(W);
   const T = gridTableSize(N);
   const hash = manifoldHashSize(M);
@@ -187,7 +194,8 @@ export function resolveFixedStorage(
     pusher: N * 48 + 16,
     mover: N * 48 + 16,
     reset: N * 4 + 16,
-    watch: Math.max(16, 4 * N) + (4 + 4 * S) * 4 + 48 * E + 32,
+    // Optional targets (ID and threshold) and force lists (head and link) fit within the body and manifold binding limits.
+    watch: watchBytes + (contactForces ? 2 * watchBytes + 8 * M : 0) + (4 + 4 * S) * 4 + 48 * E + 32,
   };
   delete buffers.lifecycle;
   const totalBytes = Object.values(buffers).reduce((a, b) => a + b, 0);
@@ -215,7 +223,7 @@ export function resolveFixedStorage(
   }
   return Object.freeze({
     growth: 'fixed', bodies: N, pairs: P, contacts: K, manifolds: M, joints: J, hullVec4s: H, geometryVec4s: H,
-    watchPairs: W, watchEvents: E, watchSlots: S, retiredPerSlot: RETIRED_PER_SLOT,
+    watchPairs: W, watchEvents: E, watchSlots: S, contactForces, retiredPerSlot: RETIRED_PER_SLOT,
     colors: MAX_COLORS, passEntries: MAX_COLORS + 1, staticWords, gridTable: T, manifoldHash: hash,
     buffers: Object.freeze(buffers), totalBytes,
   });

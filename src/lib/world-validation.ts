@@ -46,12 +46,18 @@ export function checkHalfLength(halfLength: unknown, what: string): number {
   return halfLength;
 }
 
-export interface BodyMaterialInput { density?: unknown; friction?: unknown; restitution?: unknown; group?: unknown; collidesWith?: unknown; minContactImpulse?: unknown }
+export interface BodyMaterialInput { density?: unknown; friction?: unknown; restitution?: unknown; group?: unknown; collidesWith?: unknown; minContactImpulse?: unknown; contactForceThreshold?: unknown }
 
 /** BodyOptions.minContactImpulse (N·s): finite and at least 0. Only the host reads it, so no f32 rule. */
 export function checkMinContactImpulse(value: unknown, what: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || !(value >= 0)) throw new RangeError(`${what}: minContactImpulse must be finite and at least 0 (N·s), not ${String(value)}`);
   return value;
+}
+
+/** Applied to the pair's normal load on the GPU. A positive threshold must survive f32 conversion. */
+export function checkContactForceThreshold(value: unknown, what: string): number | null {
+  if (value === null || value === 0 || f32Positive(value)) return value;
+  throw new RangeError(`${what}: contactForceThreshold must be null or finite and at least 0 (as f32, N)`);
 }
 
 /** Density and friction finite and at least 0; masks include signed JavaScript bitwise results. */
@@ -64,6 +70,7 @@ export function checkBodyMaterial(options: BodyMaterialInput, what: string): voi
     if (value !== undefined && !(Number.isInteger(value) && (value as number) >= -0x80000000 && (value as number) <= 0xffffffff)) throw new RangeError(`${what}: ${key} must be a 32-bit mask`);
   }
   if (options.minContactImpulse !== undefined) checkMinContactImpulse(options.minContactImpulse, what);
+  if (options.contactForceThreshold !== undefined) checkContactForceThreshold(options.contactForceThreshold, what);
 }
 
 /** Seconds per step: positive and f32-finite. */

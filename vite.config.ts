@@ -42,6 +42,7 @@ export default defineConfig({
         exampleRapierDemos: 'examples/rapier-demos.html',
         exampleCar: 'examples/car.html',
         exampleAnySize: 'examples/any-size.html',
+        exampleForcePlate: 'examples/force-plate.html',
         exampleConvexCcd: 'examples/convex-ccd.html',
         exampleRotationalCcd: 'examples/rotational-ccd.html',
         exampleSweets: 'examples/sweets.html',

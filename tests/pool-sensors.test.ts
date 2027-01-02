@@ -62,10 +62,10 @@ function fakeDevice() {
 }
 
 const FIXED = { growth: 'fixed', pairs: 4096, contacts: 8192, manifolds: 4096, joints: 256, hullVec4s: 4096 } as const;
-async function world(fixed = false, limit = 8) {
+async function world(fixed = false, limit = 8, contactForces = false) {
   const fake = fakeDevice();
   (fake.device.limits as Any).maxStorageBuffersPerShaderStage = limit;
-  const w = await World.create({ device: fake.device, maxBodies: 16, ...(fixed ? { storage: FIXED } : {}) });
+  const w = await World.create({ device: fake.device, maxBodies: 16, ...(fixed ? { storage: { ...FIXED, contactForces } } : {}) });
   return { fake, w };
 }
 function cube() {
@@ -124,4 +124,116 @@ test('independent pools and ordinary slots never borrow sensor intent; template 
  on.pool.dispose();off.pool.dispose();w.flushCommands();
  assert.throws(()=>w.solver.setCollisionBackend({prepare(){throw Error('must not run');}} as Any),/Native sensors/);
  w.destroy();
+});
+
+test('force reporting validates before taking a slot and allocates only on demand in an adaptive World', async () => {
+  const { w, fake } = await world();
+  const allocated = () => fake.buffers.filter(b => b.label?.startsWith('contact force'));
+  try {
+    for (const invalid of [Infinity, NaN, 1e40, 1e-90, -1, '3', true]) {
+      assert.throws(() => w.addSphere({ radius: 0.5, contactForceThreshold: invalid as number }), /contactForceThreshold/);
+    }
+    const body = w.addSphere({ radius: 0.5, reportContacts: true })!;
+    assert.equal(body.id, 1);
+    w.step();
+    assert.deepEqual(allocated(), []);
+    body.contactForceThreshold = 10;
+    assert.throws(() => { body.contactForceThreshold = -2; }, /contactForceThreshold/);
+    assert.equal(body.contactForceThreshold, 10);
+    w.step();
+    assert.equal(allocated().length, 2);
+    body.contactForceThreshold = null;
+    w.step();
+    assert.equal(allocated().length, 2);
+  } finally { w.destroy(); }
+  assert.ok(allocated().every(b => b.destroyed));
+});
+
+test('a fixed world without force storage refuses thresholds before any mutation', async () => {
+  const { w, fake } = await world(true);
+  try {
+    const options = { radius: 0.5, contactForceThreshold: 0 };
+    assert.throws(() => w.addSphere(options), /storage.contactForces/);
+    await assert.rejects(BodyPool.create(w, { capacity: 16, template: { kind: 'sphere', options } }), /storage.contactForces/);
+    const b = w.addSphere({ ...options, contactForceThreshold: null })!;
+    assert.equal(b.id, 1);
+    assert.throws(() => { b.contactForceThreshold = 1; }, /storage.contactForces/);
+    assert.equal(b.contactForceThreshold, null);
+    w.step();
+    assert.ok(!fake.buffers.some(b => b.label?.startsWith('contact force')));
+  } finally { w.destroy(); }
+});
+
+test('late force opt-in uploads each table once, then only changed runs of slots', async () => {
+  const { w, fake } = await world();
+  try {
+    const boxes = Array.from({ length: 16 }, (_, i) => w.addBox({ size: [1, 1, 1], position: [2 * i, 0, 0] })!);
+    boxes[0].reportContacts = true;
+    w.step();
+    const changes = () => {
+      fake.writes.length = 0;
+      w.step();
+      return fake.writes.filter(x => x.buffer.label === 'contact watch' || x.buffer.label === 'contact force targets');
+    };
+    boxes[5].contactForceThreshold = 3;
+    const all = changes();
+    assert.deepEqual(all.map(x => [x.buffer.label, x.offset, x.bytes.length]),
+      [['contact watch', 0, 64], ['contact force targets', 0, 128]]);
+    assert.equal(new DataView(all[0].bytes.buffer).getUint32(0, true), 0x80000000 + boxes[0].id);
+    const targets = new DataView(all[1].bytes.buffer);
+    for (const b of boxes) {
+      assert.equal(targets.getUint32(b.index * 8, true), b.id);
+      assert.equal(targets.getFloat32(b.index * 8 + 4, true), b.index === 5 ? 3 : -1);
+    }
+    boxes[2].setSensor(true);
+    boxes[3].contactForceThreshold = 0;
+    boxes[12].remove();
+    const some = changes();
+    assert.deepEqual(some.map(x => [x.offset, x.bytes.length]), [[8, 8], [16, 16], [48, 4], [96, 8]]);
+    const pair = new DataView(some[1].bytes.buffer);
+    assert.equal(pair.getUint32(0, true), 0, 'sensor');
+    assert.equal(pair.getUint32(8, true), boxes[3].id);
+    assert.equal(pair.getFloat32(12, true), 0);
+    assert.equal(new DataView(some[3].bytes.buffer).getUint32(0, true), 0, 'removed');
+    assert.deepEqual(changes(), [], 'no per-step target uploads');
+  } finally { w.destroy(); }
+});
+
+test('force targets in a fixed body pool prewarm, exclude sensors and track lease IDs', async () => {
+  const { w, fake } = await world(true, 8, true);
+  try {
+    await assert.rejects(BodyPool.create(w, { capacity: 1, template: { kind: 'sphere',
+      options: { radius: 0.5, contactForceThreshold: Infinity } } }), /contactForceThreshold/);
+    const made = await BodyPool.create(w, { capacity: 1, template: { kind: 'sphere',
+      options: { radius: 0.5, contactForceThreshold: 3, sensor: true } } });
+    assert.ok(made.ok);
+    const pool = made.pool;
+    const counts = () => ({ ...fake.counts, buffers: fake.buffers.length });
+    const before = counts();
+    const acquire = () => {
+      const result = pool.tryAcquire({ position: [0, 0, 0], rotation: [0, 0, 0, 1] });
+      assert.ok(result.ok);
+      return result.body;
+    };
+    const a = acquire();
+    const target = () => {
+      w.step();
+      const write = fake.writes.filter(x => x.buffer.label === 'contact force targets' && x.offset === a.index * 8).at(-1)!;
+      const data = new DataView(write.bytes.buffer, write.bytes.byteOffset);
+      return [data.getUint32(0, true), data.getFloat32(4, true)];
+    };
+    assert.deepEqual(target(), [0, 3]);
+    a.setSensor(false);
+    assert.deepEqual(target(), [a.id, 3]);
+    a.contactForceThreshold = null;
+    assert.deepEqual(target(), [a.id, -1]);
+    pool.release(a);
+    const b = acquire();
+    assert.notEqual(b.id, a.id);
+    assert.equal(b.contactForceThreshold, 3);
+    b.setSensor(false);
+    assert.deepEqual(target(), [b.id, 3]);
+    assert.deepEqual(counts(), before);
+    pool.dispose();
+  } finally { w.destroy(); }
 });

@@ -7,7 +7,7 @@
 import { Body, World, type BodyOptions, type BodyState, type BoxOptions, type Quat, type Reservation, type SphereOptions, type Vec3 } from './world.ts';
 import { BodyLifecycleError } from './lifecycle.ts';
 import { MAX_HULL_VERTICES, type HullShape } from '../avbd3d/hull.ts';
-import { checkDamping, checkGravityScale, checkMinContactImpulse, checkSensor } from './world-validation.ts';
+import { checkDamping, checkGravityScale, checkContactForceThreshold, checkMinContactImpulse, checkSensor } from './world-validation.ts';
 
 type TemplateOptions<T> = Omit<T, keyof BodyState | 'enabled' | 'restitution'>;
 
@@ -65,6 +65,7 @@ function checkOptions(options: Record<string, unknown>): BodyOptions {
   if (options.friction !== undefined && !(f32Finite(options.friction) && (options.friction as number) >= 0)) throw new RangeError('BodyPool template: friction must be finite and at least 0');
   for (const key of ['fixed', 'reportContacts'] as const) if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new TypeError(`BodyPool template: ${key} must be boolean`);
   if (options.minContactImpulse !== undefined) checkMinContactImpulse(options.minContactImpulse, 'BodyPool template');
+  if (options.contactForceThreshold !== undefined) checkContactForceThreshold(options.contactForceThreshold, 'BodyPool template');
   mask(options.group, 'BodyPool template: group');
   mask(options.collidesWith, 'BodyPool template: collidesWith');
   if (options.gravityScale !== undefined) checkGravityScale(options.gravityScale, 'BodyPool template');
@@ -164,10 +165,12 @@ export class BodyPool {
     const capacity = options?.capacity;
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw new RangeError('BodyPool.create: capacity must be a positive safe integer');
     const template = resolve(options.template);
+    if (template.options.contactForceThreshold != null) world.assertContactForces('BodyPool template');
     // (The template's scale times the World's gravity is checked there, before anything is reserved)
     // (and its larger damping rate times the World's dt)
     const damping = template.options.damping;
-    const reservation = world.reserveBodies(capacity, template.hull, template.options.gravityScale ?? 1, Math.max(damping?.linear ?? 0, damping?.angular ?? 0), template.options.sensor ?? false);
+    const reservation = world.reserveBodies(capacity, template.hull, template.options.gravityScale ?? 1, Math.max(damping?.linear ?? 0, damping?.angular ?? 0),
+      template.options.sensor ?? false, template.options.contactForceThreshold ?? null);
     if (typeof reservation === 'string') return { ok: false, reason: reservation };
     try {
       await world.prewarmReservation(reservation);

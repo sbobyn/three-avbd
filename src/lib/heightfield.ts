@@ -29,6 +29,9 @@ export interface HeightfieldOptions {
   reportContacts?: boolean;
   /** As BodyOptions.minContactImpulse: begins below this impulse (N·s) are not delivered. Default 0. */
   minContactImpulse?: number;
+  /** Report positive normal loads at or above this force (N) each solved step via World.onContactForce.
+   * Independent of reportContacts. Either body can request the event. Default null (off). */
+  contactForceThreshold?: number | null;
   /**
    * The id a scene spec names this grid by (STE-3733, docs/SCENE_SPEC.md "Version 4"): `world.describe()` writes
    * the heightfield as `{ asset, hash }`, the hash `sceneAssetHash` of its rows, columns, heights and holes.

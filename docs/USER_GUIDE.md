@@ -149,6 +149,11 @@ await world.read();
  the normal; `world.raycasts([...])` casts many rays in one GPU pass.
 - **Contact events**: `reportContacts: true` on a body and `world.onContact(e => ...)` for
  begin and end, with where, the normal and how hard (for sounds, damage, triggers).
+- **Sustained load** is independent of begin and end. Set `plate.contactForceThreshold = 10`
+ and use `world.onContactForce(e => ...)` for each solved rigid pair carrying at least 10 N
+ per step. Either body can request a lower threshold. Samples share the bounded contact queue
+ and arrive on readback. Try the [force plate](../examples/force-plate.html) or see the
+ [event lifecycle](API.md#contact-forces-and-event-lifecycle).
 - **Reading back**: `await world.read()` (or `world.readbackEvery = n`) for positions,
  rotations and velocities, and to learn which joints broke. `world.read(bodies)` and
  `world.track(bodies)` read only the bodies you need (160 bytes each, not the whole world).

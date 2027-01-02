@@ -35,19 +35,23 @@ export class RetiredBodies<T extends { id: number; index: number }> {
     for (const list of this.slots.values()) for (const { body } of list) result.set(body.id, body);
     return result;
   }
-  /** @internal World.save: each kept identity's ID and removal step. */
-  entries(): [number, number][] {
-    return [...this.slots.values()].flatMap((list) => list.map(({ body, step }): [number, number] => [body.id, step]));
+  /** @internal World.save. Keep the original ID/step pairs readable by older builds. */
+  snapshotEntries(): { retired: [number, number][]; retiredSlots?: number[] } {
+    const retired: [number, number][] = [], retiredSlots: number[] = [];
+    for (const [slot, list] of this.slots) for (const { body, step } of list) {
+      retired.push([body.id, step]);
+      retiredSlots.push(slot);
+    }
+    return retired.length ? { retired, retiredSlots } : { retired };
   }
   /**
    * @internal World.restore: keep only the saved identities (this World's bodies with those IDs,
    * removed the same way), with the saved removal steps. The IDs not found, if any (nothing changed then).
    */
-  restoreEntries(saved: readonly [number, number][]): number[] {
+  restoreEntries(saved: readonly [number, number][], slots?: readonly number[]): number[] {
     const step = new Map(saved);
-    const found = new Set<number>();
-    for (const list of this.slots.values()) for (const { body } of list) if (step.has(body.id)) found.add(body.id);
-    const missing = [...step.keys()].filter((id) => !found.has(id));
+    const found = this.snapshot([]);
+    const missing = saved.filter(([id], i) => !found.has(id) || (slots && slots[i] !== found.get(id)!.index)).map(([id]) => id);
     if (missing.length) return missing;
     for (const [index, list] of this.slots) {
       const kept = list.filter(({ body }) => step.has(body.id)).map(({ body }) => ({ body, step: step.get(body.id)! }));
@@ -66,7 +70,7 @@ export class RetiredBodies<T extends { id: number; index: number }> {
 }
 
 /**
- * End before begin within a step; stable otherwise, so events of one step and type keep the order of the read
+ * Ends, begins, then force samples within a step. Events of one step and type keep the order of the read
  * (ContactWatch.read: by the bodies' ids since STE-3772). Resolve before invoking listeners.
  */
 export function orderedEvents<T extends { step: number; kind: number }>(events: readonly T[]): T[] {

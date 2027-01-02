@@ -609,6 +609,10 @@ Fit: Fable Medium note, Opus Medium code.
   and sensor events do on disable, reset, sleep, removal, overflow and resize, each with a test.
 - Deps: G3. First slice: the lifecycle table as tests of today's behaviour.
 
+2027-01-01 · STE-3333 added [per-step rigid normal loads and the lifecycle table](API.md#contact-forces-and-event-lifecycle).
+The WebGPU API uses `world.onContactForce` and a per-body threshold. Samples share the bounded
+readback queue. The backlog status above records the original plan.
+
 **G7 · Stability acceptance suite** — Backlog, High. Fit: Sonnet High; thresholds by the lead.
 - Scope: declared scenes and thresholds, no solver change: mass ratios 1:10 to 1:1000 (stack and
   chain); fast thin wall with and without CCD; step-size invariance (1/60, 2 × 1/120, 4 × 1/240)
