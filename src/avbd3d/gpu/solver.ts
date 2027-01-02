@@ -645,9 +645,10 @@ export interface GpuParams3D extends SolverParams {
    */
   massPenalty: boolean;
   /**
-   * Normal overlap a resting contact is allowed (m); it settles about this deep plus a solver
-   * residual under a millimetre. 0.01 is the reference's COLLISION_MARGIN, so the default
-   * reproduces it; a smaller margin rests closer to touching. Must be finite and >= 0.
+   * Normal overlap a resting contact is allowed (m). The default 0.01 matches the
+   * reference's COLLISION_MARGIN. Resting depth also depends on load and the solver
+   * residual. A balanced column with `gravityWarmStart` can remain at zero overlap.
+   * Must be finite and >= 0.
    */
   contactMargin: number;
   /** Wind (m/s) blowing towards `windAngle` (rad from +x, about z), felt by sails (../shapes.ts) and

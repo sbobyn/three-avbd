@@ -2581,7 +2581,7 @@ scaled to it. A scene and its model at any size then move alike.
 ### Weight support for box columns (opt-in) — 2027-01-01, STE-4516 and STE-4518
 
 ```ts
-const world = await World.create({ device, gravityWarmStart: true });
+const world = await World.create({ device, maxBodies: 32, gravityWarmStart: true });
 ```
 
 Set `gravityWarmStart` at construction on [World](../src/lib/world.ts) or

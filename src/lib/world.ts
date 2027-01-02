@@ -91,8 +91,9 @@ export interface WorldOptions {
   /**
    * Target overlap of resting built-in contacts, in scene length units. Defaults to 0.01 m
    * scaled by `units.length`. An explicit value (finite as f32 and at least 0) is used as given.
-   * A stack settles by about one margin per layer. The particle margin fractions can lower it
-   * further. Speculative particle contacts and SDF contacts have separate distance settings.
+   * By default a stack settles by about one margin per layer. With `gravityWarmStart`,
+   * balanced boxes can touch without overlap. Particle margin fractions can reduce the overlap.
+   * Speculative particle contacts and SDF contacts have separate distance settings.
    */
   contactMargin?: number;
   /** Contact events: pairs touching at once with a body that reports contacts (default 8192). */
@@ -337,6 +338,7 @@ export interface WorldOptions {
   /**
    * Seed normal forces in a resting column of boxes from the weight above each contact.
    * Up to 64 boxes with one flat, four-point contact per interface and a stationary base.
+   * A box balanced at first contact can keep its height without using the `contactMargin` allowance.
    * A loose column uses the inertial prediction when its base disappears. Built-in collision
    * only. Default false.
    */
