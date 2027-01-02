@@ -51,29 +51,63 @@ export function rigidContactsWGSL(code: string, fraction?: number, contactPenalt
     const site = `    ${pen} = clamp(${pen} * params.gamma, vec3f(PENALTY_MIN), vec3f(PENALTY_MAX));`;
     const parts = result.split(site);
     if (parts.length !== 2) throw new Error(`rigidContactsWGSL: expected one ${pen} warm start`);
-    result = parts.join(site + `\n    ${pen}.x = max(${pen}.x, supportPenalty(a, b, gap.x, ${prefix}lam.x));`);
+    result = parts.join(site + `\n    ${pen}.x = supportPenalty(a, b, basis[0], ${prefix}rA, ${prefix}rB, gap.x, ${prefix}lam.x, ${pen}.x);`);
   }
   return result + /* wgsl */ `
-fn supportPenalty(a: u32, b: u32, gap: f32, force: f32) -> f32 {
-  if (force >= 0.0 || gap > 0.0 || (params.flags & FLAG_MASS_PENALTY) == 0u) { return 0.0; }
+// One corner can keep closing as the centre moves away. A sphere's
+// spin has no normal component at its point of support.
+fn supportVelocity(i: u32, arm: vec3f) -> vec3f {
+  let v = bodies[i].vel.xyz;
+  if (bodies[i].angVel.w == SHAPE_SPHERE) { return v; }
+  return v + cross(bodies[i].angVel.xyz, qrotate(bodies[i].rot, arm));
+}
+fn supportPenalty(a: u32, b: u32, n: vec3f, rA: vec3f, rB: vec3f, gap: f32, force: f32, prior: f32) -> f32 {
+  if (gap > 0.0 || (params.flags & FLAG_MASS_PENALTY) == 0u) { return prior; }
   let ma = bodies[a].size.w;
   let mb = bodies[b].size.w;
-  if ((ma > 0.0) == (mb > 0.0)) { return 0.0; }
+  if ((ma > 0.0) == (mb > 0.0)) { return prior; }
   let h = rigidMargin(a, b, params.contactMargin);
-  if (h <= 0.0 || h >= params.contactMargin) { return 0.0; }
+  if (h <= 0.0 || h >= params.contactMargin) { return prior; }
+  // A separating velocity that clears both the current penetration and
+  // the margin retires the old stiffness. Keep the usual mass floor below.
+  let away = dot(n, supportVelocity(a, rA) - supportVelocity(b, rB)) * params.dt;
+  if (away > max(h, -gap)) { return PENALTY_MIN; }
+  if (force >= 0.0) { return prior; }
   let limit = clamp(${Number.isInteger(factor) ? factor + '.0' : factor} * max(ma, mb) / (params.dt * params.dt), PENALTY_MIN, PENALTY_MAX);
   // Test before dividing by a possibly tiny length.
-  if (-force / limit >= h) { return limit; }
-  return -force / h;
+  if (-force / limit >= h) { return max(prior, limit); }
+  return max(prior, -force / h);
 }
 `;
 }
 
 /** CCD variants may be layered onto a previously specialized solve module.
- * Only the rotational residual and the padded-row tests use the offset here. */
+ * Specialize its new margin reads without adding the primal branch twice. */
 export function rigidSolveWGSL(code: string, fraction?: number): string {
   if (fraction === undefined) return code;
   const updated = code.replace(/([+>]) params\.contactMargin/g, '$1 rigidMargin(A.index, B.index, params.contactMargin)');
-  if (updated === code || code.includes('fn rigidMargin(')) return updated;
-  return updated + rigidMarginHelper(fraction);
+  if (code.includes('fn rigidMargin(')) return updated;
+  // A forceless contact can still bias the Newton step through its
+  // stiffness, particularly for a box with four points. Drop the rows only
+  // when both the current iterate and free translation clear the support.
+  // Position precision reuses vel/angVel for the predicted displacement
+  // and the initial low bits. The support's own motion is already in dLin.
+  const travel = code.includes('fn loMoved(')
+    ? 'bodies[i].vel.xyz - bodies[i].angVel.xyz'
+    : 'bodies[i].inertialPos.xyz - bodies[i].initialPos.xyz';
+  // Angular impact offsets are scaled even when the surfaces start closed.
+  const ordinary = code.includes('fn turnImpact(') ? ' && !turnImpact(k.key)' : '';
+  const site = '    let l0 = basis[0] * sg;';
+  const parts = updated.split(site);
+  if (parts.length !== 2) throw new Error('rigidSolveWGSL: expected one rigid primal contact normal');
+  return parts.join(site + /* wgsl */ `
+    if (ev.F.x == 0.0 && ev.C.x > 0.0 && (params.flags & FLAG_MASS_PENALTY) != 0u${ordinary}) {
+      let h = rigidMargin(A.index, B.index, params.contactMargin);
+      if (h < params.contactMargin && k.c0x <= h && ev.C.x + pc.alpha * k.c0x > h &&
+          bodies[select(A.index, B.index, isA)].size.w <= 0.0) {
+        let travel = ${travel};
+        let support = select(A.dLin, B.dLin, isA);
+        if (dot(l0, travel - support) + k.c0x > h) { continue; }
+      }
+    }`) + rigidMarginHelper(fraction);
 }

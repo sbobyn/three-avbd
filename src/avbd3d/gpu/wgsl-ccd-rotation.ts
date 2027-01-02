@@ -407,6 +407,10 @@ export function rotationEmitWGSL(code: string): string {
 // even when the material anchor rolls away. Keep that material motion
 // for friction. A bare sphere's normal force passes through its centre.
 const ROLLING_ARM = /* wgsl */ `
+fn turnImpact(key: u32) -> bool {
+  return params.fineGrid.w > 0.0 && (key & ${TURN_MASK}) == ${TURN_MASK};
+}
+
 fn turnArm(i: u32, q: vec4f, arm: vec3f, n: vec3f, r: f32) -> vec3f {
   if (bodies[i].angVel.w == SHAPE_SPHERE) { return n * r; }
   return qrotate(q, arm);
@@ -421,7 +425,7 @@ fn turnRoll(B: PairBody, entry: vec4f, frame: vec4f, ray: vec3f, n: vec3f, r: f3
 `;
 
 export function rotationSolveWGSL(code: string): string {
-  return replace(code, '  var F = k.pen * e.C + k.lam;', `  if (params.fineGrid.w > 0.0 && (k.key & ${TURN_MASK}) == ${TURN_MASK}) {
+  return replace(code, '  var F = k.pen * e.C + k.lam;', `  if (turnImpact(k.key)) {
     let t = turnFraction(k.key);
     let owner = (k.key >> 16u) & 3u;
     let centre = (bodies[A.index].initialPos.xyz - bodies[B.index].initialPos.xyz) + (A.dLin - B.dLin);

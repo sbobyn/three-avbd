@@ -49,8 +49,10 @@ test('rigid margins compose with particles, gravity, reporting and all CCD row r
   const modules = on.filter(s => s.startsWith('module '));
   for (const fragment of [
     'gap.x + rigidMargin(a, b, particlePairMargin(a, b))',
-    'k.pen.x = max(k.pen.x, supportPenalty(a, b, gap.x, k.lam.x))',
-    'pen.x = max(pen.x, supportPenalty(a, b, gap.x, lam.x))',
+    'k.pen.x = supportPenalty(a, b, basis[0], k.rA, k.rB, gap.x, k.lam.x, k.pen.x)',
+    'pen.x = supportPenalty(a, b, basis[0], rA, rB, gap.x, lam.x, pen.x)',
+    'dot(l0, travel - support) + k.c0x > h',
+    '!turnImpact(k.key)',
     'let margin = rigidMargin(m.ids.x, m.ids.y, params.contactMargin)',
     'contacts[c].c0x - rigidMargin(mf.ids.x, mf.ids.y, params.contactMargin)',
     'point.c0x - rigidMargin(mf.ids.x, mf.ids.y, params.contactMargin)',

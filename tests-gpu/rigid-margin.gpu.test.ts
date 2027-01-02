@@ -199,6 +199,9 @@ gpuTest('rigid margins preserve early discovery across the 27 thin-wall shots', 
       const what = `${shape} at ${speed} m/s, phase ${phase}: ${JSON.stringify(trace)}`;
       assert.ok(!trace.crossed && trace.impactGap !== null, what);
       assert.ok(-trace.minGap <= target + LIMITS.shortfall && trace.impactGap + target <= LIMITS.shortfall, what);
+      // Check the full contact, including the box's last turning corner
+      // after its centre of mass has already started to move out.
+      assert.ok(-trace.minGap <= 0.02 * LIMITS.pairFraction, what);
       assert.ok(trace.outward <= LIMITS.outward, what);
       deepest = Math.max(deepest, -trace.minGap);
       shortfall = Math.max(shortfall, trace.impactGap + target);
@@ -537,4 +540,77 @@ gpuTest('capped support carries only prior load and honours massPenalty and the 
       else assert.ok(loaded > 20 && loaded < 33);
     } finally { world.destroy(); }
   }
+});
+
+// A separating support can have zero force and still resist the gravity
+// update through its old penalty. Four points on a box magnify that error.
+gpuTest('capped supports let spheres and boxes lift off at the free-flight speed', async device => {
+  for (const [hz, positionPrecision] of [
+    [30, 'f32'], [60, 'f32'], [120, 'f32'], [240, 'f32'], [60, 'compensated'], [60, 'displacement'],
+  ] as const) {
+    const dt = 1 / hz, g = 9.81;
+    const world = await World.create({ device, maxBodies: 24, dt, iterations: 10, gravity: [0, -g, 0],
+      rigidMarginFraction, sleep: false, positionPrecision });
+    try {
+      const cases = [];
+      for (const box of [false, true]) for (const kick of [0.11, g * dt + 0.006, 1, 5]) {
+        const x = cases.length * 3 - 10;
+        world.addBox({ fixed: true, position: [x, -0.01, 0], size: [2, 0.02, 2] });
+        const opts = { density: 10, position: [x, 0.49999, 0] as Vec3 };
+        const body = box ? world.addBox({ ...opts, size: [1, 1, 1] })! : world.addSphere({ ...opts, radius: 0.5 })!;
+        cases.push({ body, kick });
+      }
+      for (let i = 0; i < 10; i++) world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      const expected = cases.map(({ body, kick }) => {
+        body.applyImpulse([0, kick * body.mass, 0]);
+        return Math.max(0, body.velocity[1] + kick - g * dt);
+      });
+      world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      const errors = cases.map(({ body }, i) => Math.abs(body.velocity[1] - expected[i]));
+      console.log('lift off', JSON.stringify({ hz, positionPrecision, maxError: Math.max(...errors) }));
+      for (const [i, { body, kick }] of cases.entries()) {
+        assert.ok(errors[i] < 0.0005, `${body.shape} at ${hz} Hz, kick ${kick}: ${body.velocity[1]} vs ${expected[i]}`);
+        if (expected[i] === 0) assert.ok(Math.abs(body.position[1] - 0.5) < 0.0002);
+        else assert.ok(body.position[1] > 0.5);
+      }
+    } finally { world.destroy(); }
+  }
+});
+
+// Replay the 100 mm steel bodies against an unobstructed reference with
+// exactly the same start velocity. The plate is still there on the way down.
+gpuTest('CCD lift-off follows the unimpeded arc and still lands on the thin plate', async device => {
+  const world = await World.create({ device, maxBodies: 10, dt: 1 / 60, iterations: 10, rigidMarginFraction,
+    ccd: { minSpeed: 0.1 }, sleep: false, gravity: [0, -9.81, 0] });
+  try {
+    world.addBox({ fixed: true, size: [0.65, 0.02, 0.37], position: [0, -0.01, 0] });
+    const bodies = [
+      world.addSphere({ position: [-0.08, 0.04999, 0], radius: 0.05, density: 7800 })!,
+      world.addBox({ position: [0.08, 0.04999, 0], size: [0.1, 0.1, 0.1], density: 7800 })!,
+    ];
+    for (let i = 0; i < 20; i++) world.step();
+    await world.read();
+    if (world.error) throw world.error;
+    const free = bodies.map((body, j) => world.addSphere({ radius: 0.05, density: 7800,
+      position: [-1 - j, body.position[1], 0], velocity: [0, body.velocity[1] + 1, 0] })!);
+    for (const body of bodies) body.applyImpulse([0, body.mass, 0]);
+    let error = 0, depth = 0;
+    for (let step = 1; step <= 14; step++) {
+      world.step();
+      await world.read();
+      if (world.error) throw world.error;
+      for (const [j, body] of bodies.entries()) {
+        if (step <= 11) error = Math.max(error, Math.abs(body.position[1] - free[j].position[1]));
+        else depth = Math.max(depth, 0.05 - body.position[1]);
+      }
+    }
+    console.log('return flight', JSON.stringify({ error, depth }));
+    assert.ok(error < 0.00001);
+    assert.ok(depth > 0 && depth < 0.0002);
+    for (const body of bodies) assert.ok(Math.abs(body.position[1] - 0.0499) < 0.00005);
+  } finally { world.destroy(); }
 });

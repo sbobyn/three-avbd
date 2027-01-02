@@ -140,6 +140,7 @@ flowchart TD
   PairMargin --> Events
   PairMargin -. "Loaded fixed support, STE-4519, 2027-01-02" .-> PriorLoad["Previous normal force divided by pair margin"]
   PriorLoad --> Collision
+  PriorLoad -. "Release on separation" .-> Solve
   Mesh[Input triangle mesh or analytic shape] --> Bake[CPU SDF bake / optional worker]
   Bake --> Fields[Fields, seeds, mass and inertia]
   Fields --> SDF[Opt-in SDF backend: atlas, candidates, contacts]
@@ -2634,6 +2635,11 @@ See the [sphere pile measurements](STABILITY.md#sphere-pile-contact-depth).
   the pair margin, limited to 32 times the moving body's mass over dt²,
   or less with `stability.contactPenaltyMass`. It changes neither the force
   nor the friction rows. A new contact starts with the usual penalty.
+  When motion at that contact point clears both the margin and the current penetration,
+  the contact goes back to the usual mass floor. During lift-off the solver
+  ignores stiffness from an unloaded point if both the current iterate and
+  the free translation put the body clear of its support. Angular CCD
+  impacts use their own contact frame and stay in the solve.
   [The coupled drop test](../tests-gpu/rigid-margin.gpu.test.ts) uses two
   layers of triangle cloth, a rolling sphere and a removable 20 mm plate.
 
